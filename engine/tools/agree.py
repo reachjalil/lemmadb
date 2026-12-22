@@ -154,8 +154,8 @@ from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
 from Rattle.lemma_core.specs.Plan use index_used, query, stops_early
 from Rattle.lemma_core.specs.Engine use
-    abort, begin, commit, create_index, create_table, delete, index_scan, insert, recover, scan,
-    stored, update, vacuum
+    abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, recover,
+    scan, stored, update, vacuum
 from Rattle.lemma_core.types use
     AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Gone, Missing,
     NoTransaction, Put, RolledBack, Row
@@ -259,10 +259,11 @@ def check(work, seed, text):
     lemmas.mkdir()
     (copy / "engine/lemma_core/specs/Lemmas.antt").write_text("pub mod Agree\n")
     (lemmas / "Agree.antt").write_text(text)
-    root = ENGINE.parent.parent.parent
+    root = ENGINE.parent
     env = dict(os.environ)
     env.setdefault("ANTT", str(root / ".local/bin/checker"))
     env.setdefault("RATTLE", str(root / ".local/rattle-src"))
+    env["ANTT_CACHE_DIR"] = str(copy / "cache")  # Nothing here is taken on trust from an earlier run.
     done = subprocess.run([str(copy / "engine/tools/lemmas.sh"), "lemma_core"], env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return done.returncode, done.stdout
@@ -298,7 +299,7 @@ def main():
             for seed, good, log, count, tried in pool.map(one, range(options.seed, options.seed + options.rounds)):
                 if not good:
                     print("\n".join(x for x in log.splitlines() if "Agree.antt" in x or x[:1] == " ")[:6000])
-                    raise SystemExit(f"seed {seed}: the contracts and the code differ")
+                    raise SystemExit(f"seed {seed}: AnTT refused a statement, so the contracts and the code differ, or this tool is out of date")
                 total += count
                 for key, n in tried.items():
                     seen[key] = seen.get(key, 0) + n

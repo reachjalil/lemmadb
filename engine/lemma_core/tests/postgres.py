@@ -3,7 +3,9 @@
 
 usage: postgres.py SHELL [--steps N] [--rounds N] [--seed N] [--bin DIR]
 
-SHELL is the built `shell` program, from Rattle or from tools/host.sh. Several
+DIR, or else PG_BIN, is the folder of PostgreSQL's programs.
+
+SHELL is the built `shell` program, from Rattle or from tools/shell.sh. Several
 sessions insert, update, delete, read, commit and roll back at once. Each round
 has two crashes: PostgreSQL is stopped with `immediate`, and the engine keeps
 only its log. Both then have to give the same rows. After the first crash the
@@ -279,11 +281,11 @@ def main():
     parser.add_argument("--steps", type=int, default=400)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--bin", type=Path, default=Path("/opt/homebrew/opt/postgresql@18/bin"))
+    parser.add_argument("--bin", type=Path, default=Path(os.environ.get("PG_BIN", "/opt/homebrew/opt/postgresql@18/bin")))
     args = parser.parse_args()
     args.shell = args.shell.resolve()
     args.counts = collections.Counter()
-    folder = tempfile.mkdtemp(prefix="lemma-pg.", dir="/tmp")
+    folder = tempfile.mkdtemp(prefix="lemma-pg.")
     data = Path(folder) / "data"
 
     def control(*words):

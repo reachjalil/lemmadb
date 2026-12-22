@@ -33,6 +33,7 @@ PIN = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 ENGINE = Path(__file__).resolve().parent.parent
 CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"]
 STEPS = ["code", "behavior", "goals", "proof", "faults"]
+SHELL = "lemma_shell"
 STAGED = "lemma_engine"
 # With one of these a build would prove less than its contracts say. The shell alone may use `proved`.
 SHORTCUTS = {
@@ -48,12 +49,12 @@ CONTRACT = re.compile(r"returns\b|\S+-(init|preserved)\b")
 
 def stage(folder):
     """Copies the crates into the compiler's own Bazel module. Only labels change."""
-    for crate in CRATES + ["shell"]:
+    for crate in CRATES + [SHELL]:
         shutil.copytree(ENGINE / crate, folder / crate, ignore=shutil.ignore_patterns("tests"))
         build = folder / crate / "BUILD.bazel"
         build.write_text(build.read_text().replace("@rattle//", "//").replace("//engine/", f"//{folder.name}/"))
         for path in sorted((folder / crate).rglob("*")):
-            found = crate != "shell" and path.is_file() and re.search(SHORTCUTS.get(path.suffix, r"(?!)"), path.read_text())
+            found = crate != SHELL and path.is_file() and re.search(SHORTCUTS.get(path.suffix, r"(?!)"), path.read_text())
             if found:
                 raise SystemExit(f"{path.relative_to(folder)} has `{found[0]}`, which lets a build prove less")
 
@@ -139,7 +140,7 @@ def prepare_only():
                 if not function or not re.search(rf"\bfn {function}\b", text):
                     raise SystemExit(f"{crate}: fault {fault['name']!r} needs a \"function\" that uses it")
                 path.write_text(text)
-            print(f"{crate:8} {len(faults_of(crate)):3} faults can be planted")
+            print(f"{crate:12} {len(faults_of(crate)):3} faults can be planted")
         left = [p for p in folder.rglob("BUILD.bazel") if "@rattle" in p.read_text() or "//engine/" in p.read_text()]
         if left:
             raise SystemExit(f"labels left in {left}")
@@ -188,10 +189,10 @@ def code(run):
     for crate in CRATES:
         status, log, seconds = run.bazel(f"code-{crate}", "build", "--output_groups=code", f"//{STAGED}/{crate}")
         run.say(f"- {crate}: {'compiles' if status == 0 else 'REFUSED: ' + first_error(log)} ({seconds:.0f} s)")
-    status, log, seconds = run.bazel("code-shell", "build", f"//{STAGED}/shell")
+    status, log, seconds = run.bazel("code-shell", "build", f"//{STAGED}/{SHELL}:shell")
     run.say(f"- shell: {'links' if status == 0 else 'REFUSED: ' + first_error(log)} ({seconds:.0f} s)")
     if status == 0:
-        shutil.copy2(run.binaries() / STAGED / "shell/shell", run.out / "shell-rattle")
+        shutil.copy2(run.binaries() / STAGED / SHELL / "shell", run.out / "shell-rattle")
 
 
 def behavior(run):

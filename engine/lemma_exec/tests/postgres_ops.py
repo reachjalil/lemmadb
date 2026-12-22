@@ -39,12 +39,12 @@ def build(folder):
     run(sys.executable, "-I", ENGINE / "tools/strip.py", folder / "src", ENGINE / "lemma_row", ENGINE / "lemma_exec")
     flags = ["--edition", "2024", "-C", "opt-level=2", "-C", "overflow-checks=on", "-C", "debug-assertions=on",
              "-A", "warnings", "-L", folder]
-    row = ["--extern", f"lemma_row={folder}/libpdrow.rlib"]
-    run("rustc", *flags, "--crate-type", "rlib", "--crate-name", "lemma_row", "-o", folder / "libpdrow.rlib",
+    row = ["--extern", f"lemma_row={folder}/liblemma_row.rlib"]
+    run("rustc", *flags, "--crate-type", "rlib", "--crate-name", "lemma_row", "-o", folder / "liblemma_row.rlib",
         folder / "src/lemma_row/lib.rs")
-    run("rustc", *flags, *row, "--crate-type", "rlib", "--crate-name", "lemma_exec", "-o", folder / "libpdexec.rlib",
+    run("rustc", *flags, *row, "--crate-type", "rlib", "--crate-name", "lemma_exec", "-o", folder / "liblemma_exec.rlib",
         folder / "src/lemma_exec/lib.rs")
-    run("rustc", *flags, *row, "--extern", f"lemma_exec={folder}/libpdexec.rlib", "-o", folder / "ops",
+    run("rustc", *flags, *row, "--extern", f"lemma_exec={folder}/liblemma_exec.rlib", "-o", folder / "ops",
         ENGINE / "lemma_exec/tests/ops.rs")
     return folder / "ops"
 
@@ -165,12 +165,12 @@ BEGIN;
 
 def ask_postgres(folder, text):
     data = folder / "data"
-    run(PG / "initdb", "-D", data, "-U", "pd", "-A", "trust", "-E", "UTF8", "--no-locale", "--no-sync", "--wal-segsize=1")
+    run(PG / "initdb", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-locale", "--no-sync", "--wal-segsize=1")
     options = f"-c listen_addresses='' -c unix_socket_directories='{folder}' -c fsync=off -c shared_buffers=16MB"
     try:
         run(PG / "pg_ctl", "-D", data, "-l", folder / "log", "-o", options, "-w", "start", stdin=subprocess.DEVNULL)
-        version = run(PG / "psql", "-h", folder, "-U", "pd", "-d", "postgres", "-XAtc", "SHOW server_version").stdout.strip()
-        answer = run(PG / "psql", "-h", folder, "-U", "pd", "-d", "postgres", "-XqAt", input=text).stdout
+        version = run(PG / "psql", "-h", folder, "-U", "postgres", "-d", "postgres", "-XAtc", "SHOW server_version").stdout.strip()
+        answer = run(PG / "psql", "-h", folder, "-U", "postgres", "-d", "postgres", "-XqAt", input=text).stdout
         return version, answer
     finally:
         if (data / "postmaster.pid").exists():

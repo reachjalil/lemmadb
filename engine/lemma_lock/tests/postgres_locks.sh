@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Ask a real PostgreSQL which table locks conflict, and compare with the table in host.rs.
 #
-#   lemma_lock/tests/postgres_locks.sh      PG is the folder of the server's programs
+#   lemma_lock/tests/postgres_locks.sh      PG_BIN is the folder of the server's programs
 #
 # It makes a throwaway cluster with a Unix socket only, and deletes it.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
-pg=${PG:-/opt/homebrew/opt/postgresql@18/bin}
-work=$(mktemp -d "${TMPDIR:-/tmp}/pdl.XXXXXX")
+pg=${PG_BIN:-/opt/homebrew/opt/postgresql@18/bin}
+work=$(mktemp -d "${TMPDIR:-/tmp}/lemma-locks.XXXXXX")
 stop() { "$pg/pg_ctl" -D "$work/data" stop -m fast >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap stop EXIT
 "$pg/initdb" -D "$work/data" -U postgres -A trust --no-sync --locale=C >/dev/null
