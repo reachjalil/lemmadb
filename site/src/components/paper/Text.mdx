@@ -332,8 +332,9 @@ The log grows with every change. So from time to time the program copies what is
 that one take the place of the old. Before that, it recovers from the new log and compares every row.
 
 None of this is proved. It's ordinary Rust, tested with a simulated disk that fails after any number of bytes, and by killing the
-program. Nobody has tested it by cutting the power yet. And behind it is a drive that has to mean what it says. If it confirms a flush too early, a power cut can lose a
-commit that a client has already heard of, and nothing in this paper can prevent that.
+program. Nobody has tested it by cutting the power yet. And behind it is a drive that has to mean what it says. If it confirms a flush
+too early, a power cut can lose a commit that a client has already heard of. It also has to leave alone what it has stored. A commit
+often begins in the sector in which the one before it ended, so that sector is written again. Nothing in this paper can prevent a loss there.
 
 </Section>
 
