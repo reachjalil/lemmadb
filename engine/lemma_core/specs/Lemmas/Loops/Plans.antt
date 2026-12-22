@@ -1,0 +1,346 @@
+-- `plan.rt`: the choice of an index, and the walk that stops early.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.specs use truth
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs use Pair
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, index_scan, reader, scan, table_at
+from Rattle.lemma_core.specs.Heap use find, ids, seen_version
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, turn
+from Rattle.lemma_core.specs.Lemmas.Planning use filtered_is
+from Rattle.lemma_core.specs.Lemmas.Valuing use query_answers
+from Rattle.lemma_core.specs.Plan use
+    Choice, before_key, choose, chosen, early, entry_row, entry_with, if_enough, index_on, is_only, is_some,
+    key_for, next_choice, ordered, pinned, query, query_filtered, query_run, stops_early, try_early, walked,
+    without_ids
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Table use Valued, key_of, no_record, same_bytes, versions_at
+from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop_of_length-le, get_elem?, length, length-append, take, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `key_for`: the key so far, and then the key of the columns that are left
+
+abbrev pub with_front : List Value → Option (List Value) → Option (List Value)
+with_front _ none = none
+with_front key (some rest) = some (key ++ rest)
+
+mod _ (pred : Pred) (columns : List ℕ) where
+  abbrev pub Pinning : List Value → ℕ → Type 0
+  Pinning key i = with_front key (key_for pred (drop i columns)) ≡ key_for pred columns
+
+  pub key_start : Pinning [] 0
+  key_start = go (key_for pred columns)
+    where
+      go : (it : Option (List Value)) → with_front [] it ≡ it
+      go none = refl
+      go (some _) = refl
+
+  mod _ (key : List Value) (i : ℕ) {c : ℕ} (found : get_elem? columns i ≡ some c) (so_far : Pinning key i) where
+    here : with_front key (before_key (pinned pred c) (key_for pred (drop (i + 1) columns))) ≡ key_for pred columns
+    here = sym (ap (λ l. with_front key (key_for pred l)) (turn columns i found)) ∙ so_far
+
+    pub key_next : {value : Value} → some value ≡ pinned pred c → Pinning (key ++ [ value ]) (i + 1)
+    key_next {value} is =
+        go (key_for pred (drop (i + 1) columns))
+        ∙ ap (λ first. with_front key (before_key first (key_for pred (drop (i + 1) columns)))) is ∙ here
+      where
+        go : (rest : Option (List Value))
+            → with_front (key ++ [ value ]) rest ≡ with_front key (before_key (some value) rest)
+        go none = refl
+        go (some rest) = ap some (append_assoc key [ value ] rest)
+
+    pub key_none : none ≡ pinned pred c → none ≡ key_for pred columns
+    key_none is = ap (λ first. with_front key (before_key first (key_for pred (drop (i + 1) columns)))) is ∙ here
+
+  pub key_end : (key : List Value) (i : ℕ) → length columns ≤ i → Pinning key i → some key ≡ key_for pred columns
+  key_end key i past is =
+      ap some (sym (append-nil key))
+      ∙ sym (ap (λ l. with_front key (key_for pred l)) (drop_of_length-le columns past)) ∙ is
+
+-- ---- `choose`: the place in what is left, moved by what went before
+
+abbrev pub moved : ℕ → Choice → Choice
+moved _ none = none
+moved n (some it) = some (n + it.0, it.1)
+
+mod _ (pred : Pred) (indexes : List Keyed) where
+  abbrev pub Choosing : ℕ → Type 0
+  Choosing i = moved i (chosen pred (drop i indexes)) ≡ chosen pred indexes
+
+  pub choose_start : Choosing 0
+  choose_start = go (chosen pred indexes)
+    where
+      go : (it : Choice) → moved 0 it ≡ it
+      go none = refl
+      go (some it) = let same : 0 + it.0 ≡ it.0 = omega in ap (λ n. some (n, it.1)) same
+
+  mod _ (i : ℕ) {keyed : Keyed} (found : get_elem? indexes i ≡ some keyed) (so_far : Choosing i) where
+    at_it : moved i (chosen pred (keyed ∷ drop (i + 1) indexes)) ≡ chosen pred indexes
+    at_it = sym (ap (λ l. moved i (chosen pred l)) (turn indexes i found)) ∙ so_far
+
+    pub choose_next : none ≡ key_for pred keyed.columns → Choosing (i + 1)
+    choose_next is = go (chosen pred (drop (i + 1) indexes)) ∙ (rw (sym is) at at_it)
+      where
+        go : (it : Choice) → moved (i + 1) it ≡ moved i (next_choice it)
+        go none = refl
+        go (some it) = let same : i + 1 + it.0 ≡ i + suc it.0 = omega in ap (λ n. some (n, it.1)) same
+
+    pub choose_here : {key : List Value} → some key ≡ key_for pred keyed.columns
+        → some (i, key) ≡ chosen pred indexes
+    choose_here {key} is =
+        let same : i ≡ i + 0 = omega in ap (λ n. some (n, key)) same ∙ (rw (sym is) at at_it)
+
+  pub choose_end : (i : ℕ) → length indexes ≤ i → Choosing i → none ≡ chosen pred indexes
+  choose_end i past is = sym (ap (λ l. moved i (chosen pred l)) (drop_of_length-le indexes past)) ∙ is
+
+-- With the bound that `choose` looks at first
+pub choose_past : (table : ℕ) (pred : Pred) (db : Db) → length db.tables ≤ table → none ≡ choose table pred db
+choose_past table pred db past =
+    let yes : leb (length db.tables) table ≡ true = grind only past in rw yes refl
+
+pub choose_in : (table : ℕ) (pred : Pred) (db : Db) → table < length db.tables
+    → chosen pred (table_at table db).indexes ≡ choose table pred db
+choose_in table pred db inside =
+    let no : leb (length db.tables) table ≡ false = grind only inside in rw no refl
+
+-- ---- `index_on`
+
+abbrev pub pushed : ℕ → Option ℕ → Option ℕ
+pushed _ none = none
+pushed n (some i) = some (n + i)
+
+pub only_yes : (column : ℕ) (columns : List ℕ) {c : ℕ} → length columns ≡ 1 → get_elem? columns 0 ≡ some c
+    → c ≡ column → is_only column columns ≡ true
+only_yes _ [] long _ _ = absurd omega
+only_yes column [ one ] {c} _ found same =
+    let it : one ≡ c = cc only found in grind only (it, same)
+only_yes _ (_ ∷ _ ∷ _) long _ _ = absurd omega
+
+pub only_other : (column : ℕ) (columns : List ℕ) {c : ℕ} → get_elem? columns 0 ≡ some c → c ≢ column
+    → is_only column columns ≡ false
+only_other _ [] found _ = absurd cc
+only_other column [ one ] {c} found other =
+    let it : one ≡ c = cc only found in grind only (it, other)
+only_other _ (_ ∷ _ ∷ _) _ _ = refl
+
+pub only_long : (column : ℕ) (columns : List ℕ) → length columns ≢ 1 → is_only column columns ≡ false
+only_long _ [] _ = refl
+only_long _ [ _ ] long = absurd (long refl)
+only_long _ (_ ∷ _ ∷ _) _ = refl
+
+mod _ (column : ℕ) (indexes : List Keyed) where
+  abbrev pub Seeking : ℕ → Type 0
+  Seeking i = pushed i (index_on column (drop i indexes)) ≡ index_on column indexes
+
+  pub on_start : Seeking 0
+  on_start = go (index_on column indexes)
+    where
+      go : (it : Option ℕ) → pushed 0 it ≡ it
+      go none = refl
+      go (some i) = ap some omega
+
+  mod _ (i : ℕ) {keyed : Keyed} (found : get_elem? indexes i ≡ some keyed) (so_far : Seeking i) where
+    this : pushed i (index_on column (keyed ∷ drop (i + 1) indexes)) ≡ index_on column indexes
+    this = sym (ap (λ l. pushed i (index_on column l)) (turn indexes i found)) ∙ so_far
+
+    pub on_next : is_only column keyed.columns ≡ false → Seeking (i + 1)
+    on_next other = go (index_on column (drop (i + 1) indexes)) ∙ (rw other at this)
+      where
+        go : (it : Option ℕ)
+            → pushed (i + 1) it ≡ pushed i (elim it [ none ↦ none | some k ↦ some (suc k) ])
+        go none = refl
+        go (some k) = ap some omega
+
+    pub on_here : is_only column keyed.columns ≡ true → some i ≡ index_on column indexes
+    on_here only_one = let same : i ≡ i + 0 = omega in ap some same ∙ (rw only_one at this)
+
+  pub on_end : (i : ℕ) → length indexes ≤ i → Seeking i → none ≡ index_on column indexes
+  on_end i past is = sym (ap (λ l. pushed i (index_on column l)) (drop_of_length-le indexes past)) ∙ is
+
+  -- So `indexes[index]` is there.
+  pub on_fits : (i : ℕ) → index_on column indexes ≡ some i → i < length indexes
+  on_fits i is = go indexes i is
+    where
+      go : (indexes : List Keyed) (i : ℕ) → index_on column indexes ≡ some i → i < length indexes
+      go [] _ is = absurd cc
+      go (keyed ∷ rest) i is = split (index_on column rest) (is_only column keyed.columns) refl (go rest) is
+        where
+          split : (after : Option ℕ) (here : Bool) → index_on column rest ≡ after
+              → ((j : ℕ) → index_on column rest ≡ some j → j < length rest)
+              → cond here (some 0) (elim after [ none ↦ none | some k ↦ some (suc k) ]) ≡ some i
+              → i < length (keyed ∷ rest)
+          split _ true _ _ is = let first : 0 ≡ i = cc in omega
+          split none false _ _ is = absurd cc
+          split (some j) false later again is = let next : suc j ≡ i = cc in omega (again j later, next)
+
+-- ---- `without_ids`, over the pairs that are left
+
+pub rows_next : (all rest : Rows) (out : List (List Value)) (id : ℕ) (row : List Value)
+    → out ++ without_ids ((id, row) ∷ rest) ≡ without_ids all → (out ++ [ row ]) ++ without_ids rest ≡ without_ids all
+rows_next all rest out id row is = append_assoc out [ row ] (without_ids rest) ∙ is
+
+-- ---- `early`
+
+mod _ (status : List ℕ) (snap : Snapshot) (records : List Record) (columns : List ℕ) (pred : Pred) (limit : ℕ)
+    (entries : List Pair) where
+  walks : List Pair → List (List Value)
+  walks entries = walked status snap records columns pred entries
+
+  abbrev pub Walking : List (List Value) → ℕ → Type 0
+  Walking rows i =
+      (rows ++ walked status snap records columns pred (drop i entries)
+        ≡ walked status snap records columns pred entries)
+      × (length rows ≤ limit)
+
+  -- It returns from inside with `limit` rows.
+  pub walk_full : (rows : List (List Value)) (i most size : ℕ) → limit ≤ length rows → Walking rows i
+      → some rows ≡ if_enough limit most size (walked status snap records columns pred entries)
+  unfolding walks
+  walk_full rows i most size full (is, few) =
+      let exact : length rows ≡ limit = omega in
+      let long : limit ≤ length (walks entries) =
+            omega (ap length is, length-append rows (walks (drop i entries)), full) in
+      let yes : leb limit (length (walks entries)) ≡ true = grind only long in
+      let same : rows ≡ take limit (walks entries) =
+            sym (ap (λ n. take n (rows ++ walks (drop i entries))) (sym exact) ∙ take_left rows (walks (drop i entries)))
+            ∙ ap (take limit) is in
+      ap some same ∙ rw yes refl
+
+  mod _ (rows : List (List Value)) (i : ℕ) {entry : Pair} (found : get_elem? entries i ≡ some entry)
+      (so_far : Walking rows i) where
+    walk_skip : entry_with columns pred entry (entry_row status snap records entry) (walks (drop (i + 1) entries))
+          ≡ walks (drop (i + 1) entries)
+        → Walking rows (i + 1)
+    unfolding walks
+    walk_skip nothing =
+        (ap (λ l. rows ++ l) (sym (ap walks (turn entries i found) ∙ nothing)) ∙ so_far.0, so_far.1)
+
+    pub walk_none : find entry.1 (ids records) ≡ none → Walking rows (i + 1)
+    walk_none gone = walk_skip (rw gone refl)
+
+    mod _ {place : ℕ} {it : Record} (is_at : find entry.1 (ids records) ≡ some place)
+        (there : get_elem? records place ≡ some it) where
+      its : versions_at records (find entry.1 (ids records)) ≡ it.versions
+      its = ap (versions_at records) is_at ∙ ap (λ (r : Record). r.versions) (at_or records place no_record there)
+
+      pub walk_unseen : seen_version status snap it.versions ≡ none → Walking rows (i + 1)
+      walk_unseen unseen = walk_skip (rw (its, unseen) refl)
+
+      mod _ {seen : ℕ} {v : Version} (sees : seen_version status snap it.versions ≡ some seen)
+          (that : get_elem? it.versions seen ≡ some v) where
+        row_is : entry_row status snap records entry ≡ some v.row
+        row_is = rw (its, sees) (ap (λ (v : Version). some v.row) (at_or it.versions seen _ that))
+
+        pub walk_other : same_bytes (key_of columns v.row) entry.0 && eqb (truth pred v.row) 1 ≡ false
+            → Walking rows (i + 1)
+        walk_other other =
+            walk_skip (ap (λ row. entry_with columns pred entry row (walks (drop (i + 1) entries))) row_is ∙ rw other refl)
+
+        pub walk_next : same_bytes (key_of columns v.row) entry.0 && eqb (truth pred v.row) 1 ≡ true
+            → length rows < limit → Walking (rows ++ [ v.row ]) (i + 1)
+        unfolding walks
+        walk_next counts_here room =
+            let one : walks (drop i entries) ≡ v.row ∷ walks (drop (i + 1) entries) =
+                  ap walks (turn entries i found)
+                  ∙ ap (λ row. entry_with columns pred entry row (walks (drop (i + 1) entries))) row_is
+                  ∙ rw counts_here refl in
+            ( append_assoc rows [ v.row ] (walks (drop (i + 1) entries)) ∙ ap (λ l. rows ++ l) (sym one) ∙ so_far.0
+            , omega (length-append rows [ v.row ], room))
+
+  walk_all : (rows : List (List Value)) (i : ℕ) → length entries ≤ i → Walking rows i → rows ≡ walks entries
+  unfolding walks
+  walk_all rows i past (is, _) =
+      sym (ap (λ l. rows ++ walks l) (drop_of_length-le entries past) ∙ append-nil rows) ∙ is
+
+  mod _ (rows : List (List Value)) (i most size : ℕ) (past : length entries ≤ i) (so_far : Walking rows i) where
+    -- The answer, whichever of the two conditions holds
+    pub walk_enough : (limit ≤ length rows) ⊎ (size ≤ most)
+        → some rows ≡ if_enough limit most size (walked status snap records columns pred entries)
+    unfolding walks
+    walk_enough enough =
+        let all = walk_all rows i past so_far in
+        let holds : leb limit (length rows) || leb size most ≡ true = grind only enough in
+        ap some (sym (take_of_length-le rows so_far.1))
+        ∙ sym (rw holds refl)
+        ∙ ap (if_enough limit most size) all
+
+    pub walk_short : length rows < limit → most < size
+        → none ≡ if_enough limit most size (walked status snap records columns pred entries)
+    unfolding walks
+    walk_short few more =
+        let fails : leb limit (length rows) || leb size most ≡ false = grind only (few, more) in
+        sym (rw fails refl) ∙ ap (if_enough limit most size) (walk_all rows i past so_far)
+
+-- ---- `try_early`
+
+mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  pub try_no_reader : none ≡ reader xid table db → none ≡ try_early xid table pred column desc limit db
+  try_no_reader is = rw (sym is) refl
+
+  mod _ {at : ℕ} (reads : some at ≡ reader xid table db) where
+    pub try_not : (desc ≡ true) ⊎ (4096 < limit) → none ≡ try_early xid table pred column desc limit db
+    try_not long =
+        let holds : desc || ltb 4096 limit ≡ true = grind only long in rw (sym reads, holds) refl
+
+    mod _ (up : desc ≡ false) (short : limit ≤ 4096) where
+      goes : desc || ltb 4096 limit ≡ false
+      goes = grind only (up, short)
+
+      pub try_no_index : none ≡ index_on column (table_at table db).indexes
+          → none ≡ try_early xid table pred column desc limit db
+      try_no_index is = rw (sym reads, goes, sym is) refl
+
+      pub try_is : {index : ℕ} {keyed : Keyed} → some index ≡ index_on column (table_at table db).indexes
+          → get_elem? (table_at table db).indexes index ≡ some keyed
+          → early at table keyed pred limit db ≡ try_early xid table pred column desc limit db
+      try_is is there = rw (sym reads, goes, sym is, there) refl
+
+  -- What `try_early` gives is the answer, by what its table keeps. `it` is its result.
+  pub early_answers : (it : Option (List (List Value))) → Sound (table_at table db) → Valued (table_at table db).records
+      → it ≡ try_early xid table pred column desc limit db → choose table pred db ≡ none
+      → elim it [
+          | none ↦ Unit {0}
+          | some rows ↦ some rows ≡ query xid table pred column desc limit db
+        ]
+  early_answers none _ _ _ _ = tt
+  early_answers (some rows) sound ok is chose =
+      let runs : some rows ≡ query_run xid table pred column desc limit db = rw (chose, sym is) refl in
+      runs ∙ query_answers xid table pred column desc limit db sound ok
+
+  -- ---- `query`. Its early answer is what `try_early` ensures. The others need nothing of the table.
+
+  abbrev pub answered : Option Rows → Option (List (List Value))
+  answered none = none
+  answered (some rows) = some (ordered pred column desc limit rows)
+
+  answered_is : (it : Option Rows) → answered it ≡ elim it [
+      | none ↦ none
+      | some rows ↦ some (ordered pred column desc limit rows)
+    ]
+  answered_is none = refl
+  answered_is (some _) = refl
+
+  pub query_index : {index : ℕ} {key : List Value} (rows : Option Rows) → some (index, key) ≡ choose table pred db
+      → rows ≡ index_scan xid table index key db → answered rows ≡ query xid table pred column desc limit db
+  query_index rows chose is =
+      let filters : answered rows ≡ query_filtered xid table pred column desc limit db =
+            answered_is rows ∙ rw (sym chose, sym is) refl in
+      filters ∙ filtered_is xid table pred column desc limit db
+
+  pub query_scan : (rows : Option Rows) → rows ≡ scan xid table db
+      → answered rows ≡ query xid table pred column desc limit db
+  query_scan rows is = answered_is rows ∙ rw (sym is) refl
+
+  pub stops_is : (it : Option (List (List Value))) → none ≡ choose table pred db
+      → it ≡ try_early xid table pred column desc limit db
+      → is_some it ≡ stops_early xid table pred column desc limit db
+  stops_is it chose is = ap is_some is ∙ rw (sym chose) refl

@@ -1,0 +1,490 @@
+-- Transactions over the tables. Each function here is one call of `Db`, and gives the database after
+-- it and the answer.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame, recover as recovered_frames
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.Table use
+    all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row,
+    key_bytes, key_of, new_table, no_record, remove_at, same_bytes, unique_allows,
+    vacuum_tables, versions_at, with_index, with_rows, with_versions
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone,
+    Keyed, Missing, NoTransaction, Outcome, Put, RolledBack, Row, Table, TooLate, Wait,
+    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use Err, Ok, Result
+
+abbrev pub LAST : ℕ
+LAST = 18446744073709551615
+
+abbrev pub WRITING : ℕ
+WRITING = 3
+
+abbrev pub BUILDING : ℕ
+BUILDING = 5
+
+-- ---- A database, piece by piece
+
+abbrev pub log : Db → List ℕ
+log db = db.log
+
+abbrev pub statuses : Db → List ℕ
+statuses db = db.status
+
+abbrev pub empty : Db
+empty = record {
+  tables = []; status = [ 2 ]; active = []; locks = []; waits = []; log = []; frames = 0
+}
+
+abbrev pub is_empty : Db → Type 0
+is_empty db = db ≡ empty
+
+abbrev pub with_tables : List Table → Db → Db
+with_tables tables db = record {
+  tables = tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
+  log = db.log; frames = db.frames
+}
+
+abbrev pub with_active : List Active → Db → Db
+with_active active db = record {
+  tables = db.tables; status = db.status; active = active; locks = db.locks; waits = db.waits;
+  log = db.log; frames = db.frames
+}
+
+abbrev pub with_waits : List (ℕ × ℕ) → Db → Db
+with_waits waits db = record {
+  tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = waits;
+  log = db.log; frames = db.frames
+}
+
+abbrev pub with_locks : List Held → Db → Db
+with_locks locks db = record {
+  tables = db.tables; status = db.status; active = db.active; locks = locks; waits = db.waits;
+  log = db.log; frames = db.frames
+}
+
+-- ---- Transactions
+
+abbrev pub active_at : ℕ → List Active → Option ℕ
+active_at _ [] = none
+active_at xid (mine ∷ rest) = cond (eqb mine.xid xid) (some 0) (elim (active_at xid rest) [
+  | none ↦ none
+  | some i ↦ some (suc i)
+])
+
+abbrev pub running : List Active → List ℕ
+running [] = []
+running (mine ∷ rest) = cond mine.failed (running rest) (mine.xid ∷ running rest)
+
+abbrev pub without_waiter : ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+without_waiter _ [] = []
+without_waiter xid (wait ∷ rest) =
+    cond (eqb wait.0 xid) (without_waiter xid rest) (wait ∷ without_waiter xid rest)
+
+abbrev pub fresh_snapshot : ℕ → Db → Snapshot
+fresh_snapshot xid db = record { own = xid; next = length db.status; running = running db.active }
+
+abbrev pub snapshot_for : Option Active → Db → Snapshot
+snapshot_for none db = fresh_snapshot 0 db
+snapshot_for (some mine) db = cond mine.repeatable
+    (record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running })
+    (fresh_snapshot mine.xid db)
+
+abbrev pub snapshot_of : ℕ → Db → Snapshot
+snapshot_of at db = snapshot_for (get_elem? db.active at) db
+
+abbrev pub begun : (repeatable : Bool) → Db → Active
+begun repeatable db = record {
+  xid = length db.status; repeatable = repeatable; failed = false;
+  snapshot = fresh_snapshot (length db.status) db; ops = []
+}
+
+abbrev pub begin : (repeatable : Bool) → Db → Db
+begin repeatable db = record {
+  tables = db.tables; status = db.status ++ [ 0 ]; active = db.active ++ [ begun repeatable db ];
+  locks = db.locks; waits = db.waits; log = db.log; frames = db.frames
+}
+
+-- Its status becomes final, and it holds and waits for nothing.
+abbrev pub settle : (outcome xid : ℕ) → Db → Db
+settle outcome xid db = record {
+  tables = db.tables; status = set db.status xid outcome; active = db.active;
+  locks = released xid db.locks; waits = without_waiter xid db.waits; log = db.log; frames = db.frames
+}
+
+abbrev pub undo : (xid : ℕ) → Db → Db
+undo = settle 2
+
+abbrev pub failed : Active → Active
+failed mine = record {
+  xid = mine.xid; repeatable = mine.repeatable; failed = true; snapshot = mine.snapshot; ops = []
+}
+
+abbrev pub fail_with : (at : ℕ) → Option Active → Db → Db
+fail_with _ none db = db
+fail_with at (some mine) db = undo mine.xid (with_active (set db.active at (failed mine)) db)
+
+abbrev pub fail : (at : ℕ) → Db → Db
+fail at db = fail_with at (get_elem? db.active at) db
+
+abbrev pub waiting : (xid holder : ℕ) → Db → Db
+waiting xid holder db = with_waits (db.waits ++ [ (xid, holder) ]) db
+
+abbrev pub wait : (at xid holder : ℕ) → Db → Db × Outcome
+wait at xid holder db = cond (deadlock (waiting xid holder db).waits xid)
+    (fail at (waiting xid holder db), Deadlock) (waiting xid holder db, Blocked holder)
+
+abbrev pub is_failed : (at : ℕ) → Db → Bool
+is_failed at db = elim (get_elem? db.active at) [
+  | none ↦ true
+  | some mine ↦ mine.failed
+]
+
+abbrev pub Place : Type 0
+Place = Result ℕ Outcome
+
+abbrev pub refused : {A : Type 0} → Db × Outcome → Db × Result A Outcome
+refused it = (it.0, Err it.1)
+
+abbrev pub lock_table : (at xid table : ℕ) → Db → Db × Place
+lock_table at xid table db = elim (blocker xid table WRITING db.locks) [
+  | none ↦ (with_locks (tried xid table WRITING db.locks) db, Ok at)
+  | some holder ↦ refused (wait at xid holder db)
+]
+
+abbrev pub writer_at : Option ℕ → (xid table : ℕ) → Db → Db × Place
+writer_at none _ _ db = (db, Err NoTransaction)
+writer_at (some at) xid table db =
+    cond (is_failed at db) (db, Err NoTransaction)
+    (cond (leb (length db.tables) table) (db, Err BadInput)
+      (lock_table at xid table (with_waits (without_waiter xid db.waits) db)))
+
+abbrev pub writer : (xid table : ℕ) → Db → Db × Place
+writer xid table db = writer_at (active_at xid db.active) xid table db
+
+-- Goes on only if the step before it gave something.
+abbrev pub and_then : {A : Type 0} → Db × Result A Outcome → (A → Db → Db × Outcome) → Db × Outcome
+and_then (db, Err outcome) _ = (db, outcome)
+and_then (db, Ok it) next = next it db
+
+abbrev pub if_free : (at xid : ℕ) → (late : Outcome) → Verdict → (Db → Db × Outcome) → Db → Db × Outcome
+if_free _ _ _ Free next db = next db
+if_free at xid _ (Wait holder) _ db = wait at xid holder db
+if_free at _ late TooLate _ db = (fail at db, late)
+
+abbrev pub table_at : ℕ → Db → Table
+table_at table db = get_or db.tables table (new_table 0)
+
+abbrev pub noted : Op → Active → Active
+noted op mine = record {
+  xid = mine.xid; repeatable = mine.repeatable; failed = mine.failed; snapshot = mine.snapshot;
+  ops = mine.ops ++ [ op ]
+}
+
+abbrev pub changed_at : {A : Type 0} → ℕ → (A → A) → List A → List A
+changed_at _ _ [] = []
+changed_at zero change (x ∷ rest) = change x ∷ rest
+changed_at (suc i) change (x ∷ rest) = x ∷ changed_at i change rest
+
+-- A table changes, and the transaction notes how to do it again.
+abbrev pub did : (at table : ℕ) → (Table → Table) → Op → Db → Db
+did at table change op db =
+    with_active (changed_at at (noted op) db.active) (with_tables (changed table change db.tables) db)
+
+abbrev pub made : (xid : ℕ) → List Value → Version
+made xid row = record { xmin = xid; xmax = 0; row = row }
+
+abbrev pub ended : (xid : ℕ) → Version → Version
+ended xid version = record { xmin = version.xmin; xmax = xid; row = version.row }
+
+-- ---- INSERT
+
+abbrev pub with_new_row : (xid : ℕ) → List Value → Table → Table
+with_new_row xid row table = with_rows table (suc table.next_id)
+    (table.records ++ [ record { id = table.next_id; versions = [ made xid row ] } ])
+    (index_row table.next_id row table.indexes)
+
+abbrev pub store : (at xid table : ℕ) → List Value → Db → Db × Outcome
+store at xid table row db =
+    let id = (table_at table db).next_id in
+    (did at table (with_new_row xid row) (Put table id row) db, Row id)
+
+abbrev pub insert_at_place : (xid table : ℕ) → List Value → (at : ℕ) → Db → Db × Outcome
+insert_at_place xid table row at db =
+    cond (not (eqb (length row) (table_at table db).columns) || eqb (table_at table db).next_id LAST)
+      (db, BadInput)
+      (if_free at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
+        (store at xid table row) db)
+
+abbrev pub insert : (xid table : ℕ) → List Value → Db → Db × Outcome
+insert xid table row db = and_then (writer xid table db) (insert_at_place xid table row)
+
+-- ---- UPDATE and DELETE
+
+abbrev pub Spot : Type 0
+Spot = ℕ × ℕ
+
+abbrev pub no_version : Version
+no_version = made 0 []
+
+abbrev pub may_target : (at xid : ℕ) → Spot → Verdict → Db → Db × Result Spot Outcome
+may_target _ _ spot Free db = (db, Ok spot)
+may_target at xid _ (Wait holder) db = refused (wait at xid holder db)
+may_target at _ _ TooLate db = (fail at db, Err Conflict)
+
+abbrev pub target_seen : (at xid place : ℕ) → List Version → Option ℕ → Db → Db × Result Spot Outcome
+target_seen _ _ _ _ none db = (db, Err Missing)
+target_seen at xid place versions (some seen) db =
+    may_target at xid (place, seen) (may_end db.status xid (get_or versions seen no_version).xmax) db
+
+abbrev pub target_at : (at xid : ℕ) → List Record → Option ℕ → Db → Db × Result Spot Outcome
+target_at _ _ _ none db = (db, Err Missing)
+target_at at xid records (some place) db =
+    let versions = (get_or records place no_record).versions in
+    target_seen at xid place versions (seen_version db.status (snapshot_of at db) versions) db
+
+abbrev pub target : (at xid table id : ℕ) → Db → Db × Result Spot Outcome
+target at xid table id db =
+    let records = (table_at table db).records in target_at at xid records (find id (ids records)) db
+
+abbrev pub change_versions : (place : ℕ) → (List Version → List Version) → Table → Table
+change_versions place change table = with_rows table table.next_id
+    (changed_at place (λ it. with_versions it (change it.versions)) table.records) table.indexes
+
+abbrev pub end_version : (xid : ℕ) → Spot → Table → Table
+end_version xid spot = change_versions spot.0 (changed_at spot.1 (ended xid))
+
+abbrev pub with_new_version : (xid id : ℕ) → List Value → Spot → Table → Table
+with_new_version xid id row spot table =
+    let kept = change_versions spot.0
+          (λ versions. changed_at spot.1 (ended xid) versions ++ [ made xid row ]) table in
+    with_rows kept kept.next_id kept.records (index_row id row kept.indexes)
+
+abbrev pub replace : (at xid table id : ℕ) → List Value → Spot → Db → Db × Outcome
+replace at xid table id row spot db =
+    if_free at xid Duplicate (unique_allows db.status xid (table_at table db) (some id) row)
+      (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) db
+
+abbrev pub update_at_place : (xid table id : ℕ) → List Value → (at : ℕ) → Db → Db × Outcome
+update_at_place xid table id row at db =
+    cond (eqb (length row) (table_at table db).columns)
+      (and_then (target at xid table id db) (replace at xid table id row))
+      (db, BadInput)
+
+abbrev pub update : (xid table id : ℕ) → List Value → Db → Db × Outcome
+update xid table id row db = and_then (writer xid table db) (update_at_place xid table id row)
+
+abbrev pub delete_at_place : (xid table id : ℕ) → (at : ℕ) → Db → Db × Outcome
+delete_at_place xid table id at db = and_then (target at xid table id db)
+    λ spot db. (did at table (end_version xid spot) (Gone table id) db, Done)
+
+abbrev pub delete : (xid table id : ℕ) → Db → Db × Outcome
+delete xid table id db = and_then (writer xid table db) (delete_at_place xid table id)
+
+-- ---- Reading
+
+abbrev pub Rows : Type 0
+Rows = List (ℕ × List Value)
+
+abbrev pub reader : (xid table : ℕ) → Db → Option ℕ
+reader xid table db = elim (active_at xid db.active) [
+  | none ↦ none
+  | some at ↦ cond (is_failed at db || leb (length db.tables) table) none (some at)
+]
+
+abbrev pub row_at : List Version → Option ℕ → Option (List Value)
+row_at _ none = none
+row_at versions (some i) = some (get_or versions i no_version).row
+
+-- What the snapshot sees of one row
+abbrev pub seen_row : (status : List ℕ) → Snapshot → Record → Option (List Value)
+seen_row status snap it = row_at it.versions (seen_version status snap it.versions)
+
+abbrev pub with_id : ℕ → Option (List Value) → Rows → Rows
+with_id _ none rest = rest
+with_id id (some row) rest = (id, row) ∷ rest
+
+abbrev pub seen_rows : (status : List ℕ) → Snapshot → List Record → Rows
+seen_rows _ _ [] = []
+seen_rows status snap (it ∷ rest) = with_id it.id (seen_row status snap it) (seen_rows status snap rest)
+
+abbrev pub scan : (xid table : ℕ) → Db → Option Rows
+scan xid table db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+]
+
+-- The rows whose key is `key`. This is what an index scan has to give.
+abbrev pub matching : (columns key : List ℕ) → Rows → Rows
+matching _ _ [] = []
+matching columns key (it ∷ rest) =
+    cond (same_bytes (key_of columns it.1) key) (it ∷ matching columns key rest) (matching columns key rest)
+
+abbrev pub keyed_at : List Keyed → ℕ → Option Keyed
+keyed_at indexes i = get_elem? indexes i
+
+abbrev pub rows_with : (status : List ℕ) → Snapshot → Table → Keyed → (key : List Value) → Rows
+rows_with status snap table keyed key = cond (has_null key) []
+    (matching keyed.columns (key_bytes key) (seen_rows status snap table.records))
+
+abbrev pub scan_keyed : Option Keyed → (key : List Value) → (at table : ℕ) → Db → Option Rows
+scan_keyed none _ _ _ _ = none
+scan_keyed (some keyed) key at table db = cond (eqb (length keyed.columns) (length key))
+    (some (rows_with db.status (snapshot_of at db) (table_at table db) keyed key)) none
+
+abbrev pub index_scan : (xid table index : ℕ) → (key : List Value) → Db → Option Rows
+index_scan xid table index key db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ scan_keyed (get_elem? (table_at table db).indexes index) key at table db
+]
+
+-- How the code finds them: through the index, looking at every row again.
+abbrev pub rows_found : (status : List ℕ) → Snapshot → List Record → (columns key found : List ℕ) → Rows
+rows_found _ _ _ _ _ [] = []
+rows_found status snap records columns key (id ∷ rest) =
+    matching columns key (with_id id
+      (row_at (versions_at records (find id (ids records)))
+        (seen_version status snap (versions_at records (find id (ids records))))) [])
+    ++ rows_found status snap records columns key rest
+
+abbrev pub rows_through : (status : List ℕ) → Snapshot → Table → Keyed → (key : List Value) → Rows
+rows_through status snap table keyed key = cond (has_null key) []
+    (rows_found status snap table.records keyed.columns (key_bytes key)
+      (ids_with keyed.tree (key_bytes key)))
+
+-- ---- COMMIT and ROLLBACK
+
+abbrev pub append : List ℕ → Db → Db × Bool
+append payload db = cond (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+    (record {
+      tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
+      log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames
+    }, true)
+    (db, false)
+
+abbrev pub append_ops : Option (List ℕ) → Db → Db × Bool
+append_ops none db = (db, false)
+append_ops (some payload) db = append payload db
+
+abbrev pub ops_at : ℕ → List Active → List Op
+ops_at at active = elim (get_elem? active at) [
+  | none ↦ []
+  | some mine ↦ mine.ops
+]
+
+abbrev pub write_log : (at : ℕ) → Db → Db × Bool
+write_log at db = append_ops (ops_bytes (ops_at at db.active)) db
+
+-- With no changes there is nothing to write.
+abbrev pub logged : (at : ℕ) → Db → Db × Bool
+logged at db = cond (eqb (length (ops_at at db.active)) 0) (db, true) (write_log at db)
+
+abbrev pub leave : (at : ℕ) → Db → Db
+leave at db = with_active (remove_at at db.active) db
+
+abbrev pub commit_logged : (at xid : ℕ) → Db × Bool → Db × Outcome
+commit_logged at xid (db, true) = (leave at (settle 1 xid db), Done)
+commit_logged at xid (db, false) = (leave at (fail at db), RolledBack)
+
+abbrev pub commit : (xid : ℕ) → Db → Db × Outcome
+commit xid db = elim (active_at xid db.active) [
+  | none ↦ (db, NoTransaction)
+  | some at ↦ cond (is_failed at db) (leave at db, RolledBack) (commit_logged at xid (logged at db))
+]
+
+abbrev pub abort : (xid : ℕ) → Db → Db × Outcome
+abort xid db = elim (active_at xid db.active) [
+  | none ↦ (db, NoTransaction)
+  | some at ↦ (leave at (undo xid db), Done)
+]
+
+-- ---- VACUUM
+
+abbrev pub live_snapshots : List Active → Db → List Snapshot
+live_snapshots [] _ = []
+live_snapshots (mine ∷ rest) db =
+    cond mine.failed (live_snapshots rest db) (snapshot_for (some mine) db ∷ live_snapshots rest db)
+
+abbrev pub oldest : Db → ℕ
+oldest db = horizon (live_snapshots db.active db) (length db.status)
+
+abbrev pub vacuum : Db → Db × ℕ
+vacuum db =
+    let left = vacuum_tables db.status (oldest db) db.tables in (with_tables left.0 db, left.1)
+
+abbrev pub stored_in : List Record → ℕ
+stored_in [] = 0
+stored_in (it ∷ rest) = length it.versions + stored_in rest
+
+abbrev pub stored_tables : List Table → ℕ
+stored_tables [] = 0
+stored_tables (table ∷ rest) = stored_in table.records + stored_tables rest
+
+abbrev pub stored : Db → ℕ
+stored db = stored_tables db.tables
+
+-- ---- Tables and indexes
+
+abbrev pub create_table : (columns : ℕ) → Db → Db × Option ℕ
+create_table columns db =
+    let written = append_ops (ops_bytes [ AddTable columns ]) db in
+    cond written.1
+      (with_tables (written.0.tables ++ [ new_table columns ]) written.0, some (length db.tables))
+      (written.0, none)
+
+abbrev pub build_index : (table : ℕ) (columns : List ℕ) (unique : Bool) → List (List ℕ × ℕ) → Db
+    → Db × Outcome
+build_index table columns unique tree db =
+    let written = append_ops (ops_bytes [ AddIndex table unique columns ]) db in
+    cond written.1
+      (with_tables (changed table (with_index columns unique
+          (fill (table_at table db).records columns tree)) written.0.tables) written.0, Done)
+      (written.0, BadInput)
+
+abbrev pub create_index : (table : ℕ) (columns : List ℕ) (unique : Bool) → Db → Db × Outcome
+create_index table columns unique db =
+    cond (leb (length db.tables) table
+        || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+      (db, BadInput)
+      (elim (blocker 0 table BUILDING db.locks) [
+        | some holder ↦ (db, Blocked holder)
+        | none ↦
+            let free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+            let first = cond unique
+                  (fill_unique db.status (table_at table db).records columns []) ([], true) in
+            cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
+      ])
+
+-- ---- Recovery
+
+abbrev pub fresh : Db
+fresh = record {
+  tables = []; status = [ 2, 1 ]; active = []; locks = []; waits = []; log = []; frames = 0
+}
+
+-- A frame applies whole or not at all, and nothing after a bad one counts.
+abbrev pub replay : List (List ℕ) → Db → Db
+replay [] db = db
+replay (payload ∷ rest) db = elim (ops_of payload) [
+  | none ↦ db
+  | some ops ↦ cond (can_apply_all db.tables ops)
+      (let written = append payload db in
+       cond written.1 (replay rest (with_tables (apply_all ops db.tables) written.0)) db)
+      db
+]
+
+abbrev pub recover : List ℕ → Db × ℕ
+recover bytes =
+    let db = replay (recovered_frames bytes).0 fresh in (db, length db.log)

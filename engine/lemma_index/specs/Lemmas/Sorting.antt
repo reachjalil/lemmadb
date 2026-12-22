@@ -1,0 +1,272 @@
+-- Facts about one sorted list, and about a list in three parts.
+from Prim.Native.Nat use suc
+from Rattle.lemma_index.specs use
+    Above, Below, Each, Pair, Sorted, before, cut, has, has_at, put, rank, same
+from Rattle.lemma_index.specs.Lemmas.Order use
+    after_not_same, before_not_after, before_not_same, before_through, before_total,
+    is_same, same_is
+from native.List use drop, length, take
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub by_bool {ℓ} : {P : Type ℓ} (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+by_bool true yes_ _ = yes_ refl
+by_bool false _ no_ = no_ refl
+
+-- ---- Below and Above
+
+pub below_through : (x y : Pair) (l : List Pair) → before x y ≡ true → Below x l → Below y l
+below_through _ _ [] _ _ = tt
+below_through x y (z ∷ l) is below =
+    (before_through z x y below.0 is, below_through x y l is below.1)
+
+pub above_through : (x y : Pair) (l : List Pair) → before x y ≡ true → Above y l → Above x l
+above_through _ _ [] _ _ = tt
+above_through x y (z ∷ l) is above =
+    (before_through x y z is above.0, above_through x y l is above.1)
+
+pub below_join : (x : Pair) (s t : List Pair) → Below x s → Below x t → Below x (s ++ t)
+below_join _ [] _ _ below = below
+below_join x (_ ∷ s) t front back = (front.0, below_join x s t front.1 back)
+
+pub above_join : (x : Pair) (s t : List Pair) → Above x s → Above x t → Above x (s ++ t)
+above_join _ [] _ _ above = above
+above_join x (_ ∷ s) t front back = (front.0, above_join x s t front.1 back)
+
+pub above_parts : (x : Pair) (s t : List Pair) → Above x (s ++ t) → Above x s × Above x t
+above_parts _ [] _ above = (tt, above)
+above_parts x (_ ∷ s) t above =
+    let rest = above_parts x s t above.1 in ((above.0, rest.0), rest.1)
+
+-- ---- Sorted, in parts
+
+-- Each pair of the first list is before each pair of the second.
+abbrev pub Apart : List Pair → List Pair → Type 0
+Apart s t = Each (λ x. Above x t) s
+
+pub sorted_parts : (s t : List Pair) → Sorted (s ++ t) → Sorted s × Sorted t × Apart s t
+sorted_parts [] _ sorted = (tt, sorted, tt)
+sorted_parts (x ∷ s) t sorted =
+    let above = above_parts x s t sorted.0 in
+    let rest = sorted_parts s t sorted.1 in
+    ((above.0, rest.0), rest.1, (above.1, rest.2))
+
+pub sorted_join : (s t : List Pair) → Sorted s → Sorted t → Apart s t → Sorted (s ++ t)
+sorted_join [] _ _ sorted _ = sorted
+sorted_join (x ∷ s) t front back apart =
+    (above_join x s t front.0 apart.0, sorted_join s t front.1 back apart.1)
+
+pub below_of_apart : (s : List Pair) (x : Pair) (t : List Pair) → Apart s (x ∷ t) → Below x s
+below_of_apart [] _ _ _ = tt
+below_of_apart (_ ∷ s) x t apart = (apart.0.0, below_of_apart s x t apart.1)
+
+-- ---- Membership
+
+pub has_below : (x : Pair) (l : List Pair) → Below x l → has x l ≡ false
+has_below _ [] _ = refl
+has_below x (y ∷ l) below =
+    ap (λ b. b || has x l) (after_not_same x y below.0) ∙ has_below x l below.1
+
+pub has_above : (x : Pair) (l : List Pair) → Above x l → has x l ≡ false
+has_above _ [] _ = refl
+has_above x (y ∷ l) above =
+    ap (λ b. b || has x l) (before_not_same x y above.0) ∙ has_above x l above.1
+
+or_assoc : (a b c : Bool) → ((a || b) || c) ≡ (a || (b || c))
+or_assoc true _ _ = refl
+or_assoc false _ _ = refl
+
+or_false : (a : Bool) → (a || false) ≡ a
+or_false true = refl
+or_false false = refl
+
+pub has_append : (x : Pair) (s t : List Pair) → has x (s ++ t) ≡ (has x s || has x t)
+has_append _ [] _ = refl
+has_append x (y ∷ s) t =
+    ap (λ b. same x y || b) (has_append x s t) ∙ sym (or_assoc (same x y) (has x s) (has x t))
+
+-- ---- One change, in the middle of three parts
+
+pub has_between : (x : Pair) (s page t : List Pair) → Below x s → Above x t
+    → has x (s ++ (page ++ t)) ≡ has x page
+has_between x s page t below above =
+    has_append x s (page ++ t)
+    ∙ ap (λ b. b || has x (page ++ t)) (has_below x s below)
+    ∙ has_append x page t
+    ∙ ap (λ b. has x page || b) (has_above x t above)
+    ∙ or_false (has x page)
+
+put_front : (x : Pair) (page t : List Pair) → Above x t → put x (page ++ t) ≡ put x page ++ t
+put_front _ [] [] _ = refl
+put_front x [] (y ∷ t) above =
+    rw (before_not_after x y above.0, before_not_same x y above.0) refl
+put_front x (y ∷ page) t above =
+    by_bool (before y x)
+      (λ is. rw (is, put_front x page t above) refl)
+      λ isnt. by_bool (same x y) (λ is. rw (isnt, is) refl) λ isnt'. rw (isnt, isnt') refl
+
+pub put_between : (x : Pair) (s page t : List Pair) → Below x s → Above x t
+    → put x (s ++ (page ++ t)) ≡ s ++ (put x page ++ t)
+put_between x [] page t _ above = put_front x page t above
+put_between x (y ∷ s) page t below above =
+    rw below.0 (ap (λ l. y ∷ l) (put_between x s page t below.1 above))
+
+pub cut_absent : (x : Pair) (l : List Pair) → has x l ≡ false → cut x l ≡ l
+cut_absent _ [] _ = refl
+cut_absent x (y ∷ l) absent = grind (cut_absent x l)
+
+pub cut_append : (x : Pair) (s t : List Pair) → cut x (s ++ t) ≡ cut x s ++ cut x t
+cut_append _ [] _ = refl
+cut_append x (y ∷ s) t =
+    by_bool (same x y) (λ is. rw is (cut_append x s t))
+      λ isnt. rw isnt (ap (λ l. y ∷ l) (cut_append x s t))
+
+pub cut_between : (x : Pair) (s page t : List Pair) → Below x s → Above x t
+    → cut x (s ++ (page ++ t)) ≡ s ++ (cut x page ++ t)
+cut_between x s page t below above =
+    cut_append x s (page ++ t)
+    ∙ ap (λ l. l ++ cut x (page ++ t)) (cut_absent x s (has_below x s below))
+    ∙ ap (λ l. s ++ l) (cut_append x page t
+        ∙ ap (λ l. cut x page ++ l) (cut_absent x t (has_above x t above)))
+
+-- ---- What `put` and `cut` do, said another way
+
+otherwise : (x y : Pair) → before y x ≡ false → same x y ≡ false → before x y ≡ true
+otherwise x y not_after not_here = elim (before_total x y) [
+    | inl is ↦ is
+    | inr (inl equal) ↦ absurd (grind only (not_here, is_same x y equal))
+    | inr (inr after) ↦ absurd (grind only (not_after, after))
+  ]
+
+put_above : (y x : Pair) (l : List Pair) → before y x ≡ true → Above y l → Above y (put x l)
+put_above _ _ [] is _ = (is, tt)
+put_above y x (z ∷ l) is above =
+    by_bool (before z x)
+      (λ after. rw after (above.0, put_above y x l is above.1))
+      λ not_after. by_bool (same x z) (λ here. rw (not_after, here) above)
+        λ not_here. rw (not_after, not_here) (is, above)
+
+pub put_sorted : (x : Pair) (l : List Pair) → Sorted l → Sorted (put x l)
+put_sorted _ [] _ = (tt, tt)
+put_sorted x (y ∷ l) sorted =
+    by_bool (before y x)
+      (λ after. rw after (put_above y x l after sorted.0, put_sorted x l sorted.1))
+      λ not_after. by_bool (same x y) (λ here. rw (not_after, here) sorted)
+        λ not_here.
+          let is = otherwise x y not_after not_here in
+          rw (not_after, not_here) ((is, above_through x y l is sorted.0), sorted)
+
+cut_above : (y x : Pair) (l : List Pair) → Above y l → Above y (cut x l)
+cut_above _ _ [] _ = tt
+cut_above y x (z ∷ l) above =
+    by_bool (same x z) (λ is. rw is (cut_above y x l above.1))
+      λ isnt. rw isnt (above.0, cut_above y x l above.1)
+
+pub cut_sorted : (x : Pair) (l : List Pair) → Sorted l → Sorted (cut x l)
+cut_sorted _ [] _ = tt
+cut_sorted x (y ∷ l) sorted =
+    by_bool (same x y) (λ is. rw is (cut_sorted x l sorted.1))
+      λ isnt. rw isnt (cut_above y x l sorted.0, cut_sorted x l sorted.1)
+
+-- After `put`, exactly `x` and what was there is there.
+pub put_has : (x y : Pair) (l : List Pair) → has y (put x l) ≡ (same y x || has y l)
+put_has _ _ [] = refl
+put_has x y (z ∷ l) =
+    by_bool (before z x)
+      (λ after. rw (after, put_has x y l) (swap (same y z) (same y x) (has y l)))
+      λ not_after. by_bool (same x z)
+        (λ here. rw (not_after, here, same_is x z here) (twice (same y z) (has y l)))
+        λ not_here. rw (not_after, not_here) refl
+  where
+    swap : (a b c : Bool) → (a || (b || c)) ≡ (b || (a || c))
+    swap true true _ = refl
+    swap true false _ = refl
+    swap false true _ = refl
+    swap false false _ = refl
+    twice : (a b : Bool) → (a || b) ≡ (a || (a || b))
+    twice true _ = refl
+    twice false _ = refl
+
+-- After `cut`, exactly what was there and isn't `x` is there.
+pub cut_has : (x y : Pair) (l : List Pair) → has y (cut x l) ≡ (not (same y x) && has y l)
+cut_has x y [] = grind
+cut_has x y (z ∷ l) =
+    by_bool (same x z)
+      (λ here. rw (here, cut_has x y l, same_is x z here) (gone (same y z) (has y l)))
+      λ not_here. rw (not_here, cut_has x y l)
+        (kept (same y z) (same y x) (has y l) λ a b.
+          let equal : x ≡ z = sym (same_is y x b) ∙ same_is y z a in
+          grind only (not_here, is_same x z equal))
+  where
+    gone : (a b : Bool) → (not a && b) ≡ (not a && (a || b))
+    gone true _ = refl
+    gone false _ = refl
+    kept : (a b c : Bool) → (a ≡ true → b ≡ true → ⊥) → (a || (not b && c)) ≡ (not b && (a || c))
+    kept true true _ never = absurd (never refl refl)
+    kept true false _ _ = refl
+    kept false true _ _ = refl
+    kept false false _ _ = refl
+
+pub put_length : (x : Pair) (l : List Pair) → has x l ≡ false
+    → length (put x l) ≡ suc (length l)
+put_length _ [] _ = refl
+put_length x (y ∷ l) absent = grind (put_length x l)
+
+pub put_present : (x : Pair) (l : List Pair) → Sorted l → has x l ≡ true → put x l ≡ l
+put_present _ [] _ is = absurd (grind only is)
+put_present x (y ∷ l) sorted is_there =
+    by_bool (before y x)
+      (λ after.
+        rw after (ap (λ rest. y ∷ rest)
+          (put_present x l sorted.1 (rw (after_not_same x y after) at is_there))))
+      λ not_after. by_bool (same x y) (λ here. rw (not_after, here) refl)
+        λ not_here.
+          let above = above_through x y l (otherwise x y not_after not_here) sorted.0 in
+          absurd (grind only (is_there, not_here, has_above x l above))
+
+pub cut_length : (x : Pair) (l : List Pair) → Sorted l → has x l ≡ true
+    → length l ≡ suc (length (cut x l))
+cut_length _ [] _ has_it = absurd (grind only has_it)
+cut_length x (y ∷ l) sorted has_it =
+    by_bool (same x y)
+      (λ is.
+        let above : Above x l = subst (λ z. Above z l) (sym (same_is x y is)) sorted.0 in
+        rw (is, cut_absent x l (has_above x l above)) refl)
+      λ isnt. rw isnt (ap suc (cut_length x l sorted.1 (grind only (isnt, has_it))))
+
+-- ---- The place of a pair
+
+pub put_at_rank : (x : Pair) (l : List Pair) → has_at x l (rank x l) ≡ false
+    → put x l ≡ take (rank x l) l ++ (x ∷ drop (rank x l) l)
+put_at_rank _ [] _ = refl
+put_at_rank x (y ∷ l) absent =
+    by_bool (before y x)
+      (λ after. rw after (ap (λ rest. y ∷ rest) (put_at_rank x l (rw after at absent))))
+      λ not_after.
+        let not_here : same x y ≡ false = rw not_after at absent in
+        rw (not_after, not_here) refl
+
+pub has_at_rank : (x : Pair) (l : List Pair) → Sorted l → has x l ≡ has_at x l (rank x l)
+has_at_rank _ [] _ = refl
+has_at_rank x (y ∷ l) sorted =
+    by_bool (before y x)
+      (λ after. rw (after, after_not_same x y after) (has_at_rank x l sorted.1))
+      λ not_after. rw not_after (by_bool (same x y) (λ here. rw here refl)
+        λ not_here.
+          let is = otherwise x y not_after not_here in
+          rw not_here (has_above x l (above_through x y l is sorted.0)))
+
+pub cut_at_rank : (x : Pair) (l : List Pair) → Sorted l → has_at x l (rank x l) ≡ true
+    → cut x l ≡ take (rank x l) l ++ drop (suc (rank x l)) l
+cut_at_rank _ [] _ is = absurd (grind only is)
+cut_at_rank x (y ∷ l) sorted is_there =
+    by_bool (before y x)
+      (λ after.
+        rw (after, after_not_same x y after)
+          (ap (λ rest. y ∷ rest) (cut_at_rank x l sorted.1 (rw after at is_there))))
+      λ not_after.
+        let here : same x y ≡ true = rw not_after at is_there in
+        let above : Above x l = subst (λ z. Above z l) (sym (same_is x y here)) sorted.0 in
+        rw (not_after, here) (cut_absent x l (has_above x l above))

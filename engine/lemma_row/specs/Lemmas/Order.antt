@@ -1,0 +1,264 @@
+-- Comparison is a total order on values, and so it is on rows. The claims are at the end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_row.specs use
+    cmp_bool, cmp_bytes, cmp_int, cmp_nat, compare, compare_rows, first
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a comparison has to meet. `chain` holds both cases of transitivity: the product
+-- is 1 if both are equal, and 0 if one is less.
+abbrev pub Orders : {A : Type 0} → (A → A → ℕ) → Type 0
+Orders {A} cmp = (a b : A) → (cmp a b < 3) × (cmp a a ≡ 1) × (cmp b a ≡ 2 - cmp a b)
+    × (cmp a b ≡ 1 → a ≡ b)
+    × ((c : A) → cmp a b ≤ 1 → cmp b c ≤ 1 → cmp a c ≡ cmp a b * cmp b c)
+
+-- ---- One value
+
+pub nat_orders : Orders cmp_nat
+nat_orders a b = (grind_qf, grind_qf, grind_qf, grind_qf, λ c. grind_qf)
+
+bool_chain : (a b c : Bool) → cmp_bool a b ≤ 1 → cmp_bool b c ≤ 1
+    → cmp_bool a c ≡ cmp_bool a b * cmp_bool b c
+bool_chain false false false _ _ = refl
+bool_chain false false true _ _ = refl
+bool_chain false true true _ _ = refl
+bool_chain true true true _ _ = refl
+bool_chain false true false _ h = absurd omega
+bool_chain true false _ h _ = absurd omega
+bool_chain true true false _ h = absurd omega
+
+pub bool_orders : Orders cmp_bool
+bool_orders false false = (omega, refl, refl, λ _. refl, bool_chain false false)
+bool_orders false true = (omega, refl, refl, λ h. absurd omega, bool_chain false true)
+bool_orders true false = (omega, refl, refl, λ h. absurd omega, bool_chain true false)
+bool_orders true true = (omega, refl, refl, λ _. refl, bool_chain true true)
+
+int_same : (a b : ℤ) → cmp_int a b ≡ 1 → a ≡ b
+int_same (pos a) (pos b) h = let same : a ≡ b = grind_qf in ap pos same
+int_same (pos a) (negsuc b) h = absurd grind_qf
+int_same (negsuc a) (pos b) h = absurd grind_qf
+int_same (negsuc a) (negsuc b) h = let same : a ≡ b = grind_qf in ap negsuc same
+
+pub int_orders : Orders cmp_int
+int_orders a b = (grind_qf, grind_qf, grind_qf, int_same a b, λ c. grind_qf)
+
+-- ---- The first difference decides
+
+-- What `Orders` says, for one more element before lists that already meet it
+first_small : (x r : ℕ) → r < 3 → first x r < 3
+first_small zero _ _ = omega
+first_small (suc zero) _ h = h
+first_small (suc (suc _)) _ _ = omega
+
+first_swap : (x r : ℕ) → x < 3 → first (2 - x) (2 - r) ≡ 2 - first x r
+first_swap zero _ _ = refl
+first_swap (suc zero) _ _ = refl
+first_swap (suc (suc zero)) _ _ = refl
+first_swap (suc (suc (suc _))) _ h = absurd omega
+
+first_same : (x r : ℕ) → first x r ≡ 1 → (x ≡ 1) × (r ≡ 1)
+first_same zero _ h = absurd omega
+first_same (suc zero) _ h = (refl, h)
+first_same (suc (suc _)) _ h = absurd omega
+
+first_chain : (x y z r q p : ℕ)
+    → (x ≤ 1 → y ≤ 1 → z ≡ x * y) → (r ≤ 1 → q ≤ 1 → p ≡ r * q)
+    → first x r ≤ 1 → first y q ≤ 1 → first z p ≡ first x r * first y q
+first_chain zero zero z r q p head _ _ _ = ap (λ it. first it p) (head omega omega)
+first_chain zero (suc zero) z r q p head _ _ _ =
+    ap (λ it. first it p) (head omega omega) ∙ omega
+first_chain (suc zero) zero z r q p head _ _ _ =
+    ap (λ it. first it p) (head omega omega) ∙ omega
+first_chain (suc zero) (suc zero) z r q p head rest h k =
+    ap (λ it. first it p) (head omega omega) ∙ rest h k
+first_chain (suc (suc _)) _ _ _ _ _ _ _ h _ = absurd omega
+first_chain _ (suc (suc _)) _ _ _ _ _ _ _ k = absurd omega
+
+pair_orders : {A B : Type 0} {f : A → A → ℕ} {g : B → B → ℕ} → Orders f → Orders g
+    → Orders {A = A × B} (λ p q. first (f p.0 q.0) (g p.1 q.1))
+pair_orders {f = f} {g = g} head rest p q =
+    ( first_small (f p.0 q.0) (g p.1 q.1) (rest p.1 q.1).0
+    , rw (head p.0 q.0).1 (rest p.1 q.1).1
+    , rw ((head p.0 q.0).2, (rest p.1 q.1).2)
+        (first_swap (f p.0 q.0) (g p.1 q.1) (head p.0 q.0).0)
+    , λ h. let both = first_same (f p.0 q.0) (g p.1 q.1) h in
+        λ i. ((head p.0 q.0).3 both.0 i, (rest p.1 q.1).3 both.1 i)
+    , λ r. first_chain (f p.0 q.0) (f q.0 r.0) (f p.0 r.0) (g p.1 q.1) (g q.1 r.1) (g p.1 r.1)
+        ((head p.0 q.0).4 r.0) ((rest p.1 q.1).4 r.1))
+
+-- Lists compare by their first difference, and a prefix is less.
+abbrev lex : {A : Type 0} → (A → A → ℕ) → List A → List A → ℕ
+lex _ [] [] = 1
+lex _ [] (_ ∷ _) = 0
+lex _ (_ ∷ _) [] = 2
+lex f (a ∷ s) (b ∷ t) = first (f a b) (lex f s t)
+
+mod _ {A : Type 0} {f : A → A → ℕ} (each : Orders f) where
+  lex_small : (s t : List A) → lex f s t < 3
+  lex_small [] [] = omega
+  lex_small [] (_ ∷ _) = omega
+  lex_small (_ ∷ _) [] = omega
+  lex_small (a ∷ s) (b ∷ t) = first_small (f a b) (lex f s t) (lex_small s t)
+
+  lex_self : (s : List A) → lex f s s ≡ 1
+  lex_self [] = refl
+  lex_self (a ∷ s) = rw (each a a).1 (lex_self s)
+
+  lex_swap : (s t : List A) → lex f t s ≡ 2 - lex f s t
+  lex_swap [] [] = refl
+  lex_swap [] (_ ∷ _) = refl
+  lex_swap (_ ∷ _) [] = refl
+  lex_swap (a ∷ s) (b ∷ t) =
+      rw ((each a b).2, lex_swap s t) (first_swap (f a b) (lex f s t) (each a b).0)
+
+  lex_same : (s t : List A) → lex f s t ≡ 1 → s ≡ t
+  lex_same [] [] _ = refl
+  lex_same [] (_ ∷ _) h = absurd omega
+  lex_same (_ ∷ _) [] h = absurd omega
+  lex_same (a ∷ s) (b ∷ t) h =
+      let both = first_same (f a b) (lex f s t) h in
+      λ i. (each a b).3 both.0 i ∷ lex_same s t both.1 i
+
+  lex_chain : (s t u : List A) → lex f s t ≤ 1 → lex f t u ≤ 1 → lex f s u ≡ lex f s t * lex f t u
+  lex_chain [] [] [] _ _ = refl
+  lex_chain [] [] (_ ∷ _) _ _ = refl
+  lex_chain [] (_ ∷ _) (_ ∷ _) _ _ = omega
+  lex_chain [] (_ ∷ _) [] _ h = absurd omega
+  lex_chain (_ ∷ _) [] _ h _ = absurd omega
+  lex_chain (_ ∷ _) (_ ∷ _) [] _ h = absurd omega
+  lex_chain (a ∷ s) (b ∷ t) (c ∷ u) h k =
+      first_chain (f a b) (f b c) (f a c) (lex f s t) (lex f t u) (lex f s u)
+        ((each a b).4 c) (lex_chain s t u) h k
+
+  lex_orders : Orders (lex f)
+  lex_orders s t = (lex_small s t, lex_self s, lex_swap s t, lex_same s t, lex_chain s t)
+
+-- ---- Text, values and rows
+
+alike : {A : Type 0} {f g : A → A → ℕ} → ((a b : A) → f a b ≡ g a b) → Orders g → Orders f
+alike same laws = subst Orders (sym λ i a b. same a b i) laws
+
+bytes_lex : (s t : List ℕ) → cmp_bytes s t ≡ lex cmp_nat s t
+bytes_lex [] [] = refl
+bytes_lex [] (_ ∷ _) = refl
+bytes_lex (_ ∷ _) [] = refl
+bytes_lex (a ∷ s) (b ∷ t) = ap (first (cmp_nat a b)) (bytes_lex s t)
+
+pub bytes_orders : Orders cmp_bytes
+bytes_orders = alike bytes_lex (lex_orders nat_orders)
+
+-- A value as four parts, of which only the rank and its own part can differ
+abbrev Parts : Type 0
+Parts = ℕ × (Bool × (ℤ × List ℕ))
+
+abbrev parts : Value → Parts
+parts (Flag b) = (0, (b, (pos 0, [])))
+parts (Int x) = (1, (false, (x, [])))
+parts (Text s) = (2, (false, (pos 0, s)))
+parts Null = (3, (false, (pos 0, [])))
+
+abbrev whole : Parts → Value
+whole (zero, (b, _)) = Flag b
+whole (suc zero, (_, (x, _))) = Int x
+whole (suc (suc zero), (_, (_, s))) = Text s
+whole (suc (suc (suc _)), _) = Null
+
+whole-parts : (v : Value) → whole (parts v) ≡ v
+whole-parts Null = refl
+whole-parts (Flag _) = refl
+whole-parts (Int _) = refl
+whole-parts (Text _) = refl
+
+abbrev cmp_parts : Parts → Parts → ℕ
+cmp_parts p q = first (cmp_nat p.0 q.0)
+    (first (cmp_bool p.1.0 q.1.0) (first (cmp_int p.1.1.0 q.1.1.0) (cmp_bytes p.1.1.1 q.1.1.1)))
+
+parts_orders : Orders cmp_parts
+parts_orders = pair_orders nat_orders (pair_orders bool_orders (pair_orders int_orders bytes_orders))
+
+first_last : (x : ℕ) → x < 3 → x ≡ first x 1
+first_last zero _ = refl
+first_last (suc zero) _ = refl
+first_last (suc (suc zero)) _ = refl
+first_last (suc (suc (suc _))) h = absurd omega
+
+by_parts : (a b : Value) → compare a b ≡ cmp_parts (parts a) (parts b)
+by_parts (Flag a) (Flag b) = first_last (cmp_bool a b) (bool_orders a b).0
+by_parts (Int a) (Int b) = first_last (cmp_int a b) (int_orders a b).0
+by_parts (Text _) (Text _) = refl
+by_parts Null Null = refl
+by_parts (Flag _) (Int _) = refl
+by_parts (Flag _) (Text _) = refl
+by_parts (Flag _) Null = refl
+by_parts (Int _) (Flag _) = refl
+by_parts (Int _) (Text _) = refl
+by_parts (Int _) Null = refl
+by_parts (Text _) (Flag _) = refl
+by_parts (Text _) (Int _) = refl
+by_parts (Text _) Null = refl
+by_parts Null (Flag _) = refl
+by_parts Null (Int _) = refl
+by_parts Null (Text _) = refl
+
+pub value_orders : Orders compare
+value_orders a b =
+    let laws = parts_orders (parts a) (parts b) in
+    ( rw (by_parts a b) laws.0
+    , rw (by_parts a a) laws.1
+    , rw (by_parts a b, by_parts b a) laws.2
+    , λ h. sym (whole-parts a) ∙ ap whole (laws.3 (sym (by_parts a b) ∙ h)) ∙ whole-parts b
+    , λ c. rw (by_parts a b, by_parts b c, by_parts a c) (laws.4 (parts c)))
+
+rows_lex : (s t : List Value) → compare_rows s t ≡ lex compare s t
+rows_lex [] [] = refl
+rows_lex [] (_ ∷ _) = refl
+rows_lex (_ ∷ _) [] = refl
+rows_lex (a ∷ s) (b ∷ t) = ap (first (compare a b)) (rows_lex s t)
+
+pub rows_orders : Orders compare_rows
+rows_orders = alike rows_lex (lex_orders value_orders)
+
+product_small : (x y : ℕ) → x ≤ 1 → y ≤ 1 → x * y ≤ 1
+product_small zero _ _ _ = omega
+product_small (suc zero) _ _ k = omega
+product_small (suc (suc _)) _ h _ = absurd omega
+
+-- ---- The claims, one at a time. 0 is less, 1 is equal and 2 is greater.
+
+pub compare_total : (a b : Value) → compare a b < 3
+compare_total a b = (value_orders a b).0
+
+pub compare_equal : (a b : Value) → (compare a b ≡ 1) ↔ (a ≡ b)
+compare_equal a b =
+    ((value_orders a b).3, λ is. ap (compare a) (sym is) ∙ (value_orders a a).1)
+
+pub compare_back : (a b : Value) → compare b a ≡ 2 - compare a b
+compare_back a b = (value_orders a b).2
+
+pub compare_through : (a b c : Value) → compare a b ≤ 1 → compare b c ≤ 1 → compare a c ≤ 1
+compare_through a b c h k = rw ((value_orders a b).4 c h k) (product_small _ _ h k)
+
+pub compare_less_through : (a b c : Value) → compare a b ≡ 0 → compare b c ≤ 1 → compare a c ≡ 0
+compare_less_through a b c h k = rw ((value_orders a b).4 c omega k, h) omega
+
+pub rows_total : (r s : List Value) → compare_rows r s < 3
+rows_total r s = (rows_orders r s).0
+
+pub rows_equal : (r s : List Value) → (compare_rows r s ≡ 1) ↔ (r ≡ s)
+rows_equal r s = ((rows_orders r s).3, λ is. ap (compare_rows r) (sym is) ∙ (rows_orders r r).1)
+
+pub rows_back : (r s : List Value) → compare_rows s r ≡ 2 - compare_rows r s
+rows_back r s = (rows_orders r s).2
+
+pub rows_through : (r s t : List Value)
+    → compare_rows r s ≤ 1 → compare_rows s t ≤ 1 → compare_rows r t ≤ 1
+rows_through r s t h k = rw ((rows_orders r s).4 t h k) (product_small _ _ h k)
+
+pub rows_less_through : (r s t : List Value)
+    → compare_rows r s ≡ 0 → compare_rows s t ≤ 1 → compare_rows r t ≡ 0
+rows_less_through r s t h k = rw ((rows_orders r s).4 t omega k, h) omega

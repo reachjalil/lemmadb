@@ -1,0 +1,86 @@
+-- Probing a sorted right side finds what the nested loop finds.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.specs use
+    Each, Sorted, ahead, cell, edge, has_value, insert, is_null, joined, pairs, select, sort
+from Rattle.lemma_exec.specs.Lemmas.Comparing use compare-flip, compare-level, compare-refl, compare-same
+from Rattle.lemma_exec.specs.Lemmas.TopK use each-at
+from Rattle.lemma_row.specs use compare
+from Rattle.lemma_row.types use Value
+from native.List use drop, get_elem?, length
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ (lcol rcol : ℕ) (l : List Value) where
+  abbrev Row : Type 0
+  Row = List Value
+
+  -- NULL joins with nothing, NULL included.
+  pub pairs-null : (rs : List Row) → is_null (cell lcol l) ≡ true → pairs lcol rcol l rs ≡ []
+  pairs-null [] _ = refl
+  pairs-null (r ∷ rs) absent = grind (pairs-null rs absent)
+
+  -- So the right side can be left without its NULLs,
+  pub pairs-live : (rs : List Row) → pairs lcol rcol l (select (has_value rcol) rs) ≡ pairs lcol rcol l rs
+  pairs-live [] = refl
+  pairs-live (r ∷ rs) = grind (pairs-live rs)
+
+  -- and be sorted, since a stable sort keeps equal keys in their order.
+  pairs-insert : (r : Row) (rs : List Row)
+      → pairs lcol rcol l (insert (ahead rcol false) r rs) ≡ pairs lcol rcol l (r ∷ rs)
+  pairs-insert r [] = refl
+  pairs-insert r (s ∷ rs) =
+      grind (pairs-insert r rs, compare-same (cell rcol r) (cell lcol l), compare-same (cell rcol s) (cell lcol l),
+          compare-refl (cell lcol l))
+
+  pub pairs-sort : (rs : List Row) → pairs lcol rcol l (sort (ahead rcol false) rs) ≡ pairs lcol rcol l rs
+  pairs-sort [] = refl
+  pairs-sort (r ∷ rs) = pairs-insert r (sort (ahead rcol false) rs) ∙ grind (pairs-sort rs)
+
+  -- Nothing in front of the edge joins.
+  pub pairs-edge : (rs : List Row)
+      → pairs lcol rcol l (drop (edge rcol (cell lcol l) rs) rs) ≡ pairs lcol rcol l rs
+  pairs-edge [] = refl
+  pairs-edge (r ∷ rs) = grind (pairs-edge rs)
+
+  -- Nothing behind a greater key does.
+  pairs-past : (r : Row) (rs : List Row) → Each (λ s. ahead rcol false s r ≡ false) rs
+      → compare (cell rcol r) (cell lcol l) ≡ 2 → pairs lcol rcol l rs ≡ []
+  pairs-past r [] _ _ = refl
+  pairs-past r (s ∷ rs) behind past =
+      grind (pairs-past r rs behind.1 past, behind.0, compare-flip (cell rcol r) (cell lcol l),
+          compare-same (cell rcol s) (cell lcol l))
+
+  pub pairs-stop : (r : Row) (rs : List Row) → Sorted (ahead rcol false) (r ∷ rs)
+      → compare (cell rcol r) (cell lcol l) ≡ 2 → pairs lcol rcol l (r ∷ rs) ≡ []
+  pairs-stop r rs in_order past = grind (pairs-past r rs in_order.0 past)
+
+-- The whole join: it may probe the right side's rows that have a value, sorted.
+pub joined-sorted : (lcol rcol : ℕ) (ls rs : List (List Value))
+    → joined lcol rcol ls (sort (ahead rcol false) (select (has_value rcol) rs)) ≡ joined lcol rcol ls rs
+joined-sorted lcol rcol [] rs = refl
+joined-sorted lcol rcol (l ∷ ls) rs =
+    let one = pairs-sort lcol rcol l (select (has_value rcol) rs) ∙ pairs-live lcol rcol l rs in
+    let more = joined-sorted lcol rcol ls rs in
+    λ i. one i ++ more i
+
+pub edge-length : (column : ℕ) (key : Value) (rows : List (List Value)) → edge column key rows ≤ length rows
+edge-length column key [] = omega
+edge-length column key (row ∷ rows) = grind (edge-length column key rows)
+
+-- What a binary search learns from the row at `i`.
+pub edge-high : (column : ℕ) (key : Value) (rows : List (List Value)) (i : ℕ) {row : List Value}
+    → get_elem? rows i ≡ some row → 1 ≤ compare (cell column row) key → edge column key rows ≤ i
+edge-high column key [] i found more = grind
+edge-high column key (_ ∷ rows) zero found more = grind
+edge-high column key (_ ∷ rows) (suc i) found more = grind (edge-high column key rows i found more)
+
+pub edge-low : (column : ℕ) (key : Value) (rows : List (List Value)) (i : ℕ) {row : List Value}
+    → Sorted (ahead column false) rows → get_elem? rows i ≡ some row
+    → compare (cell column row) key ≡ 0 → i < edge column key rows
+edge-low column key [] i _ found less = grind
+edge-low column key (_ ∷ rows) zero _ found less = grind
+edge-low column key (r ∷ rows) (suc i) {row} in_order found less =
+    grind (edge-low column key rows i in_order.1 found less, each-at rows i in_order.0 found,
+        compare-level (cell column row) (cell column r) key)

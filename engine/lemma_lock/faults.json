@@ -1,0 +1,149 @@
+[
+  {
+    "name": "SHARE conflicts with itself",
+    "file": "src/lib.rt",
+    "old": " && !(a == 5 && b == 5)\n",
+    "new": "\n",
+    "breaks": "conflicts"
+  },
+  {
+    "name": "ACCESS SHARE conflicts with EXCLUSIVE",
+    "file": "src/lib.rt",
+    "old": "        1 => 8,",
+    "new": "        1 => 7,",
+    "breaks": "conflicts"
+  },
+  {
+    "name": "two SHARE UPDATE EXCLUSIVE locks are let in",
+    "file": "src/lib.rt",
+    "old": "        4 => 4,",
+    "new": "        4 => 5,",
+    "breaks": "conflicts"
+  },
+  {
+    "name": "an unknown mode conflicts with nothing",
+    "file": "src/lib.rt",
+    "old": "b < 1 || b > 8 {\n        return true;",
+    "new": "b < 1 || b > 8 {\n        return false;",
+    "breaks": "conflicts"
+  },
+  {
+    "name": "an owner blocks itself",
+    "file": "src/lib.rt",
+    "old": "held.owner != owner && held.object == object && conflicts",
+    "new": "held.object == object && conflicts",
+    "breaks": "blocker"
+  },
+  {
+    "name": "locks on other objects block",
+    "file": "src/lib.rt",
+    "old": "held.owner != owner && held.object == object && conflicts",
+    "new": "held.owner != owner && conflicts",
+    "breaks": "blocker"
+  },
+  {
+    "name": "the caller is named as the blocker",
+    "file": "src/lib.rt",
+    "old": "            return Some(held.owner);",
+    "new": "            return Some(owner);",
+    "breaks": "blocker"
+  },
+  {
+    "name": "every request is granted",
+    "file": "src/lib.rt",
+    "old": "            return Some(held.owner);",
+    "new": "            return None;",
+    "breaks": "blocker"
+  },
+  {
+    "name": "a lock is recorded twice",
+    "file": "src/lib.rt",
+    "old": "    if !holds(table, owner, object, mode) {\n        table.push(Held { owner, object, mode });\n    }",
+    "new": "    table.push(Held { owner, object, mode });",
+    "breaks": "try_lock"
+  },
+  {
+    "name": "a second mode is not recorded",
+    "file": "src/lib.rt",
+    "old": "held.owner == owner && held.object == object && held.mode == mode",
+    "new": "held.owner == owner && held.object == object",
+    "breaks": "holds"
+  },
+  {
+    "name": "a blocked request is recorded",
+    "file": "src/lib.rt",
+    "old": "        return Some(other);",
+    "new": "        table.push(Held { owner, object, mode });\n        return Some(other);",
+    "breaks": "try_lock"
+  },
+  {
+    "name": "a granted lock is not recorded",
+    "file": "src/lib.rt",
+    "old": "        table.push(Held { owner, object, mode });\n",
+    "new": "",
+    "breaks": "try_lock"
+  },
+  {
+    "name": "a release drops the others",
+    "file": "src/lib.rt",
+    "old": "        if held.owner != owner {\n            kept",
+    "new": "        if held.owner == owner {\n            kept",
+    "breaks": "without"
+  },
+  {
+    "name": "a release turns the order around",
+    "file": "src/lib.rt",
+    "old": "kept.push(held)",
+    "new": "kept.insert(0, held)",
+    "breaks": "without"
+  },
+  {
+    "name": "a release does nothing",
+    "file": "src/lib.rt",
+    "old": "    *table = without(table, owner);",
+    "new": "    let _ = without(table, owner);",
+    "breaks": "release_all"
+  },
+  {
+    "name": "any wait is a deadlock",
+    "file": "src/lib.rt",
+    "old": "    has(start, &reached)\n",
+    "new": "    has(start, &reached) || reached.len() > 0\n",
+    "breaks": "deadlock"
+  },
+  {
+    "name": "there is never a deadlock",
+    "file": "src/lib.rt",
+    "old": "    has(start, &reached)\n",
+    "new": "    has(start, &reached) && false\n",
+    "breaks": "deadlock"
+  },
+  {
+    "name": "one pass is thought enough",
+    "file": "src/lib.rt",
+    "old": "    let mut left = waits.len();",
+    "new": "    let mut left = if waits.len() > 0 { 1 } else { 0 };",
+    "breaks": "reach"
+  },
+  {
+    "name": "half the passes are thought enough",
+    "file": "src/lib.rt",
+    "old": "    let mut left = waits.len();",
+    "new": "    let mut left = waits.len() / 2;",
+    "breaks": "reach"
+  },
+  {
+    "name": "waits from other ids are followed",
+    "file": "src/lib.rt",
+    "old": "    if waiter != start && !has(waiter, reached) {\n        return false;\n    }\n",
+    "new": "",
+    "breaks": "leads"
+  },
+  {
+    "name": "only the start's own waits are followed",
+    "file": "src/lib.rt",
+    "old": "    if waiter != start && !has(waiter, reached) {",
+    "new": "    if waiter != start {",
+    "breaks": "leads"
+  }
+]

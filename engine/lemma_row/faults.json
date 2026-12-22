@@ -1,0 +1,107 @@
+[
+  {
+    "name": "copy_flips_flag",
+    "file": "src/lib.rt",
+    "old": "Value::Flag(b) => Value::Flag(*b),",
+    "new": "Value::Flag(b) => Value::Flag(!*b),",
+    "breaks": "A copy equals its value."
+  },
+  {
+    "name": "less_and_greater_swapped_in_text",
+    "file": "src/lib.rt",
+    "old": "        if a[i] < b[i] {\n            return 0;",
+    "new": "        if a[i] < b[i] {\n            return 2;",
+    "breaks": "The first byte that differs decides."
+  },
+  {
+    "name": "null_sorts_first",
+    "file": "src/lib.rt",
+    "old": "Value::Null => 3,",
+    "new": "Value::Null => 0,",
+    "breaks": "NULL is greater than every value."
+  },
+  {
+    "name": "rows_stop_at_first_column",
+    "file": "src/lib.rt",
+    "old": "        if order != 1 {\n            return order;\n        }",
+    "new": "        return order;",
+    "breaks": "Later columns decide when the first ones are equal."
+  },
+  {
+    "name": "ends_not_compared",
+    "file": "src/lib.rt",
+    "old": "            return order;\n        }\n        i += 1;\n    }\n    compare_numbers(a.len(), b.len())",
+    "new": "            return order;\n        }\n        i += 1;\n    }\n    1",
+    "breaks": "A row that ends first is less."
+  },
+  {
+    "name": "too_wide_by_one",
+    "file": "src/lib.rt",
+    "old": "if row.len() >= TOO_WIDE ||",
+    "new": "if row.len() > TOO_WIDE ||",
+    "breaks": "The column count fits in two bytes."
+  },
+  {
+    "name": "mask_reversed",
+    "file": "src/lib.rt",
+    "old": "        i -= 1;\n        mask = 2 * mask + null_bit(&columns[i]);",
+    "new": "        mask = 2 * mask + null_bit(&columns[columns.len() - i]);\n        i -= 1;",
+    "breaks": "The first column is the lowest bit of the mask."
+  },
+  {
+    "name": "integer_big_endian",
+    "file": "src/lib.rt",
+    "old": "out.extend_from_slice(&x.to_le_bytes());",
+    "new": "out.extend_from_slice(&x.to_be_bytes());",
+    "breaks": "An integer has its lowest byte first."
+  },
+  {
+    "name": "length_digit_at_128",
+    "file": "src/lib.rt",
+    "old": "if more == 0 || count < 128 {",
+    "new": "if more == 0 || count <= 128 {",
+    "breaks": "A length of 128 takes two digits."
+  },
+  {
+    "name": "version_ignored",
+    "file": "src/lib.rt",
+    "old": "if *version != VERSION {",
+    "new": "if *version == 0 {",
+    "breaks": "Only version 1 is read."
+  },
+  {
+    "name": "trailing_bytes_accepted",
+    "file": "src/lib.rt",
+    "old": "if input.len() > 0 || !is_clear_from(mask, columns) {",
+    "new": "if !is_clear_from(mask, columns) {",
+    "breaks": "Every byte of a row is read."
+  },
+  {
+    "name": "padding_bits_accepted",
+    "file": "src/lib.rt",
+    "old": "if input.len() > 0 || !is_clear_from(mask, columns) {",
+    "new": "if input.len() > 0 {",
+    "breaks": "The bits after the last column are 0."
+  },
+  {
+    "name": "any_flag_byte_accepted",
+    "file": "src/lib.rt",
+    "old": "if *byte > 1 {",
+    "new": "if *byte > 2 {",
+    "breaks": "A boolean is 0 or 1."
+  },
+  {
+    "name": "long_length_accepted",
+    "file": "src/lib.rt",
+    "old": "if high == 0 { None } else { Some(low - 128 + 128 * high) }",
+    "new": "Some(low - 128 + 128 * high)",
+    "breaks": "A length has one spelling."
+  },
+  {
+    "name": "text_past_end",
+    "file": "src/lib.rt",
+    "old": "if count > bytes.len() {",
+    "new": "if count > bytes.len() + 1 {",
+    "breaks": "A text ends inside the input."
+  }
+]

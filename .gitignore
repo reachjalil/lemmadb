@@ -1,0 +1,10 @@
+/target
+.local/
+__pycache__/
+*.pyc
+node_modules/
+.astro/
+/site/dist/
+.DS_Store
+.cloudflare/
+.wrangler/

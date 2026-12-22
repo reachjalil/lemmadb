@@ -1,0 +1,11 @@
+[package]
+name = "lemmadb-core"
+description = "The LemmaDB engine as Rust, generated from its Rattle source"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]

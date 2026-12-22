@@ -1,0 +1,142 @@
+[
+  {
+    "name": "null_equals_null",
+    "file": "src/lib.rt",
+    "old": "    if op > 5 || is_null(a) || !same_type(a, b) {",
+    "new": "    if op > 5 || !same_type(a, b) {",
+    "breaks": "A comparison with NULL is unknown."
+  },
+  {
+    "name": "types_mixed",
+    "file": "src/lib.rt",
+    "old": "    if op > 5 || is_null(a) || !same_type(a, b) {",
+    "new": "    if op > 5 || is_null(a) || is_null(b) {",
+    "breaks": "A comparison of two types is unknown."
+  },
+  {
+    "name": "unknown_and_false_is_unknown",
+    "file": "src/lib.rt",
+    "old": "            if b == 0 {\n                0\n            } else if a == 1 && b == 1 {",
+    "new": "            if b == 0 && a == 1 {\n                0\n            } else if a == 1 && b == 1 {",
+    "breaks": "AND is false if either side is."
+  },
+  {
+    "name": "not_unknown_is_true",
+    "file": "src/lib.rt",
+    "old": "            if a == 0 {\n                1\n            } else if a == 1 {",
+    "new": "            if a != 1 {\n                1\n            } else if a == 1 {",
+    "breaks": "NOT of unknown is unknown."
+  },
+  {
+    "name": "where_keeps_unknown",
+    "file": "src/lib.rt",
+    "old": "        if eval(pred, &row) == 1 {",
+    "new": "        if eval(pred, &row) != 0 {",
+    "breaks": "WHERE keeps only the rows of which the predicate is true."
+  },
+  {
+    "name": "nulls_last_if_descending",
+    "file": "src/lib.rt",
+    "old": "    if desc { way == 2 } else { way == 0 }",
+    "new": "    if desc && !is_null(x) && !is_null(y) { way == 2 } else { way == 0 }",
+    "breaks": "NULLs come first in descending order."
+  },
+  {
+    "name": "insertion_before_equals",
+    "file": "src/lib.rt",
+    "old": "        if before(row, &sorted[middle], column, desc) {\n            high = middle;\n        } else {\n            low = middle + 1;\n        }",
+    "new": "        if before(&sorted[middle], row, column, desc) {\n            low = middle + 1;\n        } else {\n            high = middle;\n        }",
+    "breaks": "A row goes behind its equals, so the sort is stable."
+  },
+  {
+    "name": "merge_takes_right_first",
+    "file": "src/lib.rt",
+    "old": "        let is_right = before(&rights.as_slice()[0], &lefts.as_slice()[0], column, desc);",
+    "new": "        let is_right = !before(&lefts.as_slice()[0], &rights.as_slice()[0], column, desc);",
+    "breaks": "Among equals the left row is first, so the sort is stable."
+  },
+  {
+    "name": "merge_drops_the_rest",
+    "file": "src/lib.rt",
+    "old": "    for b in rights {\n        merged.push(b);\n    }\n",
+    "new": "    drop(rights);\n",
+    "breaks": "A merge has every row of both lists."
+  },
+  {
+    "name": "top_narrow_forgets_to_pop",
+    "file": "src/lib.rt",
+    "old": "            if best.len() > k {\n                best.pop();\n            }\n",
+    "new": "",
+    "breaks": "LIMIT returns no more than k rows."
+  },
+  {
+    "name": "top_narrow_compares_with_the_first",
+    "file": "src/lib.rt",
+    "old": "        if best.len() < k || before(&row, &best[k - 1], column, desc) {\n            enter(",
+    "new": "        if best.len() < k || before(&row, &best[0], column, desc) {\n            enter(",
+    "breaks": "A row that comes before the last one held enters."
+  },
+  {
+    "name": "top_wide_loses_the_last_batch",
+    "file": "src/lib.rt",
+    "old": "    first_of(best, fresh, column, desc, k)\n}",
+    "new": "    best\n}",
+    "breaks": "The rows that wait for a full batch count too."
+  },
+  {
+    "name": "probe_stops_at_the_first_match",
+    "file": "src/lib.rt",
+    "old": "            out.push(glue(l, &right[i]));\n        }\n        i += 1;",
+    "new": "            out.push(glue(l, &right[i]));\n            return;\n        }\n        i += 1;",
+    "breaks": "The join returns each pair."
+  },
+  {
+    "name": "search_skips_an_equal_row",
+    "file": "src/lib.rt",
+    "old": "        if against(&right[middle], column, key) == 0 {",
+    "new": "        if against(&right[middle], column, key) <= 1 {",
+    "breaks": "The search finds the first row that is not less."
+  },
+  {
+    "name": "join_sorts_the_wrong_way",
+    "file": "src/lib.rt",
+    "old": "sort_by(with_value(right, rcol), rcol, false)",
+    "new": "sort_by(with_value(right, rcol), rcol, true)",
+    "breaks": "The probe needs the right rows in ascending order."
+  },
+  {
+    "name": "scan_joins_null",
+    "file": "src/lib.rt",
+    "old": "    if lcol >= l.len() || is_null(&l[lcol]) {\n        return;\n    }\n    for r in right {",
+    "new": "    if lcol >= l.len() {\n        return;\n    }\n    for r in right {",
+    "breaks": "NULL joins nothing."
+  },
+  {
+    "name": "sum_overflows_at_max",
+    "file": "src/lib.rt",
+    "old": "total > i64::MAX as i128 {",
+    "new": "total >= i64::MAX as i128 {",
+    "breaks": "A sum of the greatest i64 fits."
+  },
+  {
+    "name": "sum_of_nothing_is_zero",
+    "file": "src/lib.rt",
+    "old": "    (count, if any { Some(total as i64) } else { None }, false)",
+    "new": "    (count, if any || count == 0 { Some(total as i64) } else { None }, false)",
+    "breaks": "The sum of no integers is None."
+  },
+  {
+    "name": "count_skips_text",
+    "file": "src/lib.rt",
+    "old": "                _ => count += 1,",
+    "new": "                _ => {}",
+    "breaks": "The count has every value that is not NULL."
+  },
+  {
+    "name": "max_is_null",
+    "file": "src/lib.rt",
+    "old": "            if is_null(high) || compare(value, high) == 2 {",
+    "new": "            if compare(value, high) == 2 {",
+    "breaks": "The greatest value is NULL only if there is no other."
+  }
+]

@@ -1,0 +1,816 @@
+// Generated from engine/lemma_core/src/lib.rt by engine/tools/generate.py. Change it there.
+
+//! Tables, transactions, indexes, a log and recovery, composed from the other crates.
+//!
+//! It is one process's engine, called by one thread. A call that has to wait returns the
+//! transaction in its way, and the caller asks again once that one has ended.
+
+pub mod heap;
+pub mod ops;
+pub mod plan;
+
+use crate::lemma_index::Index;
+use crate::lemma_key::encode_key;
+use crate::lemma_lock::{Held, deadlock, release_all, try_lock};
+use crate::lemma_mvcc::{ABORTED, COMMITTED, RUNNING, Snapshot, horizon, removable};
+use crate::lemma_row::{Value, check_row, copy_row, copy_value};
+use crate::lemma_wal::append_frame;
+use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version};
+use ops::{Op, decode_ops, encode_ops};
+
+/// ROW EXCLUSIVE, which every write takes on its table.
+const WRITING: u8 = 3;
+/// SHARE, which building an index takes. It lets reads go on and stops writes.
+const BUILDING: u8 = 5;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Outcome {
+    Done,
+    /// The new row's id.
+    Row(u64),
+    /// Another transaction is in the way. Ask again once it has ended.
+    Blocked(u64),
+    /// Waiting would never end. The transaction has been rolled back.
+    Deadlock,
+    /// PostgreSQL's "could not serialize access due to concurrent update". Rolled back.
+    Conflict,
+    /// A unique index has the key. Rolled back.
+    Duplicate,
+    /// No such row is visible.
+    Missing,
+    /// The transaction isn't running, or has failed and has to be ended.
+    NoTransaction,
+    /// COMMIT of a failed transaction.
+    RolledBack,
+    BadInput,
+}
+
+struct Keyed {
+    columns: Vec<usize>,
+    unique: bool,
+    tree: Index,
+}
+
+struct Table {
+    columns: usize,
+    next_id: u64,
+    records: Vec<Record>,
+    indexes: Vec<Keyed>,
+    // So a row is found by binary search.
+
+    // Every `Index` is sorted, but its model doesn't say so by itself.
+
+    // So an index scan misses nothing. An index is changed before the rows are, which keeps this true.
+
+    // So the order of keys is the order of values, and a query may stop early in an index.
+}
+
+struct Active {
+    xid: u64,
+    repeatable: bool,
+    failed: bool,
+    snapshot: Snapshot,
+    ops: Vec<Op>,
+}
+
+pub struct Db {
+    tables: Vec<Table>,
+    status: Vec<u8>,
+    active: Vec<Active>,
+    locks: Vec<Held>,
+    waits: Vec<(u64, u64)>,
+    log: Vec<u8>,
+    frames: u64,
+}
+
+// ---- Keys
+
+/// The index's columns of a row. A column that the row lacks reads as NULL.
+fn project(row: &[Value], columns: &[usize]) -> Vec<Value> {
+    let mut key = Vec::new();
+    for i in 0..columns.len() {
+        if columns[i] < row.len() {
+            key.push(copy_value(&row[columns[i]]));
+        } else {
+            key.push(Value::Null);
+        }
+    }
+    key
+}
+
+fn has_null(key: &[Value]) -> bool {
+    for i in 0..key.len() {
+        if let Value::Null = &key[i] {
+            return true;
+        }
+    }
+    false
+}
+
+fn key_bytes(key: &[Value]) -> Vec<u8> {
+    let mut ascending = Vec::new();
+    for _i in 0..key.len() {
+        ascending.push(false);
+    }
+    match encode_key(key, &ascending) {
+        Some(bytes) => bytes,
+        None => Vec::new(),
+    }
+}
+
+/// The ids with exactly this key, in order. Nothing sorts between a key and the key with a zero byte.
+fn ids_with(tree: &Index, key: &[u8]) -> Vec<u64> {
+    let mut after = Vec::new();
+    after.extend_from_slice(key);
+    after.push(0);
+    tree.range(key, Some(&after), tree.len())
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    true
+}
+
+// ---- One table
+
+/// Whether a row may be stored under every unique index of its table.
+fn unique_allows(status: &[u8], own: u64, table: &Table, id: Option<u64>, row: &[Value]) -> Verdict {
+    'indexes: for i in 0..table.indexes.len() {
+        let keyed = &table.indexes[i];
+        let key = project(row, &keyed.columns);
+        if keyed.unique && !has_null(&key) {
+            let verdict = key_allows(status, own, table, id, &keyed.columns, &keyed.tree, &key_bytes(&key));
+            if let Verdict::Free = verdict {
+            } else {
+                return verdict;
+            }
+        }
+    }
+    Verdict::Free
+}
+
+fn key_allows(
+    status: &[u8],
+    own: u64,
+    table: &Table,
+    id: Option<u64>,
+    columns: &[usize],
+    tree: &Index,
+    key: &[u8],
+) -> Verdict {
+    let ids = ids_with(tree, key);
+    'ids: for i in 0..ids.len() {
+        let own_row = match id {
+            Some(it) => it == ids[i],
+            None => false,
+        };
+        if !own_row {
+            if let Some(at) = find(&table.records, ids[i]) {
+                let verdict = record_holds(status, own, &table.records[at].versions, columns, key);
+                if let Verdict::Free = verdict {
+                } else {
+                    return verdict;
+                }
+            }
+        }
+    }
+    Verdict::Free
+}
+
+fn record_holds(status: &[u8], own: u64, versions: &[Version], columns: &[usize], key: &[u8]) -> Verdict {
+    'versions: for i in 0..versions.len() {
+        if same_bytes(&key_bytes(&project(&versions[i].row, columns)), key) {
+            let verdict = holds_key(status, own, &versions[i]);
+            if let Verdict::Free = verdict {
+            } else {
+                return verdict;
+            }
+        }
+    }
+    Verdict::Free
+}
+
+fn index_row(indexes: &mut Vec<Keyed>, id: u64, row: &[Value]) {
+    for i in 0..indexes.len() {
+        let key = key_bytes(&project(row, &indexes[i].columns));
+        let _is_new = indexes[i].tree.insert(key, id);
+    }
+}
+
+/// Drops the entry of a key that no remaining version of the row has.
+fn unindex_row(indexes: &mut Vec<Keyed>, id: u64, gone: &[Value], left: &[Version]) {
+    for i in 0..indexes.len() {
+        let key = key_bytes(&project(gone, &indexes[i].columns));
+        if !any_with_key(left, &indexes[i].columns, &key) {
+            let _was_there = indexes[i].tree.remove(&key, id);
+        }
+    }
+}
+
+fn any_with_key(versions: &[Version], columns: &[usize], key: &[u8]) -> bool {
+    for i in 0..versions.len() {
+        if same_bytes(&key_bytes(&project(&versions[i].row, columns)), key) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Removes what no transaction can see any more, and gives how many versions went.
+fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut Vec<Keyed>) -> usize {
+    let mut gone = 0;
+    let mut i = 0;
+    'versions: while i < chain.versions.len() {
+        let version = &chain.versions[i];
+        if removable(status, horizon, version.xmin, version.xmax) {
+            let version = chain.versions.remove(i);
+            unindex_row(indexes, chain.id, &version.row, &chain.versions);
+            gone += 1;
+        } else {
+            i += 1;
+        }
+    }
+    gone
+}
+
+fn add_counts(a: usize, b: usize) -> usize {
+    if a > usize::MAX - b {
+        // No heap has room for this many versions. Asking for it stops the program, as `Vec` does.
+        let mut room: Vec<u8> = Vec::new();
+        room.reserve(usize::MAX);
+    }
+    a + b
+}
+
+// ---- Transactions
+
+fn active_at(active: &[Active], xid: u64) -> Option<usize> {
+    for i in 0..active.len() {
+        if active[i].xid == xid {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The transactions that are running, which a new snapshot has to leave out.
+fn running(active: &[Active]) -> Vec<u64> {
+    let mut xids = Vec::new();
+    for i in 0..active.len() {
+        if !active[i].failed {
+            xids.push(active[i].xid);
+        }
+    }
+    xids
+}
+
+fn copy_xids(xids: &[u64]) -> Vec<u64> {
+    let mut copy = Vec::new();
+    copy.extend_from_slice(xids);
+    copy
+}
+
+fn forget_waits(waits: &mut Vec<(u64, u64)>, xid: u64) {
+    let mut i = 0;
+    while i < waits.len() {
+        if waits[i].0 == xid {
+            waits.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+impl Db {
+    pub fn new() -> Db {
+        let mut status = Vec::new();
+        status.push(ABORTED);
+        Db {
+            tables: Vec::new(),
+            status,
+            active: Vec::new(),
+            locks: Vec::new(),
+            waits: Vec::new(),
+            log: Vec::new(),
+            frames: 0,
+        }
+    }
+
+    pub fn log(&self) -> &[u8] {
+        &self.log
+    }
+
+    fn fresh_snapshot(&self, xid: u64) -> Snapshot {
+        Snapshot {
+            own: xid,
+            next: self.status.len() as u64,
+            running: running(&self.active),
+        }
+    }
+
+    /// What a statement of this transaction sees. READ COMMITTED looks again for each one.
+    fn snapshot_of(&self, at: usize) -> Snapshot {
+        if at >= self.active.len() {
+            return self.fresh_snapshot(0);
+        }
+        let mine = &self.active[at];
+        if !mine.repeatable {
+            return self.fresh_snapshot(mine.xid);
+        }
+        Snapshot {
+            own: mine.xid,
+            next: mine.snapshot.next,
+            running: copy_xids(&mine.snapshot.running),
+        }
+    }
+
+    /// Starts a transaction, as REPEATABLE READ or as READ COMMITTED.
+    pub fn begin(&mut self, repeatable: bool) -> u64 {
+        let xid = self.status.len() as u64;
+        let mut snapshot = self.fresh_snapshot(xid);
+        snapshot.next = xid;
+        self.status.push(RUNNING);
+        self.active.push(Active {
+            xid,
+            repeatable,
+            failed: false,
+            snapshot,
+            ops: Vec::new(),
+        });
+        xid
+    }
+
+    /// Ends the effects of a transaction at once, as PostgreSQL does at an error.
+    fn undo(&mut self, xid: u64) {
+        if xid < self.status.len() as u64 {
+            self.status[xid as usize] = ABORTED;
+        }
+        release_all(&mut self.locks, xid);
+        forget_waits(&mut self.waits, xid);
+    }
+
+    fn fail(&mut self, at: usize, outcome: Outcome) -> Outcome {
+        if at < self.active.len() {
+            let xid = self.active[at].xid;
+            self.active[at].failed = true;
+            self.active[at].ops = Vec::new();
+            self.undo(xid);
+        }
+        outcome
+    }
+
+    /// Records the wait, or finds that it would never end.
+    fn wait(&mut self, at: usize, xid: u64, holder: u64) -> Outcome {
+        self.waits.push((xid, holder));
+        if deadlock(&self.waits, xid) {
+            return self.fail(at, Outcome::Deadlock);
+        }
+        Outcome::Blocked(holder)
+    }
+
+    /// The transaction's place, if it can go on with a write to this table. Its last wait is over.
+    fn writer(&mut self, xid: u64, table: usize) -> Result<usize, Outcome> {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Err(Outcome::NoTransaction);
+        };
+        if self.active[at].failed {
+            return Err(Outcome::NoTransaction);
+        }
+        if table >= self.tables.len() {
+            return Err(Outcome::BadInput);
+        }
+        forget_waits(&mut self.waits, xid);
+        match try_lock(&mut self.locks, xid, table as u64, WRITING) {
+            None => Ok(at),
+            Some(holder) => Err(self.wait(at, xid, holder)),
+        }
+    }
+
+    pub fn insert(&mut self, xid: u64, table: usize, row: Vec<Value>) -> Outcome {
+        let at = match self.writer(xid, table) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        if row.len() != self.tables[table].columns || self.tables[table].next_id == u64::MAX {
+            return Outcome::BadInput;
+        }
+        match unique_allows(&self.status, xid, &self.tables[table], None, &row) {
+            Verdict::Free => {}
+            Verdict::Wait(holder) => return self.wait(at, xid, holder),
+            Verdict::TooLate => return self.fail(at, Outcome::Duplicate),
+        }
+        check_row(&row);
+        let into = &mut self.tables[table];
+        let id = into.next_id;
+        into.next_id = id + 1;
+        index_row(&mut into.indexes, id, &row);
+        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
+        let mut versions = Vec::new();
+        versions.push(Version {
+            xmin: xid,
+            xmax: 0,
+            row,
+        });
+        into.records.push(Record { id, versions });
+        Outcome::Row(id)
+    }
+
+    /// The version of this row that the transaction may end, or why it can't.
+    fn target(&mut self, at: usize, xid: u64, table: usize, id: u64) -> Result<(usize, usize), Outcome> {
+        let snapshot = self.snapshot_of(at);
+        let Some(place) = find(&self.tables[table].records, id) else {
+            return Err(Outcome::Missing);
+        };
+        let versions = &self.tables[table].records[place].versions;
+        let Some(seen) = seen_version(&self.status, &snapshot, versions) else {
+            return Err(Outcome::Missing);
+        };
+        match may_end(&self.status, xid, versions[seen].xmax) {
+            Verdict::Free => Ok((place, seen)),
+            Verdict::Wait(holder) => Err(self.wait(at, xid, holder)),
+            Verdict::TooLate => Err(self.fail(at, Outcome::Conflict)),
+        }
+    }
+
+    pub fn update(&mut self, xid: u64, table: usize, id: u64, row: Vec<Value>) -> Outcome {
+        let at = match self.writer(xid, table) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        if row.len() != self.tables[table].columns {
+            return Outcome::BadInput;
+        }
+        let (place, seen) = match self.target(at, xid, table, id) {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+        match unique_allows(&self.status, xid, &self.tables[table], Some(id), &row) {
+            Verdict::Free => {}
+            Verdict::Wait(holder) => return self.wait(at, xid, holder),
+            Verdict::TooLate => return self.fail(at, Outcome::Duplicate),
+        }
+        check_row(&row);
+        let into = &mut self.tables[table];
+        index_row(&mut into.indexes, id, &row);
+        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
+        into.records[place].versions[seen].xmax = xid;
+        into.records[place].versions.push(Version {
+            xmin: xid,
+            xmax: 0,
+            row,
+        });
+        Outcome::Done
+    }
+
+    pub fn delete(&mut self, xid: u64, table: usize, id: u64) -> Outcome {
+        let at = match self.writer(xid, table) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        let (place, seen) = match self.target(at, xid, table, id) {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+        self.tables[table].records[place].versions[seen].xmax = xid;
+        self.active[at].ops.push(Op::Gone(table, id));
+        Outcome::Done
+    }
+
+    fn reader(&self, xid: u64, table: usize) -> Option<usize> {
+        let at = active_at(&self.active, xid)?;
+        if self.active[at].failed || table >= self.tables.len() {
+            None
+        } else {
+            Some(at)
+        }
+    }
+
+    /// Every row that the transaction sees, by id. `None` if it isn't running or there is no such table.
+    pub fn scan(&self, xid: u64, table: usize) -> Option<Vec<(u64, Vec<Value>)>> {
+        let at = self.reader(xid, table)?;
+        let snapshot = self.snapshot_of(at);
+        let records = &self.tables[table].records;
+        let mut rows = Vec::new();
+        'records: for i in 0..records.len() {
+            if let Some(seen) = seen_version(&self.status, &snapshot, &records[i].versions) {
+                rows.push((records[i].id, copy_row(&records[i].versions[seen].row)));
+            }
+        }
+        Some(rows)
+    }
+
+    /// The rows whose indexed columns equal `key`, found through the index. SQL's `=` never matches a NULL.
+    ///
+    /// The index has entries for versions that this transaction can't see, so each row is checked again.
+    pub fn index_scan(&self, xid: u64, table: usize, index: usize, key: &[Value]) -> Option<Vec<(u64, Vec<Value>)>> {
+        let at = self.reader(xid, table)?;
+        let from = &self.tables[table];
+        if index >= from.indexes.len() || from.indexes[index].columns.len() != key.len() {
+            return None;
+        }
+        let mut rows = Vec::new();
+        if has_null(key) {
+            return Some(rows);
+        }
+        let snapshot = self.snapshot_of(at);
+        let keyed = &from.indexes[index];
+        let bytes = key_bytes(key);
+        let ids = ids_with(&keyed.tree, &bytes);
+        'ids: for i in 0..ids.len() {
+            if let Some(place) = find(&from.records, ids[i]) {
+                let versions = &from.records[place].versions;
+                if let Some(seen) = seen_version(&self.status, &snapshot, versions) {
+                    if same_bytes(&key_bytes(&project(&versions[seen].row, &keyed.columns)), &bytes) {
+                        rows.push((ids[i], copy_row(&versions[seen].row)));
+                    }
+                }
+            }
+        }
+        Some(rows)
+    }
+
+    /// Writes the log first and makes the changes visible after, so what anyone saw can be recovered.
+    pub fn commit(&mut self, xid: u64) -> Outcome {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Outcome::NoTransaction;
+        };
+        if self.active[at].failed {
+            let _ended = self.active.remove(at);
+            return Outcome::RolledBack;
+        }
+        if self.active[at].ops.len() > 0 && !self.write_log(at) {
+            let _outcome = self.fail(at, Outcome::BadInput);
+            let _ended = self.active.remove(at);
+            return Outcome::RolledBack;
+        }
+        if xid < self.status.len() as u64 {
+            self.status[xid as usize] = COMMITTED;
+        }
+        release_all(&mut self.locks, xid);
+        forget_waits(&mut self.waits, xid);
+        let _ended = self.active.remove(at);
+        Outcome::Done
+    }
+
+    fn write_log(&mut self, at: usize) -> bool {
+        match encode_ops(&self.active[at].ops) {
+            Some(payload) => self.append(&payload),
+            None => false,
+        }
+    }
+
+    fn append(&mut self, payload: &[u8]) -> bool {
+        if self.frames == u64::MAX || !append_frame(&mut self.log, self.frames + 1, payload) {
+            return false;
+        }
+        self.frames += 1;
+        true
+    }
+
+    pub fn abort(&mut self, xid: u64) -> Outcome {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Outcome::NoTransaction;
+        };
+        self.undo(xid);
+        let _ended = self.active.remove(at);
+        Outcome::Done
+    }
+
+    /// Frees what no running or later transaction can see, and gives how many versions went.
+    pub fn vacuum(&mut self) -> usize {
+        let mut snapshots = Vec::new();
+        for i in 0..self.active.len() {
+            if !self.active[i].failed {
+                snapshots.push(self.snapshot_of(i));
+            }
+        }
+        let oldest = horizon(&snapshots, self.status.len() as u64);
+        let mut gone = 0;
+        'tables: for t in 0..self.tables.len() {
+            let table = &mut self.tables[t];
+            let mut i = 0;
+            'records: while i < table.records.len() {
+                let more = vacuum_record(&self.status, oldest, &mut table.records[i], &mut table.indexes);
+                gone = add_counts(gone, more);
+                if table.records[i].versions.len() == 0 {
+                    let _empty = table.records.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        gone
+    }
+
+    /// How many row versions are stored, dead ones too.
+    pub fn stored(&self) -> usize {
+        let mut count = 0;
+        for t in 0..self.tables.len() {
+            for i in 0..self.tables[t].records.len() {
+                count = add_counts(count, self.tables[t].records[i].versions.len());
+            }
+        }
+        count
+    }
+
+    // ---- Tables and indexes, which commit by themselves
+
+    pub fn create_table(&mut self, columns: usize) -> Option<usize> {
+        let mut ops = Vec::new();
+        ops.push(Op::AddTable(columns));
+        let payload = encode_ops(&ops)?;
+        if !self.append(&payload) {
+            return None;
+        }
+        self.tables.push(Table {
+            columns,
+            next_id: 1,
+            records: Vec::new(),
+            indexes: Vec::new(),
+        });
+        Some(self.tables.len() - 1)
+    }
+
+    /// Builds an index over every version, so older snapshots can use it too.
+    pub fn create_index(&mut self, table: usize, columns: Vec<usize>, unique: bool) -> Outcome {
+        if table >= self.tables.len() || columns.len() == 0 {
+            return Outcome::BadInput;
+        }
+        for i in 0..columns.len() {
+            if columns[i] >= self.tables[table].columns {
+                return Outcome::BadInput;
+            }
+        }
+        // No transaction owns this lock, so nothing is left to release.
+        match try_lock(&mut self.locks, 0, table as u64, BUILDING) {
+            None => release_all(&mut self.locks, 0),
+            Some(holder) => return Outcome::Blocked(holder),
+        }
+        let mut tree = Index::new();
+        let mut ops = Vec::new();
+        if unique && !fill_unique(&self.status, &self.tables[table].records, &columns, &mut tree) {
+            return Outcome::Duplicate;
+        }
+        fill(&self.tables[table].records, &columns, &mut tree);
+        let mut logged = Vec::new();
+        logged.extend_from_slice(&columns);
+        ops.push(Op::AddIndex(table, unique, logged));
+        match encode_ops(&ops) {
+            Some(payload) => {
+                if !self.append(&payload) {
+                    return Outcome::BadInput;
+                }
+            }
+            None => return Outcome::BadInput,
+        }
+        self.tables[table].indexes.push(Keyed { columns, unique, tree });
+        Outcome::Done
+    }
+
+    // ---- Recovery
+
+    /// The database that a log describes, and how much of the log is good.
+    ///
+    /// It keeps one version of each row, made by transaction 1, which stands for everyone before.
+    pub fn recover(log: &[u8]) -> (Db, usize) {
+        let (payloads, _good) = crate::lemma_wal::recover(log);
+        let mut db = Db::new();
+        db.status.push(COMMITTED);
+        'frames: for i in 0..payloads.len() {
+            let Some(ops) = decode_ops(&payloads[i]) else {
+                break 'frames;
+            };
+            if !can_apply_all(&db.tables, &ops) || !db.append(&payloads[i]) {
+                break 'frames;
+            }
+            'ops: for op in ops {
+                apply(&mut db.tables, op);
+            }
+        }
+        let good = db.log.len();
+        (db, good)
+    }
+}
+
+/// The live rows go in first, and two with one key are refused.
+fn fill_unique(status: &[u8], records: &[Record], columns: &[usize], tree: &mut Index) -> bool {
+    for i in 0..records.len() {
+        for j in 0..records[i].versions.len() {
+            let version = &records[i].versions[j];
+            let key = project(&version.row, columns);
+            if !has_null(&key) {
+                if let Verdict::TooLate = holds_key(status, 0, version) {
+                    let bytes = key_bytes(&key);
+                    let others = ids_with(tree, &bytes);
+                    if others.len() > 0 {
+                        return false;
+                    }
+                    let _is_new = tree.insert(bytes, records[i].id);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn fill(records: &[Record], columns: &[usize], tree: &mut Index) {
+    for i in 0..records.len() {
+        for j in 0..records[i].versions.len() {
+            let _is_new = tree.insert(key_bytes(&project(&records[i].versions[j].row, columns)), records[i].id);
+        }
+    }
+}
+
+// ---- Replay
+
+/// Whether each operation makes sense after those before it, so that a frame applies whole or not at all.
+fn can_apply_all(tables: &[Table], ops: &[Op]) -> bool {
+    // Only a table's own frame makes it, so the tables at the start are all that the others can name.
+    for i in 0..ops.len() {
+        if !can_apply(tables, &ops[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn can_apply(tables: &[Table], op: &Op) -> bool {
+    match op {
+        Op::AddTable(_columns) => true,
+        Op::AddIndex(table, _unique, columns) => {
+            if *table >= tables.len() {
+                return false;
+            }
+            for i in 0..columns.len() {
+                if columns[i] >= tables[*table].columns {
+                    return false;
+                }
+            }
+            true
+        }
+        Op::Put(table, id, row) => {
+            *table < tables.len() && row.len() == tables[*table].columns && *id > 0 && *id < u64::MAX
+        }
+        Op::Gone(table, _id) => *table < tables.len(),
+    }
+}
+
+/// Applies one operation. An index is built from the rows so far, and kept up from there.
+fn apply(tables: &mut Vec<Table>, op: Op) {
+    match op {
+        Op::AddTable(columns) => {
+            tables.push(Table {
+                columns,
+                next_id: 1,
+                records: Vec::new(),
+                indexes: Vec::new(),
+            });
+        }
+        Op::AddIndex(table, unique, columns) => {
+            if table < tables.len() {
+                let mut tree = Index::new();
+                fill(&tables[table].records, &columns, &mut tree);
+                tables[table].indexes.push(Keyed { columns, unique, tree });
+            }
+        }
+        Op::Put(table, id, row) => {
+            if table < tables.len() {
+                put_row(&mut tables[table], id, row);
+            }
+        }
+        Op::Gone(table, id) => {
+            if table < tables.len() {
+                drop_row(&mut tables[table], id);
+            }
+        }
+    }
+}
+
+fn drop_row(table: &mut Table, id: u64) {
+    if let Some(at) = find(&table.records, id) {
+        let gone = table.records.remove(at);
+        for i in 0..gone.versions.len() {
+            unindex_row(&mut table.indexes, id, &gone.versions[i].row, &[]);
+        }
+    }
+}
+
+fn put_row(table: &mut Table, id: u64, row: Vec<Value>) {
+    check_row(&row);
+    drop_row(table, id);
+    index_row(&mut table.indexes, id, &row);
+    let at = position(&table.records, id);
+    let mut versions = Vec::new();
+    versions.push(Version { xmin: 1, xmax: 0, row });
+    if table.next_id <= id && id < u64::MAX {
+        table.next_id = id + 1;
+    }
+    table.records.insert(at, Record { id, versions });
+}

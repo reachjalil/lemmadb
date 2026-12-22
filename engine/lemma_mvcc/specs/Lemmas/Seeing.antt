@@ -1,0 +1,141 @@
+-- What a snapshot sees never changes, and it is what had committed when it was taken.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.specs use Finished, Later, Taken, ended, has, seen, state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from native.Bool use eqb, ltb
+from native.List use get_or-set-ne, set
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ended_means : (snap : Snapshot) (xid : ℕ) → ended snap xid ≡ true
+    → (xid < snap.next) × (has xid snap.running ≡ false)
+ended_means snap xid is = (grind, grind)
+
+pub is_ended : (snap : Snapshot) (xid : ℕ) → xid < snap.next → has xid snap.running ≡ false
+    → ended snap xid ≡ true
+is_ended snap xid low absent = grind
+
+-- Two status lists that agree on what had ended before the snapshot look the same to it.
+pub stable : (a b : List ℕ) (snap : Snapshot)
+    → ((xid : ℕ) → ended snap xid ≡ true → state a xid ≡ state b xid)
+    → (xid : ℕ) → seen a snap xid ≡ seen b snap xid
+stable a b snap same xid = go (ended snap xid) refl
+  where
+    go : (e : Bool) → ended snap xid ≡ e → seen a snap xid ≡ seen b snap xid
+    go true is = rw (same xid is) refl
+    go false is = rw is refl
+
+pub stable_visible : (a b : List ℕ) (snap : Snapshot)
+    → ((xid : ℕ) → ended snap xid ≡ true → state a xid ≡ state b xid)
+    → (xmin xmax : ℕ) → visible a snap xmin xmax ≡ visible b snap xmin xmax
+stable_visible a b snap same xmin xmax =
+    rw (stable a b snap same xmin, stable a b snap same xmax) refl
+
+-- A transaction that the snapshot lists as running, or that began after it, may end in any way.
+pub finish : (status : List ℕ) (snap : Snapshot) (xid outcome : ℕ)
+    → (has xid snap.running ≡ true) ⊎ (snap.next ≤ xid)
+    → (other : ℕ) → seen (set status xid outcome) snap other ≡ seen status snap other
+finish status snap xid outcome unfinished = stable (set status xid outcome) status snap same
+  where
+    apart : (other : ℕ) → ended snap other ≡ true → xid ≢ other
+    apart other is e =
+        let means = ended_means snap other is in
+        elim unfinished [
+          inl listed ↦ false≢true (sym means.1 ∙ ap (λ x. has x snap.running) (sym e) ∙ listed)
+          | inr high ↦ omega (means.0, e)
+        ]
+    same : (other : ℕ) → ended snap other ≡ true → state (set status xid outcome) other ≡ state status other
+    same other is = get_or-set-ne status xid other outcome 0 (apart other is)
+
+-- Everything that had ended when the snapshot was taken had finished.
+pub ended_finished : (status : List ℕ) (next : ℕ) (snap : Snapshot) → Taken status next snap
+    → (xid : ℕ) → xid ≢ 0 → xid ≢ snap.own → ended snap xid ≡ true → Finished status xid
+ended_finished status next snap taken xid real other is =
+    let means = ended_means snap xid is in
+    taken.settled xid real other (omega (means.0, taken.bound)) means.1
+
+-- Time may pass after a snapshot is taken, and it still sees the same.
+pub never_changes : (status after : List ℕ) (next : ℕ) (snap : Snapshot) → Taken status next snap
+    → Later status after → (xid : ℕ) → seen after snap xid ≡ seen status snap xid
+never_changes status after next snap taken later xid = none_or (eqb xid 0) refl
+  where
+    others : eqb xid 0 ≡ false → eqb xid snap.own ≡ false → (e : Bool) → ended snap xid ≡ e
+        → seen after snap xid ≡ seen status snap xid
+    others real other true is =
+        rw (later xid (ended_finished status next snap taken xid grind grind is)) refl
+    others real other false is = rw is refl
+    own_or : eqb xid 0 ≡ false → (o : Bool) → eqb xid snap.own ≡ o
+        → seen after snap xid ≡ seen status snap xid
+    own_or _ true is = rw is refl
+    own_or real false is = others real is (ended snap xid) refl
+    none_or : (z : Bool) → eqb xid 0 ≡ z → seen after snap xid ≡ seen status snap xid
+    none_or true is = rw is refl
+    none_or false is = own_or is (eqb xid snap.own) refl
+
+-- What had committed is seen, however much later the snapshot is used.
+pub sees_committed : (status after : List ℕ) (next : ℕ) (snap : Snapshot) → Taken status next snap
+    → Later status after → (xid : ℕ) → xid ≢ 0 → xid < next → state status xid ≡ 1
+    → seen after snap xid ≡ true
+sees_committed status after next snap taken later xid real low committed =
+    go (has xid snap.running) refl
+  where
+    go : (h : Bool) → has xid snap.running ≡ h → seen after snap xid ≡ true
+    go true is = absurd (taken.waiting xid is (inl committed))
+    go false is =
+        let same : state after xid ≡ 1 = later xid (inl committed) ∙ committed in
+        let end : ended snap xid ≡ true = is_ended snap xid (omega (low, taken.bound)) is in
+        rw (end, same) grind
+
+-- Nothing else is seen but the snapshot's own changes, even if it commits later.
+pub sees_nothing_else : (status after : List ℕ) (next : ℕ) (snap : Snapshot) → Taken status next snap
+    → Later status after → (xid : ℕ) → xid ≢ snap.own → state status xid ≢ 1
+    → seen after snap xid ≡ false
+sees_nothing_else status after next snap taken later xid other uncommitted =
+    never_changes status after next snap taken later xid ∙ grind
+
+-- There is such a snapshot at every moment: list the started ids that have not finished.
+abbrev pub done : List ℕ → ℕ → Bool
+done status xid = eqb (state status xid) 1 || eqb (state status xid) 2
+
+abbrev pub unfinished : List ℕ → ℕ → List ℕ
+unfinished _ zero = []
+unfinished status (suc n) =
+    cond (eqb n 0 || done status n) (unfinished status n) (n ∷ unfinished status n)
+
+has_unfinished : (status : List ℕ) (n xid : ℕ)
+    → has xid (unfinished status n) ≡ (ltb xid n && not (eqb xid 0 || done status xid))
+has_unfinished status zero xid = grind
+has_unfinished status (suc n) xid =
+    step (has_unfinished status n xid) (eqb n 0 || done status n) refl (eqb xid n) refl
+  where
+    Now : Type 0
+    Now = has xid (unfinished status (suc n)) ≡ (ltb xid (suc n) && not (eqb xid 0 || done status xid))
+    step : has xid (unfinished status n) ≡ (ltb xid n && not (eqb xid 0 || done status xid))
+        → (b : Bool) → (eqb n 0 || done status n) ≡ b → (e : Bool) → eqb xid n ≡ e → Now
+    step before true b true e =
+        let same : xid ≡ n = grind in
+        rw b (before ∙ rw same (rw b grind))
+    step before true b false e = rw (b, before) grind
+    step before false b true e = let same : xid ≡ n = grind in rw (b, same, b) grind
+    step before false b false e = rw (b, e, before) grind
+
+pub can_take : (status : List ℕ) (next own : ℕ) → (own ≢ 0 → ¬ Finished status own)
+    → Taken status next (record { own = own; next = next; running = unfinished status next })
+can_take status next own live = record {
+  bound = refl;
+  live = live;
+  waiting = λ xid is finished.
+      let listed = sym (has_unfinished status next xid) ∙ is in
+      elim finished [ inl one ↦ grind | inr two ↦ grind ];
+  settled = λ xid real other low absent.
+      let unlisted = sym (has_unfinished status next xid) ∙ absent in
+      go xid real low unlisted (eqb (state status xid) 1) refl;
+}
+  where
+    go : (xid : ℕ) → xid ≢ 0 → xid < next
+        → (ltb xid next && not (eqb xid 0 || done status xid)) ≡ false
+        → (b : Bool) → eqb (state status xid) 1 ≡ b → Finished status xid
+    go xid real low is true b = inl grind
+    go xid real low is false b = inr grind

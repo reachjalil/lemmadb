@@ -1,0 +1,42 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_wal.crate.given use
+    crc32c_by_bits-given, eight_steps-given, recover-given, table-given, update-given
+from Rattle.lemma_wal.specs use ONES, crc_from, shifts
+from Rattle.lemma_wal.specs.Lemmas.Recovering use Progress
+from native.List use get_elem?, length
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub eight_steps {𝓁} : eight_steps-given {𝓁, _}
+eight_steps = record {
+  bits = λ now. shifts now.left now.crc ≡ shifts 8 now.start;
+  bits-measure = λ now. now.left;
+}
+
+abbrev pub table {𝓁} : table-given {𝓁, _}
+table = record {
+  fill = λ now. (now.i ≤ 256) × (length now.entries ≡ 256)
+      × ((j : ℕ) → j < now.i → get_elem? now.entries j ≡ some (shifts 8 j));
+  fill-measure = λ now. 256 - now.i;
+}
+
+-- What is left of the bytes gives, from here, what all of them give from the start.
+abbrev pub update {𝓁} : update-given {𝓁, _}
+update = record {
+  loop-byte = λ now. crc_from now.crc now.byte-iterator ≡ crc_from now.start now.bytes.now;
+}
+
+abbrev pub crc32c_by_bits {𝓁} : crc32c_by_bits-given {𝓁, _}
+crc32c_by_bits = record {
+  loop-byte = λ now. crc_from now.crc now.byte-iterator ≡ crc_from ONES now.bytes.now;
+}
+
+abbrev pub recover {𝓁} : recover-given {𝓁, _}
+recover = record {
+  frames = λ now. Progress now.log.now now.found now.at
+      × (now.lsn ≡ suc (length now.found)) × (now.at ≤ length now.log.now);
+  frames-measure = λ now. length now.log - now.at;
+}

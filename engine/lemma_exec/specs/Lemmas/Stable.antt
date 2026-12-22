@@ -1,0 +1,115 @@
+-- The plain sort gives a sorted, stable permutation of what it was given.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_exec.specs use Each, Sorted, insert, level, merge, place, select, sort
+from Rattle.lemma_exec.specs.Lemmas.Sorting use Order
+from native.List use take
+from std.Bool use Bool, cond, false, true
+from std.List use List, Perm, [], ◌∷◌
+use std.List.Perm
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- To show something of a `cond`, show it of each arm.
+pub split {κ} : {B : Type 0} (P : B → Type κ) (test : Bool) {x y : B}
+    → (test ≡ true → P x) → (test ≡ false → P y) → P (cond test x y)
+split P true first _ = first refl
+split P false _ second = second refl
+
+mod _ {A : Type 0} where
+  pub each-weaken : {P Q : A → Type 0} → ((x : A) → P x → Q x) → (xs : List A) → Each P xs → Each Q xs
+  each-weaken f [] _ = tt
+  each-weaken f (x ∷ xs) all = (f x all.0, each-weaken f xs all.1)
+
+  pub each-take : {P : A → Type 0} (k : ℕ) (xs : List A) → Each P xs → Each P (take k xs)
+  each-take zero _ _ = tt
+  each-take (suc k) [] _ = tt
+  each-take (suc k) (x ∷ xs) all = (all.0, each-take k xs all.1)
+
+  mod _ (before : A → A → Bool) where
+    each-insert : {P : A → Type 0} (x : A) (s : List A) → P x → Each P s → Each P (insert before x s)
+    each-insert x [] px _ = (px, tt)
+    each-insert {P} x (y ∷ ys) px all =
+        split (Each P) (before y x) (λ _. (all.0, each-insert x ys px all.1)) λ _. (px, all)
+
+    each-place : {P : A → Type 0} (x : A) (s : List A) → P x → Each P s → Each P (place before x s)
+    each-place x [] px _ = (px, tt)
+    each-place {P} x (y ∷ ys) px all =
+        split (Each P) (before x y) (λ _. (px, all)) λ _. (all.0, each-place x ys px all.1)
+
+    pub take-sorted : (k : ℕ) (s : List A) → Sorted before s → Sorted before (take k s)
+    take-sorted zero _ _ = tt
+    take-sorted (suc k) [] _ = tt
+    take-sorted (suc k) (x ∷ xs) in_order = (each-take k xs in_order.0, take-sorted k xs in_order.1)
+
+    insert-permutes : (x : A) (s : List A) → Perm (insert before x s) (x ∷ s)
+    insert-permutes x [] = Perm.refl (x ∷ [])
+    insert-permutes x (y ∷ ys) =
+        split (λ it. Perm it (x ∷ y ∷ ys)) (before y x)
+          (λ _. Perm.trans (Perm.cons y (insert-permutes x ys)) (Perm.swap x y ys))
+          λ _. Perm.refl (x ∷ y ∷ ys)
+
+    pub sort-permutes : (xs : List A) → Perm (sort before xs) xs
+    sort-permutes [] = Perm.refl []
+    sort-permutes (x ∷ xs) =
+        Perm.trans (insert-permutes x (sort before xs)) (Perm.cons x (sort-permutes xs))
+
+    mod _ (order : Order before) where
+      flipped : (a b : A) → before a b ≡ true → before b a ≡ false
+      flipped a b less = grind (order.chain a b a, order.apart a)
+
+      pub insert-sorted : (x : A) (s : List A) → Sorted before s → Sorted before (insert before x s)
+      insert-sorted x [] _ = (tt, tt)
+      insert-sorted x (y ∷ ys) in_order =
+          split (Sorted before) (before y x)
+            (λ less. (each-insert x ys (flipped y x less) in_order.0, insert-sorted x ys in_order.1))
+            λ least. ((least, each-weaken (λ z after. order.level z y x after least) ys in_order.0), in_order)
+
+      pub place-sorted : (x : A) (s : List A) → Sorted before s → Sorted before (place before x s)
+      place-sorted x [] _ = (tt, tt)
+      place-sorted x (y ∷ ys) in_order =
+          split (Sorted before) (before x y)
+            (λ less. let least = flipped x y less in
+                ((least, each-weaken (λ z after. order.level z y x after least) ys in_order.0), in_order))
+            λ after. (each-place x ys after in_order.0, place-sorted x ys in_order.1)
+
+      each-merge : {P : A → Type 0} (s t : List A) → Each P s → Each P t → Each P (merge before s t)
+      each-merge [] t _ right = right
+      each-merge (x ∷ xs) [] left _ = left
+      each-merge {P} (x ∷ xs) (y ∷ ys) left right =
+          split (Each P) (before y x) (λ _. (right.0, each-merge (x ∷ xs) ys left right.1))
+            λ _. (left.0, each-merge xs (y ∷ ys) left.1 right)
+
+      pub merge-sorted : (s t : List A) → Sorted before s → Sorted before t → Sorted before (merge before s t)
+      merge-sorted [] t _ right = right
+      merge-sorted (x ∷ xs) [] left _ = left
+      merge-sorted (x ∷ xs) (y ∷ ys) left right =
+          split (Sorted before) (before y x)
+            (λ less. let least = flipped y x less in
+                (each-merge (x ∷ xs) ys (least, each-weaken (λ z after. order.level z x y after least) xs left.0) right.0,
+                  merge-sorted (x ∷ xs) ys left right.1))
+            λ least.
+              (each-merge xs (y ∷ ys) left.0 (least, each-weaken (λ z after. order.level z y x after least) ys right.0),
+                merge-sorted xs (y ∷ ys) left.1 right)
+
+      pub sort-sorted : (xs : List A) → Sorted before (sort before xs)
+      sort-sorted [] = tt
+      sort-sorted (x ∷ xs) = insert-sorted x (sort before xs) (sort-sorted xs)
+
+      -- A test that never holds of two elements of which one comes first sees the old order.
+      pub select-insert : (test : A → Bool)
+          → ((a b : A) → before a b ≡ true → test a ≡ true → test b ≡ true → ⊥)
+          → (x : A) (s : List A) → select test (insert before x s) ≡ select test (x ∷ s)
+      select-insert test never x [] = refl
+      select-insert test never x (y ∷ ys) = grind (select-insert test never x ys, never y x)
+
+      pub select-sort : (test : A → Bool)
+          → ((a b : A) → before a b ≡ true → test a ≡ true → test b ≡ true → ⊥)
+          → (xs : List A) → select test (sort before xs) ≡ select test xs
+      select-sort test never [] = refl
+      select-sort test never (x ∷ xs) =
+          select-insert test never x (sort before xs) ∙ grind (select-sort test never xs)
+
+      -- Rows that tie with any row `x` keep the order in which they came.
+      pub sort-stable : (x : A) (xs : List A)
+          → select (level before x) (sort before xs) ≡ select (level before x) xs
+      sort-stable x = select-sort (level before x) λ a b less with_a with_b.
+          grind (order.level a x b)

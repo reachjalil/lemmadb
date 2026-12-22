@@ -1,0 +1,287 @@
+-- What each loop keeps true, and what makes each `while` and recursion end.
+-- Most say: what is done, then the spec of what is left, equals the spec of all. The names with capital
+-- letters are defined in `specs/Lemmas/Loops`, beside the lemmas for their steps.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_core.crate.given use
+    active_at-given, any_with_key-given, can_apply-given, can_apply_all-given, drop_row-given, fill-given,
+    fill_unique-given, forget_waits-given, has_null-given, heap-position-given, heap-seen_version-given,
+    impl-Db-create_index-given, impl-Db-index_scan-given, impl-Db-recover-given, impl-Db-scan-given,
+    impl-Db-stored-given, impl-Db-vacuum-given, index_row-given, key_allows-given, key_bytes-given,
+    ops-columns_at-given, ops-decode_ops-given, ops-encode_ops-given, ops-put_op-given, ops-put_word-given,
+    ops-word_at-given, plan-choose-given, plan-early-given, plan-index_on-given, plan-key_for-given,
+    plan-without_ids-given, project-given, record_holds-given, running-given, same_bytes-given,
+    unindex_row-given, unique_allows-given, vacuum_record-given
+use Rattle.lemma_core.specs as specs
+from Rattle.lemma_core.specs.Lemmas.Loops use Forgetting, rising, shifted
+from Rattle.lemma_core.specs.Lemmas.Loops.Building use Applies, Building, Built, Dropping, Filled, Filling, SmallIds
+from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use Encoded, Word, index_bytes
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
+    Allowing, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
+from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use Replayed, Replaying
+from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Choosing, Pinning, Seeking, Walking
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Lending, Swept, Unindexed
+from Rattle.lemma_row.specs use little_endian
+from Rattle.lemma_core.types use Table, heap-Record as Record
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, length, take
+from std.List use ◌++◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- ---- heap.rt
+
+abbrev pub heap-position {𝓁} : heap-position-given {𝓁, _}
+heap-position = record {
+  search = λ now.
+      let at = specs.position now.id (specs.ids now.records.now) in
+      (now.low ≤ at) × (at ≤ now.high) × (now.high ≤ length now.records.now);
+  search-measure = λ now. now.high - now.low;
+}
+
+-- It runs from the back, so what it has passed is the end of the list.
+abbrev pub heap-seen_version {𝓁} : heap-seen_version-given {𝓁, _}
+heap-seen_version = record {
+  back = λ now. Unseen now.status.now now.snap.now now.versions.now now.left;
+  back-measure = λ now. now.left;
+}
+
+-- ---- ops.rt
+
+abbrev pub ops-word_at {𝓁} : ops-word_at-given {𝓁, _}
+ops-word_at = record {
+  loop-k = λ now. (now.at + 8 ≤ length now.bytes.now) × Word now.bytes.now now.at now.k now.word;
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub ops-put_word {𝓁} : ops-put_word-given {𝓁, _}
+ops-put_word = record {
+  loop-k = λ now.
+      now.out.old ++ little_endian (8 - now.k) now.left ≡ now.args.out.old ++ specs.word_bytes now.args.word;
+}
+
+abbrev pub ops-put_op {𝓁} : ops-put_op-given {𝓁, _}
+ops-put_op = record {
+  loop-i = λ now.
+      now.out.old ++ specs.words_bytes (drop now.i now.columns.now)
+      ≡ now.args.out.old ++ index_bytes now.table.now now.unique.now now.columns.now;
+}
+
+abbrev pub ops-encode_ops {𝓁} : ops-encode_ops-given {𝓁, _}
+ops-encode_ops = record { loop-i = λ now. Encoded now.ops.now now.out now.i; }
+
+abbrev pub ops-columns_at {𝓁} : ops-columns_at-given {𝓁, _}
+ops-columns_at = record { loop-i = λ now. Columns now.bytes.now now.at now.count now.columns now.i; }
+
+abbrev pub ops-decode_ops {𝓁} : ops-decode_ops-given {𝓁, _}
+ops-decode_ops = record {
+  read = λ now. Decoding now.bytes.now now.ops now.at;
+  read-measure = λ now. length now.bytes - now.at;
+}
+
+-- ---- lib.rt: keys
+
+abbrev pub project {𝓁} : project-given {𝓁, _}
+project = record {
+  loop-i = λ now.
+      now.key ++ specs.project now.row.now (drop now.i now.columns.now)
+      ≡ specs.project now.row.now now.columns.now;
+}
+
+abbrev pub has_null {𝓁} : has_null-given {𝓁, _}
+has_null = record { loop-i = λ now. specs.has_null (drop now.i now.key.now) ≡ specs.has_null now.key.now; }
+
+abbrev pub key_bytes {𝓁} : key_bytes-given {𝓁, _}
+key_bytes = record {
+  loop-_i = λ now. now.ascending ++ rising (drop now._i now.key.now) ≡ rising now.key.now;
+}
+
+abbrev pub same_bytes {𝓁} : same_bytes-given {𝓁, _}
+same_bytes = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (take now.i now.a.now ≡ take now.i now.b.now);
+}
+
+-- ---- lib.rt: one table
+
+abbrev pub unique_allows {𝓁} : unique_allows-given {𝓁, _}
+unique_allows = record {
+  indexes = λ now. Asking now.status.now now.own now.table.now now.id now.row.now now.i;
+}
+
+abbrev pub key_allows {𝓁} : key_allows-given {𝓁, _}
+key_allows = record {
+  ids = λ now.
+      Allowing now.status.now now.own now.table.now.records now.id now.columns.now now.key.now now.ids now.i;
+}
+
+abbrev pub record_holds {𝓁} : record_holds-given {𝓁, _}
+record_holds = record {
+  versions = λ now. Holding now.status.now now.own now.versions.now now.columns.now now.key.now now.i;
+}
+
+abbrev pub index_row {𝓁} : index_row-given {𝓁, _}
+index_row = record {
+  loop-i = λ now. Indexed now.id now.row.now now.args.indexes.old now.indexes.old now.i;
+}
+
+abbrev pub unindex_row {𝓁} : unindex_row-given {𝓁, _}
+unindex_row = record {
+  loop-i = λ now. Unindexed now.id now.gone.now now.left.now now.args.indexes.old now.indexes.old now.i;
+}
+
+abbrev pub any_with_key {𝓁} : any_with_key-given {𝓁, _}
+any_with_key = record { loop-i = λ now. Looking now.columns.now now.key.now now.versions.now now.i; }
+
+abbrev pub vacuum_record {𝓁} : vacuum_record-given {𝓁, _}
+vacuum_record = record {
+  versions = λ now.
+      (now.chain.old.id ≡ now.args.chain.old.id)
+      × Cleaning now.status.now now.horizon now.args.chain.old.id now.args.chain.old.versions now.args.indexes.old
+          now.chain.old.versions now.indexes.old now.i now.gone;
+  versions-measure = λ now. length now.chain.versions - now.i;
+}
+
+-- ---- lib.rt: transactions
+
+abbrev pub active_at {𝓁} : active_at-given {𝓁, _}
+active_at = record {
+  loop-i = λ now.
+      shifted now.i (specs.active_at now.xid (drop now.i now.active.now)) ≡ specs.active_at now.xid now.active.now;
+}
+
+abbrev pub running {𝓁} : running-given {𝓁, _}
+running = record {
+  loop-i = λ now. now.xids ++ specs.running (drop now.i now.active.now) ≡ specs.running now.active.now;
+}
+
+abbrev pub forget_waits {𝓁} : forget_waits-given {𝓁, _}
+forget_waits = record {
+  loop-i = λ now. Forgetting now.xid now.args.waits.old now.waits.old now.i;
+  loop-i-measure = λ now. length now.waits - now.i;
+}
+
+-- ---- lib.rt: calls
+
+abbrev pub impl-Db-scan {𝓁} : impl-Db-scan-given {𝓁, _}
+impl-Db-scan = record {
+  records = λ now. Scanned now.self.now.status now.snapshot now.records.now now.rows now.i;
+}
+
+abbrev pub impl-Db-index_scan {𝓁} : impl-Db-index_scan-given {𝓁, _}
+impl-Db-index_scan = record {
+  ids = λ now.
+      Looked now.self.now.status now.snapshot now.from.now.records now.keyed.now.columns now.bytes now.ids
+        now.rows now.i;
+}
+
+-- The inner loop has borrowed `table` from `self`, so `self.old` has it as it will be.
+abbrev pub impl-Db-vacuum {𝓁} : impl-Db-vacuum-given {𝓁, _}
+impl-Db-vacuum = record {
+  loop-i = λ now. Live now.self.old now.self.old.active now.snapshots now.i;
+  tables = λ now.
+      (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
+      × Swept now.args.self.old.status now.oldest now.args.self.old.tables now.self.old.tables now.t now.gone;
+  records = λ now.
+      (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
+      × ((was : Table) → get_elem? now.args.self.old.tables now.t ≡ some was
+          → Lending now.args.self.old.status now.oldest now.args.self.old.tables
+              was now.table.old now.table.new now.self.old.tables now.t now.i now.gone);
+  records-measure = λ now. length now.table.records - now.i;
+}
+
+abbrev pub impl-Db-stored {𝓁} : impl-Db-stored-given {𝓁, _}
+impl-Db-stored = record {
+  loop-t = λ now. Counted now.self.now.tables now.count now.t;
+  loop-i = λ now.
+      (table : Table) → get_elem? now.self.now.tables now.t ≡ some table
+      → Counting now.self.now.tables now.t table.records now.count now.i;
+}
+
+abbrev pub impl-Db-create_index {𝓁} : impl-Db-create_index-given {𝓁, _}
+impl-Db-create_index = record {
+  loop-i = λ now.
+      (its : Table) → get_elem? now.self.old.tables now.table ≡ some its
+      → specs.all_under its.columns (drop now.i now.columns) ≡ specs.all_under its.columns now.columns;
+}
+
+-- Inside, frame `i` is in the log, and `op-iterator` is what is left of it.
+abbrev pub impl-Db-recover {𝓁} : impl-Db-recover-given {𝓁, _}
+impl-Db-recover = record {
+  frames = λ now. Replayed now.payloads now.i now.db;
+  ops = λ now. Replaying now.payloads now.i now.db now.op-iterator × SmallIds now.op-iterator;
+}
+
+-- ---- lib.rt: building an index, and replay
+
+abbrev pub fill_unique {𝓁} : fill_unique-given {𝓁, _}
+fill_unique = record {
+  loop-i = λ now. Built now.status.now now.records.now now.columns.now now.args.tree.old now.tree.old now.i;
+  loop-j = λ now.
+      (it : Record) → get_elem? now.records.now now.i ≡ some it
+      → Building now.status.now now.records.now now.columns.now now.args.tree.old now.i it now.tree.old now.j;
+}
+
+abbrev pub fill {𝓁} : fill-given {𝓁, _}
+fill = record {
+  loop-i = λ now. Filled now.records.now now.columns.now now.args.tree.old now.tree.old now.i;
+  loop-j = λ now.
+      (it : Record) → get_elem? now.records.now now.i ≡ some it
+      → Filling now.records.now now.columns.now now.args.tree.old now.i it now.tree.old now.j;
+}
+
+abbrev pub can_apply_all {𝓁} : can_apply_all-given {𝓁, _}
+can_apply_all = record { loop-i = λ now. Applies now.tables.now now.ops.now now.i; }
+
+abbrev pub can_apply {𝓁} : can_apply-given {𝓁, _}
+can_apply = record {
+  loop-i = λ now.
+      (its : Table) → get_elem? now.tables.now now.table.now ≡ some its
+      → specs.all_under its.columns (drop now.i now.columns.now) ≡ specs.all_under its.columns now.columns.now;
+}
+
+-- `gone` is out of the table already.
+abbrev pub drop_row {𝓁} : drop_row-given {𝓁, _}
+drop_row = record {
+  loop-i = λ now.
+      let old = now.args.table.old in
+      (now.table.old ≡ specs.with_rows old old.next_id
+          (take now.at old.records ++ drop (now.at + 1) old.records) now.table.old.indexes)
+      × Dropping now.id now.gone.versions old.indexes now.table.old.indexes now.i;
+}
+
+-- ---- plan.rt
+
+abbrev pub size_of : Pred → ℕ
+size_of (IsNull _) = 0
+size_of (Compare _ _ _) = 0
+size_of (And p q) = suc (size_of p + size_of q)
+size_of (Or p q) = suc (size_of p + size_of q)
+size_of (Not p) = suc (size_of p)
+
+abbrev pub plan-pinned-size : RefValue Pred → ℕ → ℕ
+plan-pinned-size pred _ = size_of pred.now
+
+abbrev pub plan-key_for {𝓁} : plan-key_for-given {𝓁, _}
+plan-key_for = record { loop-i = λ now. Pinning now.pred.now now.columns.now now.key now.i; }
+
+abbrev pub plan-choose {𝓁} : plan-choose-given {𝓁, _}
+plan-choose = record { loop-i = λ now. Choosing now.pred.now now.indexes.now now.i; }
+
+abbrev pub plan-without_ids {𝓁} : plan-without_ids-given {𝓁, _}
+plan-without_ids = record {
+  each = λ now. now.out ++ specs.without_ids now.pair-iterator ≡ specs.without_ids now.args.rows;
+}
+
+abbrev pub plan-index_on {𝓁} : plan-index_on-given {𝓁, _}
+plan-index_on = record { loop-i = λ now. Seeking now.column now.indexes.now now.i; }
+
+abbrev pub plan-early {𝓁} : plan-early-given {𝓁, _}
+plan-early = record {
+  loop-i = λ now.
+      Walking now.db.now.status now.snapshot now.records.now now.keyed.now.columns now.pred.now now.limit now.entries
+        now.rows now.i;
+}

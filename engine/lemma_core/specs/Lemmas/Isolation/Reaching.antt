@@ -1,0 +1,465 @@
+-- VACUUM, new tables and indexes, and recovery. Then what holds of every database that calls can reach.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_mvcc.specs use removable, state, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Vacuum use safe_later, safe_now
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use recover as recovered_frames
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, append, append_ops, build_index, create_index, create_table, fresh, fresh_snapshot,
+    live_snapshots, oldest, recover, replay, scan, seen_rows, snapshot_for, table_at, vacuum,
+    with_locks, with_tables
+from Rattle.lemma_core.specs.Heap use find, ids, position
+from Rattle.lemma_core.specs.Lemmas.Cleaning use
+    all_left, all_left_records, records_left, removed_by, vacuum_shows
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
+    OnlyLog, abort_quiet, appended, begin_quiet, commit_kept, delete_quiet, insert_quiet, log_quiet,
+    quiet_same, update_quiet, written
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    Kept, Quiet, at_append, bare_quiet, changed_is, held, kept_through, quiet_through, reads_by,
+    scan_is, view, who, who_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Holds, IsRow, IsTable, Stamped, linked_left
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, Running, all_append, all_at, all_changed, all_remove, recovers_running,
+    starts_running, taken_now
+from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.Sound use
+    Reach, aborts, adds_index, adds_table, begins, cleans, commits, deletes, inserts, recovers,
+    start, table_rows, updates
+from Rattle.lemma_core.specs.Table use
+    Tree, all_under, alone, apply, apply_all, can_apply_all, changed, drop_at, drop_row, fill,
+    fill_unique, insert_at, new_table, put_row, vacuum_tables, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, Gone, Outcome, Put, Table,
+    heap-Record as Record, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Calls that change tables and no transaction
+
+-- A snapshot that is in use, or that a new transaction would get
+abbrev pub InUse : Db → Snapshot → Type 0
+InUse db snap =
+    (snap ≡ fresh_snapshot 0 db)
+    ⊎ ((mine : Active) × (at : ℕ) × (get_elem? db.active at ≡ some mine)
+        × (mine.failed ≡ false)
+        × (snap ≡ snapshot_for (some mine) db))
+
+-- To every snapshot in use, the second table is as good as the first.
+pub record Alike (db : Db) (one two : Table) : Type 0 where
+  pub columns : two.columns ≡ one.columns
+  pub rows : (snap : Snapshot)
+      → InUse db snap
+      → seen_rows db.status snap two.records ≡ seen_rows db.status snap one.records
+  pub fine : IsTable db.status db.active one → IsTable db.status db.active two
+
+abbrev pub AllAlike : Db → (one two : List Table) → Type 0
+AllAlike _ [] [] = Unit {0}
+AllAlike db (a ∷ s) (b ∷ t) = Alike db a b × AllAlike db s t
+AllAlike _ _ _ = ⊥
+
+alike_same : (db : Db) (table : Table) → Alike db table table
+alike_same db table = record { columns = refl; rows = λ _ _. refl; fine = λ it. it }
+
+alike_length : (db : Db) (one two : List Table) → AllAlike db one two → length two ≡ length one
+alike_length _ [] [] _ = refl
+alike_length _ [] (_ ∷ _) alike = absurd alike
+alike_length _ (_ ∷ _) [] alike = absurd alike
+alike_length db (_ ∷ s) (_ ∷ t) alike = ap suc (alike_length db s t alike.1)
+
+alike_at : (db : Db) (one two : List Table) (i : ℕ) (d : Table)
+    → AllAlike db one two
+    → Alike db (get_or one i d) (get_or two i d)
+alike_at db [] [] _ d _ = alike_same db d
+alike_at _ [] (_ ∷ _) _ _ alike = absurd alike
+alike_at _ (_ ∷ _) [] _ _ alike = absurd alike
+alike_at _ (_ ∷ _) (_ ∷ _) zero _ alike = alike.0
+alike_at db (_ ∷ s) (_ ∷ t) (suc i) d alike = alike_at db s t i d alike.1
+
+alike_fine : (db : Db) (one two : List Table)
+    → AllAlike db one two
+    → All (IsTable db.status db.active) one
+    → All (IsTable db.status db.active) two
+alike_fine _ [] [] _ _ = tt
+alike_fine _ [] (_ ∷ _) alike _ = absurd alike
+alike_fine _ (_ ∷ _) [] alike _ = absurd alike
+alike_fine db (_ ∷ s) (_ ∷ t) alike all = (alike.0.fine all.0, alike_fine db s t alike.1 all.1)
+
+alike_committed : (db : Db) (one two : List Table)
+    → AllAlike db one two
+    → map (table_rows db) two ≡ map (table_rows db) one
+alike_committed _ [] [] _ = refl
+alike_committed _ [] (_ ∷ _) alike = absurd alike
+alike_committed _ (_ ∷ _) [] alike = absurd alike
+alike_committed db (_ ∷ s) (_ ∷ t) alike = λ i.
+    (alike.0.columns i, alike.0.rows (fresh_snapshot 0 db) (inl refl) i)
+    ∷ alike_committed db s t alike.1 i
+
+-- No scan tells the difference, of any transaction.
+pub record Unmoved (db after : Db) : Type 0 where
+  pub scans : (xid table : ℕ) → scan xid table after ≡ scan xid table db
+  pub quiet : (xid : ℕ) → Quiet xid db after
+
+unmoved : (db : Db)
+    → Holds db
+    → (tables : List Table) → AllAlike db db.tables tables
+    → Unmoved db (with_tables tables db)
+unmoved db fine tables alike = record { scans = scans; quiet = quiet }
+  where
+    after : Db
+    after = with_tables tables db
+
+    now_fine : Holds after
+    now_fine = record {
+      transactions = fine.transactions;
+      rows = alike_fine db db.tables tables alike fine.rows;
+    }
+
+    views : (mine : Option Active)
+        → ((it : Active) → mine ≡ some it → (at : ℕ) × (get_elem? db.active at ≡ some it))
+        → (table : ℕ) → view mine table after ≡ view mine table db
+    views none _ _ = refl
+    views (some mine) known table = rw (alike_length db db.tables tables alike) (
+        by_bool mine.failed (λ dead. rw dead refl)
+          λ lives.
+            let (at, there) = known mine refl in
+            ap (λ rows. cond (mine.failed || leb (length db.tables) table) none (some rows))
+              ((alike_at db db.tables tables table (new_table 0) alike).rows
+                (snapshot_for (some mine) db) (inr (mine, at, there, lives, refl))))
+
+    scans : (xid table : ℕ) → scan xid table after ≡ scan xid table db
+    scans xid table =
+        scan_is xid table after
+        ∙ views (who xid db.active)
+            (λ it is. let (at, there, _) = who_at xid db.active it is in (at, there)) table
+        ∙ sym (scan_is xid table db)
+
+    quiet : (xid : ℕ) → Quiet xid db after
+    quiet xid = record {
+      kept = record {
+        fine = now_fine;
+        others = λ _ _. refl;
+        reads = λ other _ _ _ _ table _ here. scans other table ∙ here;
+      };
+      commits_nothing = alike_committed db db.tables tables alike;
+    }
+
+-- ---- VACUUM
+
+live_at : (db : Db) (active : List Active) (at : ℕ) (mine : Active)
+    → get_elem? active at ≡ some mine
+    → mine.failed ≡ false
+    → (i : ℕ) × (get_elem? (live_snapshots active db) i ≡ some (snapshot_for (some mine) db))
+live_at _ [] _ _ is _ = absurd cc
+live_at db (first ∷ rest) zero mine is lives =
+    let same : first ≡ mine = cc only is in
+    let here : first.failed ≡ false = rw same lives in
+    (0, rw here (ap (λ it. some (snapshot_for (some it) db)) same))
+live_at db (first ∷ rest) (suc at) mine is lives =
+    let (i, there) = live_at db rest at mine is lives in
+    by_bool first.failed (λ dead. (i, rw dead there)) λ alive. (suc i, rw alive there)
+
+-- No snapshot in use sees what VACUUM removes.
+unseen_by_all : (db : Db)
+    → Holds db
+    → (snap : Snapshot) → InUse db snap
+    → (xmin xmax : ℕ) → removable db.status (oldest db) xmin xmax ≡ true
+    → visible db.status snap xmin xmax ≡ false
+unseen_by_all db fine snap (inl fresh) xmin xmax dead = rw fresh (
+    safe_later db.status db.status db.status (live_snapshots db.active db) (length db.status)
+      (length db.status) xmin xmax dead (λ _ _. refl) omega (fresh_snapshot 0 db)
+      (taken_now db 0 fine.transactions λ real. absurd (real refl)) λ _ _. refl)
+unseen_by_all db fine snap (inr (mine, at, there, lives, is)) xmin xmax dead =
+    let (i, listed) = live_at db db.active at mine there lives in
+    let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+    let zero_now : state db.status mine.xid ≡ 0 = rw lives at it.now in
+    let own : (snapshot_for (some mine) db).own ≡ mine.xid =
+      by_bool mine.repeatable (λ b. rw b refl) λ b. rw b refl in
+    rw is (
+      safe_now db.status db.status (live_snapshots db.active db) (length db.status) xmin xmax dead i
+        (snapshot_for (some mine) db) listed (λ _ _. refl)
+        λ _ done.
+          let now : state db.status (snapshot_for (some mine) db).own ≡ 0 =
+            ap (state db.status) own ∙ zero_now in
+          elim done [ inl one ↦ omega only (one, now) | inr two ↦ omega only (two, now) ])
+
+vacuum_alike : (db : Db)
+    → Holds db
+    → (tables : List Table) → AllAlike db tables (vacuum_tables db.status (oldest db) tables).0
+vacuum_alike _ _ [] = tt
+vacuum_alike db fine (table ∷ rest) =
+    let gone = removed_by db.status (oldest db) in
+    (record {
+      columns = refl;
+      rows = λ snap used.
+          vacuum_shows db.status (oldest db) snap (unseen_by_all db fine snap used) table.records
+            table.indexes;
+      fine = λ good.
+          subst (All (IsRow db.status db.active))
+            (sym (records_left db.status (oldest db) table.records table.indexes))
+            (all_left_records (IsRow db.status db.active) gone
+              (λ it row. (all_left (Stamped (length db.status)) gone it.versions row.0,
+                linked_left db.status db.active gone it.versions row.1))
+              table.records good);
+    },
+      vacuum_alike db fine rest)
+
+pub vacuum_unmoved : (db : Db) → Holds db → Unmoved db (vacuum db).0
+vacuum_unmoved db fine =
+    unmoved db fine (vacuum_tables db.status (oldest db) db.tables).0
+      (vacuum_alike db fine db.tables)
+
+-- ---- CREATE TABLE and CREATE INDEX
+
+table_added : (xid columns : ℕ) (db : Db)
+    → Holds db
+    → Kept xid db (with_tables (db.tables ++ [ new_table columns ]) db)
+table_added xid columns db fine = record {
+  fine = record {
+    transactions = fine.transactions;
+    rows =
+        all_append (IsTable db.status db.active) db.tables [ new_table columns ] fine.rows (tt, tt);
+  };
+  others = λ _ _. refl;
+  reads = λ other mine _ is again. reads_by db after other mine is refl again λ table _ low.
+      (omega (low, length-append db.tables [ new_table columns ]),
+        ap (λ (it : Table). seen_rows db.status (held mine) it.records)
+          (at_append db.tables [ new_table columns ] table (new_table 0) low));
+}
+  where
+    after : Db
+    after = with_tables (db.tables ++ [ new_table columns ]) db
+
+pub create_table_kept :
+    (xid columns : ℕ) (db : Db) → Holds db → Kept xid db (create_table columns db).0
+create_table_kept xid columns db fine =
+    let payload = ops_bytes [ AddTable columns ] in
+    go (append_ops payload db).0 (append_ops payload db).1 (written payload db)
+  where
+    go : (after : Db) (ok : Bool)
+        → OnlyLog db after
+        → Kept xid db
+            (cond {A = Db × Option ℕ} ok
+              (with_tables (after.tables ++ [ new_table columns ]) after, some (length db.tables))
+              (after, none)).0
+    go after false only_log = (log_quiet xid db after fine only_log).kept
+    go after true only_log =
+        let start = (log_quiet xid db after fine only_log).kept in
+        kept_through xid db after (with_tables (after.tables ++ [ new_table columns ]) after) start
+          (table_added xid columns after start.fine)
+
+alike_changed : (db : Db) (i : ℕ) (change : Table → Table)
+    → ((table : Table) → Alike db table (change table))
+    → (tables : List Table) → AllAlike db tables (changed i change tables)
+alike_changed _ _ _ _ [] = tt
+alike_changed db zero change alike (table ∷ rest) = (alike table, all_same rest)
+  where
+    all_same : (tables : List Table) → AllAlike db tables tables
+    all_same [] = tt
+    all_same (table ∷ rest) = (alike_same db table, all_same rest)
+alike_changed db (suc i) change alike (table ∷ rest) =
+    (alike_same db table, alike_changed db i change alike rest)
+
+pub create_index_quiet : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db)
+    → Holds db
+    → Quiet xid db (create_index table columns unique db).0
+create_index_quiet xid table columns unique db fine =
+    by_bool refused_at_once (λ bad. rw bad (quiet_same xid db fine))
+      λ good. rw good (locks (blocker 0 table BUILDING db.locks))
+  where
+    refused_at_once : Bool
+    refused_at_once =
+        leb (length db.tables) table
+        || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns))
+
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+
+    freed : Quiet xid db free
+    freed =
+        bare_quiet xid db fine (released 0 (tried 0 table BUILDING db.locks)) db.waits db.log
+          db.frames
+
+    build : (tree : Tree) (after : Db) (ok : Bool)
+        → OnlyLog free after
+        → Quiet xid db
+            (cond {A = Db × Outcome} ok
+              (with_tables
+                  (changed table
+                    (with_index columns unique (fill (table_at table free).records columns tree))
+                    after.tables)
+                  after,
+                Done)
+              (after, BadInput)).0
+    build tree after ok only_log =
+        let start =
+          quiet_through xid db free after freed (log_quiet xid free after fine only_log) in
+        let change = with_index columns unique (fill (table_at table free).records columns tree) in
+        by_bool ok
+          (λ is. rw is (
+            quiet_through xid db after (with_tables (changed table change after.tables) after) start
+              ((unmoved after start.kept.fine (changed table change after.tables) (
+                  alike_changed after table change
+                    (λ _. record { columns = refl; rows = λ _ _. refl; fine = λ it. it })
+                    after.tables)).quiet
+                xid)))
+          λ is. rw is start
+
+    trees : (tree : Tree) (ok : Bool)
+        → Quiet xid db
+            (cond {A = Db × Outcome} ok
+              (build_index table columns unique tree free)
+              (free, Duplicate)).0
+    trees tree false = freed
+    trees tree true =
+        let payload = ops_bytes [ AddIndex table unique columns ] in
+        build tree (append_ops payload free).0 (append_ops payload free).1 (written payload free)
+
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+    locks : (holder : Option ℕ)
+        → Quiet xid db
+            (elim holder as (λ _. Db × Outcome) [
+              | some holder ↦ (db, Blocked holder)
+              | none ↦
+                  cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
+            ]).0
+    locks none = trees first.0 first.1
+    locks (some _) = quiet_same xid db fine
+
+-- ---- Recovery
+
+row_alone : (id : ℕ) (row : List Value) → IsRow [ 2, 1 ] [] (alone id row)
+row_alone id row = ((record { made = λ e. omega only e; low = omega; ended = omega }, tt), (tt, tt))
+
+abbrev pub Restored : List Table → Type 0
+Restored = All (IsTable [ 2, 1 ] [])
+
+table_changed : (i : ℕ) (change : Table → Table)
+    → ((table : Table) → IsTable [ 2, 1 ] [] table → IsTable [ 2, 1 ] [] (change table))
+    → (tables : List Table) → Restored tables
+    → Restored (changed i change tables)
+table_changed i change keeps tables all =
+    subst Restored (sym (changed_is i change tables))
+      (all_changed (IsTable [ 2, 1 ] []) tables i change (λ table _. keeps table) all)
+
+all_insert : (P : Record → Type 0) (records : List Record) (i : ℕ) (it : Record)
+    → All P records
+    → P it
+    → All P (insert_at i it records)
+all_insert _ [] zero _ _ here = (here, tt)
+all_insert _ [] (suc _) _ _ here = (here, tt)
+all_insert _ (_ ∷ _) zero _ all here = (here, all)
+all_insert P (_ ∷ rest) (suc i) it all here = (all.0, all_insert P rest i it all.1 here)
+
+dropped :
+    (id : ℕ) (table : Table) → IsTable [ 2, 1 ] [] table → IsTable [ 2, 1 ] [] (drop_row id table)
+dropped id table good = go (find id (ids table.records))
+  where
+    go : (found : Option ℕ) → IsTable [ 2, 1 ] [] (drop_at id found table)
+    go none = good
+    go (some i) = all_remove (IsRow [ 2, 1 ] []) table.records i good
+
+applied : (op : Op) (tables : List Table) → Restored tables → Restored (apply op tables)
+applied (AddTable columns) tables all =
+    all_append (IsTable [ 2, 1 ] []) tables [ new_table columns ] all (tt, tt)
+applied (AddIndex at unique columns) tables all =
+    table_changed at (λ table. with_index columns unique (fill table.records columns []) table)
+      (λ _ good. good) tables all
+applied (Put at id row) tables all =
+    table_changed at (put_row id row)
+      (λ table good.
+        let left = drop_row id table in
+        all_insert (IsRow [ 2, 1 ] []) left.records (position id (ids left.records)) (alone id row)
+          (dropped id table good) (row_alone id row))
+      tables all
+applied (Gone at id) tables all = table_changed at (drop_row id) (dropped id) tables all
+
+all_applied :
+    (ops : List Op) (tables : List Table) → Restored tables → Restored (apply_all ops tables)
+all_applied [] _ all = all
+all_applied (op ∷ rest) tables all = all_applied rest (apply op tables) (applied op tables all)
+
+-- Recovery brings back only rows of transaction 1, and nobody is at work.
+pub record Fresh (db : Db) : Type 0 where
+  pub statuses : db.status ≡ [ 2, 1 ]
+  pub nobody : db.active ≡ []
+  pub rows : Restored db.tables
+
+replayed : (payloads : List (List ℕ)) (db : Db) → Fresh db → Fresh (replay payloads db)
+replayed [] _ is = is
+replayed (payload ∷ rest) db old = go (replayed rest) (ops_of payload) refl
+  where
+    log_kept : (after : Db)
+        → OnlyLog db after
+        → (tables : List Table) → Restored tables
+        → Fresh (with_tables tables after)
+    log_kept after (log, frames, is) tables all = record {
+      statuses = ap (λ (it : Db). it.status) is ∙ old.statuses;
+      nobody = ap (λ (it : Db). it.active) is ∙ old.nobody;
+      rows = all;
+    }
+
+    go :
+        ((db : Db) → Fresh db → Fresh (replay rest db))
+        → (ops : Option (List Op)) → ops_of payload ≡ ops
+        → Fresh (replay (payload ∷ rest) db)
+    go _ none is = rw is old
+    go again (some ops) is = rw is (
+        by_bool (can_apply_all db.tables ops)
+          (λ can. rw can (
+            by_bool (append payload db).1
+              (λ wrote. rw wrote (
+                again (with_tables (apply_all ops db.tables) (append payload db).0) (
+                  log_kept (append payload db).0 (appended payload db) (apply_all ops db.tables)
+                    (all_applied ops db.tables old.rows))))
+              λ full. rw full old))
+          λ cannot. rw cannot old)
+
+pub recover_fine : (bytes : List ℕ) → Holds (recover bytes).0
+recover_fine bytes =
+    let db = replay (recovered_frames bytes).0 fresh in
+    let is =
+      replayed (recovered_frames bytes).0 fresh
+        (record { statuses = refl; nobody = refl; rows = tt }) in
+    holds db is
+  where
+    holds : (db : Db) → Fresh db → Holds db
+    holds db is = record {
+      transactions =
+          subst (λ status. Running status db.active) (sym is.statuses)
+            (subst (Running [ 2, 1 ]) (sym is.nobody) recovers_running);
+      rows =
+          subst (λ status. All (IsTable status db.active) db.tables) (sym is.statuses)
+            (subst (λ active. All (IsTable [ 2, 1 ] active) db.tables) (sym is.nobody) is.rows);
+    }
+
+-- ---- Every database that calls can reach
+
+pub reach_holds : (db : Db) → Reach db → Holds db
+reach_holds _ start = record { transactions = starts_running; rows = tt }
+reach_holds _ (begins repeatable {db} before) =
+    (begin_quiet repeatable db (reach_holds db before)).kept.fine
+reach_holds _ (inserts xid table row {db} _ _ _ before) =
+    (insert_quiet xid table row db (reach_holds db before)).kept.fine
+reach_holds _ (updates xid table id row {db} _ _ _ _ before) =
+    (update_quiet xid table id row db (reach_holds db before)).kept.fine
+reach_holds _ (deletes xid table id {db} _ _ _ before) =
+    (delete_quiet xid table id db (reach_holds db before)).kept.fine
+reach_holds _ (commits xid {db} _ before) = (commit_kept xid db (reach_holds db before)).fine
+reach_holds _ (aborts xid {db} _ before) = (abort_quiet xid db (reach_holds db before)).kept.fine
+reach_holds _ (cleans {db} before) = ((vacuum_unmoved db (reach_holds db before)).quiet 0).kept.fine
+reach_holds _ (adds_table columns {db} _ before) =
+    (create_table_kept 0 columns db (reach_holds db before)).fine
+reach_holds _ (adds_index table columns unique {db} _ _ _ before) =
+    (create_index_quiet 0 table columns unique db (reach_holds db before)).kept.fine
+reach_holds _ (recovers bytes) = recover_fine bytes

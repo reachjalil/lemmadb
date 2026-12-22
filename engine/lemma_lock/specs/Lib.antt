@@ -1,0 +1,130 @@
+-- PostgreSQL's table locks, and what a deadlock is.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_lock.types use Held
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- lock modes
+
+abbrev pub has : ℕ → List ℕ → Bool
+has _ [] = false
+has x (y ∷ rest) = eqb x y || has x rest
+
+-- Table 13.2 of PostgreSQL's manual, one row for each requested mode: 1 ACCESS SHARE,
+-- 2 ROW SHARE, 3 ROW EXCLUSIVE, 4 SHARE UPDATE EXCLUSIVE, 5 SHARE, 6 SHARE ROW EXCLUSIVE,
+-- 7 EXCLUSIVE, 8 ACCESS EXCLUSIVE. A row lists the modes that it conflicts with.
+abbrev pub rows : List (List ℕ)
+rows = [
+  [],
+  [ 8 ],
+  [ 7, 8 ],
+  [ 5, 6, 7, 8 ],
+  [ 4, 5, 6, 7, 8 ],
+  [ 3, 4, 6, 7, 8 ],
+  [ 3, 4, 5, 6, 7, 8 ],
+  [ 2, 3, 4, 5, 6, 7, 8 ],
+  [ 1, 2, 3, 4, 5, 6, 7, 8 ],
+]
+
+abbrev pub is_mode : ℕ → Bool
+is_mode a = leb 1 a && leb a 8
+
+-- What is no mode conflicts with everything.
+abbrev pub conflicts : ℕ → ℕ → Bool
+conflicts a b = not (is_mode a && is_mode b) || has b (get_or rows a [])
+
+-- ---- the lock table
+
+-- Another owner holds a mode on this object that conflicts with the wanted one.
+abbrev pub in_way : (owner object mode : ℕ) → Held → Bool
+in_way owner object mode held =
+    not (eqb held.owner owner) && (eqb held.object object && conflicts held.mode mode)
+
+-- The owner of the first entry in the way.
+abbrev pub blocker : (owner object mode : ℕ) → List Held → Option ℕ
+blocker _ _ _ [] = none
+blocker owner object mode (held ∷ rest) =
+    cond (in_way owner object mode held) (some held.owner) (blocker owner object mode rest)
+
+abbrev pub is_entry : (owner object mode : ℕ) → Held → Bool
+is_entry owner object mode held =
+    eqb held.owner owner && (eqb held.object object && eqb held.mode mode)
+
+abbrev pub holds : (owner object mode : ℕ) → List Held → Bool
+holds _ _ _ [] = false
+holds owner object mode (held ∷ rest) = is_entry owner object mode held || holds owner object mode rest
+
+abbrev pub entry : (owner object mode : ℕ) → Held
+entry owner object mode = record { owner = owner; object = object; mode = mode }
+
+-- The table with a lock added at its end, unless it is there.
+abbrev pub recorded : (owner object mode : ℕ) → List Held → List Held
+recorded owner object mode table =
+    cond (holds owner object mode table) table (table ++ [ entry owner object mode ])
+
+abbrev pub after : (owner object mode : ℕ) → Option ℕ → List Held → List Held
+after _ _ _ (some _) table = table
+after owner object mode none table = recorded owner object mode table
+
+-- The table after a request, whether it was granted or not.
+abbrev pub tried : (owner object mode : ℕ) → List Held → List Held
+tried owner object mode table = after owner object mode (blocker owner object mode table) table
+
+-- The other owners' entries, in their order.
+abbrev pub released : ℕ → List Held → List Held
+released _ [] = []
+released owner (held ∷ rest) =
+    cond (eqb held.owner owner) (released owner rest) (held ∷ released owner rest)
+
+abbrev pub In : Held → List Held → Type 0
+In _ [] = ⊥
+In held (other ∷ rest) = (other ≡ held) ⊎ In held rest
+
+-- No two owners hold conflicting modes on one object.
+abbrev pub Compatible : List Held → Type 0
+Compatible table =
+    (a b : Held) → In a table → In b table → a.owner ≢ b.owner → a.object ≡ b.object
+      → conflicts a.mode b.mode ≡ false
+
+-- ---- deadlocks
+
+-- The first waits for the second.
+abbrev pub Edge : List (ℕ × ℕ) → ℕ → ℕ → Type 0
+Edge [] _ _ = ⊥
+Edge (wait ∷ rest) waiter holder =
+    ((wait.0 ≡ waiter) × (wait.1 ≡ holder)) ⊎ Edge rest waiter holder
+
+-- A path of one or more waits. There is a deadlock through `start` if one leads back to it.
+pub data Path (waits : List (ℕ × ℕ)) (start : ℕ) : ℕ → Type 0 where
+  one : {last : ℕ} → Edge waits start last → Path waits start last
+  more : {middle last : ℕ} → Path waits start middle → Edge waits middle last → Path waits start last
+
+-- How the code looks for one. It keeps the ids that it has reached from `start`.
+-- A wait leads to a new one if its waiter is the start or was reached, and its holder wasn't.
+abbrev pub leads : (start : ℕ) → List ℕ → (waiter holder : ℕ) → Bool
+leads start reached waiter holder =
+    (eqb waiter start || has waiter reached) && not (has holder reached)
+
+-- One pass over the waits.
+abbrev pub pass : ℕ → List (ℕ × ℕ) → List ℕ → List ℕ
+pass _ [] reached = reached
+pass start (wait ∷ rest) reached =
+    pass start rest (cond (leads start reached wait.0 wait.1) (reached ++ [ wait.1 ]) reached)
+
+abbrev pub passes : ℕ → List (ℕ × ℕ) → ℕ → List ℕ → List ℕ
+passes _ _ zero reached = reached
+passes start waits (suc n) reached = passes start waits n (pass start waits reached)
+
+-- As many passes as there are waits.
+abbrev pub reach : List (ℕ × ℕ) → ℕ → List ℕ
+reach waits start = passes start waits (length waits) []
+
+abbrev pub deadlock : List (ℕ × ℕ) → ℕ → Bool
+deadlock waits start = has start (reach waits start)

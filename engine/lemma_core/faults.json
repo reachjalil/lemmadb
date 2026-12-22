@@ -1,0 +1,282 @@
+[
+  {
+    "name": "a scan reads the oldest version first",
+    "file": "src/heap.rt",
+    "old": "        left -= 1;\n        if visible(status, snap, versions[left].xmin, versions[left].xmax) {\n            return Some(left);",
+    "new": "        left -= 1;\n        let i = versions.len() - 1 - left;\n        if visible(status, snap, versions[i].xmin, versions[i].xmax) {\n            return Some(left);",
+    "breaks": "seen_version"
+  },
+  {
+    "name": "the last updater wins",
+    "file": "src/heap.rt",
+    "old": "        Verdict::TooLate\n    } else {\n        Verdict::Wait(xmax)",
+    "new": "        Verdict::Free\n    } else {\n        Verdict::Wait(xmax)",
+    "breaks": "may_end"
+  },
+  {
+    "name": "nobody waits for an unfinished update",
+    "file": "src/heap.rt",
+    "old": "        Verdict::Wait(xmax)\n    }\n}\n\n/// Whether a version",
+    "new": "        Verdict::Free\n    }\n}\n\n/// Whether a version",
+    "breaks": "may_end"
+  },
+  {
+    "name": "an unfinished insert does not hold its key",
+    "file": "src/heap.rt",
+    "old": "return Verdict::Wait(version.xmin);",
+    "new": "return Verdict::Free;",
+    "breaks": "holds_key"
+  },
+  {
+    "name": "a deleted row keeps its key",
+    "file": "src/heap.rt",
+    "old": "    } else if ended == COMMITTED {\n        Verdict::Free",
+    "new": "    } else if ended == COMMITTED {\n        Verdict::TooLate",
+    "breaks": "holds_key"
+  },
+  {
+    "name": "binary search skips a place",
+    "file": "src/heap.rt",
+    "old": "            high = middle;",
+    "new": "            high = if middle > 0 { middle - 1 } else { 0 };",
+    "breaks": "position"
+  },
+  {
+    "name": "NULLs count as duplicates",
+    "file": "src/lib.rt",
+    "old": "if keyed.unique && !has_null(&key) {",
+    "new": "if keyed.unique {",
+    "breaks": "unique_allows"
+  },
+  {
+    "name": "a row is a duplicate of itself",
+    "file": "src/lib.rt",
+    "old": "            Some(it) => it == ids[i],",
+    "new": "            Some(it) => it == ids[i] + 1,",
+    "breaks": "key_allows"
+  },
+  {
+    "name": "an update leaves the index alone",
+    "file": "src/lib.rt",
+    "old": "        index_row(&mut into.indexes, id, &row);\n        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        into.records[place]",
+    "new": "        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        into.records[place]",
+    "breaks": "update"
+  },
+  {
+    "name": "an insert leaves the index alone",
+    "file": "src/lib.rt",
+    "old": "        index_row(&mut into.indexes, id, &row);\n        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        let mut versions",
+    "new": "        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        let mut versions",
+    "breaks": "insert"
+  },
+  {
+    "name": "cleanup drops an index entry that another version needs",
+    "file": "src/lib.rt",
+    "old": "if !any_with_key(left, &indexes[i].columns, &key) {",
+    "new": "if any_with_key(left, &indexes[i].columns, &key) || left.len() > 0 {",
+    "breaks": "unindex_row"
+  },
+  {
+    "name": "an index scan does not look at the row again",
+    "file": "src/lib.rt",
+    "old": "                    if same_bytes(&key_bytes(&project(&versions[seen].row, &keyed.columns)), &bytes) {",
+    "new": "                    if bytes.len() > 0 {",
+    "breaks": "index_scan"
+  },
+  {
+    "name": "an index scan matches NULL",
+    "file": "src/lib.rt",
+    "old": "        if has_null(key) {\n            return Some(rows);\n        }\n",
+    "new": "",
+    "breaks": "index_scan"
+  },
+  {
+    "name": "a repeatable read looks again for each statement",
+    "file": "src/lib.rt",
+    "old": "        if !mine.repeatable {",
+    "new": "        if mine.xid > 0 {",
+    "breaks": "snapshot_of"
+  },
+  {
+    "name": "read committed keeps its first snapshot",
+    "file": "src/lib.rt",
+    "old": "        if !mine.repeatable {\n            return self.fresh_snapshot(mine.xid);\n        }\n",
+    "new": "",
+    "breaks": "snapshot_of"
+  },
+  {
+    "name": "a snapshot forgets who is running",
+    "file": "src/lib.rt",
+    "old": "        if !active[i].failed {\n            xids.push(active[i].xid);",
+    "new": "        if active[i].failed {\n            xids.push(active[i].xid);",
+    "breaks": "running"
+  },
+  {
+    "name": "a failed transaction can still commit",
+    "file": "src/lib.rt",
+    "old": "            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;\n        }\n        if self.active[at].ops",
+    "new": "            let xid = self.active[at].xid;\n            self.status[xid as usize] = COMMITTED;\n            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;\n        }\n        if self.active[at].ops",
+    "breaks": "commit"
+  },
+  {
+    "name": "a commit skips the log",
+    "file": "src/lib.rt",
+    "old": "if self.active[at].ops.len() > 0 && !self.write_log(at) {",
+    "new": "if self.active[at].ops.len() > 1 && !self.write_log(at) {",
+    "breaks": "commit"
+  },
+  {
+    "name": "a rollback counts as a commit",
+    "file": "src/lib.rt",
+    "old": "            self.status[xid as usize] = ABORTED;",
+    "new": "            self.status[xid as usize] = COMMITTED;",
+    "breaks": "undo"
+  },
+  {
+    "name": "a failed transaction keeps its locks",
+    "file": "src/lib.rt",
+    "old": "        release_all(&mut self.locks, xid);\n        forget_waits(&mut self.waits, xid);\n    }\n\n    fn fail",
+    "new": "        forget_waits(&mut self.waits, xid);\n    }\n\n    fn fail",
+    "breaks": "undo"
+  },
+  {
+    "name": "a deadlock is a plain wait",
+    "file": "src/lib.rt",
+    "old": "        if deadlock(&self.waits, xid) {",
+    "new": "        if deadlock(&self.waits, xid) && xid == 0 {",
+    "breaks": "wait"
+  },
+  {
+    "name": "cleanup ignores the oldest snapshot",
+    "file": "src/lib.rt",
+    "old": "let oldest = horizon(&snapshots, self.status.len() as u64);",
+    "new": "let oldest = self.status.len() as u64;",
+    "breaks": "vacuum"
+  },
+  {
+    "name": "cleanup removes nothing",
+    "file": "src/lib.rt",
+    "old": "if removable(status, horizon, version.xmin, version.xmax) {",
+    "new": "if removable(status, 0, version.xmin, version.xmax) {",
+    "breaks": "vacuum_record"
+  },
+  {
+    "name": "a delete is not logged",
+    "file": "src/lib.rt",
+    "old": "        self.active[at].ops.push(Op::Gone(table, id));\n",
+    "new": "",
+    "breaks": "delete"
+  },
+  {
+    "name": "log frames share a number",
+    "file": "src/lib.rt",
+    "old": "append_frame(&mut self.log, self.frames + 1, payload)",
+    "new": "append_frame(&mut self.log, self.frames, payload)",
+    "breaks": "append"
+  },
+  {
+    "name": "recovery keeps the old version too",
+    "file": "src/lib.rt",
+    "old": "    drop_row(table, id);\n    index_row",
+    "new": "    index_row",
+    "breaks": "put_row"
+  },
+  {
+    "name": "recovery hands out used row ids",
+    "file": "src/lib.rt",
+    "old": "        table.next_id = id + 1;",
+    "new": "        table.next_id = id;",
+    "breaks": "put_row"
+  },
+  {
+    "name": "recovery puts rows out of order",
+    "file": "src/lib.rt",
+    "old": "    let at = position(&table.records, id);\n    let mut versions",
+    "new": "    let at = table.records.len();\n    let mut versions",
+    "breaks": "put_row"
+  },
+  {
+    "name": "a new unique index ignores duplicates",
+    "file": "src/lib.rt",
+    "old": "                    if others.len() > 0 {",
+    "new": "                    if others.len() > 9 {",
+    "breaks": "fill_unique"
+  },
+  {
+    "name": "a new index covers live versions only",
+    "file": "src/lib.rt",
+    "old": "        for j in 0..records[i].versions.len() {\n            let _is_new",
+    "new": "        for j in records[i].versions.len().saturating_sub(1)..records[i].versions.len() {\n            let _is_new",
+    "breaks": "fill"
+  },
+  {
+    "name": "an OR pins a column",
+    "file": "src/plan.rt",
+    "old": "        _ => None,\n    }\n}\n\n/// The key",
+    "new": "        Pred::Or(left, _right) => pinned(left, column),\n        _ => None,\n    }\n}\n\n/// The key",
+    "breaks": "pinned"
+  },
+  {
+    "name": "any comparison pins a column",
+    "file": "src/plan.rt",
+    "old": "if *at == column && *op == EQUALS {",
+    "new": "if *at == column && *op >= EQUALS {",
+    "breaks": "pinned"
+  },
+  {
+    "name": "the other column is pinned",
+    "file": "src/plan.rt",
+    "old": "if *at == column && *op == EQUALS {",
+    "new": "if *at != column && *op == EQUALS {",
+    "breaks": "pinned"
+  },
+  {
+    "name": "the rows from an index are not filtered",
+    "file": "src/plan.rt",
+    "old": "    Some(top_k(filter(without_ids(rows), pred), column, desc, limit))",
+    "new": "    if uses_index(db, table, pred).is_some() {\n        return Some(top_k(without_ids(rows), column, desc, limit));\n    }\n    Some(top_k(filter(without_ids(rows), pred), column, desc, limit))",
+    "breaks": "query"
+  },
+  {
+    "name": "an early stop trusts an entry that an old version left",
+    "file": "src/plan.rt",
+    "old": "if same_bytes(&key_bytes(&project(row, &keyed.columns)), &entries[i].0) && eval(pred, row) == 1 {",
+    "new": "if entries[i].0.len() > 0 && eval(pred, row) == 1 {",
+    "breaks": "early"
+  },
+  {
+    "name": "an early stop ignores the condition",
+    "file": "src/plan.rt",
+    "old": "&entries[i].0) && eval(pred, row) == 1 {",
+    "new": "&entries[i].0) && eval(pred, row) != 9 {",
+    "breaks": "early"
+  },
+  {
+    "name": "an early stop gives up too late",
+    "file": "src/plan.rt",
+    "old": "    if rows.len() >= limit || keyed.tree.len() <= most { Some(rows) } else { None }",
+    "new": "    if rows.len() >= limit || rows.len() > 0 || keyed.tree.len() <= most { Some(rows) } else { None }",
+    "breaks": "early"
+  },
+  {
+    "name": "an early stop serves the wrong direction",
+    "file": "src/plan.rt",
+    "old": "    if desc || limit > SHORT {",
+    "new": "    if limit > SHORT {",
+    "breaks": "try_early"
+  },
+  {
+    "name": "an early stop uses an index on more columns",
+    "file": "src/plan.rt",
+    "old": "indexes[i].columns.len() == 1 && indexes[i].columns[0] == column",
+    "new": "indexes[i].columns.len() >= 1 && indexes[i].columns[0] == column",
+    "breaks": "index_on"
+  },
+  {
+    "name": "a unique index isn't unique after recovery",
+    "file": "src/lib.rt",
+    "old": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique, tree });",
+    "new": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique: false, tree });",
+    "breaks": "apply"
+  }
+]

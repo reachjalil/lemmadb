@@ -1,0 +1,533 @@
+-- The transactions that a database holds: what is always true of the active ones and of the statuses.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use Finished, Later, Taken, has, state
+from Rattle.lemma_core.specs.Engine use begin, begun, changed_at, failed, fresh_snapshot, noted, running
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
+from Rattle.lemma_core.specs.Table use remove_at
+from Rattle.lemma_core.types use Active, Db, ops-Op as Op
+from native.Bool use eqb, ltb
+from native.List use
+    get_elem?, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set,
+    set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+mod _ {A : Type 0} where
+  abbrev pub All : (A → Type 0) → List A → Type 0
+  All _ [] = Unit {0}
+  All P (x ∷ rest) = P x × All P rest
+
+  pub all_at :
+      (P : A → Type 0) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → All P xs → P x
+  all_at P [] _ _ is _ = absurd cc
+  all_at P (y ∷ rest) zero x is all = let same : y ≡ x = cc only is in subst P same all.0
+  all_at P (_ ∷ rest) (suc i) x is all = all_at P rest i x is all.1
+
+  pub all_append : (P : A → Type 0) (xs ys : List A) → All P xs → All P ys → All P (xs ++ ys)
+  all_append P [] ys _ more = more
+  all_append P (x ∷ rest) ys all more = (all.0, all_append P rest ys all.1 more)
+
+  pub all_set : (P : A → Type 0) (xs : List A) (i : ℕ) (x : A) → All P xs → P x → All P (set xs i x)
+  all_set P [] _ _ _ _ = tt
+  all_set P (_ ∷ rest) zero x all here = (here, all.1)
+  all_set P (_ ∷ rest) (suc i) x all here = (all.0, all_set P rest i x all.1 here)
+
+  pub all_remove : (P : A → Type 0) (xs : List A) (i : ℕ) → All P xs → All P (remove_at i xs)
+  all_remove P [] _ _ = tt
+  all_remove P (_ ∷ rest) zero all = all.1
+  all_remove P (_ ∷ rest) (suc i) all = (all.0, all_remove P rest i all.1)
+
+  pub all_changed : (P : A → Type 0) (xs : List A) (i : ℕ) (change : A → A)
+      → ((x : A) → get_elem? xs i ≡ some x → P x → P (change x))
+      → All P xs
+      → All P (changed_at i change xs)
+  all_changed P [] _ _ _ _ = tt
+  all_changed P (x ∷ rest) zero change one all = (one x refl all.0, all.1)
+  all_changed P (_ ∷ rest) (suc i) change one all = (all.0, all_changed P rest i change one all.1)
+
+  -- What `set` puts there is new, and the rest is what `remove_at` leaves.
+  pub all_put : (P : A → Type 0) (xs : List A) (i : ℕ) (x : A)
+      → All P (remove_at i xs)
+      → P x
+      → All P (set xs i x)
+  all_put P [] _ _ _ _ = tt
+  all_put P (_ ∷ rest) zero x others here = (here, others)
+  all_put P (_ ∷ rest) (suc i) x others here = (others.0, all_put P rest i x others.1 here)
+
+  pub all_back : (P : A → Type 0) (xs : List A) (i : ℕ) (x : A)
+      → get_elem? xs i ≡ some x
+      → All P (remove_at i xs)
+      → P x
+      → All P xs
+  all_back P [] _ _ is _ _ = absurd cc
+  all_back P (y ∷ rest) zero x is others here =
+      let same : x ≡ y = cc only is in (subst P same here, others)
+  all_back P (_ ∷ rest) (suc i) x is others here = (others.0, all_back P rest i x is others.1 here)
+
+  pub all_both : (P Q R : A → Type 0)
+      → ((x : A) → P x → Q x → R x)
+      → (xs : List A) → All P xs
+      → All Q xs
+      → All R xs
+  all_both P Q R each [] _ _ = tt
+  all_both P Q R each (x ∷ rest) one two =
+      (each x one.0 two.0, all_both P Q R each rest one.1 two.1)
+
+  pub all_true : (P : A → Type 0) → ((x : A) → P x) → (xs : List A) → All P xs
+  all_true _ _ [] = tt
+  all_true P each (x ∷ rest) = (each x, all_true P each rest)
+
+  pub all_map : (P Q : A → Type 0) → ((x : A) → P x → Q x) → (xs : List A) → All P xs → All Q xs
+  all_map P Q each [] _ = tt
+  all_map P Q each (x ∷ rest) all = (each x all.0, all_map P Q each rest all.1)
+
+-- ---- Statuses
+
+pub state_begun : (status : List ℕ) (xid : ℕ) → state (status ++ [ 0 ]) xid ≡ state status xid
+state_begun [] zero = refl
+state_begun [] (suc _) = refl
+state_begun (_ ∷ _) zero = refl
+state_begun (_ ∷ rest) (suc xid) = state_begun rest xid
+
+pub state_low : (status : List ℕ) (xid : ℕ) → state status xid ≢ 0 → xid < length status
+state_low [] _ real = absurd (real refl)
+state_low (_ ∷ _) zero _ = omega
+state_low (_ ∷ rest) (suc xid) real = omega (state_low rest xid real)
+
+pub state_set : (status : List ℕ) (xid outcome other : ℕ)
+    → xid < length status
+    → state (set status xid outcome) other ≡ cond (eqb other xid) outcome (state status other)
+state_set status xid outcome other low = go (eqb other xid) refl
+  where
+    go : (b : Bool)
+        → eqb other xid ≡ b
+        → state (set status xid outcome) other ≡ cond b outcome (state status other)
+    go true is =
+        let same : other ≡ xid = grind only is in rw same (get_or-set_same status xid outcome 0 low)
+    go false is = get_or-set-ne status xid other outcome 0 λ e. grind only (is, e)
+
+pub later_through : (a b c : List ℕ) → Later a b → Later b c → Later a c
+later_through a b c one two xid done =
+    let same = one xid done in
+    two xid (elim done [ inl it ↦ inl (same ∙ it) | inr it ↦ inr (same ∙ it) ]) ∙ same
+
+pub later_begun : (status : List ℕ) → Later status (status ++ [ 0 ])
+later_begun status xid _ = state_begun status xid
+
+pub later_set : (status : List ℕ) (xid outcome : ℕ)
+    → xid < length status
+    → (state status xid ≡ 0) ⊎ (state status xid ≡ outcome)
+    → Later status (set status xid outcome)
+later_set status xid outcome low undecided other done =
+    state_set status xid outcome other low
+    ∙ by_bool (eqb other xid)
+        (λ is.
+          let same : state status other ≡ state status xid = ap (state status) (grind only is) in
+          elim undecided [
+            | inl zero_now ↦ elim done [ inl it ↦ absurd omega | inr it ↦ absurd omega ]
+            | inr known ↦ rw is (sym (same ∙ known))
+          ])
+        λ isnt. rw isnt refl
+
+-- ---- Active transactions
+
+abbrev pub xids : List Active → List ℕ
+xids active = map (λ (mine : Active). mine.xid) active
+
+-- Its snapshot was well formed when it was taken, and only time passed since.
+pub record IsActive (status : List ℕ) (mine : Active) : Type 0 where
+  pub real : mine.xid ≢ 0
+  pub low : mine.xid < length status
+  pub now : state status mine.xid ≡ cond mine.failed 2 0
+  pub own : mine.snapshot.own ≡ mine.xid
+  pub next : mine.snapshot.next ≡ mine.xid
+  pub taken :
+      (before : List ℕ) × Taken before mine.snapshot.next mine.snapshot × Later before status
+
+pub record Running (status : List ℕ) (active : List Active) : Type 0 where
+  pub first : state status 0 ≡ 2
+  pub known : (xid : ℕ) → state status xid ≤ 2
+  pub ascending : Ascending (xids active)
+  pub each : All (IsActive status) active
+  -- The ids with status 0 are those of the active transactions that have not failed.
+  pub listed :
+      (xid : ℕ) → has xid (running active) ≡ (ltb xid (length status) && eqb (state status xid) 0)
+
+pub taken_now : (db : Db) (own : ℕ)
+    → Running db.status db.active
+    → (own ≢ 0 → state db.status own ≡ 0)
+    → Taken db.status (length db.status) (fresh_snapshot own db)
+taken_now db own fine live = record {
+  bound = refl;
+  live = λ real done. let zero_now = live real in elim done [ inl one ↦ omega | inr two ↦ omega ];
+  waiting =
+      λ xid is done. let known = fine.listed xid in elim done [ inl one ↦ grind | inr two ↦ grind ];
+  settled = λ xid real other low absent.
+      let known = fine.listed xid in
+      let most = fine.known xid in go xid (state db.status xid) refl low absent known most;
+}
+  where
+    go : (xid s : ℕ)
+        → state db.status xid ≡ s
+        → xid < length db.status
+        → has xid (running db.active) ≡ false
+        → has xid (running db.active) ≡ (ltb xid (length db.status) && eqb (state db.status xid) 0)
+        → state db.status xid ≤ 2
+        → Finished db.status xid
+    go xid zero is low absent known _ = absurd grind
+    go xid (suc zero) is _ _ _ _ = inl is
+    go xid (suc (suc s)) is _ _ _ most = inr omega
+
+-- ---- Taking one out of the list
+
+above_at : (n : ℕ) (active : List Active) (at : ℕ) (mine : Active)
+    → AllAbove n (xids active)
+    → get_elem? active at ≡ some mine
+    → n < mine.xid
+above_at n active at mine above is =
+    all_at (λ (it : Active). n < it.xid) active at mine is (as_all active above)
+  where
+    as_all :
+        (active : List Active) → AllAbove n (xids active) → All (λ (it : Active). n < it.xid) active
+    as_all [] _ = tt
+    as_all (_ ∷ rest) above = (above.0, as_all rest above.1)
+
+above_removed : (n : ℕ) (active : List Active) (at : ℕ)
+    → AllAbove n (xids active)
+    → AllAbove n (xids (remove_at at active))
+above_removed _ [] _ _ = tt
+above_removed _ (_ ∷ rest) zero above = above.1
+above_removed n (_ ∷ rest) (suc at) above = (above.0, above_removed n rest at above.1)
+
+ascending_removed : (active : List Active) (at : ℕ)
+    → Ascending (xids active)
+    → Ascending (xids (remove_at at active))
+ascending_removed [] _ _ = tt
+ascending_removed (_ ∷ rest) zero rises = rises.1
+ascending_removed (mine ∷ rest) (suc at) rises =
+    (above_removed mine.xid rest at rises.0, ascending_removed rest at rises.1)
+
+-- Each id is there once.
+pub others_apart : (active : List Active) (at : ℕ) (mine : Active)
+    → Ascending (xids active)
+    → get_elem? active at ≡ some mine
+    → All (λ (it : Active). it.xid ≢ mine.xid) (remove_at at active)
+others_apart [] _ _ _ _ = tt
+others_apart (first ∷ rest) zero mine rises is =
+    let same : first ≡ mine = cc only is in apart rest (rw same at rises.0)
+  where
+    apart : (active : List Active)
+        → AllAbove mine.xid (xids active)
+        → All (λ (it : Active). it.xid ≢ mine.xid) active
+    apart [] _ = tt
+    apart (it ∷ rest) above = (λ e. omega only (e, above.0), apart rest above.1)
+others_apart (first ∷ rest) (suc at) mine rises is =
+    let less = above_at first.xid rest at mine rises.0 is in
+    (λ e. omega only (e, less), others_apart rest at mine rises.1 is)
+
+pub one_place : (active : List Active) (i j : ℕ) (one two : Active)
+    → Ascending (xids active)
+    → get_elem? active i ≡ some one
+    → get_elem? active j ≡ some two
+    → one.xid ≡ two.xid
+    → i ≡ j
+one_place [] _ _ _ _ _ is _ _ = absurd cc
+one_place (_ ∷ _) zero zero _ _ _ _ _ _ = refl
+one_place (first ∷ rest) zero (suc j) one two rises at_i at_j same =
+    let less = above_at first.xid rest j two rises.0 at_j in
+    let here : first ≡ one = cc only at_i in
+    absurd (omega only (less, ap (λ (it : Active). it.xid) here, same))
+one_place (first ∷ rest) (suc i) zero one two rises at_i at_j same =
+    let less = above_at first.xid rest i one rises.0 at_i in
+    let here : first ≡ two = cc only at_j in
+    absurd (omega only (less, ap (λ (it : Active). it.xid) here, same))
+one_place (_ ∷ rest) (suc i) (suc j) one two rises at_i at_j same =
+    ap suc (one_place rest i j one two rises.1 at_i at_j same)
+
+above_running :
+    (n : ℕ) (active : List Active) → AllAbove n (xids active) → has n (running active) ≡ false
+above_running _ [] _ = refl
+above_running n (mine ∷ rest) above =
+    by_bool mine.failed (λ is. rw is (above_running n rest above.1))
+      λ isnt. rw isnt (grind only (above.0, above_running n rest above.1))
+
+pub running_removed : (active : List Active) (at : ℕ) (mine : Active)
+    → Ascending (xids active)
+    → get_elem? active at ≡ some mine
+    → (xid : ℕ)
+    → has xid (running (remove_at at active)) ≡ (has xid (running active) && not (eqb xid mine.xid))
+running_removed [] _ _ _ is _ = absurd cc
+running_removed (first ∷ rest) zero mine rises is xid =
+    let same : first ≡ mine = cc only is in
+    let gone = above_running first.xid rest rises.0 in
+    rw (← same) (
+      by_bool first.failed
+        (λ is. rw is (
+          by_bool (eqb xid first.xid)
+            (λ e. let here : xid ≡ first.xid = grind only e in rw (here, gone) refl)
+            λ e. rw e grind))
+        λ isnt. rw isnt grind)
+running_removed (first ∷ rest) (suc at) mine rises is xid =
+    let less = above_at first.xid rest at mine rises.0 is in
+    let others = running_removed rest at mine rises.1 is xid in
+    by_bool first.failed (λ is. rw is others) λ isnt. rw isnt (grind only (others, less))
+
+pub running_failed : (active : List Active) (at : ℕ) (mine : Active)
+    → running (set active at (failed mine)) ≡ running (remove_at at active)
+running_failed [] _ _ = refl
+running_failed (_ ∷ _) zero _ = refl
+running_failed (first ∷ rest) (suc at) mine =
+    ap (λ others. cond first.failed others (first.xid ∷ others)) (running_failed rest at mine)
+
+xids_set : (active : List Active) (at : ℕ) (mine other : Active)
+    → get_elem? active at ≡ some mine
+    → other.xid ≡ mine.xid
+    → xids (set active at other) ≡ xids active
+xids_set [] _ _ _ _ _ = refl
+xids_set (first ∷ rest) zero mine other is same =
+    let here : first ≡ mine = cc only is in
+    ap (λ n. n ∷ xids rest) (same ∙ ap (λ (it : Active). it.xid) (sym here))
+xids_set (first ∷ rest) (suc at) mine other is same =
+    ap (λ others. first.xid ∷ others) (xids_set rest at mine other is same)
+
+-- ---- What each step does
+
+active_later : (status after : List ℕ) (mine : Active)
+    → length status ≤ length after
+    → Later status after
+    → state after mine.xid ≡ cond mine.failed 2 0
+    → IsActive status mine
+    → IsActive after mine
+active_later status after mine longer later now it = record {
+  real = it.real;
+  low = omega only (it.low, longer);
+  now = now;
+  own = it.own;
+  next = it.next;
+  taken = (it.taken.0, it.taken.1, later_through it.taken.0 status after it.taken.2 later);
+}
+
+pub starts_running : Running [ 2 ] []
+starts_running = record { first = refl; known = known; ascending = tt; each = tt; listed = listed }
+  where
+    known : (xid : ℕ) → state [ 2 ] xid ≤ 2
+    known zero = omega
+    known (suc _) = omega
+
+    listed : (xid : ℕ) → false ≡ (ltb xid 1 && eqb (state [ 2 ] xid) 0)
+    listed zero = refl
+    listed (suc xid) = grind
+
+-- As recovery starts: transaction 1 has written all that there is.
+pub recovers_running : Running [ 2, 1 ] []
+recovers_running = record {
+  first = refl;
+  known = known;
+  ascending = tt;
+  each = tt;
+  listed = listed;
+}
+  where
+    known : (xid : ℕ) → state [ 2, 1 ] xid ≤ 2
+    known zero = omega
+    known (suc zero) = omega
+    known (suc (suc _)) = omega
+
+    listed : (xid : ℕ) → false ≡ (ltb xid 2 && eqb (state [ 2, 1 ] xid) 0)
+    listed zero = refl
+    listed (suc zero) = refl
+    listed (suc (suc xid)) = grind
+
+pub first_low : (status : List ℕ) (active : List Active) → Running status active → 0 < length status
+first_low status active fine = state_low status 0 λ e. omega only (e, fine.first)
+
+pub begins_running : (repeatable : Bool) (db : Db)
+    → Running db.status db.active
+    → Running (begin repeatable db).status (begin repeatable db).active
+begins_running repeatable db fine = record {
+  first = state_begun db.status 0 ∙ fine.first;
+  known = λ xid. rw (state_begun db.status xid) (fine.known xid);
+  ascending =
+      rises db.active fine.ascending
+        (all_map (IsActive db.status) Low (λ _ it. it.low) db.active fine.each);
+  each =
+      all_append (IsActive after) db.active [ new ]
+        (all_map (IsActive db.status) (IsActive after)
+          (λ mine it.
+            active_later db.status after mine (omega longer) (later_begun db.status)
+              (state_begun db.status mine.xid ∙ it.now) it)
+          db.active fine.each)
+        (is_new, tt);
+  listed = listed;
+}
+  where
+    new : Active
+    new = begun repeatable db
+
+    after : List ℕ
+    after = db.status ++ [ 0 ]
+
+    longer : length after ≡ suc (length db.status)
+    longer = omega (length-append db.status [ 0 ])
+
+    Low : Active → Type 0
+    Low it = it.xid < length db.status
+
+    unknown : state db.status (length db.status) ≡ 0
+    unknown = get_or-eq_default db.status 0 omega
+
+    is_new : IsActive after new
+    is_new = record {
+      real = λ e. omega only (e, first_low db.status db.active fine);
+      low = omega longer;
+      now = state_begun db.status (length db.status) ∙ unknown;
+      own = refl;
+      next = refl;
+      taken = (db.status, taken_now db (length db.status) fine λ _. unknown, later_begun db.status);
+    }
+
+    above : (n : ℕ)
+        → n < length db.status
+        → (active : List Active) → AllAbove n (xids active)
+        → AllAbove n (xids (active ++ [ new ]))
+    above n low [] _ = (low, tt)
+    above n low (_ ∷ rest) all = (all.0, above n low rest all.1)
+
+    rises : (active : List Active)
+        → Ascending (xids active)
+        → All Low active
+        → Ascending (xids (active ++ [ new ]))
+    rises [] _ _ = (tt, tt)
+    rises (mine ∷ rest) all low = (above mine.xid low.0 rest all.0, rises rest all.1 low.1)
+
+    running_begun :
+        (active : List Active) → running (active ++ [ new ]) ≡ running active ++ [ new.xid ]
+    running_begun [] = refl
+    running_begun (mine ∷ rest) =
+        by_bool mine.failed (λ is. rw is (running_begun rest))
+          λ isnt. rw isnt (ap (λ l. mine.xid ∷ l) (running_begun rest))
+
+    has_end : (xid n : ℕ) (l : List ℕ) → has xid (l ++ [ n ]) ≡ (has xid l || eqb xid n)
+    has_end xid n [] = grind
+    has_end xid n (y ∷ rest) = grind only (has_end xid n rest)
+
+    listed : (xid : ℕ)
+        → has xid (running (db.active ++ [ new ]))
+          ≡ (ltb xid (length after) && eqb (state after xid) 0)
+    listed xid =
+        rw (running_begun db.active, has_end xid (length db.status) (running db.active),
+            fine.listed xid, state_begun db.status xid, longer)
+          (by_bool (eqb xid (length db.status))
+            (λ is. let same : xid ≡ length db.status = grind only is in rw (same, unknown) grind)
+            λ isnt. grind only isnt)
+
+-- A transaction ends, one way or the other, or it goes when it has failed already.
+pub leaves_running : (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (outcome : ℕ)
+    → Running status active
+    → get_elem? active at ≡ some mine
+    → outcome ≢ 0
+    → outcome ≤ 2
+    → (state status mine.xid ≡ 0) ⊎ (state status mine.xid ≡ outcome)
+    → Running (set status mine.xid outcome) (remove_at at active)
+leaves_running status active at mine outcome fine is ends most undecided = record {
+  first = let other : eqb 0 mine.xid ≡ false = grind only it.real in after 0 ∙ rw other fine.first;
+  known = λ xid.
+      rw (after xid) (by_bool (eqb xid mine.xid) (λ e. rw e most) λ e. rw e (fine.known xid));
+  ascending = ascending_removed active at fine.ascending;
+  each =
+      all_both (λ (other : Active). other.xid ≢ mine.xid) (IsActive status)
+        (IsActive (set status mine.xid outcome))
+        (λ other apart one.
+          active_later status (set status mine.xid outcome) other
+            (omega (length-set status mine.xid outcome)) later
+            (let differs : eqb other.xid mine.xid ≡ false = grind only apart in
+              after other.xid ∙ rw differs one.now)
+            one)
+        (remove_at at active) (others_apart active at mine fine.ascending is)
+        (all_remove (IsActive status) active at fine.each);
+  listed = λ xid.
+      running_removed active at mine fine.ascending is xid
+      ∙ rw (fine.listed xid, after xid, length-set status mine.xid outcome)
+          (by_bool (eqb xid mine.xid) (λ e. rw e grind) λ e. rw e grind);
+}
+  where
+    it : IsActive status mine
+    it = all_at (IsActive status) active at mine is fine.each
+
+    after : (xid : ℕ)
+        → state (set status mine.xid outcome) xid
+          ≡ cond (eqb xid mine.xid) outcome (state status xid)
+    after xid = state_set status mine.xid outcome xid it.low
+
+    later : Later status (set status mine.xid outcome)
+    later = later_set status mine.xid outcome it.low undecided
+
+pub fails_running : (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active)
+    → Running status active
+    → get_elem? active at ≡ some mine
+    → mine.failed ≡ false
+    → Running (set status mine.xid 2) (set active at (failed mine))
+fails_running status active at mine fine is unfailed =
+    let it = all_at (IsActive status) active at mine is fine.each in
+    let zero_now : state status mine.xid ≡ 0 = rw unfailed at it.now in
+    let left =
+      leaves_running status active at mine 2 fine is (λ e. omega only e) omega (inl zero_now) in
+    let after = set status mine.xid 2 in
+    record {
+      first = left.first;
+      known = left.known;
+      ascending =
+          subst Ascending (sym (xids_set active at mine (failed mine) is refl)) fine.ascending;
+      each = all_put (IsActive after) active at (failed mine) left.each (record {
+        real = it.real;
+        low = omega only (it.low, length-set status mine.xid 2);
+        now = get_or-set_same status mine.xid 2 0 it.low;
+        own = it.own;
+        next = it.next;
+        taken = (it.taken.0, it.taken.1,
+            later_through it.taken.0 status after it.taken.2
+              (later_set status mine.xid 2 it.low (inl zero_now)));
+      });
+      listed = λ xid. ap (has xid) (running_failed active at mine) ∙ left.listed xid;
+    }
+
+xids_noted :
+    (active : List Active) (at : ℕ) (op : Op) → xids (changed_at at (noted op) active) ≡ xids active
+xids_noted [] _ _ = refl
+xids_noted (_ ∷ _) zero _ = refl
+xids_noted (mine ∷ rest) (suc at) op = ap (λ l. mine.xid ∷ l) (xids_noted rest at op)
+
+pub running_noted : (active : List Active) (at : ℕ) (op : Op)
+    → running (changed_at at (noted op) active) ≡ running active
+running_noted [] _ _ = refl
+running_noted (_ ∷ _) zero _ = refl
+running_noted (mine ∷ rest) (suc at) op =
+    ap (λ l. cond mine.failed l (mine.xid ∷ l)) (running_noted rest at op)
+
+pub notes_running : (status : List ℕ) (active : List Active) (at : ℕ) (op : Op)
+    → Running status active
+    → Running status (changed_at at (noted op) active)
+notes_running status active at op fine = record {
+  first = fine.first;
+  known = fine.known;
+  ascending = subst Ascending (sym (xids_noted active at op)) fine.ascending;
+  each =
+      all_changed (IsActive status) active at (noted op)
+        (λ mine _ it. record {
+          real = it.real;
+          low = it.low;
+          now = it.now;
+          own = it.own;
+          next = it.next;
+          taken = it.taken;
+        })
+        fine.each;
+  listed = λ xid. ap (has xid) (running_noted active at op) ∙ fine.listed xid;
+}

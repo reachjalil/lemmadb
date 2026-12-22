@@ -1,0 +1,215 @@
+-- Comparing keys byte by byte compares the rows. The claims are at the end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
+from Rattle.lemma_key.specs use
+    big_endian, compare_directed, directed, encode_key, part, parts, raised, turned
+from Rattle.lemma_key.specs.Lemmas.Bytes use
+    apart, big_bytes, big_length, escaped_apart, escaped_bytes, escaped_order, first_assoc,
+    first_turn, flip_apart, flip_order, int_order, same_length, tails
+from Rattle.lemma_row.specs use
+    AreBytes, AreValues, IsValue, cmp_bytes, compare, compare_rows, first
+from Rattle.lemma_row.specs.Lemmas.Order use bytes_orders, compare_equal, compare_total
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from native.Bool use eqb
+from native.List use length, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌
+from std.Option use Option, none, some
+from std.Path use Path, ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- One column
+
+part_bytes : (v : Value) → IsValue v → AreBytes (part v)
+part_bytes Null _ = (omega, tt)
+part_bytes (Flag false) _ = (omega, (omega, tt))
+part_bytes (Flag true) _ = (omega, (omega, tt))
+part_bytes (Int x) _ = (omega, big_bytes 8 (raised x))
+part_bytes (Text s) ok = (omega, escaped_bytes s ok)
+
+part_apart : (a b : Value) → apart (part a) (part b) ≡ true
+part_apart (Flag _) (Flag _) = same_length (part (Flag _)) (part (Flag _)) refl
+part_apart (Int x) (Int y) =
+    same_length (big_endian 8 (raised x)) (big_endian 8 (raised y))
+      (big_length 8 (raised x) ∙ sym (big_length 8 (raised y)))
+part_apart (Text s) (Text t) = escaped_apart s t
+part_apart Null Null = refl
+part_apart (Flag _) (Int _) = refl
+part_apart (Flag _) (Text _) = refl
+part_apart (Flag _) Null = refl
+part_apart (Int _) (Flag _) = refl
+part_apart (Int _) (Text _) = refl
+part_apart (Int _) Null = refl
+part_apart (Text _) (Flag _) = refl
+part_apart (Text _) (Int _) = refl
+part_apart (Text _) Null = refl
+part_apart Null (Flag _) = refl
+part_apart Null (Int _) = refl
+part_apart Null (Text _) = refl
+
+part_order : (a b : Value) → IsValue a → IsValue b
+    → cmp_bytes (part a) (part b) ≡ compare a b
+part_order (Flag false) (Flag false) _ _ = refl
+part_order (Flag false) (Flag true) _ _ = refl
+part_order (Flag true) (Flag false) _ _ = refl
+part_order (Flag true) (Flag true) _ _ = refl
+part_order (Int x) (Int y) h k = int_order x y h k
+part_order (Text s) (Text t) _ _ = escaped_order s t
+part_order Null Null _ _ = refl
+part_order (Flag _) (Int _) _ _ = refl
+part_order (Flag _) (Text _) _ _ = refl
+part_order (Flag _) Null _ _ = refl
+part_order (Int _) (Flag _) _ _ = refl
+part_order (Int _) (Text _) _ _ = refl
+part_order (Int _) Null _ _ = refl
+part_order (Text _) (Flag _) _ _ = refl
+part_order (Text _) (Int _) _ _ = refl
+part_order (Text _) Null _ _ = refl
+part_order Null (Flag _) _ _ = refl
+part_order Null (Int _) _ _ = refl
+part_order Null (Text _) _ _ = refl
+
+directed_apart : (d : Bool) (a b : Value) → IsValue a → IsValue b
+    → apart (directed d (part a)) (directed d (part b)) ≡ true
+directed_apart false a b _ _ = part_apart a b
+directed_apart true a b h k =
+    flip_apart (part a) (part b) (part_bytes a h) (part_bytes b k) ∙ part_apart a b
+
+directed_order : (d : Bool) (a b : Value) → IsValue a → IsValue b
+    → cmp_bytes (directed d (part a)) (directed d (part b)) ≡ turned d (compare a b)
+directed_order false a b h k = part_order a b h k
+directed_order true a b h k =
+    flip_order (part a) (part b) (part_bytes a h) (part_bytes b k) (part_apart a b)
+    ∙ ap (2 -◌) (part_order a b h k)
+
+-- ---- A whole key
+
+-- Rows with one value for each direction. Whatever follows their keys is read only if they
+-- are equal, which gives both the order and the lack of prefixes.
+parts_order : (desc : List Bool) (r s : List Value) (x y : List ℕ)
+    → length r ≡ length desc → length s ≡ length desc → AreValues r → AreValues s
+    → cmp_bytes (parts r desc ++ x) (parts s desc ++ y)
+      ≡ first (compare_directed desc r s) (cmp_bytes x y)
+parts_order [] [] [] x y _ _ _ _ = refl
+parts_order [] (_ ∷ _) _ _ _ h _ _ _ = absurd omega
+parts_order [] [] (_ ∷ _) _ _ _ h _ _ = absurd omega
+parts_order (_ ∷ _) [] _ _ _ h _ _ _ = absurd omega
+parts_order (_ ∷ _) (_ ∷ _) [] _ _ _ h _ _ = absurd omega
+parts_order (d ∷ desc) (a ∷ r) (b ∷ s) x y h k ok good =
+    let front = directed d (part a) in
+    let back = directed d (part b) in
+    rw (append_assoc front (parts r desc) x, append_assoc back (parts s desc) y)
+      (tails front back (parts r desc ++ x) (parts s desc ++ y) (directed_apart d a b ok.0 good.0)
+        ∙ rw (directed_order d a b ok.0 good.0,
+              parts_order desc r s x y omega omega ok.1 good.1) refl
+        ∙ sym (first_assoc (turned d (compare a b)) (compare_directed desc r s) (cmp_bytes x y)))
+
+-- ---- What the order of rows says of equal rows, and of one direction for all
+
+turned_one : (d : Bool) (c : ℕ) → c < 3 → turned d c ≡ 1 → c ≡ 1
+turned_one false _ _ is = is
+turned_one true c _ is = omega
+
+first_one : (c r : ℕ) → first c r ≡ 1 → (c ≡ 1) × (r ≡ 1)
+first_one zero _ is = absurd omega
+first_one (suc zero) _ is = (refl, is)
+first_one (suc (suc _)) _ is = absurd omega
+
+-- Nothing after the last column changes the answer.
+directed_first : (desc : List Bool) (r s : List Value)
+    → first (compare_directed desc r s) 1 ≡ compare_directed desc r s
+directed_first [] _ _ = refl
+directed_first (_ ∷ _) [] _ = refl
+directed_first (_ ∷ _) (_ ∷ _) [] = refl
+directed_first (d ∷ desc) (a ∷ r) (b ∷ s) =
+    first_assoc (turned d (compare a b)) (compare_directed desc r s) 1
+    ∙ ap (first (turned d (compare a b))) (directed_first desc r s)
+
+directed_same : (desc : List Bool) (r s : List Value)
+    → length r ≡ length desc → length s ≡ length desc → compare_directed desc r s ≡ 1 → r ≡ s
+directed_same _ [] [] _ _ _ = refl
+directed_same [] (_ ∷ _) _ h _ _ = absurd omega
+directed_same [] [] (_ ∷ _) _ k _ = absurd omega
+directed_same (_ ∷ _) [] (_ ∷ _) h _ _ = absurd omega
+directed_same (_ ∷ _) (_ ∷ _) [] _ k _ = absurd omega
+directed_same (d ∷ desc) (a ∷ r) (b ∷ s) h k is =
+    let (one, rest) = first_one (turned d (compare a b)) (compare_directed desc r s) is in
+    let equal = (compare_equal a b).0 (turned_one d (compare a b) (compare_total a b) one) in
+    λ i. equal i ∷ directed_same desc r s omega omega rest i
+
+directed_itself : (desc : List Bool) (r : List Value) → compare_directed desc r r ≡ 1
+directed_itself [] _ = refl
+directed_itself (_ ∷ _) [] = refl
+directed_itself (false ∷ desc) (a ∷ r) =
+    rw ((compare_equal a a).1 refl) (directed_itself desc r)
+directed_itself (true ∷ desc) (a ∷ r) =
+    rw ((compare_equal a a).1 refl) (directed_itself desc r)
+
+-- With every column ascending, the order is that of `compare_rows`.
+pub ascending : (r s : List Value) → length r ≡ length s
+    → compare_directed (replicate (length r) false) r s ≡ compare_rows r s
+unfolding replicate
+ascending [] [] _ = refl
+ascending [] (_ ∷ _) h = absurd omega
+ascending (_ ∷ _) [] h = absurd omega
+ascending (a ∷ r) (b ∷ s) h = ap (first (compare a b)) (ascending r s omega)
+
+-- With every column descending, it is the reverse.
+pub descending : (r s : List Value) → length r ≡ length s
+    → compare_directed (replicate (length r) true) r s ≡ 2 - compare_rows r s
+unfolding replicate
+descending [] [] _ = refl
+descending [] (_ ∷ _) h = absurd omega
+descending (_ ∷ _) [] h = absurd omega
+descending (a ∷ r) (b ∷ s) h =
+    ap (first (2 - compare a b)) (descending r s omega)
+    ∙ first_turn (compare a b) (compare_rows r s) (compare_total a b)
+
+-- ---- The claims, for two rows in one index
+
+key_parts : (row : List Value) (desc : List Bool) (key : List ℕ) → encode_key row desc ≡ some key
+    → (length row ≡ length desc) × (parts row desc ≡ key)
+key_parts row desc key h = by_length (eqb (length row) (length desc)) refl h
+  where
+    by_length : (same : Bool) → eqb (length row) (length desc) ≡ same
+        → cond same (some (parts row desc)) none ≡ some key
+        → (length row ≡ length desc) × (parts row desc ≡ key)
+    by_length true is it = (grind_qf is, cc)
+    by_length false _ it = absurd cc
+
+-- Comparing the bytes compares the rows, column by column, each in its direction.
+pub key_order : (desc : List Bool) (r s : List Value) (x y : List ℕ) → AreValues r → AreValues s
+    → encode_key r desc ≡ some x → encode_key s desc ≡ some y
+    → cmp_bytes x y ≡ compare_directed desc r s
+key_order desc r s x y ok good h k =
+    let (long, front) = key_parts r desc x h in
+    let (wide, back) = key_parts s desc y k in
+    rw (← front, ← back, ← append-nil (parts r desc), ← append-nil (parts s desc))
+      (parts_order desc r s [] [] long wide ok good)
+    ∙ directed_first desc r s
+
+-- Equal keys, and only those, come from equal rows.
+pub key_equal : (desc : List Bool) (r s : List Value) (x y : List ℕ) → AreValues r → AreValues s
+    → encode_key r desc ≡ some x → encode_key s desc ≡ some y
+    → (x ≡ y) ↔ (r ≡ s)
+key_equal desc r s x y ok good h k =
+    ( λ is. directed_same desc r s (key_parts r desc x h).0 (key_parts s desc y k).0
+        (sym (key_order desc r s x y ok good h k) ∙ ap (cmp_bytes x) (sym is) ∙ (bytes_orders x x).1)
+    , λ is. let both : Path (Option (List ℕ)) (some x) (some y) =
+          sym h ∙ ap (λ row. encode_key row desc) is ∙ k in cc)
+
+-- If a key begins with another, nothing follows.
+pub key_no_prefix : (desc : List Bool) (r s : List Value) (x y more : List ℕ)
+    → AreValues r → AreValues s
+    → encode_key r desc ≡ some x → encode_key s desc ≡ some y
+    → x ++ more ≡ y → more ≡ []
+key_no_prefix desc r s x y more ok good h k is =
+    let (long, front) = key_parts r desc x h in
+    let (wide, back) = key_parts s desc y k in
+    let same : parts r desc ++ more ≡ parts s desc ++ [] =
+      ap (◌++ more) front ∙ is ∙ sym back ∙ sym (append-nil (parts s desc)) in
+    let one : first (compare_directed desc r s) (cmp_bytes more []) ≡ 1 =
+      sym (parts_order desc r s more [] long wide ok good)
+      ∙ ap (λ it. cmp_bytes it (parts s desc ++ [])) same
+      ∙ (bytes_orders (parts s desc ++ []) (parts s desc ++ [])).1 in
+    (bytes_orders more []).3 (first_one (compare_directed desc r s) (cmp_bytes more []) one).1

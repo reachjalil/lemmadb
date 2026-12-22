@@ -1,0 +1,647 @@
+-- BEGIN, INSERT, UPDATE, DELETE, COMMIT and ROLLBACK.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, recorded
+from Rattle.lemma_mvcc.specs use seen, state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+from Rattle.lemma_core.specs.Engine use
+    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun,
+    change_versions, changed_at, commit, commit_logged, delete, delete_at_place, did, end_version,
+    ended as end_of, fail, fail_with, failed, if_free, insert, insert_at_place, is_failed, leave,
+    lock_table, logged, made, may_target, no_version, ops_at, replace, snapshot_for, snapshot_of,
+    store, table_at, target, target_at, target_seen, undo, update, update_at_place, wait, waiting,
+    with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Cleaning use
+    rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed, shown_more
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    Allowed, Kept, Quiet, Ready, active_there, at_place, bare_quiet, did_quiet, fail_quiet,
+    get_or_is, get_or_none, held_is, kept_through, leave_kept, passes, quiet_through, snapshot_held,
+    undo_quiet, views_same, who, who_at, who_begun, who_is, who_removed
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
+    Blind, Free_for, Holds, IsRow, Stamped, Through, ended_same, free_means, linked_end,
+    linked_ended, linked_new
+from Rattle.lemma_core.specs.Lemmas.Running use
+    IsActive, Running, all_append, all_at, all_changed, all_remove, begins_running, later_begun,
+    leaves_running, state_begun, state_low
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Table use no_record, remove_at, unique_allows, with_versions
+from Rattle.lemma_core.types use
+    Active, Db, Done, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
+    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, length-append, set, set-get_or
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- INSERT
+
+rule_new : (status : List ℕ) (xid : ℕ) (row : List Value) (snap : Snapshot)
+    → seen status snap xid ≡ false
+    → seen_by status snap (made xid row) ≡ false
+rule_new status xid row snap unseen = rw unseen refl
+
+insert_allowed : (xid : ℕ) (db : Db) (table : Table) (row : List Value)
+    → xid ≢ 0
+    → xid < length db.status
+    → Allowed xid db table (with_new_row xid row)
+insert_allowed xid db table row real low = record {
+  columns = refl;
+  unseen = λ snap blind.
+      let rule = seen_by db.status snap in
+      seen_rows_is db.status snap (table.records ++ [ new ])
+      ∙ rows_more rule table.records new (rw (rule_new db.status xid row snap blind.0) refl)
+      ∙ sym (seen_rows_is db.status snap table.records);
+  fine = λ old.
+      all_append (IsRow db.status db.active) table.records [ new ] old
+        (((record { made = real; low = low; ended = omega only low }, tt), (tt, tt)), tt);
+}
+  where
+    new : Record
+    new = record { id = table.next_id; versions = [ made xid row ] }
+
+-- ---- UPDATE and DELETE
+
+mod _ (at xid table : ℕ) (mine : Active) (db : Db) (fine : Holds db)
+    (ready : Ready at xid table mine db) where
+  writer_is : IsActive db.status mine
+  writer_is = all_at (IsActive db.status) db.active at mine ready.here fine.transactions.each
+
+  writer_real : xid ≢ 0
+  writer_real e = writer_is.real (ready.same ∙ e)
+
+  writer_low : xid < length db.status
+  writer_low = subst (λ x. x < length db.status) ready.same writer_is.low
+
+-- The version that UPDATE or DELETE aims at
+pub record Aimed (at xid table : ℕ) (spot : Spot) (db : Db) : Type 0 where
+  pub it : Record
+  pub found : get_elem? (table_at table db).records spot.0 ≡ some it
+  pub last : Version
+  pub is_last : get_elem? it.versions spot.1 ≡ some last
+  pub sees : visible db.status (snapshot_of at db) last.xmin last.xmax ≡ true
+  pub free : may_end db.status xid last.xmax ≡ Free
+
+mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds db)
+    (ready : Ready at xid table mine db) (aim : Aimed at xid table spot db) where
+  its : IsActive db.status mine
+  its = all_at (IsActive db.status) db.active at mine ready.here fine.transactions.each
+
+  its_real : xid ≢ 0
+  its_real = writer_real at xid table mine db fine ready
+
+  its_low : xid < length db.status
+  its_low = writer_low at xid table mine db fine ready
+
+  its_now : state db.status xid ≡ 0
+  its_now = ap (state db.status) (sym ready.same) ∙ rw ready.unfailed at its.now
+
+  snap_is : snapshot_of at db ≡ snapshot_for (some mine) db
+  snap_is = ap (λ found. snapshot_for found db) ready.here
+
+  its_own : (snapshot_of at db).own ≡ xid
+  its_own =
+      ap (λ (snap : Snapshot). snap.own) snap_is
+      ∙ by_bool mine.repeatable (λ b. rw b ready.same) λ b. rw b ready.same
+
+  repeats : mine.repeatable ≡ true → snapshot_of at db ≡ mine.snapshot
+  repeats again = snap_is ∙ snapshot_held mine db again ∙ held_is db.status mine its
+
+  pub free : Free_for db.status xid aim.last.xmax
+  free = free_means db.status xid aim.last.xmax aim.free
+
+  stands : state db.status aim.last.xmin ≢ 2
+  stands two =
+      by_bool (eqb aim.last.xmin (snapshot_of at db).own)
+        (λ e.
+          let same : aim.last.xmin ≡ xid = grind only (e, its_own) in
+          absurd (omega only (its_now, ap (state db.status) same, two)))
+        λ e. absurd (grind only (aim.sees, e, two))
+
+  -- Changing the versions of the row at the spot
+  spot_allowed : (change : List Version → List Version)
+      → ((snap : Snapshot)
+          → Blind db.status xid snap
+          → shown (seen_by db.status snap) (change aim.it.versions)
+            ≡ shown (seen_by db.status snap) aim.it.versions)
+      → (IsRow db.status db.active aim.it
+          → IsRow db.status db.active (with_versions aim.it (change aim.it.versions)))
+      → Allowed xid db (table_at table db) (change_versions spot.0 change)
+  spot_allowed change same good =
+      let records = (table_at table db).records in
+      let is_it : (it : Record) → get_elem? records spot.0 ≡ some it → aim.it ≡ it =
+        λ it is. cc only (is, aim.found) in
+      record {
+        columns = refl;
+        unseen = λ snap blind.
+            let rule = seen_by db.status snap in
+            seen_rows_is db.status snap
+              (changed_at spot.0 (λ (it : Record). with_versions it (change it.versions)) records)
+            ∙ rows_changed rule records spot.0 change (λ it is.
+              subst (λ (it : Record). shown rule (change it.versions) ≡ shown rule it.versions)
+                (is_it it is) (same snap blind))
+            ∙ sym (seen_rows_is db.status snap records);
+        fine =
+            all_changed (IsRow db.status db.active) records spot.0
+              (λ (it : Record). with_versions it (change it.versions))
+              λ it is.
+                subst
+                  (λ (it : Record).
+                    IsRow db.status db.active it
+                    → IsRow db.status db.active (with_versions it (change it.versions)))
+                  (is_it it is) good;
+      }
+
+  end_shown : (snap : Snapshot)
+      → Blind db.status xid snap
+      → shown (seen_by db.status snap) (changed_at spot.1 (end_of xid) aim.it.versions)
+        ≡ shown (seen_by db.status snap) aim.it.versions
+  end_shown snap blind =
+      shown_changed (seen_by db.status snap) aim.it.versions spot.1 (end_of xid) λ version is.
+        let same : aim.last ≡ version = cc only (is, aim.is_last) in
+        subst
+          (λ (version : Version).
+            (seen_by db.status snap (end_of xid version) ≡ seen_by db.status snap version)
+            × (version.row ≡ version.row))
+          same
+          (ended_same db.status db.active xid (snapshot_of at db) its_real its_own aim.last aim.sees
+              free snap blind,
+            refl)
+
+  end_fine :
+      IsRow db.status db.active aim.it
+      → IsRow db.status db.active
+          (with_versions aim.it (changed_at spot.1 (end_of xid) aim.it.versions))
+  end_fine good =
+      (all_changed (Stamped (length db.status)) aim.it.versions spot.1 (end_of xid)
+          (λ version _ was. record { made = was.made; low = was.low; ended = its_low }) good.0,
+        linked_ended db.status db.active xid (snapshot_of at db) its_real its_own aim.last aim.sees
+          free aim.it.versions spot.1 aim.is_last stands good.1)
+
+  delete_allowed : Allowed xid db (table_at table db) (end_version xid spot)
+  delete_allowed = spot_allowed (changed_at spot.1 (end_of xid)) end_shown end_fine
+
+  update_allowed : (id : ℕ) (row : List Value)
+      → Allowed xid db (table_at table db) (with_new_version xid id row spot)
+  update_allowed id row =
+      let both =
+        spot_allowed (λ versions. changed_at spot.1 (end_of xid) versions ++ [ made xid row ])
+          (λ snap blind.
+            shown_more (seen_by db.status snap) (changed_at spot.1 (end_of xid) aim.it.versions)
+              (made xid row) (rule_new db.status xid row snap blind.0)
+            ∙ end_shown snap blind)
+          λ good.
+            let ended_versions = changed_at spot.1 (end_of xid) aim.it.versions in
+            let was = end_fine good in
+            (all_append (Stamped (length db.status)) ended_versions [ made xid row ] was.0
+                (record { made = its_real; low = its_low; ended = omega only its_low }, tt),
+              linked_end db.status db.active ended_versions (made xid row) was.1 (
+                linked_new db.status db.active xid (snapshot_of at db) its_real its_own aim.last
+                  aim.sees free mine at fine.transactions ready.here ready.same its_now repeats
+                  aim.it.versions spot.1 row aim.is_last stands good.1)) in
+      record { columns = both.columns; unseen = both.unseen; fine = both.fine }
+
+-- ---- The calls
+
+pub quiet_same : (xid : ℕ) (db : Db) → Holds db → Quiet xid db db
+quiet_same xid db fine = bare_quiet xid db fine db.locks db.waits db.log db.frames
+
+fails : (at xid table : ℕ) (mine : Active) (db : Db)
+    → Holds db
+    → Ready at xid table mine db
+    → Quiet xid db (fail at db)
+fails at xid table mine db fine ready =
+    subst (λ xid. Quiet xid db (fail at db)) ready.same
+      (fail_quiet at mine db fine ready.here ready.unfailed)
+
+waits_quiet : (at xid table holder : ℕ) (mine : Active) (db : Db)
+    → Holds db
+    → Ready at xid table mine db
+    → Quiet xid db (wait at xid holder db).0
+waits_quiet at xid table holder mine db fine ready =
+    let now = waiting xid holder db in
+    let start : Quiet xid db now = bare_quiet xid db fine db.locks now.waits db.log db.frames in
+    by_bool (deadlock now.waits xid)
+      (λ is. rw is (
+        quiet_through xid db now (fail at now) start (
+          fails at xid table mine now fine (record {
+            here = ready.here;
+            same = ready.same;
+            unfailed = ready.unfailed;
+            there = ready.there;
+          }))))
+      λ is. rw is start
+
+-- What the first step gives, if it gives something
+abbrev Gives : {A : Type 0} → (Db → A → Type 0) → Db × Result A Outcome → Type 0
+Gives P (after, Ok it) = P after it
+Gives _ (_, Err _) = Unit {0}
+
+then_quiet :
+    {A : Type 0} (P : Db → A → Type 0) (xid : ℕ) (db : Db) (first : Db × Result A Outcome)
+    (next : A → Db → Db × Outcome)
+    → Quiet xid db first.0
+    → Gives P first
+    → ((after : Db) (it : A) → Holds after → P after it → Quiet xid after (next it after).0)
+    → Quiet xid db (and_then first next).0
+then_quiet P xid db (after, Err _) next one _ _ = one
+then_quiet P xid db (after, Ok it) next one gives two =
+    quiet_through xid db after (next it after).0 one (two after it one.kept.fine gives)
+
+abbrev CanWrite : (xid table : ℕ) → Db → ℕ → Type 0
+CanWrite xid table db at = (mine : Active) × Ready at xid table mine db
+
+writer_quiet : (xid table : ℕ) (db : Db)
+    → Holds db
+    → Quiet xid db (writer xid table db).0 × Gives (CanWrite xid table) (writer xid table db)
+writer_quiet xid table db fine = place (active_at xid db.active) refl
+  where
+    start : Db
+    start = with_waits (without_waiter xid db.waits) db
+
+    begun_quiet : Quiet xid db start
+    begun_quiet = bare_quiet xid db fine db.locks (without_waiter xid db.waits) db.log db.frames
+
+    nothing : Quiet xid db db
+    nothing = quiet_same xid db fine
+
+    locks : (at : ℕ) (mine : Active)
+        → Ready at xid table mine start
+        → (holder : Option ℕ) → blocker xid table WRITING db.locks ≡ holder
+        → Quiet xid db (lock_table at xid table start).0
+          × Gives (CanWrite xid table) (lock_table at xid table start)
+    locks at mine ready none is =
+        rw is
+          (bare_quiet xid db fine (recorded xid table WRITING db.locks)
+              (without_waiter xid db.waits) db.log db.frames,
+            (mine,
+            record {
+              here = ready.here;
+              same = ready.same;
+              unfailed = ready.unfailed;
+              there = ready.there;
+            }))
+    locks at mine ready (some holder) is =
+        rw is
+          (quiet_through xid db start (wait at xid holder start).0 begun_quiet
+              (waits_quiet at xid table holder mine start fine ready),
+            tt)
+
+    found : (at : ℕ) (mine : Option Active)
+        → get_elem? db.active at ≡ mine
+        → who xid db.active ≡ mine
+        → Quiet xid db (writer_at (some at) xid table db).0
+          × Gives (CanWrite xid table) (writer_at (some at) xid table db)
+    found at none is _ = let off : is_failed at db ≡ true = rw is refl in rw off (nothing, tt)
+    found at (some mine) is known =
+        by_bool (is_failed at db) (λ off. rw off (nothing, tt))
+          λ on. rw on (
+            by_bool (leb (length db.tables) table) (λ far. rw far (nothing, tt))
+              λ near. rw near (
+                locks at mine
+                  (record {
+                    here = is;
+                    same = (who_at xid db.active mine known).2;
+                    unfailed = rw is at on;
+                    there = grind only near;
+                  })
+                  (blocker xid table WRITING db.locks) refl))
+
+    place : (at : Option ℕ)
+        → active_at xid db.active ≡ at
+        → Quiet xid db (writer xid table db).0 × Gives (CanWrite xid table) (writer xid table db)
+    place none is = rw is (nothing, tt)
+    place (some at) is =
+        rw is (
+          found at (get_elem? db.active at) refl
+            (who_is xid db.active ∙ ap (at_place db.active) is))
+
+if_free_quiet :
+    (at xid table : ℕ) (mine : Active) (late : Outcome) (verdict : Verdict)
+    (next : Db → Db × Outcome) (db : Db)
+    → Holds db
+    → Ready at xid table mine db
+    → Quiet xid db (next db).0
+    → Quiet xid db (if_free at xid late verdict next db).0
+if_free_quiet at xid table mine late Free next db fine ready free = free
+if_free_quiet at xid table mine late (Wait holder) next db fine ready _ =
+    waits_quiet at xid table holder mine db fine ready
+if_free_quiet at xid table mine late TooLate next db fine ready _ =
+    fails at xid table mine db fine ready
+
+pub insert_quiet : (xid table : ℕ) (row : List Value) (db : Db)
+    → Holds db
+    → Quiet xid db (insert xid table row db).0
+insert_quiet xid table row db fine =
+    let first = writer_quiet xid table db fine in
+    then_quiet (CanWrite xid table) xid db (writer xid table db) (insert_at_place xid table row)
+      first.0 first.1 go
+  where
+    go : (after : Db) (at : ℕ)
+        → Holds after
+        → CanWrite xid table after at
+        → Quiet xid after (insert_at_place xid table row at after).0
+    go after at fine can =
+        by_bool
+          (not (eqb (length row) (table_at table after).columns)
+            || eqb (table_at table after).next_id LAST)
+          (λ bad. rw bad (quiet_same xid after fine))
+          λ good. rw good (
+            if_free_quiet at xid table can.0 Duplicate
+              (unique_allows after.status xid (table_at table after) none row)
+              (store at xid table row) after fine can.1
+              (did_quiet at xid table can.0 after fine can.1 (with_new_row xid row)
+                (Put table (table_at table after).next_id row)
+                (insert_allowed xid after (table_at table after) row
+                  (writer_real at xid table can.0 after fine can.1)
+                  (writer_low at xid table can.0 after fine can.1))))
+
+seen_at : (status : List ℕ) (snap : Snapshot) (versions : List Version) (i : ℕ)
+    → seen_version status snap versions ≡ some i
+    → (version : Version) × (get_elem? versions i ≡ some version)
+      × (visible status snap version.xmin version.xmax ≡ true)
+seen_at _ _ [] _ is = absurd cc
+seen_at status snap (version ∷ rest) i is =
+    go (seen_version status snap rest) (λ j later. seen_at status snap rest j later) refl i is
+  where
+    There : List Version → ℕ → Type 0
+    There versions i =
+        (it : Version) × (get_elem? versions i ≡ some it)
+        × (visible status snap it.xmin it.xmax ≡ true)
+
+    go : (after : Option ℕ)
+        → ((j : ℕ) → seen_version status snap rest ≡ some j → There rest j)
+        → seen_version status snap rest ≡ after
+        → (i : ℕ) → newest (visible status snap version.xmin version.xmax) after ≡ some i
+        → There (version ∷ rest) i
+    go none _ _ i is =
+        by_bool (visible status snap version.xmin version.xmax)
+          (λ here. let first : i ≡ 0 = cc only (rw here at is) in (version, rw first refl, here))
+          λ gone. absurd (cc only (rw gone at is))
+    go (some j) again later i is =
+        let next : i ≡ suc j = cc only is in
+        let found = again j later in (found.0, rw next found.1, found.2)
+
+abbrev Aims : (at xid table : ℕ) (mine : Active) → Db → Spot → Type 0
+Aims at xid table mine db spot = Ready at xid table mine db × Aimed at xid table spot db
+
+target_quiet : (at xid table id : ℕ) (mine : Active) (db : Db)
+    → Holds db
+    → Ready at xid table mine db
+    → Quiet xid db (target at xid table id db).0
+      × Gives (Aims at xid table mine) (target at xid table id db)
+target_quiet at xid table id mine db fine ready = place (find id (ids records))
+  where
+    records : List Record
+    records = (table_at table db).records
+
+    Good : Db × Result Spot Outcome → Type 0
+    Good it = Quiet xid db it.0 × Gives (Aims at xid table mine) it
+
+    aimed : (spot : Spot) (verdict : Verdict)
+        → (verdict ≡ Free → Aimed at xid table spot db)
+        → Good (may_target at xid spot verdict db)
+    aimed spot Free aim = (quiet_same xid db fine, (ready, aim refl))
+    aimed spot (Wait holder) _ = (waits_quiet at xid table holder mine db fine ready, tt)
+    aimed spot TooLate _ = (fails at xid table mine db fine ready, tt)
+
+    seen_one : (place : ℕ) (it : Record)
+        → get_elem? records place ≡ some it
+        → (seen : Option ℕ) → seen_version db.status (snapshot_of at db) it.versions ≡ seen
+        → Good (target_seen at xid place it.versions seen db)
+    seen_one place it found none _ = (quiet_same xid db fine, tt)
+    seen_one place it found (some seen) is =
+        let (last, there, sees) = seen_at db.status (snapshot_of at db) it.versions seen is in
+        let same : get_or it.versions seen no_version ≡ last =
+          get_or_is it.versions seen no_version last there in
+        aimed (place, seen) (may_end db.status xid (get_or it.versions seen no_version).xmax)
+          λ free. record {
+            it = it;
+            found = found;
+            last = last;
+            is_last = there;
+            sees = sees;
+            free = rw same at free;
+          }
+
+    row_at_place : (place : ℕ) (it : Option Record)
+        → get_elem? records place ≡ it
+        → Good (target_at at xid records (some place) db)
+    row_at_place place none is =
+        rw (get_or_none records place no_record is) (quiet_same xid db fine, tt)
+    row_at_place place (some it) is =
+        rw (get_or_is records place no_record it is)
+          (seen_one place it is (seen_version db.status (snapshot_of at db) it.versions) refl)
+
+    place : (found : Option ℕ) → Good (target_at at xid records found db)
+    place none = (quiet_same xid db fine, tt)
+    place (some at_row) = row_at_place at_row (get_elem? records at_row) refl
+
+pub update_quiet : (xid table id : ℕ) (row : List Value) (db : Db)
+    → Holds db
+    → Quiet xid db (update xid table id row db).0
+update_quiet xid table id row db fine =
+    let first = writer_quiet xid table db fine in
+    then_quiet (CanWrite xid table) xid db (writer xid table db) (update_at_place xid table id row)
+      first.0 first.1 go
+  where
+    go : (after : Db) (at : ℕ)
+        → Holds after
+        → CanWrite xid table after at
+        → Quiet xid after (update_at_place xid table id row at after).0
+    go after at fine (mine, ready) =
+        by_bool (eqb (length row) (table_at table after).columns)
+          (λ good.
+            rw good
+              let aim = target_quiet at xid table id mine after fine ready in
+                then_quiet (Aims at xid table mine) xid after (target at xid table id after)
+                  (replace at xid table id row) aim.0 aim.1
+                  λ now spot fine aimed.
+                    if_free_quiet at xid table mine Duplicate
+                      (unique_allows now.status xid (table_at table now) (some id) row)
+                      (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db,
+                        Done))
+                      now fine aimed.0
+                      (did_quiet at xid table mine now fine aimed.0
+                        (with_new_version xid id row spot) (Put table id row)
+                        (update_allowed at xid table mine spot now fine aimed.0 aimed.1 id row)))
+          λ bad. rw bad (quiet_same xid after fine)
+
+pub delete_quiet : (xid table id : ℕ) (db : Db) → Holds db → Quiet xid db (delete xid table id db).0
+delete_quiet xid table id db fine =
+    let first = writer_quiet xid table db fine in
+    then_quiet (CanWrite xid table) xid db (writer xid table db) (delete_at_place xid table id)
+      first.0 first.1 go
+  where
+    go : (after : Db) (at : ℕ)
+        → Holds after
+        → CanWrite xid table after at
+        → Quiet xid after (delete_at_place xid table id at after).0
+    go after at fine (mine, ready) =
+        let aim = target_quiet at xid table id mine after fine ready in
+        then_quiet (Aims at xid table mine) xid after (target at xid table id after)
+          (λ spot db. (did at table (end_version xid spot) (Gone table id) db, Done)) aim.0 aim.1
+          λ now spot fine aimed.
+            did_quiet at xid table mine now fine aimed.0 (end_version xid spot) (Gone table id)
+              (delete_allowed at xid table mine spot now fine aimed.0 aimed.1)
+
+-- ---- COMMIT and ROLLBACK
+
+abbrev pub with_log : (log : List ℕ) (frames : ℕ) → Db → Db
+with_log log frames db = record {
+  tables = db.tables;
+  status = db.status;
+  active = db.active;
+  locks = db.locks;
+  waits = db.waits;
+  log = log;
+  frames = frames;
+}
+
+-- A write to the log changes the log, if it succeeds.
+abbrev pub OnlyLog : Db → Db → Type 0
+OnlyLog db after = (log : List ℕ) × (frames : ℕ) × (after ≡ with_log log frames db)
+
+pub appended : (payload : List ℕ) (db : Db) → OnlyLog db (append payload db).0
+appended payload db =
+    by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+      (λ is. (db.log ++ frame (suc db.frames) payload, suc db.frames, rw is refl))
+      λ is. (db.log, db.frames, rw is refl)
+
+pub written : (payload : Option (List ℕ)) (db : Db) → OnlyLog db (append_ops payload db).0
+written none db = (db.log, db.frames, refl)
+written (some payload) db = appended payload db
+
+pub logged_only : (at : ℕ) (db : Db) → OnlyLog db (logged at db).0
+logged_only at db =
+    by_bool (eqb (length (ops_at at db.active)) 0) (λ is. rw is (db.log, db.frames, refl))
+      λ is. rw is (written (ops_bytes (ops_at at db.active)) db)
+
+pub log_quiet : (xid : ℕ) (db after : Db) → Holds db → OnlyLog db after → Quiet xid db after
+log_quiet xid db after fine (log, frames, is) =
+    subst (Quiet xid db) (sym is) (bare_quiet xid db fine db.locks db.waits log frames)
+
+-- One that has failed leaves nothing behind.
+gone_quiet : (at : ℕ) (mine : Active) (db : Db)
+    → Holds db
+    → get_elem? db.active at ≡ some mine
+    → mine.failed ≡ true
+    → Quiet mine.xid db (leave at db)
+gone_quiet at mine db fine here dead = record {
+  kept =
+      passes mine.xid db (leave at db) fine refl transactions omega (λ _ _. refl)
+        (λ a b _ all. all_remove (Through a b) db.active at all)
+        λ other apart. who_removed other db.active at mine here λ e. apart (sym e);
+  commits_nothing = views_same db (leave at db) fine.transactions transactions refl λ _. refl;
+}
+  where
+    it : IsActive db.status mine
+    it = all_at (IsActive db.status) db.active at mine here fine.transactions.each
+
+    two : state db.status mine.xid ≡ 2
+    two = rw dead at it.now
+
+    transactions : Running db.status (remove_at at db.active)
+    transactions =
+        subst (λ status. Running status (remove_at at db.active))
+          (ap (set db.status mine.xid) (sym two) ∙ set-get_or db.status mine.xid 0)
+          (leaves_running db.status db.active at mine 2 fine.transactions here (λ e. omega only e)
+            omega (inr two))
+
+at_set : (active : List Active) (at : ℕ) (mine new : Active)
+    → get_elem? active at ≡ some mine
+    → get_elem? (set active at new) at ≡ some new
+at_set [] _ _ _ is = absurd cc
+at_set (_ ∷ _) zero _ _ _ = refl
+at_set (_ ∷ rest) (suc at) mine new is = at_set rest at mine new is
+
+pub abort_quiet : (xid : ℕ) (db : Db) → Holds db → Quiet xid db (abort xid db).0
+abort_quiet xid db fine = place (active_at xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → Quiet xid db (abort xid db).0
+    place none is = rw is (quiet_same xid db fine)
+    place (some at) is =
+        let (mine, there, same) = active_there xid db.active at is in
+        rw is (
+          subst (λ xid. Quiet xid db (leave at (undo xid db))) same
+            (undo_quiet at mine db fine there))
+
+-- COMMIT succeeds, or it changes nothing that others see.
+pub commit_kept : (xid : ℕ) (db : Db) → Holds db → Kept xid db (commit xid db).0
+commit_kept xid db fine = place (active_at xid db.active) refl
+  where
+    ends : (at : ℕ) (mine : Active)
+        → get_elem? db.active at ≡ some mine
+        → mine.failed ≡ false
+        → (after : Db) (ok : Bool) → OnlyLog db after
+        → Kept mine.xid db (commit_logged at mine.xid (after, ok)).0
+    ends at mine there unfailed after ok (log, frames, is) =
+        let now = with_log log frames db in
+        let start = bare_quiet mine.xid db fine db.locks db.waits log frames in
+        subst (λ after. Kept mine.xid db (commit_logged at mine.xid (after, ok)).0) (sym is)
+          (kept_through mine.xid db now (commit_logged at mine.xid (now, ok)).0 start.kept (go ok))
+      where
+        go : (ok : Bool)
+            → Kept mine.xid
+                (with_log log frames db)
+                (commit_logged at mine.xid (with_log log frames db, ok)).0
+        go true =
+            let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+            leave_kept at mine 1 (with_log log frames db) fine there (λ e. omega only e) omega
+              (inl (rw unfailed at it.now))
+        go false =
+            let now = with_log log frames db in
+            let first = fail_quiet at mine now fine there unfailed in
+            let failed_db = fail at now in
+            kept_through mine.xid now failed_db (leave at failed_db) first.kept
+              (gone_quiet at (failed mine) failed_db first.kept.fine
+                (ap (λ found. get_elem? (fail_with at found now).active at) there
+                  ∙ at_set db.active at mine (failed mine) there)
+                refl).kept
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → Kept xid db (commit xid db).0
+    place none is = rw is (quiet_same xid db fine).kept
+    place (some at) is =
+        let (mine, there, same) = active_there xid db.active at is in
+        rw is (
+          by_bool (is_failed at db)
+            (λ off. rw off (
+              subst (λ xid. Kept xid db (leave at db)) same
+                (gone_quiet at mine db fine there (rw there at off)).kept))
+            λ on. rw on (
+              subst (λ xid. Kept xid db (commit_logged at xid (logged at db)).0) same
+                (ends at mine there (rw there at on) (logged at db).0 (logged at db).1
+                  (logged_only at db))))
+
+-- ---- BEGIN
+
+pub begin_quiet :
+    (repeatable : Bool) (db : Db) → Holds db → Quiet (length db.status) db (begin repeatable db)
+begin_quiet repeatable db fine = record {
+  kept =
+      passes (length db.status) db after fine refl transactions
+        (omega (length-append db.status [ 0 ])) (later_begun db.status)
+        (λ a b done all.
+          all_append (Through a b) db.active [ begun repeatable db ] all
+            (λ _ _.
+                let low : a < length db.status = state_low db.status a λ e. omega only (e, done) in
+                let unlisted = fine.transactions.listed a in grind only (low, unlisted, done),
+              tt))
+        λ other apart. who_begun other db.active (begun repeatable db) λ e. apart (sym e);
+  commits_nothing =
+      views_same db after fine.transactions transactions refl
+        λ xid. rw (state_begun db.status xid) refl;
+}
+  where
+    after : Db
+    after = begin repeatable db
+
+    transactions : Running after.status after.active
+    transactions = begins_running repeatable db fine.transactions

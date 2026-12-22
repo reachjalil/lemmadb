@@ -1,0 +1,148 @@
+-- Counting, adding, and the least and greatest value.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.lemma_exec.specs use
+    Each, amount, any_int, cell, count_of, greater, is_int, is_null, largest, lesser, smallest,
+    sum_of, total_of
+from Rattle.lemma_exec.specs.Lemmas.Comparing use compare-chain, compare-flip, compare-le, compare-level, compare-refl
+from Rattle.lemma_exec.specs.Lemmas.Stable use each-weaken, split
+from Rattle.lemma_row.specs use compare
+from Rattle.lemma_row.types use Null, Value
+from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use get_elem?, length
+from native.Bool use eqb
+from std.Bool use false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub add_ℤ_assoc : (a b c : ℤ) → a +ℤ b +ℤ c ≡ a +ℤ (b +ℤ c)
+add_ℤ_assoc a b c = grind (integers)
+
+pub zero-add_ℤ : (a : ℤ) → pos 0 +ℤ a ≡ a
+zero-add_ℤ a = grind (integers)
+
+pub add_ℤ-zero : (a : ℤ) → a +ℤ pos 0 ≡ a
+add_ℤ-zero a = grind (integers)
+
+-- One more i64 can't take an exact total out of an i128.
+pub add_ℤ-bound : (total n : ℤ) (count : ℕ) → magnitude total ≤ count * 2 ^ 63 → magnitude n ≤ 2 ^ 63
+    → magnitude (total +ℤ n) ≤ (count + 1) * 2 ^ 63
+add_ℤ-bound total n count small one = grind (integers)
+
+pub lesser_assoc : (a b c : Value) → lesser (lesser a b) c ≡ lesser a (lesser b c)
+lesser_assoc a b c = grind (compare-chain c b a, compare-level c b a)
+
+pub greater_assoc : (a b c : Value) → greater (greater a b) c ≡ greater a (greater b c)
+greater_assoc a b c = grind (compare-chain a b c, compare-level a b c, compare-flip a b, compare-flip b c, compare-flip a c)
+
+lesser-left : (a b : Value) → 1 ≤ compare a (lesser a b)
+lesser-left a b = grind (compare-refl a, compare-flip b a)
+
+lesser-right : (a b other : Value) → 1 ≤ compare other b → 1 ≤ compare other (lesser a b)
+lesser-right a b other above = grind (compare-level other b a above)
+
+lesser-null : (a b : Value) → lesser a b ≡ Null → (is_null a ≡ true) × (b ≡ Null)
+lesser-null a b is = (grind, grind)
+
+lesser-either : (a b : Value) → (lesser a b ≡ a) ⊎ (lesser a b ≡ b)
+lesser-either a b = split (λ it. (it ≡ a) ⊎ (it ≡ b)) (eqb (compare b a) 0) (λ _. inr refl) λ _. inl refl
+
+greater-left : (a b : Value) → is_null a ≡ false
+    → (is_null (greater a b) ≡ false) × (compare a (greater a b) ≤ 1)
+greater-left a b valued = (grind, grind (compare-refl a, compare-flip b a))
+
+greater-right : (a b other : Value) → is_null b ≡ false → compare other b ≤ 1
+    → (is_null (greater a b) ≡ false) × (compare other (greater a b) ≤ 1)
+greater-right a b other valued below =
+    (grind, grind (compare-level a b other, compare-le b a, compare-flip b a, compare-flip other b, compare-flip other a))
+
+greater-either : (a b : Value) → (greater a b ≡ a) ⊎ (greater a b ≡ b)
+greater-either a b = split (λ it. (it ≡ a) ⊎ (it ≡ b)) (is_null a || (not (is_null b) && eqb (compare b a) 2))
+    (λ _. inr refl) λ _. inl refl
+
+not-int : (value : Value) → is_int value ≡ false → amount value ≡ pos 0
+not-int value absent = grind
+
+mod _ (column : ℕ) where
+  abbrev Rows : Type 0
+  Rows = List (List Value)
+
+  pub count-append : (xs ys : Rows) → count_of column (xs ++ ys) ≡ count_of column xs + count_of column ys
+  count-append [] ys = omega
+  count-append (x ∷ xs) ys = grind (count-append xs ys)
+
+  pub count-le : (rows : Rows) → count_of column rows ≤ length rows
+  count-le [] = omega
+  count-le (row ∷ rows) = grind (count-le rows)
+
+  pub total-append : (xs ys : Rows) → total_of column (xs ++ ys) ≡ total_of column xs +ℤ total_of column ys
+  total-append [] ys = sym (zero-add_ℤ (total_of column ys))
+  total-append (x ∷ xs) ys =
+      ap (λ it. amount (cell column x) +ℤ it) (total-append xs ys)
+      ∙ sym (add_ℤ_assoc (amount (cell column x)) (total_of column xs) (total_of column ys))
+
+  -- With no integer there is no sum, and nothing overflows.
+  pub no-int : (rows : Rows) → any_int column rows ≡ false
+      → (total_of column rows ≡ pos 0) × (sum_of column rows ≡ none)
+  no-int [] _ = (refl, refl)
+  no-int (row ∷ rows) absent =
+      let rest = no-int rows (grind only (absent)) in
+      let none_here = not-int (cell column row) (grind only (absent)) in
+      (ap (λ it. it +ℤ total_of column rows) none_here ∙ zero-add_ℤ (total_of column rows) ∙ rest.0,
+        grind only (absent))
+
+  -- Nothing is less than the least value, and it is NULL only if every value is.
+  pub smallest-least : (rows : Rows)
+      → Each (λ row. 1 ≤ compare (cell column row) (smallest column rows)) rows
+  smallest-least [] = tt
+  smallest-least (row ∷ rows) =
+      (lesser-left (cell column row) (smallest column rows),
+        each-weaken (λ other. lesser-right (cell column row) (smallest column rows) (cell column other)) rows
+          (smallest-least rows))
+
+  pub smallest-null : (rows : Rows) → smallest column rows ≡ Null
+      → Each (λ row. is_null (cell column row) ≡ true) rows
+  smallest-null [] _ = tt
+  smallest-null (row ∷ rows) is =
+      let both = lesser-null (cell column row) (smallest column rows) is in
+      (both.0, smallest-null rows both.1)
+
+  -- No value is greater than the greatest, and it is not NULL if there is a value.
+  pub largest-greatest : (rows : Rows)
+      → Each (λ row. is_null (cell column row) ≡ false
+            → (is_null (largest column rows) ≡ false) × (compare (cell column row) (largest column rows) ≤ 1)) rows
+  largest-greatest [] = tt
+  largest-greatest (row ∷ rows) =
+      (greater-left (cell column row) (largest column rows),
+        each-weaken
+          (λ other above valued. let it = above valued in
+              greater-right (cell column row) (largest column rows) (cell column other) it.0 it.1)
+          rows (largest-greatest rows))
+
+  -- Each is NULL or stands in some row.
+  abbrev pub Found : Value → Rows → Type 0
+  Found value rows = (value ≡ Null) ⊎ ((i : ℕ) × (row : List Value) × (get_elem? rows i ≡ some row) × (cell column row ≡ value))
+
+  found-first : (row : List Value) (rows : Rows) (value : Value) → value ≡ cell column row → Found value (row ∷ rows)
+  found-first row rows value is = inr (0, row, refl, sym is)
+
+  found-later : (row : List Value) (rows : Rows) (value best : Value) → value ≡ best → Found best rows
+      → Found value (row ∷ rows)
+  found-later row rows value best is (inl absent) = inl (is ∙ absent)
+  found-later row rows value best is (inr (i, other, there, same)) = inr (suc i, other, there, same ∙ sym is)
+
+  pub smallest-found : (rows : Rows) → Found (smallest column rows) rows
+  smallest-found [] = inl refl
+  smallest-found (row ∷ rows) = elim (lesser-either (cell column row) (smallest column rows)) [
+    | inl is ↦ found-first row rows _ is
+    | inr is ↦ found-later row rows _ _ is (smallest-found rows)
+  ]
+
+  pub largest-found : (rows : Rows) → Found (largest column rows) rows
+  largest-found [] = inl refl
+  largest-found (row ∷ rows) = elim (greater-either (cell column row) (largest column rows)) [
+    | inl is ↦ found-first row rows _ is
+    | inr is ↦ found-later row rows _ _ is (largest-found rows)
+  ]

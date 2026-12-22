@@ -1,0 +1,216 @@
+-- How the parts of each changing call make up its contract, from the rows to the log.
+-- In each lemma `now` is the database after the part before, as that part's contract has it.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    LAST, Place, Spot, and_then, changed_at, delete, delete_at_place, did, end_version, ended, fail, if_free,
+    insert, insert_at_place, made, noted, replace, store, target, update, update_at_place, wait, with_active,
+    with_new_row, with_new_version, with_tables, writer
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, changed_set, table_set
+from Rattle.lemma_core.specs.Table use changed, index_row, new_table, unique_allows, with_rows, with_versions
+from Rattle.lemma_core.types use
+    Active, BadInput, Db, Done, Duplicate, Free, Gone, Outcome, Put, Row, Table, TooLate, Wait,
+    heap-Record as Record, heap-Version as Version, ops-Op as Op
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb
+from native.List use get_elem?, length, set, set-set
+from std.Bool use cond, false, not, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- ---- One table changes, and the transaction notes it
+
+-- `into.next_id = id + 1`, and the row goes in last.
+pub new_row_is : (xid : ℕ) (row : List Value) (its : Table)
+    → with_rows its (its.next_id + 1) (its.records ++ [ record { id = its.next_id; versions = [ made xid row ] } ])
+        (index_row its.next_id row its.indexes)
+      ≡ with_new_row xid row its
+new_row_is xid row its =
+    let next : its.next_id + 1 ≡ suc its.next_id = omega in
+    ap (λ next. with_rows its next (its.records ++ [ record { id = its.next_id; versions = [ made xid row ] } ])
+      (index_row its.next_id row its.indexes)) next
+
+mod _ (xid id place seen : ℕ) (row : List Value) (its : Table) {it : Record} {v : Version}
+    (there : get_elem? its.records place ≡ some it) (that : get_elem? it.versions seen ≡ some v) where
+  -- The version ends, which writes the row once, and then the new version comes, which writes it again.
+  pub new_version_is : (first : Record)
+      → with_rows its its.next_id
+          (set (set its.records place first) place
+            (with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ])))
+          (index_row id row its.indexes)
+        ≡ with_new_version xid id row (place, seen) its
+  new_version_is first =
+      let last = with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ]) in
+      let change : Record → Record = λ it.
+            with_versions it (changed_at seen (ended xid) it.versions ++ [ made xid row ]) in
+      let versions : last ≡ change it =
+            ap (λ l. with_versions it (l ++ [ made xid row ])) (changed_set it.versions seen (ended xid) that) in
+      ap (λ records. with_rows its its.next_id records (index_row id row its.indexes))
+        (set-set its.records place first last
+          ∙ ap (set its.records place) versions ∙ changed_set its.records place change there)
+
+  pub end_version_is :
+      with_rows its its.next_id (set its.records place (with_versions it (set it.versions seen (ended xid v)))) its.indexes
+      ≡ end_version xid (place, seen) its
+  end_version_is =
+      let change : Record → Record = λ it. with_versions it (changed_at seen (ended xid) it.versions) in
+      ap (λ records. with_rows its its.next_id records its.indexes)
+        (ap (λ l. set its.records place (with_versions it l)) (changed_set it.versions seen (ended xid) that)
+          ∙ changed_set its.records place change there)
+
+mod _ (at table : ℕ) (op : Op) (change : Table → Table) (db : Db) {its : Table} {mine : Active}
+    (there : get_elem? db.tables table ≡ some its) (runs : get_elem? db.active at ≡ some mine) where
+  pub did_is : (now : Table) → now ≡ change its
+      → with_active (set db.active at (noted op mine)) (with_tables (set db.tables table now) db)
+        ≡ with_active (changed_at at (noted op) db.active) (with_tables (changed table change db.tables) db)
+  did_is now is =
+      (λ j. with_active (changed_set db.active at (noted op) runs j) (with_tables (set db.tables table (is j)) db))
+      ∙ ap (λ tables. with_active (changed_at at (noted op) db.active) (with_tables tables db))
+          (table_set db.tables table change there)
+
+-- ---- `insert`
+
+mod _ (xid table : ℕ) (row : List Value) (db mid : Db) where
+  pub insert_refused : (outcome : Outcome) → (mid, Err outcome) ≡ writer xid table db
+      → (mid, outcome) ≡ insert xid table row db
+  insert_refused outcome is = ap (λ (it : Db × Place). and_then it (insert_at_place xid table row)) is
+
+  mod _ {at : ℕ} {its : Table} (writes : (mid, Ok at) ≡ writer xid table db)
+      (there : get_elem? mid.tables table ≡ some its) where
+    into : insert_at_place xid table row at mid ≡ insert xid table row db
+    into = ap (λ (it : Db × Place). and_then it (insert_at_place xid table row)) writes
+
+    -- What it does, in terms of the table that the code reads
+    abbrev pub inserting : Table → Db × Outcome
+    inserting its = cond (not (eqb (length row) its.columns) || eqb its.next_id LAST) (mid, BadInput)
+        (if_free at xid Duplicate (unique_allows mid.status xid its none row) (store at xid table row) mid)
+
+    inserted : inserting its ≡ insert xid table row db
+    inserted = ap inserting (sym (at_or mid.tables table (new_table 0) there)) ∙ into
+
+    pub insert_bad : (length row ≢ its.columns) ⊎ (its.next_id ≡ LAST) → (mid, BadInput) ≡ insert xid table row db
+    insert_bad out =
+        let holds : not (eqb (length row) its.columns) || eqb its.next_id LAST ≡ true = grind only out in
+        (rw holds at inserted)
+
+    mod _ (wide : length row ≡ its.columns) (room : its.next_id ≢ LAST) where
+      goes : if_free at xid Duplicate (unique_allows mid.status xid its none row) (store at xid table row) mid
+          ≡ insert xid table row db
+      goes =
+          let fails : not (eqb (length row) its.columns) || eqb its.next_id LAST ≡ false = grind only (wide, room) in
+          (rw fails at inserted)
+
+      pub insert_waits : {holder : ℕ} (now : Db) (outcome : Outcome)
+          → Wait holder ≡ unique_allows mid.status xid its none row → (now, outcome) ≡ wait at xid holder mid
+          → (now, outcome) ≡ insert xid table row db
+      insert_waits now outcome held is = is ∙ (rw (sym held) at goes)
+
+      pub insert_twice : (now : Db) → TooLate ≡ unique_allows mid.status xid its none row → now ≡ fail at mid
+          → (now, Duplicate) ≡ insert xid table row db
+      insert_twice now held is = ap (λ now. (now, Duplicate)) is ∙ (rw (sym held) at goes)
+
+      pub insert_done : {mine : Active} (now : Table) → Free ≡ unique_allows mid.status xid its none row
+          → get_elem? mid.active at ≡ some mine → now ≡ with_new_row xid row its
+          → (with_active (set mid.active at (noted (Put table its.next_id row) mine))
+                (with_tables (set mid.tables table now) mid), Row its.next_id)
+            ≡ insert xid table row db
+      insert_done now free runs is =
+          ap (λ now. (now, Row its.next_id))
+            (did_is at table (Put table its.next_id row) (with_new_row xid row) mid there runs now is)
+          ∙ ap (λ (its : Table). (did at table (with_new_row xid row) (Put table its.next_id row) mid, Row its.next_id))
+              (sym (at_or mid.tables table (new_table 0) there))
+          ∙ (rw (sym free) at goes)
+
+-- ---- `update`. `mid` is what `writer` leaves, and `later` what `target` does.
+
+mod _ (xid table id : ℕ) (row : List Value) (db mid later : Db) where
+  pub update_refused : (outcome : Outcome) → (mid, Err outcome) ≡ writer xid table db
+      → (mid, outcome) ≡ update xid table id row db
+  update_refused outcome is = ap (λ (it : Db × Place). and_then it (update_at_place xid table id row)) is
+
+  mod _ {at : ℕ} {its : Table} (writes : (mid, Ok at) ≡ writer xid table db)
+      (there : get_elem? mid.tables table ≡ some its) where
+    abbrev pub updating : Table → Db × Outcome
+    updating its = cond (eqb (length row) its.columns)
+        (and_then (target at xid table id mid) (replace at xid table id row)) (mid, BadInput)
+
+    updated : updating its ≡ update xid table id row db
+    updated =
+        ap updating (sym (at_or mid.tables table (new_table 0) there))
+        ∙ ap (λ (it : Db × Place). and_then it (update_at_place xid table id row)) writes
+
+    pub update_bad : length row ≢ its.columns → (mid, BadInput) ≡ update xid table id row db
+    update_bad out =
+        let fails : eqb (length row) its.columns ≡ false = grind only out in
+        (rw fails at updated)
+
+    mod _ (wide : length row ≡ its.columns) where
+      aims : and_then (target at xid table id mid) (replace at xid table id row) ≡ update xid table id row db
+      aims = let holds : eqb (length row) its.columns ≡ true = grind only wide in (rw holds at updated)
+
+      pub update_missed : (outcome : Outcome) → (later, Err outcome) ≡ target at xid table id mid
+          → (later, outcome) ≡ update xid table id row db
+      update_missed outcome is =
+          ap (λ (it : Db × Result Spot Outcome). and_then it (replace at xid table id row)) is ∙ aims
+
+      mod _ {place seen : ℕ} {found : Table} (spotted : (later, Ok (place, seen)) ≡ target at xid table id mid)
+          (here : get_elem? later.tables table ≡ some found) where
+        abbrev pub replacing : Table → Db × Outcome
+        replacing its = if_free at xid Duplicate (unique_allows later.status xid its (some id) row)
+            (λ db. (did at table (with_new_version xid id row (place, seen)) (Put table id row) db, Done)) later
+
+        hits : replacing found ≡ update xid table id row db
+        hits =
+            ap replacing (sym (at_or later.tables table (new_table 0) here))
+            ∙ ap (λ (it : Db × Result Spot Outcome). and_then it (replace at xid table id row)) spotted ∙ aims
+
+        pub update_waits : {holder : ℕ} (now : Db) (outcome : Outcome)
+            → Wait holder ≡ unique_allows later.status xid found (some id) row
+            → (now, outcome) ≡ wait at xid holder later → (now, outcome) ≡ update xid table id row db
+        update_waits now outcome held is = is ∙ (rw (sym held) at hits)
+
+        pub update_twice : (now : Db) → TooLate ≡ unique_allows later.status xid found (some id) row
+            → now ≡ fail at later → (now, Duplicate) ≡ update xid table id row db
+        update_twice now held is = ap (λ now. (now, Duplicate)) is ∙ (rw (sym held) at hits)
+
+        pub update_done : {mine : Active} (now : Table) → Free ≡ unique_allows later.status xid found (some id) row
+            → get_elem? later.active at ≡ some mine → now ≡ with_new_version xid id row (place, seen) found
+            → (with_active (set later.active at (noted (Put table id row) mine))
+                  (with_tables (set later.tables table now) later), Done)
+              ≡ update xid table id row db
+        update_done now free runs is =
+            ap (λ now. (now, Done))
+              (did_is at table (Put table id row) (with_new_version xid id row (place, seen)) later here runs now is)
+            ∙ (rw (sym free) at hits)
+
+-- ---- `delete`
+
+mod _ (xid table id : ℕ) (db mid later : Db) where
+  pub delete_refused : (outcome : Outcome) → (mid, Err outcome) ≡ writer xid table db
+      → (mid, outcome) ≡ delete xid table id db
+  delete_refused outcome is = ap (λ (it : Db × Place). and_then it (delete_at_place xid table id)) is
+
+  mod _ {at : ℕ} (writes : (mid, Ok at) ≡ writer xid table db) where
+    abbrev ending : Spot → Db → Db × Outcome
+    ending spot db = (did at table (end_version xid spot) (Gone table id) db, Done)
+
+    deleted : and_then (target at xid table id mid) ending ≡ delete xid table id db
+    deleted = ap (λ (it : Db × Place). and_then it (delete_at_place xid table id)) writes
+
+    pub delete_missed : (outcome : Outcome) → (later, Err outcome) ≡ target at xid table id mid
+        → (later, outcome) ≡ delete xid table id db
+    delete_missed outcome is = ap (λ (it : Db × Result Spot Outcome). and_then it ending) is ∙ deleted
+
+    pub delete_done : {place seen : ℕ} {found : Table} {mine : Active} (now : Table)
+        → (later, Ok (place, seen)) ≡ target at xid table id mid → get_elem? later.tables table ≡ some found
+        → get_elem? later.active at ≡ some mine → now ≡ end_version xid (place, seen) found
+        → (with_active (set later.active at (noted (Gone table id) mine))
+              (with_tables (set later.tables table now) later), Done)
+          ≡ delete xid table id db
+    delete_done {place} {seen} now spotted here runs is =
+        ap (λ now. (now, Done))
+          (did_is at table (Gone table id) (end_version xid (place, seen)) later here runs now is)
+        ∙ ap (λ (it : Db × Result Spot Outcome). and_then it ending) spotted ∙ deleted

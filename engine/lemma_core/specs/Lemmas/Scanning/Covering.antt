@@ -1,0 +1,329 @@
+-- Every version stays in every index, whatever happens to rows and entries.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs use Pair, Sorted, cut, put, same
+from Rattle.lemma_index.specs.Lemmas.Order use is_same, same_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, cut_has, cut_sorted, put_has, put_sorted
+from Rattle.lemma_mvcc.specs use removable
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Sound use AllSorted
+from Rattle.lemma_core.specs.Table use
+    Covered, RecordsIn, Tree, VersionsIn, any_with_key, counts, fill, fill_unique,
+    fill_unique_versions, fill_versions, ids_with, index_row, is_none, key_of, unindex_all,
+    unindex_row, vacuum_versions
+from Rattle.lemma_core.types use Keyed, heap-Record as Record, heap-Version as Version
+from std.Bool use false
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One index
+
+versions_put : (columns : List ℕ) (tree : Tree) (id : ℕ) (versions : List Version) (x : Pair)
+    → VersionsIn columns tree id versions
+    → VersionsIn columns (put x tree) id versions
+versions_put _ _ _ [] _ _ = tt
+versions_put columns tree id (version ∷ rest) x covered =
+    (grind only (covered.0, put_has x (key_of columns version.row, id) tree),
+      versions_put columns tree id rest x covered.1)
+
+-- An entry of another row
+versions_cut_other : (columns : List ℕ) (tree : Tree) (id : ℕ) (versions : List Version) (x : Pair)
+    → id ≢ x.1
+    → VersionsIn columns tree id versions
+    → VersionsIn columns (cut x tree) id versions
+versions_cut_other _ _ _ [] _ _ _ = tt
+versions_cut_other columns tree id (version ∷ rest) x other covered =
+    let y : Pair = (key_of columns version.row, id) in
+    let differs : same y x ≡ false =
+      by_bool (same y x) (λ is. absurd (other (ap (λ (p : Pair). p.1) (same_is y x is))))
+        λ isnt. isnt in
+    (grind only (covered.0, differs, cut_has x y tree),
+      versions_cut_other columns tree id rest x other covered.1)
+
+-- An entry of a key that none of these versions has
+versions_cut_left :
+    (columns : List ℕ) (tree : Tree) (id : ℕ) (versions : List Version) (key : List ℕ)
+    → any_with_key columns key versions ≡ false
+    → VersionsIn columns tree id versions
+    → VersionsIn columns (cut (key, id) tree) id versions
+versions_cut_left _ _ _ [] _ _ _ = tt
+versions_cut_left columns tree id (version ∷ rest) key none_has covered =
+    let y : Pair = (key_of columns version.row, id) in
+    let differs : same y (key, id) ≡ false =
+      by_bool (same y (key, id))
+        (λ is. absurd (
+          grind only (none_has,
+            (same_bytes_iff y.0 key).1 (ap (λ (p : Pair). p.0) (same_is y (key, id) is)))))
+        λ isnt. isnt in
+    (grind only (covered.0, differs, cut_has (key, id) y tree),
+      versions_cut_left columns tree id rest key (grind only none_has) covered.1)
+
+versions_join : (columns : List ℕ) (tree : Tree) (id : ℕ) (a b : List Version)
+    → VersionsIn columns tree id a
+    → VersionsIn columns tree id b
+    → VersionsIn columns tree id (a ++ b)
+versions_join _ _ _ [] _ _ covered = covered
+versions_join columns tree id (_ ∷ a) b front back =
+    (front.0, versions_join columns tree id a b front.1 back)
+
+versions_parts : (columns : List ℕ) (tree : Tree) (id : ℕ) (a b : List Version)
+    → VersionsIn columns tree id (a ++ b)
+    → VersionsIn columns tree id a × VersionsIn columns tree id b
+versions_parts _ _ _ [] _ covered = (tt, covered)
+versions_parts columns tree id (_ ∷ a) b covered =
+    let rest = versions_parts columns tree id a b covered.1 in ((covered.0, rest.0), rest.1)
+
+-- ---- One row in every index
+
+abbrev pub RowIn : (id : ℕ) → List Version → List Keyed → Type 0
+RowIn _ _ [] = Unit {0}
+RowIn id versions (keyed ∷ rest) =
+    VersionsIn keyed.columns keyed.tree id versions × RowIn id versions rest
+
+abbrev pub RowsIn : List Record → List Keyed → Type 0
+RowsIn [] _ = Unit {0}
+RowsIn (it ∷ rest) indexes = RowIn it.id it.versions indexes × RowsIn rest indexes
+
+pub rows_of_covered : (records : List Record) (indexes : List Keyed)
+    → Covered records indexes
+    → RowsIn records indexes
+rows_of_covered [] _ _ = tt
+rows_of_covered (it ∷ records) indexes covered =
+    (heads indexes covered, rows_of_covered records indexes (others indexes covered))
+  where
+    heads :
+        (indexes : List Keyed) → Covered (it ∷ records) indexes → RowIn it.id it.versions indexes
+    heads [] _ = tt
+    heads (_ ∷ rest) covered = (covered.0.0, heads rest covered.1)
+
+    others : (indexes : List Keyed) → Covered (it ∷ records) indexes → Covered records indexes
+    others [] _ = tt
+    others (_ ∷ rest) covered = (covered.0.1, others rest covered.1)
+
+pub covered_of_rows : (records : List Record) (indexes : List Keyed)
+    → RowsIn records indexes
+    → Covered records indexes
+covered_of_rows [] [] _ = tt
+covered_of_rows [] (_ ∷ rest) _ = (tt, covered_of_rows [] rest tt)
+covered_of_rows (it ∷ records) indexes rows =
+    both indexes rows.0 (covered_of_rows records indexes rows.1)
+  where
+    both : (indexes : List Keyed)
+        → RowIn it.id it.versions indexes
+        → Covered records indexes
+        → Covered (it ∷ records) indexes
+    both [] _ _ = tt
+    both (_ ∷ rest) row others = ((row.0, others.0), both rest row.1 others.1)
+
+pub row_join : (id : ℕ) (a b : List Version) (indexes : List Keyed)
+    → RowIn id a indexes
+    → RowIn id b indexes
+    → RowIn id (a ++ b) indexes
+row_join _ _ _ [] _ _ = tt
+row_join id a b (keyed ∷ rest) front back =
+    (versions_join keyed.columns keyed.tree id a b front.0 back.0,
+      row_join id a b rest front.1 back.1)
+
+pub row_parts : (id : ℕ) (a b : List Version) (indexes : List Keyed)
+    → RowIn id (a ++ b) indexes
+    → RowIn id a indexes × RowIn id b indexes
+row_parts _ _ _ [] _ = (tt, tt)
+row_parts id a b (keyed ∷ rest) covered =
+    let first = versions_parts keyed.columns keyed.tree id a b covered.0 in
+    let others = row_parts id a b rest covered.1 in ((first.0, others.0), (first.1, others.1))
+
+pub row_put : (id other : ℕ) (versions : List Version) (row : List Value) (indexes : List Keyed)
+    → RowIn id versions indexes
+    → RowIn id versions (index_row other row indexes)
+row_put _ _ _ _ [] _ = tt
+row_put id other versions row (keyed ∷ rest) covered =
+    (versions_put keyed.columns keyed.tree id versions (key_of keyed.columns row, other) covered.0,
+      row_put id other versions row rest covered.1)
+
+pub row_new : (id : ℕ) (version : Version) (indexes : List Keyed)
+    → RowIn id [ version ] (index_row id version.row indexes)
+row_new _ _ [] = tt
+row_new id version (keyed ∷ rest) =
+    let x : Pair = (key_of keyed.columns version.row, id) in
+    ((put_has x x keyed.tree ∙ rw (is_same x x refl) refl, tt), row_new id version rest)
+
+pub row_cut_other :
+    (id other : ℕ) (versions left : List Version) (gone : List Value) (indexes : List Keyed)
+    → id ≢ other
+    → RowIn id versions indexes
+    → RowIn id versions (unindex_row other gone left indexes)
+row_cut_other _ _ _ _ _ [] _ _ = tt
+row_cut_other id other versions left gone (keyed ∷ rest) differs covered =
+    (by_bool (any_with_key keyed.columns (key_of keyed.columns gone) left) (λ is. rw is covered.0)
+        λ isnt. rw isnt (
+          versions_cut_other keyed.columns keyed.tree id versions (key_of keyed.columns gone, other)
+            differs covered.0),
+      row_cut_other id other versions left gone rest differs covered.1)
+
+pub row_cut_left : (id : ℕ) (left : List Version) (gone : List Value) (indexes : List Keyed)
+    → RowIn id left indexes
+    → RowIn id left (unindex_row id gone left indexes)
+row_cut_left _ _ _ [] _ = tt
+row_cut_left id left gone (keyed ∷ rest) covered =
+    (by_bool (any_with_key keyed.columns (key_of keyed.columns gone) left) (λ is. rw is covered.0)
+        λ isnt. rw isnt (
+          versions_cut_left keyed.columns keyed.tree id left (key_of keyed.columns gone) isnt
+            covered.0),
+      row_cut_left id left gone rest covered.1)
+
+pub sorted_put : (id : ℕ) (row : List Value) (indexes : List Keyed)
+    → AllSorted indexes
+    → AllSorted (index_row id row indexes)
+sorted_put _ _ [] _ = tt
+sorted_put id row (keyed ∷ rest) sorted =
+    (put_sorted (key_of keyed.columns row, id) keyed.tree sorted.0, sorted_put id row rest sorted.1)
+
+pub sorted_cut : (id : ℕ) (gone : List Value) (left : List Version) (indexes : List Keyed)
+    → AllSorted indexes
+    → AllSorted (unindex_row id gone left indexes)
+sorted_cut _ _ _ [] _ = tt
+sorted_cut id gone left (keyed ∷ rest) sorted =
+    (by_bool (any_with_key keyed.columns (key_of keyed.columns gone) left) (λ is. rw is sorted.0)
+        λ isnt. rw isnt (cut_sorted (key_of keyed.columns gone, id) keyed.tree sorted.0),
+      sorted_cut id gone left rest sorted.1)
+
+-- ---- Taking out all of a row
+
+pub row_gone : (id other : ℕ) (versions gone : List Version) (indexes : List Keyed)
+    → id ≢ other
+    → RowIn id versions indexes
+    → RowIn id versions (unindex_all other gone indexes)
+row_gone _ _ _ [] _ _ covered = covered
+row_gone id other versions (version ∷ rest) indexes differs covered =
+    row_gone id other versions rest (unindex_row other version.row [] indexes) differs
+      (row_cut_other id other versions [] version.row indexes differs covered)
+
+pub sorted_gone : (id : ℕ) (gone : List Version) (indexes : List Keyed)
+    → AllSorted indexes
+    → AllSorted (unindex_all id gone indexes)
+sorted_gone _ [] _ sorted = sorted
+sorted_gone id (version ∷ rest) indexes sorted =
+    sorted_gone id rest (unindex_row id version.row [] indexes)
+      (sorted_cut id version.row [] indexes sorted)
+
+-- ---- VACUUM of one row
+
+mod _ (status : List ℕ) (horizon id : ℕ) where
+  pub cleaned_here : (kept versions : List Version) (indexes : List Keyed)
+      → RowIn id (kept ++ versions) indexes
+      → let left = vacuum_versions status horizon id kept versions indexes in RowIn id left.0 left.1
+  cleaned_here kept [] indexes covered = subst (λ l. RowIn id l indexes) (append-nil kept) covered
+  cleaned_here kept (version ∷ rest) indexes covered =
+      by_bool (removable status horizon version.xmin version.xmax)
+        (λ is.
+          let parts = row_parts id kept (version ∷ rest) indexes covered in
+          let after = (row_parts id [ version ] rest indexes parts.1).1 in
+          rw is (
+            cleaned_here kept rest (unindex_row id version.row (kept ++ rest) indexes) (
+              row_cut_left id (kept ++ rest) version.row indexes
+                (row_join id kept rest indexes parts.0 after))))
+        λ isnt. rw isnt (
+          cleaned_here (kept ++ [ version ]) rest indexes
+            (subst (λ l. RowIn id l indexes) (sym (append_assoc kept [ version ] rest)) covered))
+
+  pub cleaned_other : (other : ℕ) (its kept versions : List Version) (indexes : List Keyed)
+      → other ≢ id
+      → RowIn other its indexes
+      → RowIn other its (vacuum_versions status horizon id kept versions indexes).1
+  cleaned_other _ _ _ [] _ _ covered = covered
+  cleaned_other other its kept (version ∷ rest) indexes differs covered =
+      by_bool (removable status horizon version.xmin version.xmax)
+        (λ is. rw is (
+          cleaned_other other its kept rest (unindex_row id version.row (kept ++ rest) indexes)
+            differs
+            (row_cut_other other id its (kept ++ rest) version.row indexes differs covered)))
+        λ isnt. rw isnt (cleaned_other other its (kept ++ [ version ]) rest indexes differs covered)
+
+  pub cleaned_sorted : (kept versions : List Version) (indexes : List Keyed)
+      → AllSorted indexes
+      → AllSorted (vacuum_versions status horizon id kept versions indexes).1
+  cleaned_sorted _ [] _ sorted = sorted
+  cleaned_sorted kept (version ∷ rest) indexes sorted =
+      by_bool (removable status horizon version.xmin version.xmax)
+        (λ is. rw is (
+          cleaned_sorted kept rest (unindex_row id version.row (kept ++ rest) indexes)
+            (sorted_cut id version.row (kept ++ rest) indexes sorted)))
+        λ isnt. rw isnt (cleaned_sorted (kept ++ [ version ]) rest indexes sorted)
+
+-- ---- Building an index
+
+mod _ (columns : List ℕ) where
+  filled_keeps : (id other : ℕ) (its versions : List Version) (tree : Tree)
+      → VersionsIn columns tree other its
+      → VersionsIn columns (fill_versions columns id versions tree) other its
+  filled_keeps _ _ _ [] _ covered = covered
+  filled_keeps id other its (version ∷ rest) tree covered =
+      let x : Pair = (key_of columns version.row, id) in
+      filled_keeps id other its rest (put x tree) (versions_put columns tree other its x covered)
+
+  filled_covers : (id : ℕ) (versions : List Version) (tree : Tree)
+      → VersionsIn columns (fill_versions columns id versions tree) id versions
+  filled_covers _ [] _ = tt
+  filled_covers id (version ∷ rest) tree =
+      let x : Pair = (key_of columns version.row, id) in
+      ((filled_keeps id id [ version ] rest (put x tree)
+          (put_has x x tree ∙ rw (is_same x x refl) refl, tt)).0,
+        filled_covers id rest (put x tree))
+
+  fill_keeps : (records : List Record) (other : ℕ) (its : List Version) (tree : Tree)
+      → VersionsIn columns tree other its
+      → VersionsIn columns (fill records columns tree) other its
+  fill_keeps [] _ _ _ covered = covered
+  fill_keeps (it ∷ records) other its tree covered =
+      fill_keeps records other its (fill_versions columns it.id it.versions tree)
+        (filled_keeps it.id other its it.versions tree covered)
+
+  pub fill_covers :
+      (records : List Record) (tree : Tree) → RecordsIn columns (fill records columns tree) records
+  fill_covers [] _ = tt
+  fill_covers (it ∷ records) tree =
+      let filled = fill_versions columns it.id it.versions tree in
+      (fill_keeps records it.id it.versions filled (filled_covers it.id it.versions tree),
+        fill_covers records filled)
+
+  filled_sorted : (id : ℕ) (versions : List Version) (tree : Tree)
+      → Sorted tree
+      → Sorted (fill_versions columns id versions tree)
+  filled_sorted _ [] _ sorted = sorted
+  filled_sorted id (version ∷ rest) tree sorted =
+      let x : Pair = (key_of columns version.row, id) in
+      filled_sorted id rest (put x tree) (put_sorted x tree sorted)
+
+  pub fill_sorted :
+      (records : List Record) (tree : Tree) → Sorted tree → Sorted (fill records columns tree)
+  fill_sorted [] _ sorted = sorted
+  fill_sorted (it ∷ records) tree sorted =
+      fill_sorted records (fill_versions columns it.id it.versions tree)
+        (filled_sorted it.id it.versions tree sorted)
+
+  unique_versions_sorted : (status : List ℕ) (id : ℕ) (versions : List Version) (tree : Tree)
+      → Sorted tree
+      → Sorted (fill_unique_versions status columns id versions tree).0
+  unique_versions_sorted _ _ [] _ sorted = sorted
+  unique_versions_sorted status id (version ∷ rest) tree sorted =
+      let x : Pair = (key_of columns version.row, id) in
+      by_bool (counts status columns version)
+        (λ is.
+          by_bool (is_none (ids_with tree (key_of columns version.row)))
+            (λ free.
+              rw (is, free)
+                (unique_versions_sorted status id rest (put x tree) (put_sorted x tree sorted)))
+            λ taken. rw (is, taken) sorted)
+        λ isnt. rw isnt (unique_versions_sorted status id rest tree sorted)
+
+  pub unique_sorted : (status : List ℕ) (records : List Record) (tree : Tree)
+      → Sorted tree
+      → Sorted (fill_unique status records columns tree).0
+  unique_sorted _ [] _ sorted = sorted
+  unique_sorted status (it ∷ records) tree sorted =
+      let first = fill_unique_versions status columns it.id it.versions tree in
+      let first_sorted = unique_versions_sorted status it.id it.versions tree sorted in
+      by_bool first.1 (λ is. rw is (unique_sorted status records first.0 first_sorted))
+        λ isnt. rw isnt first_sorted

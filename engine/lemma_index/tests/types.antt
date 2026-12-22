@@ -1,0 +1,10 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_index.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+from std.List use List
+
+pub record Entry : Type 0 where
+  pub key : List ℕ
+  pub id : ℕ
+
+abbrev pub PAGE : ℕ
+PAGE = 128

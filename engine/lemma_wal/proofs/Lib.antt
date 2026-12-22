@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.lemma_wal.specs.Lemmas.Checksum use byte_by_bits, one_shift_less
+from Rattle.lemma_wal.specs.Lemmas.Code use
+    even_shift, field_is, flipped, good_header, in_two_parts, lsn_fits, no_header, no_shift, odd_shift,
+    one_turn, other_header, payload_is, room_for, table_entry, too_large, too_short, two_writes
+from Rattle.lemma_wal.specs.Lemmas.Recovering use
+    append_refuses, progress_done, progress_start, progress_step
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (with_lists, at_set_same, at_set_other, append-nil, append_assoc,
+    one_shift_less, odd_shift, even_shift, no_shift, byte_by_bits, flipped, in_two_parts, append_refuses,
+    no_header, too_large, too_short, payload_is, progress_start)
+
+-- No Rattle compiler has read this crate, so there is no answer here for a goal whose name would
+-- be a guess. These are the goals to expect, and the lemma that each one comes to. `grind` with
+-- this set closed hand-written copies of those marked *, and the others need a written answer.
+--
+--   eight_steps     bits-preserved     one_shift_less, after odd_shift or even_shift *
+--                   returns                 no_shift *
+--   table           fill-preserved     at_set_same for the new entry, at_set_other for the rest
+--   update          loop-byte-preserved     one_turn, whose third premise is table_entry
+--                                           with `values = TABLE-value` and `refl`
+--   crc32c          returns                 flipped *
+--   crc32c_by_bits  loop-byte-preserved     byte_by_bits *
+--                   returns                 flipped *
+--   header          returns                 in_two_parts for the checksum, then big_endian 4 of it
+--   append_frame    returns-clause-written  two_writes, or append_refuses for the early return
+--   next_frame      the four early returns  no_header, too_large, too_short and other_header, with
+--                                           field_is for the size and payload_is for the slice
+--                   returns                 good_header
+--   recover         frames-preserved   progress_step
+--                   the overflow goals      room_for, lsn_fits
+--                   returns                 progress_done

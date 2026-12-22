@@ -1,0 +1,170 @@
+-- Rows of a table: their ids rise, and every index has each of them, through one change to the list.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_core.specs.Engine use changed_at
+from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, later, position
+from Rattle.lemma_core.specs.Lemmas.Finding use above_at, above_through, find_above
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use RowIn, RowsIn, row_gone
+from Rattle.lemma_core.specs.Table use insert_at, remove_at, unindex_all, with_versions
+from Rattle.lemma_core.types use Keyed, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- ---- Rising ids
+
+pub below_more : (a b : ℕ) (l : List ℕ) → a ≤ b → AllBelow a l → AllBelow b l
+below_more _ _ [] _ _ = tt
+below_more a b (id ∷ l) more below = (omega (more, below.0), below_more a b l more below.1)
+
+above_end : (a id : ℕ) (l : List ℕ) → a < id → AllAbove a l → AllAbove a (l ++ [ id ])
+above_end _ _ [] less _ = (less, tt)
+above_end a id (_ ∷ l) less above = (above.0, above_end a id l less above.1)
+
+pub rises_end : (id : ℕ) (l : List ℕ) → AllBelow id l → Ascending l → Ascending (l ++ [ id ])
+rises_end _ [] _ _ = (tt, tt)
+rises_end id (first ∷ l) below rises =
+    (above_end first id l below.0 rises.0, rises_end id l below.1 rises.1)
+
+pub below_end : (id : ℕ) (l : List ℕ) → AllBelow id l → AllBelow (suc id) (l ++ [ id ])
+below_end _ [] _ = (omega, tt)
+below_end id (_ ∷ l) below = (omega below.0, below_end id l below.1)
+
+insert_above : (a id i : ℕ) (l : List ℕ) → a < id → AllAbove a l → AllAbove a (insert_at i id l)
+insert_above _ _ zero _ less above = (less, above)
+insert_above _ _ (suc _) [] less _ = (less, tt)
+insert_above a id (suc i) (_ ∷ l) less above = (above.0, insert_above a id i l less above.1)
+
+pub insert_below : (n id i : ℕ) (l : List ℕ) → id < n → AllBelow n l → AllBelow n (insert_at i id l)
+insert_below _ _ zero _ less below = (less, below)
+insert_below _ _ (suc _) [] less _ = (less, tt)
+insert_below n id (suc i) (_ ∷ l) less below = (below.0, insert_below n id i l less below.1)
+
+later_none : (found : Option ℕ) → later found ≡ none → found ≡ none
+later_none none _ = refl
+later_none (some _) is = absurd cc
+
+pub insert_rises : (id : ℕ) (l : List ℕ)
+    → find id l ≡ none
+    → Ascending l
+    → Ascending (insert_at (position id l) id l)
+insert_rises _ [] _ _ = (tt, tt)
+insert_rises id (first ∷ l) absent rises =
+    by_bool (eqb first id) (λ is. absurd (cc only (rw is at absent)))
+      λ differs.
+        by_bool (ltb first id)
+          (λ less. rw less (insert_above first id (position id l) l (grind only less) rises.0,
+            insert_rises id l (later_none (find id l) (rw differs at absent)) rises.1))
+          λ more.
+            let greater : id < first = grind only (differs, more) in
+            rw more ((greater, above_through id first l greater rises.0), rises)
+
+remove_above : (a i : ℕ) (l : List ℕ) → AllAbove a l → AllAbove a (remove_at i l)
+remove_above _ _ [] _ = tt
+remove_above _ zero (_ ∷ _) above = above.1
+remove_above a (suc i) (_ ∷ l) above = (above.0, remove_above a i l above.1)
+
+pub remove_below : (n i : ℕ) (l : List ℕ) → AllBelow n l → AllBelow n (remove_at i l)
+remove_below _ _ [] _ = tt
+remove_below _ zero (_ ∷ _) below = below.1
+remove_below n (suc i) (_ ∷ l) below = (below.0, remove_below n i l below.1)
+
+pub remove_rises : (i : ℕ) (l : List ℕ) → Ascending l → Ascending (remove_at i l)
+remove_rises _ [] _ = tt
+remove_rises zero (_ ∷ _) rises = rises.1
+remove_rises (suc i) (first ∷ l) rises = (remove_above first i l rises.0, remove_rises i l rises.1)
+
+pub remove_absent :
+    (id i : ℕ) (l : List ℕ) → Ascending l → get_elem? l i ≡ some id → find id (remove_at i l) ≡ none
+remove_absent _ _ [] _ _ = refl
+remove_absent id zero (first ∷ l) rises there =
+    let same : first ≡ id = cc only there in
+    find_above id l (subst (λ n. AllAbove n l) same rises.0)
+remove_absent id (suc i) (first ∷ l) rises there =
+    let less = above_at first id l i rises.0 there in
+    let differs : eqb first id ≡ false = grind only less in
+    rw differs (ap later (remove_absent id i l rises.1 there))
+
+pub ids_insert : (i : ℕ) (it : Record) (records : List Record)
+    → ids (insert_at i it records) ≡ insert_at i it.id (ids records)
+ids_insert zero _ _ = refl
+ids_insert (suc _) _ [] = refl
+ids_insert (suc i) it (first ∷ records) = ap (λ l. first.id ∷ l) (ids_insert i it records)
+
+pub ids_remove :
+    (i : ℕ) (records : List Record) → ids (remove_at i records) ≡ remove_at i (ids records)
+ids_remove _ [] = refl
+ids_remove zero (_ ∷ _) = refl
+ids_remove (suc i) (first ∷ records) = ap (λ l. first.id ∷ l) (ids_remove i records)
+
+pub ids_changed : (i : ℕ) (change : List Version → List Version) (records : List Record)
+    → ids (changed_at i (λ it. with_versions it (change it.versions)) records) ≡ ids records
+ids_changed _ _ [] = refl
+ids_changed zero _ (_ ∷ _) = refl
+ids_changed (suc i) change (first ∷ records) = ap (λ l. first.id ∷ l) (ids_changed i change records)
+
+-- ---- The rows in every index, through one change
+
+mod _ (before after : List Keyed)
+    (kept : (id : ℕ) (its : List Version) → RowIn id its before → RowIn id its after) where
+  pub rows_kept : (records : List Record) → RowsIn records before → RowsIn records after
+  rows_kept [] _ = tt
+  rows_kept (it ∷ records) rows = (kept it.id it.versions rows.0, rows_kept records rows.1)
+
+  pub rows_changed : (id i : ℕ) (change : List Version → List Version) (records : List Record)
+      → get_elem? (ids records) i ≡ some id
+      → ((its : List Version) → RowIn id its before → RowIn id (change its) after)
+      → RowsIn records before
+      → RowsIn (changed_at i (λ it. with_versions it (change it.versions)) records) after
+  rows_changed _ _ _ [] _ _ _ = tt
+  rows_changed id zero change (it ∷ records) there new rows =
+      let same : it.id ≡ id = cc only there in
+      (subst (λ n. RowIn n (change it.versions) after) (sym same)
+          (new it.versions (subst (λ n. RowIn n it.versions before) same rows.0)),
+        rows_kept records rows.1)
+  rows_changed id (suc i) change (it ∷ records) there new rows =
+      (kept it.id it.versions rows.0, rows_changed id i change records there new rows.1)
+
+pub rows_join : (a b : List Record) (indexes : List Keyed)
+    → RowsIn a indexes
+    → RowsIn b indexes
+    → RowsIn (a ++ b) indexes
+rows_join [] _ _ _ back = back
+rows_join (_ ∷ a) b indexes front back = (front.0, rows_join a b indexes front.1 back)
+
+pub rows_insert : (i : ℕ) (it : Record) (records : List Record) (indexes : List Keyed)
+    → RowIn it.id it.versions indexes
+    → RowsIn records indexes
+    → RowsIn (insert_at i it records) indexes
+rows_insert zero _ _ _ new rows = (new, rows)
+rows_insert (suc _) _ [] _ new _ = (new, tt)
+rows_insert (suc i) it (_ ∷ records) indexes new rows =
+    (rows.0, rows_insert i it records indexes new rows.1)
+
+-- Taking a row out of the indexes hurts no other row.
+rows_above : (id : ℕ) (gone : List Version) (records : List Record) (indexes : List Keyed)
+    → AllAbove id (ids records)
+    → RowsIn records indexes
+    → RowsIn records (unindex_all id gone indexes)
+rows_above _ _ [] _ _ _ = tt
+rows_above id gone (it ∷ records) indexes above rows =
+    (row_gone it.id id it.versions gone indexes (λ is. absurd (omega (is, above.0))) rows.0,
+      rows_above id gone records indexes above.1 rows.1)
+
+pub rows_remove : (id i : ℕ) (gone : List Version) (records : List Record) (indexes : List Keyed)
+    → Ascending (ids records)
+    → get_elem? (ids records) i ≡ some id
+    → RowsIn records indexes
+    → RowsIn (remove_at i records) (unindex_all id gone indexes)
+rows_remove _ _ _ [] _ _ _ _ = tt
+rows_remove id zero gone (it ∷ records) indexes rises there rows =
+    let same : it.id ≡ id = cc only there in
+    rows_above id gone records indexes (subst (λ n. AllAbove n (ids records)) same rises.0) rows.1
+rows_remove id (suc i) gone (it ∷ records) indexes rises there rows =
+    let less = above_at it.id id (ids records) i rises.0 there in
+    (row_gone it.id id it.versions gone indexes (λ is. absurd (omega (is, less))) rows.0,
+      rows_remove id i gone records indexes rises.1 there rows.1)

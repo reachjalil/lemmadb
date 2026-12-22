@@ -1,0 +1,180 @@
+-- What a checksum, a frame and a recovery are.
+pub mod Lemmas
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- CRC-32C, one bit at a time
+--
+-- This is long division over GF(2) by the Castagnoli polynomial. The remainder is held in
+-- reflected order, so its lowest bit is the highest power and a shift to the right multiplies
+-- by x. The top term of the polynomial has no place in the constant: it is the bit shifted out.
+
+abbrev pub POLY : ℕ
+POLY = 0x82F63B78
+
+abbrev pub ONES : ℕ
+ONES = 0xFFFFFFFF
+
+-- Take in the next bit of the message. If the bit that leaves is 1, subtract the polynomial.
+abbrev pub divide_bit : (remainder bit : ℕ) → ℕ
+divide_bit remainder bit =
+    cond (eqb ((remainder + bit) % 2) 1) (bit_xor (remainder / 2) POLY) (remainder / 2)
+
+abbrev pub divide : (remainder : ℕ) (bits : List ℕ) → ℕ
+divide remainder [] = remainder
+divide remainder (bit ∷ bits) = divide (divide_bit remainder bit) bits
+
+-- The low `count` bits of a number, the lowest first.
+abbrev pub low_bits : (count n : ℕ) → List ℕ
+low_bits zero _ = []
+low_bits (suc count) n = n % 2 ∷ low_bits count (n / 2)
+
+abbrev pub bits_of : List ℕ → List ℕ
+bits_of [] = []
+bits_of (byte ∷ rest) = low_bits 8 byte ++ bits_of rest
+
+-- What remains after more bytes. A checksum of two parts is `crc_from` of the second part,
+-- started at that of the first.
+abbrev pub crc_from : (remainder : ℕ) (bytes : List ℕ) → ℕ
+crc_from remainder bytes = divide remainder (bits_of bytes)
+
+abbrev pub crc32c : List ℕ → ℕ
+crc32c bytes = bit_xor (crc_from ONES bytes) ONES
+
+-- ---- The bitwise step and the table, which are how the code does it
+
+-- One step with no new bit.
+abbrev pub shift : ℕ → ℕ
+shift c = cond (eqb (c % 2) 1) (bit_xor (c / 2) POLY) (c / 2)
+
+abbrev pub shifts : (count c : ℕ) → ℕ
+shifts zero c = c
+shifts (suc count) c = shifts count (shift c)
+
+-- Entry i of the table is `shifts 8 i`. This is what the code does with one byte.
+abbrev pub table_step : (c byte : ℕ) → ℕ
+table_step c byte = bit_xor (shifts 8 (bit_xor c byte % 256)) (c / 256)
+
+-- ---- A frame
+--
+--   offset  0  4 bytes  the magic number, "LMW1"
+--           4  4 bytes  the payload's length
+--           8  8 bytes  the LSN
+--          16  4 bytes  CRC-32C of the length, the LSN and the payload
+--          20           the payload
+--
+-- Every number has its highest byte first.
+
+abbrev pub HEADER : ℕ
+HEADER = 20
+
+abbrev pub MAX_PAYLOAD : ℕ
+MAX_PAYLOAD = 67108864
+
+abbrev pub MAGIC : List ℕ
+MAGIC = [ 0x4C, 0x4D, 0x57, 0x31 ]
+
+abbrev pub big_endian : (count n : ℕ) → List ℕ
+big_endian zero _ = []
+big_endian (suc count) n = n / 2 ^ (8 * count) % 256 ∷ big_endian count n
+
+abbrev pub of_big_endian : List ℕ → ℕ
+of_big_endian [] = 0
+of_big_endian (byte ∷ rest) = byte * 256 ^ length rest + of_big_endian rest
+
+abbrev pub place : (lsn : ℕ) (payload : List ℕ) → List ℕ
+place lsn payload = big_endian 4 (length payload) ++ big_endian 8 lsn
+
+-- Shut, or a header would unfold to four copies of the whole division.
+unfoldable pub frame_crc : (lsn : ℕ) (payload : List ℕ) → ℕ
+frame_crc lsn payload = crc32c (place lsn payload ++ payload)
+
+abbrev pub header : (lsn : ℕ) (payload : List ℕ) → List ℕ
+header lsn payload = MAGIC ++ (place lsn payload ++ big_endian 4 (frame_crc lsn payload))
+
+abbrev pub frame : (lsn : ℕ) (payload : List ℕ) → List ℕ
+frame lsn payload = header lsn payload ++ payload
+
+-- A log that starts at `lsn`.
+abbrev pub frames : (lsn : ℕ) (payloads : List (List ℕ)) → List ℕ
+frames _ [] = []
+frames lsn (payload ∷ rest) = frame lsn payload ++ frames (suc lsn) rest
+
+-- What `append_frame` leaves in the log.
+abbrev pub append : (log : List ℕ) (lsn : ℕ) (payload : List ℕ) → List ℕ
+append log lsn payload = cond (leb (length payload) MAX_PAYLOAD) (log ++ frame lsn payload) log
+
+-- ---- Recovery
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ s) (b ∷ t) = eqb a b && same s t
+same _ _ = false
+
+abbrev pub length_field : List ℕ → ℕ
+length_field log = of_big_endian (take 4 (drop 4 log))
+
+abbrev pub payload_at : (size : ℕ) (log : List ℕ) → List ℕ
+payload_at size log = take size (drop HEADER log)
+
+-- The frame is complete, and its header is the one that `append_frame` writes for this LSN
+-- and this payload. So the magic number, the length, the LSN and the checksum are all right.
+abbrev pub is_frame : (lsn size : ℕ) (log : List ℕ) → Bool
+is_frame lsn size log =
+    leb size MAX_PAYLOAD && (leb (HEADER + size) (length log)
+    && same (take HEADER log) (header lsn (payload_at size log)))
+
+-- The size of the payload, if `log` starts with a good frame for `lsn`.
+abbrev pub next : (lsn : ℕ) (log : List ℕ) → Option ℕ
+next lsn log = cond (is_frame lsn (length_field log) log) (some (length_field log)) none
+
+-- Read frames until one isn't good. `fuel` only shows that this ends: each frame has 20 bytes
+-- or more, so the log's own length is always enough.
+abbrev pub scan : (fuel lsn : ℕ) (log : List ℕ) → List (List ℕ) × ℕ
+scan zero _ _ = ([], 0)
+scan (suc fuel) lsn log = elim (next lsn log) [
+  | some size ↦
+      let later = scan fuel (suc lsn) (drop (HEADER + size) log) in
+      (payload_at size log ∷ later.0, HEADER + size + later.1)
+  | none ↦ ([], 0)
+]
+
+abbrev pub recover_from : (lsn : ℕ) (log : List ℕ) → List (List ℕ) × ℕ
+recover_from lsn log = scan (length log) lsn log
+
+abbrev pub recover : List ℕ → List (List ℕ) × ℕ
+recover = recover_from 1
+
+-- ---- The same, said without a program
+
+abbrev pub Fits : List (List ℕ) → Type 0
+Fits [] = Unit {0}
+Fits (payload ∷ rest) = (length payload ≤ MAX_PAYLOAD) × Fits rest
+
+-- `rest` doesn't start with a good frame for `lsn`.
+abbrev pub Ends : (lsn : ℕ) (rest : List ℕ) → Type 0
+Ends lsn rest =
+    (payload more : List ℕ) → length payload ≤ MAX_PAYLOAD → rest ≢ frame lsn payload ++ more
+
+-- `log` is the frames of these payloads and then `rest`, which goes on with no good frame.
+-- `Lemmas.Recovering` shows that `recover_from` gives this, and that nothing else does.
+pub record Recovered (lsn : ℕ) (log : List ℕ) (payloads : List (List ℕ)) (good : ℕ) : Type 0 where
+  pub rest : List ℕ
+  pub splits : log ≡ frames lsn payloads ++ rest
+  pub size : good ≡ length (frames lsn payloads)
+  pub fits : Fits payloads
+  pub ends : Ends (lsn + length payloads) rest
+
+-- The payloads whose frames lie wholly in the first `count` bytes.
+abbrev pub inside : (count : ℕ) (payloads : List (List ℕ)) → List (List ℕ)
+inside _ [] = []
+inside count (payload ∷ rest) =
+    cond (leb (HEADER + length payload) count)
+      (payload ∷ inside (count - (HEADER + length payload)) rest) []

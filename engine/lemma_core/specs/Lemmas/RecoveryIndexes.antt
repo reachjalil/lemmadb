@@ -1,0 +1,232 @@
+-- An index that recovery rebuilds has one entry for each committed row, and no other.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Rattle.lemma_index.specs use Pair, Sorted, cut, has, put, same
+from Rattle.lemma_index.specs.Lemmas.Order use is_same, same_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, cut_has, cut_length, cut_sorted, put_has
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, fresh_snapshot, recover, seen_rows
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, position
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use above_none, cell, dropped, found_there, the, the_append, the_changed, versions_inserted, versions_of, versions_removed
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use last, live
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, look_above, look_first, look_row, numbers, rows_of, rows_rise, seen_rows_of
+from Rattle.lemma_core.specs.Lemmas.Replay use Replayed, kept, more, nothing, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Plain, REPLAYED, applied, can_all_grow, low_of
+from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_map
+from Rattle.lemma_core.specs.Sound use AllSorted, Sound, recovers
+from Rattle.lemma_core.specs.Table use
+    Tree, alone, any_with_key, apply, changed, apply_all, can_apply, can_apply_all, drop_at, drop_row, fill, fill_versions, key_of,
+    put_row, remove_at, same_bytes, unindex_all, with_tree
+from Rattle.lemma_core.types use AddIndex, AddTable, Db, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+same_entry : (key k : List ℕ) (id i : ℕ) → same (key, id) (k, i) ≡ (same_bytes k key && eqb i id)
+same_entry key k id i = by_bool (same (key, id) (k, i))
+    (λ is. let e = same_is (key, id) (k, i) is in
+      let keys : same_bytes k key ≡ true = (same_bytes_iff k key).1 (ap (λ (p : Pair). p.0) (sym e)) in
+      rw (is, keys) (grind only (ap (λ (p : Pair). p.1) e)))
+    (λ isnt. by_bool (same_bytes k key && eqb i id)
+      (λ both.
+        let keys : k ≡ key = (same_bytes_iff k key).0 (grind only both) in
+        let ids_ : i ≡ id = grind only both in
+        absurd (cc only (sym isnt ∙ ap (same (key, id)) (ap₂ (λ (k : List ℕ) (i : ℕ). (k, i)) keys ids_) ∙ is_same (key, id) (key, id) refl)))
+      (λ neither. rw (isnt, neither) refl))
+
+-- ---- One index and one table
+
+abbrev pub Exact : List Record → Keyed → Type 0
+Exact records keyed = (key : List ℕ) (id : ℕ) → has (key, id) keyed.tree ≡ any_with_key keyed.columns key (versions_of id records)
+
+fill_versions_has : (columns key : List ℕ) (id j : ℕ) (vs : List Version) (tree : Tree)
+    → has (key, j) (fill_versions columns id vs tree) ≡ (has (key, j) tree || (eqb id j && any_with_key columns key vs))
+fill_versions_has columns key id j [] tree = grind only
+fill_versions_has columns key id j (v ∷ rest) tree =
+    fill_versions_has columns key id j rest (put (key_of columns v.row, id) tree)
+    ∙ grind only (put_has (key_of columns v.row, id) (key, j) tree, same_entry key (key_of columns v.row) j id)
+
+fill_has : (columns key : List ℕ) (j : ℕ) (records : List Record) (tree : Tree) → Ascending (ids records)
+    → has (key, j) (fill records columns tree) ≡ (has (key, j) tree || any_with_key columns key (versions_of j records))
+fill_has columns key j [] tree _ = grind only
+fill_has columns key j (it ∷ rest) tree rises =
+    fill_has columns key j rest (fill_versions columns it.id it.versions tree) rises.1
+    ∙ by_bool (eqb it.id j)
+      (λ is.
+        let none_ : versions_of j rest ≡ [] = above_none j rest (subst (λ n. AllAbove n (ids rest)) (grind only is) rises.0) in
+        rw (none_, is) (grind only (is, fill_versions_has columns key it.id j it.versions tree)))
+      (λ isnt. rw isnt (grind only (isnt, fill_versions_has columns key it.id j it.versions tree)))
+
+all_mapped : {A : Type 0} (P Q : A → Type 0) (f : A → A) → ((x : A) → P x → Q (f x)) → (xs : List A) → All P xs → All Q (map f xs)
+all_mapped P Q f each [] _ = tt
+all_mapped P Q f each (x ∷ rest) all = (each x all.0, all_mapped P Q f each rest all.1)
+
+abbrev pub Exacts : Table → Type 0
+Exacts table = All (Exact table.records) table.indexes
+
+-- The row gets a new version, alone, and an entry for it.
+exact_put : (id : ℕ) (row : List Value) (records after : List Record) → versions_of id records ≡ []
+    → ((j : ℕ) → versions_of j after ≡ cond (eqb id j) (alone id row).versions (versions_of j records))
+    → (keyed : Keyed) → Exact records keyed → Exact after (with_tree keyed (put (key_of keyed.columns row, id) keyed.tree))
+exact_put id row records after none_ is keyed exact key j =
+    put_has (key_of keyed.columns row, id) (key, j) keyed.tree
+    ∙ rw (is j, same_entry key (key_of keyed.columns row) j id, exact key j) (by_bool (eqb id j)
+      (λ here.
+        let gone : versions_of j records ≡ [] = subst (λ n. versions_of n records ≡ []) (grind only here) none_ in
+        rw (gone, here) grind)
+      (λ isnt. rw isnt grind))
+
+-- The row goes, and its entry too.
+exact_cut : (id : ℕ) (v : Version) (records after : List Record) → versions_of id records ≡ [ v ]
+    → ((j : ℕ) → versions_of j after ≡ cond (eqb id j) [] (versions_of j records))
+    → (keyed : Keyed) → Exact records keyed → Exact after (with_tree keyed (cut (key_of keyed.columns v.row, id) keyed.tree))
+exact_cut id v records after one is keyed exact key j =
+    cut_has (key_of keyed.columns v.row, id) (key, j) keyed.tree
+    ∙ rw (is j, same_entry key (key_of keyed.columns v.row) j id, exact key j) (by_bool (eqb id j)
+      (λ here.
+        let there : versions_of j records ≡ [ v ] = subst (λ n. versions_of n records ≡ [ v ]) (grind only here) one in
+        rw (there, here) grind)
+      (λ isnt. rw isnt grind))
+
+exact_same : (records after : List Record) → ((j : ℕ) → versions_of j after ≡ versions_of j records)
+    → (keyed : Keyed) → Exact records keyed → Exact after keyed
+exact_same records after is keyed exact key j = rw (is j) (exact key j)
+
+exacts_drop : (id : ℕ) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records) → Exacts table
+    → Exacts (drop_row id table)
+exacts_drop id table rises plain exact = go (find id (ids table.records)) refl
+  where
+    go : (at : Option ℕ) → find id (ids table.records) ≡ at → Exacts (drop_at id at table)
+    go none _ = exact
+    go (some i) is = rw ((found_there id i table.records is).2) (one plain)
+      where
+        one : Plain (versions_of id table.records)
+            → All (Exact (remove_at i table.records)) (unindex_all id (versions_of id table.records) table.indexes)
+        one (inl none_) = rw none_ (all_map (Exact table.records) (Exact (remove_at i table.records))
+            (exact_same table.records (remove_at i table.records) λ j.
+              versions_removed id i j table.records rises is ∙ by_bool (eqb id j)
+                (λ here. rw here (sym (subst (λ n. versions_of n table.records ≡ []) (grind only here) none_)))
+                (λ isnt. rw isnt refl))
+            table.indexes exact)
+        one (inr it) = rw it.1 (all_mapped (Exact table.records) (Exact (remove_at i table.records)) _
+            (exact_cut id (record { xmin = 1; xmax = 0; row = it.0 }) table.records (remove_at i table.records) it.1
+              λ j. versions_removed id i j table.records rises is)
+            table.indexes exact)
+
+exacts_put : (id : ℕ) (row : List Value) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records)
+    → Exacts table → Exacts (put_row id row table)
+exacts_put id row table rises plain exact =
+    let left = drop_row id table in
+    let gone = dropped id id table rises in
+    all_mapped (Exact left.records) (Exact (put_row id row table).records) _
+      (exact_put id row left.records (put_row id row table).records (gone.0 ∙ (let is : eqb id id ≡ true = grind in rw is refl))
+        λ j. versions_inserted id (position id (ids left.records)) j row left.records gone.1)
+      left.indexes (exacts_drop id table rises plain exact)
+
+-- ---- Replay
+
+at_table : (at : ℕ) (change : Table → Table) (tables : List Table) → at < length tables → ((t : ℕ) → Exacts (the tables t))
+    → ((t : ℕ) → Exacts (the tables t) → Exacts (change (the tables t))) → (t : ℕ) → Exacts (the (changed at change tables) t)
+at_table at change tables low exact each t = subst Exacts (sym (the_changed at t change tables low))
+    (by_bool (eqb at t) (λ is. rw is (each t (exact t))) (λ isnt. rw isnt (exact t)))
+
+exacts_applied : (op : Op) (tables : List Table) → Good tables → ((t id : ℕ) → Plain (cell tables t id))
+    → can_apply tables op ≡ true → ((t : ℕ) → Exacts (the tables t)) → (t : ℕ) → Exacts (the (apply op tables) t)
+exacts_applied (AddTable columns) tables good plain can exact = λ t. rw (the_append columns t tables) (by_bool (eqb t (length tables))
+    (λ is. rw is tt) (λ isnt. rw isnt (exact t)))
+exacts_applied (AddIndex at unique columns) tables good plain can exact =
+    at_table at _ tables (low_of tables (AddIndex at unique columns) can λ _ is. cc only is) exact λ t was.
+      let table = the tables t in
+      all_append (Exact table.records) table.indexes
+        [ record { columns = columns; unique = unique; tree = fill table.records columns [] } ] was
+        ((λ key id. fill_has columns key id table.records [] (good t).ascending), tt)
+exacts_applied (Put at id row) tables good plain can exact =
+    at_table at (put_row id row) tables (low_of tables (Put at id row) can λ _ is. cc only is) exact λ t.
+      exacts_put id row (the tables t) (good t).ascending (plain t id)
+exacts_applied (Gone at id) tables good plain can exact =
+    at_table at (drop_row id) tables (low_of tables (Gone at id) can λ _ is. cc only is) exact λ t.
+      exacts_drop id (the tables t) (good t).ascending (plain t id)
+
+exacts_all : (ops : List Op) (tables : List Table) → Good tables → ((t id : ℕ) → Plain (cell tables t id))
+    → can_apply_all tables ops ≡ true → ((t : ℕ) → Exacts (the tables t)) → (t : ℕ) → Exacts (the (apply_all ops tables) t)
+exacts_all [] tables good plain can exact = exact
+exacts_all (op ∷ rest) tables good plain can exact =
+    let first : can_apply tables op ≡ true = grind only can in
+    let now = applied op tables good first in
+    exacts_all rest (apply op tables) now.good (now.plain plain)
+      (can_all_grow tables (apply op tables) now.grown rest (grind only can)) (exacts_applied op tables good plain first exact)
+
+exacts_replayed : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (t : ℕ) → Exacts (the db.tables t)
+exacts_replayed _ _ nothing = λ _. tt
+exacts_replayed _ _ (more {ps} {db} payload ops can before) =
+    let was = kept ps db before in
+    exacts_all ops db.tables was.good was.plain can.1 (exacts_replayed ps db before)
+
+-- ---- One entry for each row
+
+abbrev pub has_row : (columns key : List ℕ) → Option (List Value) → Bool
+has_row _ _ none = false
+has_row columns key (some row) = same_bytes (key_of columns row) key
+
+pub record Rebuilt (rows : Rows) (keyed : Keyed) : Type 0 where
+  pub sorted : Sorted keyed.tree
+  pub exact : (key : List ℕ) (id : ℕ) → has (key, id) keyed.tree ≡ has_row keyed.columns key (look id rows)
+  pub size : length keyed.tree ≡ length rows
+
+same_size : (columns : List ℕ) (rows : Rows) (tree : Tree) → Ascending (numbers rows) → Sorted tree
+    → ((key : List ℕ) (id : ℕ) → has (key, id) tree ≡ has_row columns key (look id rows)) → length tree ≡ length rows
+same_size columns [] [] _ _ _ = refl
+same_size columns [] (x ∷ rest) _ _ exact =
+    let is : has x (x ∷ rest) ≡ true = rw (is_same x x refl) refl in absurd (cc only (sym (exact x.0 x.1) ∙ is))
+same_size columns (row ∷ rest) tree rises sorted exact =
+    let key = key_of columns row.1 in
+    let x : Pair = (key, row.0) in
+    let itself : same_bytes key key ≡ true = (same_bytes_iff key key).1 refl in
+    let there : has x tree ≡ true = exact key row.0 ∙ ap (has_row columns key) (look_first row rest) ∙ itself in
+    cut_length x tree sorted there
+    ∙ ap suc (same_size columns rest (cut x tree) rises.1 (cut_sorted x tree sorted) λ other id.
+      cut_has x (other, id) tree ∙ rw (same_entry other key id row.0, exact other id) (by_bool (eqb row.0 id)
+        (λ is.
+          let gone : look id rest ≡ none = look_above id rest (subst (λ n. AllAbove n (numbers rest)) (grind only is) rises.0) in
+          rw (is, gone) (grind only))
+        (λ isnt. rw isnt (grind only))))
+
+pub indexes_rebuilt : (bytes : List ℕ) (t : ℕ) → let db = (recover bytes).0 in
+    All (Rebuilt (seen_rows db.status (fresh_snapshot 0 db) (the db.tables t).records)) (the db.tables t).indexes
+indexes_rebuilt bytes t = go table.indexes sound.sorted (exacts_replayed found.0 db found.1 t)
+  where
+    db : Db
+    db = (recover bytes).0
+    found : (kept : List (List ℕ)) × Replayed kept (recover bytes).0
+    found = recover_keeps bytes
+    table : Table
+    table = the db.tables t
+    sound : Sound table
+    sound = reach_good db (recovers bytes) t
+    one_row : (columns key : List ℕ) (vs : List Version) → Plain vs → any_with_key columns key vs ≡ has_row columns key (last (live REPLAYED) vs)
+    one_row columns key vs (inl is) = rw is refl
+    one_row columns key vs (inr it) = rw it.1 grind
+    rows_are : seen_rows db.status (fresh_snapshot 0 db) table.records ≡ rows_of (live (state db.status)) table.records
+    rows_are = seen_rows_of db (reach_truth db (recovers bytes)).running table.records
+    go : (indexes : List Keyed) → AllSorted indexes → All (Exact table.records) indexes
+        → All (Rebuilt (seen_rows db.status (fresh_snapshot 0 db) table.records)) indexes
+    go [] _ _ = tt
+    go (keyed ∷ rest) sorted exact = (subst (λ rows. Rebuilt rows keyed) (sym rows_are) (
+        let is : (key : List ℕ) (id : ℕ) → has (key, id) keyed.tree
+              ≡ has_row keyed.columns key (look id (rows_of (live (state db.status)) table.records)) = λ key id.
+            exact.0 key id ∙ one_row keyed.columns key (cell db.tables t id) ((kept found.0 db found.1).plain t id)
+            ∙ ap (λ status. has_row keyed.columns key (last (live (state status)) (cell db.tables t id))) (sym (kept found.0 db found.1).status)
+            ∙ ap (has_row keyed.columns key) (sym (look_row (live (state db.status)) id table.records sound.ascending)) in
+        record {
+          sorted = sorted.0;
+          exact = is;
+          size = same_size keyed.columns (rows_of (live (state db.status)) table.records) keyed.tree
+              (rows_rise (live (state db.status)) table.records sound.ascending) sorted.0 is;
+        }), go rest sorted.1 exact.1)

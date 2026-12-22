@@ -1,0 +1,114 @@
+//! Snapshots, the visibility of row versions, and when a version is dead.
+//!
+//! `status[xid]` says how a transaction ended. A snapshot sees what had committed when
+//! it was taken, and its own changes. `specs/Lemmas` proves what follows from these
+//! definitions: a snapshot never changes, and cleanup removes nothing that one can see.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub const RUNNING: u8 = 0;
+pub const COMMITTED: u8 = 1;
+pub const ABORTED: u8 = 2;
+
+/// Ids from `next` on had not started when it was taken, and those in `running` had not
+/// finished. `own` is the transaction that took it, or 0.
+#[derive(Drop)]
+pub struct Snapshot {
+    pub own: u64,
+    pub next: u64,
+    pub running: Vec<u64>,
+}
+
+/// An id past the end of `status` has not finished.
+fn state(status: &[u8], xid: u64) -> u8
+    ensures { result ≡ specs.state status.now xid }
+{
+    if xid < status.len() as u64 { status[xid as usize] } else { RUNNING }
+}
+
+fn has(xid: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.has xid ids.now }
+{
+    for &id in ids {
+        if xid == id {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn seen(status: &[u8], snap: &Snapshot, xid: u64) -> bool
+    ensures { result ≡ specs.seen status.now snap.now xid }
+{
+    if xid == 0 {
+        return false;
+    }
+    if xid == snap.own {
+        return true;
+    }
+    if xid >= snap.next || state(status, xid) != COMMITTED {
+        return false;
+    }
+    !has(xid, &snap.running)
+}
+
+/// Whether the snapshot sees a version that `xmin` inserted and `xmax` deleted.
+pub fn visible(status: &[u8], snap: &Snapshot, xmin: u64, xmax: u64) -> bool
+    ensures { result ≡ specs.visible status.now snap.now xmin xmax }
+{
+    if !seen(status, snap, xmin) {
+        return false;
+    }
+    xmax == 0 || !seen(status, snap, xmax)
+}
+
+fn smaller(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.smaller a b }
+{
+    if a < b { a } else { b }
+}
+
+fn least(low: u64, ids: &[u64]) -> u64
+    ensures { result ≡ specs.least low ids.now }
+{
+    let mut found = low;
+    for &id in ids {
+        found = smaller(id, found);
+    }
+    found
+}
+
+/// The smallest of `low` and every id that the snapshot may treat as unfinished.
+fn oldest(snap: &Snapshot, low: u64) -> u64
+    ensures { result ≡ specs.oldest snap.now low }
+{
+    let own = if snap.own == 0 { low } else { smaller(snap.own, low) };
+    least(smaller(snap.next, own), &snap.running)
+}
+
+/// The first id that some live snapshot may still treat as unfinished. `next` is the next
+/// id to be given out.
+pub fn horizon(snaps: &[Snapshot], next: u64) -> u64
+    ensures { result ≡ specs.horizon snaps.now next }
+{
+    let mut low = next;
+    let mut i = 0;
+    while i < snaps.len() {
+        low = oldest(&snaps[i], low);
+        i += 1;
+    }
+    low
+}
+
+/// Whether no live or later snapshot can see the version, so that cleanup may remove it.
+/// `horizon` covers the live snapshots, and a snapshot is live only while its own
+/// transaction runs. As in PostgreSQL, a version whose insert is still running is kept.
+pub fn removable(status: &[u8], horizon: u64, xmin: u64, xmax: u64) -> bool
+    ensures { result ≡ specs.removable status.now horizon xmin xmax }
+{
+    if xmin == 0 || state(status, xmin) == ABORTED {
+        return true;
+    }
+    xmax != 0 && xmax < horizon && state(status, xmax) == COMMITTED
+}

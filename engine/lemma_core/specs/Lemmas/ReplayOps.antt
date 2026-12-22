@@ -1,0 +1,338 @@
+-- What replaying operations does to the rows: the last operation on a row says what it is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Heap use find, ids
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
+    Cell, State, beyond, count, last, live, no_versions, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use
+    cell, dropped, length_changed, rewritten, the, the_append, the_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use drop_sound, index_sound, new_sound, put_sound
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Table use
+    alone, drop_at, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill, fits_width, new_table, put_row, table_named,
+    width, with_index
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Gone, Put, Table, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, ltb
+from native.List use get_or, get_or-eq_default, length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Row : Type 0
+Row = Option (List Value)
+
+-- ---- A row after some operations
+
+abbrev pub after_op : Op → (t id : ℕ) → Row → Row
+after_op (Put at i row) t id old = cond (eqb at t && eqb i id) (some row) old
+after_op (Gone at i) t id old = cond (eqb at t && eqb i id) none old
+after_op _ _ _ old = old
+
+abbrev pub after : List Op → (t id : ℕ) → Row → Row
+after [] _ _ old = old
+after (op ∷ rest) t id old = after rest t id (after_op op t id old)
+
+pub after_append : (ops : List Op) (op : Op) (t id : ℕ) (old : Row)
+    → after (ops ++ [ op ]) t id old ≡ after_op op t id (after ops t id old)
+after_append [] _ _ _ _ = refl
+after_append (first ∷ rest) op t id old = after_append rest op t id (after_op first t id old)
+
+-- ---- Which operations can be applied: only the number of tables and their widths count.
+
+pub record Grown (a b : List Table) : Type 0 where
+  pub longer : length a ≤ length b
+  pub widths : (t : ℕ) → t < length a → (the a t).columns ≡ (the b t).columns
+
+width_is : (tables : List Table) (t : ℕ)
+    → width tables t ≡ cond (ltb t (length tables)) (some (the tables t).columns) none
+width_is [] _ = grind only
+width_is (table ∷ _) zero = grind only
+width_is (_ ∷ rest) (suc t) = width_is rest t ∙ grind only
+
+pub width_low : (tables : List Table) (t : ℕ) → t < length tables → width tables t ≡ some (the tables t).columns
+width_low tables t low = width_is tables t ∙ rw (is_low t (length tables) low) refl
+  where
+    is_low : (a b : ℕ) → a < b → ltb a b ≡ true
+    is_low a b low = grind
+
+width_some : (tables : List Table) (t c : ℕ) → width tables t ≡ some c
+    → (t < length tables) × ((the tables t).columns ≡ c)
+width_some tables t c is = by_bool (ltb t (length tables))
+    (λ low. (grind only low, cc only (sym is ∙ width_low tables t (grind only low))))
+    (λ high. let gone : width tables t ≡ none = width_is tables t ∙ rw high refl in absurd (cc only (is, gone)))
+
+can_some : (tables : List Table) (op : Op) (w : Option ℕ) → width tables (table_named op) ≡ w → fits_width op w ≡ true
+    → (table_named op < length tables) ⊎ ((columns : ℕ) × (op ≡ AddTable columns))
+can_some _ (AddTable columns) _ _ _ = inr (columns, refl)
+can_some _ (AddIndex _ _ _) none _ can = absurd cc
+can_some tables (AddIndex at _ _) (some c) is _ = inl (width_some tables at c is).0
+can_some _ (Put _ _ _) none _ can = absurd cc
+can_some tables (Put at _ _) (some c) is _ = inl (width_some tables at c is).0
+can_some _ (Gone _ _) none _ can = absurd cc
+can_some tables (Gone at _) (some c) is _ = inl (width_some tables at c is).0
+
+pub can_grow : (a b : List Table) → Grown a b → (op : Op) → can_apply a op ≡ true → can_apply b op ≡ true
+can_grow a b grown op can = elim (can_some a op (width a (table_named op)) refl can) [
+  | inl low ↦
+      let same : width a (table_named op) ≡ width b (table_named op) =
+        width_low a (table_named op) low ∙ ap some (grown.widths (table_named op) low)
+        ∙ sym (width_low b (table_named op) (omega only (low, grown.longer))) in
+      ap (fits_width op) (sym same) ∙ can
+  | inr made ↦ rw made.1 refl
+]
+
+pub can_all_grow : (a b : List Table) → Grown a b → (ops : List Op) → can_apply_all a ops ≡ true
+    → can_apply_all b ops ≡ true
+can_all_grow a b grown [] _ = refl
+can_all_grow a b grown (op ∷ rest) can =
+    rw (can_grow a b grown op (grind only can)) (can_all_grow a b grown rest (grind only can))
+
+-- ---- Replay, seen from one row
+
+abbrev pub REPLAYED : State
+REPLAYED = state [ 2, 1 ]
+
+abbrev pub shown : State → List Table → (t id : ℕ) → Row
+shown s tables t id = last (live s) (cell tables t id)
+
+abbrev pub Good : List Table → Type 0
+Good tables = (t : ℕ) → Sound (the tables t)
+
+-- An id is a word, and 0 is no id.
+abbrev pub Numbered : Table → Type 0
+Numbered table = (1 ≤ table.next_id) × (table.next_id ≤ 18446744073709551615) × (versions_of 0 table.records ≡ [])
+
+abbrev pub Numbers : List Table → Type 0
+Numbers tables = (t : ℕ) → Numbered (the tables t)
+
+-- Recovery keeps one version of a row, made by transaction 1.
+abbrev pub Plain : List Version → Type 0
+Plain vs = (vs ≡ []) ⊎ ((row : List Value) × (vs ≡ [ record { xmin = 1; xmax = 0; row = row } ]))
+
+pub record Applied (op : Op) (tables after_it : List Table) : Type 0 where
+  pub good : Good after_it
+  pub grown : Grown tables after_it
+  pub rows : (t id : ℕ) → shown REPLAYED after_it t id ≡ after_op op t id (shown REPLAYED tables t id)
+  pub plain : ((t id : ℕ) → Plain (cell tables t id)) → (t id : ℕ) → Plain (cell after_it t id)
+  pub numbers : Numbers tables → Numbers after_it
+
+-- An operation on one table
+one_table : (op : Op) (at : ℕ) (change : Table → Table) (tables : List Table) → Good tables → at < length tables
+    → ((table : Table) → Sound table → Sound (change table) × ((change table).columns ≡ table.columns))
+    → ((t id : ℕ) (old : Row) → at ≢ t → after_op op t id old ≡ old)
+    → ((id : ℕ) (table : Table) → Sound table
+      → (last (live REPLAYED) (versions_of id (change table).records) ≡ after_op op at id (last (live REPLAYED) (versions_of id table.records)))
+        × (Plain (versions_of id table.records) → Plain (versions_of id (change table).records)))
+    → ((table : Table) → Sound table → Numbered table → Numbered (change table))
+    → Applied op tables (changed at change tables)
+one_table op at change tables good low keeps apart here numbered = record {
+  numbers = λ was t. by_bool (eqb at t)
+      (λ is. rw (the_changed at t change tables low, is) (numbered (the tables t) (good t) (was t)))
+      (λ isnt. rw (the_changed at t change tables low, isnt) (was t));
+  good = λ t. by_bool (eqb at t)
+      (λ is. rw (the_changed at t change tables low, is) (keeps (the tables t) (good t)).0)
+      (λ isnt. rw (the_changed at t change tables low, isnt) (good t));
+  grown = record {
+    longer = omega only (length_changed at change tables);
+    widths = λ t _. by_bool (eqb at t)
+        (λ is. rw (the_changed at t change tables low, is) (sym (keeps (the tables t) (good t)).1))
+        (λ isnt. rw (the_changed at t change tables low, isnt) refl);
+  };
+  rows = λ t id. by_bool (eqb at t)
+      (λ is. rw (the_changed at t change tables low, is)
+        (subst (λ n. last (live REPLAYED) (versions_of id (change (the tables t)).records) ≡ after_op op n id (shown REPLAYED tables t id))
+          (grind only is) (here id (the tables t) (good t)).0))
+      (λ isnt. rw (the_changed at t change tables low, isnt)
+        (sym (apart t id (shown REPLAYED tables t id) (λ e. grind only (e, isnt)))));
+  plain = λ all t id. by_bool (eqb at t)
+      (λ is. rw (the_changed at t change tables low, is) ((here id (the tables t) (good t)).1 (all t id)))
+      (λ isnt. rw (the_changed at t change tables low, isnt) (all t id));
+}
+
+drop_columns : (id : ℕ) (table : Table) → (drop_row id table).columns ≡ table.columns
+drop_columns id table = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → (drop_at id at table).columns ≡ table.columns
+    go none = refl
+    go (some _) = refl
+
+pub low_of : (tables : List Table) (op : Op) → can_apply tables op ≡ true → ((columns : ℕ) → op ≢ AddTable columns)
+    → table_named op < length tables
+low_of tables op can not_new = elim (can_some tables op (width tables (table_named op)) refl can) [
+  | inl low ↦ low
+  | inr made ↦ absurd (not_new made.0 made.1)
+]
+
+id_fits : (at id : ℕ) (row : List Value) (w : Option ℕ) → fits_width (Put at id row) w ≡ true
+    → (0 < id) × (id < 18446744073709551615)
+id_fits _ _ _ none can = absurd cc
+id_fits _ _ _ (some _) can = (grind only can, grind only can)
+
+same_table : (at : ℕ) → eqb at at ≡ true
+same_table at = grind
+
+other_table : (at t : ℕ) → at ≢ t → eqb at t ≡ false
+other_table at t differs = grind
+
+drop_next : (id : ℕ) (table : Table) → (drop_row id table).next_id ≡ table.next_id
+drop_next id table = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → (drop_at id at table).next_id ≡ table.next_id
+    go none = refl
+    go (some _) = refl
+
+-- The new table is as empty as no table.
+pub added_cell : (columns : ℕ) (tables : List Table) (t id : ℕ) → cell (tables ++ [ new_table columns ]) t id ≡ cell tables t id
+added_cell columns tables t id = by_bool (eqb t (length tables))
+    (λ is. rw (the_append columns t tables, is) (ap (λ (table : Table). versions_of id table.records)
+      (sym (get_or-eq_default tables (new_table 0) (let there : t ≡ length tables = grind only is in omega only there)))))
+    (λ isnt. rw (the_append columns t tables, isnt) refl)
+
+pub applied : (op : Op) (tables : List Table) → Good tables → can_apply tables op ≡ true
+    → Applied op tables (apply op tables)
+applied (AddTable columns) tables good _ = record {
+  good = λ t. by_bool (eqb t (length tables))
+      (λ is. rw (the_append columns t tables, is) (new_sound columns))
+      (λ isnt. rw (the_append columns t tables, isnt) (good t));
+  grown = record {
+    longer = omega only (length-append tables [ new_table columns ]);
+    widths = λ t low. let isnt : eqb t (length tables) ≡ false = grind only low in
+      rw (the_append columns t tables, isnt) refl;
+  };
+  rows = λ t id. ap (last (live REPLAYED)) (added_cell columns tables t id);
+  plain = λ all t id. rw (added_cell columns tables t id) (all t id);
+  numbers = λ was t. by_bool (eqb t (length tables))
+      (λ is. rw (the_append columns t tables, is) (omega, omega, refl))
+      (λ isnt. rw (the_append columns t tables, isnt) (was t));
+}
+applied (AddIndex at unique columns) tables good can =
+    one_table (AddIndex at unique columns) at _ tables good (low_of tables (AddIndex at unique columns) can λ _ is. cc only is)
+      (λ table sound. (index_sound columns unique (fill table.records columns []) table sound
+        (fill_sorted columns table.records [] tt) (fill_covers columns table.records []), refl))
+      (λ _ _ _ _. refl) (λ _ _ _. (refl, λ was. was)) λ _ _ was. was
+applied (Put at id row) tables good can =
+    one_table (Put at id row) at (put_row id row) tables good (low_of tables (Put at id row) can λ _ is. cc only is)
+      (λ table sound. (put_sound id row table sound (id_fits at id row (width tables at) can).1, drop_columns id table))
+      (λ t other old differs. rw (other_table at t differs) refl)
+      (λ other table sound.
+        let is = rewritten id other row table sound.ascending in by_bool (eqb id other)
+        (λ same. rw (is, same_table at, same) (refl, λ _. inr (row, refl)))
+        (λ isnt. rw (is, same_table at, isnt) (refl, λ was. was)))
+      λ table sound was.
+        let fits = id_fits at id row (width tables at) can in
+        let isnt : eqb id 0 ≡ false = grind only fits.0 in
+        let next : (drop_row id table).next_id ≡ table.next_id = drop_next id table in
+        (grind (was.0, next), grind (was.1, next, fits.1),
+          rewritten id 0 row table sound.ascending ∙ rw isnt was.2)
+applied (Gone at id) tables good can =
+    one_table (Gone at id) at (drop_row id) tables good (low_of tables (Gone at id) can λ _ is. cc only is)
+      (λ table sound. (drop_sound id table sound, drop_columns id table))
+      (λ t other old differs. rw (other_table at t differs) refl)
+      (λ other table sound.
+        let is = dropped id other table sound.ascending in by_bool (eqb id other)
+        (λ same. rw (is.0, same_table at, same) (refl, λ _. inl refl))
+        (λ isnt. rw (is.0, same_table at, isnt) (refl, λ was. was)))
+      λ table sound was.
+        let next = drop_next id table in
+        (omega only (was.0, next), omega only (was.1, next),
+          (dropped id 0 table sound.ascending).0 ∙ by_bool (eqb id 0) (λ is. rw is refl) λ isnt. rw isnt was.2)
+
+pub record AllApplied (ops : List Op) (tables after_it : List Table) : Type 0 where
+  pub good : Good after_it
+  pub grown : Grown tables after_it
+  pub rows : (t id : ℕ) → shown REPLAYED after_it t id ≡ after ops t id (shown REPLAYED tables t id)
+  pub plain : ((t id : ℕ) → Plain (cell tables t id)) → (t id : ℕ) → Plain (cell after_it t id)
+  pub numbers : Numbers tables → Numbers after_it
+
+pub all_applied : (ops : List Op) (tables : List Table) → Good tables → can_apply_all tables ops ≡ true
+    → AllApplied ops tables (apply_all ops tables)
+all_applied [] tables good _ = record {
+  good = good;
+  grown = record { longer = omega; widths = λ _ _. refl };
+  rows = λ _ _. refl;
+  plain = λ was. was;
+  numbers = λ was. was;
+}
+all_applied (op ∷ rest) tables good can =
+    let first = applied op tables good (grind only can) in
+    let others = all_applied rest (apply op tables) first.good
+          (can_all_grow tables (apply op tables) first.grown rest (grind only can)) in
+    record {
+      good = others.good;
+      grown = record {
+        longer = omega only (first.grown.longer, others.grown.longer);
+        widths = λ t low. first.grown.widths t low ∙ others.grown.widths t (omega only (low, first.grown.longer));
+      };
+      rows = λ t id. others.rows t id ∙ ap (after rest t id) (first.rows t id);
+      plain = λ was. others.plain (first.plain was);
+      numbers = λ was. others.numbers (first.numbers was);
+    }
+
+-- What recovery keeps is ready for new transactions.
+pub plain_cell : (vs : List Version) → Plain vs → Cell REPLAYED vs × (count (beyond 2) vs ≡ 0)
+plain_cell vs (inl is) = rw is (no_versions REPLAYED, refl)
+plain_cell vs (inr is) = rw is.1 (record {
+  single = λ x _. by_bool (stands REPLAYED x (record { xmin = 1; xmax = 0; row = is.0 })) (λ b. rw b omega) (λ b. rw b omega);
+  holder = λ x running. inl (
+    let not_one : 1 ≢ x = λ e. absurd (omega only (ap REPLAYED e, running)) in
+    let not_zero : 0 ≢ x = λ e. absurd (omega only (ap REPLAYED e, running)) in
+    grind only (not_one, not_zero));
+}, refl)
+
+-- ---- Two lists of tables of the same shape
+
+pub record Alike (a b : List Table) : Type 0 where
+  pub size : length a ≡ length b
+  pub widths : (t : ℕ) → (the a t).columns ≡ (the b t).columns
+
+pub alike_through : (a b c : List Table) → Alike a b → Alike b c → Alike a c
+alike_through a b c one two = record { size = one.size ∙ two.size; widths = λ t. one.widths t ∙ two.widths t }
+
+pub alike_back : (a b : List Table) → Alike a b → Alike b a
+alike_back a b one = record { size = sym one.size; widths = λ t. sym (one.widths t) }
+
+pub alike_grown : (a b : List Table) → Alike a b → Grown a b
+alike_grown a b one = record { longer = omega only one.size; widths = λ t _. one.widths t }
+
+pub alike_changed : (at : ℕ) (change : Table → Table) (tables : List Table)
+    → ((table : Table) → (change table).columns ≡ table.columns) → Alike (changed at change tables) tables
+alike_changed at change tables same = record { size = length_changed at change tables; widths = go at tables }
+  where
+    go : (at : ℕ) (tables : List Table) (t : ℕ) → (the (changed at change tables) t).columns ≡ (the tables t).columns
+    go _ [] _ = refl
+    go zero (table ∷ _) zero = same table
+    go zero (_ ∷ _) (suc _) = refl
+    go (suc _) (_ ∷ _) zero = refl
+    go (suc at) (_ ∷ rest) (suc t) = go at rest t
+
+pub alike_append : (columns : ℕ) (a b : List Table) → Alike a b
+    → Alike (a ++ [ new_table columns ]) (b ++ [ new_table columns ])
+alike_append columns a b one = record {
+  size = omega only (one.size, length-append a [ new_table columns ], length-append b [ new_table columns ]);
+  widths = λ t. rw (the_append columns t a, the_append columns t b, one.size) (by_bool (eqb t (length b))
+      (λ is. rw is refl) λ isnt. rw isnt (one.widths t));
+}
+
+-- A transaction makes no tables.
+abbrev pub NoTable : Op → Type 0
+NoTable op = (columns : ℕ) → op ≢ AddTable columns
+
+pub alike_applied : (op : Op) (tables : List Table) → NoTable op → Alike (apply op tables) tables
+alike_applied (AddTable columns) tables rows = absurd (rows columns refl)
+alike_applied (AddIndex at unique columns) tables _ = alike_changed at _ tables λ _. refl
+alike_applied (Put at id row) tables _ = alike_changed at (put_row id row) tables (drop_columns id)
+alike_applied (Gone at id) tables _ = alike_changed at (drop_row id) tables (drop_columns id)
+
+pub alike_all : (ops : List Op) (tables : List Table) → All NoTable ops → Alike (apply_all ops tables) tables
+alike_all [] tables _ = record { size = refl; widths = λ _. refl }
+alike_all (op ∷ rest) tables rows =
+    alike_through (apply_all rest (apply op tables)) (apply op tables) tables
+      (alike_all rest (apply op tables) rows.1) (alike_applied op tables rows.0)

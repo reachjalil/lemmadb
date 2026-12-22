@@ -1,0 +1,334 @@
+-- Decoding undoes encoding, and accepts nothing else. The claims are at the end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.lemma_row.specs use
+    AreBytes, AreValues, IsValue, before_row, decode_row, encode_row, little_endian, mask_size,
+    null_bit, null_mask, of_little_endian, of_word, take_columns, take_flag, take_int, take_text,
+    take_value, take_values, take_varint, value_bytes, value_fits, values_bytes, values_fit, varint,
+    word
+from Rattle.lemma_row.specs.Lemmas.Numbers use
+    le_below, le_inverse, le_length, le_of, mask_fits, masks, of_word_int, of_word_inverse, span, varint_exact,
+    varint_inverse, word_below, word_inverse
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop_left, length, length-take_of_le, take, take-append-drop, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use Path, ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+left_fits : (s t : List ℕ) → leb (length s) (length (s ++ t)) ≡ true
+left_fits [] t = grind_qf
+left_fits (_ ∷ s) t = grind_qf (left_fits s t)
+
+bytes_front : (n : ℕ) (s : List ℕ) → AreBytes s → AreBytes (take n s)
+bytes_front zero _ _ = tt
+bytes_front (suc _) [] _ = tt
+bytes_front (suc n) (_ ∷ s) ok = (ok.0, bytes_front n s ok.1)
+
+bytes_back : (n : ℕ) (s : List ℕ) → AreBytes s → AreBytes (drop n s)
+bytes_back zero _ ok = ok
+bytes_back (suc _) [] _ = tt
+bytes_back (suc n) (_ ∷ s) ok = bytes_back n s ok.1
+
+-- ---- One value
+
+int_reads : (s rest : List ℕ) → length s ≡ 8
+    → take_int (s ++ rest) ≡ some (Int (of_word (of_little_endian s)), rest)
+int_reads s rest long =
+    let fits : leb 8 (length (s ++ rest)) ≡ true =
+      ap (λ n. leb n (length (s ++ rest))) (sym long) ∙ left_fits s rest in
+    let front : take 8 (s ++ rest) ≡ s =
+      ap (λ n. take n (s ++ rest)) (sym long) ∙ take_left s rest in
+    let back : drop 8 (s ++ rest) ≡ rest =
+      ap (λ n. drop n (s ++ rest)) (sym long) ∙ drop_left s rest in
+    rw (fits, front, back) refl
+
+int_inverse : (x : ℤ) (rest : List ℕ) → IsValue (Int x)
+    → take_value (value_bytes (Int x) ++ rest) ≡ some (Int x, rest)
+int_inverse x rest ok =
+    int_reads (little_endian 8 (word x)) rest (le_length 8 (word x))
+    ∙ ap (λ n. some (Int (of_word n), rest)) (le_inverse 8 (word x) (word_below x))
+    ∙ ap (λ it. some (Int it, rest)) (word_inverse x ok)
+
+text_reads : (s rest : List ℕ) → take_text (some (length s, s ++ rest)) ≡ some (Text s, rest)
+text_reads s rest = rw (left_fits s rest, take_left s rest, drop_left s rest) refl
+
+text_inverse : (s rest : List ℕ) → value_fits (Text s) ≡ true
+    → take_value (value_bytes (Text s) ++ rest) ≡ some (Text s, rest)
+text_inverse s rest fits =
+    let short : length s < 2 ^ 32 = grind_qf in
+    ap (λ it. take_text (take_varint 4 it)) (append_assoc (varint 4 (length s)) s rest)
+    ∙ ap take_text (varint_inverse 4 (length s) (s ++ rest) short)
+    ∙ text_reads s rest
+
+flag_inverse : (b : Bool) (rest : List ℕ)
+    → take_value (value_bytes (Flag b) ++ rest) ≡ some (Flag b, rest)
+flag_inverse false _ = refl
+flag_inverse true _ = refl
+
+-- A null has no bytes: the mask holds it.
+value_inverse : (v : Value) (rest : List ℕ) → IsValue v → value_fits v ≡ true → null_bit v ≡ 0
+    → take_value (value_bytes v ++ rest) ≡ some (v, rest)
+value_inverse Null _ _ _ h = absurd omega
+value_inverse (Flag b) rest _ _ _ = flag_inverse b rest
+value_inverse (Int x) rest ok _ _ = int_inverse x rest ok
+value_inverse (Text s) rest _ fits _ = text_inverse s rest fits
+
+-- ---- The values of a row
+
+both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false h = absurd cc
+both_true false _ h = absurd cc
+
+present : (v : Value) (row : List Value) → IsValue v → value_fits v ≡ true
+    → null_bit v ≡ 0
+    → take_values (length row) (null_mask row) (values_bytes row) ≡ some row
+    → take_values (suc (length row)) (0 + 2 * null_mask row) (value_bytes v ++ values_bytes row)
+      ≡ some (v ∷ row)
+present v row ok fits set rest =
+    let bit : eqb ((0 + 2 * null_mask row) % 2) 1 ≡ false = grind_qf in
+    let left : (0 + 2 * null_mask row) / 2 ≡ null_mask row = omega in
+    rw (bit, value_inverse v (values_bytes row) ok fits set, left, rest) refl
+
+values_inverse : (row : List Value) → AreValues row → values_fit row ≡ true
+    → take_values (length row) (null_mask row) (values_bytes row) ≡ some row
+values_inverse [] _ _ = refl
+values_inverse (Null ∷ row) ok fits =
+    let bit : eqb ((1 + 2 * null_mask row) % 2) 1 ≡ true = grind_qf in
+    let left : (1 + 2 * null_mask row) / 2 ≡ null_mask row = omega in
+    rw (bit, left, values_inverse row ok.1 fits) refl
+values_inverse (Flag b ∷ row) ok fits =
+    present (Flag b) row ok.0 refl refl (values_inverse row ok.1 fits)
+values_inverse (Int x ∷ row) ok fits =
+    present (Int x) row ok.0 refl refl (values_inverse row ok.1 fits)
+values_inverse (Text s ∷ row) ok fits =
+    let both = both_true (value_fits (Text s)) (values_fit row) fits in
+    present (Text s) row ok.0 both.0 refl (values_inverse row ok.1 both.1)
+
+pub mask_below : (row : List Value) → null_mask row < masks (length row)
+mask_below [] = omega
+mask_below (Null ∷ row) = omega (mask_below row)
+mask_below (Flag _ ∷ row) = omega (mask_below row)
+mask_below (Int _ ∷ row) = omega (mask_below row)
+mask_below (Text _ ∷ row) = omega (mask_below row)
+
+-- ---- A row
+
+columns_read : (columns : ℕ) (mask rest : List ℕ) → length mask ≡ mask_size columns
+    → take_columns columns (mask ++ rest) ≡ take_values columns (of_little_endian mask) rest
+columns_read columns mask rest long =
+    rw (← long, left_fits mask rest, take_left mask rest, drop_left mask rest) refl
+
+columns_inverse : (row : List Value) → AreValues row → values_fit row ≡ true
+    → take_columns (length row)
+        (little_endian (mask_size (length row)) (null_mask row) ++ values_bytes row)
+      ≡ some row
+columns_inverse row ok fits =
+    columns_read (length row) (little_endian (mask_size (length row)) (null_mask row))
+      (values_bytes row) (le_length (mask_size (length row)) (null_mask row))
+    ∙ ap (λ mask. take_values (length row) mask (values_bytes row))
+        (le_inverse (mask_size (length row)) (null_mask row)
+          (omega (mask_below row, mask_fits (length row))))
+    ∙ values_inverse row ok fits
+
+pub decode_encode : (row : List Value) (bytes : List ℕ) → AreValues row
+    → encode_row row ≡ some bytes → decode_row bytes ≡ some row
+decode_encode row bytes ok h =
+    encoded (ltb (length row) (2 ^ 16)) (values_fit row) refl refl h
+  where
+    encoded : (short fit : Bool) → ltb (length row) (2 ^ 16) ≡ short → values_fit row ≡ fit
+        → cond (short && fit)
+            (some (1 ∷ little_endian 2 (length row)
+              ++ (little_endian (mask_size (length row)) (null_mask row) ++ values_bytes row)))
+            none
+          ≡ some bytes
+        → decode_row bytes ≡ some row
+    encoded true true short fit is =
+        let n = length row in
+        let body = little_endian (mask_size n) (null_mask row) ++ values_bytes row in
+        let written : 1 ∷ n % 256 ∷ n / 256 % 256 ∷ body ≡ bytes = cc in
+        let count : n % 256 + 256 * (n / 256 % 256) ≡ n = grind_qf in
+        subst (λ it. decode_row it ≡ some row) written
+          (ap (λ it. take_columns it body) count ∙ columns_inverse row ok fit)
+    encoded true false _ _ is = absurd cc
+    encoded false _ _ _ is = absurd cc
+
+-- ---- Only what was encoded decodes
+
+abbrev Reads : List ℕ → Value → List ℕ → Type 0
+Reads bytes v rest = (bytes ≡ value_bytes v ++ rest) × (null_bit v ≡ 0) × (value_fits v ≡ true)
+    × IsValue v × AreBytes rest
+
+moved : {bytes : List ℕ} {v w : Value} {rest left : List ℕ}
+    → Reads bytes w left
+    → Path (Option (Value × List ℕ)) (some (w, left)) (some (v, rest))
+    → Reads bytes v rest
+moved {bytes = bytes} {v = v} {w = w} {rest = rest} {left = left} reads is =
+    let value : w ≡ v = cc in
+    let same : left ≡ rest = cc in
+    subst (Reads bytes v) same (subst (λ it. Reads bytes it left) value reads)
+
+kept : {A : Type 0} (test : Bool) (it : Option A) (x : A) → cond test it none ≡ some x
+    → (test ≡ true) × (it ≡ some x)
+kept true _ _ h = (refl, h)
+kept false _ _ h = absurd cc
+
+flag_exact : (bytes : List ℕ) (v : Value) (rest : List ℕ) → AreBytes bytes
+    → take_flag bytes ≡ some (v, rest) → Reads (1 ∷ bytes) v rest
+flag_exact [] _ _ _ h = absurd cc
+flag_exact (zero ∷ s) v rest ok h = moved (refl, refl, refl, tt, ok.1) h
+flag_exact (suc zero ∷ s) v rest ok h = moved (refl, refl, refl, tt, ok.1) h
+flag_exact (suc (suc b) ∷ s) v rest ok h =
+    let small = kept (ltb (suc (suc b)) 2) _ _ h in absurd (grind_qf small.0)
+
+int_exact : (bytes : List ℕ) (v : Value) (rest : List ℕ) → AreBytes bytes
+    → take_int bytes ≡ some (v, rest) → Reads (4 ∷ bytes) v rest
+int_exact bytes v rest ok h =
+    let (fits, is) = kept (leb 8 (length bytes)) _ _ h in
+    let s = take 8 bytes in
+    let long : length s ≡ 8 = length-take_of_le 8 bytes grind_qf in
+    let good = bytes_front 8 bytes ok in
+    let small : of_little_endian s < 2 ^ 64 =
+      subst (λ n. of_little_endian s < span n) long (le_below s good) in
+    let same : little_endian 8 (word (of_word (of_little_endian s))) ≡ s =
+      ap (little_endian 8) (of_word_inverse (of_little_endian s) small)
+      ∙ ap (λ n. little_endian n (of_little_endian s)) (sym long)
+      ∙ le_of s good in
+    let whole : 4 ∷ bytes ≡ 4 ∷ (little_endian 8 (word (of_word (of_little_endian s))) ++ drop 8 bytes) =
+      ap (4 ∷◌) (sym (ap (◌++ drop 8 bytes) same ∙ take-append-drop 8 bytes)) in
+    moved (whole, refl, refl, of_word_int (of_little_endian s) small, bytes_back 8 bytes ok) is
+
+text_read : (bytes : List ℕ) (found : Option (ℕ × List ℕ)) (v : Value) (rest : List ℕ)
+    → take_text found ≡ some (v, rest)
+    → ((n : ℕ) (left : List ℕ) → found ≡ some (n, left)
+        → (bytes ≡ varint 4 n ++ left) × (n < 2 ^ 32) × AreBytes left)
+    → Reads (9 ∷ bytes) v rest
+text_read _ none _ _ h _ = absurd cc
+text_read bytes (some (n, left)) v rest h digits =
+    let (same, short, ok) = digits n left refl in
+    let (fits, is) = kept (leb n (length left)) _ _ h in
+    let s = take n left in
+    let long : length s ≡ n = length-take_of_le n left grind_qf in
+    let whole : 9 ∷ bytes ≡ 9 ∷ ((varint 4 (length s) ++ s) ++ drop n left) =
+      ap (9 ∷◌) (same
+        ∙ ap (varint 4 n ++◌) (sym (take-append-drop n left))
+        ∙ sym (append_assoc (varint 4 n) s (drop n left))
+        ∙ ap (λ k. (varint 4 k ++ s) ++ drop n left) (sym long)) in
+    let small : ltb (length s) (2 ^ 32) ≡ true = grind_qf (long, short) in
+    moved (whole, refl, small, bytes_front n left ok, bytes_back n left ok) is
+
+text_exact : (bytes : List ℕ) (v : Value) (rest : List ℕ) → AreBytes bytes
+    → take_text (take_varint 4 bytes) ≡ some (v, rest) → Reads (9 ∷ bytes) v rest
+text_exact bytes v rest ok h =
+    text_read bytes (take_varint 4 bytes) v rest h λ n left is. varint_exact 4 bytes n left ok is
+
+value_exact : (bytes : List ℕ) (v : Value) (rest : List ℕ) → AreBytes bytes
+    → take_value bytes ≡ some (v, rest) → Reads bytes v rest
+value_exact [] _ _ _ h = absurd cc
+value_exact (tag ∷ s) v rest ok h =
+    by_tag (eqb tag 1) (eqb tag 4) (eqb tag 9) refl refl refl h
+  where
+    by_tag : (one four nine : Bool) → eqb tag 1 ≡ one → eqb tag 4 ≡ four → eqb tag 9 ≡ nine
+        → cond one (take_flag s) (cond four (take_int s)
+            (cond nine (take_text (take_varint 4 s)) none)) ≡ some (v, rest)
+        → Reads (tag ∷ s) v rest
+    by_tag true _ _ is _ _ it =
+        let same : 1 ≡ tag = grind_qf in
+        subst (λ t. Reads (t ∷ s) v rest) same (flag_exact s v rest ok.1 it)
+    by_tag false true _ _ is _ it =
+        let same : 4 ≡ tag = grind_qf in
+        subst (λ t. Reads (t ∷ s) v rest) same (int_exact s v rest ok.1 it)
+    by_tag false false true _ _ is it =
+        let same : 9 ≡ tag = grind_qf in
+        subst (λ t. Reads (t ∷ s) v rest) same (text_exact s v rest ok.1 it)
+    by_tag false false false _ _ _ it = absurd cc
+
+-- ---- Rows
+
+abbrev Row : (columns mask : ℕ) → List ℕ → List Value → Type 0
+Row columns mask bytes row = (length row ≡ columns) × (null_mask row ≡ mask)
+    × (values_bytes row ≡ bytes) × (values_fit row ≡ true) × AreValues row
+
+before_exact : (v : Value) (found : Option (List Value)) (row : List Value)
+    → before_row v found ≡ some row
+    → (more : List Value) × (found ≡ some more) × (v ∷ more ≡ row)
+before_exact _ none _ h = absurd cc
+before_exact v (some more) row h = (more, refl, cc)
+
+one_exact : (columns mask : ℕ) (bytes : List ℕ) (row : List Value) → AreBytes bytes
+    → ((left : List ℕ) (more : List Value) → AreBytes left
+        → take_values columns (mask / 2) left ≡ some more → Row columns (mask / 2) left more)
+    → (null : Bool) → eqb (mask % 2) 1 ≡ null
+    → (found : Option (Value × List ℕ)) → take_value bytes ≡ found
+    → cond null (before_row Null (take_values columns (mask / 2) bytes))
+        (elim found [
+          | none ↦ none
+          | some it ↦ before_row it.0 (take_values columns (mask / 2) it.1)
+        ]) ≡ some row
+    → Row (suc columns) mask bytes row
+one_exact columns mask bytes row ok after true bit _ _ h =
+    let (more, is, same) = before_exact Null _ row h in
+    let (long, left, whole, fits, good) = after bytes more ok is in
+    subst (Row (suc columns) mask bytes) same
+      (ap suc long, grind_qf (bit, left), whole, fits, (tt, good))
+one_exact _ _ _ _ _ _ false _ none _ h = absurd cc
+one_exact columns mask bytes row ok after false bit (some (v, rest)) read h =
+    let (front, null, fit, value, tail) = value_exact bytes v rest ok read in
+    let (more, is, same) = before_exact v _ row h in
+    let (long, left, whole, fits, good) = after rest more tail is in
+    subst (Row (suc columns) mask bytes) same
+      ( ap suc long
+      , grind_qf (bit, left, null)
+      , ap (value_bytes v ++◌) whole ∙ sym front
+      , rw (fit, fits) refl
+      , (value, good))
+
+values_exact : (columns mask : ℕ) (bytes : List ℕ) (row : List Value) → AreBytes bytes
+    → take_values columns mask bytes ≡ some row → Row columns mask bytes row
+values_exact zero zero [] row _ h =
+    let same : [] ≡ row = cc in subst (Row 0 0 []) same (refl, refl, refl, refl, tt)
+values_exact zero (suc mask) [] _ _ h =
+    let clear = kept (eqb (suc mask) 0) _ _ h in absurd (grind_qf clear.0)
+values_exact zero _ (_ ∷ _) _ _ h = absurd cc
+values_exact (suc columns) mask bytes row ok h =
+    one_exact columns mask bytes row ok (values_exact columns (mask / 2))
+      (eqb (mask % 2) 1) refl (take_value bytes) refl h
+
+columns_exact : (columns : ℕ) (bytes : List ℕ) (row : List Value) → AreBytes bytes
+    → take_columns columns bytes ≡ some row
+    → (length row ≡ columns) × (values_fit row ≡ true) × AreValues row
+      × (little_endian (mask_size columns) (null_mask row) ++ values_bytes row ≡ bytes)
+columns_exact columns bytes row ok h =
+    let size = mask_size columns in
+    let (fits, is) = kept (leb size (length bytes)) _ _ h in
+    let mask = take size bytes in
+    let long : length mask ≡ size = length-take_of_le size bytes grind_qf in
+    let (count, nulls, rest, fit, good) =
+      values_exact columns (of_little_endian mask) (drop size bytes) row (bytes_back size bytes ok) is in
+    let front : little_endian size (null_mask row) ≡ mask =
+      ap (little_endian size) nulls
+      ∙ ap (λ n. little_endian n (of_little_endian mask)) (sym long)
+      ∙ le_of mask (bytes_front size bytes ok) in
+    (count, fit, good, rw (front, rest) (take-append-drop size bytes))
+
+pub encode_decode : (bytes : List ℕ) (row : List Value) → AreBytes bytes
+    → decode_row bytes ≡ some row → (encode_row row ≡ some bytes) × AreValues row
+encode_decode [] _ _ h = absurd cc
+encode_decode (_ ∷ []) _ _ h = absurd cc
+encode_decode (_ ∷ (_ ∷ [])) _ _ h = absurd cc
+encode_decode (version ∷ (low ∷ (high ∷ rest))) row ok h =
+    let (one, is) = kept (eqb version 1) _ _ h in
+    let columns = low + 256 * high in
+    let (count, fit, good, body) = columns_exact columns rest row ok.1.1.1 is in
+    let short : ltb (length row) (2 ^ 16) ≡ true = grind_qf (count, ok.0, ok.1.0, ok.1.1.0) in
+    let same : 1 ≡ version = grind_qf one in
+    let first : length row % 256 ≡ low = omega (count, ok.1.0) in
+    let second : length row / 256 % 256 ≡ high = omega (count, ok.1.0, ok.1.1.0) in
+    let mask : little_endian (mask_size (length row)) (null_mask row) ++ values_bytes row ≡ rest =
+      ap (λ n. little_endian (mask_size n) (null_mask row) ++ values_bytes row) count ∙ body in
+    (rw (short, fit) (ap some λ i. same i ∷ (first i ∷ (second i ∷ mask i))), good)

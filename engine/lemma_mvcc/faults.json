@@ -1,0 +1,114 @@
+[
+  {
+    "name": "a transaction that began after is seen",
+    "file": "src/lib.rt",
+    "old": "xid >= snap.next || state",
+    "new": "xid > snap.next || state",
+    "breaks": "seen"
+  },
+  {
+    "name": "a listed transaction is seen",
+    "file": "src/lib.rt",
+    "old": "    !has(xid, &snap.running)\n",
+    "new": "    let _ = has(xid, &snap.running);\n    true\n",
+    "breaks": "seen"
+  },
+  {
+    "name": "an aborted insert is seen",
+    "file": "src/lib.rt",
+    "old": "state(status, xid) != COMMITTED",
+    "new": "state(status, xid) == RUNNING",
+    "breaks": "seen"
+  },
+  {
+    "name": "own changes are not seen",
+    "file": "src/lib.rt",
+    "old": "    if xid == snap.own {\n        return true;\n    }\n",
+    "new": "",
+    "breaks": "seen"
+  },
+  {
+    "name": "the empty id is seen",
+    "file": "src/lib.rt",
+    "old": "    if xid == 0 {\n        return false;\n    }\n",
+    "new": "",
+    "breaks": "seen"
+  },
+  {
+    "name": "a deleted row is still shown",
+    "file": "src/lib.rt",
+    "old": "xmax == 0 || !seen(status, snap, xmax)",
+    "new": "xmax == 0 || !seen(status, snap, xmin)",
+    "breaks": "visible"
+  },
+  {
+    "name": "an id past the end has committed",
+    "file": "src/lib.rt",
+    "old": "as usize] } else { RUNNING }",
+    "new": "as usize] } else { COMMITTED }",
+    "breaks": "state"
+  },
+  {
+    "name": "membership stops at the first id",
+    "file": "src/lib.rt",
+    "old": "            return true;\n        }\n    }\n    false",
+    "new": "            return true;\n        }\n        return false;\n    }\n    false",
+    "breaks": "has"
+  },
+  {
+    "name": "the horizon forgets the running ids",
+    "file": "src/lib.rt",
+    "old": "    least(smaller(snap.next, own), &snap.running)",
+    "new": "    least(smaller(snap.next, own), &[])",
+    "breaks": "oldest"
+  },
+  {
+    "name": "the horizon forgets the snapshot's own id",
+    "file": "src/lib.rt",
+    "old": "if snap.own == 0 { low } else { smaller(snap.own, low) }",
+    "new": "low",
+    "breaks": "oldest"
+  },
+  {
+    "name": "the horizon counts an empty own id",
+    "file": "src/lib.rt",
+    "old": "if snap.own == 0 { low } else { smaller(snap.own, low) }",
+    "new": "smaller(snap.own, low)",
+    "breaks": "oldest"
+  },
+  {
+    "name": "the horizon skips the first snapshot",
+    "file": "src/lib.rt",
+    "old": "    let mut i = 0;\n    while i < snaps.len()",
+    "new": "    let mut i = 1;\n    while i < snaps.len()",
+    "breaks": "horizon"
+  },
+  {
+    "name": "cleanup takes the horizon itself",
+    "file": "src/lib.rt",
+    "old": "xmax < horizon &&",
+    "new": "xmax <= horizon &&",
+    "breaks": "removable"
+  },
+  {
+    "name": "cleanup removes a running delete",
+    "file": "src/lib.rt",
+    "old": "state(status, xmax) == COMMITTED",
+    "new": "state(status, xmax) != ABORTED",
+    "breaks": "removable"
+  },
+  {
+    "name": "cleanup removes a running insert",
+    "file": "src/lib.rt",
+    "old": "state(status, xmin) == ABORTED",
+    "new": "state(status, xmin) != COMMITTED",
+    "breaks": "removable"
+  },
+  {
+    "name": "cleanup removes nothing",
+    "file": "src/lib.rt",
+    "old": "    if xmin == 0 || state(status, xmin) == ABORTED {\n        return true;\n    }\n    xmax != 0 && xmax < horizon && state(status, xmax) == COMMITTED",
+    "new": "    false",
+    "breaks": "removable"
+  }
+]

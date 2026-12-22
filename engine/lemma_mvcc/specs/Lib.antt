@@ -1,0 +1,88 @@
+-- What snapshots see, and when a row version is dead.
+pub mod Lemmas
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.types use Snapshot
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- what the code computes
+
+-- The status byte of a transaction: 0 running, 1 committed, 2 aborted.
+-- An id that is past the end has not finished, so it counts as running.
+abbrev pub state : List ℕ → ℕ → ℕ
+state status xid = get_or status xid 0
+
+abbrev pub has : ℕ → List ℕ → Bool
+has _ [] = false
+has x (y ∷ rest) = eqb x y || has x rest
+
+-- The snapshot was taken after this transaction ended.
+abbrev pub ended : Snapshot → ℕ → Bool
+ended snap xid = ltb xid snap.next && not (has xid snap.running)
+
+abbrev pub seen : List ℕ → Snapshot → ℕ → Bool
+seen status snap xid =
+    not (eqb xid 0) && (eqb xid snap.own || (ended snap xid && eqb (state status xid) 1))
+
+-- A row version is there if its insert is seen and its delete is not.
+abbrev pub visible : List ℕ → Snapshot → (xmin xmax : ℕ) → Bool
+visible status snap xmin xmax =
+    seen status snap xmin && (eqb xmax 0 || not (seen status snap xmax))
+
+abbrev pub smaller : ℕ → ℕ → ℕ
+smaller a b = cond (ltb a b) a b
+
+-- The smallest of a bound and some ids.
+abbrev pub least : ℕ → List ℕ → ℕ
+least low [] = low
+least low (x ∷ rest) = least (smaller x low) rest
+
+-- The smallest of a bound and every id that the snapshot may treat as unfinished.
+abbrev pub oldest : Snapshot → ℕ → ℕ
+oldest snap low =
+    least (smaller snap.next (cond (eqb snap.own 0) low (smaller snap.own low))) snap.running
+
+abbrev pub horizon : List Snapshot → ℕ → ℕ
+horizon [] low = low
+horizon (snap ∷ rest) low = horizon rest (oldest snap low)
+
+-- PostgreSQL's rule for a dead version: its insert never happened,
+-- or its delete committed before anything that a snapshot may still wait for.
+abbrev pub removable : List ℕ → ℕ → (xmin xmax : ℕ) → Bool
+removable status old xmin xmax =
+    eqb xmin 0 || (eqb (state status xmin) 2
+      || (not (eqb xmax 0) && (ltb xmax old && eqb (state status xmax) 1)))
+
+-- ---- what the lemmas speak of
+
+abbrev pub Finished : List ℕ → ℕ → Type 0
+Finished status xid = (state status xid ≡ 1) ⊎ (state status xid ≡ 2)
+
+-- Time passed. Whatever had finished has kept its outcome, and the rest may be anything.
+abbrev pub Later : (before after : List ℕ) → Type 0
+Later before after =
+    (xid : ℕ) → Finished before xid → state after xid ≡ state before xid
+
+-- An id that is at or before everything that the snapshot may treat as unfinished.
+pub record Below (id : ℕ) (snap : Snapshot) : Type 0 where
+  pub own : snap.own ≢ 0 → id ≤ snap.own
+  pub next : id ≤ snap.next
+  pub running : (xid : ℕ) → has xid snap.running ≡ true → id ≤ xid
+
+-- A live snapshot's own transaction has not finished. This is all that cleanup needs.
+abbrev pub Live : List ℕ → Snapshot → Type 0
+Live status snap = snap.own ≢ 0 → ¬ Finished status snap.own
+
+-- A well-formed snapshot, at the moment when it is taken. It lists every other
+-- transaction that has started and not finished, and it lists nothing that has finished.
+pub record Taken (status : List ℕ) (next : ℕ) (snap : Snapshot) : Type 0 where
+  pub bound : snap.next ≡ next
+  pub live : Live status snap
+  pub waiting : (xid : ℕ) → has xid snap.running ≡ true → ¬ Finished status xid
+  pub settled : (xid : ℕ) → xid ≢ 0 → xid ≢ snap.own → xid < next → has xid snap.running ≡ false
+      → Finished status xid

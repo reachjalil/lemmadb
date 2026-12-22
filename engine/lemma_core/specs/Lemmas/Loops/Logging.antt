@@ -1,0 +1,369 @@
+-- The calls that write the log or read it back, `commit`, `abort` and `vacuum`: how their parts make up their contracts.
+-- In each lemma `now` is the database after the part before, as that part's contract has it.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
+from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, append as appended, frame, recover as recovered_frames
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_logged, create_index,
+    create_table, fail, fresh, is_failed, leave, live_snapshots, logged, ops_at, recover, replay, settle,
+    table_at, undo, vacuum, with_active, with_locks, with_tables, write_log
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, removed_is, table_set, turn
+from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.Table use
+    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, vacuum_tables,
+    with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, NoTransaction, Outcome, RolledBack,
+    Table, heap-Record as Record, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The log
+
+abbrev pub logging : List ℕ → (frames : ℕ) → Db → Db
+logging log frames db = record {
+  tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
+  log = log; frames = frames
+}
+
+mod _ (payload : List ℕ) (db : Db) where
+  pub append_full : db.frames ≡ LAST → (db, false) ≡ append payload db
+  append_full full = let holds : eqb db.frames LAST ≡ true = grind only full in rw holds refl
+
+  mod _ (room : db.frames ≢ LAST) where
+    -- `append_frame` leaves a log as it was if the payload is too long.
+    pub append_long : false ≡ leb (length payload) MAX_PAYLOAD
+        → (logging (appended db.log (db.frames + 1) payload) db.frames db, false) ≡ append payload db
+    append_long long =
+        let fails : eqb db.frames LAST ≡ false = grind only room in
+        rw (fails, sym long) refl
+
+    pub append_done : true ≡ leb (length payload) MAX_PAYLOAD
+        → (logging (appended db.log (db.frames + 1) payload) (db.frames + 1) db, true) ≡ append payload db
+    append_done fits =
+        let fails : eqb db.frames LAST ≡ false = grind only room in
+        let next : db.frames + 1 ≡ suc db.frames = omega in
+        ap (λ n. (logging (appended db.log n payload) n db, true)) next ∙ rw (fails, sym fits) refl
+
+  -- It changes nothing but the log, and nothing at all if it gives `false`.
+  pub append_keeps : (now : Db) (answer : Bool) → (now, answer) ≡ append payload db
+      → (now.tables ≡ db.tables) × (now.active ≡ db.active) × (now.status ≡ db.status)
+  append_keeps now answer is =
+      by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+        (λ fits.
+          let same : now ≡ logging (db.log ++ frame (suc db.frames) payload) (suc db.frames) db =
+                ap (λ (it : Db × Bool). it.0) (rw fits at is) in
+          (ap (λ (db : Db). db.tables) same, ap (λ (db : Db). db.active) same, ap (λ (db : Db). db.status) same))
+        λ fails.
+          let same : now ≡ db = ap (λ (it : Db × Bool). it.0) (rw fails at is) in
+          (ap (λ (db : Db). db.tables) same, ap (λ (db : Db). db.active) same, ap (λ (db : Db). db.status) same)
+
+  pub append_not : (now : Db) → (now, false) ≡ append payload db → now ≡ db
+  append_not now is =
+      by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+        (λ fits. absurd (cc only (ap (λ (it : Db × Bool). it.1) (rw fits at is))))
+        λ fails. ap (λ (it : Db × Bool). it.0) (rw fails at is)
+
+mod _ (at : ℕ) (db : Db) {mine : Active} (runs : get_elem? db.active at ≡ some mine) where
+  pub log_none : none ≡ ops_bytes mine.ops → (db, false) ≡ write_log at db
+  log_none is = ap (λ bytes. append_ops bytes db) is ∙ sym (rw runs refl)
+
+  pub log_is : {payload : List ℕ} (now : Db) (answer : Bool) → some payload ≡ ops_bytes mine.ops
+      → (now, answer) ≡ append payload db → (now, answer) ≡ write_log at db
+  log_is now answer is wrote = wrote ∙ ap (λ bytes. append_ops bytes db) is ∙ sym (rw runs refl)
+
+  pub logged_none : ¬ (0 < length mine.ops) → (db, true) ≡ logged at db
+  logged_none nothing =
+      let holds : eqb (length mine.ops) 0 ≡ true = grind only nothing in sym (rw (runs, holds) refl)
+
+  pub logged_is : (now : Db) (answer : Bool) → 0 < length mine.ops → (now, answer) ≡ write_log at db
+      → (now, answer) ≡ logged at db
+  logged_is now answer more is =
+      let fails : eqb (length mine.ops) 0 ≡ false = grind only more in
+      is ∙ sym (ap (λ ops. cond (eqb (length ops) 0) (db, true) (write_log at db)) ops_are ∙ rw fails refl)
+    where
+      ops_are : ops_at at db.active ≡ mine.ops
+      ops_are = rw runs refl
+
+pub log_keeps : (at : ℕ) (db now : Db) (answer : Bool) → (now, answer) ≡ write_log at db
+    → (now.active ≡ db.active) × (now.status ≡ db.status)
+log_keeps at db now answer is = go (ops_bytes (ops_at at db.active)) is
+  where
+    go : (bytes : Option (List ℕ)) → (now, answer) ≡ append_ops bytes db
+        → (now.active ≡ db.active) × (now.status ≡ db.status)
+    go none is =
+        let same : now ≡ db = ap (λ (it : Db × Bool). it.0) is in
+        (ap (λ (db : Db). db.active) same, ap (λ (db : Db). db.status) same)
+    go (some payload) is = let kept = append_keeps payload db now answer is in (kept.1, kept.2)
+
+-- ---- `commit` and `abort`
+
+-- `active.remove(at)`
+abbrev pub leaving : ℕ → Db → Db
+leaving at db = with_active (take at db.active ++ drop (at + 1) db.active) db
+
+leaving_is : (at : ℕ) (db : Db) → leaving at db ≡ leave at db
+leaving_is at db = ap (λ active. with_active active db) (removed_is db.active at)
+
+mod _ (xid : ℕ) (db : Db) where
+  pub commit_none : none ≡ active_at xid db.active → (db, NoTransaction) ≡ commit xid db
+  commit_none is = rw (sym is) refl
+
+  pub abort_none : none ≡ active_at xid db.active → (db, NoTransaction) ≡ abort xid db
+  abort_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} (place : some at ≡ active_at xid db.active) where
+    pub abort_is : (now : Db) → now ≡ undo xid db → (leaving at now, Done) ≡ abort xid db
+    abort_is now is =
+        ap (λ now. (now, Done)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym place) refl
+
+    mod _ {mine : Active} (runs : get_elem? db.active at ≡ some mine) where
+      pub commit_failed : mine.failed ≡ true → (leaving at db, RolledBack) ≡ commit xid db
+      commit_failed gone = ap (λ now. (now, RolledBack)) (leaving_is at db) ∙ rw (sym place, runs, gone) refl
+
+      mod _ (going : mine.failed ≡ false) where
+        ends : commit_logged at xid (logged at db) ≡ commit xid db
+        ends = sym (ap (λ it. elim it [
+            | none ↦ (db, NoTransaction)
+            | some at ↦ cond (is_failed at db) (leave at db, RolledBack) (commit_logged at xid (logged at db))
+          ]) (sym place) ∙ ap (λ b. cond b (leave at db, RolledBack) (commit_logged at xid (logged at db))) goes_on)
+          where
+            goes_on : is_failed at db ≡ false
+            goes_on = rw runs going
+
+        pub commit_lost : (mid now : Db) → (mid, false) ≡ logged at db → now ≡ fail at mid
+            → (leaving at now, RolledBack) ≡ commit xid db
+        commit_lost mid now wrote is =
+            ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ ap (commit_logged at xid) wrote ∙ ends
+
+        pub commit_done : (mid : Db) → (mid, true) ≡ logged at db → (leaving at (settle 1 xid mid), Done) ≡ commit xid db
+        commit_done mid wrote =
+            ap (λ now. (now, Done)) (leaving_is at (settle 1 xid mid)) ∙ ap (commit_logged at xid) wrote ∙ ends
+
+-- ---- `vacuum`
+
+pub vacuum_is : (db : Db) (tables : List Table) (gone low : ℕ)
+    → low ≡ horizon (live_snapshots db.active db) (length db.status)
+    → (tables, gone) ≡ vacuum_tables db.status low db.tables → (with_tables tables db, gone) ≡ vacuum db
+vacuum_is db tables gone low lowest is =
+    ap (λ (left : List Table × ℕ). (with_tables left.0 db, left.1))
+      (is ∙ ap (λ low. vacuum_tables db.status low db.tables) lowest)
+
+-- ---- `create_table` and `create_index`
+
+mod _ (columns : ℕ) (db : Db) where
+  abbrev table_after : Db × Bool → Db × Option ℕ
+  table_after written = cond written.1
+      (with_tables (written.0.tables ++ [ new_table columns ]) written.0, some (length db.tables)) (written.0, none)
+
+  pub table_none : none ≡ ops_bytes [ AddTable columns ] → (db, none) ≡ create_table columns db
+  table_none is = ap (λ bytes. table_after (append_ops bytes db)) is
+
+  mod _ {payload : List ℕ} (bytes : some payload ≡ ops_bytes [ AddTable columns ]) (now : Db) where
+    pub table_refused : (now, false) ≡ append payload db → (now, none) ≡ create_table columns db
+    table_refused wrote = ap table_after (wrote ∙ ap (λ bytes. append_ops bytes db) bytes)
+
+    -- `self.tables.len() - 1`, after the push
+    pub table_is : (now, true) ≡ append payload db
+        → (with_tables (now.tables ++ [ new_table columns ]) now, some (length (now.tables ++ [ new_table columns ]) - 1))
+          ≡ create_table columns db
+    table_is wrote =
+        let place : length (now.tables ++ [ new_table columns ]) - 1 ≡ length db.tables =
+              omega (length-append now.tables [ new_table columns ],
+                ap length (append_keeps payload db now true wrote).0) in
+        ap (λ n. (with_tables (now.tables ++ [ new_table columns ]) now, some n)) place
+        ∙ ap table_after (wrote ∙ ap (λ bytes. append_ops bytes db) bytes)
+
+mod _ (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) where
+  pub index_empty : (length db.tables ≤ table) ⊎ (length columns ≡ 0)
+      → (db, BadInput) ≡ create_index table columns unique db
+  index_empty out =
+      let holds : leb (length db.tables) table
+              || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)) ≡ true =
+            grind only out in
+      rw holds refl
+
+  mod _ {its : Table} (there : get_elem? db.tables table ≡ some its) where
+    pub index_wide : false ≡ all_under its.columns columns → (db, BadInput) ≡ create_index table columns unique db
+    index_wide wide =
+        let same : all_under (table_at table db).columns columns ≡ false =
+              ap (λ (its : Table). all_under its.columns columns) (at_or db.tables table (new_table 0) there) ∙ sym wide in
+        let holds : leb (length db.tables) table
+                || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)) ≡ true =
+              grind only same in
+        rw holds refl
+
+    mod _ (some_ : length columns ≢ 0) (under : true ≡ all_under its.columns columns) where
+      -- After the checks
+      abbrev locked : Option ℕ → Db × Outcome
+      locked held = elim held [
+        | some holder ↦ (db, Blocked holder)
+        | none ↦
+            let free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+            let first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true) in
+            cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
+      ]
+
+      passed : locked (blocker 0 table BUILDING db.locks) ≡ create_index table columns unique db
+      passed =
+          let same : all_under (table_at table db).columns columns ≡ true =
+                ap (λ (its : Table). all_under its.columns columns) (at_or db.tables table (new_table 0) there) ∙ sym under in
+          let fails : leb (length db.tables) table
+                  || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)) ≡ false =
+                grind only (same, some_, at_fits db.tables table there) in
+          sym (rw fails refl)
+
+      -- `try_lock` that finds another holder leaves the locks as they were.
+      pub index_blocked : {holder : ℕ} → some holder ≡ blocker 0 table BUILDING db.locks
+          → (with_locks (tried 0 table BUILDING db.locks) db, Blocked holder) ≡ create_index table columns unique db
+      index_blocked {holder} held =
+          ap (λ locks. (with_locks locks db, Blocked holder))
+            (blocked_keeps 0 table BUILDING db.locks holder (sym held))
+          ∙ ap locked held ∙ passed
+
+      mod _ (nobody : none ≡ blocker 0 table BUILDING db.locks) where
+        abbrev pub unlocked : Db
+        unlocked = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+
+        abbrev filled : List Record → Tree × Bool
+        filled records = cond unique (fill_unique db.status records columns []) ([], true)
+
+        abbrev built : Tree × Bool → Db × Outcome
+        built first = cond first.1 (build_index table columns unique first.0 unlocked) (unlocked, Duplicate)
+
+        building : built (filled its.records) ≡ create_index table columns unique db
+        building =
+            ap (λ (its : Table). built (filled its.records)) (sym (at_or db.tables table (new_table 0) there))
+            ∙ ap locked nobody ∙ passed
+
+        pub index_twice : (tree : Tree) → unique ≡ true → (tree, false) ≡ fill_unique db.status its.records columns []
+            → (with_locks (released 0 (tried 0 table BUILDING db.locks)) db, Duplicate)
+              ≡ create_index table columns unique db
+        index_twice tree only_one twice = ap built (twice ∙ sym (rw only_one refl)) ∙ building
+
+        -- The tree before `fill`, which then has every version
+        pub tree_unique : (tree : Tree) → unique ≡ true → (tree, true) ≡ fill_unique db.status its.records columns []
+            → (tree, true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true)
+        tree_unique tree only_one is = is ∙ sym (rw only_one refl)
+
+        pub tree_plain : unique ≡ false
+            → ([], true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true)
+        tree_plain many = sym (rw many refl)
+
+        mod _ {first : Tree}
+            (starts : (first, true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true)) where
+          abbrev index_after : Db × Bool → Db × Outcome
+          index_after written = cond written.1
+              (with_tables (changed table (with_index columns unique
+                  (fill (table_at table unlocked).records columns first)) written.0.tables) written.0, Done)
+              (written.0, BadInput)
+
+          pub index_unlogged : none ≡ ops_bytes [ AddIndex table unique columns ]
+              → (with_locks (released 0 (tried 0 table BUILDING db.locks)) db, BadInput)
+                ≡ create_index table columns unique db
+          index_unlogged is = ap (λ bytes. index_after (append_ops bytes unlocked)) is ∙ ap built starts ∙ building
+
+          mod _ {payload : List ℕ} (bytes : some payload ≡ ops_bytes [ AddIndex table unique columns ]) (now : Db) where
+            pub index_refused : (now, false) ≡ append payload (with_locks (released 0 (tried 0 table BUILDING db.locks)) db)
+                → (now, BadInput) ≡ create_index table columns unique db
+            index_refused wrote =
+                ap index_after (wrote ∙ ap (λ bytes. append_ops bytes unlocked) bytes) ∙ ap built starts ∙ building
+
+            pub index_built : (tree : Tree) (after : Table)
+                → (now, true) ≡ append payload (with_locks (released 0 (tried 0 table BUILDING db.locks)) db)
+                → tree ≡ fill its.records columns first → after ≡ with_index columns unique tree its
+                → (with_tables (set now.tables table after) now, Done) ≡ create_index table columns unique db
+            index_built tree after wrote whole is =
+                let still : get_elem? now.tables table ≡ some its =
+                      ap (λ tables. get_elem? tables table) (append_keeps payload unlocked now true wrote).0 ∙ there in
+                let full : after ≡ with_index columns unique (fill (table_at table unlocked).records columns first) its =
+                      is ∙ ap (λ tree. with_index columns unique tree its) whole
+                      ∙ ap (λ (from : Table). with_index columns unique (fill from.records columns first) its)
+                          (sym (at_or db.tables table (new_table 0) there)) in
+                ap (λ tables. (with_tables tables now, Done))
+                  (ap (set now.tables table) full
+                    ∙ table_set now.tables table
+                        (with_index columns unique (fill (table_at table unlocked).records columns first)) still)
+                ∙ ap index_after (wrote ∙ ap (λ bytes. append_ops bytes unlocked) bytes) ∙ ap built starts ∙ building
+
+-- ---- `recover`
+
+mod _ (payloads : List (List ℕ)) where
+  -- What has been replayed, and then the frames from `i` on
+  abbrev pub Replayed : ℕ → Db → Type 0
+  Replayed i db = replay (drop i payloads) db ≡ replay payloads fresh
+
+  -- The same inside frame `i`, once it is logged, with the operations that are left of it
+  abbrev pub Replaying : ℕ → Db → List Op → Type 0
+  Replaying i db rest =
+      replay (drop (i + 1) payloads) (with_tables (apply_all rest db.tables) db) ≡ replay payloads fresh
+
+  mod _ (i : ℕ) (db : Db) where
+    pub replay_end : length payloads ≤ i → Replayed i db → db ≡ replay payloads fresh
+    replay_end past is = sym (ap (λ l. replay l db) (drop_of_length-le payloads past)) ∙ is
+
+    mod _ {payload : List ℕ} (found : get_elem? payloads i ≡ some payload) (so_far : Replayed i db) where
+      abbrev logged_as : List Op → Db × Bool → Db
+      logged_as ops written =
+          cond written.1 (replay (drop (i + 1) payloads) (with_tables (apply_all ops db.tables) written.0)) db
+
+      abbrev read_as : Option (List Op) → Db
+      read_as none = db
+      read_as (some ops) = cond (can_apply_all db.tables ops) (logged_as ops (append payload db)) db
+
+      one_frame : (read : Option (List Op)) → read ≡ ops_of payload → read_as read ≡ replay payloads fresh
+      one_frame read is = ap read_as is ∙ same (ops_of payload) ∙ sym (ap (λ l. replay l db) (turn payloads i found)) ∙ so_far
+        where
+          same : (read : Option (List Op)) → read_as read ≡ elim read [
+              | none ↦ db
+              | some ops ↦ cond (can_apply_all db.tables ops)
+                  (let written = append payload db in
+                   cond written.1 (replay (drop (i + 1) payloads) (with_tables (apply_all ops db.tables) written.0)) db)
+                  db
+            ]
+          same none = refl
+          same (some _) = refl
+
+      pub replay_bad : none ≡ ops_of payload → db ≡ replay payloads fresh
+      replay_bad is = one_frame none is
+
+      mod _ {ops : List Op} (is : some ops ≡ ops_of payload) where
+        pub replay_cannot : false ≡ can_apply_all db.tables ops → db ≡ replay payloads fresh
+        replay_cannot cannot = (rw (sym cannot) at (one_frame (some ops) is))
+
+        mod _ (can : true ≡ can_apply_all db.tables ops) (now : Db) where
+          appends : logged_as ops (append payload db) ≡ replay payloads fresh
+          appends = (rw (sym can) at (one_frame (some ops) is))
+
+          pub replay_refused : (now, false) ≡ append payload db → now ≡ replay payloads fresh
+          replay_refused wrote = append_not payload db now wrote ∙ ap (logged_as ops) wrote ∙ appends
+
+          pub replay_frame : (now, true) ≡ append payload db → Replaying i now ops
+          replay_frame wrote =
+              ap (λ tables. replay (drop (i + 1) payloads) (with_tables (apply_all ops tables) now))
+                (append_keeps payload db now true wrote).0
+              ∙ ap (logged_as ops) wrote ∙ appends
+
+    -- One operation, and the end of the frame
+    pub replay_op : (op : Op) (rest : List Op) (tables : List Table) → tables ≡ apply op db.tables
+        → Replaying i db (op ∷ rest) → Replaying i (with_tables tables db) rest
+    replay_op op rest tables is so_far =
+        ap (λ tables. replay (drop (i + 1) payloads) (with_tables (apply_all rest tables) db)) is ∙ so_far
+
+    pub replay_frame_end : Replaying i db [] → Replayed (i + 1) db
+    replay_frame_end is = is
+
+pub recover_is : (log : List ℕ) (payloads : List (List ℕ)) (good : ℕ) (db : Db)
+    → (payloads, good) ≡ recovered_frames log → db ≡ replay payloads fresh → (db, length db.log) ≡ recover log
+recover_is log payloads good db frames is =
+    ap (λ (db : Db). (db, length db.log))
+      (is ∙ ap (λ (it : List (List ℕ) × ℕ). replay it.0 fresh) frames)

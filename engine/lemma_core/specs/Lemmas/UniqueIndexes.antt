@@ -1,0 +1,58 @@
+-- Recovery gives every table the same indexes, on the same columns and just as unique.
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.lemma_wal.specs use frame
+from Rattle.lemma_core.specs.Engine use recover
+from Rattle.lemma_core.specs.Lemmas.Recovery use mirror, recover_is_copy
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
+from Rattle.lemma_core.specs.Lemmas.Replay use Applies, more, recover_again, recover_log, with_frame
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use alike_back, alike_grown, can_all_grow
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use Told, by_step, promising, promising_all, reach_quiet, silent, step_told, told
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use changed_shapes, drop_shapes, index_shapes, put_shapes, same_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shapes
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.specs.Table use apply, apply_all, drop_row, fill, new_table, put_row, with_index
+from Rattle.lemma_core.types use AddIndex, AddTable, Db, Gone, Keyed, Put, Table, ops-Op as Op
+from std.Bool use Bool
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Table by table, the columns of each index and whether it is unique
+abbrev pub indexes : Db → List (List (List ℕ × Bool))
+indexes db = map (λ (table : Table). map (λ (it : Keyed). (it.columns, it.unique)) table.indexes) db.tables
+
+op_promises : (op : Op) (tables : List Table) → map shapes (apply op tables) ≡ promising op (map shapes tables)
+op_promises (AddTable columns) tables = map-append shapes tables [ new_table columns ]
+op_promises (AddIndex at unique columns) tables =
+    changed_shapes (λ table. with_index columns unique (fill table.records columns []) table) (λ s. s ++ [ (columns, unique) ])
+      (λ table. index_shapes columns unique (fill table.records columns []) table) at tables
+op_promises (Put at id row) tables = same_shapes at (put_row id row) tables (put_shapes id row)
+op_promises (Gone at id) tables = same_shapes at (drop_row id) tables (drop_shapes id)
+
+all_promise : (ops : List Op) (tables : List Table) → map shapes (apply_all ops tables) ≡ promising_all ops (map shapes tables)
+all_promise [] _ = refl
+all_promise (op ∷ rest) tables = all_promise rest (apply op tables) ∙ ap (promising_all rest) (op_promises op tables)
+
+recover_more : (db : Db) → Reach db → (payload : List ℕ) (ops : List Op) → Applies payload ops db
+    → (recover (db.log ++ frame (suc db.frames) payload)).0.tables ≡ apply_all ops (recover db.log).0.tables
+recover_more db reach payload ops (read, can, room) =
+    let it : Mirror db.tables db.status db.log db.frames = mirror db reach in
+    let can_copy = can_all_grow db.tables it.copy.tables
+          (alike_grown db.tables it.copy.tables (alike_back it.copy.tables db.tables it.alike)) ops can in
+    let after = with_frame (apply_all ops it.copy.tables) payload it.copy in
+    let replayed = more payload ops (read, can_copy, ((λ full. room.0 (sym it.frames_is ∙ full)), room.1)) it.replayed in
+    ap (λ log. (recover log).0.tables) (sym (ap₂ (λ log n. log ++ frame (suc n) payload) it.log_is it.frames_is))
+    ∙ ap (λ (it : Db × ℕ). it.0.tables) (recover_log (it.payloads ++ [ payload ]) after replayed)
+    ∙ ap (λ (it : Db × ℕ). apply_all ops it.0.tables) (sym (recover_is_copy db reach))
+
+pub same_indexes : (db : Db) → Reach db → indexes (recover db.log).0 ≡ indexes db
+same_indexes = by_step Same refl (λ bytes. ap (λ (it : Db × ℕ). map shapes it.0.tables) (recover_again bytes))
+    λ db after reach step was. go db after reach was (step_told db after reach step (reach_quiet db reach))
+  where
+    Same : Db → Type 0
+    Same db = map shapes (recover db.log).0.tables ≡ map shapes db.tables
+    go : (db after : Db) → Reach db → Same db → Told db after → Same after
+    go db after reach was (silent log now) = ap (λ log. map shapes (recover log).0.tables) log ∙ was ∙ sym now.same
+    go db after reach was (told payload ops can log now) =
+        ap (λ log. map shapes (recover log).0.tables) log ∙ ap (map shapes) (recover_more db reach payload ops can)
+        ∙ all_promise ops (recover db.log).0.tables ∙ ap (promising_all ops) was ∙ sym now.same

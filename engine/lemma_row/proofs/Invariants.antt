@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use drop, length, ℕ, ◌++◌, ◌-◌, ◌/◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.lemma_row.crate.given use
+    check_bytes-given, check_row-given, compare_bytes-given, compare_rows-given, copy_row-given, mask_byte-given, push_mask-given,
+    push_values-given, take_values-given, values_fit-given
+use Rattle.lemma_row.specs as specs
+from Rattle.lemma_row.specs.Lemmas.Loops use joined
+from RattleOwnership.References use MutValue, RefValue
+from std.Bool use true
+from std.List use List
+
+abbrev pub copy_row {𝓁} : copy_row-given {𝓁, _}
+copy_row = record {
+  loop-v = λ now. now.copy ++ now.v-iterator ≡ now.row.now;
+}
+
+-- If the rest is well formed, then all of it is.
+abbrev pub check_bytes {𝓁} : check_bytes-given {𝓁, _}
+check_bytes = record {
+  loop-b = λ now. specs.AreBytes now.b-iterator → specs.AreBytes now.bytes.now;
+}
+
+abbrev pub check_row {𝓁} : check_row-given {𝓁, _}
+check_row = record {
+  loop-v = λ now. specs.AreValues now.v-iterator → specs.AreValues now.row.now;
+}
+
+abbrev pub compare_bytes {𝓁} : compare_bytes-given {𝓁, _}
+compare_bytes = record {
+  scan = λ now. (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
+      × (specs.cmp_bytes (drop now.i now.a.now) (drop now.i now.b.now)
+        ≡ specs.cmp_bytes now.a.now now.b.now);
+  scan-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub compare_rows {𝓁} : compare_rows-given {𝓁, _}
+compare_rows = record {
+  scan = λ now. (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
+      × (specs.compare_rows (drop now.i now.a.now) (drop now.i now.b.now)
+        ≡ specs.compare_rows now.a.now now.b.now);
+  scan-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub values_fit {𝓁} : values_fit-given {𝓁, _}
+values_fit = record {
+  loop-v = λ now. specs.values_fit now.v-iterator ≡ specs.values_fit now.row.now;
+}
+
+abbrev pub push_mask {𝓁} : push_mask-given {𝓁, _}
+push_mask = record {
+  chunks = λ now.
+      now.out.old
+        ++ specs.little_endian (specs.mask_size (length now.rest.now)) (specs.null_mask now.rest.now)
+      ≡ now.args.out.old
+        ++ specs.little_endian (specs.mask_size (length now.row.now)) (specs.null_mask now.row.now);
+  chunks-measure = λ now. length now.rest;
+}
+
+abbrev pub mask_byte {𝓁} : mask_byte-given {𝓁, _}
+mask_byte = record {
+  bits = λ now. (now.i ≤ length now.columns.now) × (length now.columns.now ≤ 8)
+      × (now.mask ≡ specs.null_mask (drop now.i now.columns.now));
+  bits-measure = λ now. now.i;
+}
+
+abbrev pub push_values {𝓁} : push_values-given {𝓁, _}
+push_values = record {
+  loop-v = λ now. (specs.values_fit now.v-iterator ≡ true)
+      × (now.out.old ++ specs.values_bytes now.v-iterator
+        ≡ now.args.out.old ++ specs.values_bytes now.row.now);
+}
+
+-- `i` columns are read, and the mask has lost their bits.
+abbrev pub take_values {𝓁} : take_values-given {𝓁, _}
+take_values = record {
+  loop-i = λ now. (now.i ≤ now.columns)
+      × (joined now.row
+          (specs.take_values (now.columns - now.i)
+            (specs.of_little_endian now.mask.now / 2 ^ now.i) now.input.now)
+        ≡ specs.take_values now.columns (specs.of_little_endian now.mask.now) now.bytes.now);
+}
+
+-- Each call has one digit fewer to go.
+abbrev pub push_length-size : MutValue (List ℕ) → ℕ → ℕ → ℕ
+push_length-size _ _ more = more
+
+abbrev pub take_length-size : MutValue (RefValue (List ℕ)) → ℕ → ℕ
+take_length-size _ more = more

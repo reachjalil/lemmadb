@@ -1,0 +1,180 @@
+-- What the operators mean, as plain functions on lists.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_row.specs use compare, rank
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, negsuc, pos, ℤ, ◌+ℤ◌
+from native.Bool use eqb, ltb
+from native.List use get_or, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- A row is a list of values. A column that a row lacks reads as NULL.
+abbrev pub cell : ℕ → List Value → Value
+cell column row = get_or row column Null
+
+abbrev pub is_null : Value → Bool
+is_null Null = true
+is_null _ = false
+
+-- Truth in SQL: 0 is false, 1 is true and 2 is unknown.
+abbrev pub and3 : ℕ → ℕ → ℕ
+and3 a b = cond (eqb a 0 || eqb b 0) 0 (cond (eqb a 1 && eqb b 1) 1 2)
+
+abbrev pub or3 : ℕ → ℕ → ℕ
+or3 a b = cond (eqb a 1 || eqb b 1) 1 (cond (eqb a 0 && eqb b 0) 0 2)
+
+abbrev pub not3 : ℕ → ℕ
+not3 a = cond (eqb a 0) 1 (cond (eqb a 1) 0 2)
+
+-- Does an answer of `compare` meet =, <>, <, <=, > or >=, numbered 0 to 5?
+abbrev pub meets : ℕ → ℕ → Bool
+meets op c =
+    cond (eqb op 0) (eqb c 1)
+      (cond (eqb op 1) (not (eqb c 1))
+        (cond (eqb op 2) (eqb c 0)
+          (cond (eqb op 3) (not (eqb c 2))
+            (cond (eqb op 4) (eqb c 2) (not (eqb c 0))))))
+
+abbrev pub same_type : Value → Value → Bool
+same_type a b = eqb (rank a) (rank b)
+
+-- Unknown if a side is NULL, the types differ, or there is no such operator.
+abbrev pub compared : ℕ → Value → Value → ℕ
+compared op a b =
+    cond ((is_null a || is_null b) || (not (same_type a b) || ltb 5 op)) 2
+      (cond (meets op (compare a b)) 1 0)
+
+abbrev pub truth : Pred → List Value → ℕ
+truth (IsNull column) row = cond (is_null (cell column row)) 1 0
+truth (Compare column op value) row = compared op (cell column row) value
+truth (And p q) row = and3 (truth p row) (truth q row)
+truth (Or p q) row = or3 (truth p row) (truth q row)
+truth (Not p) row = not3 (truth p row)
+
+-- The elements that pass a test, in order.
+abbrev pub select : {A : Type 0} → (A → Bool) → List A → List A
+select _ [] = []
+select test (x ∷ xs) = cond (test x) (x ∷ select test xs) (select test xs)
+
+-- WHERE keeps a row only if the predicate is true, so unknown drops it.
+abbrev pub where_true : Pred → List (List Value) → List (List Value)
+where_true p rows = select (λ row. eqb (truth p row) 1) rows
+
+-- Sorting is by any test of `x comes strictly before y`.
+-- Here `x` stood before all of the list, so it goes in front of its equals.
+abbrev pub insert : {A : Type 0} → (A → A → Bool) → A → List A → List A
+insert _ x [] = x ∷ []
+insert before x (y ∷ ys) = cond (before y x) (y ∷ insert before x ys) (x ∷ y ∷ ys)
+
+abbrev pub sort : {A : Type 0} → (A → A → Bool) → List A → List A
+sort _ [] = []
+sort before (x ∷ xs) = insert before x (sort before xs)
+
+-- Here `x` stood after all of the list, so it goes behind its equals.
+abbrev pub place : {A : Type 0} → (A → A → Bool) → A → List A → List A
+place _ x [] = x ∷ []
+place before x (y ∷ ys) = cond (before x y) (x ∷ y ∷ ys) (y ∷ place before x ys)
+
+-- How many elements `place` leaves in front of `x`.
+abbrev pub spot : {A : Type 0} → (A → A → Bool) → A → List A → ℕ
+spot _ _ [] = 0
+spot before x (y ∷ ys) = cond (before x y) 0 (suc (spot before x ys))
+
+-- Two lists into one, and the left one first among equals.
+abbrev pub merge : {A : Type 0} → (A → A → Bool) → List A → List A → List A
+merge before [] ys = ys
+merge before (x ∷ xs) [] = x ∷ xs
+merge before (x ∷ xs) (y ∷ ys) =
+    cond (before y x) (y ∷ merge before (x ∷ xs) ys) (x ∷ merge before xs (y ∷ ys))
+
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each _ [] = Unit
+Each Holds (x ∷ xs) = Holds x × Each Holds xs
+
+-- Nothing comes strictly before an element that it stands behind.
+abbrev pub Sorted : {A : Type 0} → (A → A → Bool) → List A → Type 0
+Sorted _ [] = Unit
+Sorted before (x ∷ xs) = Each (λ y. before y x ≡ false) xs × Sorted before xs
+
+-- Neither comes before the other.
+abbrev pub level : {A : Type 0} → (A → A → Bool) → A → A → Bool
+level before x y = not (before x y || before y x)
+
+-- ORDER BY one column. `compare` puts NULL last, so ascending has NULLs last and descending
+-- has them first, as PostgreSQL does.
+abbrev pub ahead : ℕ → Bool → List Value → List Value → Bool
+ahead column desc a b = eqb (compare (cell column a) (cell column b)) (cond desc 2 0)
+
+-- The nested loop: each left row with each right row whose column is equal and not NULL.
+abbrev pub matches : ℕ → ℕ → List Value → List Value → Bool
+matches lcol rcol l r =
+    not (is_null (cell lcol l) || is_null (cell rcol r)) && eqb (compare (cell rcol r) (cell lcol l)) 1
+
+abbrev pub pairs : ℕ → ℕ → List Value → List (List Value) → List (List Value)
+pairs _ _ _ [] = []
+pairs lcol rcol l (r ∷ rs) =
+    cond (matches lcol rcol l r) ((l ++ r) ∷ pairs lcol rcol l rs) (pairs lcol rcol l rs)
+
+abbrev pub joined : ℕ → ℕ → List (List Value) → List (List Value) → List (List Value)
+joined _ _ [] _ = []
+joined lcol rcol (l ∷ ls) rs = pairs lcol rcol l rs ++ joined lcol rcol ls rs
+
+abbrev pub against : ℕ → Value → List Value → ℕ
+against column key row = compare (cell column row) key
+
+-- How many leading rows of a sorted list come before `key`, so where a probe starts.
+abbrev pub edge : ℕ → Value → List (List Value) → ℕ
+edge _ _ [] = 0
+edge column key (row ∷ rows) =
+    cond (eqb (against column key row) 0) (suc (edge column key rows)) 0
+
+abbrev pub has_value : ℕ → List Value → Bool
+has_value column row = not (is_null (cell column row))
+
+-- Aggregates skip NULL. The total is exact, so it doesn't depend on the order of the rows.
+abbrev pub count_of : ℕ → List (List Value) → ℕ
+count_of _ [] = 0
+count_of column (row ∷ rows) = cond (has_value column row) 1 0 + count_of column rows
+
+abbrev pub amount : Value → ℤ
+amount (Int n) = n
+amount _ = pos 0
+
+abbrev pub total_of : ℕ → List (List Value) → ℤ
+total_of _ [] = pos 0
+total_of column (row ∷ rows) = amount (cell column row) +ℤ total_of column rows
+
+abbrev pub is_int : Value → Bool
+is_int (Int _) = true
+is_int _ = false
+
+abbrev pub any_int : ℕ → List (List Value) → Bool
+any_int _ [] = false
+any_int column (row ∷ rows) = is_int (cell column row) || any_int column rows
+
+abbrev pub fits_i64 : ℤ → Bool
+fits_i64 n = leb_ℤ (negsuc (2 ^ 63 - 1)) n && ltb_ℤ n (pos (2 ^ 63))
+
+abbrev pub sum_of : ℕ → List (List Value) → Option ℤ
+sum_of column rows =
+    cond (any_int column rows && fits_i64 (total_of column rows)) (some (total_of column rows)) none
+
+-- NULL is the greatest value of `compare`, so it only wins here if there is nothing else.
+abbrev pub lesser : Value → Value → Value
+lesser a b = cond (eqb (compare b a) 0) b a
+
+abbrev pub smallest : ℕ → List (List Value) → Value
+smallest _ [] = Null
+smallest column (row ∷ rows) = lesser (cell column row) (smallest column rows)
+
+abbrev pub greater : Value → Value → Value
+greater a b = cond (is_null a || (not (is_null b) && eqb (compare b a) 2)) b a
+
+abbrev pub largest : ℕ → List (List Value) → Value
+largest _ [] = Null
+largest column (row ∷ rows) = greater (cell column row) (largest column rows)

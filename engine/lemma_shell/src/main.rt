@@ -1,0 +1,289 @@
+//! Runs one command for each line of input and prints one line for each.
+//!
+//! ```text
+//! table COLUMNS          index TABLE u|p COLUMN...      begin rr|rc
+//! insert XID TABLE VALUE...          update XID TABLE ID VALUE...    delete XID TABLE ID
+//! scan XID TABLE         find XID TABLE INDEX VALUE...
+//! commit XID             abort XID          vacuum       crash
+//! query XID TABLE ORDER_COLUMN asc|desc LIMIT CONDITION
+//! explain XID TABLE ORDER_COLUMN asc|desc LIMIT CONDITION
+//! fill XID TABLE COUNT   probe XID TABLE INDEX COUNT          (rows and lookups in bulk, to time)
+//! ```
+//!
+//! A condition comes with its operator first: `isnull C`, `cmp C OP VALUE`, `and P Q`, `or P Q`
+//! or `not P`, where OP is 0 to 5 for =, <>, <, <=, > and >=.
+//! A value is `n` for NULL, `f` or `t`, `i-5`, or `x6162` for the text "ab".
+
+#![targets("x86_64-linux")]
+
+use lemma_exec::Pred;
+use lemma_row::Value;
+use lemma_core::{Db, Outcome, plan};
+use std::io;
+
+#[never_panics]
+fn digit(byte: u8) -> Option<u8> {
+    match byte {
+        48..=57 => Some(byte - 48),
+        97..=102 => Some(byte - 87),
+        _ => None,
+    }
+}
+
+/// A number, or 0 if the word isn't one that fits.
+fn number(word: &[u8]) -> u64 {
+    let mut value: u64 = 0;
+    for i in 0..word.len() {
+        let Some(digit) = digit(word[i]) else {
+            return 0;
+        };
+        value = value.wrapping_mul(10).wrapping_add(digit as u64);
+    }
+    value
+}
+
+fn value(word: &[u8]) -> Value {
+    if word.len() == 0 {
+        return Value::Null;
+    }
+    match word[0] {
+        102 => Value::Flag(false),
+        116 => Value::Flag(true),
+        105 => {
+            if word.len() > 1 && word[1] == 45 {
+                let size = number(&word[2..word.len()]);
+                Value::Int(0u64.wrapping_sub(size) as i64)
+            } else {
+                Value::Int(number(&word[1..word.len()]) as i64)
+            }
+        }
+        120 => {
+            let mut text = Vec::new();
+            let mut at = 1;
+            while at + 1 < word.len() {
+                let high = digit(word[at]).unwrap_or(0);
+                let low = digit(word[at + 1]).unwrap_or(0);
+                text.push(high * 16 + low);
+                at += 2;
+            }
+            Value::Text(text)
+        }
+        _ => Value::Null,
+    }
+}
+
+fn words(line: &[u8]) -> Vec<Vec<u8>> {
+    let mut words = Vec::new();
+    let mut word = Vec::new();
+    for i in 0..line.len() {
+        if line[i] > 32 {
+            word.push(line[i]);
+        } else if word.len() > 0 {
+            words.push(word);
+            word = Vec::new();
+        }
+    }
+    if word.len() > 0 {
+        words.push(word);
+    }
+    words
+}
+
+fn values(words: &[Vec<u8>], from: usize) -> Vec<Value> {
+    let mut row = Vec::new();
+    for i in from..words.len() {
+        row.push(value(&words[i]));
+    }
+    row
+}
+
+fn at(words: &[Vec<u8>], i: usize) -> u64 {
+    if i < words.len() { number(&words[i]) } else { 0 }
+}
+
+fn show(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Done => "done".to_string(),
+        Outcome::Row(id) => format!("row {id}"),
+        Outcome::Blocked(holder) => format!("blocked {holder}"),
+        Outcome::Deadlock => "deadlock".to_string(),
+        Outcome::Conflict => "conflict".to_string(),
+        Outcome::Duplicate => "duplicate".to_string(),
+        Outcome::Missing => "missing".to_string(),
+        Outcome::NoTransaction => "no transaction".to_string(),
+        Outcome::RolledBack => "rolled back".to_string(),
+        Outcome::BadInput => "bad input".to_string(),
+    }
+}
+
+fn show_rows(rows: Option<Vec<(u64, Vec<Value>)>>) -> String {
+    let Some(rows) = rows else {
+        return "no transaction".to_string();
+    };
+    let mut out = "rows".to_string();
+    for i in 0..rows.len() {
+        out.push_str(&format!(" {}", rows[i].0));
+        show_row(&rows[i].1, &mut out);
+    }
+    out
+}
+
+fn show_row(row: &[Value], out: &mut String) {
+    for j in 0..row.len() {
+        match &row[j] {
+            Value::Null => out.push_str(",n"),
+            Value::Flag(true) => out.push_str(",t"),
+            Value::Flag(false) => out.push_str(",f"),
+            Value::Int(it) => out.push_str(&format!(",i{it}")),
+            Value::Text(text) => {
+                out.push_str(",x");
+                for k in 0..text.len() {
+                    out.push_str(&format!("{:02x}", text[k]));
+                }
+            }
+        }
+    }
+}
+
+/// Reads a condition from a word on, and gives the place after it. Missing words read as `isnull 0`.
+fn condition(words: &[Vec<u8>], from: usize) -> (Pred, usize) {
+    if from >= words.len() {
+        return (Pred::IsNull(0), from);
+    }
+    match words[from].as_slice() {
+        b"cmp" => {
+            let value = if from + 3 < words.len() { value(&words[from + 3]) } else { Value::Null };
+            (Pred::Compare(at(words, from + 1) as usize, (at(words, from + 2) % 256) as u8, value), from + 4)
+        }
+        b"and" => {
+            let (left, next) = condition(words, from + 1);
+            let (right, next) = condition(words, next);
+            (Pred::And(Box::new(left), Box::new(right)), next)
+        }
+        b"or" => {
+            let (left, next) = condition(words, from + 1);
+            let (right, next) = condition(words, next);
+            (Pred::Or(Box::new(left), Box::new(right)), next)
+        }
+        b"not" => {
+            let (inner, next) = condition(words, from + 1);
+            (Pred::Not(Box::new(inner)), next)
+        }
+        _ => (Pred::IsNull(at(words, from + 1) as usize), from + 2),
+    }
+}
+
+fn query(db: &Db, words: &[Vec<u8>]) -> String {
+    let desc = words.len() > 4 && words[4].len() > 0 && words[4][0] == 100;
+    let (pred, _end) = condition(words, 6);
+    let table = at(words, 2) as usize;
+    match plan::query(db, at(words, 1), table, &pred, at(words, 3) as usize, desc, at(words, 5) as usize) {
+        None => "no transaction".to_string(),
+        Some(rows) => {
+            let mut out = "rows".to_string();
+            for i in 0..rows.len() {
+                out.push_str(" ");
+                show_row(&rows[i], &mut out);
+            }
+            out
+        }
+    }
+}
+
+fn explain(db: &Db, words: &[Vec<u8>]) -> String {
+    let (table, column, limit) = (at(words, 2) as usize, at(words, 3) as usize, at(words, 5) as usize);
+    let desc = words.len() > 4 && words[4].len() > 0 && words[4][0] == 100;
+    let (pred, _end) = condition(words, 6);
+    if let Some(index) = plan::uses_index(db, table, &pred) {
+        return format!("index {index}");
+    }
+    if plan::stops_early(db, at(words, 1), table, &pred, column, desc, limit) {
+        "early".to_string()
+    } else {
+        "scan".to_string()
+    }
+}
+
+/// Inserts rows that hold one number each, in an order that isn't sorted.
+fn fill(db: &mut Db, xid: u64, table: usize, count: u64) -> u64 {
+    let mut stored = 0;
+    for i in 0..count {
+        let mut row = Vec::new();
+        row.push(Value::Int((i.wrapping_mul(7919) % (count + 1)) as i64));
+        if let Outcome::Row(_) = db.insert(xid, table, row) {
+            stored += 1;
+        }
+    }
+    stored
+}
+
+/// Looks up as many numbers through an index, and counts the rows.
+fn probe(db: &Db, xid: u64, table: usize, index: usize, count: u64) -> u64 {
+    let mut found = 0;
+    for i in 0..count {
+        let mut key = Vec::new();
+        key.push(Value::Int((i.wrapping_mul(104729) % (count + 1)) as i64));
+        if let Some(rows) = db.index_scan(xid, table, index, &key) {
+            found += rows.len() as u64;
+        }
+    }
+    found
+}
+
+fn run(db: &mut Db, words: &[Vec<u8>]) -> String {
+    if words.len() == 0 {
+        return "bad input".to_string();
+    }
+    let xid = at(words, 1);
+    let table = at(words, 2) as usize;
+    match words[0].as_slice() {
+        b"table" => match db.create_table(xid as usize) {
+            Some(table) => format!("table {table}"),
+            None => "bad input".to_string(),
+        },
+        b"index" => {
+            let unique = words.len() > 2 && words[2].len() > 0 && words[2][0] == 117;
+            let mut columns = Vec::new();
+            for i in 3..words.len() {
+                columns.push(at(words, i) as usize);
+            }
+            show(db.create_index(xid as usize, columns, unique))
+        }
+        b"begin" => {
+            let repeatable = words.len() > 1 && words[1].len() > 1 && words[1][1] == 114;
+            format!("begin {}", db.begin(repeatable))
+        }
+        b"insert" => show(db.insert(xid, table, values(words, 3))),
+        b"update" => show(db.update(xid, table, at(words, 3), values(words, 4))),
+        b"delete" => show(db.delete(xid, table, at(words, 3))),
+        b"scan" => show_rows(db.scan(xid, table)),
+        b"find" => show_rows(db.index_scan(xid, table, at(words, 3) as usize, &values(words, 4))),
+        b"query" => query(db, words),
+        b"explain" => explain(db, words),
+        b"commit" => show(db.commit(xid)),
+        b"abort" => show(db.abort(xid)),
+        b"vacuum" => format!("removed {}", db.vacuum()),
+        b"fill" => format!("filled {}", fill(db, xid, table, at(words, 3))),
+        b"probe" => format!("found {}", probe(db, xid, table, at(words, 3) as usize, at(words, 4))),
+        b"crash" => {
+            let (back, good) = Db::recover(db.log());
+            *db = back;
+            format!("recovered {good}")
+        }
+        _ => "bad input".to_string(),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut db = Db::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => println!("{}", run(&mut db, &words(line.as_bytes()))),
+            Err(_) => break,
+        }
+    }
+}

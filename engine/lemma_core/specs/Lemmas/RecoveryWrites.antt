@@ -1,0 +1,48 @@
+-- What a transaction notes can be written to the log and read back, if the frame is small enough.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lemma_row.specs use AreValues, encode_row
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.Ops use AreOps, IsOp, joined, op_bytes, ops_bytes, put_bytes, word_bytes
+from Rattle.lemma_core.types use Gone, Put, ops-Op as Op
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- An operation that only its own size could make unreadable
+abbrev pub Noted : Op → Type 0
+Noted op = (bytes : List ℕ) → op_bytes op ≡ some bytes → length bytes < 2 ^ 64 → IsOp op
+
+pub gone_noted : (table id : ℕ) → table < 2 ^ 64 → id < 2 ^ 64 → Noted (Gone table id)
+gone_noted table id small_table small_id _ _ _ = (small_table, small_id)
+
+pub put_noted : (table id : ℕ) (row : List Value) → table < 2 ^ 64 → id < 2 ^ 64 → AreValues row
+    → Noted (Put table id row)
+put_noted table id row small_table small_id values bytes is small =
+    (small_table, small_id, values, λ part encoded.
+      let whole : some (3 ∷ word_bytes table ++ (word_bytes id ++ (word_bytes (length part) ++ part))) ≡ some bytes =
+        ap (put_bytes table id) (sym encoded) ∙ is in
+      let same : 3 ∷ word_bytes table ++ (word_bytes id ++ (word_bytes (length part) ++ part)) ≡ bytes = cc only whole in
+      omega only (small, ap (λ l. length l) same,
+        length-append (word_bytes table) (word_bytes id ++ (word_bytes (length part) ++ part)),
+        length-append (word_bytes id) (word_bytes (length part) ++ part),
+        length-append (word_bytes (length part)) part))
+
+pub are_ops : (ops : List Op) → All Noted ops → (bytes : List ℕ) → ops_bytes ops ≡ some bytes
+    → length bytes < 2 ^ 64 → AreOps ops
+are_ops [] _ _ _ _ = tt
+are_ops (op ∷ rest) all bytes is small =
+    split (op_bytes op) (ops_bytes rest) refl refl is (are_ops rest all.1)
+  where
+    split : (a b : Option (List ℕ)) → op_bytes op ≡ a → ops_bytes rest ≡ b → joined a b ≡ some bytes
+        → ((bytes : List ℕ) → ops_bytes rest ≡ some bytes → length bytes < 2 ^ 64 → AreOps rest)
+        → IsOp op × AreOps rest
+    split none _ _ _ is _ = absurd cc
+    split (some _) none _ _ is _ = absurd cc
+    split (some first) (some others) one more is again =
+        let same : first ++ others ≡ bytes = cc only is in
+        let sizes = length-append first others in
+        (all.0 first one (omega only (small, ap (λ l. length l) same, sizes)),
+          again others more (omega only (small, ap (λ l. length l) same, sizes)))

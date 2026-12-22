@@ -1,0 +1,13 @@
+LemmaDB
+Copyright 2026 The LemmaDB contributors
+
+The engine is written in Rattle, and its theorems are checked by AnTT. Both come from
+https://github.com/anthropics/rattle, Copyright 2026 Anthropic PBC, under the Apache
+License 2.0. LemmaDB uses commit 3237c1496bb7566637d2bacf51c67d8c984d4e56.
+
+LemmaDB doesn't include Rattle or AnTT. Its proof files call their libraries. One file
+here changes one of theirs: engine/tools/antt-mac.patch lets the checker name its cache
+on macOS, and changes no rule of the logic.
+
+LemmaDB is not affiliated with Anthropic or with the PostgreSQL project. PostgreSQL is a
+trademark of the PostgreSQL Community Association of Canada.

@@ -1,0 +1,153 @@
+// Built into a debug copy of lemma_core by tools/agree.py, so it can print private state.
+//
+// Each line is a call, its answer and the database after it, split by tabs.
+
+use super::*;
+use lemma_exec::Pred;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+}
+
+fn value(random: &mut Random) -> Value {
+    match random.below(8) {
+        0 => Value::Null,
+        1 => Value::Flag(random.below(2) == 1),
+        2 => Value::Int(i64::MIN),
+        3 => Value::Int(-1),
+        4 | 5 => Value::Int(random.below(3) as i64),
+        6 => Value::Text(vec![]),
+        _ => Value::Text(vec![random.below(2) as u8 * 97, 98]),
+    }
+}
+
+fn row(random: &mut Random, columns: usize) -> Vec<Value> {
+    (0..columns).map(|_| value(random)).collect()
+}
+
+fn condition(random: &mut Random, columns: usize, depth: u64) -> Pred {
+    let column = random.below(columns as u64) as usize;
+    match random.below(if depth == 0 { 4 } else { 8 }) {
+        0 => Pred::IsNull(column),
+        1 => Pred::Compare(column, random.below(6) as u8, value(random)),
+        2 | 3 => Pred::Compare(column, 0, value(random)),
+        4 => Pred::Or(Box::new(condition(random, columns, depth - 1)), Box::new(condition(random, columns, 0))),
+        5 => Pred::Not(Box::new(condition(random, columns, depth - 1))),
+        _ => Pred::And(Box::new(condition(random, columns, depth - 1)), Box::new(condition(random, columns, 0))),
+    }
+}
+
+pub fn run(seed: u64, steps: usize) {
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut db = Db::new();
+    let mut open: Vec<u64> = Vec::new();
+    // Half of the histories fight over two rows of one table.
+    let hot = seed % 2 == 0;
+    println!("start\t\t{db:?}");
+    for step in 0..steps {
+        let tables = db.tables.len();
+        let beyond = u64::from(tables == 0 || random.below(20) == 0);
+        let table = random.below(tables as u64 + beyond) as usize;
+        let columns = if table < tables { db.tables[table].columns } else { 1 };
+        let xid = if open.is_empty() || random.below(25) == 0 { random.below(9) }
+            else { open[random.below(open.len() as u64) as usize] };
+        let id = if hot { 1 + random.below(2) } else { random.below(5) };
+        // A table, two committed rows, and then three transactions that change them.
+        let choice = match step {
+            0 => 0,
+            1 | 5 | 6 | 7 if hot => 3,
+            2 | 3 if hot => 10,
+            4 if hot => 31,
+            _ if hot && open.len() < 3 && random.below(2) == 0 => 3,
+            _ if hot && random.below(4) > 0 => 16 + random.below(9),
+            _ => random.below(40),
+        };
+        if choice == 0 && tables < if hot { 1 } else { 2 } {
+            let columns = 1 + random.below(2) as usize;
+            let answer = db.create_table(columns);
+            println!("create_table {columns}\t{answer:?}\t{db:?}");
+        } else if choice <= 2 {
+            let beyond = u64::from(random.below(9) == 0);
+            let mut names = vec![random.below(columns as u64 + beyond) as usize];
+            if random.below(3) == 0 { names.push(random.below(columns as u64) as usize); }
+            if random.below(12) == 0 { names.clear(); }
+            let unique = random.below(2) == 0;
+            let call = format!("create_index {table} {names:?} {unique}");
+            let answer = db.create_index(table, names, unique);
+            println!("{call}\t{answer:?}\t{db:?}");
+        } else if choice <= 6 && open.len() < 3 || open.is_empty() {
+            let repeatable = random.below(2) == 0;
+            let xid = db.begin(repeatable);
+            open.push(xid);
+            println!("begin {repeatable}\t{xid:?}\t{db:?}");
+        } else if choice <= 15 {
+            let width = if random.below(30) == 0 { 3 } else { columns };
+            let row = row(&mut random, width);
+            let call = format!("insert {xid} {table} {row:?}");
+            let answer = db.insert(xid, table, row);
+            println!("{call}\t{answer:?}\t{db:?}");
+        } else if choice <= 21 {
+            let row = row(&mut random, columns);
+            let call = format!("update {xid} {table} {id} {row:?}");
+            let answer = db.update(xid, table, id, row);
+            println!("{call}\t{answer:?}\t{db:?}");
+        } else if choice <= 24 {
+            let answer = db.delete(xid, table, id);
+            println!("delete {xid} {table} {id}\t{answer:?}\t{db:?}");
+        } else if choice <= 27 {
+            println!("scan {xid} {table}\t{:?}\t", db.scan(xid, table));
+            let pred = if random.below(2) == 0 { Pred::Not(Box::new(Pred::IsNull(2))) } else { condition(&mut random, columns, 2) };
+            let (column, desc, limit) = (random.below(columns as u64) as usize, random.below(4) == 0, random.below(4) as usize);
+            let rows = plan::query(&db, xid, table, &pred, column, desc, limit);
+            println!("query {xid} {table} {pred:?} {column} {desc} {limit}\t{rows:?}\t");
+            let early = plan::stops_early(&db, xid, table, &pred, column, desc, limit);
+            println!("stops_early {xid} {table} {pred:?} {column} {desc} {limit}\t{early:?}\t");
+            println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));
+        } else if choice <= 30 {
+            let indexes = if table < tables { db.tables[table].indexes.len() as u64 } else { 0 };
+            let index = random.below(indexes + 1) as usize;
+            let width = if table < tables && index < db.tables[table].indexes.len() {
+                db.tables[table].indexes[index].columns.len()
+            } else {
+                1
+            };
+            let key = row(&mut random, width);
+            println!("index_scan {xid} {table} {index} {key:?}\t{:?}\t", db.index_scan(xid, table, index, &key));
+        } else if choice <= 35 {
+            open.retain(|it| *it != xid);
+            let answer = db.commit(xid);
+            println!("commit {xid}\t{answer:?}\t{db:?}");
+        } else if choice == 36 {
+            open.retain(|it| *it != xid);
+            let answer = db.abort(xid);
+            println!("abort {xid}\t{answer:?}\t{db:?}");
+        } else if choice == 37 {
+            println!("stored\t{:?}\t", db.stored());
+        } else if choice == 38 && step % 3 == 0 {
+            let mut log = db.log.clone();
+            let lost = random.below(log.len() as u64 / 2 + 1) as usize;
+            log.truncate(log.len() - lost);
+            if !log.is_empty() && random.below(3) == 0 {
+                let at = random.below(log.len() as u64) as usize;
+                log[at] ^= 1 << random.below(8);
+            }
+            let (back, good) = Db::recover(&log);
+            println!("recover {log:?}\t({back:?}, {good})\t");
+            if random.below(2) == 0 {
+                println!("start\t\t{back:?}");
+                db = back;
+                open.clear();
+            }
+        } else {
+            let answer = db.vacuum();
+            println!("vacuum\t{answer:?}\t{db:?}");
+        }
+    }
+}

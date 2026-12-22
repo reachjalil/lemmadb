@@ -1,0 +1,414 @@
+-- The versions of one row, and what is left of them when one transaction or another commits.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use changed_at, ended, made
+from Rattle.lemma_core.specs.Lemmas.Cleaning use left
+from Rattle.lemma_core.types use heap-Version as Version
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- How many versions pass a test, and the row of the last one
+
+abbrev pub Test : Type 0
+Test = Version → Bool
+
+abbrev pub one : Bool → ℕ
+one b = cond b 1 0
+
+at_most_one : (b : Bool) → one b ≤ 1
+at_most_one true = omega
+at_most_one false = omega
+
+implied : (a b : Bool) → (a ≡ true → b ≡ true) → one a ≤ one b
+implied true b so = rw (so refl) omega
+implied false b _ = omega
+
+abbrev pub count : Test → List Version → ℕ
+count _ [] = 0
+count p (v ∷ rest) = one (p v) + count p rest
+
+abbrev pub or_row : Option (List Value) → (here : Bool) → List Value → Option (List Value)
+or_row (some row) _ _ = some row
+or_row none here row = cond here (some row) none
+
+abbrev pub last : Test → List Version → Option (List Value)
+last _ [] = none
+last p (v ∷ rest) = or_row (last p rest) (p v) v.row
+
+-- Two tests that agree on every version that isn't `r`
+pub count_same : (r p q : Test) (vs : List Version) → count r vs ≡ 0
+    → ((v : Version) → r v ≡ false → p v ≡ q v) → count p vs ≡ count q vs
+count_same r p q [] _ _ = refl
+count_same r p q (v ∷ rest) none_of same =
+    let here : r v ≡ false = grind only none_of in
+    rw (same v here, count_same r p q rest (omega only none_of) same) refl
+
+pub last_same : (r p q : Test) (vs : List Version) → count r vs ≡ 0
+    → ((v : Version) → r v ≡ false → p v ≡ q v) → last p vs ≡ last q vs
+last_same r p q [] _ _ = refl
+last_same r p q (v ∷ rest) none_of same =
+    let here : r v ≡ false = grind only none_of in
+    rw (same v here, last_same r p q rest (omega only none_of) same) refl
+
+pub never : (vs : List Version) → count (λ _. false) vs ≡ 0
+never [] = refl
+never (_ ∷ rest) = omega only (never rest)
+
+pub count_less : (p q : Test) (vs : List Version) → ((v : Version) → p v ≡ true → q v ≡ true)
+    → count p vs ≤ count q vs
+count_less p q [] _ = omega
+count_less p q (v ∷ rest) more = by_bool (p v)
+    (λ is. rw (is, more v is) (omega only (count_less p q rest more)))
+    (λ isnt. rw isnt (omega only (count_less p q rest more)))
+
+pub count_append : (p : Test) (vs ws : List Version) → count p (vs ++ ws) ≡ count p vs + count p ws
+count_append p [] ws = omega
+count_append p (v ∷ rest) ws = omega only (count_append p rest ws)
+
+pub count_changed : (p : Test) (i : ℕ) (change : Version → Version) (vs : List Version) (v : Version)
+    → get_elem? vs i ≡ some v
+    → count p (changed_at i change vs) + one (p v) ≡ count p vs + one (p (change v))
+count_changed p _ change [] v is = absurd cc
+count_changed p zero change (w ∷ rest) v is =
+    let same : w ≡ v = cc only is in rw same omega
+count_changed p (suc i) change (w ∷ rest) v is = omega only (count_changed p i change rest v is)
+
+pub counted : (p : Test) (i : ℕ) (vs : List Version) (v : Version) → get_elem? vs i ≡ some v
+    → p v ≡ true → 1 ≤ count p vs
+counted p _ [] v is _ = absurd cc
+counted p zero (w ∷ rest) v is yes_ =
+    let same : w ≡ v = cc only is in rw (same, yes_) omega
+counted p (suc i) (w ∷ rest) v is yes_ = omega only (counted p i rest v is yes_)
+
+pub found : (p : Test) (vs : List Version) → 1 ≤ count p vs
+    → (v : Version) × (p v ≡ true) × ((q : Test) → q v ≡ true → 1 ≤ count q vs)
+found p [] some_ = absurd omega
+found p (v ∷ rest) some_ = by_bool (p v)
+    (λ is. (v, is, λ q yes_. rw yes_ omega))
+    (λ isnt.
+      let more = found p rest (omega only (some_, ap one isnt)) in
+      (more.0, more.1, λ q yes_. omega only (more.2 q yes_)))
+
+pub last_append : (p : Test) (vs : List Version) (w : Version) → p w ≡ true
+    → last p (vs ++ [ w ]) ≡ some w.row
+last_append p [] w is = rw is refl
+last_append p (v ∷ rest) w is = rw (last_append p rest w is) refl
+
+pub last_append_none : (p : Test) (vs : List Version) (w : Version) → p w ≡ false → last p (vs ++ [ w ]) ≡ last p vs
+last_append_none p [] w is = rw is refl
+last_append_none p (v ∷ rest) w is = rw (last_append_none p rest w is) refl
+
+pub last_changed : (p : Test) (i : ℕ) (change : Version → Version) (vs : List Version) (v : Version)
+    → get_elem? vs i ≡ some v → p (change v) ≡ p v → (change v).row ≡ v.row
+    → last p (changed_at i change vs) ≡ last p vs
+last_changed p _ change [] v is _ _ = absurd cc
+last_changed p zero change (w ∷ rest) v is passes row =
+    let same : w ≡ v = cc only is in rw (same, passes, row) refl
+last_changed p (suc i) change (w ∷ rest) v is passes row = rw (last_changed p i change rest v is passes row) refl
+
+pub last_none : (p : Test) (vs : List Version) → count p vs ≡ 0 → last p vs ≡ none
+last_none p [] _ = refl
+last_none p (v ∷ rest) none_of =
+    let here : p v ≡ false = grind only none_of in
+    rw (here, last_none p rest (omega only none_of)) refl
+
+pub last_left : (p gone : Test) (vs : List Version) → ((v : Version) → gone v ≡ true → p v ≡ false)
+    → last p (left gone vs) ≡ last p vs
+last_left p gone [] _ = refl
+last_left p gone (v ∷ rest) drops = by_bool (gone v)
+    (λ is. rw (is, drops v is) (last_left p gone rest drops ∙ same (last p rest)))
+    (λ isnt. rw isnt (rw (last_left p gone rest drops) refl))
+  where
+    same : (row : Option (List Value)) → row ≡ or_row row false v.row
+    same none = refl
+    same (some _) = refl
+
+pub count_left : (p gone : Test) (vs : List Version) → count p (left gone vs) ≤ count p vs
+count_left p gone [] = omega
+count_left p gone (v ∷ rest) = by_bool (gone v)
+    (λ is. rw is (omega only (count_left p gone rest)))
+    (λ isnt. rw isnt (omega only (count_left p gone rest)))
+
+-- ---- One row's versions, under the statuses `s`
+
+abbrev pub State : Type 0
+State = ℕ → ℕ
+
+-- What a new transaction sees
+abbrev pub live : State → Test
+live s v = eqb (s v.xmin) 1 && not (eqb (s v.xmax) 1)
+
+-- What it will see once `x` commits
+abbrev pub stands : State → ℕ → Test
+stands s x v = (eqb v.xmin x || eqb (s v.xmin) 1) && not (eqb v.xmax x || eqb (s v.xmax) 1)
+
+-- Of a transaction that has not begun
+abbrev pub beyond : ℕ → Test
+beyond n v = not (ltb v.xmin n && ltb v.xmax n)
+
+abbrev pub made_or_ended_by : ℕ → Test
+made_or_ended_by x v = eqb v.xmin x || eqb v.xmax x
+
+-- Another transaction, not finished, made it or ended it.
+abbrev pub foreign : State → ℕ → Test
+foreign s x v = (eqb (s v.xmin) 0 && not (eqb v.xmin x)) || (eqb (s v.xmax) 0 && not (eqb v.xmax x))
+
+-- Seen now, and `x` hasn't ended it
+abbrev pub remains : State → ℕ → Test
+remains s x v = (eqb (s v.xmin) 1 && not (eqb (s v.xmax) 1)) && not (eqb v.xmax x)
+
+-- The row is `x`'s to change: nobody else is at it, and `x` has ended what others see.
+abbrev pub Held : State → ℕ → List Version → Type 0
+Held s x vs = (count (foreign s x) vs ≡ 0) × (count (remains s x) vs ≡ 0)
+
+abbrev pub Untouched : ℕ → List Version → Type 0
+Untouched x vs = count (made_or_ended_by x) vs ≡ 0
+
+pub record Cell (s : State) (vs : List Version) : Type 0 where
+  pub single : (x : ℕ) → s x ≡ 0 → count (stands s x) vs ≤ 1
+  pub holder : (x : ℕ) → s x ≡ 0 → Untouched x vs ⊎ Held s x vs
+
+pub no_versions : (s : State) → Cell s []
+no_versions s = record { single = λ x _. omega; holder = λ x _. inl refl }
+
+-- Whoever is at a row that `x` holds is `x`.
+away : (s : State) (x y : ℕ) (v : Version) → s y ≡ 0 → x ≢ y → made_or_ended_by y v ≡ true
+    → foreign s x v ≡ true
+away s x y v running differ is = by_bool (eqb v.xmin y)
+    (λ mine. let same : v.xmin ≡ y = grind only mine in
+      let zero_ : s v.xmin ≡ 0 = ap s same ∙ running in grind only (zero_, same, differ))
+    (λ other. let same : v.xmax ≡ y = grind only (other, is) in
+      let zero_ : s v.xmax ≡ 0 = ap s same ∙ running in grind only (zero_, same, differ))
+
+pub others_away : (s : State) (x y : ℕ) (vs : List Version) → Held s x vs → s y ≡ 0 → x ≢ y → Untouched y vs
+others_away s x y vs held running differ =
+    omega only (held.0, count_less (made_or_ended_by y) (foreign s x) vs λ v is. away s x y v running differ is)
+
+-- ---- A transaction ends. `t` are the statuses after it.
+
+abbrev pub Ends : State → ℕ → ℕ → State → Type 0
+Ends s x outcome t = (z : ℕ) → t z ≡ cond (eqb z x) outcome (s z)
+
+mod _ (s t : State) (x : ℕ) where
+  still_running : (outcome y : ℕ) → outcome ≢ 0 → Ends s x outcome t → t y ≡ 0 → (x ≢ y) × (s y ≡ 0)
+  still_running outcome y ends after running = (grind only (after y, running, ends), grind only (after y, running, ends))
+
+  fewer_foreign : (outcome y : ℕ) (vs : List Version) → outcome ≢ 0 → Ends s x outcome t
+      → count (foreign t y) vs ≤ count (foreign s y) vs
+  fewer_foreign outcome y vs ends after = count_less (foreign t y) (foreign s y) vs
+      λ v is. grind only (after v.xmin, after v.xmax, ends, is)
+
+  -- The rows that `x` isn't at look the same.
+  pub apart_stands : (outcome y : ℕ) (v : Version) → Ends s x outcome t → made_or_ended_by x v ≡ false
+      → stands t y v ≡ stands s y v
+  apart_stands outcome y v after isnt = grind only (after v.xmin, after v.xmax, isnt)
+
+  apart_left : (outcome y : ℕ) (v : Version) → Ends s x outcome t → made_or_ended_by x v ≡ false
+      → remains t y v ≡ remains s y v
+  apart_left outcome y v after isnt = grind only (after v.xmin, after v.xmax, isnt)
+
+  pub held_apart : (outcome y : ℕ) (vs : List Version) → outcome ≢ 0 → Ends s x outcome t → Untouched x vs
+      → Held s y vs → Held t y vs
+  held_apart outcome y vs ends after apart held =
+      (omega only (fewer_foreign outcome y vs ends after, held.0),
+        count_same (made_or_ended_by x) (remains t y) (remains s y) vs apart (λ v. apart_left outcome y v after) ∙ held.1)
+
+  pub cell_commits : (vs : List Version) → s x ≡ 0 → Ends s x 1 t → Cell s vs → Cell t vs
+  cell_commits vs running after cell = record {
+    single = λ y still. let was = still_running 1 y (λ e. omega) after still in elim (cell.holder x running) [
+      | inl apart ↦ rw (count_same (made_or_ended_by x) (stands t y) (stands s y) vs apart
+          λ v. apart_stands 1 y v after) (cell.single y was.1)
+      | inr held ↦ rw (count_same (made_or_ended_by y) (stands t y) (stands s x) vs
+            (others_away s x y vs held was.1 was.0) λ v isnt. grind only (after v.xmin, after v.xmax, isnt))
+          (cell.single x running)
+    ];
+    holder = λ y still. let was = still_running 1 y (λ e. omega) after still in elim (cell.holder x running) [
+      | inl apart ↦ elim (cell.holder y was.1) [
+          | inl free ↦ inl free
+          | inr held ↦ inr (held_apart 1 y vs (λ e. omega) after apart held)
+        ]
+      | inr held ↦ inl (others_away s x y vs held was.1 was.0)
+    ];
+  }
+
+  -- What was uncommitted stays so, for everyone.
+  pub aborted_stands : (y : ℕ) (v : Version) → s x ≢ 1 → Ends s x 2 t → stands t y v ≡ stands s y v
+  aborted_stands y v open_ after = grind only (after v.xmin, after v.xmax, open_, ap s {x = v.xmin} {y = x}, ap s {x = v.xmax} {y = x})
+
+  pub aborted_live : (v : Version) → s x ≢ 1 → Ends s x 2 t → live t v ≡ live s v
+  aborted_live v open_ after = grind only (after v.xmin, after v.xmax, open_, ap s {x = v.xmin} {y = x}, ap s {x = v.xmax} {y = x})
+
+  pub held_aborted : (y : ℕ) (vs : List Version) → s x ≢ 1 → Ends s x 2 t → Held s y vs → Held t y vs
+  held_aborted y vs open_ after held =
+      (omega only (fewer_foreign 2 y vs (λ e. omega) after, held.0),
+        count_same (λ _. false) (remains t y) (remains s y) vs (never vs)
+          (λ v _. rw (aborted_live v open_ after) refl) ∙ held.1)
+
+  pub cell_aborts : (vs : List Version) → s x ≢ 1 → Ends s x 2 t → Cell s vs → Cell t vs
+  cell_aborts vs open_ after cell = record {
+    single = λ y still. let was = still_running 2 y (λ e. omega) after still in
+      rw (count_same (λ _. false) (stands t y) (stands s y) vs (never vs) λ v _. aborted_stands y v open_ after)
+        (cell.single y was.1);
+    holder = λ y still. let was = still_running 2 y (λ e. omega) after still in elim (cell.holder y was.1) [
+      | inl free ↦ inl free
+      | inr held ↦ inr (held_aborted y vs open_ after held)
+    ];
+  }
+
+-- ---- A transaction writes
+
+-- What an update looks for: `x` sees the version, and `may_end` let it through.
+abbrev pub Target : State → ℕ → Version → Type 0
+Target s x v = ((v.xmin ≡ x) ⊎ (s v.xmin ≡ 1)) × (s v.xmax ≡ 2)
+
+-- `x` holds the row, and as `x` sees it the row is gone.
+pub record Ready (s : State) (x : ℕ) (vs : List Version) : Type 0 where
+  pub cell : Cell s vs
+  pub held : Held s x vs
+  pub gone : count (stands s x) vs ≡ 0
+
+pub no_row : (s : State) (x : ℕ) → Ready s x []
+no_row s x = record { cell = no_versions s; held = (refl, refl); gone = refl }
+
+mod _ (s : State) (x : ℕ) (running : s x ≡ 0) where
+  cell_of : (vs : List Version) → Held s x vs → ((y : ℕ) → s y ≡ 0 → count (stands s y) vs ≤ 1) → Cell s vs
+  cell_of vs held all = record {
+    single = all;
+    holder = λ y still. by_bool (eqb x y)
+        (λ is. inr (subst (λ y. Held s y vs) (grind only is) held))
+        λ isnt. inl (others_away s x y vs held still λ e. grind only (isnt, e));
+  }
+
+  mod _ (vs : List Version) (i : ℕ) (v : Version) (at : get_elem? vs i ≡ some v) (target : Target s x v) (cell : Cell s vs) where
+    v_stands : stands s x v ≡ true
+    v_stands = elim target.0 [
+      | inl mine ↦ grind only (mine, target.1, running, ap s {x = v.xmax} {y = x})
+      | inr there ↦ grind only (there, target.1, running, ap s {x = v.xmax} {y = x})
+    ]
+
+    pub not_held : (y : ℕ) → s y ≡ 0 → x ≢ y → Held s y vs → ⊥
+    not_held y still differ held = elim target.0 [
+      | inl mine ↦
+          let is : foreign s y v ≡ true = grind only (mine, running, ap s mine, differ) in
+          absurd (omega only (held.0, counted (foreign s y) i vs v at is))
+      | inr there ↦
+          let is : remains s y v ≡ true = grind only (there, target.1, still, ap s {x = v.xmax} {y = y}) in
+          absurd (omega only (held.1, counted (remains s y) i vs v at is))
+    ]
+
+    nobody_else : (y : ℕ) → s y ≡ 0 → x ≢ y → Untouched y vs
+    nobody_else y still differ = elim (cell.holder y still) [
+      | inl free ↦ free
+      | inr held ↦ absurd (not_held y still differ held)
+    ]
+
+    none_foreign : count (foreign s x) vs ≡ 0
+    none_foreign = by_bool (eqb (count (foreign s x) vs) 0) (λ is. grind only is) λ isnt.
+        let it = found (foreign s x) vs (grind only isnt) in
+        let w = it.0 in
+        by_bool (eqb (s w.xmin) 0 && not (eqb w.xmin x))
+          (λ is. let out = nobody_else w.xmin (grind only is) (λ e. grind only (is, e)) in
+            absurd (omega only (out, it.2 (made_or_ended_by w.xmin) grind)))
+          (λ isnt. let is : (eqb (s w.xmax) 0 && not (eqb w.xmax x)) ≡ true = grind only (isnt, it.1) in
+            let out = nobody_else w.xmax (grind only is) (λ e. grind only (is, e)) in
+            absurd (omega only (out, it.2 (made_or_ended_by w.xmax) grind)))
+
+    pub ends_it : Ready s x (changed_at i (ended x) vs)
+    ends_it =
+        let moved = λ (p : Test). count_changed p i (ended x) vs v at in
+        let gone : count (stands s x) (changed_at i (ended x) vs) ≡ 0 =
+          let no_more : stands s x (ended x v) ≡ false = grind in
+          omega only (moved (stands s x), ap one v_stands, ap one no_more, cell.single x running) in
+        let held : Held s x (changed_at i (ended x) vs) =
+          (let no_more : foreign s x (ended x v) ≡ true → foreign s x v ≡ true = λ is. grind only is in
+            omega only (moved (foreign s x), none_foreign, implied _ _ no_more),
+            omega only (gone, count_less (remains s x) (stands s x) (changed_at i (ended x) vs) λ v is. grind only is)) in
+        record {
+          cell = cell_of (changed_at i (ended x) vs) held λ y still. by_bool (eqb x y)
+              (λ is. let same : x ≡ y = grind only is in subst (λ y. count (stands s y) (changed_at i (ended x) vs) ≤ 1) same (omega only gone))
+              λ isnt.
+                let same : stands s y (ended x v) ≡ stands s y v =
+                  grind only (isnt, target.1, still, running, ap s {x = v.xmax} {y = y}) in
+                omega only (moved (stands s y), ap one same, cell.single y still);
+          held = held;
+          gone = gone;
+        }
+
+    -- Nobody else sees that.
+    pub ends_unseen : last (live s) (changed_at i (ended x) vs) ≡ last (live s) vs
+    ends_unseen = last_changed (live s) i (ended x) vs v at (grind only (target.1, running)) refl
+
+    pub ends_known : (n : ℕ) → x < n → count (beyond n) vs ≡ 0 → count (beyond n) (changed_at i (ended x) vs) ≡ 0
+    ends_known n low known =
+        let here : beyond n (ended x v) ≡ true → beyond n v ≡ true = λ is. grind only (is, low) in
+        omega only (known, count_changed (beyond n) i (ended x) vs v at, implied _ _ here)
+
+  pub made_unseen : (row : List Value) (vs : List Version) → last (live s) (vs ++ [ made x row ]) ≡ last (live s) vs
+  made_unseen row vs = last_append_none (live s) vs (made x row) (grind only running)
+
+  pub made_known : (n : ℕ) (row : List Value) (vs : List Version) → x < n → 0 < n → count (beyond n) vs ≡ 0
+      → count (beyond n) (vs ++ [ made x row ]) ≡ 0
+  made_known n row vs low some_ known =
+      let here : beyond n (made x row) ≡ false = grind only (low, some_) in
+      omega only (known, count_append (beyond n) vs [ made x row ], ap one here)
+
+  pub makes_it : s 0 ≡ 2 → (row : List Value) (vs : List Version) → Ready s x vs
+      → Cell s (vs ++ [ made x row ]) × Held s x (vs ++ [ made x row ])
+  makes_it zeroth row vs ready =
+      let more = λ (p : Test). count_append p vs [ made x row ] in
+      let differs : x ≢ 0 = λ e. omega only (running, zeroth, ap s e) in
+      let not_foreign : foreign s x (made x row) ≡ false = grind only (zeroth, running) in
+      let not_left : remains s x (made x row) ≡ false = grind only running in
+      let held : Held s x (vs ++ [ made x row ]) =
+        (omega only (more (foreign s x), ready.held.0, ap one not_foreign),
+          omega only (more (remains s x), ready.held.1, ap one not_left)) in
+      (cell_of (vs ++ [ made x row ]) held λ y still. by_bool (eqb x y)
+          (λ is. let same : x ≡ y = grind only is in
+            subst (λ y. count (stands s y) (vs ++ [ made x row ]) ≤ 1) same
+              (omega only (more (stands s x), ready.gone, at_most_one (stands s x (made x row)))))
+          λ isnt.
+            let not_there : stands s y (made x row) ≡ false = grind only (isnt, running) in
+            omega only (more (stands s y), ap one not_there, ready.cell.single y still),
+        held)
+
+  pub made_last : s 0 ≡ 2 → (row : List Value) (vs : List Version) → last (stands s x) (vs ++ [ made x row ]) ≡ some row
+  made_last zeroth row vs = last_append (stands s x) vs (made x row) (grind only (zeroth, running, ap s {x = 0} {y = x}))
+
+-- ---- VACUUM
+
+-- What it takes was never committed, or its delete was.
+abbrev pub Dead : State → Test → Type 0
+Dead s gone = (v : Version) → gone v ≡ true → (s v.xmin ≡ 2) ⊎ (s v.xmax ≡ 1)
+
+mod _ (s : State) (gone : Test) (dead : Dead s gone) where
+  pub left_stands : (x : ℕ) (vs : List Version) → s x ≡ 0 → last (stands s x) (left gone vs) ≡ last (stands s x) vs
+  left_stands x vs running = last_left (stands s x) gone vs λ v is. elim (dead v is) [
+    | inl aborted ↦ grind only (aborted, running, ap s {x = v.xmin} {y = x})
+    | inr ended_ ↦ grind only ended_
+  ]
+
+  pub left_live : (vs : List Version) → last (live s) (left gone vs) ≡ last (live s) vs
+  left_live vs = last_left (live s) gone vs λ v is. elim (dead v is) [
+    | inl aborted ↦ grind only aborted
+    | inr ended_ ↦ grind only ended_
+  ]
+
+pub left_held : (s : State) (gone : Test) (x : ℕ) (vs : List Version) → Held s x vs → Held s x (left gone vs)
+left_held s gone x vs held =
+    (omega only (held.0, count_left (foreign s x) gone vs), omega only (held.1, count_left (remains s x) gone vs))
+
+pub left_cell : (s : State) (gone : Test) (vs : List Version) → Cell s vs → Cell s (left gone vs)
+left_cell s gone vs cell = record {
+  single = λ x running. omega only (cell.single x running, count_left (stands s x) gone vs);
+  holder = λ x running. elim (cell.holder x running) [
+    | inl free ↦ inl (omega only (free, count_left (made_or_ended_by x) gone vs))
+    | inr held ↦ inr (left_held s gone x vs held)
+  ];
+}

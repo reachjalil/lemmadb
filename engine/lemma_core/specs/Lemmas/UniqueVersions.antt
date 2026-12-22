@@ -1,0 +1,334 @@
+-- When two versions with one key may both be stored, and what the code's checks say about that.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.lemma_index.specs use has, put, same
+from Rattle.lemma_index.specs.Lemmas.Order use is_same
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, put_has
+from Rattle.lemma_mvcc.specs use Later, has as has_id, state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use changed_at, ended
+from Rattle.lemma_core.specs.Heap use find, holds_key, ids, key_kept
+from Rattle.lemma_core.specs.Lemmas.Cleaning use left
+from Rattle.lemma_core.specs.Lemmas.Finding use ids_with_has, same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, Test, last, live
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use absent, found_there, versions_of
+from Rattle.lemma_core.specs.Table use
+    Covered, RecordsIn, Tree, VersionsIn, all_allow, counts, fill_unique, fill_unique_versions, has_null, ids_allow, ids_with, is_none, is_own,
+    key_allows, key_of, or_else, project, record_holds, same_bytes, unique_allows, versions_at
+from Rattle.lemma_core.types use Free, Keyed, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What is in a list
+
+mod _ {A : Type 0} where
+  abbrev pub Among : A → List A → Type 0
+  Among _ [] = ⊥
+  Among x (y ∷ rest) = (y ≡ x) ⊎ Among x rest
+
+  pub among_at : (x : A) (xs : List A) (i : ℕ) → get_elem? xs i ≡ some x → Among x xs
+  among_at x [] _ is = absurd cc
+  among_at x (y ∷ rest) zero is = inl (cc only is)
+  among_at x (_ ∷ rest) (suc i) is = inr (among_at x rest i is)
+
+  pub among_append : (x : A) (xs ys : List A) → Among x (xs ++ ys) → Among x xs ⊎ Among x ys
+  among_append x [] ys is = inr is
+  among_append x (_ ∷ rest) ys (inl is) = inl (inl is)
+  among_append x (_ ∷ rest) ys (inr is) = elim (among_append x rest ys is) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+  pub among_changed : (x : A) (xs : List A) (i : ℕ) (change : A → A) → Among x (changed_at i change xs)
+      → Among x xs ⊎ ((y : A) × (get_elem? xs i ≡ some y) × (change y ≡ x))
+  among_changed x [] _ _ is = absurd is
+  among_changed x (y ∷ rest) zero change (inl is) = inr (y, refl, is)
+  among_changed x (_ ∷ rest) zero change (inr is) = inl (inr is)
+  among_changed x (_ ∷ rest) (suc i) change (inl is) = inl (inl is)
+  among_changed x (_ ∷ rest) (suc i) change (inr is) = elim (among_changed x rest i change is) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+pub among_left : (v : Version) (gone : Test) (vs : List Version) → Among v (left gone vs) → Among v vs
+among_left v gone [] is = is
+among_left v gone (w ∷ rest) is = by_bool (gone w)
+    (λ yes_. inr (among_left v gone rest (rw yes_ at is)))
+    (λ not_. elim (the_first (rw not_ at is)) [ inl a ↦ inl a | inr b ↦ inr (among_left v gone rest b) ])
+  where
+    the_first : Among v (w ∷ left gone rest) → (w ≡ v) ⊎ Among v (left gone rest)
+    the_first is = is
+
+-- The row that `last` gives is a version's.
+pub last_among : (p : Test) (vs : List Version) (row : List Value) → last p vs ≡ some row
+    → (v : Version) × Among v vs × (p v ≡ true) × (v.row ≡ row)
+last_among p [] row is = absurd cc
+last_among p (v ∷ rest) row is = go (last p rest) refl is (last_among p rest row)
+  where
+    Found : List Version → Type 0
+    Found vs = (w : Version) × Among w vs × (p w ≡ true) × (w.row ≡ row)
+    go : (after : Option (List Value)) → last p rest ≡ after → last p (v ∷ rest) ≡ some row
+        → (last p rest ≡ some row → Found rest) → Found (v ∷ rest)
+    go none none_ is _ = by_bool (p v)
+        (λ yes_. (v, inl refl, yes_, cc only (rw (none_, yes_) at is)))
+        (λ not_. absurd (cc only (rw (none_, not_) at is)))
+    go (some other) there is again =
+        let (w, among, yes_, row_is) = again (there ∙ cc only (rw there at is)) in
+        (w, inr among, yes_, row_is)
+
+-- ---- Two versions of different rows
+
+-- It was never committed, or its delete was.
+abbrev pub Dead : State → Version → Type 0
+Dead s v = (s v.xmin ≡ 2) ⊎ (s v.xmax ≡ 1)
+
+-- One of them is dead, or the transaction that ended one made the other. That one's end settles both.
+abbrev pub Apart : State → Version → Version → Type 0
+Apart s v w = (Dead s v ⊎ Dead s w) ⊎ ((v.xmax ≡ w.xmin) ⊎ (w.xmax ≡ v.xmin))
+
+-- An index on these columns has one key for both, with no NULL in it.
+abbrev pub Clash : (columns : List ℕ) → (a b : List Value) → Type 0
+Clash columns a b = (has_null (project a columns) ≡ false) × (has_null (project b columns) ≡ false) × (key_of columns a ≡ key_of columns b)
+
+pub clash_back : (columns : List ℕ) (a b : List Value) → Clash columns a b → Clash columns b a
+clash_back columns a b (one, two, key) = (two, one, sym key)
+
+pub apart_back : (s : State) (v w : Version) → Apart s v w → Apart s w v
+apart_back s v w (inl (inl a)) = inl (inr a)
+apart_back s v w (inl (inr b)) = inl (inl b)
+apart_back s v w (inr (inl a)) = inr (inr a)
+apart_back s v w (inr (inr b)) = inr (inl b)
+
+dead_later : (status status' : List ℕ) → Later status status' → (v : Version) → Dead (state status) v → Dead (state status') v
+dead_later status status' later v (inl two) = inl (later v.xmin (inr two) ∙ two)
+dead_later status status' later v (inr one) = inr (later v.xmax (inl one) ∙ one)
+
+pub apart_later : (status status' : List ℕ) → Later status status' → (v w : Version) → Apart (state status) v w → Apart (state status') v w
+apart_later status status' later v w (inl (inl a)) = inl (inl (dead_later status status' later v a))
+apart_later status status' later v w (inl (inr b)) = inl (inr (dead_later status status' later w b))
+apart_later _ _ _ _ _ (inr tied) = inr tied
+
+-- No new snapshot sees both.
+pub apart_live : (s : State) (v w : Version) → Apart s v w → live s v ≡ true → live s w ≡ true → ⊥
+apart_live s v w (inl (inl (inl a))) one two = absurd (grind only (a, one))
+apart_live s v w (inl (inl (inr a))) one two = absurd (grind only (a, one))
+apart_live s v w (inl (inr (inl a))) one two = absurd (grind only (a, two))
+apart_live s v w (inl (inr (inr a))) one two = absurd (grind only (a, two))
+apart_live s v w (inr (inl a)) one two = absurd (grind only (ap s a, one, two))
+apart_live s v w (inr (inr a)) one two = absurd (grind only (ap s a, one, two))
+
+-- A delete can take the place of one that was rolled back.
+pub apart_ended : (s : State) (x : ℕ) (v w : Version) → s v.xmax ≡ 2 → Apart s v w → Apart s (ended x v) w
+apart_ended s x v w undone (inl (inl (inl a))) = inl (inl (inl a))
+apart_ended s x v w undone (inl (inl (inr a))) = absurd (omega only (undone, a))
+apart_ended s x v w undone (inl (inr b)) = inl (inr b)
+apart_ended s x v w undone (inr (inl a)) = inl (inr (inl (ap s (sym a) ∙ undone)))
+apart_ended s x v w undone (inr (inr b)) = inr (inr b)
+
+-- ---- What a check lets through
+
+free_first : (one two : Verdict) → or_else one two ≡ Free → (one ≡ Free) × (two ≡ Free)
+free_first Free two is = (refl, is)
+free_first TooLate _ is = absurd (cc only is)
+free_first (Wait _) _ is = absurd (cc only is)
+
+kept_free : (status : List ℕ) (own xmax : ℕ) → key_kept status own xmax ≡ Free → (xmax ≡ own) ⊎ (state status xmax ≡ 1)
+kept_free status own xmax is = by_bool (eqb xmax 0) (λ a. absurd (cc only (rw a at is)))
+    λ a. by_bool (eqb xmax own) (λ b. inl (grind only b))
+      λ b. by_bool (eqb (state status xmax) 2) (λ c. absurd (cc only (rw (a, b, c) at is)))
+        λ c. by_bool (eqb (state status xmax) 1) (λ d. inr (grind only d))
+          λ d. absurd (cc only (rw (a, b, c, d) at is))
+
+-- The version is dead, or it is one that the asking transaction has ended.
+holds_free : (status : List ℕ) (own : ℕ) (w : Version) → holds_key status own w ≡ Free → Dead (state status) w ⊎ (w.xmax ≡ own)
+holds_free status own w is = by_bool (eqb w.xmin own)
+    (λ a. ends (kept_free status own w.xmax (rw a at is)))
+    λ a. by_bool (eqb (state status w.xmin) 2) (λ b. inl (inl (grind only b)))
+      λ b. by_bool (eqb (state status w.xmin) 1) (λ c. ends (kept_free status own w.xmax (rw (a, b, c) at is)))
+        λ c. absurd (cc only (rw (a, b, c) at is))
+  where
+    ends : (w.xmax ≡ own) ⊎ (state status w.xmax ≡ 1) → Dead (state status) w ⊎ (w.xmax ≡ own)
+    ends (inl mine) = inr mine
+    ends (inr one) = inl (inr one)
+
+record_free : (status : List ℕ) (own : ℕ) (vs : List Version) (columns key : List ℕ) (w : Version)
+    → record_holds status own vs columns key ≡ Free → Among w vs → key_of columns w.row ≡ key → holds_key status own w ≡ Free
+record_free _ _ [] _ _ _ _ among _ = absurd among
+record_free status own (v ∷ rest) columns key w is among same =
+    let both = free_first (cond (same_bytes (key_of columns v.row) key) (holds_key status own v) Free)
+          (record_holds status own rest columns key) is in
+    elim among [
+      | inl here ↦
+          let same_key : same_bytes (key_of columns v.row) key ≡ true =
+            (same_bytes_iff (key_of columns v.row) key).1 (ap (λ (v : Version). key_of columns v.row) here ∙ same) in
+          subst (λ v. holds_key status own v ≡ Free) here (rw same_key at both.0)
+      | inr there ↦ record_free status own rest columns key w both.1 there same
+    ]
+
+versions_at_is : (id : ℕ) (records : List Record) → versions_at records (find id (ids records)) ≡ versions_of id records
+versions_at_is id records = go (find id (ids records)) refl
+  where
+    go : (at : Option ℕ) → find id (ids records) ≡ at → versions_at records at ≡ versions_of id records
+    go none is = sym (absent id records is)
+    go (some i) is = (found_there id i records is).2
+
+ids_free : (status : List ℕ) (own : ℕ) (records : List Record) (id : Option ℕ) (columns key others : List ℕ) (b : ℕ)
+    → ids_allow status own records id columns key others ≡ Free → has_id b others ≡ true → is_own id b ≡ false
+    → record_holds status own (versions_of b records) columns key ≡ Free
+ids_free _ _ _ _ _ _ [] _ _ has_ _ = absurd cc
+ids_free status own records id columns key (other ∷ rest) b is has_ not_own =
+    let both = free_first
+          (cond (is_own id other) Free (record_holds status own (versions_at records (find other (ids records))) columns key))
+          (ids_allow status own records id columns key rest) is in
+    by_bool (eqb b other)
+      (λ here.
+        let e : other ≡ b = grind only here in
+        let not_other : is_own id other ≡ false = ap (is_own id) e ∙ not_own in
+        subst (λ other. record_holds status own (versions_of other records) columns key ≡ Free) e
+          (ap (λ vs. record_holds status own vs columns key) (sym (versions_at_is other records)) ∙ rw not_other at both.0))
+      (λ isnt. ids_free status own records id columns key rest b both.1 (grind only (isnt, has_)) not_own)
+
+versions_in : (columns : List ℕ) (tree : Tree) (id : ℕ) (vs : List Version) (w : Version) → VersionsIn columns tree id vs → Among w vs
+    → has (key_of columns w.row, id) tree ≡ true
+versions_in _ _ _ [] _ _ among = absurd among
+versions_in columns tree id (v ∷ rest) w all (inl here) = subst (λ (v : Version). has (key_of columns v.row, id) tree ≡ true) here all.0
+versions_in columns tree id (v ∷ rest) w all (inr there) = versions_in columns tree id rest w all.1 there
+
+records_in : (columns : List ℕ) (tree : Tree) (id : ℕ) (records : List Record) (w : Version) → RecordsIn columns tree records
+    → Among w (versions_of id records) → has (key_of columns w.row, id) tree ≡ true
+records_in _ _ _ [] _ _ among = absurd among
+records_in columns tree id (it ∷ rest) w all among = by_bool (eqb it.id id)
+    (λ is. subst (λ id. has (key_of columns w.row, id) tree ≡ true) (grind only is)
+      (versions_in columns tree it.id it.versions w all.0 (rw is at among)))
+    (λ isnt. records_in columns tree id rest w all.1 (rw isnt at among))
+
+-- What an index promises: its columns, and whether its keys are unique
+abbrev pub Shape : Type 0
+Shape = List ℕ × Bool
+
+abbrev pub shape : Keyed → Shape
+shape it = (it.columns, it.unique)
+
+abbrev pub shapes : Table → List Shape
+shapes table = map shape table.indexes
+
+-- A row that may be stored has its key to itself.
+pub allowed_apart : (status : List ℕ) (own : ℕ) (table : Table) (id : Option ℕ) (row : List Value) → Covered table.records table.indexes
+    → unique_allows status own table id row ≡ Free → (columns : List ℕ) → Among (columns, true) (shapes table)
+    → (b : ℕ) (w : Version) → is_own id b ≡ false → Among w (versions_of b table.records) → Clash columns row w.row
+    → Dead (state status) w ⊎ (w.xmax ≡ own)
+allowed_apart status own table id row covered allows columns unique b w not_own among clash = go table.indexes covered allows unique
+  where
+    key : List ℕ
+    key = key_of columns row
+    go : (indexes : List Keyed) → Covered table.records indexes → all_allow status own table id row indexes ≡ Free
+        → Among (columns, true) (map shape indexes) → Dead (state status) w ⊎ (w.xmax ≡ own)
+    go [] _ _ is = absurd is
+    go (keyed ∷ rest) covered allows (inr there) =
+        go rest covered.1 (free_first _ (all_allow status own table id row rest) allows).1 there
+    go (keyed ∷ rest) covered allows (inl here) =
+        let same : keyed.columns ≡ columns = ap (λ (it : Shape). it.0) here in
+        let unique : keyed.unique ≡ true = ap (λ (it : Shape). it.1) here in
+        let first = (free_first _ (all_allow status own table id row rest) allows).0 in
+        let real : has_null (project row keyed.columns) ≡ false = ap (λ columns. has_null (project row columns)) same ∙ clash.0 in
+        let free : key_allows status own table id keyed.columns keyed.tree (key_of keyed.columns row) ≡ Free = rw (unique, real) at first in
+        let same_key : key_of keyed.columns w.row ≡ key_of keyed.columns row =
+          ap (λ columns. key_of columns w.row) same ∙ sym clash.2 ∙ ap (λ columns. key_of columns row) (sym same) in
+        let listed : has_id b (ids_with keyed.tree (key_of keyed.columns row)) ≡ true =
+          ids_with_has keyed.tree (key_of keyed.columns row) b
+          ∙ ap (λ key. has (key, b) keyed.tree) (sym same_key) ∙ records_in keyed.columns keyed.tree b table.records w covered.0 among in
+        holds_free status own w (record_free status own (versions_of b table.records) keyed.columns (key_of keyed.columns row) w
+          (ids_free status own table.records id keyed.columns (key_of keyed.columns row) _ b free listed not_own) among same_key)
+
+-- ---- What CREATE UNIQUE INDEX checks
+
+none_has : (id : ℕ) (l : List ℕ) → has_id id l ≡ true → is_none l ≡ false
+none_has _ [] is = absurd cc
+none_has _ (_ ∷ _) _ = refl
+
+-- The versions of one row: the tree grows, and it had no key of a version that counts.
+versions_fill : (status columns : List ℕ) (id : ℕ) (vs : List Version) (tree : Tree)
+    → (fill_unique_versions status columns id vs tree).1 ≡ true
+    → ((x : List ℕ × ℕ) → has x tree ≡ true → has x (fill_unique_versions status columns id vs tree).0 ≡ true)
+      × ((v : Version) → Among v vs → counts status columns v ≡ true
+        → (has (key_of columns v.row, id) (fill_unique_versions status columns id vs tree).0 ≡ true)
+          × ((other : ℕ) → has (key_of columns v.row, other) tree ≡ true → ⊥))
+versions_fill _ _ _ [] tree _ = ((λ _ is. is), λ _ among _. absurd among)
+versions_fill status columns id (v ∷ rest) tree goes = by_bool (counts status columns v)
+    (λ yes_. by_bool (is_none (ids_with tree (key_of columns v.row)))
+      (λ free. rw (yes_, free) (
+        let x : List ℕ × ℕ = (key_of columns v.row, id) in
+        let more = versions_fill status columns id rest (put x tree) (rw (yes_, free) at goes) in
+        let still = λ (y : List ℕ × ℕ) (is : has y tree ≡ true). more.0 y (put_has x y tree ∙ rw is (or_true (same y x))) in
+        (still, λ w among counts_. elim among [
+          | inl here ↦ subst (λ (v : Version). (has (key_of columns v.row, id) (fill_unique_versions status columns id rest (put x tree)).0 ≡ true)
+                × ((other : ℕ) → has (key_of columns v.row, other) tree ≡ true → ⊥)) here
+              (more.0 x (put_has x x tree ∙ rw (is_same x x refl) refl),
+                λ other is. absurd (cc only (free, none_has other (ids_with tree (key_of columns v.row))
+                  (ids_with_has tree (key_of columns v.row) other ∙ is))))
+          | inr there ↦ let its = more.1 w there counts_ in
+              (its.0, λ other is. its.1 other (put_has x (key_of columns w.row, other) tree ∙ rw is (or_true (same (key_of columns w.row, other) x))))
+        ])))
+      (λ taken. absurd (cc only (rw (yes_, taken) at goes))))
+    (λ no_. rw no_ (
+      let more = versions_fill status columns id rest tree (rw no_ at goes) in
+      (more.0, λ w among counts_. elim among [
+        | inl here ↦ absurd (cc only (no_, ap (counts status columns) here, counts_))
+        | inr there ↦ more.1 w there counts_
+      ])))
+  where
+    or_true : (b : Bool) → (b || true) ≡ true
+    or_true true = refl
+    or_true false = refl
+
+fill_steps : (status : List ℕ) (it : Record) (rest : List Record) (columns : List ℕ) (tree : Tree)
+    → (fill_unique status (it ∷ rest) columns tree).1 ≡ true
+    → let first = fill_unique_versions status columns it.id it.versions tree in
+      (first.1 ≡ true) × ((fill_unique status rest columns first.0).1 ≡ true)
+fill_steps status it rest columns tree goes =
+    let first = fill_unique_versions status columns it.id it.versions tree in
+    by_bool first.1 (λ is. (is, rw is at goes)) (λ isnt. absurd (cc only (rw isnt at goes)))
+
+records_fill : (status : List ℕ) (records : List Record) (columns : List ℕ) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
+    → (b : ℕ) (w : Version) → Among w (versions_of b records) → counts status columns w ≡ true
+    → (other : ℕ) → has (key_of columns w.row, other) tree ≡ true → ⊥
+records_fill _ [] _ _ _ _ _ among _ _ _ = absurd among
+records_fill status (it ∷ rest) columns tree goes b w among counts_ other is =
+    let steps = fill_steps status it rest columns tree goes in
+    let first = versions_fill status columns it.id it.versions tree steps.0 in
+    by_bool (eqb it.id b) (λ here. (first.1 w (rw here at among) counts_).1 other is)
+      (λ isnt. records_fill status rest columns _ steps.1 b w (rw isnt at among) counts_ other (first.0 (key_of columns w.row, other) is))
+
+pub fill_apart : (status : List ℕ) (records : List Record) (columns : List ℕ) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
+    → (a b : ℕ) → a ≢ b → (v w : Version) → Among v (versions_of a records) → Among w (versions_of b records)
+    → counts status columns v ≡ true → counts status columns w ≡ true → key_of columns v.row ≡ key_of columns w.row → ⊥
+fill_apart _ [] _ _ _ _ _ _ _ _ among _ _ _ _ = absurd among
+fill_apart status (it ∷ rest) columns tree goes a b differ v w in_a in_b counts_v counts_w same =
+    let steps = fill_steps status it rest columns tree goes in
+    let first = versions_fill status columns it.id it.versions tree steps.0 in
+    let after = (fill_unique_versions status columns it.id it.versions tree).0 in
+    by_bool (eqb it.id a)
+      (λ is_a.
+        let isnt_b : eqb it.id b ≡ false = grind only (is_a, differ) in
+        records_fill status rest columns after steps.1 b w (rw isnt_b at in_b) counts_w it.id
+          (ap (λ key. has (key, it.id) after) (sym same) ∙ (first.1 v (rw is_a at in_a) counts_v).0))
+      (λ isnt_a. by_bool (eqb it.id b)
+        (λ is_b. records_fill status rest columns after steps.1 a v (rw isnt_a at in_a) counts_v it.id
+          (ap (λ key. has (key, it.id) after) same ∙ (first.1 w (rw is_b at in_b) counts_w).0))
+        (λ isnt_b. fill_apart status rest columns after steps.1 a b differ v w (rw isnt_a at in_a) (rw isnt_b at in_b) counts_v counts_w same))
+
+-- With nobody at work on it, a version that isn't dead counts.
+pub dead_or_counts : (status columns : List ℕ) (v : Version) → state status 0 ≡ 2 → ((x : ℕ) → state status x ≤ 2)
+    → state status v.xmin ≢ 0 → state status v.xmax ≢ 0 → has_null (project v.row columns) ≡ false
+    → Dead (state status) v ⊎ (counts status columns v ≡ true)
+dead_or_counts status columns v zeroth known made_ ended_ real = by_bool (eqb (state status v.xmin) 2) (λ a. inl (inl (grind only a)))
+    λ a. by_bool (eqb (state status v.xmax) 1) (λ b. inl (inr (grind only b)))
+      λ b.
+        let c : eqb v.xmin 0 ≡ false = grind only (a, zeroth, ap (state status) {x = v.xmin} {y = 0}) in
+        let d : eqb (state status v.xmin) 1 ≡ true = one_left (state status v.xmin) (known v.xmin) made_ a in
+        let e : eqb (state status v.xmax) 2 ≡ true = two_left (state status v.xmax) (known v.xmax) ended_ b in
+        inr (by_bool (eqb v.xmax 0) (λ f. rw (real, c, a, d, f) refl) (λ f. rw (real, c, a, d, f, e) refl))
+  where
+    one_left : (n : ℕ) → n ≤ 2 → n ≢ 0 → eqb n 2 ≡ false → eqb n 1 ≡ true
+    one_left n most some_ isnt = grind only (most, some_, isnt)
+    two_left : (n : ℕ) → n ≤ 2 → n ≢ 0 → eqb n 1 ≡ false → eqb n 2 ≡ true
+    two_left n most some_ isnt = grind only (most, some_, isnt)

@@ -1,0 +1,348 @@
+-- `ops.rt`: a frame's operations, read at a place that moves on.
+
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.specs use decode_row, of_little_endian
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, turn
+from Rattle.lemma_core.specs.Ops use
+    Read, before_ops, body_of, first_word, first_words, gone_of, index_count, index_of, op_of, ops_from, ops_of,
+    put_id_of, put_of, put_size_of, with_word, words_of
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use
+    drop, drop-drop, drop-take, drop_of_length-le, get_elem?, length, length-append, length-drop, take,
+    take-take
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading a word
+
+mod _ (bytes : List ℕ) where
+  abbrev pub WordIs : Option ℕ → Type 0
+  WordIs word = word ≡ first_word bytes
+
+  word_split : {P : Type 0} → (leb 8 (length bytes) ≡ true → P) → (leb 8 (length bytes) ≡ false → P) → P
+  word_split = by_bool (leb 8 (length bytes))
+
+  pub word_enough : {w : ℕ} → some w ≡ first_word bytes → 8 ≤ length bytes
+  word_enough is = word_split (λ yes. grind only yes) λ isnt. absurd (cc only (rw isnt at is))
+
+  pub word_value : {w : ℕ} → some w ≡ first_word bytes → w ≡ of_little_endian (take 8 bytes)
+  word_value is = word_split (λ yes. cc only (rw yes at is)) λ isnt. absurd (cc only (rw isnt at is))
+
+  pub word_few : none ≡ first_word bytes → length bytes < 8
+  word_few is = word_split (λ yes. absurd (cc only (rw yes at is))) λ isnt. grind only isnt
+
+  mod _ {A : Type 0} (next : ℕ → List ℕ → Option A) where
+    pub word_then : {w : ℕ} → some w ≡ first_word bytes → with_word bytes next ≡ next w (drop 8 bytes)
+    word_then {w} is =
+        let yes : leb 8 (length bytes) ≡ true = grind only (word_enough is) in
+        rw yes (ap (λ w. next w (drop 8 bytes)) (sym (word_value is)))
+
+    pub word_never : length bytes < 8 → with_word bytes next ≡ none
+    word_never few = let isnt : leb 8 (length bytes) ≡ false = grind only few in rw isnt refl
+
+-- ---- `columns_at`
+
+mod _ (bytes : List ℕ) (at count : ℕ) where
+  abbrev pub Columns : List ℕ → ℕ → Type 0
+  Columns columns i =
+      columns ++ words_of (count - i) (drop (at + 8 * i) bytes) ≡ words_of count (drop at bytes)
+
+  pub columns_start : Columns [] 0
+  columns_start =
+      let all : count - 0 ≡ count = omega in
+      let whole : at + 8 * 0 ≡ at = omega in
+      λ j. words_of (all j) (drop (whole j) bytes)
+
+  -- Every word that the loop reads is there.
+  pub column_there : (i : ℕ) → at ≤ length bytes → count ≤ (length bytes - at) / 8 → i < count
+      → at + 8 * i + 8 ≤ length bytes
+  column_there i inside enough more = omega
+
+  pub columns_next : (columns : List ℕ) (i : ℕ) {w : ℕ} → i < count
+      → some w ≡ first_word (drop (at + 8 * i) bytes) → Columns columns i → Columns (columns ++ [ w ]) (i + 1)
+  columns_next columns i {w} more read is =
+      let one : count - i ≡ suc (count - (i + 1)) = omega in
+      let place : at + 8 * i + 8 ≡ at + 8 * (i + 1) = omega in
+      let here = drop (at + 8 * i) bytes in
+      let after : words_of (count - i) here ≡ w ∷ words_of (count - (i + 1)) (drop (at + 8 * (i + 1)) bytes) =
+            ap (λ n. words_of n here) one
+            ∙ (λ j. sym (word_value here read) j
+                ∷ words_of (count - (i + 1)) ((drop-drop 8 (at + 8 * i) bytes ∙ ap (λ n. drop n bytes) place) j)) in
+      append_assoc columns [ w ] (words_of (count - (i + 1)) (drop (at + 8 * (i + 1)) bytes))
+      ∙ ap (λ l. columns ++ l) (sym after) ∙ is
+
+  pub columns_end : (columns : List ℕ) (i : ℕ) → at ≤ length bytes → count ≤ (length bytes - at) / 8
+      → count ≤ i → Columns columns i → some columns ≡ first_words count (drop at bytes)
+  columns_end columns i inside enough past is =
+      let over : count - i ≡ 0 = omega in
+      let fits : leb (8 * count) (length (drop at bytes)) ≡ true =
+            grind only (length-drop at bytes, the_bytes) in
+      rw fits (ap some
+        (sym (ap (λ n. columns ++ words_of n (drop (at + 8 * i) bytes)) over ∙ append-nil columns) ∙ is))
+    where
+      the_bytes : 8 * count ≤ length bytes - at
+      the_bytes = omega
+
+  pub columns_short : at ≤ length bytes → (length bytes - at) / 8 < count
+      → none ≡ first_words count (drop at bytes)
+  columns_short inside few =
+      let isnt : leb (8 * count) (length (drop at bytes)) ≡ false = grind only (length-drop at bytes, the_bytes) in
+      rw isnt refl
+    where
+      the_bytes : length bytes - at < 8 * count
+      the_bytes = omega
+
+-- Words are read from the bytes that hold them, whatever follows.
+words_taken : (count : ℕ) (l : List ℕ) → words_of count (take (8 * count) l) ≡ words_of count l
+words_taken zero _ = refl
+words_taken (suc count) l =
+    let more : 8 * suc count ≡ 8 + 8 * count = omega in
+    let eight : min 8 (8 * suc count) ≡ 8 = grind in
+    let left : 8 * suc count - 8 ≡ 8 * count = omega in
+    (λ j. of_little_endian ((take-take 8 (8 * suc count) l ∙ ap (λ n. take n l) eight) j)
+        ∷ words_of count ((drop-take 8 (8 * suc count) l ∙ ap (λ n. take n (drop 8 l)) left) j))
+    ∙ ap (λ s. of_little_endian (take 8 l) ∷ s) (words_taken count (drop 8 l))
+
+-- ---- `op_at`
+
+-- What it promises
+abbrev pub ReadAt : (bytes : List ℕ) (at : ℕ) → Option (Op × ℕ) → Type 0
+ReadAt bytes at none = op_of (drop at bytes) ≡ none
+ReadAt bytes at (some (op, end)) =
+    (at < end) × (end ≤ length bytes) × (op_of (drop at bytes) ≡ some (op, drop end bytes))
+
+mod _ (bytes : List ℕ) (at : ℕ) where
+  pub read_past : length bytes ≤ at → ReadAt bytes at none
+  read_past past = ap op_of (drop_of_length-le bytes past)
+
+  -- What is left after `more` bytes from place `i`
+  further : (i more : ℕ) → drop more (drop i bytes) ≡ drop (i + more) bytes
+  further i more = drop-drop more i bytes
+
+  there : (i : ℕ) {w : ℕ} → some w ≡ first_word (drop i bytes) → 8 ≤ length bytes - i
+  there i read = omega (word_enough (drop i bytes) read, length-drop i bytes)
+
+  mod _ {tag : ℕ} (tagged : get_elem? bytes at ≡ some tag) where
+    pub read_short : none ≡ first_word (drop (at + 1) bytes) → ReadAt bytes at none
+    read_short few =
+        ap op_of (turn bytes at tagged)
+        ∙ word_never (drop (at + 1) bytes) (body_of tag) (word_few (drop (at + 1) bytes) few)
+
+    mod _ {first : ℕ} (read : some first ≡ first_word (drop (at + 1) bytes)) where
+      -- After the tag and the first word
+      body : op_of (drop at bytes) ≡ body_of tag first (drop (at + 9) bytes)
+      body =
+          let nine : at + 1 + 8 ≡ at + 9 = omega in
+          ap op_of (turn bytes at tagged)
+          ∙ word_then (drop (at + 1) bytes) (body_of tag) read
+          ∙ ap (body_of tag first) (further (at + 1) 8 ∙ ap (λ n. drop n bytes) nine)
+
+      nine_there : at + 9 ≤ length bytes
+      nine_there = omega (there (at + 1) read, at_fits bytes at tagged)
+
+      pub read_other : tag ≢ 1 → tag ≢ 2 → tag ≢ 3 → tag ≢ 4 → ReadAt bytes at none
+      read_other a b c d = body ∙ grind only (a, b, c, d)
+
+      pub read_table : tag ≡ 1 → ReadAt bytes at (some (AddTable first, at + 9))
+      read_table is = (omega, nine_there, body ∙ rw is refl)
+
+      -- The second word of `Put` and `Gone`
+      second : (next : ℕ → List ℕ → Read) {id : ℕ} → some id ≡ first_word (drop (at + 9) bytes)
+          → with_word (drop (at + 9) bytes) next ≡ next id (drop (at + 17) bytes)
+      second next {id} word =
+          let place : at + 9 + 8 ≡ at + 17 = omega in
+          word_then (drop (at + 9) bytes) next word
+          ∙ ap (next id) (further (at + 9) 8 ∙ ap (λ n. drop n bytes) place)
+
+      pub read_gone : tag ≡ 4 → {id : ℕ} → some id ≡ first_word (drop (at + 9) bytes)
+          → ReadAt bytes at (some (Gone first id, at + 17))
+      read_gone is word =
+          (omega, omega (there (at + 9) word, nine_there), body ∙ rw is (second (gone_of first) word))
+
+      pub read_gone_not : tag ≡ 4 → none ≡ first_word (drop (at + 9) bytes) → ReadAt bytes at none
+      read_gone_not is few =
+          body ∙ rw is (word_never (drop (at + 9) bytes) (gone_of first) (word_few (drop (at + 9) bytes) few))
+
+      pub read_put_not : tag ≡ 3 → none ≡ first_word (drop (at + 9) bytes) → ReadAt bytes at none
+      read_put_not is few =
+          body ∙ rw is (word_never (drop (at + 9) bytes) (put_id_of first) (word_few (drop (at + 9) bytes) few))
+
+      mod _ (is : tag ≡ 3) {id : ℕ} (word : some id ≡ first_word (drop (at + 9) bytes)) where
+        sized : op_of (drop at bytes) ≡ with_word (drop (at + 17) bytes) (put_size_of first id)
+        sized = body ∙ rw is (second (put_id_of first) word)
+
+        pub read_size_not : none ≡ first_word (drop (at + 17) bytes) → ReadAt bytes at none
+        read_size_not few =
+            sized ∙ word_never (drop (at + 17) bytes) (put_size_of first id) (word_few (drop (at + 17) bytes) few)
+
+        mod _ {size : ℕ} (long : some size ≡ first_word (drop (at + 17) bytes)) where
+          rows : op_of (drop at bytes) ≡ put_size_of first id size (drop (at + 25) bytes)
+          rows =
+              let place : at + 17 + 8 ≡ at + 25 = omega in
+              sized ∙ word_then (drop (at + 17) bytes) (put_size_of first id) long
+              ∙ ap (put_size_of first id size) (further (at + 17) 8 ∙ ap (λ n. drop n bytes) place)
+
+          -- So `bytes.len() - start` is not negative.
+          pub row_starts : at + 25 ≤ length bytes
+          row_starts = omega (there (at + 17) long, there (at + 9) word, nine_there)
+
+          pub read_row_short : length bytes - (at + 25) < size → ReadAt bytes at none
+          read_row_short few =
+              let isnt : leb size (length (drop (at + 25) bytes)) ≡ false =
+                    grind only (few, length-drop (at + 25) bytes) in
+              rows ∙ rw isnt refl
+
+          pub read_row : (answer : Option (List Value)) → size ≤ length bytes - (at + 25)
+              → answer ≡ decode_row (take size (drop (at + 25) bytes))
+              → ReadAt bytes at (elim answer [
+                | none ↦ none
+                | some row ↦ some (Put first id row, at + 25 + size)
+              ])
+          read_row answer enough decoded = go answer (rows ∙ rw (fits, sym decoded) refl)
+            where
+              fits : leb size (length (drop (at + 25) bytes)) ≡ true
+              fits = grind only (enough, length-drop (at + 25) bytes)
+
+              go : (answer : Option (List Value))
+                  → op_of (drop at bytes) ≡ put_of first id answer (drop size (drop (at + 25) bytes))
+                  → ReadAt bytes at (elim answer [
+                    | none ↦ none
+                    | some row ↦ some (Put first id row, at + 25 + size)
+                  ])
+              go none is = is
+              go (some row) is =
+                  (omega, omega (enough, row_starts),
+                    is ∙ ap (λ l. some (Put first id row, l)) (further (at + 25) size))
+
+      mod _ (is : tag ≡ 2) where
+        indexed : op_of (drop at bytes) ≡ index_of first (drop (at + 9) bytes)
+        indexed = body ∙ rw is refl
+
+        pub read_index_short : length bytes - at < 18 → ReadAt bytes at none
+        read_index_short few = indexed ∙ go (drop (at + 9) bytes) (omega (length-drop (at + 9) bytes))
+          where
+            go : (l : List ℕ) → length l < 9 → index_of first l ≡ none
+            go [] _ = refl
+            go (unique ∷ l) few = by_bool (leb unique 1)
+                (λ yes. rw yes (word_never l (index_count first unique) omega)) λ isnt. rw isnt refl
+
+        mod _ {unique : ℕ} (flag : get_elem? bytes (at + 9) ≡ some unique) where
+          pub read_index_not : 1 < unique → ReadAt bytes at none
+          read_index_not large =
+              let isnt : leb unique 1 ≡ false = grind only large in
+              indexed ∙ ap (index_of first) (turn bytes (at + 9) flag) ∙ rw isnt refl
+
+          pub read_index : (answer : Option (List ℕ)) {count : ℕ} → unique ≤ 1
+              → some count ≡ first_word (drop (at + 10) bytes)
+              → answer ≡ first_words count (drop (at + 18) bytes)
+              → ReadAt bytes at (elim answer [
+                | none ↦ none
+                | some columns ↦ some (AddIndex first (eqb unique 1) columns, at + 18 + 8 * count)
+              ])
+          read_index answer {count} small word words = go answer words
+            where
+              rest : List ℕ
+              rest = drop (at + 18) bytes
+
+              counted : op_of (drop at bytes) ≡ index_count first unique count rest
+              counted =
+                  let yes : leb unique 1 ≡ true = grind only small in
+                  let ten : at + 9 + 1 ≡ at + 10 = omega in
+                  let place : at + 10 + 8 ≡ at + 18 = omega in
+                  indexed ∙ ap (index_of first) (turn bytes (at + 9) flag) ∙ rw yes
+                    (ap (λ n. with_word (drop n bytes) (index_count first unique)) ten
+                      ∙ word_then (drop (at + 10) bytes) (index_count first unique) word
+                      ∙ ap (index_count first unique count) (further (at + 10) 8 ∙ ap (λ n. drop n bytes) place))
+
+              eighteen : at + 18 ≤ length bytes
+              eighteen = omega (there (at + 10) word, at_fits bytes (at + 9) flag)
+
+              go : (answer : Option (List ℕ)) → answer ≡ first_words count rest
+                  → ReadAt bytes at (elim answer [
+                    | none ↦ none
+                    | some columns ↦ some (AddIndex first (eqb unique 1) columns, at + 18 + 8 * count)
+                  ])
+              go none words = by_bool (leb (8 * count) (length rest))
+                  (λ yes. absurd (cc only (rw yes at words))) λ isnt. counted ∙ rw isnt refl
+              go (some columns) words = by_bool (leb (8 * count) (length rest))
+                  (λ yes.
+                    let all : columns ≡ words_of count rest = cc only (rw yes at words) in
+                    let long : 8 * count ≤ length rest = grind only yes in
+                    ( omega, omega (long, eighteen, length-drop (at + 18) bytes)
+                    , counted ∙ rw yes
+                        (λ j. some (AddIndex first (eqb unique 1) ((words_taken count rest ∙ sym all) j),
+                          further (at + 18) (8 * count) j))))
+                  λ isnt. absurd (cc only (rw isnt at words))
+
+-- ---- `decode_ops`. Each operation has a byte or more, so the spec's count never gives out.
+
+abbrev pub after_ops : List Op → Option (List Op) → Option (List Op)
+after_ops _ none = none
+after_ops done (some rest) = some (done ++ rest)
+
+mod _ (bytes : List ℕ) where
+  abbrev pub Decoding : List Op → ℕ → Type 0
+  Decoding ops at =
+      (at ≤ length bytes) × (length ops ≤ at)
+      × (after_ops ops (ops_from (length bytes - length ops) (drop at bytes)) ≡ ops_of bytes)
+
+  pub decode_start : Decoding [] 0
+  decode_start =
+      let all : length bytes - 0 ≡ length bytes = omega in
+      (omega, omega, ap (λ n. after_ops [] (ops_from n bytes)) all ∙ go (ops_of bytes))
+    where
+      go : (it : Option (List Op)) → after_ops [] it ≡ it
+      go none = refl
+      go (some _) = refl
+
+  -- One turn of the spec, at a list that has a byte
+  one_op : (most : ℕ) (l : List ℕ) → 0 < length l → ops_from (suc most) l ≡ elim (op_of l) [
+      | none ↦ none
+      | some found ↦ before_ops found.0 (ops_from most found.1)
+    ]
+  one_op _ [] some_ = absurd omega
+  one_op _ (_ ∷ _) _ = refl
+
+  mod _ (ops : List Op) (at : ℕ) (more : at < length bytes) (so_far : Decoding ops at) where
+    turned : after_ops ops (elim (op_of (drop at bytes)) [
+        | none ↦ none
+        | some found ↦ before_ops found.0 (ops_from (length bytes - length ops - 1) found.1)
+      ]) ≡ ops_of bytes
+    turned =
+        let one : length bytes - length ops ≡ suc (length bytes - length ops - 1) = omega (so_far.1, more) in
+        let some_ : 0 < length (drop at bytes) = omega (length-drop at bytes, more) in
+        ap (after_ops ops) (sym (ap (λ n. ops_from n (drop at bytes)) one
+          ∙ one_op (length bytes - length ops - 1) (drop at bytes) some_)) ∙ so_far.2
+
+    pub decode_next : (op : Op) (end : ℕ) → ReadAt bytes at (some (op, end)) → Decoding (ops ++ [ op ]) end
+    decode_next op end (further, inside, read) =
+        let long : length (ops ++ [ op ]) ≡ length ops + 1 = length-append ops [ op ] in
+        let count : length bytes - length (ops ++ [ op ]) ≡ length bytes - length ops - 1 = omega long in
+        ( inside, omega (long, so_far.1, further)
+        , ap (λ n. after_ops (ops ++ [ op ]) (ops_from n (drop end bytes))) count
+          ∙ sym (go (ops_from (length bytes - length ops - 1) (drop end bytes)))
+          ∙ (rw read at turned))
+      where
+        go : (it : Option (List Op)) → after_ops ops (before_ops op it) ≡ after_ops (ops ++ [ op ]) it
+        go none = refl
+        go (some rest) = ap some (sym (append_assoc ops [ op ] rest))
+
+    pub decode_stop : ReadAt bytes at none → none ≡ ops_of bytes
+    decode_stop read = rw read at turned
+
+  pub decode_end : (ops : List Op) (at : ℕ) → ¬ (at < length bytes) → Decoding ops at → some ops ≡ ops_of bytes
+  decode_end ops at over (_, _, is) =
+      ap some (sym (append-nil ops))
+      ∙ sym (ap (λ l. after_ops ops (ops_from (length bytes - length ops) l)) (drop_of_length-le bytes omega)
+          ∙ nothing (length bytes - length ops)) ∙ is
+    where
+      nothing : (most : ℕ) → after_ops ops (ops_from most []) ≡ some (ops ++ [])
+      nothing zero = refl
+      nothing (suc _) = refl

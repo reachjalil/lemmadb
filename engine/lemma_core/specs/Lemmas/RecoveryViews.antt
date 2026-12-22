@@ -1,0 +1,167 @@
+-- What a new transaction sees is given by the lookups of the rows, so two databases whose lookups
+-- agree look the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use seen, state, visible
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, fresh_snapshot, row_at, seen_row, seen_rows, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids, newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Test, last, live, or_row
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use above_none, cell, the, versions_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Alike, Good, Row, shown
+from Rattle.lemma_core.specs.Lemmas.Running use Running, state_low
+from Rattle.lemma_core.specs.Sound use table_rows
+from Rattle.lemma_core.types use Db, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A new snapshot sees what is committed.
+
+fresh_sees : (db : Db) → Running db.status db.active → (xid : ℕ)
+    → seen db.status (fresh_snapshot 0 db) xid ≡ eqb (state db.status xid) 1
+fresh_sees db fine xid = by_bool (eqb (state db.status xid) 1)
+    (λ is.
+      let low : xid < length db.status = state_low db.status xid (λ e. grind only (e, is)) in
+      let real : eqb xid 0 ≡ false = grind only (is, fine.first, ap (state db.status) {x = xid} {y = 0}) in
+      grind only (is, low, real, fine.listed xid))
+    (λ isnt. grind only isnt)
+
+last_row : (p : Test) (v : Version) (rest : List Version) (after : Option ℕ) → row_at rest after ≡ last p rest
+    → row_at (v ∷ rest) (newest (p v) after) ≡ last p (v ∷ rest)
+last_row p v rest none is = go (p v) (last p rest) is
+  where
+    go : (here : Bool) (after : Row) → none ≡ after → row_at (v ∷ rest) (newest here none) ≡ or_row after here v.row
+    go true none _ = refl
+    go false none _ = refl
+    go _ (some _) e = absurd (cc only e)
+last_row p v rest (some i) is = ap (λ row. or_row row (p v) v.row) is
+
+seen_last : (db : Db) → Running db.status db.active → (vs : List Version)
+    → row_at vs (seen_version db.status (fresh_snapshot 0 db) vs) ≡ last (live (state db.status)) vs
+seen_last db fine [] = refl
+seen_last db fine (v ∷ rest) =
+    let here : visible db.status (fresh_snapshot 0 db) v.xmin v.xmax ≡ live (state db.status) v =
+      grind only (fresh_sees db fine v.xmin, fresh_sees db fine v.xmax, fine.first, ap (state db.status) {x = v.xmax} {y = 0}) in
+    ap (λ b. row_at (v ∷ rest) (newest b (seen_version db.status (fresh_snapshot 0 db) rest))) here
+    ∙ last_row (live (state db.status)) v rest (seen_version db.status (fresh_snapshot 0 db) rest) (seen_last db fine rest)
+
+-- ---- Rows whose ids rise are given by their lookups.
+
+abbrev pub look : ℕ → Rows → Row
+look _ [] = none
+look id (row ∷ rest) = cond (eqb row.0 id) (some row.1) (look id rest)
+
+abbrev pub numbers : Rows → List ℕ
+numbers rows = map (λ (row : ℕ × List Value). row.0) rows
+
+pub look_above : (id : ℕ) (rows : Rows) → AllAbove id (numbers rows) → look id rows ≡ none
+look_above id [] _ = refl
+look_above id (row ∷ rest) above =
+    let isnt : eqb row.0 id ≡ false = grind only above.0 in rw isnt (look_above id rest above.1)
+
+look_below : (low id : ℕ) (rows : Rows) → low < id → AllAbove id (numbers rows) → look low rows ≡ none
+look_below low id [] _ _ = refl
+look_below low id (row ∷ rest) less above =
+    let isnt : eqb row.0 low ≡ false = grind only (above.0, less) in rw isnt (look_below low id rest less above.1)
+
+pub look_first : (row : ℕ × List Value) (rest : Rows) → look row.0 (row ∷ rest) ≡ some row.1
+look_first row rest = let is : eqb row.0 row.0 ≡ true = grind in rw is refl
+
+missing : (x y : ℕ × List Value) (s t : Rows) → x.0 < y.0 → AllAbove y.0 (numbers t)
+    → look x.0 (x ∷ s) ≡ look x.0 (y ∷ t) → ⊥
+missing x y s t less above same =
+    let isnt : eqb y.0 x.0 ≡ false = grind only less in
+    let gone : look x.0 (y ∷ t) ≡ none = rw isnt (look_below x.0 y.0 t less above) in
+    absurd (cc only (sym (look_first x s) ∙ same ∙ gone))
+
+same_rows : (a b : Rows) → Ascending (numbers a) → Ascending (numbers b) → ((id : ℕ) → look id a ≡ look id b) → a ≡ b
+same_rows [] [] _ _ _ = refl
+same_rows [] (row ∷ rest) _ _ same = absurd (cc only (same row.0 ∙ look_first row rest))
+same_rows (row ∷ rest) [] _ _ same = absurd (cc only (sym (same row.0) ∙ look_first row rest))
+same_rows (x ∷ s) (y ∷ t) rise_a rise_b same = by_bool (eqb x.0 y.0)
+    (λ is.
+      let e : x.0 ≡ y.0 = grind only is in
+      let values : x.1 ≡ y.1 = cc only (sym (look_first x s) ∙ same x.0 ∙ ap (λ id. look id (y ∷ t)) e ∙ look_first y t) in
+      ap₂ (λ row rest. row ∷ rest) (ap₂ (λ (id : ℕ) (row : List Value). (id, row)) e values)
+        (same_rows s t rise_a.1 rise_b.1 λ id. by_bool (eqb x.0 id)
+          (λ here. look_above id s (subst (λ n. AllAbove n (numbers s)) (grind only here) rise_a.0)
+            ∙ sym (look_above id t (subst (λ n. AllAbove n (numbers t)) (grind only (here, e)) rise_b.0)))
+          (λ isnt. let isnt' : eqb y.0 id ≡ false = grind only (isnt, e) in rw (isnt, isnt') at (same id))))
+    (λ isnt. by_bool (ltb x.0 y.0)
+      (λ less. absurd (missing x y s t (grind only less) rise_b.0 (same x.0)))
+      (λ more. absurd (missing y x t s (grind only (isnt, more)) rise_a.0 (sym (same y.0)))))
+
+-- ---- The rows of a table
+
+abbrev pub rows_of : Test → List Record → Rows
+rows_of _ [] = []
+rows_of p (it ∷ rest) = with_id it.id (last p it.versions) (rows_of p rest)
+
+pub seen_rows_of : (db : Db) → Running db.status db.active → (records : List Record)
+    → seen_rows db.status (fresh_snapshot 0 db) records ≡ rows_of (live (state db.status)) records
+seen_rows_of db fine [] = refl
+seen_rows_of db fine (it ∷ rest) = rw (seen_last db fine it.versions, seen_rows_of db fine rest) refl
+
+rows_above : (p : Test) (id : ℕ) (records : List Record) → AllAbove id (ids records) → AllAbove id (numbers (rows_of p records))
+rows_above p id [] _ = tt
+rows_above p id (it ∷ rest) above = go (last p it.versions) (rows_above p id rest above.1)
+  where
+    go : (row : Row) → AllAbove id (numbers (rows_of p rest)) → AllAbove id (numbers (with_id it.id row (rows_of p rest)))
+    go none more = more
+    go (some _) more = (above.0, more)
+
+pub rows_rise : (p : Test) (records : List Record) → Ascending (ids records) → Ascending (numbers (rows_of p records))
+rows_rise p [] _ = tt
+rows_rise p (it ∷ rest) rises = go (last p it.versions) (rows_rise p rest rises.1)
+  where
+    go : (row : Row) → Ascending (numbers (rows_of p rest)) → Ascending (numbers (with_id it.id row (rows_of p rest)))
+    go none more = more
+    go (some _) more = (rows_above p it.id rest rises.0, more)
+
+pub look_row : (p : Test) (id : ℕ) (records : List Record) → Ascending (ids records)
+    → look id (rows_of p records) ≡ last p (versions_of id records)
+look_row p id [] _ = refl
+look_row p id (it ∷ rest) rises = by_bool (eqb it.id id)
+    (λ is.
+      let above : AllAbove id (ids rest) = subst (λ n. AllAbove n (ids rest)) (grind only is) rises.0 in
+      rw is (here (last p it.versions) is above))
+    (λ isnt. rw isnt (elsewhere (last p it.versions) isnt (look_row p id rest rises.1)))
+  where
+    here : (row : Row) → eqb it.id id ≡ true → AllAbove id (ids rest) → look id (with_id it.id row (rows_of p rest)) ≡ row
+    here none _ above = look_above id (rows_of p rest) (rows_above p id rest above)
+    here (some _) is _ = rw is refl
+    elsewhere : (row : Row) → eqb it.id id ≡ false → look id (rows_of p rest) ≡ last p (versions_of id rest)
+        → look id (with_id it.id row (rows_of p rest)) ≡ last p (versions_of id rest)
+    elsewhere none _ more = more
+    elsewhere (some _) isnt more = rw isnt more
+
+-- ---- The whole database
+
+pub same_view : (a b : Db) → Running a.status a.active → Running b.status b.active → Good a.tables → Good b.tables
+    → Alike a.tables b.tables → ((t id : ℕ) → shown (state a.status) a.tables t id ≡ shown (state b.status) b.tables t id)
+    → map (table_rows a) a.tables ≡ map (table_rows b) b.tables
+same_view a b fine_a fine_b good_a good_b alike rows = go a.tables b.tables good_a good_b alike.size alike.widths rows
+  where
+    go : (s t : List Table) → Good s → Good t → length s ≡ length t
+        → ((i : ℕ) → (the s i).columns ≡ (the t i).columns)
+        → ((i id : ℕ) → shown (state a.status) s i id ≡ shown (state b.status) t i id)
+        → map (table_rows a) s ≡ map (table_rows b) t
+    go [] [] _ _ _ _ _ = refl
+    go [] (_ ∷ _) _ _ size _ _ = absurd (omega only size)
+    go (_ ∷ _) [] _ _ size _ _ = absurd (omega only size)
+    go (x ∷ s) (y ∷ t) good_s good_t size widths rows =
+        let p = live (state a.status) in
+        let q = live (state b.status) in
+        let same : rows_of p x.records ≡ rows_of q y.records =
+          same_rows (rows_of p x.records) (rows_of q y.records)
+            (rows_rise p x.records (good_s 0).ascending) (rows_rise q y.records (good_t 0).ascending)
+            λ id. look_row p id x.records (good_s 0).ascending ∙ rows 0 id ∙ sym (look_row q id y.records (good_t 0).ascending) in
+        ap₂ (λ row rest. row ∷ rest)
+          (ap₂ (λ (columns : ℕ) (rows : Rows). (columns, rows)) (widths 0)
+            (seen_rows_of a fine_a x.records ∙ same ∙ sym (seen_rows_of b fine_b y.records)))
+          (go s t (λ i. good_s (suc i)) (λ i. good_t (suc i)) (omega only size) (λ i. widths (suc i)) λ i. rows (suc i))

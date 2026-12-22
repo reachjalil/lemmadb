@@ -1,0 +1,342 @@
+-- How the parts of a call make up its contract: `fail`, `wait`, `writer`, `target` and what reads.
+-- In each lemma `now` is the database after the part before, as that part's contract has it.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, index_scan, is_failed,
+    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, table_at,
+    target, target_at, target_seen, undo, wait, waiting, with_active, with_locks, with_waits, without_waiter,
+    writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use place_fits, seen_fits
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past
+from Rattle.lemma_core.specs.Lemmas.Scanning use rows_through_is
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Table use has_null, ids_with, key_bytes, no_record
+from Rattle.lemma_core.types use
+    Active, BadInput, Blocked, Conflict, Db, Deadlock, Free, Keyed, Missing, NoTransaction, Outcome, TooLate,
+    Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, length-set, set, set-set, set_of_length-le
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Places in the list of transactions
+
+pub active_fits : (xid : ℕ) (active : List Active) (at : ℕ) → active_at xid active ≡ some at → at < length active
+active_fits _ [] _ is = absurd cc
+active_fits xid (mine ∷ rest) at is = split (active_at xid rest) (eqb mine.xid xid) (active_fits xid rest) is
+  where
+    split : (later : Option ℕ) (here : Bool) → ((j : ℕ) → later ≡ some j → j < length rest)
+        → cond here (some 0) (elim later [ none ↦ none | some i ↦ some (suc i) ]) ≡ some at
+        → at < length (mine ∷ rest)
+    split _ true _ is = let first : 0 ≡ at = cc in omega
+    split none false _ is = absurd cc
+    split (some j) false again is = let next : suc j ≡ at = cc in omega (again j refl, next)
+
+-- ---- `snapshot_of`
+
+pub snapshot_none : (at : ℕ) (db : Db) → length db.active ≤ at → fresh_snapshot 0 db ≡ snapshot_of at db
+snapshot_none at db past = rw (at_past db.active at past) refl
+
+abbrev pub copied : Active → Snapshot
+copied mine = record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running }
+
+mod _ (at : ℕ) (db : Db) {mine : Active} (found : get_elem? db.active at ≡ some mine) where
+  pub snapshot_new : mine.repeatable ≡ false → fresh_snapshot mine.xid db ≡ snapshot_of at db
+  snapshot_new again = rw (found, again) refl
+
+  pub snapshot_old : mine.repeatable ≡ true
+      → copied mine ≡ snapshot_of at db
+  snapshot_old kept = rw (found, kept) refl
+
+  -- ---- `fail`
+
+  -- The code writes the two fields one after the other, and `undo` reads the list after that.
+  pub fail_is : (now : Db) (first : Active)
+      → now ≡ undo mine.xid (with_active (set (set db.active at first) at (failed mine)) db) → now ≡ fail at db
+  fail_is now first is =
+      is ∙ ap (λ l. undo mine.xid (with_active l db)) (set-set db.active at first (failed mine)) ∙ rw found refl
+
+pub fail_none : (at : ℕ) (db : Db) → length db.active ≤ at → db ≡ fail at db
+fail_none at db past = rw (at_past db.active at past) refl
+
+-- A status that isn't there isn't written.
+pub status_kept : (status : List ℕ) (xid outcome : ℕ) → length status ≤ xid → status ≡ set status xid outcome
+status_kept status xid outcome past = sym (set_of_length-le status xid outcome past)
+
+pub fail_long : (at : ℕ) (db : Db) → length (fail at db).active ≡ length db.active
+fail_long at db = go (get_elem? db.active at)
+  where
+    go : (it : Option Active) → length (fail_with at it db).active ≡ length db.active
+    go none = refl
+    go (some mine) = length-set db.active at (failed mine)
+
+-- ---- `wait`
+
+mod _ (at xid holder : ℕ) (db now : Db) where
+  pub wait_fails : true ≡ deadlock (waiting xid holder db).waits xid → now ≡ fail at (waiting xid holder db)
+      → (now, Deadlock) ≡ wait at xid holder db
+  wait_fails ends is = ap (λ now. (now, Deadlock)) is ∙ rw (sym ends) refl
+
+  pub wait_blocks : false ≡ deadlock (waiting xid holder db).waits xid
+      → (waiting xid holder db, Blocked holder) ≡ wait at xid holder db
+  wait_blocks ends = rw (sym ends) refl
+
+-- ---- `writer`
+
+mod _ (xid table : ℕ) (db : Db) where
+  pub writer_none : none ≡ active_at xid db.active → (db, Err NoTransaction) ≡ writer xid table db
+  writer_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    pub writer_failed : mine.failed ≡ true → (db, Err NoTransaction) ≡ writer xid table db
+    writer_failed gone = rw (sym place, found, gone) refl
+
+    mod _ (runs : mine.failed ≡ false) where
+      pub writer_past : length db.tables ≤ table → (db, Err BadInput) ≡ writer xid table db
+      writer_past past =
+          let out : leb (length db.tables) table ≡ true = grind only past in
+          rw (sym place, found, runs, out) refl
+
+      mod _ (inside : table < length db.tables) where
+        locking : writer xid table db ≡ lock_table at xid table (with_waits (without_waiter xid db.waits) db)
+        locking =
+            let fits : leb (length db.tables) table ≡ false = grind only inside in
+            rw (sym place, found, runs, fits) refl
+
+        pub writer_locks : none ≡ blocker xid table WRITING db.locks
+            → (with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db), Ok at)
+              ≡ writer xid table db
+        writer_locks free = rw (sym free) refl ∙ sym locking
+
+        -- `wait` gets the locks as `try_lock` leaves them, which is as they were.
+        pub writer_waits : {holder : ℕ} (now : Db) (outcome : Outcome)
+            → some holder ≡ blocker xid table WRITING db.locks
+            → (now, outcome) ≡ wait at xid holder
+                (with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db))
+            → (now, Err outcome) ≡ writer xid table db
+        writer_waits {holder} now outcome held is =
+            let same : tried xid table WRITING db.locks ≡ db.locks =
+                  blocked_keeps xid table WRITING db.locks holder (sym held) in
+            ap (λ (it : Db × Outcome). refused {A = ℕ} it) (is
+              ∙ ap (λ locks. wait at xid holder (with_locks locks (with_waits (without_waiter xid db.waits) db))) same)
+            ∙ rw (sym held) refl ∙ sym locking
+
+-- What a caller of `writer` knows once it gives a place
+pub record Writes (xid table at : ℕ) (now : Db) : Type 0 where
+  pub place : active_at xid now.active ≡ some at
+  pub running : at < length now.active
+  pub inside : table < length now.tables
+
+pub writer_ok : (xid table at : ℕ) (db now : Db) → (now, Ok at) ≡ writer xid table db → Writes xid table at now
+writer_ok xid table at db now is = by_place (active_at xid db.active) refl is
+  where
+    waits_err : (it : Db × Outcome) → (now, Ok at) ≡ refused it → Writes xid table at now
+    waits_err _ is = absurd (cc only (ap (λ (it : Db × Place). it.1) is))
+
+    by_lock : (found : ℕ) (held : Option ℕ) → active_at xid db.active ≡ some found → table < length db.tables
+        → (now, Ok at) ≡ elim held [
+            | none ↦ (with_locks (tried xid table WRITING db.locks)
+                (with_waits (without_waiter xid db.waits) db), Ok found)
+            | some holder ↦ refused (wait found xid holder (with_waits (without_waiter xid db.waits) db))
+          ]
+        → Writes xid table at now
+    by_lock found none place inside is =
+        let state : now ≡ with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db) =
+              ap (λ (it : Db × Place). it.0) is in
+        let same : at ≡ found = cc only (ap (λ (it : Db × Place). it.1) is) in
+        let here : active_at xid db.active ≡ some at = place ∙ ap some (sym same) in
+        subst (Writes xid table at) (sym state)
+          (record { place = here; running = active_fits xid db.active at here; inside = inside })
+    by_lock found (some holder) _ _ is =
+        waits_err (wait found xid holder (with_waits (without_waiter xid db.waits) db)) is
+
+    by_place : (it : Option ℕ) → active_at xid db.active ≡ it → (now, Ok at) ≡ writer_at it xid table db
+        → Writes xid table at now
+    by_place none _ is = absurd (cc only (ap (λ (it : Db × Place). it.1) is))
+    by_place (some found) place is =
+        by_bool (is_failed found db)
+          (λ gone. absurd (cc only (ap (λ (it : Db × Place). it.1) (rw gone at is))))
+          λ runs. by_bool (leb (length db.tables) table)
+            (λ past. absurd (cc only (ap (λ (it : Db × Place). it.1) (rw (runs, past) at is))))
+            λ fits. by_lock found (blocker xid table WRITING db.locks) place (grind only fits) (rw (runs, fits) at is)
+
+-- ---- `target`
+
+mod _ (at xid table id : ℕ) (db : Db) where
+  pub target_none : none ≡ find id (ids (table_at table db).records) → (db, Err Missing) ≡ target at xid table id db
+  target_none is = rw (sym is) refl
+
+  mod _ {place : ℕ} {it : Record} (is : some place ≡ find id (ids (table_at table db).records))
+      (there : get_elem? (table_at table db).records place ≡ some it) where
+    from_row : target at xid table id db
+        ≡ target_seen at xid place it.versions (seen_version db.status (snapshot_of at db) it.versions) db
+    from_row =
+        ap (λ found. target_at at xid (table_at table db).records found db) (sym is)
+        ∙ ap (λ (r : Record). target_seen at xid place r.versions
+            (seen_version db.status (snapshot_of at db) r.versions) db)
+            (at_or (table_at table db).records place no_record there)
+
+    pub target_unseen : none ≡ seen_version db.status (snapshot_of at db) it.versions
+        → (db, Err Missing) ≡ target at xid table id db
+    target_unseen none_seen = rw (sym none_seen) refl ∙ sym from_row
+
+    mod _ {seen : ℕ} {v : Version} (sees : some seen ≡ seen_version db.status (snapshot_of at db) it.versions)
+        (that : get_elem? it.versions seen ≡ some v) where
+      from_version : (verdict : Verdict) → verdict ≡ may_end db.status xid v.xmax
+          → may_target at xid (place, seen) verdict db ≡ target at xid table id db
+      from_version verdict is =
+          ap (λ verdict. may_target at xid (place, seen) verdict db)
+            (is ∙ ap (λ (v : Version). may_end db.status xid v.xmax) (sym (at_or it.versions seen no_version that)))
+          ∙ ap (λ found. target_seen at xid place it.versions found db) sees ∙ sym from_row
+
+      pub target_free : Free ≡ may_end db.status xid v.xmax → (db, Ok (place, seen)) ≡ target at xid table id db
+      target_free = from_version Free
+
+      pub target_waits : {holder : ℕ} (now : Db) (outcome : Outcome) → Wait holder ≡ may_end db.status xid v.xmax
+          → (now, outcome) ≡ wait at xid holder db → (now, Err outcome) ≡ target at xid table id db
+      target_waits {holder} now outcome is waited =
+          ap (λ (it : Db × Outcome). refused {A = Spot} it) waited ∙ from_version (Wait holder) is
+
+      pub target_late : (now : Db) → TooLate ≡ may_end db.status xid v.xmax → now ≡ fail at db
+          → (now, Err Conflict) ≡ target at xid table id db
+      target_late now is gone = ap (λ now. (now, Err Conflict)) gone ∙ from_version TooLate is
+
+-- What a caller of `target` knows once it gives a version
+pub record Targets (table id place seen : ℕ) (db now : Db) : Type 0 where
+  pub same : now ≡ db
+  pub row : get_elem? (ids (table_at table db).records) place ≡ some id
+  pub inside : place < length (table_at table db).records
+  pub there : seen < length (get_or (table_at table db).records place no_record).versions
+
+pub target_ok : (at xid table id place seen : ℕ) (db now : Db)
+    → (now, Ok (place, seen)) ≡ target at xid table id db → Targets table id place seen db now
+target_ok at xid table id place seen db now is =
+    by_row (find id (ids (table_at table db).records)) refl is
+  where
+    never : {outcome : Outcome} (then : Db)
+        → ◌≡◌ {A = Db × Result Spot Outcome} (now, Ok (place, seen)) (then, Err outcome)
+        → Targets table id place seen db now
+    never _ is = absurd (cc only (ap (λ (it : Db × Result Spot Outcome). it.1) is))
+
+    by_verdict : (p s : ℕ) (verdict : Verdict)
+        → find id (ids (table_at table db).records) ≡ some p
+        → seen_version db.status (snapshot_of at db) (get_or (table_at table db).records p no_record).versions ≡ some s
+        → (now, Ok (place, seen)) ≡ may_target at xid (p, s) verdict db
+        → Targets table id place seen db now
+    by_verdict p s Free found sees is =
+        let spot : ◌≡◌ {A = Spot} (place, seen) (p, s) = cc only (ap (λ (it : Db × Result Spot Outcome). it.1) is) in
+        subst (λ (spot : Spot). Targets table id spot.0 spot.1 db now) (sym spot)
+          (record {
+            same = ap (λ (it : Db × Result Spot Outcome). it.0) is;
+            row = find_gives id (ids (table_at table db).records) p found;
+            inside = place_fits id (table_at table db).records p found;
+            there = seen_fits db.status (snapshot_of at db)
+              (get_or (table_at table db).records p no_record).versions s sees
+          })
+    by_verdict p s (Wait holder) _ _ is = never (wait at xid holder db).0 is
+    by_verdict p s TooLate _ _ is = never (fail at db) is
+
+    by_version : (p : ℕ) (it : Option ℕ) → find id (ids (table_at table db).records) ≡ some p
+        → seen_version db.status (snapshot_of at db) (get_or (table_at table db).records p no_record).versions ≡ it
+        → (now, Ok (place, seen)) ≡ target_seen at xid p (get_or (table_at table db).records p no_record).versions it db
+        → Targets table id place seen db now
+    by_version p none _ _ is = never db is
+    by_version p (some s) found sees is =
+        by_verdict p s
+          (may_end db.status xid
+            (get_or (get_or (table_at table db).records p no_record).versions s no_version).xmax) found sees is
+
+    by_row : (it : Option ℕ) → find id (ids (table_at table db).records) ≡ it
+        → (now, Ok (place, seen)) ≡ target_at at xid (table_at table db).records it db
+        → Targets table id place seen db now
+    by_row none _ is = never db is
+    by_row (some p) found is =
+        by_version p
+          (seen_version db.status (snapshot_of at db) (get_or (table_at table db).records p no_record).versions)
+          found refl is
+
+-- ---- `reader`, `scan` and `index_scan`
+
+mod _ (xid table : ℕ) (db : Db) where
+  pub reader_none : none ≡ active_at xid db.active → none ≡ reader xid table db
+  reader_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    pub reader_not : (mine.failed ≡ true) ⊎ (length db.tables ≤ table) → none ≡ reader xid table db
+    reader_not out =
+        let holds : mine.failed || leb (length db.tables) table ≡ true = grind only out in
+        rw (sym place, found, holds) refl
+
+    pub reader_is : mine.failed ≡ false → table < length db.tables → some at ≡ reader xid table db
+    reader_is runs inside =
+        let fails : mine.failed || leb (length db.tables) table ≡ false = grind only (runs, inside) in
+        rw (sym place, found, fails) refl
+
+  -- What a caller of `reader` knows once it gives a place
+  pub reader_ok : (at : ℕ) → some at ≡ reader xid table db → (at < length db.active) × (table < length db.tables)
+  reader_ok at is = go (active_at xid db.active) refl is
+    where
+      go : (it : Option ℕ) → active_at xid db.active ≡ it
+          → some at ≡ elim it [
+              | none ↦ none
+              | some at ↦ cond (is_failed at db || leb (length db.tables) table) none (some at)
+            ]
+          → (at < length db.active) × (table < length db.tables)
+      go none _ is = absurd cc
+      go (some p) place is = by_bool (is_failed p db || leb (length db.tables) table)
+          (λ out. absurd (cc only (rw out at is)))
+          λ goes.
+            let same : at ≡ p = cc only (rw goes at is) in
+            (omega (active_fits xid db.active p place, same), grind only goes)
+
+  pub scan_none : none ≡ reader xid table db → none ≡ scan xid table db
+  scan_none is = rw (sym is) refl
+
+  pub index_none : (index : ℕ) (key : List Value) → none ≡ reader xid table db
+      → none ≡ index_scan xid table index key db
+  index_none index key is = rw (sym is) refl
+
+  mod _ {at : ℕ} (reads : some at ≡ reader xid table db) where
+    pub scan_is : (rows : Rows) → rows ≡ seen_rows db.status (snapshot_of at db) (table_at table db).records
+        → some rows ≡ scan xid table db
+    scan_is rows is = ap some is ∙ rw (sym reads) refl
+
+    mod _ (index : ℕ) (key : List Value) where
+      pub index_past : length (table_at table db).indexes ≤ index → none ≡ index_scan xid table index key db
+      index_past past = rw (sym reads, at_past (table_at table db).indexes index past) refl
+
+      mod _ {keyed : Keyed} (found : get_elem? (table_at table db).indexes index ≡ some keyed) where
+        pub index_other : length keyed.columns ≢ length key → none ≡ index_scan xid table index key db
+        index_other long =
+            let fails : eqb (length keyed.columns) (length key) ≡ false = grind only long in
+            rw (sym reads, found, fails) refl
+
+        mod _ (long : length keyed.columns ≡ length key) where
+          same_long : eqb (length keyed.columns) (length key) ≡ true
+          same_long = grind only long
+
+          pub index_null : true ≡ has_null key → some [] ≡ index_scan xid table index key db
+          index_null null = rw (sym reads, found, same_long, sym null) refl
+
+          pub index_is : (rows : Rows) → Sound (table_at table db) → false ≡ has_null key
+              → rows ≡ rows_found db.status (snapshot_of at db) (table_at table db).records keyed.columns (key_bytes key)
+                  (ids_with keyed.tree (key_bytes key))
+              → some rows ≡ index_scan xid table index key db
+          index_is rows sound full is =
+              ap some (is ∙ sym (rw (sym full) refl)
+                ∙ rows_through_is (table_at table db) sound index keyed found db.status (snapshot_of at db) key)
+              ∙ rw (sym reads, found, same_long) refl

@@ -1,0 +1,95 @@
+-- `compare` is a total order on values, so ORDER BY is a weak order on rows.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌, ◌≤◌
+from Rattle.lemma_exec.specs use ahead, cell
+from Rattle.lemma_exec.specs.Lemmas.Sorting use Order
+from Rattle.lemma_row.specs use cmp_bytes, compare
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+bytes-refl : (a : List ℕ) → cmp_bytes a a ≡ 1
+bytes-refl [] = refl
+bytes-refl (x ∷ xs) = grind (bytes-refl xs)
+
+bytes-flip : (a b : List ℕ) → cmp_bytes b a ≡ 2 - cmp_bytes a b
+bytes-flip [] [] = refl
+bytes-flip [] (_ ∷ _) = refl
+bytes-flip (_ ∷ _) [] = refl
+bytes-flip (x ∷ xs) (y ∷ ys) = grind (bytes-flip xs ys)
+
+bytes-chain : (a b c : List ℕ) → cmp_bytes a b ≡ 0 → cmp_bytes b c ≡ 0 → cmp_bytes a c ≡ 0
+bytes-chain [] [] c p q = q
+bytes-chain [] (_ ∷ _) [] p q = absurd omega
+bytes-chain [] (_ ∷ _) (_ ∷ _) p q = refl
+bytes-chain (_ ∷ _) [] c p q = absurd omega
+bytes-chain (_ ∷ _) (_ ∷ _) [] p q = absurd omega
+bytes-chain (x ∷ xs) (y ∷ ys) (z ∷ zs) p q = grind (bytes-chain xs ys zs)
+
+bytes-level : (a b c : List ℕ) → 1 ≤ cmp_bytes a b → 1 ≤ cmp_bytes b c → 1 ≤ cmp_bytes a c
+bytes-level [] [] c p q = q
+bytes-level [] (_ ∷ _) c p q = absurd omega
+bytes-level (_ ∷ _) [] [] p q = p
+bytes-level (_ ∷ _) [] (_ ∷ _) p q = absurd omega
+bytes-level (_ ∷ _) (_ ∷ _) [] p q = omega
+bytes-level (x ∷ xs) (y ∷ ys) (z ∷ zs) p q = grind (bytes-level xs ys zs)
+
+bytes-same : (a b : List ℕ) → cmp_bytes a b ≡ 1 → a ≡ b
+bytes-same [] [] _ = refl
+bytes-same [] (_ ∷ _) p = absurd omega
+bytes-same (_ ∷ _) [] p = absurd omega
+bytes-same (x ∷ xs) (y ∷ ys) p = grind (bytes-same xs ys)
+
+pub compare-refl : (a : Value) → compare a a ≡ 1
+compare-refl Null = refl
+compare-refl (Flag a) = grind
+compare-refl (Int a) = grind
+compare-refl (Text a) = bytes-refl a
+
+pub compare-flip : (a b : Value) → compare b a ≡ 2 - compare a b
+compare-flip (Text a) (Text b) = bytes-flip a b
+compare-flip a b = grind
+
+pub compare-le : (a b : Value) → compare a b ≤ 2
+compare-le a b = grind (compare-flip b a)
+
+pub compare-chain : (a b c : Value) → compare a b ≡ 0 → compare b c ≡ 0 → compare a c ≡ 0
+compare-chain (Text a) (Text b) (Text c) p q = bytes-chain a b c p q
+compare-chain a b c p q = grind
+
+pub compare-level : (a b c : Value) → 1 ≤ compare a b → 1 ≤ compare b c → 1 ≤ compare a c
+compare-level (Text a) (Text b) (Text c) p q = bytes-level a b c p q
+compare-level a b c p q = grind
+
+-- Values that compare as equal are the same value.
+pub compare-same : (a b : Value) → compare a b ≡ 1 → a ≡ b
+compare-same (Text a) (Text b) p = ap Text (bytes-same a b p)
+compare-same (Int (pos m)) (Int (pos n)) p = grind
+compare-same (Int (pos m)) (Int (negsuc n)) p = grind
+compare-same (Int (negsuc m)) (Int (pos n)) p = grind
+compare-same (Int (negsuc m)) (Int (negsuc n)) p = grind
+compare-same a b p = grind
+
+mod _ (desc : Bool) where
+  goes : Value → Value → Bool
+  goes a b = eqb (compare a b) (cond desc 2 0)
+
+  goes-chain : (a b c : Value) → goes a b ≡ true → goes b c ≡ true → goes a c ≡ true
+  unfolding goes
+  goes-chain a b c = grind (compare-chain a b c, compare-chain c b a, compare-flip a b, compare-flip b c, compare-flip a c,
+      compare-le a b, compare-le b c, compare-le a c)
+
+  goes-level : (a b c : Value) → goes a b ≡ false → goes b c ≡ false → goes a c ≡ false
+  unfolding goes
+  goes-level a b c = grind (compare-level a b c, compare-level c b a, compare-flip a b, compare-flip b c, compare-flip a c,
+      compare-le a b, compare-le b c, compare-le a c)
+
+pub rows-ordered : (column : ℕ) (desc : Bool) → Order (ahead column desc)
+unfolding goes
+rows-ordered column desc = record {
+  apart = λ a. grind (compare-refl (cell column a));
+  chain = λ a b c. goes-chain desc (cell column a) (cell column b) (cell column c);
+  level = λ a b c. goes-level desc (cell column a) (cell column b) (cell column c);
+}

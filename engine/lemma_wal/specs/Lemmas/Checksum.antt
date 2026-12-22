@@ -1,0 +1,273 @@
+-- One table step is eight bit steps, and no change to one byte goes unseen.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.lemma_wal.specs use
+    ONES, POLY, bits_of, crc32c, crc_from, divide, divide_bit, low_bits, shift, shifts, table_step
+from native.Bits use
+    bit_not_of_lt, bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-two-pow-sub-one, bit_xor-zero,
+    bit_xor_assoc, bit_xor_cancel_left, bit_xor_cancel_right, bit_xor_comm, bit_xor_self,
+    bit_xor_step, mul-two-pow-bit_xor, two-pow-lt-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt, mul_assoc, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The spec gives the published values: "123456789", and those of RFC 3720, B.4
+
+check_digits : crc32c [ 49, 50, 51, 52, 53, 54, 55, 56, 57 ] ≡ 0xE3069283
+check_digits = refl
+
+rfc_zeros : crc32c [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0 ] ≡ 0x8A9136AA
+rfc_zeros = refl
+
+rfc_rising : crc32c [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+      22, 23, 24, 25, 26, 27, 28, 29, 30, 31 ] ≡ 0x46DD794E
+rfc_rising = refl
+
+-- ---- One bit
+
+xor_half : (a b : ℕ) → bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2)
+xor_half a b = omega (bit_xor_step a b)
+
+xor_parity : (a b : ℕ) → bit_xor a b % 2 ≡ (a + b) % 2
+xor_parity a b = omega (bit_xor_step a b)
+
+xor_right_comm : (a b c : ℕ) → bit_xor (bit_xor a b) c ≡ bit_xor (bit_xor a c) b
+xor_right_comm a b c =
+    bit_xor_assoc a b c ∙ ap (bit_xor a) (bit_xor_comm b c) ∙ sym (bit_xor_assoc a c b)
+
+-- The state after a step, with the test as a variable.
+abbrev stepped : Bool → ℕ → ℕ
+stepped odd half = cond odd (bit_xor half POLY) half
+
+-- What is above the bit can be added after the step.
+later_bits : (odd : Bool) (half high : ℕ)
+    → stepped odd (bit_xor half high) ≡ bit_xor (stepped odd half) high
+later_bits true half high = xor_right_comm half high POLY
+later_bits false half high = refl
+
+split_byte : (c byte : ℕ) → shift (bit_xor c byte) ≡ bit_xor (divide_bit c (byte % 2)) (byte / 2)
+split_byte c byte =
+    let parity : bit_xor c byte % 2 ≡ (c + byte % 2) % 2 = omega (xor_parity c byte) in
+    ap₂ (λ p half. stepped (eqb p 1) half) parity (xor_half c byte)
+    ∙ later_bits (eqb ((c + byte % 2) % 2) 1) (c / 2) (byte / 2)
+
+-- Feeding a number's bits one at a time is adding it all at once, and then shifting.
+pub bits_at_once : (count c n : ℕ) → n < 2 ^ count → divide c (low_bits count n) ≡ shifts count (bit_xor c n)
+bits_at_once zero c n small =
+    let none : n ≡ 0 = omega in sym (ap (bit_xor c) none ∙ bit_xor-zero c)
+bits_at_once (suc count) c n small =
+    bits_at_once count (divide_bit c (n % 2)) (n / 2) (omega (pow-suc 2 count))
+    ∙ ap (shifts count) (sym (split_byte c n))
+
+-- ---- Bytes
+
+pub divide-append : (c : ℕ) (xs ys : List ℕ) → divide c (xs ++ ys) ≡ divide (divide c xs) ys
+divide-append c [] ys = refl
+divide-append c (x ∷ xs) ys = divide-append (divide_bit c x) xs ys
+
+bits_of-append : (xs ys : List ℕ) → bits_of (xs ++ ys) ≡ bits_of xs ++ bits_of ys
+bits_of-append [] ys = refl
+bits_of-append (x ∷ xs) ys =
+    ap (λ bits. low_bits 8 x ++ bits) (bits_of-append xs ys)
+    ∙ sym (append_assoc (low_bits 8 x) (bits_of xs) (bits_of ys))
+
+-- A checksum can be taken in parts.
+pub crc-append : (c : ℕ) (xs ys : List ℕ) → crc_from c (xs ++ ys) ≡ crc_from (crc_from c xs) ys
+crc-append c xs ys = ap (divide c) (bits_of-append xs ys) ∙ divide-append c (bits_of xs) (bits_of ys)
+
+-- The plain loop: add the byte, then shift eight times.
+pub byte_by_bits : (c byte : ℕ) (rest : List ℕ) → byte < 256
+    → crc_from c (byte ∷ rest) ≡ crc_from (shifts 8 (bit_xor c byte)) rest
+byte_by_bits c byte rest small =
+    divide-append c (low_bits 8 byte) (bits_of rest)
+    ∙ ap (λ state. divide state (bits_of rest)) (bits_at_once 8 c byte small)
+
+-- ---- The table
+
+-- The two parities decide which of the three steps subtract the polynomial.
+both : (p q x y : ℕ) → p < 2 → q < 2
+    → stepped (eqb ((p + q) % 2) 1) (bit_xor x y) ≡ bit_xor (stepped (eqb p 1) x) (stepped (eqb q 1) y)
+both zero zero x y _ _ = refl
+both zero (suc zero) x y _ _ = bit_xor_assoc x y POLY
+both (suc zero) zero x y _ _ = xor_right_comm x y POLY
+both (suc zero) (suc zero) x y _ _ =
+    sym (sym (bit_xor_assoc (bit_xor x POLY) y POLY)
+      ∙ ap (λ z. bit_xor z POLY) (xor_right_comm x POLY y)
+      ∙ bit_xor_cancel_right (bit_xor x y) POLY)
+both (suc (suc p)) q x y small _ = absurd omega
+both zero (suc (suc q)) x y _ small = absurd omega
+both (suc zero) (suc (suc q)) x y _ small = absurd omega
+
+shift_linear : (a b : ℕ) → shift (bit_xor a b) ≡ bit_xor (shift a) (shift b)
+shift_linear a b =
+    let parity : bit_xor a b % 2 ≡ (a % 2 + b % 2) % 2 = omega (xor_parity a b) in
+    ap₂ (λ p half. stepped (eqb p 1) half) parity (xor_half a b)
+    ∙ both (a % 2) (b % 2) (a / 2) (b / 2) omega omega
+
+pub shifts_linear : (count a b : ℕ)
+    → shifts count (bit_xor a b) ≡ bit_xor (shifts count a) (shifts count b)
+shifts_linear zero a b = refl
+shifts_linear (suc count) a b =
+    ap (shifts count) (shift_linear a b) ∙ shifts_linear count (shift a) (shift b)
+
+even : (n half : ℕ) → n ≡ half * 2 → shift n ≡ half
+even n half is =
+    let parity : n % 2 ≡ 0 = omega in
+    let halved : n / 2 ≡ half = omega in
+    ap₂ (λ p h. stepped (eqb p 1) h) parity halved
+
+doubled : (n count : ℕ) → n * 2 ^ suc count ≡ n * 2 ^ count * 2
+doubled n count = ap (λ power. n * power) (pow-suc 2 count) ∙ sym (mul_assoc n (2 ^ count) 2)
+
+-- Bits that are 0 only move.
+shifts_past : (count high : ℕ) → shifts count (high * 2 ^ count) ≡ high
+shifts_past zero high = omega
+shifts_past (suc count) high =
+    ap (shifts count) (even (high * 2 ^ suc count) (high * 2 ^ count) (doubled high count))
+    ∙ shifts_past count high
+
+-- Eight bit steps are one look at the table, for the low byte, and one move of the other bits.
+pub eight_steps : (x : ℕ) → shifts 8 x ≡ bit_xor (shifts 8 (x % 256)) (x / 256)
+eight_steps x =
+    let parts : x ≡ bit_xor (x / 256 * 256) (x % 256) =
+      omega (mul-two-pow-bit_xor 8 (x / 256) (x % 256) omega) in
+    ap (shifts 8) parts
+    ∙ shifts_linear 8 (x / 256 * 256) (x % 256)
+    ∙ ap (λ moved. bit_xor moved (shifts 8 (x % 256))) (shifts_past 8 (x / 256))
+    ∙ bit_xor_comm (x / 256) (shifts 8 (x % 256))
+
+pub table_is_eight_steps : (c byte : ℕ) → byte < 256 → table_step c byte ≡ shifts 8 (bit_xor c byte)
+table_is_eight_steps c byte small =
+    let high : bit_xor c byte / 256 ≡ c / 256 =
+      bit_xor-div-two-pow 8 c byte
+      ∙ ap (bit_xor (c / 256)) {x = byte / 256} {y = 0} omega
+      ∙ bit_xor-zero (c / 256) in
+    sym (eight_steps (bit_xor c byte) ∙ ap (bit_xor (shifts 8 (bit_xor c byte % 256))) high)
+
+-- One turn of the fast loop.
+pub byte_by_table : (c byte : ℕ) (rest : List ℕ) → byte < 256
+    → crc_from (table_step c byte) rest ≡ crc_from c (byte ∷ rest)
+byte_by_table c byte rest small =
+    ap (λ state. crc_from state rest) (table_is_eight_steps c byte small)
+    ∙ sym (byte_by_bits c byte rest small)
+
+-- ---- Changes that can't go unseen
+--
+-- The highest bit of POLY is set, so a step loses nothing, and no two states of 32 bits meet.
+
+bounded_step : (c bit : ℕ) → c < 2 ^ 32 → divide_bit c bit < 2 ^ 32
+bounded_step c bit small = go (eqb ((c + bit) % 2) 1)
+  where
+    go : (odd : Bool) → stepped odd (c / 2) < 2 ^ 32
+    go true = bit_xor-lt-two-pow 32 (c / 2) POLY omega omega
+    go false = omega
+
+pub bounded : (c : ℕ) (bits : List ℕ) → c < 2 ^ 32 → divide c bits < 2 ^ 32
+bounded c [] small = small
+bounded c (bit ∷ bits) small = bounded (divide_bit c bit) bits (bounded_step c bit small)
+
+apart : (x y : ℕ) → x < 2 ^ 31 → y < 2 ^ 31 → bit_xor x POLY ≢ y
+apart x y small_x small_y is =
+    let back : POLY ≡ bit_xor x y = sym (ap (bit_xor x) (sym is) ∙ bit_xor_cancel_left x POLY) in
+    let small : bit_xor x y < 2 ^ 31 = bit_xor-lt-two-pow 31 x y small_x small_y in
+    absurd (omega (back, small))
+
+meet : (p q x y : ℕ) → p < 2 → q < 2 → x < 2 ^ 31 → y < 2 ^ 31
+    → stepped (eqb p 1) x ≡ stepped (eqb q 1) y → (p ≡ q) × (x ≡ y)
+meet zero zero x y _ _ _ _ is = (refl, is)
+meet zero (suc zero) x y _ _ small_x small_y is = absurd (apart y x small_y small_x (sym is))
+meet (suc zero) zero x y _ _ small_x small_y is = absurd (apart x y small_x small_y is)
+meet (suc zero) (suc zero) x y _ _ _ _ is =
+    (refl, sym (bit_xor_cancel_right x POLY) ∙ ap (λ z. bit_xor z POLY) is ∙ bit_xor_cancel_right y POLY)
+meet (suc (suc p)) q x y small _ _ _ _ = absurd omega
+meet zero (suc (suc q)) x y _ small _ _ _ = absurd omega
+meet (suc zero) (suc (suc q)) x y _ small _ _ _ = absurd omega
+
+step_keeps_apart : (a b bit : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → divide_bit a bit ≡ divide_bit b bit → a ≡ b
+step_keeps_apart a b bit small_a small_b is =
+    let found = meet ((a + bit) % 2) ((b + bit) % 2) (a / 2) (b / 2) omega omega omega omega is in
+    omega (found.0, found.1)
+
+-- What follows never hides a difference.
+pub divide_keeps_apart : (a b : ℕ) (bits : List ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → divide a bits ≡ divide b bits → a ≡ b
+divide_keeps_apart a b [] _ _ is = is
+divide_keeps_apart a b (bit ∷ bits) small_a small_b is =
+    step_keeps_apart a b bit small_a small_b
+      (divide_keeps_apart (divide_bit a bit) (divide_bit b bit) bits (bounded_step a bit small_a)
+        (bounded_step b bit small_b) is)
+
+either_bounded : (odd : Bool) (c : ℕ) → c < 2 ^ 32 → stepped odd (c / 2) < 2 ^ 32
+either_bounded true c small = bit_xor-lt-two-pow 32 (c / 2) POLY omega omega
+either_bounded false c small = omega
+
+pub shifts_bounded : (count c : ℕ) → c < 2 ^ 32 → shifts count c < 2 ^ 32
+shifts_bounded zero c small = small
+shifts_bounded (suc count) c small =
+    shifts_bounded count (shift c) (either_bounded (eqb (c % 2) 1) c small)
+
+shifts_keep_apart : (count a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 → shifts count a ≡ shifts count b → a ≡ b
+shifts_keep_apart zero a b _ _ is = is
+shifts_keep_apart (suc count) a b small_a small_b is =
+    let same = shifts_keep_apart count (shift a) (shift b) (either_bounded (eqb (a % 2) 1) a small_a)
+          (either_bounded (eqb (b % 2) 1) b small_b) is in
+    let found = meet (a % 2) (b % 2) (a / 2) (b / 2) omega omega omega omega same in
+    omega (found.0, found.1)
+
+-- If one byte differs, and nothing else does, the remainders differ.
+pub one_byte : (c x y : ℕ) (front back : List ℕ) → c < 2 ^ 32 → x < 256 → y < 256
+    → crc_from c (front ++ x ∷ back) ≡ crc_from c (front ++ y ∷ back) → x ≡ y
+one_byte c x y front back small small_x small_y is =
+    let start = crc_from c front in
+    let small_start : start < 2 ^ 32 = bounded c (bits_of front) small in
+    let after_x : bit_xor start x < 2 ^ 32 = bit_xor-lt-two-pow 32 start x small_start omega in
+    let after_y : bit_xor start y < 2 ^ 32 = bit_xor-lt-two-pow 32 start y small_start omega in
+    let is_x = crc-append c front (x ∷ back) ∙ byte_by_bits start x back small_x in
+    let is_y = crc-append c front (y ∷ back) ∙ byte_by_bits start y back small_y in
+    let same = divide_keeps_apart (shifts 8 (bit_xor start x)) (shifts 8 (bit_xor start y))
+          (bits_of back) (shifts_bounded 8 (bit_xor start x) after_x)
+          (shifts_bounded 8 (bit_xor start y) after_y) (sym is_x ∙ is ∙ is_y) in
+    let added = shifts_keep_apart 8 (bit_xor start x) (bit_xor start y) after_x after_y same in
+    sym (bit_xor_cancel_left start x) ∙ ap (bit_xor start) added ∙ bit_xor_cancel_left start y
+
+pub crc_bounded : (bytes : List ℕ) → crc_from ONES bytes < 2 ^ 32
+crc_bounded bytes = bounded ONES (bits_of bytes) omega
+
+pub crc_small : (bytes : List ℕ) → crc32c bytes < 2 ^ 32
+crc_small bytes = bit_xor-lt-two-pow 32 (crc_from ONES bytes) ONES (crc_bounded bytes) omega
+
+-- So one changed byte changes the checksum. One flipped bit is a case of this.
+pub changed_byte : (x y : ℕ) (front back : List ℕ) → x < 256 → y < 256
+    → crc32c (front ++ x ∷ back) ≡ crc32c (front ++ y ∷ back) → x ≡ y
+changed_byte x y front back small_x small_y is = one_byte ONES x y front back omega small_x small_y
+    (sym (bit_xor_cancel_right (crc_from ONES (front ++ x ∷ back)) ONES)
+      ∙ ap (λ z. bit_xor z ONES) is
+      ∙ bit_xor_cancel_right (crc_from ONES (front ++ y ∷ back)) ONES)
+
+pub flipped_bit : (x place : ℕ) (front back : List ℕ) → x < 256 → place < 8
+    → crc32c (front ++ bit_xor x (2 ^ place) ∷ back) ≢ crc32c (front ++ x ∷ back)
+flipped_bit x place front back small low is =
+    let bit : 2 ^ place < 2 ^ 8 = two-pow-lt-two-pow place 8 low in
+    let same = changed_byte (bit_xor x (2 ^ place)) x front back
+          (bit_xor-lt-two-pow 8 x (2 ^ place) small bit) small is in
+    let none : 2 ^ place ≡ 0 =
+      sym (bit_xor_cancel_left x (2 ^ place)) ∙ ap (bit_xor x) same ∙ bit_xor_self x in
+    absurd (omega (none, two-pow-pos place))
+
+-- ---- What the code's operators give
+
+pub complement : (c : ℕ) → c < 2 ^ 32 → bit_xor c ONES ≡ 2 ^ 32 - 1 - c
+complement c small =
+    ap (λ n. bit_xor n ONES) (sym (mod-eq_of_lt small))
+    ∙ bit_xor-two-pow-sub-one 32 c
+    ∙ bit_not_of_lt 32 c small
+
+-- The loop that makes one entry of the table, from its measure to 0.
+pub one_shift_less : (left c : ℕ) → 0 < left → shifts (left - 1) (shift c) ≡ shifts left c
+one_shift_less zero c more = absurd omega
+one_shift_less (suc left) c more = ap (λ count. shifts count (shift c)) {x = suc left - 1} {y = left} omega

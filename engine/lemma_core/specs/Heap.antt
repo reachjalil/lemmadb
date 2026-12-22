@@ -1,0 +1,79 @@
+-- Rows, their versions, and what stands between a transaction and a change.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_core.types use
+    Free, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Finding a row. Every id is there once, and they rise.
+
+abbrev pub ids : List Record → List ℕ
+ids records = map (λ (it : Record). it.id) records
+
+abbrev pub AllAbove : ℕ → List ℕ → Type 0
+AllAbove _ [] = Unit {0}
+AllAbove n (id ∷ rest) = (n < id) × AllAbove n rest
+
+abbrev pub AllBelow : ℕ → List ℕ → Type 0
+AllBelow _ [] = Unit {0}
+AllBelow n (id ∷ rest) = (id < n) × AllBelow n rest
+
+abbrev pub Ascending : List ℕ → Type 0
+Ascending [] = Unit {0}
+Ascending (id ∷ rest) = AllAbove id rest × Ascending rest
+
+-- How many come before the first that is at least `id`
+abbrev pub position : ℕ → List ℕ → ℕ
+position _ [] = 0
+position id (first ∷ rest) = cond (ltb first id) (suc (position id rest)) 0
+
+abbrev pub later : Option ℕ → Option ℕ
+later none = none
+later (some i) = some (suc i)
+
+-- The first place that has this id
+abbrev pub find : ℕ → List ℕ → Option ℕ
+find _ [] = none
+find id (first ∷ rest) = cond (eqb first id) (some 0) (later (find id rest))
+
+-- ---- Versions
+
+abbrev pub newest : (here : Bool) → (after : Option ℕ) → Option ℕ
+newest here none = cond here (some 0) none
+newest _ (some i) = some (suc i)
+
+abbrev pub seen_version : (status : List ℕ) → Snapshot → List Version → Option ℕ
+seen_version _ _ [] = none
+seen_version status snap (version ∷ rest) =
+    newest (visible status snap version.xmin version.xmax) (seen_version status snap rest)
+
+abbrev pub state : (status : List ℕ) → ℕ → ℕ
+state status xid = get_or status xid 0
+
+-- PostgreSQL's first updater wins: 1 is committed and 2 is aborted.
+abbrev pub may_end : (status : List ℕ) → (own xmax : ℕ) → Verdict
+may_end status own xmax =
+    cond (eqb xmax 0 || eqb xmax own) Free
+    (cond (eqb (state status xmax) 2) Free
+    (cond (eqb (state status xmax) 1) TooLate (Wait xmax)))
+
+-- A version whose insert stands keeps its key, unless its delete stands too.
+abbrev pub key_kept : (status : List ℕ) → (own xmax : ℕ) → Verdict
+key_kept status own xmax =
+    cond (eqb xmax 0) TooLate
+    (cond (eqb xmax own) Free
+    (cond (eqb (state status xmax) 2) TooLate
+    (cond (eqb (state status xmax) 1) Free (Wait xmax))))
+
+abbrev pub holds_key : (status : List ℕ) → (own : ℕ) → Version → Verdict
+holds_key status own version =
+    cond (eqb version.xmin own) (key_kept status own version.xmax)
+    (cond (eqb (state status version.xmin) 2) Free
+    (cond (eqb (state status version.xmin) 1) (key_kept status own version.xmax)
+      (Wait version.xmin)))

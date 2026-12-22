@@ -1,0 +1,212 @@
+-- The versions of each row, by the numbers of its table and of itself, and what every change does
+-- to them. Recovery's changes are followed in the same terms.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use change_versions, changed_at
+from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, later, position
+from Rattle.lemma_core.specs.Lemmas.Finding use find_above
+from Rattle.lemma_core.specs.Table use
+    add_row, alone, changed, drop_at, drop_row, insert_at, new_table, no_record, put_row, remove_at,
+    with_rows, with_versions
+from Rattle.lemma_core.types use Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub the : List Table → ℕ → Table
+the tables t = get_or tables t (new_table 0)
+
+abbrev pub versions_of : ℕ → List Record → List Version
+versions_of _ [] = []
+versions_of id (it ∷ rest) = cond (eqb it.id id) it.versions (versions_of id rest)
+
+-- A row that isn't there has no versions.
+abbrev pub cell : List Table → (t id : ℕ) → List Version
+cell tables t id = versions_of id (the tables t).records
+
+-- ---- Tables
+
+pub the_changed : (at t : ℕ) (change : Table → Table) (tables : List Table) → at < length tables
+    → the (changed at change tables) t ≡ cond (eqb at t) (change (the tables t)) (the tables t)
+the_changed _ _ _ [] low = absurd omega
+the_changed zero zero _ (_ ∷ _) _ = refl
+the_changed zero (suc t) _ (_ ∷ _) _ = grind only
+the_changed (suc at) zero _ (_ ∷ _) _ = grind only
+the_changed (suc at) (suc t) change (_ ∷ rest) low = grind only (the_changed at t change rest (omega only low))
+
+pub length_changed : (at : ℕ) (change : Table → Table) (tables : List Table)
+    → length (changed at change tables) ≡ length tables
+length_changed _ _ [] = refl
+length_changed zero _ (_ ∷ _) = refl
+length_changed (suc at) change (_ ∷ rest) = ap suc (length_changed at change rest)
+
+pub the_append : (columns t : ℕ) (tables : List Table)
+    → the (tables ++ [ new_table columns ]) t ≡ cond (eqb t (length tables)) (new_table columns) (the tables t)
+the_append _ zero [] = refl
+the_append _ (suc _) [] = grind only
+the_append _ zero (_ ∷ _) = grind only
+the_append columns (suc t) (_ ∷ rest) = the_append columns t rest ∙ grind only
+
+-- ---- Rows
+
+none_later : (found : Option ℕ) → later found ≡ none → found ≡ none
+none_later none _ = refl
+none_later (some _) is = absurd cc
+
+pub absent : (id : ℕ) (records : List Record) → find id (ids records) ≡ none → versions_of id records ≡ []
+absent _ [] _ = refl
+absent id (it ∷ rest) is = by_bool (eqb it.id id)
+    (λ here. absurd (cc only (rw here at is)))
+    (λ isnt. rw isnt (absent id rest (none_later (find id (ids rest)) (rw isnt at is))))
+
+pub above_none : (id : ℕ) (records : List Record) → AllAbove id (ids records) → versions_of id records ≡ []
+above_none _ [] _ = refl
+above_none id (it ∷ rest) above =
+    let isnt : eqb it.id id ≡ false = grind only above.0 in rw isnt (above_none id rest above.1)
+
+pub below_none : (id : ℕ) (records : List Record) → AllBelow id (ids records) → versions_of id records ≡ []
+below_none _ [] _ = refl
+below_none id (it ∷ rest) below =
+    let isnt : eqb it.id id ≡ false = grind only below.0 in rw isnt (below_none id rest below.1)
+
+-- `at` is where a row is, in the words of the code and in ours.
+pub found_there : (id at : ℕ) (records : List Record) → find id (ids records) ≡ some at
+    → (at < length records) × ((get_or records at no_record).id ≡ id)
+      × ((get_or records at no_record).versions ≡ versions_of id records)
+found_there id at [] is = absurd cc
+found_there id at (it ∷ rest) is = by_bool (eqb it.id id)
+    (λ here. first at (cc only (rw here at is)) here)
+    (λ isnt. rest_of (λ at. found_there id at rest) at (find id (ids rest)) refl (rw isnt at is) isnt)
+  where
+    Goal : ℕ → Type 0
+    Goal at = (at < length (it ∷ rest)) × ((get_or (it ∷ rest) at no_record).id ≡ id)
+      × ((get_or (it ∷ rest) at no_record).versions ≡ versions_of id (it ∷ rest))
+    first : (at : ℕ) → 0 ≡ at → eqb it.id id ≡ true → Goal at
+    first zero _ here = (omega, grind only here, rw here refl)
+    first (suc _) is _ = absurd omega
+    rest_of : ((at : ℕ) → find id (ids rest) ≡ some at → (at < length rest)
+          × ((get_or rest at no_record).id ≡ id) × ((get_or rest at no_record).versions ≡ versions_of id rest))
+        → (at : ℕ) (found : Option ℕ) → find id (ids rest) ≡ found → later found ≡ some at → eqb it.id id ≡ false → Goal at
+    rest_of _ at none _ is _ = absurd cc
+    rest_of _ zero (some _) _ is _ = absurd cc
+    rest_of again (suc at) (some there) is same isnt =
+        let more = again at (is ∙ cc only same) in
+        (omega only more.0, more.1, more.2 ∙ rw isnt refl)
+
+-- The first row that has this id: at the front, or found in the rest.
+data At (id : ℕ) (it : Record) (rest : List Record) : ℕ → Type 0 where
+  front : eqb it.id id ≡ true → At id it rest 0
+  behind : (at : ℕ) → eqb it.id id ≡ false → find id (ids rest) ≡ some at → At id it rest (suc at)
+
+place_of : (id at : ℕ) (it : Record) (rest : List Record) → find id (ids (it ∷ rest)) ≡ some at → At id it rest at
+place_of id at it rest is = by_bool (eqb it.id id)
+    (λ here. subst (At id it rest) (cc only (rw here at is)) (front here))
+    (λ isnt. next (find id (ids rest)) refl (rw isnt at is) isnt)
+  where
+    next : (found : Option ℕ) → find id (ids rest) ≡ found → later found ≡ some at → eqb it.id id ≡ false → At id it rest at
+    next none _ is _ = absurd cc
+    next (some i) there is isnt = subst (At id it rest) (cc only is) (behind i isnt there)
+
+pub versions_changed : (id at other : ℕ) (change : List Version → List Version) (records : List Record)
+    → find id (ids records) ≡ some at
+    → versions_of other (changed_at at (λ it. with_versions it (change it.versions)) records)
+      ≡ cond (eqb id other) (change (versions_of id records)) (versions_of other records)
+versions_changed id at other change [] is = absurd cc
+versions_changed id at other change (it ∷ rest) is = go at (place_of id at it rest is)
+    (λ at. versions_changed id at other change rest)
+  where
+    go : (at : ℕ) → At id it rest at
+        → ((at : ℕ) → find id (ids rest) ≡ some at
+          → versions_of other (changed_at at (λ it. with_versions it (change it.versions)) rest)
+            ≡ cond (eqb id other) (change (versions_of id rest)) (versions_of other rest))
+        → versions_of other (changed_at at (λ it. with_versions it (change it.versions)) (it ∷ rest))
+          ≡ cond (eqb id other) (change (versions_of id (it ∷ rest))) (versions_of other (it ∷ rest))
+    go _ (front here) _ = grind only here
+    go _ (behind at isnt there) again = by_bool (eqb it.id other)
+        (λ is. let differs : eqb id other ≡ false = grind only (is, isnt) in rw (is, differs) refl)
+        (λ other_. rw (other_, isnt) (again at there))
+
+-- A row that comes after the others
+pub versions_append : (other : ℕ) (it : Record) (records : List Record) → AllBelow it.id (ids records)
+    → versions_of other (records ++ [ it ]) ≡ cond (eqb it.id other) it.versions (versions_of other records)
+versions_append other it [] _ = refl
+versions_append other it (first ∷ rest) below = by_bool (eqb first.id other)
+    (λ is. let isnt : eqb it.id other ≡ false = grind only (is, below.0) in rw (is, isnt) refl)
+    (λ isnt. rw isnt (versions_append other it rest below.1))
+
+-- ---- What recovery does to a table
+
+pub versions_removed : (id at other : ℕ) (records : List Record) → Ascending (ids records)
+    → find id (ids records) ≡ some at
+    → versions_of other (remove_at at records) ≡ cond (eqb id other) [] (versions_of other records)
+versions_removed id at other [] _ is = absurd cc
+versions_removed id at other (it ∷ rest) rises is = go at (place_of id at it rest is)
+    (λ at. versions_removed id at other rest rises.1)
+  where
+    go : (at : ℕ) → At id it rest at
+        → ((at : ℕ) → find id (ids rest) ≡ some at
+          → versions_of other (remove_at at rest) ≡ cond (eqb id other) [] (versions_of other rest))
+        → versions_of other (remove_at at (it ∷ rest)) ≡ cond (eqb id other) [] (versions_of other (it ∷ rest))
+    go _ (front here) _ =
+        let same : it.id ≡ id = grind only here in
+        by_bool (eqb id other)
+          (λ is. rw is (above_none other rest (subst (λ n. AllAbove n (ids rest)) (grind only (same, is)) rises.0)))
+          (λ isnt. let differs : eqb it.id other ≡ false = grind only (same, isnt) in rw (isnt, differs) refl)
+    go _ (behind at isnt there) again = by_bool (eqb it.id other)
+        (λ is. let differs : eqb id other ≡ false = grind only (is, isnt) in rw (is, differs) refl)
+        (λ other_. rw other_ (again at there))
+
+removed_absent : (id at : ℕ) (records : List Record) → Ascending (ids records) → find id (ids records) ≡ some at
+    → find id (ids (remove_at at records)) ≡ none
+removed_absent id at [] _ is = absurd cc
+removed_absent id at (it ∷ rest) rises is = go at (place_of id at it rest is)
+    (λ at. removed_absent id at rest rises.1)
+  where
+    go : (at : ℕ) → At id it rest at
+        → ((at : ℕ) → find id (ids rest) ≡ some at → find id (ids (remove_at at rest)) ≡ none)
+        → find id (ids (remove_at at (it ∷ rest))) ≡ none
+    go _ (front here) _ = find_above id (ids rest) (subst (λ n. AllAbove n (ids rest)) (grind only here) rises.0)
+    go _ (behind at isnt there) again = rw (isnt, again at there) refl
+
+pub versions_inserted : (id at other : ℕ) (row : List Value) (records : List Record) → find id (ids records) ≡ none
+    → versions_of other (insert_at at (alone id row) records)
+      ≡ cond (eqb id other) (alone id row).versions (versions_of other records)
+versions_inserted id zero other row records _ = refl
+versions_inserted id (suc at) other row [] _ = refl
+versions_inserted id (suc at) other row (it ∷ rest) is = by_bool (eqb it.id id)
+    (λ here. absurd (cc only (rw here at is)))
+    (λ isnt. by_bool (eqb it.id other)
+      (λ is. let differs : eqb id other ≡ false = grind only (is, isnt) in rw (is, differs) refl)
+      (λ other_. rw other_ (versions_inserted id at other row rest (none_later (find id (ids rest)) (rw isnt at is)))))
+
+-- ---- Recovery's changes
+
+pub dropped : (id other : ℕ) (table : Table) → Ascending (ids table.records)
+    → (versions_of other (drop_row id table).records ≡ cond (eqb id other) [] (versions_of other table.records))
+      × (find id (ids (drop_row id table).records) ≡ none)
+dropped id other table rises = go (find id (ids table.records)) refl
+  where
+    go : (at : Option ℕ) → find id (ids table.records) ≡ at
+        → (versions_of other (drop_at id at table).records ≡ cond (eqb id other) [] (versions_of other table.records))
+          × (find id (ids (drop_at id at table).records) ≡ none)
+    go none is =
+        (by_bool (eqb id other)
+          (λ same. let e : id ≡ other = grind only same in
+            rw same (subst (λ n. versions_of n table.records ≡ []) e (absent id table.records is)))
+          (λ isnt. rw isnt refl), is)
+    go (some at) is =
+        (versions_removed id at other table.records rises is, removed_absent id at table.records rises is)
+
+pub rewritten : (id other : ℕ) (row : List Value) (table : Table) → Ascending (ids table.records)
+    → versions_of other (put_row id row table).records
+      ≡ cond (eqb id other) (alone id row).versions (versions_of other table.records)
+rewritten id other row table rises =
+    let gone = dropped id other table rises in
+    versions_inserted id (position id (ids (drop_row id table).records)) other row (drop_row id table).records gone.1
+    ∙ by_bool (eqb id other) (λ is. rw is refl) λ isnt. rw isnt (gone.0 ∙ rw isnt refl)

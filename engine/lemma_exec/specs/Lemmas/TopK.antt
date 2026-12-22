@@ -1,0 +1,136 @@
+-- A bounded buffer holds what a full sort would put first.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.specs use Each, Sorted, insert, merge, place, sort, spot
+from Rattle.lemma_exec.specs.Lemmas.Sorting use Order, merge-nil, merge-place, merge-sort, merge_assoc, merge_last, take-merge
+from native.List use drop, get_elem?, length, take, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub each-at : {A : Type 0} {P : A → Type 0} (s : List A) (i : ℕ) {y : A}
+    → Each P s → get_elem? s i ≡ some y → P y
+each-at [] i _ found = absurd cc
+each-at {P} (x ∷ xs) zero {y} all found = let same : x ≡ y = cc in subst P same all.0
+each-at (x ∷ xs) (suc i) all found = each-at xs i all.1 found
+
+mod _ {A : Type 0} (before : A → A → Bool) where
+  -- Inserting into a buffer cut to `k` rows gives what cutting afterwards would.
+  pub take-place : (k : ℕ) (x : A) (s : List A)
+      → take k (place before x (take k s)) ≡ take k (place before x s)
+  take-place k x s = rw (← merge_last before x (take k s), ← merge_last before x s)
+      (take-merge before k k s (x ∷ []) omega)
+
+  pub spot-length : (x : A) (s : List A) → spot before x s ≤ length s
+  spot-length x [] = omega
+  spot-length x (y ∷ ys) = grind (spot-length x ys)
+
+  pub place-spot : (x : A) (s : List A)
+      → place before x s ≡ take (spot before x s) s ++ x ∷ drop (spot before x s) s
+  place-spot x [] = refl
+  place-spot x (y ∷ ys) = grind (place-spot x ys)
+
+  -- What a binary search learns from the element at `i`.
+  pub spot-high : (x : A) (s : List A) (i : ℕ) {y : A}
+      → get_elem? s i ≡ some y → before x y ≡ true → spot before x s ≤ i
+  spot-high x [] i found less = grind
+  spot-high x (y ∷ ys) zero found less = grind
+  spot-high x (y ∷ ys) (suc i) found less = grind (spot-high x ys i found less)
+
+  pub place-length : (x : A) (s : List A) → length (place before x s) ≡ suc (length s)
+  place-length x [] = refl
+  place-length x (y ∷ ys) = grind (place-length x ys)
+
+  pub insert-length : (x : A) (s : List A) → length (insert before x s) ≡ suc (length s)
+  insert-length x [] = refl
+  insert-length x (y ∷ ys) = grind (insert-length x ys)
+
+  pub sort-length : (xs : List A) → length (sort before xs) ≡ length xs
+  sort-length [] = refl
+  sort-length (x ∷ xs) = grind (insert-length x (sort before xs), sort-length xs)
+
+  -- If no more rows are there than wanted, the first `k` are all of them.
+  pub top-all : (k : ℕ) (rows : List A) → length rows ≤ k → take k (sort before rows) ≡ sort before rows
+  top-all k rows few = take_of_length-le (sort before rows) (omega (sort-length rows))
+
+  -- A buffer of at most `k` rows is the answer once nothing is left.
+  pub top-end : (k : ℕ) (s : List A) → length s ≤ k → take k (merge before s []) ≡ s
+  top-end k s few = ap (take k) (merge-nil before s) ∙ take_of_length-le s few
+
+  mod _ (order : Order before) where
+    pub spot-low : (x : A) (s : List A) (i : ℕ) {y : A}
+        → Sorted before s → get_elem? s i ≡ some y → before x y ≡ false → i < spot before x s
+    spot-low x [] i _ found _ = grind
+    spot-low x (z ∷ zs) zero _ found after = grind
+    spot-low x (z ∷ zs) (suc i) {y} in_order found after =
+        grind (spot-low x zs i in_order.1 found after, order.level x y z after (each-at zs i in_order.0 found))
+
+    -- A row that doesn't come before the last of a full buffer can't enter it.
+    pub place-full : (k : ℕ) (x : A) (s : List A) {y : A}
+        → Sorted before s → length s ≡ suc k → get_elem? s k ≡ some y → before x y ≡ false
+        → take (suc k) (place before x s) ≡ s
+    place-full k x [] _ full _ _ = absurd omega
+    place-full zero x (z ∷ []) _ _ found after = grind
+    place-full zero x (z ∷ w ∷ ws) _ full _ _ = absurd omega
+    place-full (suc k) x (z ∷ zs) {y} in_order full found after =
+        grind (place-full k x zs in_order.1 omega found after,
+            order.level x y z after (each-at zs k in_order.0 found))
+
+    -- The next row goes from the rest into the buffer.
+    pub top-step : (k : ℕ) (x : A) (s t : List A)
+        → take k (merge before (take k (place before x s)) t) ≡ take k (merge before s (insert before x t))
+    top-step k x s t =
+        take-merge before k k (place before x s) t omega ∙ ap (take k) (sym (merge-place before order x s t))
+
+    pub top-skip : (k : ℕ) (x : A) (s t : List A) {y : A}
+        → Sorted before s → length s ≡ suc k → get_elem? s k ≡ some y → before x y ≡ false
+        → take (suc k) (merge before s t) ≡ take (suc k) (merge before s (insert before x t))
+    top-skip k x s t in_order full found after =
+        ap (λ it. take (suc k) (merge before it t)) (sym (place-full k x s in_order full found after))
+        ∙ top-step (suc k) x s t
+
+    -- Or a batch of rows does.
+    pub top-batch : (k : ℕ) (s xs ys : List A)
+        → take k (merge before (take k (merge before s (sort before xs))) (sort before ys))
+          ≡ take k (merge before s (sort before (xs ++ ys)))
+    top-batch k s xs ys =
+        take-merge before k k (merge before s (sort before xs)) (sort before ys) omega
+        ∙ ap (take k) (sym (merge_assoc before order s (sort before xs) (sort before ys))
+            ∙ ap (merge before s) (merge-sort before order xs ys))
+
+    -- A row that can't enter the full buffer can't enter it after a waiting batch either.
+    place-late : (k : ℕ) (x : A) (s t : List A) → Each (λ y. before x y ≡ false) s → k ≤ length s
+        → take k (place before x (merge before s t)) ≡ take k (merge before s t)
+    place-late zero x s t _ _ = refl
+    place-late (suc k) x [] t _ short = absurd omega
+    place-late (suc k) x (y ∷ ys) [] behind short = grind (merge-nil before ys, place-late k x ys [] behind.1 omega)
+    place-late (suc k) x (y ∷ ys) (z ∷ zs) behind short =
+        grind (place-late k x ys (z ∷ zs) behind.1 omega, place-late k x (y ∷ ys) zs behind omega,
+            behind.0, order.chain x z y)
+
+    pub top-late : (k : ℕ) (x : A) (s xs ys : List A) → Each (λ y. before x y ≡ false) s → k ≤ length s
+        → take k (merge before s (sort before (xs ++ x ∷ ys))) ≡ take k (merge before s (sort before (xs ++ ys)))
+    top-late k x s xs ys behind full =
+        let first : List A = sort before xs in
+        let last : List A = sort before ys in
+        ap (λ it. take k (merge before s it))
+          (sym (merge-sort before order xs (x ∷ ys)) ∙ merge-place before order x first last)
+        ∙ ap (take k) (merge_assoc before order s (place before x first) last)
+        ∙ ap (λ it. take k (merge before it last))
+          (ap (merge before s) (sym (merge_last before x first)) ∙ merge_assoc before order s first (x ∷ [])
+            ∙ merge_last before x (merge before s first))
+        ∙ sym (take-merge before k k (place before x (merge before s first)) last omega)
+        ∙ ap (λ it. take k (merge before it last)) (place-late k x s first behind full)
+        ∙ take-merge before k k (merge before s first) last omega
+        ∙ ap (take k) (sym (merge_assoc before order s first last)
+            ∙ ap (merge before s) (merge-sort before order xs ys))
+
+    -- If a row doesn't come before the last of a sorted buffer, it comes before none of it.
+    pub behind-all : (k : ℕ) (x : A) (s : List A) {y : A}
+        → Sorted before s → length s ≡ suc k → get_elem? s k ≡ some y → before x y ≡ false
+        → Each (λ z. before x z ≡ false) s
+    behind-all k x [] _ _ _ _ = tt
+    behind-all zero x (z ∷ []) _ _ found after = (grind, tt)
+    behind-all zero x (z ∷ w ∷ ws) _ full _ _ = absurd omega
+    behind-all (suc k) x (z ∷ zs) {y} in_order full found after =
+        (order.level x y z after (each-at zs k in_order.0 found), behind-all k x zs in_order.1 omega found after)

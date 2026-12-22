@@ -1,0 +1,194 @@
+-- A loop over indices reads a list from the front: what is left at `i` is `drop i`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_core.specs.Engine use changed_at
+from Rattle.lemma_core.specs.Table use changed, insert_at, remove_at
+from Rattle.lemma_core.types use Table
+from native.List use
+    drop, drop_left, drop_of_length-le, get_elem?, get_or, length, length-append, length-drop, length-map,
+    length-take_of_le, set, take, take_left, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, map, map-append, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+next_is : (i : ℕ) → suc i ≡ i + 1
+next_is i = omega
+
+mod _ {A : Type 0} where
+  turn_at : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → drop i l ≡ x ∷ drop (suc i) l
+  turn_at [] _ found = absurd cc
+  turn_at (_ ∷ _) zero found = grind only found
+  turn_at (_ ∷ l) (suc i) found = turn_at l i found
+
+  pub turn : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → drop i l ≡ x ∷ drop (i + 1) l
+  turn l i {x} found = turn_at l i found ∙ ap (λ n. x ∷ drop n l) (next_is i)
+
+  take_at : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → take (suc i) l ≡ take i l ++ [ x ]
+  take_at [] _ found = absurd cc
+  take_at (_ ∷ _) zero found = grind only found
+  take_at (y ∷ l) (suc i) found = ap (λ l. y ∷ l) (take_at l i found)
+
+  pub take_turn : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → take (i + 1) l ≡ take i l ++ [ x ]
+  take_turn l i found = ap (λ n. take n l) (sym (next_is i)) ∙ take_at l i found
+
+  pub at_fits : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → i < length l
+  at_fits [] _ found = absurd cc
+  at_fits (_ ∷ _) zero _ = omega
+  at_fits (_ ∷ l) (suc i) found = omega (at_fits l i found)
+
+  pub at_past : (l : List A) (i : ℕ) → length l ≤ i → get_elem? l i ≡ none
+  at_past [] _ _ = refl
+  at_past (_ ∷ _) zero past = absurd omega
+  at_past (_ ∷ l) (suc i) past = at_past l i omega
+
+  pub at_set : (l : List A) (i : ℕ) (x : A) → i < length l → get_elem? (set l i x) i ≡ some x
+  at_set [] _ _ inside = absurd omega
+  at_set (_ ∷ _) zero _ _ = refl
+  at_set (_ ∷ l) (suc i) x inside = at_set l i x omega
+
+  pub at_or : (l : List A) (i : ℕ) (d : A) {x : A} → get_elem? l i ≡ some x → get_or l i d ≡ x
+  at_or [] _ _ found = absurd cc
+  at_or (_ ∷ _) zero _ found = cc
+  at_or (_ ∷ l) (suc i) d found = at_or l i d found
+
+  -- Taking out, putting in and changing one element
+  pub removed_is : (l : List A) (i : ℕ) → take i l ++ drop (i + 1) l ≡ remove_at i l
+  removed_is l i = ap (λ n. take i l ++ drop n l) (sym (next_is i)) ∙ go l i
+    where
+      go : (l : List A) (i : ℕ) → take i l ++ drop (suc i) l ≡ remove_at i l
+      go [] zero = refl
+      go [] (suc _) = refl
+      go (_ ∷ _) zero = refl
+      go (x ∷ l) (suc i) = ap (λ l. x ∷ l) (go l i)
+
+  pub inserted_is : (l : List A) (i : ℕ) (x : A) → take i l ++ (x ∷ drop i l) ≡ insert_at i x l
+  inserted_is l zero x = refl
+  inserted_is [] (suc _) _ = refl
+  inserted_is (y ∷ l) (suc i) x = ap (λ l. y ∷ l) (inserted_is l i x)
+
+  pub changed_set : (l : List A) (i : ℕ) (change : A → A) {x : A} → get_elem? l i ≡ some x
+      → set l i (change x) ≡ changed_at i change l
+  changed_set [] _ _ found = absurd cc
+  changed_set (y ∷ l) zero change {x} found =
+      let same : x ≡ y = cc only found in ap (λ x. change x ∷ l) same
+  changed_set (y ∷ l) (suc i) change found = ap (λ l. y ∷ l) (changed_set l i change found)
+
+  -- A loop that keeps what it has changed in front, in one list
+  pub cut_front : (l rest : List A) (i : ℕ) → i ≤ length l → take i (take i l ++ rest) ≡ take i l
+  cut_front l rest i fits =
+      let long : length (take i l) ≡ i = length-take_of_le i l fits in
+      ap (λ n. take n (take i l ++ rest)) (sym long) ∙ take_left (take i l) rest
+
+  pub cut_back : (l rest : List A) (i : ℕ) → i ≤ length l → drop i (take i l ++ rest) ≡ rest
+  cut_back l rest i fits =
+      let long : length (take i l) ≡ i = length-take_of_le i l fits in
+      ap (λ n. drop n (take i l ++ rest)) (sym long) ∙ drop_left (take i l) rest
+
+pub table_set : (l : List Table) (i : ℕ) (change : Table → Table) {x : Table} → get_elem? l i ≡ some x
+    → set l i (change x) ≡ changed i change l
+table_set [] _ _ found = absurd cc
+table_set (y ∷ l) zero change {x} found =
+    let same : x ≡ y = cc only found in ap (λ x. change x ∷ l) same
+table_set (y ∷ l) (suc i) change found = ap (λ l. y ∷ l) (table_set l i change found)
+
+pub table_past : (l : List Table) (i : ℕ) (change : Table → Table) → length l ≤ i → changed i change l ≡ l
+table_past [] _ _ _ = refl
+table_past (_ ∷ _) zero _ past = absurd omega
+table_past (y ∷ l) (suc i) change past = ap (λ l. y ∷ l) (table_past l i change omega)
+
+-- ---- `made ++ spec (what is left)` stays the same
+
+mod _ {A B : Type 0} (spec : List A → List B) (l : List A) (i : ℕ) (made all : List B) where
+  pub push : {x : A} (new : List B) → get_elem? l i ≡ some x
+      → spec (x ∷ drop (i + 1) l) ≡ new ++ spec (drop (i + 1) l)
+      → made ++ spec (drop i l) ≡ all → (made ++ new) ++ spec (drop (i + 1) l) ≡ all
+  push new found one is =
+      append_assoc made new (spec (drop (i + 1) l))
+      ∙ ap (λ l. made ++ l) (sym (ap spec (turn l i found) ∙ one)) ∙ is
+
+  pub finish : length l ≤ i → spec [] ≡ [] → made ++ spec (drop i l) ≡ all → made ≡ all
+  finish past nothing is =
+      sym (ap (λ l. made ++ l) (ap spec (drop_of_length-le l past) ∙ nothing) ∙ append-nil made) ∙ is
+
+-- ---- `spec (what is left)` stays the same
+
+mod _ {A B : Type 0} (spec : List A → B) (l : List A) (i : ℕ) (all : B) where
+  pub pass : {x : A} → get_elem? l i ≡ some x → spec (x ∷ drop (i + 1) l) ≡ spec (drop (i + 1) l)
+      → spec (drop i l) ≡ all → spec (drop (i + 1) l) ≡ all
+  pass found one is = sym (ap spec (turn l i found) ∙ one) ∙ is
+
+  pub stop : {x : A} {answer : B} → get_elem? l i ≡ some x → spec (x ∷ drop (i + 1) l) ≡ answer
+      → spec (drop i l) ≡ all → answer ≡ all
+  stop found one is = sym (ap spec (turn l i found) ∙ one) ∙ is
+
+  pub ran : {answer : B} → length l ≤ i → spec [] ≡ answer → spec (drop i l) ≡ all → answer ≡ all
+  ran past nothing is = sym (ap spec (drop_of_length-le l past) ∙ nothing) ∙ is
+
+-- ---- A loop that changes each element where it stands
+
+mod _ {A : Type 0} (change : A → A) (old : List A) where
+  abbrev pub Mapped : (now : List A) (i : ℕ) → Type 0
+  Mapped now i = (i ≤ length old) × (now ≡ map change (take i old) ++ drop i old)
+
+  front_long : (i : ℕ) → i ≤ length old → length (map change (take i old)) ≡ i
+  front_long i fits = length-map (take i old) change ∙ length-take_of_le i old fits
+
+  pub mapped_long : (now : List A) (i : ℕ) → Mapped now i → length now ≡ length old
+  mapped_long now i (fits, is) =
+      ap length is
+      ∙ omega (length-append (map change (take i old)) (drop i old), front_long i fits, length-drop i old, fits)
+
+  -- What the loop reads at `i` is not changed yet.
+  pub mapped_here : (now : List A) (i : ℕ) {x : A} → Mapped now i → get_elem? now i ≡ some x
+      → get_elem? old i ≡ some x
+  mapped_here now i (fits, is) found =
+      sym (at_front_of old i)
+      ∙ sym (behind (map change (take i old)) (drop i old) i (front_long i fits))
+      ∙ ap (λ l. get_elem? l i) (sym is) ∙ found
+    where
+      behind : (a b : List A) (i : ℕ) → length a ≡ i → get_elem? (a ++ b) i ≡ get_elem? b 0
+      behind [] b i long = let start : i ≡ 0 = omega in ap (get_elem? b) start
+      behind (_ ∷ _) _ zero long = absurd omega
+      behind (_ ∷ a) b (suc i) long = behind a b i omega
+
+      at_front_of : (l : List A) (i : ℕ) → get_elem? (drop i l) 0 ≡ get_elem? l i
+      at_front_of _ zero = refl
+      at_front_of [] (suc _) = refl
+      at_front_of (_ ∷ l) (suc i) = at_front_of l i
+
+  put_there : (a : List A) (x y : A) (b : List A) (i : ℕ) → length a ≡ i
+      → set (a ++ (x ∷ b)) i y ≡ a ++ (y ∷ b)
+  put_there [] x y b zero _ = refl
+  put_there [] x y b (suc _) long = absurd omega
+  put_there (_ ∷ _) x y b zero long = absurd omega
+  put_there (z ∷ a) x y b (suc i) long = ap (λ l. z ∷ l) (put_there a x y b i omega)
+
+  one_more : (i : ℕ) {x : A} → get_elem? old i ≡ some x
+      → map change (take i old) ++ (change x ∷ drop (i + 1) old)
+        ≡ map change (take (i + 1) old) ++ drop (i + 1) old
+  one_more i {x} found =
+      sym (append_assoc (map change (take i old)) [ change x ] (drop (i + 1) old))
+      ∙ ap (λ l. l ++ drop (i + 1) old)
+          (sym (ap (map change) (take_turn old i found) ∙ map-append change (take i old) [ x ]))
+
+  pub mapped_next : (now : List A) (i : ℕ) {x : A} → Mapped now i → get_elem? now i ≡ some x
+      → Mapped (set now i (change x)) (i + 1)
+  mapped_next now i {x} so_far found =
+      let there = mapped_here now i so_far found in
+      ( omega (at_fits old i there)
+      , ap (λ l. set l i (change x)) (so_far.1 ∙ ap (λ l. map change (take i old) ++ l) (turn old i there))
+        ∙ put_there (map change (take i old)) x (change x) (drop (i + 1) old) i (front_long i so_far.0)
+        ∙ one_more i there)
+
+  pub mapped_kept : (now : List A) (i : ℕ) {x : A} → Mapped now i → get_elem? now i ≡ some x
+      → change x ≡ x → Mapped now (i + 1)
+  mapped_kept now i {x} so_far found same =
+      let there = mapped_here now i so_far found in
+      ( omega (at_fits old i there)
+      , so_far.1 ∙ ap (λ l. map change (take i old) ++ l) (turn old i there ∙ ap (λ x. x ∷ drop (i + 1) old) (sym same))
+        ∙ one_more i there)
+
+  pub mapped_end : (now : List A) (i : ℕ) → length old ≤ i → Mapped now i → now ≡ map change old
+  mapped_end now i past (_, is) =
+      is ∙ (λ j. map change (take_of_length-le old past j) ++ drop_of_length-le old past j)
+      ∙ append-nil (map change old)

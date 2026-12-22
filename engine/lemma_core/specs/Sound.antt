@@ -1,0 +1,62 @@
+-- What is true of every database that these calls can make.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, insert,
+    recover, seen_rows, update, vacuum
+from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
+from Rattle.lemma_core.specs.Ops use Words
+from Rattle.lemma_core.specs.Table use Covered
+from Rattle.lemma_core.types use Db, Keyed, Table
+from native.List use length
+from std.Bool use Bool
+from std.List use List, [], map, ◌∷◌
+
+-- ---- One table
+
+abbrev pub AllSorted : List Keyed → Type 0
+AllSorted [] = Unit {0}
+AllSorted (keyed ∷ rest) = Sorted keyed.tree × AllSorted rest
+
+pub record Sound (table : Table) : Type 0 where
+  pub ascending : Ascending (ids table.records)
+  pub fresh : AllBelow table.next_id (ids table.records)
+  pub sorted : AllSorted table.indexes
+  pub covered : Covered table.records table.indexes
+
+abbrev pub AllSound : List Table → Type 0
+AllSound [] = Unit {0}
+AllSound (table ∷ rest) = Sound table × AllSound rest
+
+-- ---- Every database that calls can reach. The bounds are what the code's types ensure.
+
+abbrev pub Fits : ℕ → Type 0
+Fits n = n < 2 ^ 64
+
+pub data Reach : Db → Type 0 where
+  start : Reach empty
+  begins : (repeatable : Bool) {db : Db} → Reach db → Reach (begin repeatable db)
+  inserts : (xid table : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → AreValues row
+      → Reach db → Reach (insert xid table row db).0
+  updates : (xid table id : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → Fits id
+      → AreValues row → Reach db → Reach (update xid table id row db).0
+  deletes : (xid table id : ℕ) {db : Db} → Fits xid → Fits table → Fits id
+      → Reach db → Reach (delete xid table id db).0
+  commits : (xid : ℕ) {db : Db} → Fits xid → Reach db → Reach (commit xid db).0
+  aborts : (xid : ℕ) {db : Db} → Fits xid → Reach db → Reach (abort xid db).0
+  cleans : {db : Db} → Reach db → Reach (vacuum db).0
+  adds_table : (columns : ℕ) {db : Db} → Fits columns → Reach db → Reach (create_table columns db).0
+  adds_index : (table : ℕ) (columns : List ℕ) (unique : Bool) {db : Db} → Fits table
+      → Fits (length columns) → Words columns → Reach db → Reach (create_index table columns unique db).0
+  recovers : (bytes : List ℕ) → Reach (recover bytes).0
+
+-- ---- What a new transaction sees of the whole database
+
+abbrev pub table_rows : Db → Table → ℕ × Rows
+table_rows db table = (table.columns, seen_rows db.status (fresh_snapshot 0 db) table.records)
+
+abbrev pub committed : Db → List (ℕ × Rows)
+committed db = map (table_rows db) db.tables

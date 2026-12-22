@@ -1,0 +1,146 @@
+-- Numbers and the bytes that hold them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_row.specs use
+    AreBytes, IsInt, higher_digits, little_endian, mask_size, of_little_endian, of_word, reach,
+    take_varint, varint, word
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌≡◌
+
+-- How many numbers fit in some bytes
+abbrev pub span : ℕ → ℕ
+span zero = 1
+span (suc count) = 256 * span count
+
+pub le_length : (count n : ℕ) → length (little_endian count n) ≡ count
+le_length zero _ = refl
+le_length (suc count) n = omega (le_length count (n / 256))
+
+pub le_inverse : (count n : ℕ) → n < span count → of_little_endian (little_endian count n) ≡ n
+le_inverse zero n h = omega
+le_inverse (suc count) n h = omega (le_inverse count (n / 256) omega)
+
+pub le_below : (s : List ℕ) → AreBytes s → of_little_endian s < span (length s)
+le_below [] _ = omega
+le_below (b ∷ s) h = omega (le_below s h.1, h.0)
+
+pub le_of : (s : List ℕ) → AreBytes s → little_endian (length s) (of_little_endian s) ≡ s
+le_of [] _ = refl
+le_of (b ∷ s) h =
+    let low : (b + 256 * of_little_endian s) % 256 ≡ b = omega h.0 in
+    let high : (b + 256 * of_little_endian s) / 256 ≡ of_little_endian s = omega h.0 in
+    rw (low, high, le_of s h.1) refl
+
+-- ---- An i64 and its word
+
+pub word_below : (x : ℤ) → word x < 2 ^ 64
+word_below x = grind_qf
+
+pub word_inverse : (x : ℤ) → IsInt x → of_word (word x) ≡ x
+word_inverse (pos n) h = grind_qf
+word_inverse (negsuc n) h = grind_qf
+
+pub of_word_inverse : (n : ℕ) → n < 2 ^ 64 → word (of_word n) ≡ n
+of_word_inverse n h = grind_qf
+
+pub of_word_int : (n : ℕ) → n < 2 ^ 64 → IsInt (of_word n)
+of_word_int n h = grind_qf
+
+-- ---- Lengths
+
+digit_inverse : (more n : ℕ) (rest : List ℕ) (small : Bool) → ltb n 128 ≡ small
+    → (small ≡ false → take_varint more (varint more (n / 128) ++ rest) ≡ some (n / 128, rest))
+    → take_varint (suc more) (cond small [ n ] ((n % 128 + 128) ∷ varint more (n / 128)) ++ rest)
+      ≡ some (n, rest)
+digit_inverse more n rest true is _ = rw is refl
+digit_inverse more n rest false is after =
+    let big : ltb (n % 128 + 128) 128 ≡ false = grind_qf in
+    let high : eqb (n / 128) 0 ≡ false = grind_qf in
+    let sum : n % 128 + 128 - 128 + 128 * (n / 128) ≡ n = omega in
+    rw (big, after refl, high, sum) refl
+
+pub varint_inverse : (more n : ℕ) (rest : List ℕ) → n < reach more
+    → take_varint more (varint more n ++ rest) ≡ some (n, rest)
+varint_inverse zero n rest h = grind_qf
+varint_inverse (suc more) n rest h =
+    digit_inverse more n rest (ltb n 128) refl λ _. varint_inverse more (n / 128) rest omega
+
+digits_exact : (low n : ℕ) (rest : List ℕ) (found : Option (ℕ × List ℕ))
+    → higher_digits low found ≡ some (n, rest)
+    → (high : ℕ) × (found ≡ some (high, rest)) × (0 < high) × (n ≡ low - 128 + 128 * high)
+digits_exact _ _ _ none h = absurd cc
+digits_exact low n rest (some (zero, left)) h = absurd cc
+digits_exact low n rest (some (suc high, left)) h =
+    (suc high, ap (λ it. some (suc high, it)) grind_qf, omega, grind_qf)
+
+reach_above : (more : ℕ) → 0 < reach more
+reach_above zero = omega
+reach_above (suc more) = omega (reach_above more)
+
+last_exact : (b : ℕ) (s : List ℕ) (n : ℕ) (rest : List ℕ) (small : Bool) → ltb b 16 ≡ small
+    → cond {A = Option (ℕ × List ℕ)} small (some (b, s)) none ≡ some (n, rest) → AreBytes s
+    → (b ∷ s ≡ n ∷ rest) × (n < 16) × AreBytes rest
+last_exact b s n rest true is h ok =
+    let same : b ≡ n = cc in
+    let left : s ≡ rest = cc in
+    (λ i. same i ∷ left i, grind_qf, subst AreBytes left ok)
+last_exact _ _ _ _ false _ h _ = absurd cc
+
+digit_exact : (more b : ℕ) (s : List ℕ) (n : ℕ) (rest : List ℕ) → AreBytes (b ∷ s)
+    → (small : Bool) → ltb b 128 ≡ small
+    → cond small (some (b, s)) (higher_digits b (take_varint more s)) ≡ some (n, rest)
+    → ((high : ℕ) → take_varint more s ≡ some (high, rest)
+        → (s ≡ varint more high ++ rest) × (high < reach more) × AreBytes rest)
+    → (b ∷ s ≡ varint (suc more) n ++ rest) × (n < reach (suc more)) × AreBytes rest
+digit_exact more b s n rest ok true is h _ =
+    let same : b ≡ n = cc in
+    let left : s ≡ rest = cc in
+    let bound : n < 128 = grind_qf in
+    let test : ltb n 128 ≡ true = grind_qf in
+    (rw test (λ i. same i ∷ left i), omega (reach_above more), subst AreBytes left ok.1)
+digit_exact more b s n rest ok false is h after =
+    let (high, found, above, sum) = digits_exact b n rest (take_varint more s) h in
+    let (same, within, left) = after high found in
+    let bound : 128 ≤ b = grind_qf in
+    let big : ltb n 128 ≡ false = grind_qf in
+    let low : n % 128 + 128 ≡ b = omega (above, sum, bound, ok.0) in
+    let up : n / 128 ≡ high = omega (above, sum, bound, ok.0) in
+    (rw (big, low, up) (ap (b ∷◌) same), omega, left)
+
+-- Whatever is read is what `varint` writes, so no length has two spellings.
+pub varint_exact : (more : ℕ) (bytes : List ℕ) (n : ℕ) (rest : List ℕ) → AreBytes bytes
+    → take_varint more bytes ≡ some (n, rest)
+    → (bytes ≡ varint more n ++ rest) × (n < reach more) × AreBytes rest
+varint_exact _ [] n rest _ h = absurd cc
+varint_exact zero (b ∷ s) n rest ok h = last_exact b s n rest (ltb b 16) refl h ok.1
+varint_exact (suc more) (b ∷ s) n rest ok h =
+    digit_exact more b s n rest ok (ltb b 128) refl h
+      λ high. varint_exact more s high rest ok.1
+
+-- ---- The null mask
+
+-- How many masks there are for some columns
+abbrev pub masks : ℕ → ℕ
+masks zero = 1
+masks (suc columns) = 2 * masks columns
+
+span_above : (count : ℕ) → 0 < span count
+span_above zero = omega
+span_above (suc count) = omega (span_above count)
+
+-- Eight columns take one byte.
+masks_fit_in : (bytes columns : ℕ) → columns ≤ 8 * bytes → masks columns ≤ span bytes
+masks_fit_in bytes zero _ = span_above bytes
+masks_fit_in zero (suc _) h = absurd omega
+masks_fit_in (suc bytes) (suc zero) _ = omega (span_above bytes)
+masks_fit_in (suc bytes) (suc (suc (suc (suc (suc (suc (suc (suc columns)))))))) h =
+    omega (masks_fit_in bytes columns omega)
+masks_fit_in (suc bytes) _ h = omega (span_above bytes)
+
+pub mask_fits : (columns : ℕ) → masks columns ≤ span (mask_size columns)
+mask_fits columns = masks_fit_in (mask_size columns) columns omega

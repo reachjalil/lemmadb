@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "lemma_core",
+    deps = [
+        "//engine/lemma_exec",
+        "//engine/lemma_index",
+        "//engine/lemma_key",
+        "//engine/lemma_lock",
+        "//engine/lemma_mvcc",
+        "//engine/lemma_row",
+        "//engine/lemma_wal",
+        "@rattle//library/std",
+    ],
+)

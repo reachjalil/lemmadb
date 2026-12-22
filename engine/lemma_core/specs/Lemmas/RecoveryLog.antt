@@ -1,0 +1,104 @@
+-- The log and the tables tell the same: replaying it gives what a new transaction sees.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+from Rattle.lemma_core.specs.Engine use LAST, append, append_ops, fresh, recover, with_tables
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use last, live
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.Replay use
+    Applies, Kept, Replayed, Room, append_or_not, append_room, kept, more, nothing, recover_keeps, with_frame
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use
+    Alike, REPLAYED, after, alike_back, alike_grown, all_applied, can_all_grow, shown
+from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
+from Rattle.lemma_core.types use Db, Table, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Mirror (tables : List Table) (status log : List ℕ) (frames : ℕ) : Type 0 where
+  pub payloads : List (List ℕ)
+  pub copy : Db
+  pub replayed : Replayed payloads copy
+  pub log_is : copy.log ≡ log
+  pub frames_is : copy.frames ≡ frames
+  pub alike : Alike copy.tables tables
+  pub rows : (t id : ℕ) → shown REPLAYED copy.tables t id ≡ shown (state status) tables t id
+
+-- Nothing is written, and nothing that is committed changes.
+pub mirror_same : (tables tables' : List Table) (status status' log : List ℕ) (frames : ℕ) → Alike tables tables'
+    → ((t id : ℕ) → shown (state status') tables' t id ≡ shown (state status) tables t id)
+    → Mirror tables status log frames → Mirror tables' status' log frames
+mirror_same tables tables' status status' log frames alike same mirror = record {
+  payloads = mirror.payloads; copy = mirror.copy; replayed = mirror.replayed;
+  log_is = mirror.log_is; frames_is = mirror.frames_is;
+  alike = record {
+    size = mirror.alike.size ∙ alike.size;
+    widths = λ t. mirror.alike.widths t ∙ alike.widths t;
+  };
+  rows = λ t id. mirror.rows t id ∙ sym (same t id);
+}
+
+-- A frame is written, and its operations are what changes.
+pub mirror_more : (tables tables' : List Table) (status status' log : List ℕ) (frames : ℕ) (payload : List ℕ) (ops : List Op)
+    → frames ≢ LAST → length payload ≤ MAX_PAYLOAD → ops_of payload ≡ some ops → can_apply_all tables ops ≡ true
+    → ((copy : List Table) → Alike copy tables → Alike (apply_all ops copy) tables')
+    → ((t id : ℕ) → shown (state status') tables' t id ≡ after ops t id (shown (state status) tables t id))
+    → Mirror tables status log frames → Mirror tables' status' (log ++ frame (suc frames) payload) (suc frames)
+mirror_more tables tables' status status' log frames payload ops free small read can shape rows mirror =
+    let was = kept mirror.payloads mirror.copy mirror.replayed in
+    let can_copy = can_all_grow tables mirror.copy.tables
+          (alike_grown tables mirror.copy.tables (alike_back mirror.copy.tables tables mirror.alike)) ops can in
+    let now = all_applied ops mirror.copy.tables was.good can_copy in
+    record {
+      payloads = mirror.payloads ++ [ payload ];
+      copy = with_frame (apply_all ops mirror.copy.tables) payload mirror.copy;
+      replayed = more payload ops
+          (read, can_copy, ((λ full. free (sym mirror.frames_is ∙ full)), small)) mirror.replayed;
+      log_is = ap₂ (λ log n. log ++ frame (suc n) payload) mirror.log_is mirror.frames_is;
+      frames_is = ap suc mirror.frames_is;
+      alike = shape mirror.copy.tables mirror.alike;
+      rows = λ t id. now.rows t id ∙ ap (after ops t id) (mirror.rows t id) ∙ sym (rows t id);
+    }
+
+-- What writing a frame does to the database: all or nothing
+pub data Logged (ops : List Op) (db : Db) : Db × Bool → Type 0 where
+  wrote : (payload : List ℕ) → ops_bytes ops ≡ some payload → Room payload db
+      → Logged ops db (with_frame db.tables payload db, true)
+  refused_it : Logged ops db (db, false)
+
+pub append_ops_is : (ops : List Op) (db : Db) → Logged ops db (append_ops (ops_bytes ops) db)
+append_ops_is ops db = go (ops_bytes ops) refl
+  where
+    go : (bytes : Option (List ℕ)) → ops_bytes ops ≡ bytes → Logged ops db (append_ops bytes db)
+    go none _ = refused_it
+    go (some payload) is = elim (append_or_not payload db) [
+      | inl room ↦ subst (Logged ops db) (sym (append_room payload db room)) (wrote payload is room)
+      | inr full ↦ subst (Logged ops db) (sym full) refused_it
+    ]
+
+-- After recovery, the database is its own copy.
+pub mirror_recovered : (bytes : List ℕ) → let db = (recover bytes).0 in Mirror db.tables db.status db.log db.frames
+mirror_recovered bytes =
+    let found = recover_keeps bytes in
+    let holds = kept found.0 (recover bytes).0 found.1 in
+    record {
+      payloads = found.0; copy = (recover bytes).0; replayed = found.1; log_is = refl; frames_is = refl;
+      alike = record { size = refl; widths = λ _. refl };
+      rows = λ t id. ap (λ status. shown (state status) (recover bytes).0.tables t id) (sym holds.status);
+    }
+
+pub mirror_empty : Mirror [] [ 2 ] [] 0
+mirror_empty = record {
+  payloads = []; copy = fresh; replayed = nothing; log_is = refl; frames_is = refl;
+  alike = record { size = refl; widths = λ _. refl };
+  rows = λ _ _. refl;
+}

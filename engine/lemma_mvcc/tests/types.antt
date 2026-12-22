@@ -1,0 +1,8 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_mvcc.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+from std.List use List
+
+pub record Snapshot : Type 0 where
+  pub own : ℕ
+  pub next : ℕ
+  pub running : List ℕ

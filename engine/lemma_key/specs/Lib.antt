@@ -1,0 +1,62 @@
+-- The bytes of an index key, and the order of rows that they keep.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.lemma_row.specs use compare, first
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The low `count` bytes of a number, the highest first
+abbrev pub big_endian : (count n : ℕ) → List ℕ
+big_endian zero _ = []
+big_endian (suc count) n = n / 2 ^ (8 * count) % 256 ∷ big_endian count n
+
+-- An i64 moved up by 2^63, so that the least one is 0
+abbrev pub raised : ℤ → ℕ
+raised (pos n) = 2 ^ 63 + n
+raised (negsuc n) = 2 ^ 63 - 1 - n
+
+-- Text ends in two zeros. A zero inside it is followed by 255, which sorts after the end
+-- and before any other byte that text can have there.
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = [ 0, 0 ]
+escaped (zero ∷ s) = 0 ∷ 255 ∷ escaped s
+escaped (suc b ∷ s) = suc b ∷ escaped s
+
+-- One ascending column. The tags are the engine's, and rise with `rank`.
+abbrev pub part : Value → List ℕ
+part (Flag b) = [ 1, cond b 1 0 ]
+part (Int x) = 2 ∷ big_endian 8 (raised x)
+part (Text s) = 6 ∷ escaped s
+part Null = [ 255 ]
+
+abbrev pub flipped : List ℕ → List ℕ
+flipped [] = []
+flipped (b ∷ s) = (255 - b) ∷ flipped s
+
+-- A descending column has every byte flipped, its tag and its end too.
+abbrev pub directed : Bool → List ℕ → List ℕ
+directed desc bytes = cond desc (flipped bytes) bytes
+
+abbrev pub parts : List Value → List Bool → List ℕ
+parts (v ∷ row) (d ∷ desc) = directed d (part v) ++ parts row desc
+parts _ _ = []
+
+abbrev pub encode_key : List Value → List Bool → Option (List ℕ)
+encode_key row desc = cond (eqb (length row) (length desc)) (some (parts row desc)) none
+
+-- ---- The order that a key has to keep
+
+-- A descending column turns less into greater, and so puts NULL first.
+abbrev pub turned : Bool → ℕ → ℕ
+turned desc c = cond desc (2 - c) c
+
+abbrev pub compare_directed : List Bool → List Value → List Value → ℕ
+compare_directed (d ∷ desc) (a ∷ r) (b ∷ s) =
+    first (turned d (compare a b)) (compare_directed desc r s)
+compare_directed _ _ _ = 1

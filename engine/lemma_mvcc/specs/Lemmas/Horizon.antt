@@ -1,0 +1,91 @@
+-- The horizon is the smallest id that some snapshot may still treat as unfinished.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.specs use Below, ended, has, horizon, least, oldest, smaller
+from Rattle.lemma_mvcc.specs.Lemmas.Seeing use is_ended
+from Rattle.lemma_mvcc.types use Snapshot
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, ◌≡◌
+
+least_low : (low : ℕ) (xs : List ℕ) → least low xs ≤ low
+least_low low [] = omega
+least_low low (x ∷ rest) = grind (least_low (smaller x low) rest)
+
+least_has : (low : ℕ) (xs : List ℕ) (x : ℕ) → has x xs ≡ true → least low xs ≤ x
+least_has low [] x is = absurd (false≢true is)
+least_has low (y ∷ rest) x is = grind (least_low (smaller y low) rest, least_has (smaller y low) rest x)
+
+least_most : (low : ℕ) (xs : List ℕ) (m : ℕ) → m ≤ low
+    → ((x : ℕ) → has x xs ≡ true → m ≤ x) → m ≤ least low xs
+least_most low [] m first _ = first
+least_most low (y ∷ rest) m first all =
+    least_most (smaller y low) rest m
+      (let here : m ≤ y = all y grind in grind)
+      (λ x is. all x grind)
+
+pub oldest_low : (snap : Snapshot) (low : ℕ) → oldest snap low ≤ low
+oldest_low snap low =
+    grind (least_low (smaller snap.next (cond (eqb snap.own 0) low (smaller snap.own low))) snap.running)
+
+pub oldest_below : (snap : Snapshot) (low : ℕ) → Below (oldest snap low) snap
+oldest_below snap low =
+    let start = smaller snap.next (cond (eqb snap.own 0) low (smaller snap.own low)) in
+    let all = least_low start snap.running in
+    record {
+      own = λ real. grind (all);
+      next = grind (all);
+      running = λ xid is. least_has start snap.running xid is;
+    }
+
+pub oldest_most : (snap : Snapshot) (low m : ℕ) → m ≤ low → Below m snap → m ≤ oldest snap low
+oldest_most snap low m first below =
+    least_most (smaller snap.next (cond (eqb snap.own 0) low (smaller snap.own low))) snap.running m
+      (go (eqb snap.own 0) refl) below.running
+  where
+    go : (z : Bool) → eqb snap.own 0 ≡ z
+        → m ≤ smaller snap.next (cond (eqb snap.own 0) low (smaller snap.own low))
+    go true is = rw is (grind (below.next))
+    go false is = rw is (let mine : m ≤ snap.own = below.own grind in grind (below.next, mine))
+
+pub horizon_low : (snaps : List Snapshot) (low : ℕ) → horizon snaps low ≤ low
+horizon_low [] low = omega
+horizon_low (snap ∷ rest) low = omega (oldest_low snap low, horizon_low rest (oldest snap low))
+
+shrink : (m n : ℕ) (snap : Snapshot) → m ≤ n → Below n snap → Below m snap
+shrink m n snap le below = record {
+  own = λ real. omega (below.own real, le);
+  next = omega (below.next, le);
+  running = λ xid is. omega (below.running xid is, le);
+}
+
+-- It is at or before all that any of the snapshots may wait for ..
+pub horizon_below : (snaps : List Snapshot) (low i : ℕ) (snap : Snapshot)
+    → get_elem? snaps i ≡ some snap → Below (horizon snaps low) snap
+horizon_below [] _ _ _ at = absurd cc
+horizon_below (first ∷ rest) low zero snap at =
+    let same : first ≡ snap = cc in
+    let start = oldest first low in
+    subst (Below (horizon rest start)) same
+      (shrink (horizon rest start) start first (horizon_low rest start) (oldest_below first low))
+horizon_below (first ∷ rest) low (suc i) snap at = horizon_below rest (oldest first low) i snap at
+
+-- .. and nothing larger is.
+pub horizon_most : (snaps : List Snapshot) (low m : ℕ) → m ≤ low
+    → ((i : ℕ) (snap : Snapshot) → get_elem? snaps i ≡ some snap → Below m snap)
+    → m ≤ horizon snaps low
+horizon_most [] low m first _ = first
+horizon_most (snap ∷ rest) low m first all =
+    horizon_most rest (oldest snap low) m (oldest_most snap low m first (all 0 snap refl))
+      (λ i later at. all (suc i) later at)
+
+-- To every one of the snapshots, a transaction before the horizon has ended.
+pub passed : (snaps : List Snapshot) (low i : ℕ) (snap : Snapshot) → get_elem? snaps i ≡ some snap
+    → (xid : ℕ) → xid < horizon snaps low → ended snap xid ≡ true
+passed snaps low i snap at xid old = go (has xid snap.running) refl
+  where
+    go : (h : Bool) → has xid snap.running ≡ h → ended snap xid ≡ true
+    go true is = absurd (omega ((horizon_below snaps low i snap at).running xid is, old))
+    go false is = is_ended snap xid (omega ((horizon_below snaps low i snap at).next, old)) is

@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.lemma_row.specs.Lemmas.Loops use
+    all_bits, bytes_end, joined_nil, null_turn, rows_end, value_missing, value_turn, values_done
+from Rattle.lemma_row.specs.Lemmas.Order use compare_total
+from native.List use drop-length, drop_of_length-le
+from std.List use append-nil, append_assoc
+
+-- No Rattle compiler has run on this crate yet, so nothing here answers a goal by name.
+-- Every fact below is a lemma that AnTT has checked. If goals stay open, start with these,
+-- all of `specs.Lemmas.Loops` unless another file is named:
+--   compare, compare_flags: split on the arms of both matches, then `refl` or `grind_qf`.
+--   compare_bytes and compare_rows: a turn is `bytes_next` or `rows_next` at the two
+--     elements, with `first_stops` for an early return. The end is `bytes_end` or `rows_end`.
+--   push_mask: a turn is `mask_turn`, since `count` is `chunk` of what is left.
+--   mask_byte: a turn is `mask_bit_turn`, and its sum fits in a byte by `mask_room`.
+--   push_length: unfold `varint` once and split on `count < 128`.
+--   push_value of a text: the length is below `reach 4`, which computes to 2 ^ 32.
+--   decode_row: `columns < 2 ^ 16` needs both bytes to be below 256.
+--   is_null: `bit_at`, and is_clear_from: `clear_at`. Both need `bytes_of` of the slice's range.
+--   take_values: it starts by `joined_nil` and `all_bits`. A turn is `null_turn` or
+--     `value_turn`, `?` returns by `value_missing`, and it ends by `values_done` or
+--     `values_left`.
+--   take_int: eight elements and a rest are `take 8` and `drop 8`, by `refl`. The library's
+--     `from_le_bytes` gives `signed 64`, which unfolds to `of_word`.
+--   take_length: unfold `take_varint` once and split on the call's result.
+pub ruleset default_tactic =
+    (with_elements, append-nil, append_assoc, drop_next, drop-length, drop_of_length-le,
+      compare_total, joined_nil, all_bits, null_turn, value_turn, value_missing, values_done,
+      bytes_end, rows_end)

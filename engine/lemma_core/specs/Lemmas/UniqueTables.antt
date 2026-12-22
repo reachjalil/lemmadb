@@ -1,0 +1,398 @@
+-- What holds of the tables between calls, and why each change of them keeps it: whoever is at work on
+-- a row has the table's lock, and versions of two rows with one key are never both to stay.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use In, blocker, entry, released
+from Rattle.lemma_lock.specs.Lemmas.Table use blocker_none, released_keeps
+from Rattle.lemma_lock.types use Held as Lock
+from Rattle.lemma_mvcc.specs use Later, removable, state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use BUILDING, Spot, WRITING, changed_at, end_version, ended, made, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Heap use find, ids
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, last, live
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_changed, versions_append, versions_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Plain, REPLAYED, shown
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use
+    Among, Apart, Clash, Dead, Shape, allowed_apart, among_append, among_at, among_changed, apart_back, apart_ended, apart_later, apart_live,
+    clash_back, dead_or_counts, fill_apart, last_among, shape, shapes
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Table use
+    Tree, any_with_key, changed, counts, drop_at, drop_row, fill_unique, has_null, index_row, is_own, key_of, no_record, project, put_row,
+    unindex_all, unindex_row, unique_allows, vacuum_records, vacuum_tables, vacuum_versions, with_index
+from Rattle.lemma_core.types use Free, Keyed, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Nothing but a new index changes what the indexes promise.
+
+pub index_row_shapes : (id : ℕ) (row : List Value) (indexes : List Keyed) → map shape (index_row id row indexes) ≡ map shape indexes
+index_row_shapes _ _ [] = refl
+index_row_shapes id row (it ∷ rest) = ap (λ l. shape it ∷ l) (index_row_shapes id row rest)
+
+unindex_row_shapes : (id : ℕ) (gone : List Value) (kept : List Version) (indexes : List Keyed)
+    → map shape (unindex_row id gone kept indexes) ≡ map shape indexes
+unindex_row_shapes _ _ _ [] = refl
+unindex_row_shapes id gone kept (it ∷ rest) = by_bool (any_with_key it.columns (key_of it.columns gone) kept)
+    (λ is. rw is (ap (λ l. shape it ∷ l) (unindex_row_shapes id gone kept rest)))
+    (λ isnt. rw isnt (ap (λ l. shape it ∷ l) (unindex_row_shapes id gone kept rest)))
+
+unindex_all_shapes : (id : ℕ) (vs : List Version) (indexes : List Keyed) → map shape (unindex_all id vs indexes) ≡ map shape indexes
+unindex_all_shapes _ [] _ = refl
+unindex_all_shapes id (v ∷ rest) indexes = unindex_all_shapes id rest (unindex_row id v.row [] indexes) ∙ unindex_row_shapes id v.row [] indexes
+
+vacuum_versions_shapes : (status : List ℕ) (horizon id : ℕ) (kept vs : List Version) (indexes : List Keyed)
+    → map shape (vacuum_versions status horizon id kept vs indexes).1 ≡ map shape indexes
+vacuum_versions_shapes _ _ _ _ [] _ = refl
+vacuum_versions_shapes status horizon id kept (v ∷ rest) indexes = by_bool (removable status horizon v.xmin v.xmax)
+    (λ is. rw is (vacuum_versions_shapes status horizon id kept rest (unindex_row id v.row (kept ++ rest) indexes)
+      ∙ unindex_row_shapes id v.row (kept ++ rest) indexes))
+    (λ isnt. rw isnt (vacuum_versions_shapes status horizon id (kept ++ [ v ]) rest indexes))
+
+vacuum_shapes : (status : List ℕ) (horizon : ℕ) (records : List Record) (indexes : List Keyed)
+    → map shape (vacuum_records status horizon records indexes).1 ≡ map shape indexes
+vacuum_shapes _ _ [] _ = refl
+vacuum_shapes status horizon (it ∷ rest) indexes =
+    vacuum_shapes status horizon rest (vacuum_versions status horizon it.id [] it.versions indexes).1
+    ∙ vacuum_versions_shapes status horizon it.id [] it.versions indexes
+
+pub drop_shapes : (id : ℕ) (table : Table) → shapes (drop_row id table) ≡ shapes table
+drop_shapes id table = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → shapes (drop_at id at table) ≡ shapes table
+    go none = refl
+    go (some i) = unindex_all_shapes id (get_or table.records i no_record).versions table.indexes
+
+pub put_shapes : (id : ℕ) (row : List Value) (table : Table) → shapes (put_row id row table) ≡ shapes table
+put_shapes id row table = index_row_shapes id row (drop_row id table).indexes ∙ drop_shapes id table
+
+pub index_shapes : (columns : List ℕ) (unique : Bool) (tree : Tree) (table : Table)
+    → shapes (with_index columns unique tree table) ≡ shapes table ++ [ (columns, unique) ]
+index_shapes columns unique tree table = map-append shape table.indexes [ record { columns = columns; unique = unique; tree = tree } ]
+
+mod _ (change : Table → Table) (on : List Shape → List Shape) (does : (table : Table) → shapes (change table) ≡ on (shapes table)) where
+  pub changed_shapes : (at : ℕ) (tables : List Table) → map shapes (changed at change tables) ≡ changed_at at on (map shapes tables)
+  changed_shapes _ [] = refl
+  changed_shapes zero (table ∷ rest) = ap (λ s. s ∷ map shapes rest) (does table)
+  changed_shapes (suc at) (table ∷ rest) = ap (λ l. shapes table ∷ l) (changed_shapes at rest)
+
+unchanged : {A : Type 0} (at : ℕ) (l : List A) → changed_at at (λ x. x) l ≡ l
+unchanged _ [] = refl
+unchanged zero (_ ∷ _) = refl
+unchanged (suc at) (x ∷ rest) = ap (λ l. x ∷ l) (unchanged at rest)
+
+pub same_shapes : (at : ℕ) (change : Table → Table) (tables : List Table) → ((table : Table) → shapes (change table) ≡ shapes table)
+    → map shapes (changed at change tables) ≡ map shapes tables
+same_shapes at change tables same = changed_shapes change (λ s. s) same at tables ∙ unchanged at (map shapes tables)
+
+pub shapes_at : (tables : List Table) (t : ℕ) → shapes (the tables t) ≡ get_or (map shapes tables) t []
+shapes_at [] _ = refl
+shapes_at (_ ∷ _) zero = refl
+shapes_at (_ ∷ rest) (suc t) = shapes_at rest t
+
+pub swept_shapes : (status : List ℕ) (horizon : ℕ) (tables : List Table)
+    → map shapes (vacuum_tables status horizon tables).0 ≡ map shapes tables
+swept_shapes _ _ [] = refl
+swept_shapes status horizon (table ∷ rest) =
+    ap₂ (λ s l. s ∷ l) (vacuum_shapes status horizon table.records table.indexes) (swept_shapes status horizon rest)
+
+-- ---- Two things that hold between calls
+
+-- Whoever is at work on a row holds its table's lock.
+abbrev pub Locked : List Table → (status : List ℕ) → List Lock → Type 0
+Locked tables status locks = (t id : ℕ) (v : Version) → Among v (cell tables t id) → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x)
+    → state status x ≡ 0 → In (entry x t WRITING) locks
+
+abbrev pub Unique : List Table → (status : List ℕ) → Type 0
+Unique tables status = (t : ℕ) (columns : List ℕ) → Among (columns, true) (shapes (the tables t)) → (a b : ℕ) → a ≢ b
+    → (v w : Version) → Among v (cell tables t a) → Among w (cell tables t b) → Clash columns v.row w.row → Apart (state status) v w
+
+-- ---- A transaction ends.
+
+pub locked_ends : (tables : List Table) (status status' : List ℕ) (locks : List Lock) (x : ℕ)
+    → ((y : ℕ) → state status' y ≡ 0 → (y ≢ x) × (state status y ≡ 0)) → Locked tables status locks → Locked tables status' (released x locks)
+locked_ends tables status status' locks x still was t id v among y at_it running =
+    released_keeps x locks (entry y t WRITING) (was t id v among y at_it (still y running).1) (still y running).0
+
+pub unique_later : (tables : List Table) (status status' : List ℕ) → Later status status' → Unique tables status → Unique tables status'
+unique_later tables status status' later was t columns there a b differ v w in_a in_b clash =
+    apart_later status status' later v w (was t columns there a b differ v w in_a in_b clash)
+
+-- ---- The versions are the same, or fewer.
+
+pub locked_fewer : (tables tables' : List Table) (status : List ℕ) (locks locks' : List Lock)
+    → ((t id : ℕ) (v : Version) → Among v (cell tables' t id) → Among v (cell tables t id))
+    → ((x t : ℕ) → state status x ≡ 0 → In (entry x t WRITING) locks → In (entry x t WRITING) locks')
+    → Locked tables status locks → Locked tables' status locks'
+locked_fewer tables tables' status locks locks' fewer more was t id v among x at_it running =
+    more x t running (was t id v (fewer t id v among) x at_it running)
+
+pub unique_fewer : (tables tables' : List Table) (status : List ℕ)
+    → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
+    → ((t id : ℕ) (v : Version) → Among v (cell tables' t id) → Among v (cell tables t id))
+    → Unique tables status → Unique tables' status
+unique_fewer tables tables' status same fewer was t columns there a b differ v w in_a in_b =
+    was t columns (subst (Among (columns, true)) (same t) there) a b differ v w (fewer t a v in_a) (fewer t b w in_b)
+
+-- ---- One row changes.
+
+mod _ (tables : List Table) (status : List ℕ) (table id : ℕ) (change : Table → Table) (low : table < length tables) (vs : List Version)
+    (rows : (j : ℕ) → versions_of j (change (the tables table)).records ≡ cond (eqb id j) vs (cell tables table j)) where
+
+  comes_from : (t j : ℕ) (v : Version) → Among v (cell (changed table change tables) t j)
+      → ((table ≡ t) × (id ≡ j) × Among v vs) ⊎ Among v (cell tables t j)
+  comes_from t j v among = by_bool (eqb table t)
+      (λ is.
+        let same : table ≡ t = grind only is in
+        let it : the (changed table change tables) t ≡ change (the tables table) =
+          the_changed table t change tables low ∙ rw is refl ∙ ap (λ t. change (the tables t)) (sym same) in
+        let here : Among v (cond (eqb id j) vs (cell tables table j)) =
+          subst (Among v) (ap (λ (it : Table). versions_of j it.records) it ∙ rows j) among in
+        by_bool (eqb id j) (λ e. inl (same, grind only e, rw e at here))
+          (λ e. inr (subst (λ t. Among v (cell tables t j)) same (rw e at here))))
+      (λ isnt.
+        let it : the (changed table change tables) t ≡ the tables t = the_changed table t change tables low ∙ rw isnt refl in
+        inr (subst (λ (it : Table). Among v (versions_of j it.records)) it among))
+
+  locked_write : (locks : List Lock)
+      → ((v : Version) → Among v vs → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x) → state status x ≡ 0 → In (entry x table WRITING) locks)
+      → Locked tables status locks → Locked (changed table change tables) status locks
+  locked_write locks new was t j v among x at_it running = elim (comes_from t j v among) [
+    | inl here ↦ subst (λ t. In (entry x t WRITING) locks) here.0 (new v here.2 x at_it running)
+    | inr there ↦ was t j v there x at_it running
+  ]
+
+  unique_write : ((it : Table) → shapes (change it) ≡ shapes it)
+      → ((columns : List ℕ) → Among (columns, true) (shapes (the tables table)) → (b : ℕ) → id ≢ b
+        → (v w : Version) → Among v vs → Among w (cell tables table b) → Clash columns v.row w.row → Apart (state status) v w)
+      → Unique tables status → Unique (changed table change tables) status
+  unique_write same new was t columns there a b differ v w in_a in_b clash =
+      go (comes_from t a v in_a) (comes_from t b w in_b)
+    where
+      promised : Among (columns, true) (shapes (the tables t))
+      promised = subst (Among (columns, true)) (ap shapes (the_changed table t change tables low)
+          ∙ by_bool (eqb table t) (λ is. rw is (same (the tables t))) (λ isnt. rw isnt refl)) there
+      go : ((table ≡ t) × (id ≡ a) × Among v vs) ⊎ Among v (cell tables t a) → ((table ≡ t) × (id ≡ b) × Among w vs) ⊎ Among w (cell tables t b)
+          → Apart (state status) v w
+      go (inl one) (inl two) = absurd (differ (sym one.1 ∙ two.1))
+      go (inl one) (inr old) =
+          new columns (subst (λ t. Among (columns, true) (shapes (the tables t))) (sym one.0) promised) b (λ e. differ (sym one.1 ∙ e)) v w one.2
+            (subst (λ t. Among w (cell tables t b)) (sym one.0) old) clash
+      go (inr old) (inl two) = apart_back (state status) w v
+          (new columns (subst (λ t. Among (columns, true) (shapes (the tables t))) (sym two.0) promised) a (λ e. differ (sym e ∙ two.1)) w v two.2
+            (subst (λ t. Among v (cell tables t a)) (sym two.0) old) (clash_back columns v.row w.row clash))
+      go (inr one) (inr two) = was t columns promised a b differ v w one two clash
+
+-- ---- INSERT, UPDATE and DELETE
+
+made_apart : (s : State) (x : ℕ) (row : List Value) (w : Version) → Dead s w ⊎ (w.xmax ≡ x) → Apart s (made x row) w
+made_apart s x row w (inl dead) = inl (inr dead)
+made_apart s x row w (inr mine) = inr (inr mine)
+
+mod _ (tables : List Table) (status : List ℕ) (table : ℕ) (x : ℕ) (low : table < length tables) (sound : Sound (the tables table)) where
+  insert_rows : (row : List Value) (j : ℕ) → versions_of j (with_new_row x row (the tables table)).records
+      ≡ cond (eqb (the tables table).next_id j) [ made x row ] (cell tables table j)
+  insert_rows row j = versions_append j (record { id = (the tables table).next_id; versions = [ made x row ] }) (the tables table).records sound.fresh
+
+  delete_rows : (id : ℕ) (spot : Spot) → find id (ids (the tables table).records) ≡ some spot.0 → (j : ℕ)
+      → versions_of j (end_version x spot (the tables table)).records
+        ≡ cond (eqb id j) (changed_at spot.1 (ended x) (cell tables table id)) (cell tables table j)
+  delete_rows id spot place j = versions_changed id spot.0 j (changed_at spot.1 (ended x)) (the tables table).records place
+
+  update_rows : (id : ℕ) (spot : Spot) (row : List Value) → find id (ids (the tables table).records) ≡ some spot.0 → (j : ℕ)
+      → versions_of j (with_new_version x id row spot (the tables table)).records
+        ≡ cond (eqb id j) (changed_at spot.1 (ended x) (cell tables table id) ++ [ made x row ]) (cell tables table j)
+  update_rows id spot row place j =
+      versions_changed id spot.0 j (λ vs. changed_at spot.1 (ended x) vs ++ [ made x row ]) (the tables table).records place
+
+  -- The versions that `x` made or ended are its own, and it has the lock.
+  mod _ (locks : List Lock) (zeroth : state status 0 ≡ 2) (mine : In (entry x table WRITING) locks) (was : Locked tables status locks) where
+    locked_made : (row : List Value) (y : ℕ) → (x ≡ y) ⊎ (0 ≡ y) → state status y ≡ 0 → In (entry y table WRITING) locks
+    locked_made row y (inl is) _ = subst (λ y. In (entry y table WRITING) locks) is mine
+    locked_made row y (inr is) running = absurd (omega only (zeroth, ap (state status) is, running))
+
+    locked_ended : (id i : ℕ) (v : Version) → Among v (changed_at i (ended x) (cell tables table id))
+        → (y : ℕ) → (v.xmin ≡ y) ⊎ (v.xmax ≡ y) → state status y ≡ 0 → In (entry y table WRITING) locks
+    locked_ended id i v among y at_it running =
+        elim (among_changed v (cell tables table id) i (ended x) among) [
+          | inl kept ↦ was table id v kept y at_it running
+          | inr new ↦ elim at_it [
+              | inl made_ ↦ was table id new.0 (among_at new.0 (cell tables table id) i new.1) y
+                  (inl (ap (λ (v : Version). v.xmin) new.2 ∙ made_)) running
+              | inr ended_ ↦ subst (λ y. In (entry y table WRITING) locks) (ap (λ (v : Version). v.xmax) new.2 ∙ ended_) mine
+            ]
+        ]
+
+    new_locked : (row : List Value) (v : Version) → Among v [ made x row ] → (y : ℕ) → (v.xmin ≡ y) ⊎ (v.xmax ≡ y) → state status y ≡ 0
+        → In (entry y table WRITING) locks
+    new_locked row v (inl here) y at_it = locked_made row y (subst (λ (v : Version). (v.xmin ≡ y) ⊎ (v.xmax ≡ y)) (sym here) at_it)
+    new_locked row v (inr none_) _ _ = absurd none_
+
+    pub locked_insert : (row : List Value) → Locked (changed table (with_new_row x row) tables) status locks
+    locked_insert row = locked_write tables status table (the tables table).next_id (with_new_row x row) low [ made x row ] (insert_rows row)
+        locks (new_locked row) was
+
+    pub locked_delete : (id : ℕ) (spot : Spot) → find id (ids (the tables table).records) ≡ some spot.0
+        → Locked (changed table (end_version x spot) tables) status locks
+    locked_delete id spot place = locked_write tables status table id (end_version x spot) low
+        (changed_at spot.1 (ended x) (cell tables table id)) (delete_rows id spot place) locks (locked_ended id spot.1) was
+
+    pub locked_update : (id : ℕ) (spot : Spot) (row : List Value) → find id (ids (the tables table).records) ≡ some spot.0
+        → Locked (changed table (with_new_version x id row spot) tables) status locks
+    locked_update id spot row place = locked_write tables status table id (with_new_version x id row spot) low
+        (changed_at spot.1 (ended x) (cell tables table id) ++ [ made x row ]) (update_rows id spot row place) locks
+        (λ v among. elim (among_append v (changed_at spot.1 (ended x) (cell tables table id)) [ made x row ] among) [
+          | inl kept ↦ locked_ended id spot.1 v kept
+          | inr new ↦ new_locked row v new
+        ]) was
+
+  -- What a new version of row `id` meets in the other rows
+  new_apart : (id : Option ℕ) (row : List Value) → unique_allows status x (the tables table) id row ≡ Free
+      → (columns : List ℕ) → Among (columns, true) (shapes (the tables table)) → (b : ℕ) → is_own id b ≡ false
+      → (w : Version) → Among w (cell tables table b) → Clash columns row w.row → Apart (state status) (made x row) w
+  new_apart id row allows columns there b other w among clash = made_apart (state status) x row w
+      (allowed_apart status x (the tables table) id row sound.covered allows columns there b w other among clash)
+
+  pub unique_insert : (row : List Value) → unique_allows status x (the tables table) none row ≡ Free
+      → Unique tables status → Unique (changed table (with_new_row x row) tables) status
+  unique_insert row allows = unique_write tables status table it.next_id (with_new_row x row) low [ made x row ]
+      (insert_rows row)
+      (λ table. index_row_shapes table.next_id row table.indexes)
+      λ columns there b _ v w among other clash. elim among [
+        | inl here ↦ subst (λ v. Apart (state status) v w) here
+            (new_apart none row allows columns there b refl w other (subst (λ (v : Version). Clash columns v.row w.row) (sym here) clash))
+        | inr none_ ↦ absurd none_
+      ]
+    where
+      it : Table
+      it = the tables table
+
+  mod _ (id : ℕ) (spot : Spot) (place : find id (ids (the tables table).records) ≡ some spot.0) (old : Version)
+      (at : get_elem? (cell tables table id) spot.1 ≡ some old) (free : state status old.xmax ≡ 2) (was : Unique tables status) where
+    ended_apart : (columns : List ℕ) → Among (columns, true) (shapes (the tables table)) → (b : ℕ) → id ≢ b
+        → (v w : Version) → Among v (changed_at spot.1 (ended x) (cell tables table id)) → Among w (cell tables table b)
+        → Clash columns v.row w.row → Apart (state status) v w
+    ended_apart columns there b differ v w among other clash =
+        elim (among_changed v (cell tables table id) spot.1 (ended x) among) [
+          | inl kept ↦ was table columns there id b differ v w kept other clash
+          | inr new ↦
+              let same : new.0 ≡ old = cc only (new.1, at) in
+              let is : ended x old ≡ v = ap (ended x) (sym same) ∙ new.2 in
+              subst (λ v. Apart (state status) v w) is (apart_ended (state status) x old w free
+                (was table columns there id b differ old w (among_at old (cell tables table id) spot.1 at) other
+                  (subst (λ (v : Version). Clash columns v.row w.row) (sym is) clash)))
+        ]
+
+    pub unique_delete : Unique (changed table (end_version x spot) tables) status
+    unique_delete = unique_write tables status table id (end_version x spot) low (changed_at spot.1 (ended x) (cell tables table id))
+        (delete_rows id spot place)
+        (λ _. refl) ended_apart was
+
+    pub unique_update : (row : List Value) → unique_allows status x (the tables table) (some id) row ≡ Free
+        → Unique (changed table (with_new_version x id row spot) tables) status
+    unique_update row allows = unique_write tables status table id (with_new_version x id row spot) low
+        (changed_at spot.1 (ended x) (cell tables table id) ++ [ made x row ])
+        (update_rows id spot row place)
+        (λ table. index_row_shapes id row table.indexes)
+        (λ columns there b differ v w among other clash.
+          elim (among_append v (changed_at spot.1 (ended x) (cell tables table id)) [ made x row ] among) [
+            | inl kept ↦ ended_apart columns there b differ v w kept other clash
+            | inr (inl here) ↦ subst (λ v. Apart (state status) v w) here
+                (new_apart (some id) row allows columns there b (grind only differ) w other
+                  (subst (λ (v : Version). Clash columns v.row w.row) (sym here) clash))
+            | inr (inr none_) ↦ absurd none_
+          ]) was
+
+-- ---- CREATE INDEX
+
+-- It waits until nobody is at work on the table. So every version is to stay or is dead, and the
+-- index is refused if two with one key are to stay.
+pub filled_apart : (tables : List Table) (status : List ℕ) (locks : List Lock) (table : ℕ) (columns : List ℕ)
+    → state status 0 ≡ 2 → ((x : ℕ) → state status x ≤ 2) → Locked tables status locks → blocker 0 table BUILDING locks ≡ none
+    → (fill_unique status (the tables table).records columns []).1 ≡ true
+    → (a b : ℕ) → a ≢ b → (v w : Version) → Among v (cell tables table a) → Among w (cell tables table b)
+    → Clash columns v.row w.row → Apart (state status) v w
+filled_apart tables status locks table columns zeroth known locked free goes a b differ v w in_a in_b clash =
+    elim (stays a v in_a clash.0) [
+      | inl dead ↦ inl (inl dead)
+      | inr counts_v ↦ elim (stays b w in_b clash.1) [
+          | inl dead ↦ inl (inr dead)
+          | inr counts_w ↦ absurd (fill_apart status (the tables table).records columns [] goes a b differ v w in_a in_b counts_v counts_w clash.2)
+        ]
+    ]
+  where
+    idle : (id : ℕ) (v : Version) → Among v (cell tables table id) → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x) → state status x ≢ 0
+    idle id v among x at_it running =
+        absurd (cc only (blocker_none 0 table BUILDING locks free (entry x table WRITING) (locked table id v among x at_it running)
+          (λ e. omega only (running, zeroth, ap (state status) e)) refl))
+    stays : (id : ℕ) (v : Version) → Among v (cell tables table id) → has_null (project v.row columns) ≡ false
+        → Dead (state status) v ⊎ (counts status columns v ≡ true)
+    stays id v among real = dead_or_counts status columns v zeroth known (idle id v among v.xmin (inl refl)) (idle id v among v.xmax (inr refl)) real
+
+pub unique_index : (tables : List Table) (status : List ℕ) (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) → table < length tables
+    → (unique ≡ true → (a b : ℕ) → a ≢ b → (v w : Version) → Among v (cell tables table a) → Among w (cell tables table b)
+      → Clash columns v.row w.row → Apart (state status) v w)
+    → Unique tables status → Unique (changed table (with_index columns unique tree) tables) status
+unique_index tables status table columns unique tree low new was t others there a b differ v w in_a in_b clash = by_bool (eqb table t)
+    (λ is.
+      let same : table ≡ t = grind only is in
+      let it : the (changed table change tables) t ≡ change (the tables t) = the_changed table t change tables low ∙ rw is refl in
+      let back = λ (id : ℕ) (v : Version). subst (λ (it : Table). Among v (versions_of id it.records)) it in
+      let promise : Among (others, true) (shapes (the tables t) ++ [ (columns, unique) ]) =
+        subst (Among (others, true)) (ap shapes it ∙ index_shapes columns unique tree (the tables t)) there in
+      elim (among_append (others, true) (shapes (the tables t)) [ (columns, unique) ] promise) [
+        | inl old ↦ was t others old a b differ v w (back a v in_a) (back b w in_b) clash
+        | inr (inl here) ↦ new (ap (λ (it : Shape). it.1) here) a b differ v w
+            (subst (λ t. Among v (cell tables t a)) (sym same) (back a v in_a)) (subst (λ t. Among w (cell tables t b)) (sym same) (back b w in_b))
+            (subst (λ columns. Clash columns v.row w.row) (sym (ap (λ (it : Shape). it.0) here)) clash)
+        | inr (inr none_) ↦ absurd none_
+      ])
+    (λ isnt.
+      let it : the (changed table change tables) t ≡ the tables t = the_changed table t change tables low ∙ rw isnt refl in
+      let back = λ (id : ℕ) (v : Version). subst (λ (it : Table). Among v (versions_of id it.records)) it in
+      was t others (subst (Among (others, true)) (ap shapes it) there) a b differ v w (back a v in_a) (back b w in_b) clash)
+  where
+    change : Table → Table
+    change = with_index columns unique tree
+
+-- ---- What a new snapshot sees
+
+abbrev pub Promise : List Table → (status : List ℕ) → Type 0
+Promise tables status = (t : ℕ) (columns : List ℕ) → Among (columns, true) (shapes (the tables t)) → (a b : ℕ) → a ≢ b
+    → (x y : List Value) → shown (state status) tables t a ≡ some x → shown (state status) tables t b ≡ some y → Clash columns x y → ⊥
+
+pub promised : (tables : List Table) (status : List ℕ) → Unique tables status → Promise tables status
+promised tables status was t columns there a b differ x y sees_a sees_b clash =
+    let one = last_among (live (state status)) (cell tables t a) x sees_a in
+    let two = last_among (live (state status)) (cell tables t b) y sees_b in
+    apart_live (state status) one.0 two.0
+      (was t columns there a b differ one.0 two.0 one.1 two.1
+        (subst (λ x. Clash columns x two.0.row) (sym one.3) (subst (λ y. Clash columns x y) (sym two.3) clash)))
+      one.2 two.2
+
+-- After recovery every version is one that is seen, and nobody is at work.
+only_one : (vs : List Version) → Plain vs → (v : Version) → Among v vs → (v.xmin ≡ 1) × (v.xmax ≡ 0) × (last (live REPLAYED) vs ≡ some v.row)
+only_one vs (inl is) v among = absurd (subst (Among v) is among)
+only_one vs (inr is) v among = elim (subst (Among v) is.1 among) [
+  | inl here ↦ (ap (λ (v : Version). v.xmin) (sym here), ap (λ (v : Version). v.xmax) (sym here),
+      ap (last (live REPLAYED)) is.1 ∙ ap (λ (v : Version). some v.row) here)
+  | inr none_ ↦ absurd none_
+]
+
+pub plain_unique : (tables : List Table) → ((t id : ℕ) → Plain (cell tables t id)) → Promise tables [ 2, 1 ] → Unique tables [ 2, 1 ]
+plain_unique tables plain promise t columns there a b differ v w in_a in_b clash =
+    absurd (promise t columns there a b differ v.row w.row (only_one (cell tables t a) (plain t a) v in_a).2
+      (only_one (cell tables t b) (plain t b) w in_b).2 clash)
+
+pub plain_locked : (tables : List Table) (locks : List Lock) → ((t id : ℕ) → Plain (cell tables t id)) → Locked tables [ 2, 1 ] locks
+plain_locked tables locks plain t id v among x at_it running =
+    let it = only_one (cell tables t id) (plain t id) v among in
+    elim at_it [
+      | inl made_ ↦ absurd (omega only (ap REPLAYED (sym it.0 ∙ made_), running))
+      | inr ended_ ↦ absurd (omega only (ap REPLAYED (sym it.1 ∙ ended_), running))
+    ]

@@ -1,0 +1,88 @@
+-- Merge sort is insertion sort, for any test that is a weak order.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_exec.specs use insert, merge, place, sort
+from native.List use length, take, take-take
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a test `x comes strictly before y` has to meet. Equals are those with neither before the other.
+pub record Order {A : Type 0} (before : A → A → Bool) : Type 0 where
+  pub apart : (a : A) → before a a ≡ false
+  pub chain : (a b c : A) → before a b ≡ true → before b c ≡ true → before a c ≡ true
+  pub level : (a b c : A) → before a b ≡ false → before b c ≡ false → before a c ≡ false
+
+mod _ {A : Type 0} (before : A → A → Bool) where
+  pub merge-nil : (xs : List A) → merge before xs [] ≡ xs
+  merge-nil [] = refl
+  merge-nil (_ ∷ _) = refl
+
+  -- Once a side is empty, the other one follows as it is.
+  pub merge-ended : (s t : List A) → (length s ≡ 0) ⊎ (length t ≡ 0) → merge before s t ≡ s ++ t
+  merge-ended [] t _ = refl
+  merge-ended (x ∷ xs) [] _ = sym (append-nil (x ∷ xs))
+  merge-ended (x ∷ xs) (y ∷ ys) (inl empty) = absurd omega
+  merge-ended (x ∷ xs) (y ∷ ys) (inr empty) = absurd omega
+
+  pub merge_one : (x : A) (ys : List A) → merge before (x ∷ []) ys ≡ insert before x ys
+  merge_one x [] = refl
+  merge_one x (y ∷ ys) = rw (merge_one x ys) refl
+
+  pub merge_last : (x : A) (ys : List A) → merge before ys (x ∷ []) ≡ place before x ys
+  merge_last x [] = refl
+  merge_last x (y ∷ ys) = rw (merge_last x ys) refl
+
+  mod _ (order : Order before) where
+    pub merge-insert : (x : A) (s t : List A)
+        → merge before (insert before x s) t ≡ insert before x (merge before s t)
+    merge-insert x [] t = merge_one x t
+    merge-insert x (z ∷ zs) [] = merge-nil (insert before x (z ∷ zs))
+    merge-insert x (z ∷ zs) (y ∷ ys) =
+        grind (merge-insert x zs (y ∷ ys), merge-insert x (z ∷ zs) ys, order.chain y z x, order.level y x z, order.level z x y)
+
+    -- Sorting two halves and merging them sorts the whole.
+    pub merge-sort : (xs ys : List A)
+        → merge before (sort before xs) (sort before ys) ≡ sort before (xs ++ ys)
+    merge-sort [] ys = refl
+    merge-sort (x ∷ xs) ys =
+        merge-insert x (sort before xs) (sort before ys) ∙ ap (insert before x) (merge-sort xs ys)
+
+    -- One more row at the end goes behind its equals.
+    pub sort-last : (xs : List A) (x : A) → sort before (xs ++ x ∷ []) ≡ place before x (sort before xs)
+    sort-last xs x = sym (merge-sort xs (x ∷ [])) ∙ merge_last x (sort before xs)
+
+    -- A row may be put into either side of a merge.
+    pub merge-place : (x : A) (s t : List A)
+        → merge before s (insert before x t) ≡ merge before (place before x s) t
+    merge-place x [] t = sym (merge_one x t)
+    merge-place x (y ∷ ys) [] = merge_last x (y ∷ ys) ∙ sym (merge-nil (place before x (y ∷ ys)))
+    merge-place x (y ∷ ys) (z ∷ zs) =
+        grind (merge-place x ys (z ∷ zs), merge-place x (y ∷ ys) zs, order.chain z x y, order.level x z y,
+            order.level z x y, order.level z y x, order.chain x z y, order.chain z y x)
+
+    -- Three lists merge in any order of work, if they stay in their order of place.
+    pub merge_assoc : (r s t : List A)
+        → merge before r (merge before s t) ≡ merge before (merge before r s) t
+    merge_assoc r s t = go (length r + length s + length t) r s t omega
+      where
+        go : (n : ℕ) (r s t : List A) → length r + length s + length t ≤ n
+            → merge before r (merge before s t) ≡ merge before (merge before r s) t
+        go _ [] s t _ = refl
+        go _ (x ∷ xs) [] t _ = refl
+        go _ (x ∷ xs) (y ∷ ys) [] _ =
+            ap (merge before (x ∷ xs)) (merge-nil (y ∷ ys)) ∙ sym (merge-nil (merge before (x ∷ xs) (y ∷ ys)))
+        go zero (x ∷ xs) (y ∷ ys) (z ∷ zs) small = absurd omega
+        go (suc n) (x ∷ xs) (y ∷ ys) (z ∷ zs) small =
+            grind (go n (x ∷ xs) (y ∷ ys) zs omega, go n (x ∷ xs) ys (z ∷ zs) omega, go n xs (y ∷ ys) (z ∷ zs) omega,
+                order.chain z y x, order.level z y x)
+
+  -- Only the first `k` of the left side can be among the first `k` of a merge.
+  pub take-merge : (k j : ℕ) (s t : List A) → k ≤ j
+      → take k (merge before (take j s) t) ≡ take k (merge before s t)
+  take-merge zero j s t _ = refl
+  take-merge (suc k) zero s t h = absurd omega
+  take-merge (suc k) (suc j) [] t _ = refl
+  take-merge (suc k) (suc j) (x ∷ xs) [] h = grind (merge-nil (take j xs), take-take k j xs)
+  take-merge (suc k) (suc j) (x ∷ xs) (y ∷ ys) h =
+      grind (take-merge k j xs (y ∷ ys) omega, take-merge k (suc j) (x ∷ xs) ys omega)

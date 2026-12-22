@@ -1,0 +1,11 @@
+-- The conflict table.
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_lock.specs use conflicts, is_mode
+from std.Bool use false, true
+from std.Path use ◌≡◌
+
+pub symmetric : (a b : ℕ) → conflicts a b ≡ conflicts b a
+symmetric a b = grind_qf
+
+pub no_mode : (a b : ℕ) → is_mode a ≡ false → conflicts a b ≡ true
+no_mode a b is = grind_qf

@@ -1,0 +1,291 @@
+-- The search finds a path back to the start exactly if there is one.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_lock.specs use Edge, Path, deadlock, has, leads, more, one, pass, passes, reach
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- ids in a list
+
+has_append : (x : ℕ) (s t : List ℕ) → has x (s ++ t) ≡ (has x s || has x t)
+has_append x [] t = refl
+has_append x (y ∷ s) t = grind_qf (has_append x s t)
+
+has_front : (x : ℕ) (s t : List ℕ) → has x s ≡ true → has x (s ++ t) ≡ true
+has_front x s t is = grind_qf (has_append x s t, is)
+
+has_last : (x : ℕ) (s : List ℕ) → has x (s ++ [ x ]) ≡ true
+has_last x s = grind_qf (has_append x s [ x ])
+
+has_either : (x y : ℕ) (s : List ℕ) → has x (s ++ [ y ]) ≡ true → (has x s ≡ true) ⊎ (x ≡ y)
+has_either x y s is = go (has x s) refl
+  where
+    go : (b : Bool) → has x s ≡ b → (has x s ≡ true) ⊎ (x ≡ y)
+    go true b = inl b
+    go false b = inr (grind_qf (has_append x s [ y ], is, b))
+
+longer : (s : List ℕ) (y : ℕ) → length (s ++ [ y ]) ≡ suc (length s)
+longer s y = omega (length-append s [ y ])
+
+mod _ (waits : List (ℕ × ℕ)) (start : ℕ) where
+  -- The waits of a path, counted.
+  abbrev pub size : {last : ℕ} → Path waits start last → ℕ
+  size (one _) = 1
+  size (more before _) = suc (size before)
+
+  abbrev Some_of : List (ℕ × ℕ) → Type 0
+  Some_of part = (x y : ℕ) → Edge part x y → Edge waits x y
+
+  led : (reached : List ℕ) (waiter holder : ℕ) → leads start reached waiter holder ≡ true
+      → ((waiter ≡ start) ⊎ (has waiter reached ≡ true)) × (has holder reached ≡ false)
+  led reached waiter holder is = go (eqb waiter start) refl
+    where
+      go : (b : Bool) → eqb waiter start ≡ b
+          → ((waiter ≡ start) ⊎ (has waiter reached ≡ true)) × (has holder reached ≡ false)
+      go true b = (inl grind, grind)
+      go false b = (inr grind, grind)
+
+  -- ---- what the search reaches has a path, no longer than the list
+
+  abbrev Good : List ℕ → Type 0
+  Good reached =
+      (x : ℕ) → has x reached ≡ true → (path : Path waits start x) × (size path ≤ length reached)
+
+  good_push : (reached : List ℕ) (waiter holder : ℕ) → Edge waits waiter holder → Good reached
+      → leads start reached waiter holder ≡ true → Good (reached ++ [ holder ])
+  good_push reached waiter holder edge good is x in_new =
+      go (has_either x holder reached in_new) (led reached waiter holder is).0
+    where
+      more_room : length (reached ++ [ holder ]) ≡ suc (length reached)
+      more_room = longer reached holder
+      go : (has x reached ≡ true) ⊎ (x ≡ holder)
+          → (waiter ≡ start) ⊎ (has waiter reached ≡ true)
+          → (path : Path waits start x) × (size path ≤ length (reached ++ [ holder ]))
+      go (inl old) _ = let known = good x old in (known.0, omega (known.1, more_room))
+      go (inr new) (inl first) =
+          (one (subst (λ w. Edge waits w x) first (subst (Edge waits waiter) (sym new) edge)),
+              omega (more_room))
+      go (inr new) (inr old) =
+          let known = good waiter old in
+          (more known.0 (subst (Edge waits waiter) (sym new) edge), omega (known.1, more_room))
+
+  pass_good : (part : List (ℕ × ℕ)) → Some_of part → (reached : List ℕ) → Good reached
+      → Good (pass start part reached)
+  pass_good [] _ reached good = good
+  pass_good (wait ∷ part) some reached good =
+      pass_good part (λ x y e. some x y (inr e)) _ (go (leads start reached wait.0 wait.1) refl)
+    where
+      go : (b : Bool) → leads start reached wait.0 wait.1 ≡ b
+          → Good (cond b (reached ++ [ wait.1 ]) reached)
+      go true b = good_push reached wait.0 wait.1 (some wait.0 wait.1 (inl (refl, refl))) good b
+      go false _ = good
+
+  passes_good : (n : ℕ) (reached : List ℕ) → Good reached → Good (passes start waits n reached)
+  passes_good zero reached good = good
+  passes_good (suc n) reached good =
+      passes_good n (pass start waits reached) (pass_good waits (λ _ _ e. e) reached good)
+
+  -- ---- a pass that adds nothing changes nothing, and has followed every wait
+
+  pass_grows : (part : List (ℕ × ℕ)) (reached : List ℕ)
+      → length reached ≤ length (pass start part reached)
+  pass_grows [] reached = omega
+  pass_grows (wait ∷ part) reached = go (leads start reached wait.0 wait.1) (pass_grows part)
+    where
+      go : (b : Bool) → ((more : List ℕ) → length more ≤ length (pass start part more))
+          → length reached
+          ≤ length (pass start part (cond b (reached ++ [ wait.1 ]) reached))
+      go true grows = omega (longer reached wait.1, grows (reached ++ [ wait.1 ]))
+      go false grows = grows reached
+
+  pass_still : (part : List (ℕ × ℕ)) (reached : List ℕ)
+      → length (pass start part reached) ≤ length reached
+      → (pass start part reached ≡ reached)
+        × ((x y : ℕ) → Edge part x y → leads start reached x y ≡ false)
+  pass_still [] reached _ = (refl, λ x y e. absurd e)
+  pass_still (wait ∷ part) reached short =
+      go (leads start reached wait.0 wait.1) refl (pass_still part reached) short
+    where
+      Still : Type 0
+      Still = length (pass start part reached) ≤ length reached
+          → (pass start part reached ≡ reached)
+            × ((x y : ℕ) → Edge part x y → leads start reached x y ≡ false)
+      go : (b : Bool) → leads start reached wait.0 wait.1 ≡ b → Still
+          → length (pass start part (cond b (reached ++ [ wait.1 ]) reached)) ≤ length reached
+          → (pass start part (cond b (reached ++ [ wait.1 ]) reached) ≡ reached)
+            × ((x y : ℕ) → Edge (wait ∷ part) x y → leads start reached x y ≡ false)
+      go true _ _ short =
+          absurd (omega (short, longer reached wait.1, pass_grows part (reached ++ [ wait.1 ])))
+      go false b still short =
+          let known = still short in
+          (known.0, λ x y e. elim e [
+            inl same ↦ subst (λ w. leads start reached w y ≡ false) same.0
+              (subst (λ h. leads start reached wait.0 h ≡ false) same.1 b)
+            | inr later ↦ known.1 x y later
+          ])
+
+  pub passes_still : (n : ℕ) (reached : List ℕ)
+      → length (pass start waits reached) ≡ length reached → passes start waits n reached ≡ reached
+  passes_still zero reached _ = refl
+  passes_still (suc n) reached same =
+      let still : pass start waits reached ≡ reached = (pass_still waits reached (omega same)).0 in
+      ap (passes start waits n) still ∙ passes_still n reached same
+
+  -- The two steps of the code's loop.
+  pub passes_next : (n : ℕ) (reached : List ℕ) → 0 < n
+      → passes start waits n reached ≡ passes start waits (n - 1) (pass start waits reached)
+  passes_next zero reached more_left = absurd omega
+  passes_next (suc n) reached _ =
+      ap (λ m. passes start waits m (pass start waits reached)) (let same : n ≡ suc n - 1 = omega in same)
+
+  pub passes_end : (n : ℕ) (reached : List ℕ)
+      → length (pass start waits reached) ≡ length reached
+      → passes start waits n reached ≡ pass start waits reached
+  passes_end n reached same = passes_still n reached same ∙ sym (passes_still 1 reached same)
+
+  -- ---- every pass that adds something leaves fewer waits to follow
+
+  abbrev one_if : Bool → ℕ
+  one_if absent = cond absent 0 1
+
+  missing : List (ℕ × ℕ) → List ℕ → ℕ
+  missing [] _ = 0
+  missing (wait ∷ part) reached = one_if (has wait.1 reached) + missing part reached
+
+  one_less : (x y : ℕ) (reached : List ℕ)
+      → one_if (has x (reached ++ [ y ])) ≤ one_if (has x reached)
+  one_less x y reached = go (has x reached) refl
+    where
+      at_most : (b : Bool) → one_if b ≤ 1
+      at_most true = omega
+      at_most false = omega
+      go : (b : Bool) → has x reached ≡ b → one_if (has x (reached ++ [ y ])) ≤ one_if (has x reached)
+      go true b = rw (has_front x reached [ y ] b) omega
+      go false b = rw b (at_most (has x (reached ++ [ y ])))
+
+  missing_less : (part : List (ℕ × ℕ)) (reached : List ℕ) (y : ℕ)
+      → missing part (reached ++ [ y ]) ≤ missing part reached
+  unfolding missing
+  missing_less [] reached y = omega
+  missing_less (wait ∷ part) reached y =
+      omega (one_less wait.1 y reached, missing_less part reached y)
+
+  missing_drop : (part : List (ℕ × ℕ)) (reached : List ℕ) (x y : ℕ) → Edge part x y
+      → has y reached ≡ false → missing part (reached ++ [ y ]) < missing part reached
+  unfolding missing
+  missing_drop [] reached x y e _ = absurd e
+  missing_drop (wait ∷ part) reached x y (inl same) absent =
+      let now : has wait.1 (reached ++ [ y ]) ≡ true =
+            ap (λ h. has h (reached ++ [ y ])) same.1 ∙ has_last y reached in
+      let before : has wait.1 reached ≡ false = ap (λ h. has h reached) same.1 ∙ absent in
+      rw (now, before) (omega (missing_less part reached y))
+  missing_drop (wait ∷ part) reached x y (inr later) absent =
+      omega (one_less wait.1 y reached, missing_drop part reached x y later absent)
+
+  none_missing : (part : List (ℕ × ℕ)) (reached : List ℕ) → missing part reached ≡ 0
+      → (x y : ℕ) → Edge part x y → has y reached ≡ true
+  unfolding missing
+  none_missing [] reached _ x y e = absurd e
+  none_missing (wait ∷ part) reached none_left x y (inl same) =
+      ap (λ h. has h reached) (sym same.1) ∙ go (has wait.1 reached) refl
+    where
+      go : (b : Bool) → has wait.1 reached ≡ b → has wait.1 reached ≡ true
+      go true b = b
+      go false b = absurd (omega (none_left, ap one_if b))
+  none_missing (wait ∷ part) reached none_left x y (inr later) =
+      none_missing part reached (omega none_left) x y later
+
+  pass_room : (part : List (ℕ × ℕ)) → Some_of part → (reached : List ℕ)
+      → length (pass start part reached) + missing waits (pass start part reached)
+        ≤ length reached + missing waits reached
+  pass_room [] _ reached = omega
+  pass_room (wait ∷ part) some reached =
+      go (leads start reached wait.0 wait.1) refl (pass_room part (λ x y e. some x y (inr e)))
+    where
+      go : (b : Bool) → leads start reached wait.0 wait.1 ≡ b
+          → ((more : List ℕ) → length (pass start part more) + missing waits (pass start part more)
+            ≤ length more + missing waits more)
+          → length (pass start part (cond b (reached ++ [ wait.1 ]) reached))
+            + missing waits (pass start part (cond b (reached ++ [ wait.1 ]) reached))
+          ≤ length reached + missing waits reached
+      go true b room =
+          omega (room (reached ++ [ wait.1 ]), longer reached wait.1,
+              missing_drop waits reached wait.0 wait.1 (some wait.0 wait.1 (inl (refl, refl)))
+                (led reached wait.0 wait.1 b).1)
+      go false _ room = room reached
+
+  -- ---- the search is complete
+
+  abbrev Closed : List ℕ → Type 0
+  Closed reached = (x y : ℕ) → Edge waits x y → (x ≡ start) ⊎ (has x reached ≡ true)
+      → has y reached ≡ true
+
+  unled : (reached : List ℕ) (x y : ℕ) → leads start reached x y ≡ false
+      → (x ≡ start) ⊎ (has x reached ≡ true) → has y reached ≡ true
+  unled reached x y is from = go (has y reached) refl from
+    where
+      go : (b : Bool) → has y reached ≡ b → (x ≡ start) ⊎ (has x reached ≡ true)
+          → has y reached ≡ true
+      go true b _ = b
+      go false b (inl first) =
+          absurd (false≢true (sym is ∙ grind_qf only (b, first)))
+      go false b (inr known) = absurd (false≢true (sym is ∙ grind_qf only (b, known)))
+
+  -- With at least as many passes as waits left to follow, no wait is left.
+  passes_closed : (n : ℕ) (reached : List ℕ) → missing waits reached ≤ n
+      → Closed (passes start waits n reached)
+  passes_closed zero reached few = λ x y e _. none_missing waits reached (omega few) x y e
+  passes_closed (suc n) reached few =
+      let next = pass start waits reached in
+      let cases : (length next ≤ length reached) ⊎ (length reached < length next) = omega in
+      elim cases [
+        inl short ↦
+          let known = pass_still waits reached short in
+          let same : passes start waits n next ≡ reached =
+                ap (passes start waits n) known.0
+                ∙ passes_still n reached (ap (λ r. length r) known.0) in
+          subst Closed (sym same) (λ x y e. unled reached x y (known.1 x y e))
+        | inr long ↦ passes_closed n next (omega (long, few, pass_room waits (λ _ _ e. e) reached))
+      ]
+
+  closed_all : (reached : List ℕ) → Closed reached → (x : ℕ) → Path waits start x
+      → has x reached ≡ true
+  closed_all reached closed x (one e) = closed start x e (inl refl)
+  closed_all reached closed x (more {middle} before e) =
+      closed middle x e (inr (closed_all reached closed middle before))
+
+  missing_all : (part : List (ℕ × ℕ)) → missing part [] ≡ length part
+  unfolding missing
+  missing_all [] = refl
+  missing_all (_ ∷ part) = omega (missing_all part)
+
+  -- As many passes as there are waits reach just the ids that have a path.
+  pub reach_exact : (x : ℕ) → (has x (reach waits start) ≡ true) ↔ Path waits start x
+  reach_exact x = (λ is. (found x is).0, closed_all (reach waits start) all x)
+    where
+      found : Good (reach waits start)
+      found = passes_good (length waits) [] (λ x is. absurd (false≢true is))
+      all : Closed (reach waits start)
+      all = passes_closed (length waits) [] (omega (missing_all waits))
+
+  pub deadlock_exact : (deadlock waits start ≡ true) ↔ Path waits start start
+  deadlock_exact = reach_exact start
+
+  passes_room : (n : ℕ) (reached : List ℕ)
+      → length (passes start waits n reached) ≤ length reached + missing waits reached
+  passes_room zero reached = omega
+  passes_room (suc n) reached =
+      omega (passes_room n (pass start waits reached), pass_room waits (λ _ _ e. e) reached)
+
+  -- Any path can be cut down to one of no more waits than there are.
+  pub shorten : (x : ℕ) → Path waits start x
+      → (path : Path waits start x) × (size path ≤ length waits)
+  shorten x path =
+      let known = passes_good (length waits) [] (λ x is. absurd (false≢true is)) x
+            ((reach_exact x).1 path) in
+      let room : length (reach waits start) ≤ length waits =
+            omega (passes_room (length waits) [], missing_all waits) in
+      (known.0, omega (known.1, room))

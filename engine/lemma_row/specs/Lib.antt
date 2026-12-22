@@ -1,0 +1,211 @@
+-- What rows and values mean.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from RattleIntegers.Integer use difference, modulo, negsuc, pos, ℤ, ltb_ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Every comparison answers 0 for less, 1 for equal and 2 for greater.
+abbrev pub cmp_nat : ℕ → ℕ → ℕ
+cmp_nat a b = cond (ltb a b) 0 (cond (ltb b a) 2 1)
+
+abbrev pub cmp_int : ℤ → ℤ → ℕ
+cmp_int a b = cond (ltb_ℤ a b) 0 (cond (ltb_ℤ b a) 2 1)
+
+abbrev pub cmp_bool : Bool → Bool → ℕ
+cmp_bool false true = 0
+cmp_bool true false = 2
+cmp_bool _ _ = 1
+
+-- The first difference decides, and what follows it is not read.
+abbrev pub first : ℕ → ℕ → ℕ
+first zero _ = 0
+first (suc zero) rest = rest
+first (suc (suc _)) _ = 2
+
+-- Text compares by bytes, as `COLLATE "C"` does.
+abbrev pub cmp_bytes : List ℕ → List ℕ → ℕ
+cmp_bytes [] [] = 1
+cmp_bytes [] (_ ∷ _) = 0
+cmp_bytes (_ ∷ _) [] = 2
+cmp_bytes (a ∷ s) (b ∷ t) = first (cmp_nat a b) (cmp_bytes s t)
+
+-- PostgreSQL never compares two types here. The rank makes the order total anyway,
+-- and puts NULL last.
+abbrev pub rank : Value → ℕ
+rank (Flag _) = 0
+rank (Int _) = 1
+rank (Text _) = 2
+rank Null = 3
+
+abbrev pub compare : Value → Value → ℕ
+compare (Flag a) (Flag b) = cmp_bool a b
+compare (Int a) (Int b) = cmp_int a b
+compare (Text a) (Text b) = cmp_bytes a b
+compare a b = cmp_nat (rank a) (rank b)
+
+abbrev pub compare_rows : List Value → List Value → ℕ
+compare_rows [] [] = 1
+compare_rows [] (_ ∷ _) = 0
+compare_rows (_ ∷ _) [] = 2
+compare_rows (a ∷ s) (b ∷ t) = first (compare a b) (compare_rows s t)
+
+-- ---- Bytes of a row
+--
+--   1, the column count in two bytes, the null mask, then each column that is not null
+--
+-- Bit i of the mask is set if column i is null. The mask has the fewest bytes that hold
+-- one bit for each column. Every number has its lowest byte first.
+
+abbrev pub little_endian : (count n : ℕ) → List ℕ
+little_endian zero _ = []
+little_endian (suc count) n = n % 256 ∷ little_endian count (n / 256)
+
+abbrev pub of_little_endian : List ℕ → ℕ
+of_little_endian [] = 0
+of_little_endian (byte ∷ rest) = byte + 256 * of_little_endian rest
+
+-- An i64 as the 64-bit word that holds it, and back.
+abbrev pub word : ℤ → ℕ
+word x = modulo x (2 ^ 64)
+
+abbrev pub of_word : ℕ → ℤ
+of_word n = cond (ltb n (2 ^ 63)) (pos n) (difference n (2 ^ 64))
+
+-- A length in base 128, the lowest digit first. Each digit with another after it has 128
+-- added. Four more digits after the first are enough for any u32.
+abbrev pub varint : (more n : ℕ) → List ℕ
+varint zero n = [ n ]
+varint (suc more) n = cond (ltb n 128) [ n ] ((n % 128 + 128) ∷ varint more (n / 128))
+
+-- The first length that needs more than `more` digits after the first
+abbrev pub reach : ℕ → ℕ
+reach zero = 16
+reach (suc more) = 128 * reach more
+
+-- The tags are the engine's: 1 is boolean, 4 is int8 and 9 is text.
+abbrev pub value_bytes : Value → List ℕ
+value_bytes Null = []
+value_bytes (Flag b) = [ 1, cond b 1 0 ]
+value_bytes (Int x) = 4 ∷ little_endian 8 (word x)
+value_bytes (Text s) = 9 ∷ varint 4 (length s) ++ s
+
+abbrev pub values_bytes : List Value → List ℕ
+values_bytes [] = []
+values_bytes (v ∷ row) = value_bytes v ++ values_bytes row
+
+abbrev pub null_bit : Value → ℕ
+null_bit Null = 1
+null_bit _ = 0
+
+abbrev pub null_mask : List Value → ℕ
+null_mask [] = 0
+null_mask (v ∷ row) = null_bit v + 2 * null_mask row
+
+abbrev pub mask_size : ℕ → ℕ
+mask_size columns = (columns + 7) / 8
+
+abbrev pub value_fits : Value → Bool
+value_fits (Text s) = ltb (length s) (2 ^ 32)
+value_fits _ = true
+
+abbrev pub values_fit : List Value → Bool
+values_fit [] = true
+values_fit (v ∷ row) = value_fits v && values_fit row
+
+abbrev pub encode_row : List Value → Option (List ℕ)
+encode_row row = cond (ltb (length row) (2 ^ 16) && values_fit row)
+    (some (1 ∷ little_endian 2 (length row)
+      ++ (little_endian (mask_size (length row)) (null_mask row) ++ values_bytes row)))
+    none
+
+-- ---- Reading them back
+--
+-- Each reader takes from the front, and gives what it read and the bytes that are left.
+
+abbrev pub higher_digits : ℕ → Option (ℕ × List ℕ) → Option (ℕ × List ℕ)
+higher_digits _ none = none
+higher_digits low (some found) =
+    cond (eqb found.0 0) none (some (low - 128 + 128 * found.0, found.1))
+
+-- A last digit of 0 is refused, since a shorter spelling exists. So is a number above u32.
+abbrev pub take_varint : (more : ℕ) → List ℕ → Option (ℕ × List ℕ)
+take_varint _ [] = none
+take_varint zero (b ∷ rest) = cond (ltb b 16) (some (b, rest)) none
+take_varint (suc more) (b ∷ rest) =
+    cond (ltb b 128) (some (b, rest)) (higher_digits b (take_varint more rest))
+
+abbrev pub take_flag : List ℕ → Option (Value × List ℕ)
+take_flag [] = none
+take_flag (b ∷ rest) = cond (ltb b 2) (some (Flag (eqb b 1), rest)) none
+
+abbrev pub take_int : List ℕ → Option (Value × List ℕ)
+take_int bytes = cond (leb 8 (length bytes))
+    (some (Int (of_word (of_little_endian (take 8 bytes))), drop 8 bytes)) none
+
+abbrev pub take_text : Option (ℕ × List ℕ) → Option (Value × List ℕ)
+take_text none = none
+take_text (some found) = cond (leb found.0 (length found.1))
+    (some (Text (take found.0 found.1), drop found.0 found.1)) none
+
+abbrev pub take_value : List ℕ → Option (Value × List ℕ)
+take_value [] = none
+take_value (tag ∷ rest) =
+    cond (eqb tag 1) (take_flag rest)
+    (cond (eqb tag 4) (take_int rest)
+    (cond (eqb tag 9) (take_text (take_varint 4 rest)) none))
+
+abbrev pub before_row : Value → Option (List Value) → Option (List Value)
+before_row _ none = none
+before_row v (some row) = some (v ∷ row)
+
+-- The mask loses a bit for each column. What is left of it has to be 0, and no byte may be left.
+abbrev pub take_values : (columns mask : ℕ) → List ℕ → Option (List Value)
+take_values zero mask [] = cond (eqb mask 0) (some []) none
+take_values zero _ (_ ∷ _) = none
+take_values (suc columns) mask bytes = cond (eqb (mask % 2) 1)
+    (before_row Null (take_values columns (mask / 2) bytes))
+    (elim (take_value bytes) [
+      | none ↦ none
+      | some found ↦ before_row found.0 (take_values columns (mask / 2) found.1)
+    ])
+
+abbrev pub take_columns : (columns : ℕ) → List ℕ → Option (List Value)
+take_columns columns bytes = cond (leb (mask_size columns) (length bytes))
+    (take_values columns (of_little_endian (take (mask_size columns) bytes))
+      (drop (mask_size columns) bytes))
+    none
+
+abbrev pub decode_row : List ℕ → Option (List Value)
+decode_row (version ∷ low ∷ high ∷ rest) =
+    cond (eqb version 1) (take_columns (low + 256 * high) rest) none
+decode_row _ = none
+
+-- What a reader in `src/` returned, with the bytes that it left
+abbrev pub leaving : {A : Type 0} → Option A → List ℕ → Option (A × List ℕ)
+leaving none _ = none
+leaving (some x) rest = some (x, rest)
+
+-- ---- What the types of Rattle ensure, and a lemma has to assume
+
+abbrev pub IsInt : ℤ → Type 0
+IsInt (pos n) = n < 2 ^ 63
+IsInt (negsuc n) = n < 2 ^ 63
+
+abbrev pub AreBytes : List ℕ → Type 0
+AreBytes [] = Unit {0}
+AreBytes (b ∷ s) = (b < 256) × AreBytes s
+
+abbrev pub IsValue : Value → Type 0
+IsValue (Int x) = IsInt x
+IsValue (Text s) = AreBytes s
+IsValue _ = Unit {0}
+
+abbrev pub AreValues : List Value → Type 0
+AreValues [] = Unit {0}
+AreValues (v ∷ row) = IsValue v × AreValues row

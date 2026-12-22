@@ -1,0 +1,9 @@
+-- Facts about the definitions. They cite no code, so AnTT alone checks them.
+pub mod Comparing
+pub mod Sorting
+pub mod Stable
+pub mod TopK
+pub mod Joining
+pub mod Totals
+pub mod Truth
+pub mod Loops

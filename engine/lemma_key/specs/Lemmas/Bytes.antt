@@ -1,0 +1,214 @@
+-- Comparing bytes: what follows, flipping, integers and text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.lemma_key.specs use big_endian, escaped, flipped, raised
+from Rattle.lemma_row.specs use AreBytes, IsInt, cmp_bytes, cmp_int, cmp_nat, first
+from Rattle.lemma_row.specs.Lemmas.Order use nat_orders
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.List use length
+from native.Nat use
+    div-add-mod, mod-eq_of_lt, mod-lt, mul-add-mod_self_left, mul-le-mul_left, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Neither list is a proper prefix of the other.
+abbrev pub apart : List ℕ → List ℕ → Bool
+apart [] [] = true
+apart [] (_ ∷ _) = false
+apart (_ ∷ _) [] = false
+apart (a ∷ s) (b ∷ t) = cond (eqb a b) (apart s t) true
+
+-- ---- Tails
+
+pub first_assoc : (c r q : ℕ) → first (first c r) q ≡ first c (first r q)
+first_assoc zero _ _ = refl
+first_assoc (suc zero) _ _ = refl
+first_assoc (suc (suc _)) _ _ = refl
+
+-- What two different bytes leave out
+unread : (a b r q : ℕ) → eqb a b ≡ false → first (cmp_nat a b) r ≡ first (cmp_nat a b) q
+unread a b r q h = grind_qf
+
+tail_next : (a b : ℕ) (r q z : ℕ) (same rest : Bool) → eqb a b ≡ same
+    → cond same rest true ≡ true
+    → (rest ≡ true → q ≡ first r z)
+    → first (cmp_nat a b) q ≡ first (first (cmp_nat a b) r) z
+tail_next a b r q z true rest _ h after =
+    ap (first (cmp_nat a b)) (after h) ∙ sym (first_assoc (cmp_nat a b) r z)
+tail_next a b r q z false rest is _ _ =
+    unread a b q (first r z) is ∙ sym (first_assoc (cmp_nat a b) r z)
+
+-- What follows two lists matters only if they are equal.
+pub tails : (s t x y : List ℕ) → apart s t ≡ true
+    → cmp_bytes (s ++ x) (t ++ y) ≡ first (cmp_bytes s t) (cmp_bytes x y)
+tails [] [] x y _ = refl
+tails [] (_ ∷ _) _ _ h = absurd cc
+tails (_ ∷ _) [] _ _ h = absurd cc
+tails (a ∷ s) (b ∷ t) x y h =
+    tail_next a b (cmp_bytes s t) (cmp_bytes (s ++ x) (t ++ y)) (cmp_bytes x y) (eqb a b)
+      (apart s t) refl h (tails s t x y)
+
+pub same_length : (s t : List ℕ) → length s ≡ length t → apart s t ≡ true
+same_length [] [] _ = refl
+same_length [] (_ ∷ _) h = absurd omega
+same_length (_ ∷ _) [] h = absurd omega
+same_length (a ∷ s) (b ∷ t) h = rw (same_length s t omega) (either (eqb a b))
+  where
+    either : (same : Bool) → cond same true true ≡ true
+    either true = refl
+    either false = refl
+
+-- ---- Flipping
+
+pub first_turn : (c r : ℕ) → c < 3 → first (2 - c) (2 - r) ≡ 2 - first c r
+first_turn zero _ _ = refl
+first_turn (suc zero) _ _ = refl
+first_turn (suc (suc zero)) _ _ = refl
+first_turn (suc (suc (suc _))) _ h = absurd omega
+
+nat_turn : (a b : ℕ) → a < 256 → b < 256 → cmp_nat (255 - a) (255 - b) ≡ 2 - cmp_nat a b
+nat_turn a b h k = grind_qf
+
+test_turn : (a b : ℕ) → a < 256 → b < 256 → eqb (255 - a) (255 - b) ≡ eqb a b
+test_turn a b h k = grind_qf
+
+pub flip_apart : (s t : List ℕ) → AreBytes s → AreBytes t → apart (flipped s) (flipped t) ≡ apart s t
+flip_apart [] [] _ _ = refl
+flip_apart [] (_ ∷ _) _ _ = refl
+flip_apart (_ ∷ _) [] _ _ = refl
+flip_apart (a ∷ s) (b ∷ t) h k = rw (test_turn a b h.0 k.0, flip_apart s t h.1 k.1) refl
+
+flip_next : (a b r q : ℕ) (same rest : Bool) → a < 256 → b < 256 → eqb a b ≡ same
+    → cond same rest true ≡ true → (rest ≡ true → q ≡ 2 - r)
+    → first (cmp_nat (255 - a) (255 - b)) q ≡ 2 - first (cmp_nat a b) r
+flip_next a b r q true rest h k _ is after =
+    rw (nat_turn a b h k, after is) (first_turn (cmp_nat a b) r (nat_orders a b).0)
+flip_next a b r q false rest h k differ _ _ =
+    unread (255 - a) (255 - b) q (2 - r) (test_turn a b h k ∙ differ)
+    ∙ rw (nat_turn a b h k) (first_turn (cmp_nat a b) r (nat_orders a b).0)
+
+pub flip_order : (s t : List ℕ) → AreBytes s → AreBytes t → apart s t ≡ true
+    → cmp_bytes (flipped s) (flipped t) ≡ 2 - cmp_bytes s t
+flip_order [] [] _ _ _ = refl
+flip_order [] (_ ∷ _) _ _ h = absurd cc
+flip_order (_ ∷ _) [] _ _ h = absurd cc
+flip_order (a ∷ s) (b ∷ t) h k is =
+    flip_next a b (cmp_bytes s t) (cmp_bytes (flipped s) (flipped t)) (eqb a b) (apart s t)
+      h.0 k.0 refl is (flip_order s t h.1 k.1)
+
+-- ---- Integers
+
+above : (size a b r q : ℕ) → a < b → r < size → size * a + r < size * b + q
+above size a b r q h k = omega (mul-le-mul_left size h)
+
+split_low : (size x : ℕ) → 0 < size → x % (256 * size) ≡ size * (x / size % 256) + x % size
+split_low size x h =
+    let q = x / size in
+    let low : size * (q % 256) + x % size < 256 * size =
+      omega (above size (q % 256) 256 (x % size) 0 omega (mod-lt x h)) in
+    let whole : 256 * size * (q / 256) + (size * (q % 256) + x % size) ≡ x =
+      let high : size * (256 * (q / 256) + q % 256) ≡ size * q = ap (size *◌) (div-add-mod q 256) in
+      omega (high, div-add-mod x size) in
+    ap (λ n. n % (256 * size)) (sym whole)
+    ∙ mul-add-mod_self_left (256 * size) (q / 256) (size * (q % 256) + x % size)
+    ∙ mod-eq_of_lt low
+
+digits_order : (size a b r q : ℕ) → r < size → q < size
+    → first (cmp_nat a b) (cmp_nat r q) ≡ cmp_nat (size * a + r) (size * b + q)
+digits_order size a b r q h k = by_digit (order a b)
+  where
+    order : (a b : ℕ) → (a < b) ⊎ ((b < a) ⊎ (a ≡ b))
+    order a b = omega
+
+    by_digit : (a < b) ⊎ ((b < a) ⊎ (a ≡ b))
+        → first (cmp_nat a b) (cmp_nat r q) ≡ cmp_nat (size * a + r) (size * b + q)
+    by_digit (inl less) = let far = above size a b r q less h in grind_qf
+    by_digit (inr (inl more)) = let far = above size b a q r more k in grind_qf
+    by_digit (inr (inr same)) = rw same grind_qf
+
+pub words_order : (count x y : ℕ)
+    → cmp_bytes (big_endian count x) (big_endian count y)
+      ≡ cmp_nat (x % 2 ^ (8 * count)) (y % 2 ^ (8 * count))
+words_order zero x y = grind_qf
+words_order (suc count) x y =
+    let size = 2 ^ (8 * count) in
+    let positive : 0 < size = two-pow-pos (8 * count) in
+    let bigger : 256 * size ≡ 2 ^ (8 * suc count) =
+      sym (pow-add 2 8 (8 * count)) ∙ ap (2 ^◌) omega in
+    ap (first (cmp_nat (x / size % 256) (y / size % 256))) (words_order count x y)
+    ∙ digits_order size (x / size % 256) (y / size % 256) (x % size) (y % size)
+        (mod-lt x positive) (mod-lt y positive)
+    ∙ rw (← split_low size x positive, ← split_low size y positive, bigger) refl
+
+pub raised_below : (x : ℤ) → IsInt x → raised x < 2 ^ 64
+raised_below (pos n) h = omega
+raised_below (negsuc n) h = omega
+
+raised_order : (a b : ℤ) → IsInt a → IsInt b → cmp_nat (raised a) (raised b) ≡ cmp_int a b
+raised_order (pos a) (pos b) h k = grind_qf
+raised_order (pos a) (negsuc b) h k = grind_qf
+raised_order (negsuc a) (pos b) h k = grind_qf
+raised_order (negsuc a) (negsuc b) h k = grind_qf
+
+pub big_length : (count x : ℕ) → length (big_endian count x) ≡ count
+big_length zero _ = refl
+big_length (suc count) x = omega (big_length count x)
+
+pub big_bytes : (count x : ℕ) → AreBytes (big_endian count x)
+big_bytes zero _ = tt
+big_bytes (suc count) x = (omega, big_bytes count x)
+
+pub int_order : (a b : ℤ) → IsInt a → IsInt b
+    → cmp_bytes (big_endian 8 (raised a)) (big_endian 8 (raised b)) ≡ cmp_int a b
+int_order a b h k =
+    let first_fits : raised a % 2 ^ 64 ≡ raised a = mod-eq_of_lt (raised_below a h) in
+    let second_fits : raised b % 2 ^ 64 ≡ raised b = mod-eq_of_lt (raised_below b k) in
+    words_order 8 (raised a) (raised b)
+    ∙ rw (first_fits, second_fits) (raised_order a b h k)
+
+-- ---- Text
+
+next_apart : (a b : ℕ) (rest : Bool) → (eqb a b ≡ true → rest ≡ true)
+    → cond (eqb a b) rest true ≡ true
+next_apart a b rest h = by_test (eqb a b) h
+  where
+    by_test : (test : Bool) → (test ≡ true → rest ≡ true) → cond test rest true ≡ true
+    by_test true after = after refl
+    by_test false _ = refl
+
+zero_less : (b r : ℕ) → first (cmp_nat 0 (suc b)) r ≡ 0
+zero_less b r = grind_qf
+
+more_than_zero : (a r : ℕ) → first (cmp_nat (suc a) 0) r ≡ 2
+more_than_zero a r = grind_qf
+
+pub escaped_apart : (s t : List ℕ) → apart (escaped s) (escaped t) ≡ true
+escaped_apart [] [] = refl
+escaped_apart [] (zero ∷ _) = refl
+escaped_apart [] (suc b ∷ t) = next_apart 0 (suc b) _ λ h. absurd (grind_qf h)
+escaped_apart (zero ∷ _) [] = refl
+escaped_apart (suc a ∷ s) [] = next_apart (suc a) 0 _ λ h. absurd (grind_qf h)
+escaped_apart (zero ∷ s) (zero ∷ t) = escaped_apart s t
+escaped_apart (zero ∷ _) (suc b ∷ _) = next_apart 0 (suc b) _ λ h. absurd (grind_qf h)
+escaped_apart (suc a ∷ _) (zero ∷ _) = next_apart (suc a) 0 _ λ h. absurd (grind_qf h)
+escaped_apart (suc a ∷ s) (suc b ∷ t) = next_apart (suc a) (suc b) _ λ _. escaped_apart s t
+
+pub escaped_order : (s t : List ℕ) → cmp_bytes (escaped s) (escaped t) ≡ cmp_bytes s t
+escaped_order [] [] = refl
+escaped_order [] (zero ∷ _) = refl
+escaped_order [] (suc b ∷ t) = zero_less b _
+escaped_order (zero ∷ _) [] = refl
+escaped_order (suc a ∷ s) [] = more_than_zero a _
+escaped_order (zero ∷ s) (zero ∷ t) = escaped_order s t
+escaped_order (zero ∷ _) (suc b ∷ _) = zero_less b _ ∙ sym (zero_less b _)
+escaped_order (suc a ∷ _) (zero ∷ _) = more_than_zero a _ ∙ sym (more_than_zero a _)
+escaped_order (suc a ∷ s) (suc b ∷ t) = ap (first (cmp_nat (suc a) (suc b))) (escaped_order s t)
+
+pub escaped_bytes : (s : List ℕ) → AreBytes s → AreBytes (escaped s)
+escaped_bytes [] _ = (omega, (omega, tt))
+escaped_bytes (zero ∷ s) ok = (omega, (omega, escaped_bytes s ok.1))
+escaped_bytes (suc _ ∷ s) ok = (ok.0, escaped_bytes s ok.1)

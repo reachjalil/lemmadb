@@ -1,0 +1,211 @@
+-- Bytes and pairs are each in a strict total order.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs use Pair, before, cmp, cmp_bytes, cmp_nat, first, same
+from native.Bool use eqb
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The answer when the two sides change places.
+abbrev pub flip : ℕ → ℕ
+flip zero = 2
+flip (suc zero) = 1
+flip (suc (suc _)) = 0
+
+nat_flip : (a b : ℕ) → cmp_nat b a ≡ flip (cmp_nat a b)
+nat_flip a b = grind
+
+nat_self : (a : ℕ) → cmp_nat a a ≡ 1
+nat_self a = grind
+
+nat_same : (a b : ℕ) → cmp_nat a b ≡ 1 → a ≡ b
+nat_same a b is = grind
+
+nat_less : (a b : ℕ) → cmp_nat a b ≡ 0 → a < b
+nat_less a b is = grind
+
+less_nat : (a b : ℕ) → a < b → cmp_nat a b ≡ 0
+less_nat a b is = grind
+
+nat_answers : (a b : ℕ) → cmp_nat a b < 3
+nat_answers a b = grind
+
+first_answers : (m n : ℕ) → m < 3 → n < 3 → first m n < 3
+first_answers zero n _ _ = grind
+first_answers (suc zero) n _ small = small
+first_answers (suc (suc m)) n _ _ = grind
+
+first_flip : (m n : ℕ) → flip (first m n) ≡ first (flip m) (flip n)
+first_flip zero n = refl
+first_flip (suc zero) n = refl
+first_flip (suc (suc m)) n = refl
+
+first_zero : (m n : ℕ) → first m n ≡ 0 → (m ≡ 0) ⊎ ((m ≡ 1) × (n ≡ 0))
+first_zero zero n _ = inl refl
+first_zero (suc zero) n is = inr (refl, is)
+first_zero (suc (suc m)) n is = absurd (grind only is)
+
+first_one : (m n : ℕ) → first m n ≡ 1 → (m ≡ 1) × (n ≡ 1)
+first_one zero n is = absurd (grind only is)
+first_one (suc zero) n is = (refl, is)
+first_one (suc (suc m)) n is = absurd (grind only is)
+
+-- One step of transitivity: `m` compares the first parts of three things, and `n` the rest.
+first_through : (m₁₂ m₂₃ m₁₃ n₁₂ n₂₃ n₁₃ : ℕ)
+    → (m₁₂ ≡ 0 → m₂₃ ≡ 0 → m₁₃ ≡ 0) → (m₁₂ ≡ 1 → m₁₃ ≡ m₂₃) → (m₂₃ ≡ 1 → m₁₃ ≡ m₁₂)
+    → (n₁₂ ≡ 0 → n₂₃ ≡ 0 → n₁₃ ≡ 0)
+    → first m₁₂ n₁₂ ≡ 0 → first m₂₃ n₂₃ ≡ 0 → first m₁₃ n₁₃ ≡ 0
+first_through m₁₂ m₂₃ m₁₃ n₁₂ n₂₃ n₁₃ both left right rest p q =
+    elim (first_zero m₁₂ n₁₂ p) [
+      | inl a ↦ elim (first_zero m₂₃ n₂₃ q) [
+          | inl b ↦ ap (λ m. first m n₁₃) (both a b)
+          | inr b ↦ ap (λ m. first m n₁₃) (right b.0 ∙ a)
+        ]
+      | inr a ↦ elim (first_zero m₂₃ n₂₃ q) [
+          | inl b ↦ ap (λ m. first m n₁₃) (left a.0 ∙ b)
+          | inr b ↦ ap (λ m. first m n₁₃) (left a.0 ∙ b.0) ∙ rest a.1 b.1
+        ]
+    ]
+
+-- ---- Bytes
+
+pub bytes_flip : (s t : List ℕ) → cmp_bytes t s ≡ flip (cmp_bytes s t)
+bytes_flip [] [] = refl
+bytes_flip [] (_ ∷ _) = refl
+bytes_flip (_ ∷ _) [] = refl
+bytes_flip (a ∷ s) (b ∷ t) =
+    ap (λ m. first m (cmp_bytes t s)) (nat_flip a b)
+    ∙ ap (first (flip (cmp_nat a b))) (bytes_flip s t)
+    ∙ sym (first_flip (cmp_nat a b) (cmp_bytes s t))
+
+pub bytes_self : (s : List ℕ) → cmp_bytes s s ≡ 1
+bytes_self [] = refl
+bytes_self (a ∷ s) = ap (λ m. first m (cmp_bytes s s)) (nat_self a) ∙ bytes_self s
+
+pub bytes_same : (s t : List ℕ) → cmp_bytes s t ≡ 1 → s ≡ t
+bytes_same [] [] _ = refl
+bytes_same [] (_ ∷ _) is = absurd (grind only is)
+bytes_same (_ ∷ _) [] is = absurd (grind only is)
+bytes_same (a ∷ s) (b ∷ t) is =
+    let both = first_one (cmp_nat a b) (cmp_bytes s t) is in
+    let heads : a ≡ b = nat_same a b both.0 in
+    let tails : s ≡ t = bytes_same s t both.1 in
+    λ i. heads i ∷ tails i
+
+pub bytes_answers : (s t : List ℕ) → cmp_bytes s t < 3
+bytes_answers [] [] = omega
+bytes_answers [] (_ ∷ _) = omega
+bytes_answers (_ ∷ _) [] = omega
+bytes_answers (a ∷ s) (b ∷ t) =
+    first_answers (cmp_nat a b) (cmp_bytes s t) (nat_answers a b) (bytes_answers s t)
+
+nat_through : (a b c : ℕ) → cmp_nat a b ≡ 0 → cmp_nat b c ≡ 0 → cmp_nat a c ≡ 0
+nat_through a b c p q = less_nat a c (omega only (nat_less a b p, nat_less b c q))
+
+pub bytes_through : (r s t : List ℕ)
+    → cmp_bytes r s ≡ 0 → cmp_bytes s t ≡ 0 → cmp_bytes r t ≡ 0
+bytes_through [] [] _ p _ = absurd (grind only p)
+bytes_through [] (_ ∷ _) [] _ q = absurd (grind only q)
+bytes_through [] (_ ∷ _) (_ ∷ _) _ _ = refl
+bytes_through (_ ∷ _) [] _ p _ = absurd (grind only p)
+bytes_through (_ ∷ _) (_ ∷ _) [] _ q = absurd (grind only q)
+bytes_through (a ∷ r) (b ∷ s) (c ∷ t) p q =
+    first_through (cmp_nat a b) (cmp_nat b c) (cmp_nat a c)
+      (cmp_bytes r s) (cmp_bytes s t) (cmp_bytes r t)
+      (nat_through a b c)
+      (λ is. ap (λ x. cmp_nat x c) (nat_same a b is))
+      (λ is. ap (cmp_nat a) (sym (nat_same b c is)))
+      (bytes_through r s t) p q
+
+-- Of any two keys, one is less or they are the same.
+pub bytes_total : (s t : List ℕ) → (cmp_bytes s t ≡ 0) ⊎ (s ≡ t) ⊎ (cmp_bytes t s ≡ 0)
+bytes_total s t = go (cmp_bytes s t) refl
+  where
+    go : (n : ℕ) → cmp_bytes s t ≡ n → (cmp_bytes s t ≡ 0) ⊎ (s ≡ t) ⊎ (cmp_bytes t s ≡ 0)
+    go zero is = inl is
+    go (suc zero) is = inr (inl (bytes_same s t is))
+    go (suc (suc n)) is = inr (inr (bytes_flip s t ∙ ap flip is))
+
+-- ---- Pairs
+
+pub cmp_is : (x y : Pair) → cmp x y ≡ first (cmp_bytes x.0 y.0) (cmp_nat x.1 y.1)
+unfolding cmp
+cmp_is _ _ = refl
+
+pub cmp_flip : (x y : Pair) → cmp y x ≡ flip (cmp x y)
+unfolding cmp
+cmp_flip x y =
+    ap (λ m. first m (cmp_nat y.1 x.1)) (bytes_flip x.0 y.0)
+    ∙ ap (first (flip (cmp_bytes x.0 y.0))) (nat_flip x.1 y.1)
+    ∙ sym (first_flip (cmp_bytes x.0 y.0) (cmp_nat x.1 y.1))
+
+pub cmp_self : (x : Pair) → cmp x x ≡ 1
+unfolding cmp
+cmp_self x = ap (λ m. first m (cmp_nat x.1 x.1)) (bytes_self x.0) ∙ nat_self x.1
+
+pub cmp_same : (x y : Pair) → cmp x y ≡ 1 → x ≡ y
+unfolding cmp
+cmp_same x y is =
+    let both = first_one (cmp_bytes x.0 y.0) (cmp_nat x.1 y.1) is in
+    let keys : x.0 ≡ y.0 = bytes_same x.0 y.0 both.0 in
+    let numbers : x.1 ≡ y.1 = nat_same x.1 y.1 both.1 in
+    λ i. (keys i, numbers i)
+
+pub cmp_answers : (x y : Pair) → cmp x y < 3
+unfolding cmp
+cmp_answers x y =
+    first_answers (cmp_bytes x.0 y.0) (cmp_nat x.1 y.1) (bytes_answers x.0 y.0) (nat_answers x.1 y.1)
+
+pub cmp_through : (x y z : Pair) → cmp x y ≡ 0 → cmp y z ≡ 0 → cmp x z ≡ 0
+unfolding cmp
+cmp_through x y z p q =
+    first_through (cmp_bytes x.0 y.0) (cmp_bytes y.0 z.0) (cmp_bytes x.0 z.0)
+      (cmp_nat x.1 y.1) (cmp_nat y.1 z.1) (cmp_nat x.1 z.1)
+      (bytes_through x.0 y.0 z.0)
+      (λ is. ap (λ s. cmp_bytes s z.0) (bytes_same x.0 y.0 is))
+      (λ is. ap (cmp_bytes x.0) (sym (bytes_same y.0 z.0 is)))
+      (nat_through x.1 y.1 z.1) p q
+
+-- ---- What a strict total order is
+
+pub before_self : (x : Pair) → before x x ≡ false
+before_self x = grind only (cmp_self x)
+
+pub before_through : (x y z : Pair) → before x y ≡ true → before y z ≡ true → before x z ≡ true
+before_through x y z p q =
+    grind only (cmp_through x y z (grind only p) (grind only q))
+
+-- Exactly one of the three holds: the others are ruled out by `before_self` and `before_through`.
+pub before_total : (x y : Pair) → (before x y ≡ true) ⊎ (x ≡ y) ⊎ (before y x ≡ true)
+before_total x y = go (cmp x y) refl (cmp_answers x y)
+  where
+    go : (n : ℕ) → cmp x y ≡ n → n < 3 → (before x y ≡ true) ⊎ (x ≡ y) ⊎ (before y x ≡ true)
+    go zero is _ = inl (grind only is)
+    go (suc zero) is _ = inr (inl (cmp_same x y is))
+    go (suc (suc n)) is _ = inr (inr (grind only (is, cmp_flip x y)))
+
+pub before_not_after : (x y : Pair) → before x y ≡ true → before y x ≡ false
+before_not_after x y is = grind only (is, cmp_flip x y)
+
+pub before_not_same : (x y : Pair) → before x y ≡ true → same x y ≡ false
+before_not_same x y is = grind only is
+
+pub after_not_same : (x y : Pair) → before y x ≡ true → same x y ≡ false
+after_not_same x y is = grind only (is, cmp_flip x y)
+
+pub same_is : (x y : Pair) → same x y ≡ true → x ≡ y
+same_is x y is = cmp_same x y (grind only is)
+
+pub is_same : (x y : Pair) → x ≡ y → same x y ≡ true
+is_same x y is = rw (sym is) (grind only (cmp_self x))
+
+-- With an id of 0, a pair comes first of all those with its key.
+pub first_of_key : (low : List ℕ) (y : Pair) → before y (low, 0) ≡ eqb (cmp_bytes y.0 low) 0
+unfolding cmp
+first_of_key low y = go (cmp_bytes y.0 low)
+  where
+    go : (n : ℕ) → eqb (first n (cmp_nat y.1 0)) 0 ≡ eqb n 0
+    go zero = refl
+    go (suc zero) = grind
+    go (suc (suc n)) = grind

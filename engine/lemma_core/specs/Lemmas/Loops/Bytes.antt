@@ -1,0 +1,204 @@
+-- `ops.rt`: a frame's bytes, written and read at an index. `heap.rt` and `lib.rt` are not used here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_row.specs use encode_row, little_endian, of_little_endian
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use finish, push, turn
+from Rattle.lemma_core.specs.Ops use first_word, joined, op_bytes, ops_bytes, put_bytes, word_bytes, words_bytes
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from native.Bool use leb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-drop, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `word_at`: from the last byte to the first
+
+abbrev pub span : ℕ → ℕ
+span zero = 1
+span (suc n) = 256 * span n
+
+span_some : (n : ℕ) → 1 ≤ span n
+span_some zero = omega
+span_some (suc n) = omega (span_some n)
+
+span_grows : (n m : ℕ) → n ≤ m → span n ≤ span m
+span_grows zero m _ = span_some m
+span_grows (suc n) zero less = absurd omega
+span_grows (suc n) (suc m) less = omega (span_grows n m omega)
+
+abbrev pub Word : (bytes : List ℕ) (at k word : ℕ) → Type 0
+Word bytes at k word =
+    (k ≤ 8) × (word < span (8 - k)) × (word ≡ of_little_endian (take (8 - k) (drop (at + k) bytes)))
+
+pub word_start : (bytes : List ℕ) (at : ℕ) → Word bytes at 8 0
+word_start bytes at = (omega, omega, refl)
+
+-- Neither the product nor the sum overflows.
+pub word_fits : (bytes : List ℕ) (at k word b : ℕ) → Word bytes at k word → 0 < k → b < 256
+    → word * 256 + b < 2 ^ 64
+word_fits bytes at k word b (few, small, _) some_ byte =
+    omega (span_grows (8 - k) 7 omega, small, byte)
+
+pub word_next : (bytes : List ℕ) (at k word : ℕ) {b : ℕ} → Word bytes at k word → 0 < k → b < 256
+    → get_elem? bytes (at + (k - 1)) ≡ some b → Word bytes at (k - 1) (word * 256 + b)
+word_next bytes at k word {b} (few, small, is) some_ byte found =
+    let one_more : 8 - (k - 1) ≡ suc (8 - k) = omega in
+    let place : at + (k - 1) + 1 ≡ at + k = omega in
+    let rest : drop (at + (k - 1)) bytes ≡ b ∷ drop (at + k) bytes =
+          turn bytes (at + (k - 1)) found ∙ ap (λ n. b ∷ drop n bytes) place in
+    let value : of_little_endian (take (8 - (k - 1)) (drop (at + (k - 1)) bytes))
+              ≡ b + 256 * of_little_endian (take (8 - k) (drop (at + k) bytes)) =
+          λ j. of_little_endian (take (one_more j) (rest j)) in
+    (omega, subst (λ n. word * 256 + b < span n) (sym one_more) (omega (small, byte)), omega (value, is))
+
+pub word_end : (bytes : List ℕ) (at k word : ℕ) → at ≤ length bytes → 8 ≤ length bytes - at
+    → Word bytes at k word → ¬ (0 < k) → some word ≡ first_word (drop at bytes)
+word_end bytes at k word inside long (_, _, is) over =
+    let start : k ≡ 0 = omega in
+    let place : at + k ≡ at = omega in
+    let enough : leb 8 (length (drop at bytes)) ≡ true = grind only (length-drop at bytes, long) in
+    rw enough (ap some (is ∙ (λ j. of_little_endian (take (8 - start j) (drop (place j) bytes)))))
+
+pub word_short : (bytes : List ℕ) (at : ℕ) → length bytes < at + 8 → none ≡ first_word (drop at bytes)
+word_short bytes at short =
+    let few : leb 8 (length (drop at bytes)) ≡ false = grind only (length-drop at bytes, short) in
+    rw few refl
+
+-- ---- `put_word`
+
+pub byte_next : (whole out : List ℕ) (k left : ℕ) → k < 8 → out ++ little_endian (8 - k) left ≡ whole
+    → (out ++ [ left % 256 ]) ++ little_endian (8 - (k + 1)) (left / 256) ≡ whole
+byte_next whole out k left more is =
+    let one : 8 - k ≡ suc (8 - (k + 1)) = omega in
+    append_assoc out [ left % 256 ] (little_endian (8 - (k + 1)) (left / 256))
+    ∙ sym (ap (λ n. out ++ little_endian n left) one) ∙ is
+
+pub byte_end : (whole out : List ℕ) (k left : ℕ) → 8 ≤ k → out ++ little_endian (8 - k) left ≡ whole
+    → out ≡ whole
+byte_end whole out k left past is =
+    let over : 8 - k ≡ 0 = omega in
+    sym (ap (λ n. out ++ little_endian n left) over ∙ append-nil out) ∙ is
+
+-- ---- `put_op`
+
+-- What it promises
+abbrev pub Wrote : (old new : List ℕ) → Bool → Op → Type 0
+Wrote old new answer op = elim (op_bytes op) [
+  | none ↦ answer ≡ false
+  | some bytes ↦ (answer ≡ true) × (new ≡ old ++ bytes)
+]
+
+pub wrote_table : (old : List ℕ) (columns : ℕ)
+    → Wrote old ((old ++ [ 1 ]) ++ word_bytes columns) true (AddTable columns)
+wrote_table old columns = (refl, append_assoc old [ 1 ] (word_bytes columns))
+
+pub wrote_gone : (old : List ℕ) (table id : ℕ)
+    → Wrote old (((old ++ [ 4 ]) ++ word_bytes table) ++ word_bytes id) true (Gone table id)
+wrote_gone old table id =
+    (refl, append_assoc (old ++ [ 4 ]) (word_bytes table) (word_bytes id)
+      ∙ append_assoc old [ 4 ] (word_bytes table ++ word_bytes id))
+
+pub wrote_row : (old : List ℕ) (table id : ℕ) (row : List Value) (bytes : List ℕ)
+    → some bytes ≡ encode_row row
+    → Wrote old ((((old ++ [ 3 ]) ++ word_bytes table) ++ word_bytes id) ++ word_bytes (length bytes) ++ bytes)
+        true (Put table id row)
+wrote_row old table id row bytes is =
+    let size = word_bytes (length bytes) in
+    subst (λ (it : Option (List ℕ)). elim (put_bytes table id it) [
+        | none ↦ true ≡ false
+        | some written ↦ (true ≡ true)
+            × ((((old ++ [ 3 ]) ++ word_bytes table) ++ word_bytes id) ++ size ++ bytes ≡ old ++ written)
+      ]) is
+      ( refl
+      , append_assoc (((old ++ [ 3 ]) ++ word_bytes table) ++ word_bytes id) size bytes
+        ∙ append_assoc ((old ++ [ 3 ]) ++ word_bytes table) (word_bytes id) (size ++ bytes)
+        ∙ append_assoc (old ++ [ 3 ]) (word_bytes table) (word_bytes id ++ (size ++ bytes))
+        ∙ append_assoc old [ 3 ] (word_bytes table ++ (word_bytes id ++ (size ++ bytes))))
+
+pub not_wrote : (old new : List ℕ) (table id : ℕ) (row : List Value) → none ≡ encode_row row
+    → Wrote old new false (Put table id row)
+not_wrote old new table id row is =
+    subst (λ (it : Option (List ℕ)). elim (put_bytes table id it) [
+        | none ↦ false ≡ false
+        | some written ↦ (false ≡ true) × (new ≡ old ++ written)
+      ]) is refl
+
+-- The columns of an index
+abbrev pub index_bytes : (table : ℕ) (unique : Bool) (columns : List ℕ) → List ℕ
+index_bytes table unique columns =
+    2 ∷ word_bytes table ++ (cond unique 1 0 ∷ word_bytes (length columns) ++ words_bytes columns)
+
+pub index_start : (old : List ℕ) (table : ℕ) (unique : Bool) (columns : List ℕ)
+    → ((((old ++ [ 2 ]) ++ word_bytes table) ++ [ cond unique 1 0 ]) ++ word_bytes (length columns))
+        ++ words_bytes columns
+      ≡ old ++ index_bytes table unique columns
+index_start old table unique columns =
+    let u : ℕ = cond unique 1 0 in
+    let size = word_bytes (length columns) in
+    let words = words_bytes columns in
+    append_assoc (((old ++ [ 2 ]) ++ word_bytes table) ++ [ u ]) size words
+    ∙ append_assoc ((old ++ [ 2 ]) ++ word_bytes table) [ u ] (size ++ words)
+    ∙ append_assoc (old ++ [ 2 ]) (word_bytes table) (u ∷ size ++ words)
+    ∙ append_assoc old [ 2 ] (word_bytes table ++ (u ∷ size ++ words))
+
+pub index_next : (columns : List ℕ) (i : ℕ) (out whole : List ℕ) {c : ℕ} → get_elem? columns i ≡ some c
+    → out ++ words_bytes (drop i columns) ≡ whole
+    → (out ++ word_bytes c) ++ words_bytes (drop (i + 1) columns) ≡ whole
+index_next columns i out whole {c} found = push words_bytes columns i out whole (word_bytes c) found refl
+
+pub index_end : (old : List ℕ) (table : ℕ) (unique : Bool) (columns : List ℕ) (i : ℕ) (out : List ℕ)
+    → length columns ≤ i → out ++ words_bytes (drop i columns) ≡ old ++ index_bytes table unique columns
+    → Wrote old out true (AddIndex table unique columns)
+index_end old table unique columns i out past is =
+    (refl, finish words_bytes columns i out (old ++ index_bytes table unique columns) past refl is)
+
+-- ---- `encode_ops`
+
+pub encode_start : (ops : List Op) → joined (some []) (ops_bytes ops) ≡ ops_bytes ops
+encode_start ops = go (ops_bytes ops)
+  where
+    go : (it : Option (List ℕ)) → joined (some []) it ≡ it
+    go none = refl
+    go (some _) = refl
+
+mod _ (ops : List Op) where
+  abbrev pub Encoded : List ℕ → ℕ → Type 0
+  Encoded out i = joined (some out) (ops_bytes (drop i ops)) ≡ ops_bytes ops
+
+  mod _ (i : ℕ) (out : List ℕ) where
+    joined_assoc : (a b : List ℕ) (rest : Option (List ℕ))
+        → joined (some a) (joined (some b) rest) ≡ joined (some (a ++ b)) rest
+    joined_assoc a b none = refl
+    joined_assoc a b (some rest) = ap some (sym (append_assoc a b rest))
+
+    pub encode_next : (after : List ℕ) {op : Op} → get_elem? ops i ≡ some op → Wrote out after true op
+        → Encoded out i → Encoded after (i + 1)
+    encode_next after {op} found wrote is =
+        go (op_bytes op) wrote (sym (ap (λ l. joined (some out) (ops_bytes l)) (turn ops i found)) ∙ is)
+      where
+        rest : Option (List ℕ)
+        rest = ops_bytes (drop (i + 1) ops)
+
+        go : (it : Option (List ℕ))
+            → (elim it [ none ↦ true ≡ false | some bytes ↦ (true ≡ true) × (after ≡ out ++ bytes) ])
+            → joined (some out) (joined it rest) ≡ ops_bytes ops → joined (some after) rest ≡ ops_bytes ops
+        go none never _ = absurd cc
+        go (some bytes) wrote is =
+            ap (λ l. joined (some l) rest) wrote.1 ∙ sym (joined_assoc out bytes rest) ∙ is
+
+    pub encode_stop : (after : List ℕ) {op : Op} → get_elem? ops i ≡ some op → Wrote out after false op
+        → Encoded out i → none ≡ ops_bytes ops
+    encode_stop after {op} found wrote is =
+        go (op_bytes op) wrote (sym (ap (λ l. joined (some out) (ops_bytes l)) (turn ops i found)) ∙ is)
+      where
+        go : (it : Option (List ℕ))
+            → (elim it [ none ↦ false ≡ false | some bytes ↦ (false ≡ true) × (after ≡ out ++ bytes) ])
+            → joined (some out) (joined it (ops_bytes (drop (i + 1) ops))) ≡ ops_bytes ops → none ≡ ops_bytes ops
+        go none _ is = is
+        go (some _) never _ = absurd cc
+
+    pub encode_end : length ops ≤ i → Encoded out i → some out ≡ ops_bytes ops
+    encode_end past is =
+        ap some (sym (append-nil out)) ∙ sym (ap (λ l. joined (some out) (ops_bytes l)) (drop_of_length-le ops past)) ∙ is

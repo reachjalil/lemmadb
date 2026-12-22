@@ -1,0 +1,170 @@
+[
+  {
+    "name": "page search misses the last place",
+    "file": "src/lib.rt",
+    "old": "    let mut high = page.len();",
+    "new": "    let mut high = if page.len() == 0 { 0 } else { page.len() - 1 };",
+    "breaks": "find_in_page: place"
+  },
+  {
+    "name": "page search passes an equal entry",
+    "file": "src/lib.rt",
+    "old": "if compare_entry(&page[middle], key, id) == 0 {",
+    "new": "if compare_entry(&page[middle], key, id) != 2 {",
+    "breaks": "find_in_page: place"
+  },
+  {
+    "name": "home page is one too early",
+    "file": "src/lib.rt",
+    "old": "if compare_entry(&pages[middle][0], key, id) == 2 {",
+    "new": "if compare_entry(&pages[middle][0], key, id) != 0 {",
+    "breaks": "find_page: place"
+  },
+  {
+    "name": "home page is the page after",
+    "file": "src/lib.rt",
+    "old": "    if low == 0 { 0 } else { low - 1 }",
+    "new": "    if low == pages.len() { low - 1 } else { low }",
+    "breaks": "find_page: place"
+  },
+  {
+    "name": "back half goes before the front half",
+    "file": "src/lib.rt",
+    "old": "    pages.insert(p + 1, back);",
+    "new": "    pages.insert(p, back);",
+    "breaks": "split: halves"
+  },
+  {
+    "name": "back half is lost",
+    "file": "src/lib.rt",
+    "old": "    pages.insert(p + 1, back);",
+    "new": "    let _lost = back;",
+    "breaks": "split: halves"
+  },
+  {
+    "name": "page is never split",
+    "file": "src/lib.rt",
+    "old": "    if pages[p].len() > PAGE {",
+    "new": "    if pages[p].len() > 2 * PAGE {",
+    "breaks": "put_at: paged"
+  },
+  {
+    "name": "page is split one entry too late",
+    "file": "src/lib.rt",
+    "old": "    if pages[p].len() > PAGE {",
+    "new": "    if pages[p].len() > PAGE + 1 {",
+    "breaks": "put_at: paged"
+  },
+  {
+    "name": "empty page stays",
+    "file": "src/lib.rt",
+    "old": "    if pages[p].len() == 0 {",
+    "new": "    if pages[p].len() == PAGE {",
+    "breaks": "cut_at: paged"
+  },
+  {
+    "name": "wrong page is dropped",
+    "file": "src/lib.rt",
+    "old": "        let _empty = pages.remove(p);",
+    "new": "        let _empty = pages.remove(0);",
+    "breaks": "cut_at: contents"
+  },
+  {
+    "name": "next entry is removed",
+    "file": "src/lib.rt",
+    "old": "    let _gone = pages[p].remove(i);",
+    "new": "    let next = if i + 1 < pages[p].len() { i + 1 } else { i };\n    let _gone = pages[p].remove(next);",
+    "breaks": "cut_at: contents"
+  },
+  {
+    "name": "high is included",
+    "file": "src/lib.rt",
+    "old": "        Some(bound) => compare_bytes(key, bound) == 0,",
+    "new": "        Some(bound) => compare_bytes(key, bound) != 2,",
+    "breaks": "is_under"
+  },
+  {
+    "name": "order ignores the id",
+    "file": "src/lib.rt",
+    "old": "    if order == 1 { compare_ids(entry.id, id) } else { order }",
+    "new": "    order",
+    "breaks": "compare_entry"
+  },
+  {
+    "name": "a prefix equals the longer key",
+    "file": "src/lib.rt",
+    "old": "    if i < b.len() {\n        return 0;",
+    "new": "    if i < b.len() {\n        return 1;",
+    "breaks": "compare_bytes"
+  },
+  {
+    "name": "longer keys come first",
+    "file": "src/lib.rt",
+    "old": "    if i < b.len() {\n        return 0;\n    }\n    if i < a.len() { 2 } else { 1 }",
+    "new": "    if i < b.len() {\n        return 2;\n    }\n    if i < a.len() { 0 } else { 1 }",
+    "breaks": "compare_bytes"
+  },
+  {
+    "name": "one id too many",
+    "file": "src/lib.rt",
+    "old": "        if out.len() >= limit {\n            return false;",
+    "new": "        if out.len() > limit {\n            return false;",
+    "breaks": "walk_page: walks"
+  },
+  {
+    "name": "walk ends with its first page",
+    "file": "src/lib.rt",
+    "old": "        p += 1;\n        from = 0;",
+    "new": "        p = pages.len();\n        from = 0;",
+    "breaks": "walk_pages"
+  },
+  {
+    "name": "walk starts late in the next page",
+    "file": "src/lib.rt",
+    "old": "        p += 1;\n        from = 0;",
+    "new": "        p += 1;",
+    "breaks": "walk_pages"
+  },
+  {
+    "name": "range skips id 0",
+    "file": "src/lib.rt",
+    "old": "find_in_page(&self.pages[p], low, 0)",
+    "new": "find_in_page(&self.pages[p], low, 1)",
+    "breaks": "Index::range"
+  },
+  {
+    "name": "range returns nothing",
+    "file": "src/lib.rt",
+    "old": "        walk_pages(&self.pages, p, from, high, limit)",
+    "new": "        walk_pages(&self.pages, p, from, high, 0)",
+    "breaks": "Index::range"
+  },
+  {
+    "name": "insert says that a new pair was there",
+    "file": "src/lib.rt",
+    "old": "        put_at(&mut self.pages, p, i, Entry { key, id });\n        true",
+    "new": "        put_at(&mut self.pages, p, i, Entry { key, id });\n        false",
+    "breaks": "Index::insert: absent"
+  },
+  {
+    "name": "insert does not count",
+    "file": "src/lib.rt",
+    "old": "        self.count = next_count(self.count);",
+    "new": "        self.count = self.count;",
+    "breaks": "Index: counted"
+  },
+  {
+    "name": "remove does not count",
+    "file": "src/lib.rt",
+    "old": "        self.count -= 1;",
+    "new": "        self.count -= 0;",
+    "breaks": "Index: counted"
+  },
+  {
+    "name": "the first pairs are one too many",
+    "file": "src/lib.rt",
+    "old": "            if out.len() >= limit {\n                return out;",
+    "new": "            if out.len() > limit {\n                return out;",
+    "breaks": "first_of"
+  }
+]

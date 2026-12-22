@@ -1,0 +1,163 @@
+-- A frame says how long it is, and no frame starts another.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_wal.specs use
+    Ends, HEADER, MAX_PAYLOAD, big_endian, crc32c, frame, frame_crc, header, is_frame, length_field,
+    next, of_big_endian, payload_at, place, same
+from native.Bool use eqb-eq-true_iff, leb, leb-eq-true_iff
+from native.List use
+    drop, drop-drop, drop_left, length, length-append, length-drop, length-take, take,
+    take-append-drop, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub frame_crc_is : (lsn : ℕ) (payload : List ℕ)
+    → frame_crc lsn payload ≡ crc32c (place lsn payload ++ payload)
+unfolding frame_crc
+frame_crc_is lsn payload = refl
+
+-- ---- Sizes
+
+pub length-header : (lsn : ℕ) (payload : List ℕ) → length (header lsn payload) ≡ HEADER
+length-header lsn payload = refl
+
+pub length-frame : (lsn : ℕ) (payload : List ℕ) → length (frame lsn payload) ≡ HEADER + length payload
+length-frame lsn payload = length-append (header lsn payload) payload
+
+-- ---- The length field
+
+pub four_bytes : (n : ℕ) → n < 2 ^ 32 → of_big_endian (big_endian 4 n) ≡ n
+four_bytes n small = omega
+
+pub eight_bytes : (n : ℕ) → n < 2 ^ 64 → of_big_endian (big_endian 8 n) ≡ n
+eight_bytes n small = omega
+
+pub length_field_of : (lsn : ℕ) (payload more : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → length_field (header lsn payload ++ more) ≡ length payload
+length_field_of lsn payload more small = four_bytes (length payload) omega
+
+-- ---- Lists
+
+pub same_itself : (s : List ℕ) → same s s ≡ true
+same_itself [] = refl
+same_itself (x ∷ s) = grind only (same_itself s, (eqb-eq-true_iff x x).1 refl)
+
+pub same_is : (s t : List ℕ) → same s t ≡ true → s ≡ t
+same_is [] [] _ = refl
+same_is [] (y ∷ t) is = absurd (grind only is)
+same_is (x ∷ s) [] is = absurd (grind only is)
+same_is (x ∷ s) (y ∷ t) is =
+    ap₂ (λ a b. a ∷ b) ((eqb-eq-true_iff x y).0 (grind only is)) (same_is s t (grind only is))
+
+-- Two lists that start with parts of one length split alike.
+pub split : (a b s t : List ℕ) → length a ≡ length b → a ++ s ≡ b ++ t → (a ≡ b) × (s ≡ t)
+split a b s t sizes is =
+    (sym (take_left a s) ∙ ap₂ (λ n l. take n l) sizes is ∙ take_left b t,
+      sym (drop_left a s) ∙ ap₂ (λ n l. drop n l) sizes is ∙ drop_left b t)
+
+-- ---- No frame starts another
+
+pub frame-append : (lsn : ℕ) (payload more : List ℕ)
+    → frame lsn payload ++ more ≡ header lsn payload ++ (payload ++ more)
+frame-append lsn payload more = append_assoc (header lsn payload) payload more
+
+pub one_frame : (lsn : ℕ) (p q s t : List ℕ) → length p ≤ MAX_PAYLOAD → length q ≤ MAX_PAYLOAD
+    → frame lsn p ++ s ≡ frame lsn q ++ t → (p ≡ q) × (s ≡ t)
+one_frame lsn p q s t small_p small_q is =
+    let opened = sym (frame-append lsn p s) ∙ is ∙ frame-append lsn q t in
+    let sizes : length p ≡ length q =
+      sym (length_field_of lsn p (p ++ s) small_p) ∙ ap length_field opened
+      ∙ length_field_of lsn q (q ++ t) small_q in
+    split p q s t sizes (split (header lsn p) (header lsn q) (p ++ s) (q ++ t) refl opened).1
+
+-- Nor does a frame of another LSN.
+pub other_lsn : (lsn other : ℕ) (p q s t : List ℕ) → lsn < 2 ^ 64 → other < 2 ^ 64
+    → frame lsn p ++ s ≡ frame other q ++ t → lsn ≡ other
+other_lsn lsn other p q s t small_lsn small_other is =
+    let opened = sym (frame-append lsn p s) ∙ is ∙ frame-append other q t in
+    sym (eight_bytes lsn small_lsn)
+    ∙ ap (λ log. of_big_endian (take 8 (drop 8 log))) opened
+    ∙ eight_bytes other small_other
+
+-- ---- What `next` answers
+
+both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false is = absurd (grind only is)
+both_true false b is = absurd (grind only is)
+
+all_true : {a b c : Bool} → a ≡ true → b ≡ true → c ≡ true → (a && (b && c)) ≡ true
+all_true a b c = λ i. a i && (b i && c i)
+
+pub is_frame_if : (lsn size : ℕ) (log : List ℕ) → size ≤ MAX_PAYLOAD → HEADER + size ≤ length log
+    → take HEADER log ≡ header lsn (payload_at size log) → is_frame lsn size log ≡ true
+is_frame_if lsn size log small whole start =
+    all_true ((leb-eq-true_iff size MAX_PAYLOAD).1 small)
+      ((leb-eq-true_iff (HEADER + size) (length log)).1 whole)
+      (ap (λ h. same h (header lsn (payload_at size log))) start ∙ same_itself (header lsn (payload_at size log)))
+
+pub is_frame_starts : (lsn size : ℕ) (log : List ℕ) → is_frame lsn size log ≡ true
+    → take HEADER log ≡ header lsn (payload_at size log)
+is_frame_starts lsn size log is =
+    let first = both_true (leb size MAX_PAYLOAD) (leb (HEADER + size) (length log)
+          && same (take HEADER log) (header lsn (payload_at size log))) is in
+    same_is _ _ (both_true (leb (HEADER + size) (length log))
+      (same (take HEADER log) (header lsn (payload_at size log))) first.1).1
+
+pub is_frame_gives : (lsn size : ℕ) (log : List ℕ) → is_frame lsn size log ≡ true
+    → (size ≤ MAX_PAYLOAD) × (HEADER + size ≤ length log)
+      × (length (payload_at size log) ≡ size)
+      × (log ≡ frame lsn (payload_at size log) ++ drop (HEADER + size) log)
+is_frame_gives lsn size log is =
+    let first = both_true (leb size MAX_PAYLOAD) (leb (HEADER + size) (length log)
+          && same (take HEADER log) (header lsn (payload_at size log))) is in
+    let others = both_true (leb (HEADER + size) (length log))
+          (same (take HEADER log) (header lsn (payload_at size log))) first.1 in
+    let small : size ≤ MAX_PAYLOAD = (leb-eq-true_iff size MAX_PAYLOAD).0 first.0 in
+    let whole : HEADER + size ≤ length log = (leb-eq-true_iff (HEADER + size) (length log)).0 others.0 in
+    let start = is_frame_starts lsn size log is in
+    let body = drop HEADER log in
+    (small, whole,
+      length-take size body ∙ omega (length-drop HEADER log),
+      sym (take-append-drop HEADER log)
+      ∙ ap₂ (λ a b. a ++ b) start
+          (sym (take-append-drop size body) ∙ ap (λ later. take size body ++ later) (drop-drop size HEADER log))
+      ∙ sym (append_assoc (header lsn (payload_at size log)) (payload_at size log) (drop (HEADER + size) log)))
+
+pub is_frame_of : (lsn : ℕ) (payload more : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → is_frame lsn (length payload) (frame lsn payload ++ more) ≡ true
+is_frame_of lsn payload more small =
+    let log = frame lsn payload ++ more in
+    let opened = frame-append lsn payload more in
+    let body : payload_at (length payload) log ≡ payload =
+      ap (payload_at (length payload)) opened ∙ take_left payload more in
+    let sizes : length log ≡ HEADER + length payload + length more =
+      length-append (frame lsn payload) more ∙ ap (λ n. n + length more) (length-frame lsn payload) in
+    is_frame_if lsn (length payload) log small (omega only sizes)
+      (ap (take HEADER) opened ∙ ap (header lsn) (sym body))
+
+pub next_of : (lsn : ℕ) (payload more : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → next lsn (frame lsn payload ++ more) ≡ some (length payload)
+next_of lsn payload more small =
+    let size : length_field (frame lsn payload ++ more) ≡ length payload =
+      ap length_field (frame-append lsn payload more) ∙ length_field_of lsn payload (payload ++ more) small in
+    let good = ap (λ n. is_frame lsn n (frame lsn payload ++ more)) size ∙ is_frame_of lsn payload more small in
+    ap₂ (λ b n. cond b (some n) none) good size
+
+chosen : (good : Bool) (found size : ℕ) → cond good (some found) none ≡ some size
+    → (good ≡ true) × (found ≡ size)
+chosen true found size is = (refl, cc)
+chosen false found size is = absurd cc
+
+pub next_gives : (lsn size : ℕ) (log : List ℕ) → next lsn log ≡ some size → is_frame lsn size log ≡ true
+next_gives lsn size log is =
+    let found = chosen (is_frame lsn (length_field log) log) (length_field log) size is in
+    ap (λ n. is_frame lsn n log) (sym found.1) ∙ found.0
+
+pub next_ends : (lsn : ℕ) (log : List ℕ) → next lsn log ≡ none → Ends lsn log
+next_ends lsn log is payload more small starts =
+    let never : some (length payload) ≡ none =
+      sym (next_of lsn payload more small) ∙ ap (next lsn) (sym starts) ∙ is in
+    absurd cc

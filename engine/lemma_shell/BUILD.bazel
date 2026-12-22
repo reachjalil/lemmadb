@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# It reads and prints, so it promises nothing. It runs the engine even while goals are open,
+# to compare it with PostgreSQL and with the same statements compiled as Rust.
+rattle_binary(
+    name = "shell",
+    o3 = True,
+    proved = False,
+    deps = [
+        "//engine/lemma_exec",
+        "//engine/lemma_row",
+        "//engine/lemma_core",
+        "@rattle//library/std",
+    ],
+)

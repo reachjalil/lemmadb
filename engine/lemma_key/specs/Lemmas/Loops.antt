@@ -1,0 +1,74 @@
+-- One turn of each loop in `src/`, and what is left when it ends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌^◌
+from Rattle.lemma_key.specs use directed, escaped, flipped, part, parts, raised
+from Rattle.lemma_key.specs.Lemmas.Bytes use raised_below
+from Rattle.lemma_row.specs use IsInt
+from Rattle.lemma_row.types use Value
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+flipped_append : (s t : List ℕ) → flipped (s ++ t) ≡ flipped s ++ flipped t
+flipped_append [] _ = refl
+flipped_append (b ∷ s) t = ap ((255 - b) ∷◌) (flipped_append s t)
+
+pub directed_append : (d : Bool) (s t : List ℕ) → directed d (s ++ t) ≡ directed d s ++ directed d t
+directed_append true s t = flipped_append s t
+directed_append false _ _ = refl
+
+-- One byte of a loop over bytes
+pub directed_next : (d : Bool) (b : ℕ) (s : List ℕ)
+    → directed d (b ∷ s) ≡ directed d [ b ] ++ directed d s
+directed_next d b s = directed_append d [ b ] s
+
+-- One byte of a text
+pub escaped_zero : (d : Bool) (s : List ℕ)
+    → directed d (escaped (0 ∷ s))
+      ≡ directed d [ 0 ] ++ (directed d [ 255 ] ++ directed d (escaped s))
+escaped_zero true _ = refl
+escaped_zero false _ = refl
+
+pub escaped_other : (d : Bool) (b : ℕ) (s : List ℕ) → eqb b 0 ≡ false
+    → directed d (escaped (b ∷ s)) ≡ directed d [ b ] ++ directed d (escaped s)
+escaped_other _ zero _ h = absurd cc
+escaped_other true (suc _) _ _ = refl
+escaped_other false (suc _) _ _ = refl
+
+pub escaped_end : (d : Bool) → directed d (escaped []) ≡ directed d [ 0 ] ++ directed d [ 0 ]
+escaped_end true = refl
+escaped_end false = refl
+
+-- One column of a row
+pub parts_next : (row : List Value) (desc : List Bool) (i : ℕ) {v : Value} {d : Bool}
+    → get_elem? row i ≡ some v → get_elem? desc i ≡ some d
+    → parts (drop i row) (drop i desc)
+      ≡ directed d (part v) ++ parts (drop (suc i) row) (drop (suc i) desc)
+parts_next [] _ _ h _ = absurd cc
+parts_next (_ ∷ _) [] _ _ k = absurd cc
+parts_next (w ∷ row) (e ∷ desc) zero {v} {d} h k =
+    let value : w ≡ v = cc in
+    let direction : e ≡ d = cc in
+    rw (value, direction) refl
+parts_next (_ ∷ row) (_ ∷ desc) (suc i) h k = parts_next row desc i h k
+
+pub parts_end : (row : List Value) (desc : List Bool) → parts (drop (length row) row) desc ≡ []
+parts_end [] _ = refl
+parts_end (_ ∷ row) desc = parts_end row desc
+
+-- Moving up by 2^63 is taking the least i64 away.
+pub raised_from_least : (x : ℤ) → IsInt x → pos (raised x) ≡ x -ℤ negsuc (2 ^ 63 - 1)
+raised_from_least (pos n) h = ap pos omega
+raised_from_least (negsuc n) h =
+    let enough : leb (suc n) (2 ^ 63) ≡ true = grind_qf in
+    rw enough (ap pos omega)
+
+pub raised_word : (x : ℤ) → IsInt x → raised x ≡ modulo (x -ℤ negsuc (2 ^ 63 - 1)) (2 ^ 64)
+raised_word x h =
+    sym (mod-eq_of_lt (raised_below x h))
+    ∙ ap (λ z. modulo z (2 ^ 64)) (raised_from_least x h)

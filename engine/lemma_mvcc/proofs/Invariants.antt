@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use drop, length, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.lemma_mvcc.crate.given use has-given, horizon-given, least-given
+use Rattle.lemma_mvcc.specs as specs
+
+abbrev pub has {𝓁} : has-given {𝓁, _}
+has = record {
+  loop-id = λ now. specs.has now.xid now.id-iterator ≡ specs.has now.xid now.ids.now;
+}
+
+abbrev pub least {𝓁} : least-given {𝓁, _}
+least = record {
+  loop-id = λ now. specs.least now.found now.id-iterator ≡ specs.least now.low now.ids.now;
+}
+
+abbrev pub horizon {𝓁} : horizon-given {𝓁, _}
+horizon = record {
+  loop-i = λ now. (now.i ≤ length now.snaps.now)
+      × (specs.horizon (drop now.i now.snaps.now) now.low ≡ specs.horizon now.snaps.now now.next);
+  loop-i-measure = λ now. length now.snaps - now.i;
+}

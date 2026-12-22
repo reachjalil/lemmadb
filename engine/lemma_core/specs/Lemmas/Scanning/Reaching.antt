@@ -1,0 +1,388 @@
+-- Every call keeps every table sound.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, recover as recovered_frames
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index,
+    commit, commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail,
+    fail_with, fresh, if_free, insert, insert_at_place, is_failed, lock_table, logged, may_target,
+    no_version, oldest, ops_at, replace, replay, snapshot_of, store, table_at, target, target_at,
+    target_seen, update, update_at_place, vacuum, wait, waiting, with_locks, with_new_row,
+    with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
+    delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, update_sound,
+    vacuum_sound
+from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.Sound use
+    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes,
+    inserts, recovers, start, updates
+from Rattle.lemma_core.specs.Table use
+    RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill,
+    fill_unique, fits_width, new_table, no_record, put_row, unique_allows, vacuum_tables, width,
+    with_index
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Db, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
+    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Good : Db → Type 0
+Good db = AllSound db.tables
+
+table_changes : (i : ℕ) (change : Table → Table) (tables : List Table)
+    → AllSound tables
+    → ((table : Table) → get_or tables i (new_table 0) ≡ table → Sound table → Sound (change table))
+    → AllSound (changed i change tables)
+table_changes _ _ [] _ _ = tt
+table_changes zero _ (table ∷ _) sound step = (step table refl sound.0, sound.1)
+table_changes (suc i) change (_ ∷ tables) sound step =
+    (sound.0, table_changes i change tables sound.1 step)
+
+table_added : (columns : ℕ) (tables : List Table)
+    → AllSound tables
+    → AllSound (tables ++ [ new_table columns ])
+table_added columns [] _ = (new_sound columns, tt)
+table_added columns (_ ∷ tables) sound = (sound.0, table_added columns tables sound.1)
+
+-- ---- Steps that leave the tables alone
+
+fail_good : (at : ℕ) (db : Db) → Good db → Good (fail at db)
+fail_good at db good = go (get_elem? db.active at)
+  where
+    go : (mine : _) → Good (fail_with at mine db)
+    go none = good
+    go (some _) = good
+
+wait_good : (at xid holder : ℕ) (db : Db) → Good db → Good (wait at xid holder db).0
+wait_good at xid holder db good =
+    by_bool (deadlock (waiting xid holder db).waits xid)
+      (λ is. rw is (fail_good at (waiting xid holder db) good)) λ isnt. rw isnt good
+
+by_option : {A B : Type 0} (P : B → Type 0) (nothing : B) (something : A → B) (o : Option A)
+    → P nothing
+    → ((x : A) → P (something x))
+    → P (elim o [ none ↦ nothing | some x ↦ something x ])
+by_option _ _ _ none is _ = is
+by_option _ _ _ (some x) _ each = each x
+
+lock_good : (at xid table : ℕ) (db : Db) → Good db → Good (lock_table at xid table db).0
+lock_good at xid table db good =
+    by_option (λ (it : Db × Result ℕ Outcome). Good it.0) _ _ (blocker xid table WRITING db.locks)
+      good λ holder. wait_good at xid holder db good
+
+writer_good : (xid table : ℕ) (db : Db) → Good db → Good (writer xid table db).0
+writer_good xid table db good = go (active_at xid db.active)
+  where
+    go : (at : Option ℕ) → Good (writer_at at xid table db).0
+    go none = good
+    go (some at) =
+        by_bool (is_failed at db) (λ is. rw is good)
+          λ isnt.
+            by_bool (leb (length db.tables) table) (λ is. rw (isnt, is) good)
+              λ isnt'.
+                rw (isnt, isnt')
+                  (lock_good at xid table (with_waits (without_waiter xid db.waits) db) good)
+
+append_tables : (payload : Option (List ℕ)) (db : Db) → (append_ops payload db).0.tables ≡ db.tables
+append_tables none _ = refl
+append_tables (some payload) db =
+    by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD) (λ is. rw is refl)
+      λ isnt. rw isnt refl
+
+append_good : (payload : Option (List ℕ)) (db : Db) → Good db → Good (append_ops payload db).0
+append_good payload db good = subst AllSound (sym (append_tables payload db)) good
+
+-- ---- One step after another
+
+then_good : {A : Type 0} (step : Db × Result A Outcome) (next : A → Db → Db × Outcome)
+    → Good step.0
+    → ((it : A) → step ≡ (step.0, Ok it) → Good (next it step.0).0)
+    → Good (and_then step next).0
+then_good (_, Err _) _ good _ = good
+then_good (_, Ok it) _ _ each = each it refl
+
+if_free_good :
+    (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
+    → Good db
+    → Good (next db).0
+    → Good (if_free at xid late verdict next db).0
+if_free_good _ _ _ Free _ _ _ after = after
+if_free_good at xid _ (Wait holder) _ db good _ = wait_good at xid holder db good
+if_free_good at _ _ TooLate _ db good _ = fail_good at db good
+
+-- A target is a place of the row, in a database that is as it was.
+abbrev Targets : (id table : ℕ) → Db → Db × Result Spot Outcome → Type 0
+Targets id table db (_, Err _) = Unit {0}
+Targets id table db (after, Ok spot) =
+    (after ≡ db) × (get_elem? (ids (table_at table db).records) spot.0 ≡ some id)
+
+target_is : (at xid table id : ℕ) (db : Db)
+    → Good db
+    → Good (target at xid table id db).0 × Targets id table db (target at xid table id db)
+target_is at xid table id db good = place (find id (ids records)) refl
+  where
+    records : List Record
+    records = (table_at table db).records
+
+    Found : Db × Result Spot Outcome → Type 0
+    Found step = Good step.0 × Targets id table db step
+
+    may : (spot : Spot)
+        → get_elem? (ids records) spot.0 ≡ some id
+        → (verdict : Verdict) → Found (may_target at xid spot verdict db)
+    may _ there Free = (good, (refl, there))
+    may _ _ (Wait holder) = (wait_good at xid holder db good, tt)
+    may _ _ TooLate = (fail_good at db good, tt)
+
+    seen : (i : ℕ) (versions : List Version)
+        → get_elem? (ids records) i ≡ some id
+        → (it : Option ℕ) → Found (target_seen at xid i versions it db)
+    seen _ _ _ none = (good, tt)
+    seen i versions there (some it) =
+        may (i, it) there (may_end db.status xid (get_or versions it no_version).xmax)
+
+    place : (it : Option ℕ) → find id (ids records) ≡ it → Found (target_at at xid records it db)
+    place none _ = (good, tt)
+    place (some i) is =
+        let versions = (get_or records i no_record).versions in
+        seen i versions (find_gives id (ids records) i is)
+          (seen_version db.status (snapshot_of at db) versions)
+
+at_target :
+    (id table : ℕ) (db : Db) (step : Db × Result Spot Outcome) (next : Spot → Db → Db × Outcome)
+    → Good step.0
+    → Targets id table db step
+    → ((spot : Spot)
+        → get_elem? (ids (table_at table db).records) spot.0 ≡ some id
+        → Good (next spot db).0)
+    → Good (and_then step next).0
+at_target _ _ _ (_, Err _) _ good _ _ = good
+at_target _ _ _ (_, Ok spot) next _ is each =
+    subst (λ db. Good (next spot db).0) (sym is.0) (each spot is.1)
+
+-- ---- INSERT, UPDATE and DELETE
+
+insert_good :
+    (xid table : ℕ) (row : List Value) (db : Db) → Good db → Good (insert xid table row db).0
+insert_good xid table row db good =
+    then_good (writer xid table db) (insert_at_place xid table row) start
+      λ at _. go at (writer xid table db).0 start
+  where
+    start : Good (writer xid table db).0
+    start = writer_good xid table db good
+
+    go : (at : ℕ) (db : Db) → Good db → Good (insert_at_place xid table row at db).0
+    go at db good =
+        by_bool
+          (not (eqb (length row) (table_at table db).columns)
+            || eqb (table_at table db).next_id LAST)
+          (λ is. rw is good)
+          λ isnt. rw isnt (
+            if_free_good at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
+              (store at xid table row) db good
+              (table_changes table (with_new_row xid row) db.tables good
+                λ it _ sound. insert_sound xid row it sound))
+
+update_good :
+    (xid table id : ℕ) (row : List Value) (db : Db) → Good db → Good (update xid table id row db).0
+update_good xid table id row db good =
+    then_good (writer xid table db) (update_at_place xid table id row) start
+      λ at _. go at (writer xid table db).0 start
+  where
+    start : Good (writer xid table db).0
+    start = writer_good xid table db good
+
+    go : (at : ℕ) (db : Db) → Good db → Good (update_at_place xid table id row at db).0
+    go at db good =
+        by_bool (eqb (length row) (table_at table db).columns)
+          (λ is.
+            let found = target_is at xid table id db good in
+            rw is (
+              at_target id table db (target at xid table id db) (replace at xid table id row)
+                found.0 found.1
+                λ spot there.
+                  if_free_good at xid Duplicate
+                    (unique_allows db.status xid (table_at table db) (some id) row) _ db good
+                    (table_changes table (with_new_version xid id row spot) db.tables good
+                      λ it is sound. update_sound xid id row spot it sound (
+                        subst (λ (it : Table). get_elem? (ids it.records) spot.0 ≡ some id) is
+                          there))))
+          λ isnt. rw isnt good
+
+delete_good : (xid table id : ℕ) (db : Db) → Good db → Good (delete xid table id db).0
+delete_good xid table id db good =
+    then_good (writer xid table db) (delete_at_place xid table id) start
+      λ at _. go at (writer xid table db).0 start
+  where
+    start : Good (writer xid table db).0
+    start = writer_good xid table db good
+
+    go : (at : ℕ) (db : Db) → Good db → Good (delete_at_place xid table id at db).0
+    go at db good =
+        let found = target_is at xid table id db good in
+        at_target id table db (target at xid table id db) _ found.0 found.1 λ spot there.
+          table_changes table (end_version xid spot) db.tables good λ it is sound.
+            delete_sound xid id spot it sound
+              (subst (λ (it : Table). get_elem? (ids it.records) spot.0 ≡ some id) is there)
+
+-- ---- The other calls
+
+commit_good : (xid : ℕ) (db : Db) → Good db → Good (commit xid db).0
+commit_good xid db good =
+    by_option (λ (it : Db × Outcome). Good it.0) _ _ (active_at xid db.active) good
+      λ at.
+        by_bool (is_failed at db) (λ is. rw is good)
+          λ isnt. rw isnt (last at (logged at db) (written at))
+  where
+    written : (at : ℕ) → Good (logged at db).0
+    written at =
+        by_bool (eqb (length (ops_at at db.active)) 0) (λ is. rw is good)
+          λ isnt. rw isnt (append_good (ops_bytes (ops_at at db.active)) db good)
+
+    last : (at : ℕ) (step : Db × Bool) → Good step.0 → Good (commit_logged at xid step).0
+    last _ (_, true) good = good
+    last at (db, false) good = fail_good at db good
+
+abort_good : (xid : ℕ) (db : Db) → Good db → Good (abort xid db).0
+abort_good xid db good =
+    by_option (λ (it : Db × Outcome). Good it.0) _ _ (active_at xid db.active) good λ _. good
+
+vacuum_good : (db : Db) → Good db → Good (vacuum db).0
+vacuum_good db good = go db.tables good
+  where
+    go : (tables : List Table)
+        → AllSound tables
+        → AllSound (vacuum_tables db.status (oldest db) tables).0
+    go [] _ = tt
+    go (table ∷ tables) sound =
+        (vacuum_sound db.status (oldest db) table sound.0, go tables sound.1)
+
+create_table_good : (columns : ℕ) (db : Db) → Good db → Good (create_table columns db).0
+create_table_good columns db good =
+    let written = append_ops (ops_bytes [ AddTable columns ]) db in
+    let kept = append_good (ops_bytes [ AddTable columns ]) db good in
+    by_bool written.1 (λ is. rw is (table_added columns written.0.tables kept)) λ isnt. rw isnt kept
+
+build_good : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db)
+    → Sorted tree
+    → Good db
+    → Good (build_index table columns unique tree db).0
+build_good table columns unique tree db sorted good =
+    let payload = ops_bytes [ AddIndex table unique columns ] in
+    let written = append_ops payload db in
+    let kept = append_good payload db good in
+    let filled = fill (table_at table db).records columns tree in
+    by_bool written.1
+      (λ is. rw is (
+        table_changes table (with_index columns unique filled) written.0.tables kept
+          λ it same sound.
+            let whole : table_at table db ≡ it =
+              ap (λ tables. get_or tables table (new_table 0)) (sym (append_tables payload db))
+              ∙ same in
+            index_sound columns unique filled it sound
+              (fill_sorted columns (table_at table db).records tree sorted)
+              (subst (λ (it : Table). RecordsIn columns filled it.records) whole
+                (fill_covers columns (table_at table db).records tree))))
+      λ isnt. rw isnt kept
+
+create_index_good : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db)
+    → Good db
+    → Good (create_index table columns unique db).0
+create_index_good table columns unique db good =
+    by_bool
+      (leb (length db.tables) table
+        || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+      (λ is. rw is good)
+      λ isnt. rw isnt (
+        by_option (λ (it : Db × Outcome). Good it.0) _ _ (blocker 0 table BUILDING db.locks)
+          (by_bool (first unique).1
+            (λ is.
+              rw is
+                (build_good table columns unique (first unique).0 free (first_sorted unique) good))
+            λ isnt. rw isnt good)
+          λ _. good)
+  where
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+
+    first : Bool → Tree × Bool
+    first unique =
+        cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+    first_sorted : (unique : Bool) → Sorted (first unique).0
+    first_sorted true = unique_sorted columns db.status (table_at table db).records [] tt
+    first_sorted false = tt
+
+-- ---- Recovery
+
+put_fits : (at id : ℕ) (row : List Value) (count : Option ℕ)
+    → fits_width (Put at id row) count ≡ true
+    → id < LAST
+put_fits _ _ _ none is = absurd cc
+put_fits _ id row (some count) is = grind only is
+
+apply_sound : (op : Op) (before tables : List Table)
+    → can_apply before op ≡ true
+    → AllSound tables
+    → AllSound (apply op tables)
+apply_sound (AddTable columns) _ tables _ sound = table_added columns tables sound
+apply_sound (AddIndex at unique columns) _ tables _ sound =
+    table_changes at _ tables sound λ it _ it_sound.
+      index_sound columns unique (fill it.records columns []) it it_sound
+        (fill_sorted columns it.records [] tt) (fill_covers columns it.records [])
+apply_sound (Put at id row) before tables fits sound =
+    table_changes at (put_row id row) tables sound
+      λ it _ it_sound. put_sound id row it it_sound (put_fits at id row (width before at) fits)
+apply_sound (Gone at id) _ tables _ sound =
+    table_changes at (drop_row id) tables sound λ it _ it_sound. drop_sound id it it_sound
+
+apply_all_sound : (ops : List Op) (before tables : List Table)
+    → can_apply_all before ops ≡ true
+    → AllSound tables
+    → AllSound (apply_all ops tables)
+apply_all_sound [] _ _ _ sound = sound
+apply_all_sound (op ∷ ops) before tables fits sound =
+    apply_all_sound ops before (apply op tables) (grind only fits)
+      (apply_sound op before tables (grind only fits) sound)
+
+replay_good : (frames : List (List ℕ)) (db : Db) → Good db → Good (replay frames db)
+replay_good [] _ good = good
+replay_good (payload ∷ rest) db good = by_option Good _ _ (ops_of payload) good λ ops.
+    by_bool (can_apply_all db.tables ops)
+      (λ fits. rw fits (
+        by_bool (append payload db).1
+          (λ is. rw is (
+            replay_good rest (with_tables (apply_all ops db.tables) (append payload db).0)
+              (apply_all_sound ops db.tables db.tables fits good)))
+          λ isnt. rw isnt good))
+      λ isnt. rw isnt good
+
+pub reach_sound : (db : Db) → Reach db → AllSound db.tables
+reach_sound _ start = tt
+reach_sound _ (begins _ {db} before) = reach_sound db before
+reach_sound _ (inserts xid table row {db} _ _ _ before) =
+    insert_good xid table row db (reach_sound db before)
+reach_sound _ (updates xid table id row {db} _ _ _ _ before) =
+    update_good xid table id row db (reach_sound db before)
+reach_sound _ (deletes xid table id {db} _ _ _ before) =
+    delete_good xid table id db (reach_sound db before)
+reach_sound _ (commits xid {db} _ before) = commit_good xid db (reach_sound db before)
+reach_sound _ (aborts xid {db} _ before) = abort_good xid db (reach_sound db before)
+reach_sound _ (cleans {db} before) = vacuum_good db (reach_sound db before)
+reach_sound _ (adds_table columns {db} _ before) =
+    create_table_good columns db (reach_sound db before)
+reach_sound _ (adds_index table columns unique {db} _ _ _ before) =
+    create_index_good table columns unique db (reach_sound db before)
+reach_sound _ (recovers bytes) = replay_good (recovered_frames bytes).0 fresh tt

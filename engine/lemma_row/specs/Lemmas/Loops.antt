@@ -1,0 +1,281 @@
+-- One turn of each loop in `src/`, and what is left when it ends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_row.specs use
+    AreBytes, before_row, cmp_bytes, cmp_nat, compare, compare_rows, first, little_endian,
+    mask_size, null_bit, null_mask, of_little_endian, take_value, take_values
+from Rattle.lemma_row.specs.Lemmas.Format use mask_below
+from Rattle.lemma_row.specs.Lemmas.Numbers use mask_fits, masks, span
+from Rattle.lemma_row.types use Null, Value
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop-length, get_elem?, get_or, length, length-drop, length-take_of_le, take, take-length
+from native.Nat use div-div-eq-div-mul, mod-eq_of_lt, pow-add, zero-div
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Comparing from an index on
+
+pub first_stops : (c r : ℕ) → c < 3 → c ≢ 1 → first c r ≡ c
+first_stops zero _ _ _ = refl
+first_stops (suc zero) _ _ h = absurd (h refl)
+first_stops (suc (suc zero)) _ _ _ = refl
+first_stops (suc (suc (suc _))) _ h _ = absurd omega
+
+-- The two comparisons of lists have the same shape, and so do their lemmas.
+either_ends : {n m i : ℕ} → (suc i ≡ suc n) ⊎ (suc i ≡ suc m) → (i ≡ n) ⊎ (i ≡ m)
+either_ends (inl h) = inl omega
+either_ends (inr h) = inr omega
+
+neither_starts : {n m : ℕ} → (0 ≡ suc n) ⊎ (0 ≡ suc m) → ⊥
+neither_starts (inl h) = omega
+neither_starts (inr h) = omega
+
+suc_order : (n m : ℕ) → cmp_nat n m ≡ cmp_nat (suc n) (suc m)
+suc_order n m = grind_qf
+
+pub bytes_next : (s t : List ℕ) (i : ℕ) {a b : ℕ}
+    → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → cmp_bytes (drop i s) (drop i t)
+      ≡ first (cmp_nat a b) (cmp_bytes (drop (suc i) s) (drop (suc i) t))
+bytes_next [] _ _ h _ = absurd cc
+bytes_next (_ ∷ _) [] _ _ k = absurd cc
+bytes_next (x ∷ s) (y ∷ t) zero {a} {b} h k =
+    let left : x ≡ a = cc in
+    let right : y ≡ b = cc in
+    rw (left, right) refl
+bytes_next (_ ∷ s) (_ ∷ t) (suc i) h k = bytes_next s t i h k
+
+pub bytes_end : (s t : List ℕ) (i : ℕ) → i ≤ length s → i ≤ length t
+    → (i ≡ length s) ⊎ (i ≡ length t)
+    → cmp_bytes (drop i s) (drop i t) ≡ cmp_nat (length s) (length t)
+bytes_end [] [] zero _ _ _ = refl
+bytes_end [] (_ ∷ _) zero _ _ _ = grind_qf
+bytes_end (_ ∷ _) [] zero _ _ _ = grind_qf
+bytes_end (_ ∷ _) (_ ∷ _) zero _ _ is = absurd (neither_starts is)
+bytes_end [] _ (suc _) h _ _ = absurd omega
+bytes_end (_ ∷ _) [] (suc _) _ k _ = absurd omega
+bytes_end (_ ∷ s) (_ ∷ t) (suc i) h k is =
+    bytes_end s t i omega omega (either_ends is) ∙ suc_order (length s) (length t)
+
+pub rows_next : (s t : List Value) (i : ℕ) {a b : Value}
+    → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → compare_rows (drop i s) (drop i t)
+      ≡ first (compare a b) (compare_rows (drop (suc i) s) (drop (suc i) t))
+rows_next [] _ _ h _ = absurd cc
+rows_next (_ ∷ _) [] _ _ k = absurd cc
+rows_next (x ∷ s) (y ∷ t) zero {a} {b} h k =
+    let left : x ≡ a = cc in
+    let right : y ≡ b = cc in
+    rw (left, right) refl
+rows_next (_ ∷ s) (_ ∷ t) (suc i) h k = rows_next s t i h k
+
+pub rows_end : (s t : List Value) (i : ℕ) → i ≤ length s → i ≤ length t
+    → (i ≡ length s) ⊎ (i ≡ length t)
+    → compare_rows (drop i s) (drop i t) ≡ cmp_nat (length s) (length t)
+rows_end [] [] zero _ _ _ = refl
+rows_end [] (_ ∷ _) zero _ _ _ = grind_qf
+rows_end (_ ∷ _) [] zero _ _ _ = grind_qf
+rows_end (_ ∷ _) (_ ∷ _) zero _ _ is = absurd (neither_starts is)
+rows_end [] _ (suc _) h _ _ = absurd omega
+rows_end (_ ∷ _) [] (suc _) _ k _ = absurd omega
+rows_end (_ ∷ s) (_ ∷ t) (suc i) h k is =
+    rows_end s t i omega omega (either_ends is) ∙ suc_order (length s) (length t)
+
+-- ---- Reading the mask by index
+
+-- Eight bits on is one byte on.
+byte_on : (b m j : ℕ) → b < 256
+    → (b + 256 * m) / 2 ^ suc (suc (suc (suc (suc (suc (suc (suc j))))))) ≡ m / 2 ^ j
+byte_on b m j h =
+    let split : 2 ^ suc (suc (suc (suc (suc (suc (suc (suc j))))))) ≡ 256 * 2 ^ j =
+      ap (2 ^◌) omega ∙ pow-add 2 8 j in
+    let whole : (b + 256 * m) / 256 ≡ m = omega in
+    ap ((b + 256 * m) /◌) split
+    ∙ sym (div-div-eq-div-mul (b + 256 * m) 256 (2 ^ j))
+    ∙ ap (◌/ 2 ^ j) whole
+
+pub bit_at : (s : List ℕ) (i : ℕ) → AreBytes s
+    → of_little_endian s / 2 ^ i % 2 ≡ get_or s (i / 8) 0 / 2 ^ (i % 8) % 2
+bit_at [] i _ = rw (zero-div (2 ^ i), zero-div (2 ^ (i % 8))) refl
+bit_at (b ∷ s) zero ok = omega ok.0
+bit_at (b ∷ s) (suc zero) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc zero)) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc zero))) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc (suc zero)))) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc (suc (suc zero))))) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc (suc (suc (suc zero)))))) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc (suc (suc (suc (suc zero))))))) ok = omega ok.0
+bit_at (b ∷ s) (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) ok =
+    let eight = suc (suc (suc (suc (suc (suc (suc (suc j))))))) in
+    let place : eight / 8 ≡ suc (j / 8) = omega in
+    let bit : eight % 8 ≡ j % 8 = omega in
+    rw (byte_on b (of_little_endian s) j ok.0, place, bit) (bit_at s j ok.1)
+
+-- The bits that no column uses are in the last byte.
+pub clear_at : (s : List ℕ) (n : ℕ) → AreBytes s → length s ≡ mask_size n
+    → of_little_endian s / 2 ^ n
+      ≡ cond (eqb (n % 8) 0) 0 (get_or s (n / 8) 0 / 2 ^ (n % 8))
+clear_at [] zero _ _ = refl
+clear_at (_ ∷ _) zero _ h = absurd omega
+clear_at [] (suc n) _ h = absurd omega
+clear_at (b ∷ []) (suc zero) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc zero)) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc (suc zero))) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc (suc (suc zero)))) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc (suc (suc (suc zero))))) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc (suc (suc (suc (suc zero)))))) ok _ = omega ok.0
+clear_at (b ∷ []) (suc (suc (suc (suc (suc (suc (suc zero))))))) ok _ = omega ok.0
+clear_at (_ ∷ (_ ∷ _)) (suc zero) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc zero)) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc (suc zero))) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc (suc (suc zero)))) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc (suc (suc (suc zero))))) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc (suc (suc (suc (suc zero)))))) _ h = absurd omega
+clear_at (_ ∷ (_ ∷ _)) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ h = absurd omega
+clear_at (b ∷ s) (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) ok h =
+    let eight = suc (suc (suc (suc (suc (suc (suc (suc j))))))) in
+    let place : eight / 8 ≡ suc (j / 8) = omega in
+    let bit : eight % 8 ≡ j % 8 = omega in
+    rw (byte_on b (of_little_endian s) j ok.0, place, bit) (clear_at s j ok.1 omega)
+
+-- What the types say of a slice of bytes, as a fact about the list
+pub bytes_of : (s : List ℕ) → ((i x : ℕ) → get_elem? s i ≡ some x → x < 256) → AreBytes s
+bytes_of [] _ = tt
+bytes_of (b ∷ s) h = (h 0 b refl, bytes_of s λ i. h (suc i))
+
+-- ---- Reading the values
+
+-- The row so far, in front of what the rest of the input gives
+abbrev pub joined : List Value → Option (List Value) → Option (List Value)
+joined _ none = none
+joined row (some more) = some (row ++ more)
+
+joined_before : (row : List Value) (v : Value) (found : Option (List Value))
+    → joined row (before_row v found) ≡ joined (row ++ [ v ]) found
+joined_before _ _ none = refl
+joined_before row v (some more) = ap some (sym (append_assoc row [ v ] more))
+
+pub joined_nil : (found : Option (List Value)) → joined [] found ≡ found
+joined_nil none = refl
+joined_nil (some _) = refl
+
+pub all_bits : (mask : ℕ) → mask / 2 ^ 0 ≡ mask
+all_bits mask = omega
+
+halved : (mask i : ℕ) → mask / 2 ^ i / 2 ≡ mask / 2 ^ (i + 1)
+halved mask i =
+    div-div-eq-div-mul mask (2 ^ i) 2 ∙ ap (mask /◌) (sym (pow-add 2 i 1))
+
+mod _ (row : List Value) (columns mask i : ℕ) (s : List ℕ) (inside : i < columns) where
+  opened : take_values (columns - i) (mask / 2 ^ i) s
+      ≡ take_values (suc (columns - (i + 1))) (mask / 2 ^ i) s
+  opened =
+      let left : columns - i ≡ suc (columns - (i + 1)) = omega in
+      ap (λ n. take_values n (mask / 2 ^ i) s) left
+
+  pub null_turn : eqb (mask / 2 ^ i % 2) 1 ≡ true
+      → joined row (take_values (columns - i) (mask / 2 ^ i) s)
+        ≡ joined (row ++ [ Null ]) (take_values (columns - (i + 1)) (mask / 2 ^ (i + 1)) s)
+  null_turn is =
+      ap (joined row) opened
+      ∙ rw (is, halved mask i) (joined_before row Null _)
+
+  pub value_turn : (v : Value) (rest : List ℕ) → eqb (mask / 2 ^ i % 2) 1 ≡ false
+      → take_value s ≡ some (v, rest)
+      → joined row (take_values (columns - i) (mask / 2 ^ i) s)
+        ≡ joined (row ++ [ v ]) (take_values (columns - (i + 1)) (mask / 2 ^ (i + 1)) rest)
+  value_turn v rest is read =
+      ap (joined row) opened
+      ∙ rw (is, read, halved mask i) (joined_before row v _)
+
+  pub value_missing : eqb (mask / 2 ^ i % 2) 1 ≡ false → take_value s ≡ none
+      → joined row (take_values (columns - i) (mask / 2 ^ i) s) ≡ none
+  value_missing is read = ap (joined row) opened ∙ rw (is, read) refl
+
+pub values_done : (row : List Value) (mask : ℕ) → mask ≡ 0 → joined row (take_values 0 mask []) ≡ some row
+values_done row mask h = rw h (ap some (append-nil row))
+
+pub values_left : (row : List Value) (mask : ℕ) (s : List ℕ) → (0 < mask) ⊎ (0 < length s)
+    → joined row (take_values 0 mask s) ≡ none
+values_left _ zero [] (inl h) = absurd omega
+values_left _ zero [] (inr h) = absurd omega
+values_left row (suc mask) [] _ =
+    let test : eqb (suc mask) 0 ≡ false = grind_qf in rw test refl
+values_left _ _ (_ ∷ _) _ = refl
+
+-- ---- Writing the mask
+
+null_split : (k : ℕ) (s : List Value) → k ≤ length s
+    → null_mask s ≡ null_mask (take k s) + masks k * null_mask (drop k s)
+null_split zero _ _ = omega
+null_split (suc _) [] h = absurd omega
+null_split (suc k) (v ∷ s) h = omega (null_split k s omega)
+
+-- What the loop takes in one turn
+abbrev pub chunk : ℕ → ℕ
+chunk n = cond (ltb n 8) n 8
+
+short_turn : (s : List Value) → 0 < length s → length s < 8
+    → little_endian (mask_size (length s)) (null_mask s) ≡ [ null_mask s ]
+short_turn s some_left few =
+    let one : mask_size (length s) ≡ 1 = omega in
+    let small : null_mask s < 256 =
+      omega (mask_below s, subst (λ n. masks (length s) ≤ span n) one (mask_fits (length s))) in
+    ap (λ n. little_endian n (null_mask s)) one ∙ rw (mod-eq_of_lt small) refl
+
+long_turn : (s : List Value) → 8 ≤ length s
+    → little_endian (mask_size (length s)) (null_mask s)
+      ≡ null_mask (take 8 s)
+        ∷ little_endian (mask_size (length (drop 8 s))) (null_mask (drop 8 s))
+long_turn s many =
+    let more : mask_size (length s) ≡ suc (mask_size (length (drop 8 s))) =
+      omega (length-drop 8 s) in
+    let low : null_mask (take 8 s) < 256 =
+      subst (λ n. null_mask (take 8 s) < masks n) (length-take_of_le 8 s many) (mask_below (take 8 s)) in
+    let split : null_mask s ≡ null_mask (take 8 s) + 256 * null_mask (drop 8 s) =
+      null_split 8 s many in
+    let front : null_mask s % 256 ≡ null_mask (take 8 s) = omega in
+    let back : null_mask s / 256 ≡ null_mask (drop 8 s) = omega in
+    ap (λ n. little_endian n (null_mask s)) more
+    ∙ λ i. front i ∷ little_endian (mask_size (length (drop 8 s))) (back i)
+
+pub mask_turn : (s : List Value) (count : ℕ) → 0 < length s → count ≡ chunk (length s)
+    → little_endian (mask_size (length s)) (null_mask s)
+      ≡ null_mask (take count s)
+        ∷ little_endian (mask_size (length (drop count s))) (null_mask (drop count s))
+mask_turn s count some_left is = by_length (ltb (length s) 8) refl is
+  where
+    by_length : (few : Bool) → ltb (length s) 8 ≡ few → count ≡ cond few (length s) 8
+        → little_endian (mask_size (length s)) (null_mask s)
+          ≡ null_mask (take count s)
+            ∷ little_endian (mask_size (length (drop count s))) (null_mask (drop count s))
+    by_length true few same =
+        rw (same, take-length s, drop-length s) (short_turn s some_left grind_qf)
+    by_length false few same = rw same (long_turn s grind_qf)
+
+pub mask_bit_turn : (s : List Value) (i : ℕ) {v : Value} → get_elem? s i ≡ some v
+    → null_mask (drop i s) ≡ null_bit v + 2 * null_mask (drop (suc i) s)
+mask_bit_turn [] _ h = absurd cc
+mask_bit_turn (w ∷ s) zero {v} h = let same : w ≡ v = cc in rw same refl
+mask_bit_turn (_ ∷ s) (suc i) h = mask_bit_turn s i h
+
+seven_masks : (n : ℕ) → n ≤ 7 → masks n ≤ 128
+seven_masks zero _ = omega
+seven_masks (suc zero) _ = omega
+seven_masks (suc (suc zero)) _ = omega
+seven_masks (suc (suc (suc zero))) _ = omega
+seven_masks (suc (suc (suc (suc zero)))) _ = omega
+seven_masks (suc (suc (suc (suc (suc zero))))) _ = omega
+seven_masks (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+seven_masks (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega
+seven_masks (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd omega
+
+-- With at most eight columns, the mask has room for one more bit until the last is in.
+pub mask_room : (s : List Value) (i : ℕ) → length s ≤ 8 → null_mask (drop (suc i) s) < 128
+mask_room s i few =
+    let left = drop (suc i) s in
+    omega (mask_below left, seven_masks (length left) (omega (length-drop (suc i) s)))

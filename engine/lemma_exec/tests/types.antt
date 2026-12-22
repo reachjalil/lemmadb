@@ -1,0 +1,10 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_exec.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_row.types use Value
+
+pub data Pred : Type 0 where
+  IsNull : ℕ → Pred
+  Compare : ℕ → ℕ → Value → Pred
+  And : Pred → Pred → Pred
+  Or : Pred → Pred → Pred
+  Not : Pred → Pred

@@ -1,0 +1,5 @@
+-- What the specs promise. None of this cites the code.
+pub mod Checksum
+pub mod Code
+pub mod Framing
+pub mod Recovering

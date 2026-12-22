@@ -1,0 +1,325 @@
+-- The versions of a row, in the order in which they were made.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use Later, ended, seen, state, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Seeing use ended_finished
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use changed_at, ended as end_of, made
+from Rattle.lemma_core.specs.Heap use may_end
+from Rattle.lemma_core.specs.Lemmas.Cleaning use Rule, all_left, left, seen_by
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, Running, all_append, all_at, all_back, all_both, all_changed, all_map,
+    all_remove, others_apart
+from Rattle.lemma_core.specs.Table use remove_at
+from Rattle.lemma_core.types use
+    Active, Db, Free, Table, TooLate, Wait, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What is always true of a row's versions
+
+-- The snapshot sees the changes of this transaction, if it commits.
+abbrev pub knows : Snapshot → ℕ → Bool
+knows snap xid = eqb xid snap.own || ended snap xid
+
+abbrev pub Through : (a b : ℕ) → Active → Type 0
+Through a b mine =
+    mine.repeatable ≡ true → knows mine.snapshot b ≡ true → knows mine.snapshot a ≡ true
+
+-- Transaction `a` committed before `b` could change what it had changed.
+abbrev pub Settled : (status : List ℕ) → List Active → (a b : ℕ) → Type 0
+Settled status active a b = (state status a ≡ 1) × All (Through a b) active
+
+-- Of two versions that did not fail, the first is over for all who see the second.
+abbrev pub Follows : (status : List ℕ) → List Active → (first second : Version) → Type 0
+Follows status active first second =
+    state status first.xmin ≢ 2
+    → state status second.xmin ≢ 2
+    → (first.xmax ≢ 0) × ((first.xmax ≡ second.xmin) ⊎ Settled status active first.xmax second.xmin)
+
+abbrev pub Linked : (status : List ℕ) → List Active → List Version → Type 0
+Linked _ _ [] = Unit {0}
+Linked status active (version ∷ rest) =
+    All (Follows status active version) rest × Linked status active rest
+
+pub record Stamped (count : ℕ) (version : Version) : Type 0 where
+  pub made : version.xmin ≢ 0
+  pub low : version.xmin < count
+  pub ended : version.xmax < count
+
+abbrev pub IsRow : (status : List ℕ) → List Active → Record → Type 0
+IsRow status active it =
+    All (Stamped (length status)) it.versions × Linked status active it.versions
+
+abbrev pub IsTable : (status : List ℕ) → List Active → Table → Type 0
+IsTable status active table = All (IsRow status active) table.records
+
+pub record Fine (tables : List Table) (status : List ℕ) (active : List Active) : Type 0 where
+  pub transactions : Running status active
+  pub rows : All (IsTable status active) tables
+
+abbrev pub Holds : Db → Type 0
+Holds db = Fine db.tables db.status db.active
+
+-- ---- Rows stay so when time passes
+
+mod _ (status after : List ℕ) (active others : List Active) (longer : length status ≤ length after)
+    (later : Later status after)
+    (through : (a b : ℕ)
+      → state status a ≡ 1
+      → All (Through a b) active
+      → All (Through a b) others) where
+  not_failed : (xid : ℕ) → state after xid ≢ 2 → state status xid ≢ 2
+  not_failed xid lives is = lives (later xid (inr is) ∙ is)
+
+  follows_later : (first second : Version)
+      → Follows status active first second
+      → Follows after others first second
+  follows_later first second old one two =
+      let was = old (not_failed first.xmin one) (not_failed second.xmin two) in
+      (was.0,
+        elim was.1 [
+          | inl same ↦ inl same
+          | inr settled ↦ inr (later first.xmax (inl settled.0) ∙ settled.0,
+              through first.xmax second.xmin settled.0 settled.1)
+        ])
+
+  linked_later :
+      (versions : List Version) → Linked status active versions → Linked after others versions
+  linked_later [] _ = tt
+  linked_later (version ∷ rest) old =
+      (all_map (Follows status active version) (Follows after others version)
+          (follows_later version) rest old.0,
+        linked_later rest old.1)
+
+  row_later : (it : Record) → IsRow status active it → IsRow after others it
+  row_later it old =
+      (all_map (Stamped (length status)) (Stamped (length after))
+          (λ version was. record {
+            made = was.made;
+            low = omega only (was.low, longer);
+            ended = omega only (was.ended, longer);
+          })
+          it.versions old.0,
+        linked_later it.versions old.1)
+
+  pub rows_later :
+      (tables : List Table) → All (IsTable status active) tables → All (IsTable after others) tables
+  rows_later =
+      all_map (IsTable status active) (IsTable after others)
+        λ table. all_map (IsRow status active) (IsRow after others) row_later table.records
+
+-- ---- A transaction ends a version, and adds one
+
+-- It sees nothing of this transaction, or of one that failed.
+abbrev pub Blind : (status : List ℕ) (xid : ℕ) → Snapshot → Type 0
+Blind status xid snap =
+    (seen status snap xid ≡ false)
+    × ((other : ℕ) → state status other ≡ 2 → seen status snap other ≡ false)
+
+abbrev pub Free_for : (status : List ℕ) (xid xmax : ℕ) → Type 0
+Free_for status xid xmax = (xmax ≡ 0) ⊎ ((xmax ≡ xid) ⊎ (state status xmax ≡ 2))
+
+pub free_means :
+    (status : List ℕ) (xid xmax : ℕ) → may_end status xid xmax ≡ Free → Free_for status xid xmax
+free_means status xid xmax is =
+    by_bool (eqb xmax 0) (λ e. inl (grind only e))
+      λ a.
+        by_bool (eqb xmax xid) (λ e. inr (inl (grind only e)))
+          λ b.
+            by_bool (eqb (state status xmax) 2) (λ e. inr (inr (grind only e)))
+              λ c.
+                by_bool (eqb (state status xmax) 1) (λ d. absurd (late (rw (a, b, c, d) at is)))
+                  λ d. absurd (busy (rw (a, b, c, d) at is))
+  where
+    late : TooLate ≡ Free → ⊥
+    late e = cc
+
+    busy : Wait xmax ≡ Free → ⊥
+    busy e = cc
+
+-- A transaction ends a version that it sees, at place `at` of a row.
+mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (real : xid ≢ 0)
+    (own : snap.own ≡ xid) (last : Version) (sees : visible status snap last.xmin last.xmax ≡ true)
+    (free : Free_for status xid last.xmax) where
+  pub ended_same : (other : Snapshot)
+      → Blind status xid other
+      → seen_by status other (end_of xid last) ≡ seen_by status other last
+  ended_same other blind = elim free [
+    | inl never ↦ rw (blind.0, never) grind
+    | inr (inl mine) ↦ rw (blind.0, mine) grind
+    | inr (inr undone) ↦ rw (blind.0, blind.1 last.xmax undone) grind
+  ]
+
+  -- No version that stands follows it.
+  dead_end : (after : Version)
+      → Follows status active last after
+      → state status last.xmin ≢ 2
+      → state status after.xmin ≢ 2
+      → ⊥
+  dead_end after follows one two =
+      let (some_end, order) = follows one two in
+      elim free [
+        | inl never ↦ some_end never
+        | inr (inl mine) ↦
+            let gone : seen status snap last.xmax ≡ true = rw mine (grind only (real, own)) in
+            let zero_no : eqb last.xmax 0 ≡ false = grind only some_end in
+            absurd (grind only (gone, zero_no, sees))
+        | inr (inr undone) ↦ elim order [
+          | inl same ↦ two (ap (state status) (sym same) ∙ undone)
+          | inr settled ↦ absurd (omega only (settled.0, undone))
+        ]
+      ]
+
+  pub linked_ended : (versions : List Version) (at : ℕ)
+      → get_elem? versions at ≡ some last
+      → state status last.xmin ≢ 2
+      → Linked status active versions
+      → Linked status active (changed_at at (end_of xid) versions)
+  linked_ended [] _ _ _ _ = tt
+  linked_ended (first ∷ rest) zero is lives linked =
+      let same : first ≡ last = cc only is in
+      (all_map (Follows status active first) (Follows status active (end_of xid first))
+          (λ after follows one two. absurd (dead_end after (rw same at follows) lives two)) rest
+          linked.0,
+        linked.1)
+  linked_ended (first ∷ rest) (suc at) is lives linked =
+      (all_changed (Follows status active first) rest at (end_of xid) (λ _ _ follows. follows)
+          linked.0,
+        linked_ended rest at is lives linked.1)
+
+  mod _ (mine : Active) (place : ℕ) (fine : Running status active)
+      (here : get_elem? active place ≡ some mine) (same : mine.xid ≡ xid)
+      (now : state status xid ≡ 0) (repeats : mine.repeatable ≡ true → snap ≡ mine.snapshot) where
+    pub it_is : IsActive status mine
+    it_is = all_at (IsActive status) active place mine here fine.each
+
+    -- Nobody else sees a transaction that is still at work.
+    unknown : (other : Active)
+        → other.xid ≢ mine.xid
+        → IsActive status other
+        → knows other.snapshot xid ≡ false
+    unknown other apart it =
+        let (before, taken, passed) = it.taken in
+        let differs : xid ≢ other.snapshot.own = λ e. apart (sym (same ∙ e ∙ it.own)) in
+        by_bool (ended other.snapshot xid)
+          (λ e.
+            let done =
+              ended_finished before other.snapshot.next other.snapshot taken xid real differs e in
+            let was = passed xid done in
+            absurd (elim done [
+              | inl one ↦ omega only (was, now, one)
+              | inr two ↦ omega only (was, now, two)
+            ]))
+          λ e. rw e (grind only differs)
+
+    own_through : (a : ℕ)
+        → (mine.repeatable ≡ true → knows mine.snapshot a ≡ true)
+        → All (Through a xid) active
+    own_through a known =
+        all_back (Through a xid) active place mine here
+          (all_both (λ (it : Active). it.xid ≢ mine.xid) (IsActive status) (Through a xid)
+            (λ other apart it _ there. absurd (false≢true (sym (unknown other apart it) ∙ there)))
+            (remove_at place active) (others_apart active place mine fine.ascending here)
+            (all_remove (IsActive status) active place fine.each))
+          λ again _. known again
+
+    -- What came before the version that it ended comes before the new one too.
+    pass_on : (first : Version) (row : List Value)
+        → Follows status active first last
+        → state status last.xmin ≢ 2
+        → Follows status active first (made xid row)
+    pass_on first row follows lives one _ =
+        let (some_end, order) = follows one lives in
+        (some_end,
+          by_bool (eqb last.xmin xid)
+            (λ e.
+              let mine_too : last.xmin ≡ xid = grind only e in
+              elim order [
+                | inl next ↦ inl (next ∙ mine_too)
+                | inr settled ↦ inr (subst (Settled status active first.xmax) mine_too settled)
+              ])
+            λ e. inr (elim order [
+              | inl next ↦ (ap (state status) next ∙ (committed_last e).0,
+                  subst (λ a. All (Through a xid) active) (sym next)
+                    (own_through last.xmin (committed_last e).1))
+              | inr settled ↦ (settled.0,
+                  own_through first.xmax λ again.
+                    all_at (Through first.xmax last.xmin) active place mine here settled.1 again
+                      ((committed_last e).1 again))
+            ]))
+      where
+        committed_last :
+            eqb last.xmin xid ≡ false
+            → (state status last.xmin ≡ 1)
+              × (mine.repeatable ≡ true → knows mine.snapshot last.xmin ≡ true)
+        committed_last e =
+            let differs : eqb last.xmin snap.own ≡ false = rw own e in
+            (grind only (sees, differs),
+              λ again.
+                subst (λ (it : Snapshot). knows it last.xmin ≡ true) (repeats again)
+                  (grind only (sees, differs)))
+
+    pub linked_new : (versions : List Version) (at : ℕ) (row : List Value)
+        → get_elem? versions at ≡ some last
+        → state status last.xmin ≢ 2
+        → Linked status active versions
+        → All
+            (λ first. Follows status active first (made xid row))
+            (changed_at at (end_of xid) versions)
+    linked_new [] _ _ _ _ _ = tt
+    linked_new (first ∷ rest) zero row is lives linked =
+        let same_one : first ≡ last = cc only is in
+        (λ _ _. (real, inl refl),
+          all_map (Follows status active first)
+            (λ after. Follows status active after (made xid row))
+            (λ after follows stands _.
+              absurd (dead_end after (rw same_one at follows) lives stands))
+            rest linked.0)
+    linked_new (first ∷ rest) (suc at) row is lives linked =
+        (pass_on first row (all_at (Follows status active first) rest at last is linked.0) lives,
+          linked_new rest at row is lives linked.1)
+
+pub linked_end : (status : List ℕ) (active : List Active) (versions : List Version) (new : Version)
+    → Linked status active versions
+    → All (λ first. Follows status active first new) versions
+    → Linked status active (versions ++ [ new ])
+linked_end _ _ [] _ _ _ = (tt, tt)
+linked_end status active (first ∷ rest) new linked follow =
+    (all_append (Follows status active first) rest [ new ] linked.0 (follow.0, tt),
+      linked_end status active rest new linked.1 follow.1)
+
+-- ---- Fewer versions, and two of them
+
+pub linked_left : (status : List ℕ) (active : List Active) (gone : Rule) (versions : List Version)
+    → Linked status active versions
+    → Linked status active (left gone versions)
+linked_left _ _ _ [] _ = tt
+linked_left status active gone (version ∷ rest) linked =
+    let others = linked_left status active gone rest linked.1 in
+    by_bool (gone version) (λ is. rw is others)
+      λ isnt. rw isnt (all_left (Follows status active version) gone rest linked.0, others)
+
+pub linked_at :
+    (status : List ℕ) (active : List Active) (versions : List Version) (i j : ℕ)
+    (first second : Version)
+    → Linked status active versions
+    → i < j
+    → get_elem? versions i ≡ some first
+    → get_elem? versions j ≡ some second
+    → Follows status active first second
+linked_at _ _ [] _ _ _ _ _ _ is _ = absurd cc
+linked_at _ _ (_ ∷ _) _ zero _ _ _ less _ _ = absurd omega
+linked_at status active (it ∷ rest) zero (suc j) first second linked _ at_i at_j =
+    let same : it ≡ first = cc only at_i in
+    subst (λ (it : Version). Follows status active it second) same
+      (all_at (Follows status active it) rest j second at_j linked.0)
+linked_at status active (_ ∷ rest) (suc i) (suc j) first second linked less at_i at_j =
+    linked_at status active rest i j first second linked.1 omega at_i at_j

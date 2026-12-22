@@ -1,0 +1,287 @@
+-- What the running transactions have noted is what their commits will make visible, whatever the
+-- others do meanwhile.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use begun, changed_at, failed, noted
+from Rattle.lemma_core.specs.Lemmas.Cleaning use left
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
+    Cell, Dead, Ends, Held, State, Test, Untouched, aborted_live, aborted_stands, beyond, cell_aborts, cell_commits, count, count_less, held_aborted, held_apart, last, last_same, left_cell, left_held, left_stands,
+    count_left, live, made_or_ended_by, never, others_away, stands, apart_stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use Noted
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use
+    Grown, NoTable, Numbers, Row, after, after_append, after_op, can_all_grow, shown
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, Running, all_append, all_at, all_both, all_map, all_put, all_remove, others_apart, state_begun, state_set, xids
+from Rattle.lemma_core.specs.Table use can_apply, can_apply_all, remove_at
+from Rattle.lemma_core.types use Active, Db, Table, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, length-append, length-set, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One transaction and one row
+
+-- `x` hasn't touched the row, or the row is `x`'s, and what it noted last is what it would leave.
+abbrev pub Effect : State → (x : ℕ) → List Op → (t id next : ℕ) → List Version → Type 0
+Effect s x ops t id next vs =
+    (Untouched x vs × ((old : Row) → after ops t id old ≡ old))
+    ⊎ (Held s x vs × ((old : Row) → after ops t id old ≡ last (stands s x) vs) × (id < next))
+
+-- If it commits, the row is what it noted.
+pub commit_shows : (s u : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Ends s x 1 u
+    → Effect s x ops t id next vs → last (live u) vs ≡ after ops t id (last (live s) vs)
+commit_shows s u x ops t id next vs ends (inl it) =
+    last_same (made_or_ended_by x) (live u) (live s) vs it.0
+      (λ v isnt. grind only (ends v.xmin, ends v.xmax, isnt))
+    ∙ sym (it.1 (last (live s) vs))
+commit_shows s u x ops t id next vs ends (inr it) =
+    last_same (λ _. false) (live u) (stands s x) vs (never vs)
+      (λ v _. grind only (ends v.xmin, ends v.xmax))
+    ∙ sym (it.1 (last (live s) vs))
+
+mod _ (s u : State) (x y : ℕ) (differ : x ≢ y) (running : s y ≡ 0) (ops : List Op) (t id next : ℕ) (vs : List Version) where
+  pub after_commit : s x ≡ 0 → Ends s x 1 u → Effect s y ops t id next vs → Effect u y ops t id next vs
+  after_commit open_ ends (inl it) = inl it
+  after_commit open_ ends (inr it) =
+      let apart = others_away s y x vs it.0 open_ (λ e. differ (sym e)) in
+      inr (held_apart s u x 1 y vs (λ e. omega) ends apart it.0,
+        (λ old. it.1 old ∙ sym (last_same (made_or_ended_by x) (stands u y) (stands s y) vs apart λ v. apart_stands s u x 1 y v ends)),
+        it.2)
+
+  pub after_abort : s x ≢ 1 → Ends s x 2 u → Effect s y ops t id next vs → Effect u y ops t id next vs
+  after_abort open_ ends (inl it) = inl it
+  after_abort open_ ends (inr it) =
+      inr (held_aborted s u x y vs open_ ends it.0,
+        (λ old. it.1 old ∙ sym (last_same (λ _. false) (stands u y) (stands s y) vs (never vs) λ v _. aborted_stands s u x y v open_ ends)),
+        it.2)
+
+-- ---- All of them
+
+abbrev pub Working : List Table → State → Active → Type 0
+Working tables s mine = mine.failed ≡ false
+    → (t id : ℕ) → Effect s mine.xid mine.ops t id (the tables t).next_id (cell tables t id)
+
+abbrev pub Written : List Table → Active → Type 0
+Written tables mine = (can_apply_all tables mine.ops ≡ true) × All Noted mine.ops × All NoTable mine.ops
+
+pub record Holds (tables : List Table) (status : List ℕ) (active : List Active) : Type 0 where
+  pub cells : (t id : ℕ) → Cell (state status) (cell tables t id)
+  pub known : (t id : ℕ) → count (beyond (length status)) (cell tables t id) ≡ 0
+  pub numbers : Numbers tables
+  pub working : All (Working tables (state status)) active
+  pub written : All (Written tables) active
+
+pub ends_status : (status : List ℕ) (x outcome : ℕ) → x < length status
+    → Ends (state status) x outcome (state (set status x outcome))
+ends_status status x outcome low z = state_set status x outcome z low
+
+still_known : (status : List ℕ) (x outcome : ℕ) (vs : List Version) → count (beyond (length status)) vs ≡ 0
+    → count (beyond (length (set status x outcome))) vs ≡ 0
+still_known status x outcome vs known = rw (length-set status x outcome) known
+
+changed_is : (change : Active → Active) (active : List Active) (at : ℕ) (mine : Active) → get_elem? active at ≡ some mine
+    → changed_at at change active ≡ set active at (change mine)
+changed_is change [] at mine is = absurd cc
+changed_is change (first ∷ rest) zero mine is = let same : first ≡ mine = cc only is in rw same refl
+changed_is change (first ∷ rest) (suc at) mine is = ap (λ l. first ∷ l) (changed_is change rest at mine is)
+
+can_append : (tables : List Table) (ops : List Op) (op : Op) → can_apply_all tables ops ≡ true → can_apply tables op ≡ true
+    → can_apply_all tables (ops ++ [ op ]) ≡ true
+can_append tables [] op _ can = rw can refl
+can_append tables (first ∷ rest) op all can =
+    rw (can_append tables rest op (grind only all) can) (grind only all)
+
+-- The others, after something happened to `x`
+mod _ (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
+    (here : get_elem? active at ≡ some mine) where
+  pub the_others : (P Q : Active → Type 0) → All P active
+      → ((it : Active) → mine.xid ≢ it.xid → (it.failed ≡ false → state status it.xid ≡ 0) → P it → Q it)
+      → All Q (remove_at at active)
+  the_others P Q all each = all_both
+      (λ (it : Active). it.xid ≢ mine.xid) (λ (it : Active). IsActive status it × P it) Q
+      (λ it differ both. each it (λ e. differ (sym e)) (λ on. both.0.now ∙ rw on refl) both.1)
+      (remove_at at active) (others_apart active at mine fine.ascending here)
+      (all_both (IsActive status) P (λ it. IsActive status it × P it) (λ _ a b. (a, b)) (remove_at at active)
+        (all_remove (IsActive status) active at fine.each) (all_remove P active at all))
+
+  low : mine.xid < length status
+  low = (all_at (IsActive status) active at mine here fine.each).low
+
+  pub holds_commit : (tables : List Table) → mine.failed ≡ false → Holds tables status active
+      → Holds tables (set status mine.xid 1) (remove_at at active)
+        × ((t id : ℕ) → shown (state (set status mine.xid 1)) tables t id ≡ after mine.ops t id (shown (state status) tables t id))
+  holds_commit tables on holds =
+      let ends = ends_status status mine.xid 1 low in
+      let open_ : state status mine.xid ≡ 0 =
+        (all_at (IsActive status) active at mine here fine.each).now ∙ rw on refl in
+      (record {
+        cells = λ t id. cell_commits (state status) (state (set status mine.xid 1)) mine.xid (cell tables t id) open_ ends (holds.cells t id);
+        known = λ t id. still_known status mine.xid 1 (cell tables t id) (holds.known t id);
+        numbers = holds.numbers;
+        working = the_others (Working tables (state status)) (Working tables (state (set status mine.xid 1))) holds.working
+            λ it differ now was on t id. after_commit (state status) (state (set status mine.xid 1)) mine.xid it.xid differ (now on)
+              it.ops t id (the tables t).next_id (cell tables t id) open_ ends (was on t id);
+        written = all_remove (Written tables) active at holds.written;
+      }, λ t id. commit_shows (state status) (state (set status mine.xid 1)) mine.xid mine.ops t id (the tables t).next_id
+          (cell tables t id) ends (all_at (Working tables (state status)) active at mine here holds.working on t id))
+
+  pub holds_abort : (tables : List Table) → Holds tables status active
+      → Holds tables (set status mine.xid 2) (remove_at at active)
+        × ((t id : ℕ) → shown (state (set status mine.xid 2)) tables t id ≡ shown (state status) tables t id)
+  holds_abort tables holds =
+      let ends = ends_status status mine.xid 2 low in
+      let now = (all_at (IsActive status) active at mine here fine.each).now in
+      let open_ : state status mine.xid ≢ 1 = λ e. grind only (e, now) in
+      (record {
+        cells = λ t id. cell_aborts (state status) (state (set status mine.xid 2)) mine.xid (cell tables t id) open_ ends (holds.cells t id);
+        known = λ t id. still_known status mine.xid 2 (cell tables t id) (holds.known t id);
+        numbers = holds.numbers;
+        working = the_others (Working tables (state status)) (Working tables (state (set status mine.xid 2))) holds.working
+            λ it differ now was on t id. after_abort (state status) (state (set status mine.xid 2)) mine.xid it.xid differ (now on)
+              it.ops t id (the tables t).next_id (cell tables t id) open_ ends (was on t id);
+        written = all_remove (Written tables) active at holds.written;
+      }, λ t id. last_same (λ _. false) (live (state (set status mine.xid 2))) (live (state status)) (cell tables t id)
+          (never (cell tables t id)) λ v _. aborted_live (state status) (state (set status mine.xid 2)) mine.xid v open_ ends)
+
+  pub holds_fail : (tables : List Table) → Holds tables status active
+      → Holds tables (set status mine.xid 2) (set active at (failed mine))
+  holds_fail tables holds =
+      let after = (holds_abort tables holds).0 in
+      record {
+        cells = after.cells; known = after.known; numbers = after.numbers;
+        working = all_put (Working tables (state (set status mine.xid 2))) active at (failed mine) after.working
+            λ on. absurd (cc only on);
+        written = all_put (Written tables) active at (failed mine) after.written (refl, tt, tt);
+      }
+
+  -- One row of a table changes, and `mine` notes how.
+  mod _ (tables tables' : List Table) (on : mine.failed ≡ false) (holds : Holds tables status active) (op : Op) (t id : ℕ)
+      (numbers : Numbers tables') (grown : Grown tables tables')
+      (more : (i : ℕ) → (the tables i).next_id ≤ (the tables' i).next_id)
+      (elsewhere : (i j : ℕ) → (eqb t i && eqb id j) ≡ false
+        → (cell tables' i j ≡ cell tables i j) × ((old : Row) → after_op op i j old ≡ old))
+      (it_is : Cell (state status) (cell tables' t id) × Held (state status) mine.xid (cell tables' t id))
+      (known : count (beyond (length status)) (cell tables' t id) ≡ 0)
+      (leaves : (old : Row) → after_op op t id old ≡ last (stands (state status) mine.xid) (cell tables' t id))
+      (low_id : id < (the tables' t).next_id)
+      (nobody : (y : ℕ) → state status y ≡ 0 → mine.xid ≢ y → Held (state status) y (cell tables t id)
+        → id < (the tables t).next_id → ⊥)
+      (can : can_apply tables op ≡ true) (noted_op : Noted op) (no_table : NoTable op) where
+
+    abbrev s : State
+    s = state status
+
+    by_row : (P : (i j : ℕ) → Type 0) → P t id → ((i j : ℕ) → (eqb t i && eqb id j) ≡ false → P i j) → (i j : ℕ) → P i j
+    by_row P there others i j = by_bool (eqb t i && eqb id j)
+        (λ is. subst (λ j. P i j) (grind only is) (subst (λ i. P i id) (grind only is) there))
+        (others i j)
+
+    effect_moves : (y : ℕ) (ops : List Op) (i j : ℕ) → (eqb t i && eqb id j) ≡ false
+        → Effect s y ops i j (the tables i).next_id (cell tables i j)
+        → Effect s y ops i j (the tables' i).next_id (cell tables' i j)
+    effect_moves y ops i j isnt (inl it) = inl (rw (elsewhere i j isnt).0 it.0, it.1)
+    effect_moves y ops i j isnt (inr it) = rw (elsewhere i j isnt).0 (inr (it.0, it.1, omega only (it.2, more i)))
+
+    one_more : (i j : ℕ) → (eqb t i && eqb id j) ≡ false
+        → Effect s mine.xid mine.ops i j (the tables i).next_id (cell tables i j)
+        → Effect s mine.xid (mine.ops ++ [ op ]) i j (the tables i).next_id (cell tables i j)
+    one_more i j isnt it =
+        let same = λ (old : Row). after_append mine.ops op i j old ∙ (elsewhere i j isnt).1 (after mine.ops i j old) in
+        elim it [
+          | inl free ↦ inl (free.0, λ old. same old ∙ free.1 old)
+          | inr held ↦ inr (held.0, (λ old. same old ∙ held.1 old), held.2)
+        ]
+
+    same : changed_at at (noted op) active ≡ set active at (noted op mine)
+    same = changed_is (noted op) active at mine here
+
+    pub holds_write : Holds tables' status (changed_at at (noted op) active)
+    holds_write = record {
+      cells = by_row (λ i j. Cell s (cell tables' i j)) it_is.0 λ i j isnt. rw (elsewhere i j isnt).0 (holds.cells i j);
+      known = by_row (λ i j. count (beyond (length status)) (cell tables' i j) ≡ 0) known
+          λ i j isnt. rw (elsewhere i j isnt).0 (holds.known i j);
+      numbers = numbers;
+      working = rw same (all_put (Working tables' s) active at (noted op mine)
+        (the_others (Working tables s) (Working tables' s) holds.working λ it differ now was going.
+          by_row (λ i j. Effect s it.xid it.ops i j (the tables' i).next_id (cell tables' i j))
+            (elim (was going t id) [
+              | inl free ↦ inl (others_away s mine.xid it.xid (cell tables' t id) it_is.1 (now going) differ, free.1)
+              | inr held ↦ absurd (nobody it.xid (now going) differ held.0 held.2)
+            ])
+            λ i j isnt. effect_moves it.xid it.ops i j isnt (was going i j))
+        λ _. by_row (λ i j. Effect s mine.xid (mine.ops ++ [ op ]) i j (the tables' i).next_id (cell tables' i j))
+          (inr (it_is.1, (λ old. after_append mine.ops op t id old ∙ leaves (after mine.ops t id old)), low_id))
+          λ i j isnt. effect_moves mine.xid (mine.ops ++ [ op ]) i j isnt (one_more i j isnt
+            (all_at (Working tables s) active at mine here holds.working on i j)));
+      written = rw same (all_put (Written tables') active at (noted op mine)
+        (all_map (Written tables) (Written tables') (λ it was. (can_all_grow tables tables' grown it.ops was.0, was.1, was.2))
+          (remove_at at active) (all_remove (Written tables) active at holds.written))
+        (let was = all_at (Written tables) active at mine here holds.written in
+          (can_all_grow tables tables' grown (mine.ops ++ [ op ]) (can_append tables mine.ops op was.0 can),
+            all_append Noted mine.ops [ op ] was.1 (noted_op, tt), all_append NoTable mine.ops [ op ] was.2 (no_table, tt))));
+    }
+
+-- ---- BEGIN, VACUUM and new tables
+
+pub holds_begin : (repeatable : Bool) (db : Db) → Holds db.tables db.status db.active
+    → Holds db.tables (db.status ++ [ 0 ]) (db.active ++ [ begun repeatable db ])
+holds_begin repeatable db holds =
+    let same : state (db.status ++ [ 0 ]) ≡ state db.status = fun_ext (state_begun db.status) in
+    let longer = length-append db.status [ 0 ] in
+    record {
+      cells = λ t id. subst (λ s. Cell s (cell db.tables t id)) (sym same) (holds.cells t id);
+      known = λ t id. omega only (holds.known t id,
+          count_less (beyond (length (db.status ++ [ 0 ]))) (beyond (length db.status)) (cell db.tables t id)
+            λ v is. grind only (is, longer));
+      numbers = holds.numbers;
+      working = subst (λ s. All (Working db.tables s) (db.active ++ [ begun repeatable db ])) (sym same)
+          (all_append (Working db.tables (state db.status)) db.active [ begun repeatable db ] holds.working
+            ((λ _ t id. inl (omega only (holds.known t id,
+              count_less (made_or_ended_by (length db.status)) (beyond (length db.status)) (cell db.tables t id)
+                λ v is. grind only is), λ _. refl)), tt));
+      written = all_append (Written db.tables) db.active [ begun repeatable db ] holds.written ((refl, tt, tt), tt);
+    }
+
+-- The rows and the running transactions stay, though the tables change.
+pub holds_same : (tables tables' : List Table) (status : List ℕ) (active : List Active) → Grown tables tables'
+    → ((t id : ℕ) → cell tables' t id ≡ cell tables t id) → ((t : ℕ) → (the tables t).next_id ≤ (the tables' t).next_id)
+    → Numbers tables' → Holds tables status active → Holds tables' status active
+holds_same tables tables' status active grown same more numbers holds = record {
+  cells = λ t id. rw (same t id) (holds.cells t id);
+  known = λ t id. rw (same t id) (holds.known t id);
+  numbers = numbers;
+  working = all_map (Working tables (state status)) (Working tables' (state status))
+      (λ it was on t id. rw (same t id) (elim (was on t id) [
+        | inl free ↦ inl free
+        | inr held ↦ inr (held.0, held.1, omega only (held.2, more t))
+      ])) active holds.working;
+  written = all_map (Written tables) (Written tables') (λ it was. (can_all_grow tables tables' grown it.ops was.0, was.1, was.2))
+      active holds.written;
+}
+
+pub holds_vacuum : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : Test)
+    → Running status active → Dead (state status) gone → Grown tables tables'
+    → ((t id : ℕ) → cell tables' t id ≡ left gone (cell tables t id)) → ((t : ℕ) → (the tables' t).next_id ≡ (the tables t).next_id)
+    → Holds tables status active → Holds tables' status active
+holds_vacuum tables tables' status active gone fine dead grown same next holds = record {
+  cells = λ t id. rw (same t id) (left_cell (state status) gone (cell tables t id) (holds.cells t id));
+  known = λ t id. rw (same t id) (omega only (holds.known t id,
+      count_left (beyond (length status)) gone (cell tables t id)));
+  numbers = λ t. let was = holds.numbers t in
+      (omega only (was.0, next t), omega only (was.1, next t), same t 0 ∙ ap (left gone) was.2);
+  working = all_both (IsActive status) (Working tables (state status)) (Working tables' (state status))
+      (λ it now was on t id. rw (same t id, next t) (elim (was on t id) [
+        | inl free ↦ inl (omega only (free.0, count_left (made_or_ended_by it.xid) gone (cell tables t id)), free.1)
+        | inr held ↦ inr (left_held (state status) gone it.xid (cell tables t id) held.0,
+            (λ old. held.1 old ∙ sym (left_stands (state status) gone dead it.xid (cell tables t id) (now.now ∙ rw on refl))), held.2)
+      ])) active fine.each holds.working;
+  written = all_map (Written tables) (Written tables') (λ it was. (can_all_grow tables tables' grown it.ops was.0, was.1, was.2))
+      active holds.written;
+}

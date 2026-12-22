@@ -1,0 +1,68 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_core.types`, for the lemma checker.
+--
+-- `Keyed.tree` is what `lemma_index::Index` means to a client: its sorted (key, id) pairs.
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from std.Bool use Bool
+from std.List use List
+
+pub record heap-Version : Type 0 where
+  pub xmin : ℕ
+  pub xmax : ℕ
+  pub row : List Value
+
+pub record heap-Record : Type 0 where
+  pub id : ℕ
+  pub versions : List heap-Version
+
+pub data heap-Verdict : Type 0 where
+  Free : heap-Verdict
+  Wait : ℕ → heap-Verdict
+  TooLate : heap-Verdict
+
+pub data ops-Op : Type 0 where
+  AddTable : ℕ → ops-Op
+  AddIndex : ℕ → Bool → List ℕ → ops-Op
+  Put : ℕ → ℕ → List Value → ops-Op
+  Gone : ℕ → ℕ → ops-Op
+
+pub data Outcome : Type 0 where
+  Done : Outcome
+  Row : ℕ → Outcome
+  Blocked : ℕ → Outcome
+  Deadlock : Outcome
+  Conflict : Outcome
+  Duplicate : Outcome
+  Missing : Outcome
+  NoTransaction : Outcome
+  RolledBack : Outcome
+  BadInput : Outcome
+
+pub record Keyed : Type 0 where
+  pub columns : List ℕ
+  pub unique : Bool
+  pub tree : List (List ℕ × ℕ)
+
+pub record Table : Type 0 where
+  pub columns : ℕ
+  pub next_id : ℕ
+  pub records : List heap-Record
+  pub indexes : List Keyed
+
+pub record Active : Type 0 where
+  pub xid : ℕ
+  pub repeatable : Bool
+  pub failed : Bool
+  pub snapshot : Snapshot
+  pub ops : List ops-Op
+
+pub record Db : Type 0 where
+  pub tables : List Table
+  pub status : List ℕ
+  pub active : List Active
+  pub locks : List Held
+  pub waits : List (ℕ × ℕ)
+  pub log : List ℕ
+  pub frames : ℕ

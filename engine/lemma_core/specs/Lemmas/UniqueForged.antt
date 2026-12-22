@@ -1,0 +1,61 @@
+-- Why `unique_holds` asks for `Ran` and not `Reach`: recovery takes any log with good frames, and
+-- doesn't check keys. This one has two rows with one key and a unique index, and no engine wrote it.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_row.types use Text, Value
+from Rattle.lemma_wal.specs use Fits, frames
+from Rattle.lemma_wal.specs.Lemmas.Recovering use round_trip
+from Rattle.lemma_core.specs.Engine use fresh, recover, replay
+from Rattle.lemma_core.specs.Lemmas.Unique use Ran, unique_holds
+from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use Reach, committed, recovers
+from Rattle.lemma_core.specs.Table use bytes_or_none
+from Rattle.lemma_core.types use AddIndex, AddTable, Db, Put, ops-Op as Op
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub row : List Value
+row = [ Text [ 97 ] ]
+
+payload : Op → List ℕ
+payload op = bytes_or_none (ops_bytes [ op ])
+
+payloads : List (List ℕ)
+payloads = [ payload (AddTable 1), payload (Put 0 1 row), payload (Put 0 2 row), payload (AddIndex 0 true [ 0 ]) ]
+
+pub forged : Db
+forged = (recover (frames 1 payloads)).0
+
+fits : Fits payloads
+unfolding payloads payload
+fits = (omega, (omega, (omega, (omega, tt))))
+
+replayed : forged ≡ replay payloads fresh
+unfolding forged
+replayed = ap (λ found. replay found.0 fresh) (round_trip payloads fits)
+
+pub forged_reach : Reach forged
+unfolding forged
+forged_reach = recovers (frames 1 payloads)
+
+two_rows : committed (replay payloads fresh) ≡ [ (1, [ (1, row), (2, row) ]) ]
+unfolding payloads payload
+two_rows = refl
+
+one_index : indexes (replay payloads fresh) ≡ [ [ ([ 0 ], true) ] ]
+unfolding payloads payload
+one_index = refl
+
+pub forged_twice : (committed forged ≡ [ (1, [ (1, row), (2, row) ]) ]) × (indexes forged ≡ [ [ ([ 0 ], true) ] ])
+forged_twice = (ap committed replayed ∙ two_rows, ap indexes replayed ∙ one_index)
+
+never : Ran (replay payloads fresh) → ⊥
+unfolding payloads payload
+never ran = absurd (cc only
+    (unique_holds (replay payloads fresh) ran 0 _ refl 0 _ refl refl 1 _ refl 0 1 1 2 row row refl refl (λ e. omega only e) refl))
+
+-- So the engine's own log can't come to it.
+pub forged_not_ran : Ran forged → ⊥
+forged_not_ran ran = never (subst Ran replayed ran)

@@ -1,0 +1,425 @@
+-- Recovery returns the frames before the first bad byte, and nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_wal.specs use
+    Ends, Fits, HEADER, MAX_PAYLOAD, Recovered, append, big_endian, crc32c, frame, frame_crc, frames,
+    header, inside, is_frame, length_field, next, of_big_endian, payload_at, place, recover,
+    recover_from, scan
+from Rattle.lemma_wal.specs.Lemmas.Checksum use changed_byte, crc_small
+from Rattle.lemma_wal.specs.Lemmas.Framing use
+    four_bytes, frame-append, frame_crc_is, is_frame_gives, length-frame, length_field_of, next_ends,
+    next_gives, one_frame, other_lsn, split
+from native.Bool use leb, leb-eq-true_iff
+from native.List use
+    drop, drop-drop, length, length-append, length-drop, length-take, take, take-append,
+    take-append-drop, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists of frames
+
+pub frames-append : (lsn : ℕ) (ps qs : List (List ℕ))
+    → frames lsn (ps ++ qs) ≡ frames lsn ps ++ frames (lsn + length ps) qs
+frames-append lsn [] qs = ap (λ n. frames n qs) omega
+frames-append lsn (p ∷ ps) qs =
+    ap (λ later. frame lsn p ++ later)
+      (frames-append (suc lsn) ps qs ∙ ap (λ n. frames (suc lsn) ps ++ frames n qs) omega)
+    ∙ sym (append_assoc (frame lsn p) (frames (suc lsn) ps) (frames (lsn + length (p ∷ ps)) qs))
+
+pub fits-append : (ps qs : List (List ℕ)) → Fits ps → Fits qs → Fits (ps ++ qs)
+fits-append [] qs _ more = more
+fits-append (p ∷ ps) qs (first, rest) more = (first, fits-append ps qs rest more)
+
+-- ---- One log has one recovery
+
+one_split : (lsn : ℕ) (ps qs : List (List ℕ)) (s t : List ℕ) → Fits ps → Fits qs
+    → Ends (lsn + length ps) s → Ends (lsn + length qs) t
+    → frames lsn ps ++ s ≡ frames lsn qs ++ t → (ps ≡ qs) × (s ≡ t)
+one_split lsn [] [] s t _ _ _ _ is = (refl, is)
+one_split lsn [] (q ∷ qs) s t _ (small, _) ends _ is =
+    absurd (ends q (frames (suc lsn) qs ++ t) small
+      (is ∙ append_assoc (frame lsn q) (frames (suc lsn) qs) t
+        ∙ ap (λ n. frame n q ++ (frames (suc lsn) qs ++ t)) omega))
+one_split lsn (p ∷ ps) [] s t (small, _) _ _ ends is =
+    absurd (ends p (frames (suc lsn) ps ++ s) small
+      (sym is ∙ append_assoc (frame lsn p) (frames (suc lsn) ps) s
+        ∙ ap (λ n. frame n p ++ (frames (suc lsn) ps ++ s)) omega))
+one_split lsn (p ∷ ps) (q ∷ qs) s t (small_p, fits_p) (small_q, fits_q) ends_s ends_t is =
+    let first = one_frame lsn p q (frames (suc lsn) ps ++ s) (frames (suc lsn) qs ++ t) small_p small_q
+          (sym (append_assoc (frame lsn p) (frames (suc lsn) ps) s) ∙ is
+            ∙ append_assoc (frame lsn q) (frames (suc lsn) qs) t) in
+    let others = one_split (suc lsn) ps qs s t fits_p fits_q
+          (subst (λ n. Ends n s) omega ends_s) (subst (λ n. Ends n t) omega ends_t) first.1 in
+    (ap₂ (λ a b. a ∷ b) first.0 others.0, others.1)
+
+pub only_one : (lsn : ℕ) (log : List ℕ) (ps qs : List (List ℕ)) (n m : ℕ)
+    → Recovered lsn log ps n → Recovered lsn log qs m → (ps ≡ qs) × (n ≡ m)
+only_one lsn log ps qs n m one two =
+    let same = one_split lsn ps qs one.rest two.rest one.fits two.fits one.ends two.ends
+          (sym one.splits ∙ two.splits) in
+    (same.0, one.size ∙ ap (λ list. length (frames lsn list)) same.0 ∙ sym two.size)
+
+-- ---- `recover_from` finds it
+
+nothing : (lsn : ℕ) (log : List ℕ) → Ends lsn log → Recovered lsn log [] 0
+nothing lsn log ends = record {
+  rest = log;
+  splits = refl;
+  size = refl;
+  fits = tt;
+  ends = subst (λ n. Ends n log) omega ends;
+}
+
+one_more : (lsn size : ℕ) (log : List ℕ) (ps : List (List ℕ)) (n : ℕ) → is_frame lsn size log ≡ true
+    → Recovered (suc lsn) (drop (HEADER + size) log) ps n
+    → Recovered lsn log (payload_at size log ∷ ps) (HEADER + size + n)
+one_more lsn size log ps n is later =
+    let found = is_frame_gives lsn size log is in
+    let payload = payload_at size log in
+    record {
+      rest = later.rest;
+      splits = found.3 ∙ ap (λ more. frame lsn payload ++ more) later.splits
+          ∙ sym (append_assoc (frame lsn payload) (frames (suc lsn) ps) later.rest);
+      size = omega only (later.size, found.2, length-append (frame lsn payload) (frames (suc lsn) ps),
+          length-frame lsn payload);
+      fits = (omega only (found.0, found.2), later.fits);
+      ends = subst (λ n. Ends n later.rest) omega later.ends;
+    }
+
+empty_ends : (lsn : ℕ) (log : List ℕ) → length log ≤ 0 → Ends lsn log
+empty_ends lsn log empty payload more small is =
+    absurd (omega (ap (λ l. length l) is, length-append (frame lsn payload) more, length-frame lsn payload))
+
+-- One turn of `scan`, once `next` has answered.
+abbrev turn : (fuel lsn : ℕ) (log : List ℕ) → Option ℕ → List (List ℕ) × ℕ
+turn fuel lsn log answer = elim answer [
+  | some size ↦
+      let later = scan fuel (suc lsn) (drop (HEADER + size) log) in
+      (payload_at size log ∷ later.0, HEADER + size + later.1)
+  | none ↦ ([], 0)
+]
+
+scan_finds : (fuel lsn : ℕ) (log : List ℕ) → length log ≤ fuel
+    → Recovered lsn log (scan fuel lsn log).0 (scan fuel lsn log).1
+scan_finds zero lsn log enough = nothing lsn log (empty_ends lsn log enough)
+scan_finds (suc fuel) lsn log enough = go (next lsn log) refl
+    (λ size shorter. scan_finds fuel (suc lsn) (drop (HEADER + size) log) shorter)
+  where
+    go : (answer : Option ℕ) → next lsn log ≡ answer
+        → ((size : ℕ) → length (drop (HEADER + size) log) ≤ fuel
+          → Recovered (suc lsn) (drop (HEADER + size) log)
+              (scan fuel (suc lsn) (drop (HEADER + size) log)).0
+              (scan fuel (suc lsn) (drop (HEADER + size) log)).1)
+        → Recovered lsn log (turn fuel lsn log answer).0 (turn fuel lsn log answer).1
+    go none is _ = nothing lsn log (next_ends lsn log is)
+    go (some size) is later =
+        let good = next_gives lsn size log is in
+        one_more lsn size log _ _ good
+          (later size (omega only (enough, length-drop (HEADER + size) log)))
+
+-- The program's answer is a recovery, of any bytes.
+pub recover_finds : (lsn : ℕ) (log : List ℕ)
+    → Recovered lsn log (recover_from lsn log).0 (recover_from lsn log).1
+recover_finds lsn log = scan_finds (length log) lsn log omega
+
+-- And it is the only one, so a proof can show what recovery returns by describing it.
+pub recover_is : (lsn : ℕ) (log : List ℕ) (ps : List (List ℕ)) (n : ℕ)
+    → Recovered lsn log ps n → recover_from lsn log ≡ (ps, n)
+recover_is lsn log ps n is =
+    let same = only_one lsn log (recover_from lsn log).0 ps (recover_from lsn log).1 n (recover_finds lsn log) is in
+    λ i. (same.0 i, same.1 i)
+
+-- ---- Round trip, and any bytes after good frames
+
+pub with_tail : (ps : List (List ℕ)) (tail : List ℕ) → Fits ps
+    → let later = recover_from (suc (length ps)) tail in
+      recover (frames 1 ps ++ tail) ≡ (ps ++ later.0, length (frames 1 ps) + later.1)
+with_tail ps tail fits =
+    let next_lsn = suc (length ps) in
+    let later = recover_from next_lsn tail in
+    let found = recover_finds next_lsn tail in
+    let numbers : 1 + length ps ≡ next_lsn = omega in
+    let joined : frames 1 (ps ++ later.0) ≡ frames 1 ps ++ frames next_lsn later.0 =
+      frames-append 1 ps later.0 ∙ ap (λ n. frames 1 ps ++ frames n later.0) numbers in
+    recover_is 1 (frames 1 ps ++ tail) (ps ++ later.0) (length (frames 1 ps) + later.1) (record {
+      rest = found.rest;
+      splits = ap (λ more. frames 1 ps ++ more) found.splits
+          ∙ sym (append_assoc (frames 1 ps) (frames next_lsn later.0) found.rest)
+          ∙ ap (λ l. l ++ found.rest) (sym joined);
+      size = ap (λ n. length (frames 1 ps) + n) found.size
+          ∙ sym (length-append (frames 1 ps) (frames next_lsn later.0))
+          ∙ ap (λ l. length l) (sym joined);
+      fits = fits-append ps later.0 fits found.fits;
+      ends = subst (λ n. Ends n found.rest) (omega (length-append ps later.0)) found.ends;
+    })
+
+pub bad_tail : (ps : List (List ℕ)) (tail : List ℕ) → Fits ps → Ends (suc (length ps)) tail
+    → recover (frames 1 ps ++ tail) ≡ (ps, length (frames 1 ps))
+bad_tail ps tail fits ends = recover_is 1 (frames 1 ps ++ tail) ps (length (frames 1 ps)) (record {
+  rest = tail;
+  splits = refl;
+  size = refl;
+  fits = fits;
+  ends = subst (λ n. Ends n tail) omega ends;
+})
+
+pub round_trip : (ps : List (List ℕ)) → Fits ps → recover (frames 1 ps) ≡ (ps, length (frames 1 ps))
+round_trip ps fits =
+    ap recover (sym (append-nil (frames 1 ps))) ∙ bad_tail ps [] fits (empty_ends (suc (length ps)) [] omega)
+
+-- A frame with another LSN stops recovery, so it skips no LSN and takes none twice.
+pub wrong_lsn : (lsn other : ℕ) (payload more : List ℕ) → lsn < 2 ^ 64 → other < 2 ^ 64 → lsn ≢ other
+    → Ends lsn (frame other payload ++ more)
+wrong_lsn lsn other payload more small_lsn small_other differ q later _ is =
+    differ (sym (other_lsn other lsn payload q more later small_other small_lsn is))
+
+-- ---- Torn writes: a log cut at any byte
+--
+-- The length field shows that the last frame isn't whole, so nothing here is about the CRC.
+
+cut_ends : (lsn count : ℕ) (payload more : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → count < HEADER + length payload → Ends lsn (take count (frame lsn payload ++ more))
+cut_ends lsn count payload more small cut q later small_q is =
+    let whole = frame lsn payload ++ more in
+    let same = one_frame lsn payload q more (later ++ drop count whole) small small_q
+          (sym (take-append-drop count whole) ∙ ap (λ l. l ++ drop count whole) is
+            ∙ append_assoc (frame lsn q) later (drop count whole)) in
+    absurd (omega only (cut, ap (λ l. length l) same.0, ap (λ l. length l) is, length-take count whole,
+        length-append (frame lsn q) later, length-frame lsn q))
+
+torn_from : (lsn count : ℕ) (ps : List (List ℕ)) → Fits ps
+    → Recovered lsn (take count (frames lsn ps)) (inside count ps) (length (frames lsn (inside count ps)))
+torn_from lsn count [] _ = nothing lsn (take count [])
+    (empty_ends lsn (take count []) (omega (length-take count (frames lsn []))))
+torn_from lsn count (p ∷ ps) (small, fits) = go (leb (HEADER + length p) count) refl
+    (torn_from (suc lsn) (count - (HEADER + length p)) ps fits)
+  where
+    go : (b : Bool) → leb (HEADER + length p) count ≡ b
+        → Recovered (suc lsn) (take (count - (HEADER + length p)) (frames (suc lsn) ps)) (inside (count - (HEADER + length p)) ps) (length (frames (suc lsn) (inside (count - (HEADER + length p)) ps)))
+        → Recovered lsn (take count (frame lsn p ++ (frames (suc lsn) ps))) (cond b (p ∷ inside (count - (HEADER + length p)) ps) [])
+            (length (frames lsn (cond b (p ∷ inside (count - (HEADER + length p)) ps) [])))
+    go true is rest =
+        let room : HEADER + length p ≤ count = (leb-eq-true_iff (HEADER + length p) count).0 is in
+        record {
+          rest = rest.rest;
+          splits = take-append count (frame lsn p) (frames (suc lsn) ps)
+              ∙ ap₂ (λ a n. a ++ take n (frames (suc lsn) ps))
+                  (take_of_length-le (frame lsn p) (omega only (room, length-frame lsn p)))
+                  (omega only (length-frame lsn p))
+              ∙ ap (λ more. frame lsn p ++ more) rest.splits
+              ∙ sym (append_assoc (frame lsn p) (frames (suc lsn) (inside (count - (HEADER + length p)) ps)) rest.rest);
+          size = refl;
+          fits = (small, rest.fits);
+          ends = subst (λ n. Ends n rest.rest) omega rest.ends;
+        }
+    go false is _ =
+        let cut : count < HEADER + length p = grind only (is, leb-eq-true_iff (HEADER + length p) count) in
+        nothing lsn (take count (frame lsn p ++ (frames (suc lsn) ps))) (cut_ends lsn count p (frames (suc lsn) ps) small cut)
+
+pub torn : (count : ℕ) (ps : List (List ℕ)) → Fits ps
+    → recover (take count (frames 1 ps)) ≡ (inside count ps, length (frames 1 (inside count ps)))
+torn count ps fits = recover_is 1 (take count (frames 1 ps)) (inside count ps)
+    (length (frames 1 (inside count ps))) (torn_from 1 count ps fits)
+
+-- What `inside` means: the first payloads, whose frames fit, and the next frame doesn't.
+abbrev pub Cut : (room : ℕ) → List (List ℕ) → Type 0
+Cut _ [] = Unit {0}
+Cut room (payload ∷ _) = room < HEADER + length payload
+
+pub inside_is : (lsn count : ℕ) (ps : List (List ℕ))
+    → (lost : List (List ℕ)) × (ps ≡ inside count ps ++ lost)
+      × (length (frames lsn (inside count ps)) ≤ count)
+      × Cut (count - length (frames lsn (inside count ps))) lost
+inside_is lsn count [] = ([], refl, omega, tt)
+inside_is lsn count (p ∷ ps) = go (leb (HEADER + length p) count) refl
+    (inside_is (suc lsn) (count - (HEADER + length p)) ps)
+  where
+    go : (b : Bool) → leb (HEADER + length p) count ≡ b
+        → (lost : List (List ℕ)) × (ps ≡ inside (count - (HEADER + length p)) ps ++ lost)
+          × (length (frames (suc lsn) (inside (count - (HEADER + length p)) ps)) ≤ count - (HEADER + length p))
+          × Cut (count - (HEADER + length p) - length (frames (suc lsn) (inside (count - (HEADER + length p)) ps))) lost
+        → (lost : List (List ℕ)) × (p ∷ ps ≡ cond b (p ∷ inside (count - (HEADER + length p)) ps) [] ++ lost)
+          × (length (frames lsn (cond b (p ∷ inside (count - (HEADER + length p)) ps) [])) ≤ count)
+          × Cut (count - length (frames lsn (cond b (p ∷ inside (count - (HEADER + length p)) ps) []))) lost
+    go true is (lost, parts, fits, cut) =
+        let sizes : length (frames lsn (p ∷ inside (count - (HEADER + length p)) ps))
+              ≡ HEADER + length p + length (frames (suc lsn) (inside (count - (HEADER + length p)) ps)) =
+          length-append (frame lsn p) (frames (suc lsn) (inside (count - (HEADER + length p)) ps))
+          ∙ ap (λ n. n + length (frames (suc lsn) (inside (count - (HEADER + length p)) ps))) (length-frame lsn p) in
+        let room : HEADER + length p ≤ count = (leb-eq-true_iff (HEADER + length p) count).0 is in
+        (lost, ap (λ l. p ∷ l) parts, omega only (sizes, room, fits),
+          subst (λ n. Cut n lost) (omega only (sizes, room, fits)) cut)
+    go false is _ = (p ∷ ps, refl, omega, grind only (is, leb-eq-true_iff (HEADER + length p) count))
+
+-- ---- Recovery invents nothing
+
+pub canonical : (log : List ℕ) → frames 1 (recover log).0 ≡ take (recover log).1 log
+canonical log =
+    let found = recover_finds 1 log in
+    let good = frames 1 (recover log).0 in
+    sym (take_left good found.rest) ∙ ap₂ (λ n l. take n l) (sym found.size) (sym found.splits)
+
+pub good_part : (log : List ℕ) → (recover log).1 ≤ length log
+good_part log =
+    let found = recover_finds 1 log in
+    omega only (found.size, ap (λ l. length l) found.splits,
+      length-append (frames 1 (recover log).0) found.rest)
+
+-- ---- Writing again after a crash
+
+pub append_is : (log : List ℕ) (lsn : ℕ) (payload : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → append log lsn payload ≡ log ++ frame lsn payload
+append_is log lsn payload small =
+    ap (λ b. cond b (log ++ frame lsn payload) log) ((leb-eq-true_iff (length payload) MAX_PAYLOAD).1 small)
+
+pub append_refuses : (log : List ℕ) (lsn : ℕ) (payload : List ℕ) → MAX_PAYLOAD < length payload
+    → append log lsn payload ≡ log
+append_refuses log lsn payload large = go (leb (length payload) MAX_PAYLOAD) refl
+  where
+    go : (b : Bool) → leb (length payload) MAX_PAYLOAD ≡ b → cond b (log ++ frame lsn payload) log ≡ log
+    go true is = absurd (omega (large, (leb-eq-true_iff (length payload) MAX_PAYLOAD).0 is))
+    go false _ = refl
+
+pub grows : (ps : List (List ℕ)) (payload : List ℕ) → Fits ps → length payload ≤ MAX_PAYLOAD
+    → append (frames 1 ps) (suc (length ps)) payload ≡ frames 1 (ps ++ [ payload ])
+grows ps payload fits small =
+    append_is (frames 1 ps) (suc (length ps)) payload small
+    ∙ ap (λ l. frames 1 ps ++ l) (sym (append-nil (frame (suc (length ps)) payload)))
+    ∙ ap (λ n. frames 1 ps ++ frames n [ payload ]) {x = suc (length ps)} {y = 1 + length ps} omega
+    ∙ sym (frames-append 1 ps [ payload ])
+
+-- Cut the log to its good part, append, and recover again.
+pub resumes : (log payload : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → let found = recover log in
+      recover (append (take found.1 log) (suc (length found.0)) payload)
+      ≡ (found.0 ++ [ payload ], found.1 + (HEADER + length payload))
+resumes log payload small =
+    let ps = (recover log).0 in
+    let found = recover_finds 1 log in
+    let sizes : length (frames 1 (ps ++ [ payload ])) ≡ (recover log).1 + (HEADER + length payload) =
+      ap (λ l. length l) (frames-append 1 ps [ payload ])
+      ∙ length-append (frames 1 ps) (frames (1 + length ps) [ payload ])
+      ∙ ap₂ (λ a b. a + b) (sym found.size)
+          (length-append (frame (1 + length ps) payload) []
+            ∙ omega (length-frame (1 + length ps) payload)) in
+    ap (λ l. recover (append l (suc (length ps)) payload)) (sym (canonical log))
+    ∙ ap recover (grows ps payload found.fits small)
+    ∙ round_trip (ps ++ [ payload ]) (fits-append ps [ payload ] found.fits (small, tt))
+    ∙ ap (λ n. (ps ++ [ payload ], n)) sizes
+
+-- ---- Damage
+--
+-- One changed byte in a frame stops recovery in front of that frame, wherever it is, except in
+-- the length field. A changed length moves the end of the frame, and the checksum of other bytes
+-- could match by chance. So could that of a frame with several changed bytes.
+
+pub changed_payload : (lsn x y : ℕ) (front back more : List ℕ) → x < 256 → y < 256 → x ≢ y
+    → length (front ++ x ∷ back) ≤ MAX_PAYLOAD
+    → Ends lsn (header lsn (front ++ x ∷ back) ++ ((front ++ y ∷ back) ++ more))
+changed_payload lsn x y front back more small_x small_y differ small q later small_q is =
+    let p = front ++ x ∷ back in
+    let damaged = front ++ y ∷ back in
+    let parts = split (header lsn p) (header lsn q) (damaged ++ more) (q ++ later) refl
+          (is ∙ frame-append lsn q later) in
+    let same_size : length damaged ≡ length p =
+      length-append front (y ∷ back) ∙ sym (length-append front (x ∷ back)) in
+    let sizes : length damaged ≡ length q =
+      same_size ∙ sym (length_field_of lsn p [] small) ∙ ap (λ h. length_field (h ++ [])) parts.0
+      ∙ length_field_of lsn q [] small_q in
+    let body : damaged ≡ q = (split damaged q more later sizes parts.1).0 in
+    let headers : header lsn p ≡ header lsn damaged = parts.0 ∙ ap (header lsn) (sym body) in
+    let sums : frame_crc lsn p ≡ frame_crc lsn damaged =
+      sym (four_bytes (frame_crc lsn p) (small_sum lsn p))
+      ∙ ap (λ h. of_big_endian (drop 16 h)) headers
+      ∙ four_bytes (frame_crc lsn damaged) (small_sum lsn damaged) in
+    let places : place lsn damaged ≡ place lsn p =
+      ap (λ n. big_endian 4 n ++ big_endian 8 lsn) same_size in
+    let covered : crc32c ((place lsn p ++ front) ++ x ∷ back)
+          ≡ crc32c ((place lsn p ++ front) ++ y ∷ back) =
+      ap crc32c (append_assoc (place lsn p) front (x ∷ back))
+      ∙ sym (frame_crc_is lsn p) ∙ sums ∙ frame_crc_is lsn damaged
+      ∙ ap (λ start. crc32c (start ++ damaged)) places
+      ∙ ap crc32c (sym (append_assoc (place lsn p) front (y ∷ back))) in
+    differ (changed_byte x y (place lsn p ++ front) back small_x small_y covered)
+  where
+    small_sum : (n : ℕ) (body : List ℕ) → frame_crc n body < 2 ^ 32
+    small_sum n body = subst (λ sum. sum < 2 ^ 32) (sym (frame_crc_is n body)) (crc_small (place n body ++ body))
+
+-- In the header even many changed bytes are seen, if the length is the same.
+pub changed_header : (lsn : ℕ) (start payload more : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → length start ≡ HEADER → length_field start ≡ length payload → start ≢ header lsn payload
+    → Ends lsn (start ++ (payload ++ more))
+changed_header lsn start payload more small whole kept differ q later small_q is =
+    let parts = split start (header lsn q) (payload ++ more) (q ++ later) whole
+          (is ∙ frame-append lsn q later) in
+    let sizes : length payload ≡ length q =
+      sym kept ∙ ap length_field parts.0 ∙ length_field_of lsn q [] small_q in
+    let body : payload ≡ q = (split payload q more later sizes parts.1).0 in
+    differ (parts.0 ∙ ap (header lsn) (sym body))
+
+-- ---- The loop of `recover`, for its proof
+
+-- After some frames: the payloads so far are those of the first `at` bytes.
+pub record Progress (log : List ℕ) (found : List (List ℕ)) (at : ℕ) : Type 0 where
+  pub splits : log ≡ frames 1 found ++ drop at log
+  pub size : at ≡ length (frames 1 found)
+  pub fits : Fits found
+
+pub progress_start : (log : List ℕ) → Progress log [] 0
+progress_start log = record { splits = refl; size = refl; fits = tt }
+
+pub progress_step : (log : List ℕ) (found : List (List ℕ)) (at size : ℕ) → Progress log found at
+    → next (suc (length found)) (drop at log) ≡ some size
+    → Progress log (found ++ [ payload_at size (drop at log) ]) (at + (HEADER + size))
+progress_step log found at size so_far is =
+    let lsn = suc (length found) in
+    let rest = drop at log in
+    let payload = payload_at size rest in
+    let good = is_frame_gives lsn size rest (next_gives lsn size rest is) in
+    let joined : frames 1 (found ++ [ payload ]) ≡ frames 1 found ++ frame lsn payload =
+      frames-append 1 found [ payload ]
+      ∙ ap (λ n. frames 1 found ++ frames n [ payload ]) {x = 1 + length found} {y = lsn} omega
+      ∙ ap (λ l. frames 1 found ++ l) (append-nil (frame lsn payload)) in
+    record {
+      splits = so_far.splits
+          ∙ ap (λ l. frames 1 found ++ l) (good.3 ∙ ap (λ l. frame lsn payload ++ l) (drop-drop (HEADER + size) at log))
+          ∙ sym (append_assoc (frames 1 found) (frame lsn payload) (drop (at + (HEADER + size)) log))
+          ∙ ap (λ l. l ++ drop (at + (HEADER + size)) log) (sym joined);
+      size = sym (ap (λ l. length l) joined ∙ length-append (frames 1 found) (frame lsn payload)
+          ∙ ap₂ (λ a b. a + b) (sym so_far.size)
+              (length-frame lsn payload ∙ ap (λ n. HEADER + n) good.2));
+      fits = fits-append found [ payload ] so_far.fits (omega only (good.0, good.2), tt);
+    }
+
+pub progress_done : (log : List ℕ) (found : List (List ℕ)) (at : ℕ) → Progress log found at
+    → next (suc (length found)) (drop at log) ≡ none → recover log ≡ (found, at)
+progress_done log found at so_far is = recover_is 1 log found at (record {
+  rest = drop at log;
+  splits = so_far.splits;
+  size = so_far.size;
+  fits = so_far.fits;
+  ends = subst (λ n. Ends n (drop at log)) {x = suc (length found)} {y = 1 + length found} omega
+      (next_ends (suc (length found)) (drop at log) is);
+})
+
+-- The LSN is far from its limit, since each frame has 20 bytes.
+pub progress_short : (log : List ℕ) (found : List (List ℕ)) (at : ℕ) → Progress log found at
+    → 20 * length found ≤ at
+progress_short log found at so_far = omega only (so_far.size, many 1 found)
+  where
+    many : (lsn : ℕ) (ps : List (List ℕ)) → 20 * length ps ≤ length (frames lsn ps)
+    many lsn [] = omega
+    many lsn (p ∷ ps) = omega only (many (suc lsn) ps, length-frame lsn p,
+        length-append (frame lsn p) (frames (suc lsn) ps))
+
+-- ---- Damage, as `recover` sees it
+
+pub damaged_byte : (ps : List (List ℕ)) (x y : ℕ) (front back more : List ℕ) → Fits ps
+    → x < 256 → y < 256 → x ≢ y → length (front ++ x ∷ back) ≤ MAX_PAYLOAD
+    → recover (frames 1 ps ++ (header (suc (length ps)) (front ++ x ∷ back) ++ ((front ++ y ∷ back) ++ more)))
+      ≡ (ps, length (frames 1 ps))
+damaged_byte ps x y front back more fits small_x small_y differ small =
+    bad_tail ps _ fits (changed_payload (suc (length ps)) x y front back more small_x small_y differ small)

@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+from Rattle.lemma_lock.crate.given use
+    blocker-given, has-given, holds-given, pass-given, reach-given, without-given
+use Rattle.lemma_lock.specs as specs
+
+abbrev pub blocker {𝓁} : blocker-given {𝓁, _}
+blocker = record {
+  loop-held = λ now. specs.blocker now.owner now.object now.mode now.held-iterator
+      ≡ specs.blocker now.owner now.object now.mode now.table.now;
+}
+
+abbrev pub holds {𝓁} : holds-given {𝓁, _}
+holds = record {
+  loop-held = λ now. specs.holds now.owner now.object now.mode now.held-iterator
+      ≡ specs.holds now.owner now.object now.mode now.table.now;
+}
+
+abbrev pub without {𝓁} : without-given {𝓁, _}
+without = record {
+  loop-held = λ now. now.kept ++ specs.released now.owner now.held-iterator
+      ≡ specs.released now.owner now.table.now;
+}
+
+abbrev pub reach {𝓁} : reach-given {𝓁, _}
+reach = record {
+  loop-left = λ now. specs.passes now.start now.waits.now now.left now.reached
+      ≡ specs.reach now.waits.now now.start;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub pass {𝓁} : pass-given {𝓁, _}
+pass = record {
+  loop-wait = λ now. specs.pass now.start now.wait-iterator now.reached.old
+      ≡ specs.pass now.start now.waits.now now.args.reached.old;
+}
+
+abbrev pub has {𝓁} : has-given {𝓁, _}
+has = record {
+  loop-other = λ now. specs.has now.id now.other-iterator ≡ specs.has now.id now.ids.now;
+}

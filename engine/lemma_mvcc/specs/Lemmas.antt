@@ -1,0 +1,4 @@
+-- Facts about the definitions. They cite no code, so AnTT alone checks them.
+pub mod Horizon
+pub mod Seeing
+pub mod Vacuum

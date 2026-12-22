@@ -1,0 +1,151 @@
+-- Every change of a table keeps its rows well formed. `query_is` needs that of the rows that a scan sees.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use removable
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, Spot, changed_at, end_version, ended, made, no_version, reader, row_at, scan, seen_rows, snapshot_of,
+    table_at, with_id, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
+from Rattle.lemma_core.specs.Lemmas.Ordering use query_sound
+from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
+from Rattle.lemma_core.specs.Plan use query, query_run
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Table use
+    Valued, VersionsValued, alone, drop_at, drop_row, insert_at, put_row, remove_at, unindex_row, vacuum_record,
+    vacuum_records, vacuum_versions, with_versions
+from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use subst, ◌≡◌
+
+-- ---- The versions of one row
+
+pub versions_join : (these those : List Version) → VersionsValued these → VersionsValued those
+    → VersionsValued (these ++ those)
+versions_join [] _ _ more = more
+versions_join (_ ∷ these) those ok more = (ok.0, versions_join these those ok.1 more)
+
+pub versions_ended : (xid i : ℕ) (versions : List Version) → VersionsValued versions
+    → VersionsValued (changed_at i (ended xid) versions)
+versions_ended _ _ [] _ = tt
+versions_ended _ zero (_ ∷ _) ok = ok
+versions_ended xid (suc i) (_ ∷ versions) ok = (ok.0, versions_ended xid i versions ok.1)
+
+pub versions_left : (status : List ℕ) (horizon id : ℕ) (kept versions : List Version) (indexes : List Keyed)
+    → VersionsValued kept → VersionsValued versions
+    → VersionsValued (vacuum_versions status horizon id kept versions indexes).0
+versions_left _ _ _ _ [] _ ok _ = ok
+versions_left status horizon id kept (version ∷ rest) indexes ok more =
+    by_bool (removable status horizon version.xmin version.xmax)
+      (λ is. rw is (versions_left status horizon id kept rest (unindex_row id version.row (kept ++ rest) indexes) ok more.1))
+      λ isnt. rw isnt (versions_left status horizon id (kept ++ [ version ]) rest indexes
+        (versions_join kept [ version ] ok (more.0, tt)) more.1)
+
+-- ---- The rows of a table
+
+pub valued_join : (these those : List Record) → Valued these → Valued those → Valued (these ++ those)
+valued_join [] _ _ more = more
+valued_join (_ ∷ these) those ok more = (ok.0, valued_join these those ok.1 more)
+
+pub valued_remove : (i : ℕ) (records : List Record) → Valued records → Valued (remove_at i records)
+valued_remove _ [] _ = tt
+valued_remove zero (_ ∷ _) ok = ok.1
+valued_remove (suc i) (_ ∷ records) ok = (ok.0, valued_remove i records ok.1)
+
+pub valued_insert_at : (i : ℕ) (it : Record) (records : List Record) → VersionsValued it.versions
+    → Valued records → Valued (insert_at i it records)
+valued_insert_at zero _ _ new ok = (new, ok)
+valued_insert_at (suc _) _ [] new _ = (new, tt)
+valued_insert_at (suc i) it (_ ∷ records) new ok = (ok.0, valued_insert_at i it records new ok.1)
+
+pub valued_insert : (xid : ℕ) (row : List Value) (table : Table) → AreValues row → Valued table.records
+    → Valued (with_new_row xid row table).records
+valued_insert xid row table good ok = valued_join table.records _ ok (((good, tt), tt))
+
+pub valued_drop : (id : ℕ) (table : Table) → Valued table.records → Valued (drop_row id table).records
+valued_drop id table ok = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → Valued (drop_at id at table).records
+    go none = ok
+    go (some i) = valued_remove i table.records ok
+
+pub valued_put : (id : ℕ) (row : List Value) (table : Table) → AreValues row → Valued table.records
+    → Valued (put_row id row table).records
+valued_put id row table good ok =
+    let left = drop_row id table in
+    valued_insert_at (position id (ids left.records)) (alone id row) left.records (good, tt) (valued_drop id table ok)
+
+pub valued_vacuum : (status : List ℕ) (horizon : ℕ) (records : List Record) (indexes : List Keyed)
+    → Valued records → Valued (vacuum_records status horizon records indexes).0
+valued_vacuum _ _ [] _ _ = tt
+valued_vacuum status horizon (it ∷ rest) indexes ok =
+    let first = vacuum_record status horizon it indexes in
+    let here : VersionsValued first.0.versions =
+      versions_left status horizon it.id [] it.versions indexes tt ok.0 in
+    let others = valued_vacuum status horizon rest first.1 ok.1 in
+    by_bool (eqb (length first.0.versions) 0) (λ none_left. rw none_left others) λ some_left. rw some_left (here, others)
+
+valued_changed : (place : ℕ) (change : List Version → List Version) (records : List Record)
+    → ((versions : List Version) → VersionsValued versions → VersionsValued (change versions)) → Valued records
+    → Valued (changed_at place (λ it. with_versions it (change it.versions)) records)
+valued_changed _ _ [] _ _ = tt
+valued_changed zero _ (it ∷ _) keeps ok = (keeps it.versions ok.0, ok.1)
+valued_changed (suc place) change (_ ∷ records) keeps ok = (ok.0, valued_changed place change records keeps ok.1)
+
+pub valued_delete : (xid : ℕ) (spot : Spot) (table : Table) → Valued table.records
+    → Valued (end_version xid spot table).records
+valued_delete xid spot table ok = valued_changed spot.0 (changed_at spot.1 (ended xid)) table.records
+    (versions_ended xid spot.1) ok
+
+pub valued_update : (xid id : ℕ) (row : List Value) (spot : Spot) (table : Table) → AreValues row
+    → Valued table.records → Valued (with_new_version xid id row spot table).records
+valued_update xid id row spot table good ok =
+    valued_changed spot.0 (λ versions. changed_at spot.1 (ended xid) versions ++ [ made xid row ]) table.records
+      (λ versions fine. versions_join (changed_at spot.1 (ended xid) versions) [ made xid row ]
+        (versions_ended xid spot.1 versions fine) (good, tt)) ok
+
+-- ---- What a scan sees of them
+
+seen_valued : (it : Option ℕ) (versions : List Version) (id : ℕ) (rest : List (ℕ × List Value))
+    → VersionsValued versions → AreRows rest → AreRows (with_id id (row_at versions it) rest)
+seen_valued none _ _ _ _ more = more
+seen_valued (some i) versions _ _ ok more = (stored i versions ok, more)
+  where
+    stored : (i : ℕ) (versions : List Version) → VersionsValued versions → AreValues (get_or versions i no_version).row
+    stored _ [] _ = tt
+    stored zero (_ ∷ _) ok = ok.0
+    stored (suc i) (_ ∷ versions) ok = stored i versions ok.1
+
+pub valued_seen : (status : List ℕ) (snap : Snapshot) (records : List Record) → Valued records
+    → AreRows (seen_rows status snap records)
+valued_seen _ _ [] _ = tt
+valued_seen status snap (it ∷ rest) ok = seen_valued (seen_version status snap it.versions) it.versions it.id
+    (seen_rows status snap rest) ok.0 (valued_seen status snap rest ok.1)
+
+-- ---- So `query` meets its contract, from what each table keeps
+
+scan_valued : (xid table : ℕ) (db : Db) → Valued (table_at table db).records → (rows : Rows)
+    → scan xid table db ≡ some rows → AreRows rows
+scan_valued xid table db ok rows found = go (reader xid table db) found
+  where
+    seen : ℕ → Rows
+    seen at = seen_rows db.status (snapshot_of at db) (table_at table db).records
+
+    go : (at : Option ℕ) → elim at [ | none ↦ none | some at ↦ some (seen at) ] ≡ some rows → AreRows rows
+    go none is = absurd cc
+    go (some at) is = let same : seen at ≡ rows = cc only is in
+        subst AreRows same (valued_seen db.status (snapshot_of at db) (table_at table db).records ok)
+
+pub query_answers : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
+    → Sound (table_at table db) → Valued (table_at table db).records
+    → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db
+query_answers xid table pred column desc limit db sound ok =
+    query_sound xid table pred column limit db sound (scan_valued xid table db ok) desc

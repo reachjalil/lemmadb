@@ -1,0 +1,330 @@
+-- One table and its indexes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.lemma_index.specs use cut, has, put, range
+from Rattle.lemma_key.specs use encode_key
+from Rattle.lemma_mvcc.specs use removable
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Null, Value
+from Rattle.lemma_core.specs.Heap use find, holds_key, ids, position
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Free, Gone, Keyed, Put, Table, TooLate, Wait, heap-Record as Record,
+    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Keys
+
+abbrev pub column : List Value → ℕ → Value
+column row i = get_or row i Null
+
+abbrev pub project : List Value → List ℕ → List Value
+project row columns = map (column row) columns
+
+abbrev pub is_null : Value → Bool
+is_null Null = true
+is_null _ = false
+
+abbrev pub has_null : List Value → Bool
+has_null [] = false
+has_null (value ∷ rest) = is_null value || has_null rest
+
+abbrev pub bytes_or_none : Option (List ℕ) → List ℕ
+bytes_or_none none = []
+bytes_or_none (some bytes) = bytes
+
+abbrev pub key_bytes : List Value → List ℕ
+key_bytes key = bytes_or_none (encode_key key (map (λ _. false) key))
+
+-- The key that an index on these columns has for this row
+abbrev pub key_of : (columns : List ℕ) → List Value → List ℕ
+key_of columns row = key_bytes (project row columns)
+
+abbrev pub same_bytes : List ℕ → List ℕ → Bool
+same_bytes [] [] = true
+same_bytes (a ∷ s) (b ∷ t) = eqb a b && same_bytes s t
+same_bytes _ _ = false
+
+abbrev pub Tree : Type 0
+Tree = List (List ℕ × ℕ)
+
+abbrev pub ids_with : Tree → (key : List ℕ) → List ℕ
+ids_with tree key = range key (some (key ++ [ 0 ])) (length tree) tree
+
+-- ---- Indexes cover every version, seen or not
+
+abbrev pub VersionsIn : (columns : List ℕ) (tree : Tree) (id : ℕ) → List Version → Type 0
+VersionsIn _ _ _ [] = Unit {0}
+VersionsIn columns tree id (version ∷ rest) =
+    (has (key_of columns version.row, id) tree ≡ true) × VersionsIn columns tree id rest
+
+abbrev pub RecordsIn : (columns : List ℕ) (tree : Tree) → List Record → Type 0
+RecordsIn _ _ [] = Unit {0}
+RecordsIn columns tree (it ∷ rest) =
+    VersionsIn columns tree it.id it.versions × RecordsIn columns tree rest
+
+abbrev pub Covered : List Record → List Keyed → Type 0
+Covered _ [] = Unit {0}
+Covered records (keyed ∷ rest) = RecordsIn keyed.columns keyed.tree records × Covered records rest
+
+-- ---- Every row that is stored has numbers of 64 bits and text of bytes. Else keys would lose their order.
+
+abbrev pub VersionsValued : List Version → Type 0
+VersionsValued [] = Unit {0}
+VersionsValued (version ∷ rest) = AreValues version.row × VersionsValued rest
+
+abbrev pub Valued : List Record → Type 0
+Valued [] = Unit {0}
+Valued (it ∷ rest) = VersionsValued it.versions × Valued rest
+
+-- ---- Unique checks
+
+abbrev pub or_else : Verdict → Verdict → Verdict
+or_else Free next = next
+or_else verdict _ = verdict
+
+abbrev pub record_holds : (status : List ℕ) (own : ℕ) → List Version → (columns key : List ℕ) → Verdict
+record_holds _ _ [] _ _ = Free
+record_holds status own (version ∷ rest) columns key =
+    or_else (cond (same_bytes (key_of columns version.row) key) (holds_key status own version) Free)
+      (record_holds status own rest columns key)
+
+abbrev pub no_record : Record
+no_record = record { id = 0; versions = [] }
+
+abbrev pub versions_at : List Record → Option ℕ → List Version
+versions_at _ none = []
+versions_at records (some i) = (get_or records i no_record).versions
+
+abbrev pub is_own : Option ℕ → ℕ → Bool
+is_own none _ = false
+is_own (some it) id = eqb it id
+
+abbrev pub ids_allow : (status : List ℕ) (own : ℕ) → List Record → (id : Option ℕ) → (columns key : List ℕ)
+    → List ℕ → Verdict
+ids_allow _ _ _ _ _ _ [] = Free
+ids_allow status own records id columns key (other ∷ rest) =
+    or_else
+      (cond (is_own id other) Free
+        (record_holds status own (versions_at records (find other (ids records))) columns key))
+      (ids_allow status own records id columns key rest)
+
+abbrev pub key_allows : (status : List ℕ) (own : ℕ) → Table → (id : Option ℕ) → (columns : List ℕ)
+    → Tree → (key : List ℕ) → Verdict
+key_allows status own table id columns tree key =
+    ids_allow status own table.records id columns key (ids_with tree key)
+
+abbrev pub all_allow : (status : List ℕ) (own : ℕ) → Table → (id : Option ℕ) → List Value → List Keyed
+    → Verdict
+all_allow _ _ _ _ _ [] = Free
+all_allow status own table id row (keyed ∷ rest) =
+    or_else
+      (cond (keyed.unique && not (has_null (project row keyed.columns)))
+        (key_allows status own table id keyed.columns keyed.tree (key_of keyed.columns row)) Free)
+      (all_allow status own table id row rest)
+
+abbrev pub unique_allows : (status : List ℕ) (own : ℕ) → Table → (id : Option ℕ) → List Value → Verdict
+unique_allows status own table id row = all_allow status own table id row table.indexes
+
+-- ---- Keeping indexes
+
+abbrev pub with_tree : Keyed → Tree → Keyed
+with_tree keyed tree = record { columns = keyed.columns; unique = keyed.unique; tree = tree }
+
+abbrev pub index_row : ℕ → List Value → List Keyed → List Keyed
+index_row id row =
+    map (λ (it : Keyed). with_tree it (put (key_of it.columns row, id) it.tree))
+
+abbrev pub any_with_key : (columns key : List ℕ) → List Version → Bool
+any_with_key _ _ [] = false
+any_with_key columns key (version ∷ rest) =
+    same_bytes (key_of columns version.row) key || any_with_key columns key rest
+
+abbrev pub without_entry : ℕ → (gone : List Value) → (left : List Version) → Keyed → Keyed
+without_entry id gone left it =
+    cond (any_with_key it.columns (key_of it.columns gone) left) it
+      (with_tree it (cut (key_of it.columns gone, id) it.tree))
+
+abbrev pub unindex_row : ℕ → (gone : List Value) → (left : List Version) → List Keyed → List Keyed
+unindex_row id gone left = map (without_entry id gone left)
+
+-- ---- Cleaning up. `kept` are the versions before, which are checked already.
+
+abbrev pub vacuum_versions : (status : List ℕ) (horizon id : ℕ) (kept versions : List Version)
+    → List Keyed → List Version × List Keyed × ℕ
+vacuum_versions _ _ _ kept [] indexes = (kept, indexes, 0)
+vacuum_versions status horizon id kept (version ∷ rest) indexes =
+    cond (removable status horizon version.xmin version.xmax)
+      (let left = vacuum_versions status horizon id kept rest
+            (unindex_row id version.row (kept ++ rest) indexes) in
+       (left.0, left.1, suc left.2))
+      (vacuum_versions status horizon id (kept ++ [ version ]) rest indexes)
+
+abbrev pub with_versions : Record → List Version → Record
+with_versions it versions = record { id = it.id; versions = versions }
+
+abbrev pub vacuum_record : (status : List ℕ) (horizon : ℕ) → Record → List Keyed
+    → Record × List Keyed × ℕ
+vacuum_record status horizon it indexes =
+    let left = vacuum_versions status horizon it.id [] it.versions indexes in
+    (with_versions it left.0, left.1, left.2)
+
+abbrev pub unless_empty : Record → List Record → List Record
+unless_empty it rest = cond (eqb (length it.versions) 0) rest (it ∷ rest)
+
+abbrev pub vacuum_records : (status : List ℕ) (horizon : ℕ) → List Record → List Keyed
+    → List Record × List Keyed × ℕ
+vacuum_records _ _ [] indexes = ([], indexes, 0)
+vacuum_records status horizon (it ∷ rest) indexes =
+    let first = vacuum_record status horizon it indexes in
+    let others = vacuum_records status horizon rest first.1 in
+    (unless_empty first.0 others.0, others.1, first.2 + others.2)
+
+abbrev pub with_rows : Table → (next_id : ℕ) → List Record → List Keyed → Table
+with_rows table next_id records indexes =
+    record { columns = table.columns; next_id = next_id; records = records; indexes = indexes }
+
+abbrev pub vacuum_tables : (status : List ℕ) (horizon : ℕ) → List Table → List Table × ℕ
+vacuum_tables _ _ [] = ([], 0)
+vacuum_tables status horizon (table ∷ rest) =
+    let first = vacuum_records status horizon table.records table.indexes in
+    let others = vacuum_tables status horizon rest in
+    (with_rows table table.next_id first.0 first.1 ∷ others.0, first.2 + others.1)
+
+-- ---- Building an index
+
+abbrev pub fill_versions : (columns : List ℕ) (id : ℕ) → List Version → Tree → Tree
+fill_versions _ _ [] tree = tree
+fill_versions columns id (version ∷ rest) tree =
+    fill_versions columns id rest (put (key_of columns version.row, id) tree)
+
+abbrev pub fill : List Record → (columns : List ℕ) → Tree → Tree
+fill [] _ tree = tree
+fill (it ∷ rest) columns tree = fill rest columns (fill_versions columns it.id it.versions tree)
+
+-- A version that every later transaction has to count: it is there, or it is about to be decided.
+abbrev pub counts : (status : List ℕ) (columns : List ℕ) → Version → Bool
+counts status columns version =
+    cond (has_null (project version.row columns)) false
+      (elim (holds_key status 0 version) [
+        | TooLate ↦ true
+        | Free ↦ false
+        | Wait _ ↦ false
+      ])
+
+abbrev pub is_none : List ℕ → Bool
+is_none [] = true
+is_none _ = false
+
+-- The tree so far, and whether to go on
+abbrev pub fill_unique_versions : (status columns : List ℕ) (id : ℕ) → List Version → Tree → Tree × Bool
+fill_unique_versions _ _ _ [] tree = (tree, true)
+fill_unique_versions status columns id (version ∷ rest) tree =
+    cond (counts status columns version)
+      (cond (is_none (ids_with tree (key_of columns version.row)))
+        (fill_unique_versions status columns id rest (put (key_of columns version.row, id) tree))
+        (tree, false))
+      (fill_unique_versions status columns id rest tree)
+
+abbrev pub fill_unique : (status : List ℕ) → List Record → (columns : List ℕ) → Tree → Tree × Bool
+fill_unique _ [] _ tree = (tree, true)
+fill_unique status (it ∷ rest) columns tree =
+    let first = fill_unique_versions status columns it.id it.versions tree in
+    cond first.1 (fill_unique status rest columns first.0) first
+
+-- ---- Replay
+
+abbrev pub insert_at : {A : Type 0} → ℕ → A → List A → List A
+insert_at zero x list = x ∷ list
+insert_at (suc _) x [] = x ∷ []
+insert_at (suc i) x (y ∷ rest) = y ∷ insert_at i x rest
+
+abbrev pub remove_at : {A : Type 0} → ℕ → List A → List A
+remove_at _ [] = []
+remove_at zero (_ ∷ rest) = rest
+remove_at (suc i) (x ∷ rest) = x ∷ remove_at i rest
+
+abbrev pub unindex_all : ℕ → List Version → List Keyed → List Keyed
+unindex_all _ [] indexes = indexes
+unindex_all id (version ∷ rest) indexes = unindex_all id rest (unindex_row id version.row [] indexes)
+
+abbrev pub drop_at : ℕ → Option ℕ → Table → Table
+drop_at _ none table = table
+drop_at id (some i) table = with_rows table table.next_id (remove_at i table.records)
+    (unindex_all id (get_or table.records i no_record).versions table.indexes)
+
+abbrev pub drop_row : ℕ → Table → Table
+drop_row id table = drop_at id (find id (ids table.records)) table
+
+-- What recovery keeps of a row: one version, made by transaction 1
+abbrev pub alone : ℕ → List Value → Record
+alone id row = record { id = id; versions = [ record { xmin = 1; xmax = 0; row = row } ] }
+
+abbrev pub raised : (next_id id : ℕ) → ℕ
+raised next_id id = cond (leb next_id id && ltb id 18446744073709551615) (suc id) next_id
+
+abbrev pub add_row : ℕ → List Value → Table → Table
+add_row id row table = with_rows table (raised table.next_id id)
+    (insert_at (position id (ids table.records)) (alone id row) table.records)
+    (index_row id row table.indexes)
+
+abbrev pub put_row : ℕ → List Value → Table → Table
+put_row id row table = add_row id row (drop_row id table)
+
+abbrev pub new_table : (columns : ℕ) → Table
+new_table columns = record { columns = columns; next_id = 1; records = []; indexes = [] }
+
+abbrev pub with_index : (columns : List ℕ) (unique : Bool) → Tree → Table → Table
+with_index columns unique tree table = with_rows table table.next_id table.records
+    (table.indexes ++ [ record { columns = columns; unique = unique; tree = tree } ])
+
+-- Changes the table at a place, if there is one
+abbrev pub changed : ℕ → (Table → Table) → List Table → List Table
+changed _ _ [] = []
+changed zero change (table ∷ rest) = change table ∷ rest
+changed (suc i) change (table ∷ rest) = table ∷ changed i change rest
+
+abbrev pub apply : Op → List Table → List Table
+apply (AddTable columns) tables = tables ++ [ new_table columns ]
+apply (AddIndex at unique columns) tables =
+    changed at (λ table. with_index columns unique (fill table.records columns []) table) tables
+apply (Put at id row) tables = changed at (put_row id row) tables
+apply (Gone at id) tables = changed at (drop_row id) tables
+
+abbrev pub apply_all : List Op → List Table → List Table
+apply_all [] tables = tables
+apply_all (op ∷ rest) tables = apply_all rest (apply op tables)
+
+abbrev pub all_under : ℕ → List ℕ → Bool
+all_under _ [] = true
+all_under count (column ∷ rest) = ltb column count && all_under count rest
+
+abbrev pub width : List Table → ℕ → Option ℕ
+width [] _ = none
+width (table ∷ _) zero = some table.columns
+width (_ ∷ rest) (suc i) = width rest i
+
+abbrev pub fits_width : Op → Option ℕ → Bool
+fits_width (AddTable _) _ = true
+fits_width _ none = false
+fits_width (AddIndex _ _ columns) (some count) = all_under count columns
+fits_width (Put _ id row) (some count) =
+    eqb (length row) count && (ltb 0 id && ltb id 18446744073709551615)
+fits_width (Gone _ _) (some _) = true
+
+abbrev pub table_named : Op → ℕ
+table_named (AddTable _) = 0
+table_named (AddIndex at _ _) = at
+table_named (Put at _ _) = at
+table_named (Gone at _) = at
+
+abbrev pub can_apply : List Table → Op → Bool
+can_apply tables op = fits_width op (width tables (table_named op))
+
+abbrev pub can_apply_all : List Table → List Op → Bool
+can_apply_all _ [] = true
+can_apply_all tables (op ∷ rest) = can_apply tables op && can_apply_all tables rest

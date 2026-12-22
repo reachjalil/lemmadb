@@ -1,0 +1,188 @@
+-- An index changes how a query runs, and never its answer. `filtered_is` is the claim.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_exec.specs use ahead, and3, compared, sort, truth, where_true
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.specs use compare
+from Rattle.lemma_row.specs.Lemmas.Order use compare_equal
+from Rattle.lemma_row.types use Null, Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, index_scan, matching, reader, rows_with, scan, scan_keyed, seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Plan use
+    Choice, before_key, candidates, choose, chosen, first_some, key_for, next_choice, ordered, pinned,
+    query, query_filtered, without_ids
+from Rattle.lemma_core.specs.Table use column, has_null, is_null, key_bytes, key_of, project, same_bytes
+from Rattle.lemma_core.types use Db, Keyed
+from native.Bool use eqb, leb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- A row that meets the condition has the pinned values, and none of them is NULL
+
+both_true : (a b : ℕ) → and3 a b ≡ 1 → (a ≡ 1) × (b ≡ 1)
+both_true a b is = (grind, grind)
+
+equal_true : (a b : Value) → compared 0 a b ≡ 1 → (a ≡ b) × (is_null b ≡ false)
+equal_true a b is = ((compare_equal a b).0 grind, grind)
+
+abbrev Pinned : (at : ℕ) (value : Value) (row : List Value) → Type 0
+Pinned at value row = (column row at ≡ value) × (is_null value ≡ false)
+
+either_pinned : (at : ℕ) (value : Value) (row : List Value) (left right : Option Value)
+    → ((it : Value) → left ≡ some it → Pinned at it row) → ((it : Value) → right ≡ some it → Pinned at it row)
+    → first_some left right ≡ some value → Pinned at value row
+either_pinned _ value _ none _ _ by_right is = by_right value is
+either_pinned _ value _ (some _) _ by_left _ is = by_left value is
+
+pinned_holds : (pred : Pred) (at : ℕ) (value : Value) (row : List Value) → pinned pred at ≡ some value
+    → truth pred row ≡ 1 → Pinned at value row
+pinned_holds (IsNull _) _ _ _ is _ = absurd cc
+pinned_holds (Or _ _) _ _ _ is _ = absurd cc
+pinned_holds (Not _) _ _ _ is _ = absurd cc
+pinned_holds (Compare here op wanted) at value row is meets = by_bool (eqb here at)
+    (λ same. by_bool (eqb op 0)
+      (λ equals.
+        let its : wanted ≡ value = cc only (rw (same, equals) at is) in
+        let is_here : here ≡ at = grind only same in
+        let is_equals : op ≡ 0 = grind only equals in
+        let both = equal_true (column row here) wanted (rw is_equals at meets) in
+        (rw (sym is_here, sym its) both.0, rw (sym its) both.1))
+      λ isnt. absurd (cc only (rw (same, isnt) at is)))
+    λ other. absurd (cc only (rw other at is))
+pinned_holds (And left right) at value row is meets =
+    let sides = both_true (truth left row) (truth right row) meets in
+    either_pinned at value row (pinned left at) (pinned right at)
+      (λ it here. pinned_holds left at it row here sides.0)
+      (λ it here. pinned_holds right at it row here sides.1) is
+
+before_key_is : (value : Option Value) (rest : Option (List Value)) (key : List Value)
+    → before_key value rest ≡ some key
+    → (v : Value) × (vs : List Value) × (value ≡ some v) × (rest ≡ some vs) × (key ≡ v ∷ vs)
+before_key_is none _ _ is = absurd cc
+before_key_is (some _) none _ is = absurd cc
+before_key_is (some v) (some vs) key is = (v, vs, refl, refl, cc only is)
+
+key_holds : (pred : Pred) (columns : List ℕ) (key row : List Value) → key_for pred columns ≡ some key
+    → truth pred row ≡ 1 → (project row columns ≡ key) × (has_null key ≡ false)
+key_holds _ [] key _ is _ = let nil : [] ≡ key = cc only is in (nil, rw (sym nil) refl)
+key_holds pred (at ∷ columns) key row is meets =
+    let it = before_key_is (pinned pred at) (key_for pred columns) key is in
+    let one = pinned_holds pred at it.0 row it.2 meets in
+    let others = key_holds pred columns it.1 row it.3 meets in
+    rw it.4 (rw (one.0, one.1) (ap (λ rest. it.0 ∷ rest) others.0, others.1))
+
+key_length : (pred : Pred) (columns : List ℕ) (key : List Value) → key_for pred columns ≡ some key
+    → length columns ≡ length key
+key_length _ [] key is = let nil : [] ≡ key = cc only is in rw (sym nil) refl
+key_length pred (at ∷ columns) key is =
+    let it = before_key_is (pinned pred at) (key_for pred columns) key is in
+    let others = key_length pred columns it.1 it.3 in
+    rw it.4 (ap suc others)
+
+-- ---- So the filter finds the same rows among those that the index gives
+
+mod _ (pred : Pred) (columns : List ℕ) (key : List Value) (fits : key_for pred columns ≡ some key) where
+  row_has_key : (row : List Value) → truth pred row ≡ 1 → same_bytes (key_of columns row) (key_bytes key) ≡ true
+  row_has_key row meets = (same_bytes_iff (key_of columns row) (key_bytes key)).1
+      (ap key_bytes (key_holds pred columns key row fits meets).0)
+
+  passed : (row : List Value) → same_bytes (key_of columns row) (key_bytes key) ≡ false
+      → eqb (truth pred row) 1 ≡ false
+  passed row isnt = by_bool (eqb (truth pred row) 1)
+      (λ meets. absurd (cc only (row_has_key row (grind only meets), isnt))) λ no. no
+
+  matching_enough : (rows : Rows)
+      → where_true pred (without_ids (matching columns (key_bytes key) rows)) ≡ where_true pred (without_ids rows)
+  matching_enough [] = refl
+  matching_enough (it ∷ rows) = by_bool (same_bytes (key_of columns it.1) (key_bytes key))
+      (λ is. rw is (ap (λ rest. cond (eqb (truth pred it.1) 1) (it.1 ∷ rest) rest) (matching_enough rows)))
+      λ isnt. rw (isnt, passed it.1 isnt) (matching_enough rows)
+
+  none_with_null : (rows : Rows) → has_null key ≡ true → [] ≡ where_true pred (without_ids rows)
+  none_with_null [] _ = refl
+  none_with_null (it ∷ rows) null = by_bool (eqb (truth pred it.1) 1)
+      (λ meets. absurd (cc only (null, (key_holds pred columns key it.1 fits (grind only meets)).1)))
+      λ no. rw no (none_with_null rows null)
+
+  index_enough : (rows : Rows)
+      → where_true pred (without_ids (cond (has_null key) [] (matching columns (key_bytes key) rows)))
+        ≡ where_true pred (without_ids rows)
+  index_enough rows = by_bool (has_null key)
+      (λ null. rw null (none_with_null rows null)) λ no. rw no (matching_enough rows)
+
+-- ---- The chosen index is there, and its columns are pinned
+
+abbrev Found : (pred : Pred) (indexes : List Keyed) (i : ℕ) (key : List Value) → Type 0
+Found pred indexes i key =
+    (keyed : Keyed) × (get_elem? indexes i ≡ some keyed) × (key_for pred keyed.columns ≡ some key)
+
+abbrev choice_of : Option (List Value) → Choice → Choice
+choice_of found rest = elim found [ | some key ↦ some (0, key) | none ↦ next_choice rest ]
+
+next_found : (pred : Pred) (first : Keyed) (indexes : List Keyed) (mine : Option (List Value)) (rest : Choice)
+    (i : ℕ) (key : List Value) → key_for pred first.columns ≡ mine
+    → ((j : ℕ) (its : List Value) → rest ≡ some (j, its) → Found pred indexes j its)
+    → choice_of mine rest ≡ some (i, key) → Found pred (first ∷ indexes) i key
+next_found _ first _ (some _) _ zero key mine _ is = (first, refl, mine ∙ ap some (cc only is))
+next_found _ _ _ (some _) _ (suc _) _ _ _ is = absurd cc
+next_found _ _ _ none none _ _ _ _ is = absurd cc
+next_found _ _ _ none (some _) zero _ _ _ is = absurd cc
+next_found _ _ _ none (some it) (suc i) key _ later is = later i key (cc only is)
+
+chosen_is : (pred : Pred) (indexes : List Keyed) (i : ℕ) (key : List Value) → chosen pred indexes ≡ some (i, key)
+    → Found pred indexes i key
+chosen_is _ [] _ _ is = absurd cc
+chosen_is pred (first ∷ indexes) i key is =
+    next_found pred first indexes (key_for pred first.columns) (chosen pred indexes) i key refl
+      (λ j its. chosen_is pred indexes j its) is
+
+choose_is : (table : ℕ) (pred : Pred) (db : Db) (i : ℕ) (key : List Value) → choose table pred db ≡ some (i, key)
+    → Found pred (table_at table db).indexes i key
+choose_is table pred db i key is = by_bool (leb (length db.tables) table)
+    (λ out. absurd (cc only (rw out at is)))
+    λ there. chosen_is pred (table_at table db).indexes i key (rw there at is)
+
+-- ---- What the code runs, and what the contract says
+
+mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  abbrev answer : Option Rows → Option (List (List Value))
+  answer rows = elim rows [ | none ↦ none | some rows ↦ some (ordered pred column desc limit rows) ]
+
+  shown : (at i : ℕ) (key : List Value) → Found pred (table_at table db).indexes i key
+      → answer (scan_keyed (get_elem? (table_at table db).indexes i) key at table db)
+        ≡ some (ordered pred column desc limit (seen_rows db.status (snapshot_of at db) (table_at table db).records))
+  shown at i key found = rw (found.1, key_length pred found.0.columns key found.2, itself (length key))
+      (ap (λ rows. some (take limit (sort (ahead column desc) rows)))
+        (index_enough pred found.0.columns key found.2
+          (seen_rows db.status (snapshot_of at db) (table_at table db).records)))
+    where
+      itself : (n : ℕ) → eqb n n ≡ true
+      itself n = grind
+
+  by_reader : (i : ℕ) (key : List Value) (at : Option ℕ) → Found pred (table_at table db).indexes i key
+      → answer (elim at [
+          | none ↦ none
+          | some at ↦ scan_keyed (get_elem? (table_at table db).indexes i) key at table db
+        ])
+        ≡ answer (elim at [
+          | none ↦ none
+          | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+        ])
+  by_reader _ _ none _ = refl
+  by_reader i key (some at) found = shown at i key found
+
+  by_choice : (it : Choice) → choose table pred db ≡ it
+      → answer (elim it [ | some it ↦ index_scan xid table it.0 it.1 db | none ↦ scan xid table db ])
+        ≡ query xid table pred column desc limit db
+  by_choice none _ = refl
+  by_choice (some it) is = by_reader it.0 it.1 (reader xid table db) (choose_is table pred db it.0 it.1 is)
+
+pub filtered_is : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
+    → query_filtered xid table pred column desc limit db ≡ query xid table pred column desc limit db
+filtered_is xid table pred column desc limit db =
+    by_choice xid table pred column desc limit db (choose table pred db) refl

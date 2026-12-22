@@ -1,0 +1,250 @@
+-- What a snapshot shows of a table, and that VACUUM takes away only what no snapshot shows.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use removable, seen, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, changed_at, row_at, seen_rows, with_id
+from Rattle.lemma_core.specs.Heap use newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Running use All, all_true
+from Rattle.lemma_core.specs.Table use
+    unindex_row, unless_empty, vacuum_records, vacuum_versions, with_versions
+from Rattle.lemma_core.types use Keyed, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rows, for any rule that says which versions are there
+
+abbrev pub Rule : Type 0
+Rule = Version → Bool
+
+abbrev pub seen_by : (status : List ℕ) → Snapshot → Rule
+seen_by status snap version = visible status snap version.xmin version.xmax
+
+abbrev pub over : (last before : Option (List Value)) → Option (List Value)
+over none before = before
+over (some row) _ = some row
+
+-- The row of the last version that is there
+abbrev pub shown : Rule → List Version → Option (List Value)
+shown _ [] = none
+shown rule (version ∷ rest) = over (shown rule rest) (cond (rule version) (some version.row) none)
+
+abbrev pub shown_rows : Rule → List Record → Rows
+shown_rows _ [] = []
+shown_rows rule (it ∷ rest) = with_id it.id (shown rule it.versions) (shown_rows rule rest)
+
+row_newest : (version : Version) (rest : List Version) (here : Bool) (after : Option ℕ)
+    → row_at (version ∷ rest) (newest here after)
+      ≡ over (row_at rest after) (cond here (some version.row) none)
+row_newest version rest true none = refl
+row_newest version rest false none = refl
+row_newest version rest here (some i) = refl
+
+shown_is : (status : List ℕ) (snap : Snapshot) (versions : List Version)
+    → row_at versions (seen_version status snap versions) ≡ shown (seen_by status snap) versions
+shown_is _ _ [] = refl
+shown_is status snap (version ∷ rest) =
+    let here = visible status snap version.xmin version.xmax in
+    row_newest version rest here (seen_version status snap rest)
+    ∙ ap (λ row. over row (cond here (some version.row) none)) (shown_is status snap rest)
+
+pub seen_rows_is : (status : List ℕ) (snap : Snapshot) (records : List Record)
+    → seen_rows status snap records ≡ shown_rows (seen_by status snap) records
+seen_rows_is _ _ [] = refl
+seen_rows_is status snap (it ∷ rest) =
+    ap (λ row. with_id it.id row (seen_rows status snap rest)) (shown_is status snap it.versions)
+    ∙ ap (with_id it.id (shown (seen_by status snap) it.versions)) (seen_rows_is status snap rest)
+
+mod _ (one two : Rule) (P : Version → Type 0)
+    (same : (version : Version) → P version → one version ≡ two version) where
+  shown_same : (versions : List Version) → All P versions → shown one versions ≡ shown two versions
+  shown_same [] _ = refl
+  shown_same (version ∷ rest) all = rw (shown_same rest all.1, same version all.0) refl
+
+  rows_same : (records : List Record)
+      → All (λ (it : Record). All P it.versions) records
+      → shown_rows one records ≡ shown_rows two records
+  rows_same [] _ = refl
+  rows_same (it ∷ rest) all = rw (shown_same it.versions all.0, rows_same rest all.1) refl
+
+-- Two moments that agree on who is seen, of those that made the versions, show the same rows.
+pub seen_rows_among : (a b : List ℕ) (s t : Snapshot) (P : Version → Type 0)
+    → ((version : Version)
+        → P version
+        → (seen a s version.xmin ≡ seen b t version.xmin)
+          × (seen a s version.xmax ≡ seen b t version.xmax))
+    → (records : List Record) → All (λ (it : Record). All P it.versions) records
+    → seen_rows a s records ≡ seen_rows b t records
+seen_rows_among a b s t P same records all =
+    seen_rows_is a s records
+    ∙ rows_same (seen_by a s) (seen_by b t) P
+        (λ version known. let both = same version known in rw (both.0, both.1) refl) records all
+    ∙ sym (seen_rows_is b t records)
+
+pub seen_rows_same : (a b : List ℕ) (s t : Snapshot)
+    → ((xid : ℕ) → seen a s xid ≡ seen b t xid)
+    → (records : List Record) → seen_rows a s records ≡ seen_rows b t records
+seen_rows_same a b s t same records =
+    seen_rows_among a b s t (λ _. Unit {0}) (λ version _. (same version.xmin, same version.xmax))
+      records
+      (all_true (λ (it : Record). All (λ _. Unit {0}) it.versions)
+        (λ it. all_true (λ _. Unit {0}) (λ _. tt) it.versions) records)
+
+-- ---- What a write does to them
+
+over_none : (row : Option (List Value)) → over row none ≡ row
+over_none none = refl
+over_none (some _) = refl
+
+-- A version at the end that is not there changes nothing.
+pub shown_more : (rule : Rule) (versions : List Version) (version : Version)
+    → rule version ≡ false
+    → shown rule (versions ++ [ version ]) ≡ shown rule versions
+shown_more rule [] version is = rw is refl
+shown_more rule (first ∷ rest) version is =
+    ap (λ row. over row (cond (rule first) (some first.row) none)) (shown_more rule rest version is)
+
+pub shown_changed : (rule : Rule) (versions : List Version) (at : ℕ) (change : Version → Version)
+    → ((version : Version)
+        → get_elem? versions at ≡ some version
+        → (rule (change version) ≡ rule version) × ((change version).row ≡ version.row))
+    → shown rule (changed_at at change versions) ≡ shown rule versions
+shown_changed _ [] _ _ _ = refl
+shown_changed rule (first ∷ rest) zero change same =
+    let is = same first refl in rw (is.0, is.1) refl
+shown_changed rule (first ∷ rest) (suc at) change same =
+    ap (λ row. over row (cond (rule first) (some first.row) none))
+      (shown_changed rule rest at change same)
+
+pub rows_more : (rule : Rule) (records : List Record) (it : Record)
+    → shown rule it.versions ≡ none
+    → shown_rows rule (records ++ [ it ]) ≡ shown_rows rule records
+rows_more rule [] it is = rw is refl
+rows_more rule (first ∷ rest) it is =
+    ap (with_id first.id (shown rule first.versions)) (rows_more rule rest it is)
+
+pub rows_changed :
+    (rule : Rule) (records : List Record) (place : ℕ) (change : List Version → List Version)
+    → ((it : Record)
+        → get_elem? records place ≡ some it
+        → shown rule (change it.versions) ≡ shown rule it.versions)
+    → shown_rows rule (changed_at place (λ it. with_versions it (change it.versions)) records)
+      ≡ shown_rows rule records
+rows_changed _ [] _ _ _ = refl
+rows_changed rule (first ∷ rest) zero change same =
+    ap (λ row. with_id first.id row (shown_rows rule rest)) (same first refl)
+rows_changed rule (first ∷ rest) (suc place) change same =
+    ap (with_id first.id (shown rule first.versions)) (rows_changed rule rest place change same)
+
+-- ---- VACUUM, without the indexes
+
+abbrev pub left : (gone : Rule) → List Version → List Version
+left _ [] = []
+left gone (version ∷ rest) = cond (gone version) (left gone rest) (version ∷ left gone rest)
+
+abbrev pub left_records : (gone : Rule) → List Record → List Record
+left_records _ [] = []
+left_records gone (it ∷ rest) =
+    unless_empty (with_versions it (left gone it.versions)) (left_records gone rest)
+
+abbrev pub removed_by : (status : List ℕ) (horizon : ℕ) → Rule
+removed_by status horizon version = removable status horizon version.xmin version.xmax
+
+versions_left :
+    (status : List ℕ) (horizon id : ℕ) (kept versions : List Version) (indexes : List Keyed)
+    → (vacuum_versions status horizon id kept versions indexes).0
+      ≡ kept ++ left (removed_by status horizon) versions
+versions_left _ _ _ kept [] _ = sym (append-nil kept)
+versions_left status horizon id kept (version ∷ rest) indexes =
+    by_bool (removable status horizon version.xmin version.xmax)
+      (λ is. rw is (
+        versions_left status horizon id kept rest
+          (unindex_row id version.row (kept ++ rest) indexes)))
+      λ isnt. rw isnt (
+        versions_left status horizon id (kept ++ [ version ]) rest indexes
+        ∙ append_assoc kept [ version ] (left (removed_by status horizon) rest))
+
+pub records_left : (status : List ℕ) (horizon : ℕ) (records : List Record) (indexes : List Keyed)
+    → (vacuum_records status horizon records indexes).0
+      ≡ left_records (removed_by status horizon) records
+records_left _ _ [] _ = refl
+records_left status horizon (it ∷ rest) indexes =
+    let first = vacuum_versions status horizon it.id [] it.versions indexes in
+    ap
+      (λ versions.
+        unless_empty (with_versions it versions) (vacuum_records status horizon rest first.1).0)
+      (versions_left status horizon it.id [] it.versions indexes)
+    ∙ ap (unless_empty (with_versions it (left (removed_by status horizon) it.versions)))
+        (records_left status horizon rest first.1)
+
+shown_left : (rule gone : Rule)
+    → ((version : Version) → gone version ≡ true → rule version ≡ false)
+    → (versions : List Version) → shown rule (left gone versions) ≡ shown rule versions
+shown_left _ _ _ [] = refl
+shown_left rule gone unseen (version ∷ rest) =
+    let others = shown_left rule gone unseen rest in
+    by_bool (gone version)
+      (λ is. rw (is, unseen version is) (others ∙ sym (over_none (shown rule rest))))
+      λ isnt. rw isnt (ap (λ row. over row (cond (rule version) (some version.row) none)) others)
+
+rows_left : (rule gone : Rule)
+    → ((version : Version) → gone version ≡ true → rule version ≡ false)
+    → (records : List Record)
+    → shown_rows rule (left_records gone records) ≡ shown_rows rule records
+rows_left _ _ _ [] = refl
+rows_left rule gone unseen (it ∷ rest) =
+    unless (left gone it.versions) (shown_left rule gone unseen it.versions)
+      (rows_left rule gone unseen rest)
+  where
+    unless : (versions : List Version)
+        → shown rule versions ≡ shown rule it.versions
+        → shown_rows rule (left_records gone rest) ≡ shown_rows rule rest
+        → shown_rows rule (unless_empty (with_versions it versions) (left_records gone rest))
+          ≡ with_id it.id (shown rule it.versions) (shown_rows rule rest)
+    unless [] same others = rw (← same) others
+    unless (version ∷ more) same others =
+        let some_left : eqb (suc (length more)) 0 ≡ false = grind in
+        rw some_left (
+          ap (λ row. with_id it.id row (shown_rows rule (left_records gone rest))) same
+          ∙ ap (with_id it.id (shown rule it.versions)) others)
+
+-- What VACUUM removes is unseen, so it shows the same rows.
+pub vacuum_shows : (status : List ℕ) (horizon : ℕ) (snap : Snapshot)
+    → ((xmin xmax : ℕ)
+        → removable status horizon xmin xmax ≡ true
+        → visible status snap xmin xmax ≡ false)
+    → (records : List Record) (indexes : List Keyed)
+    → seen_rows status snap (vacuum_records status horizon records indexes).0
+      ≡ seen_rows status snap records
+vacuum_shows status horizon snap unseen records indexes =
+    ap (seen_rows status snap) (records_left status horizon records indexes)
+    ∙ seen_rows_is status snap (left_records (removed_by status horizon) records)
+    ∙ rows_left (seen_by status snap) (removed_by status horizon)
+        (λ version. unseen version.xmin version.xmax) records
+    ∙ sym (seen_rows_is status snap records)
+
+-- ---- What is true of every version, or of every two in a row, stays true.
+
+pub all_left : (P : Version → Type 0) (gone : Rule) (versions : List Version)
+    → All P versions
+    → All P (left gone versions)
+all_left _ _ [] _ = tt
+all_left P gone (version ∷ rest) all =
+    by_bool (gone version) (λ is. rw is (all_left P gone rest all.1))
+      λ isnt. rw isnt (all.0, all_left P gone rest all.1)
+
+pub all_left_records : (P : Record → Type 0) (gone : Rule)
+    → ((it : Record) → P it → P (with_versions it (left gone it.versions)))
+    → (records : List Record) → All P records
+    → All P (left_records gone records)
+all_left_records _ _ _ [] _ = tt
+all_left_records P gone keeps (it ∷ rest) all =
+    let others = all_left_records P gone keeps rest all.1 in
+    by_bool (eqb (length (left gone it.versions)) 0) (λ is. rw is others)
+      λ isnt. rw isnt (keeps it all.0, others)

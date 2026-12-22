@@ -1,0 +1,99 @@
+-- A binary search of a list whose test passes up to some point, and then fails.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Each, point
+from native.List use get_elem?, length
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+
+mod _ {A : Type 0} where
+  -- After the first that fails, each fails.
+  abbrev pub Falls : (A → Bool) → List A → Type 0
+  Falls _ [] = Unit {0}
+  Falls test (x ∷ rest) = (test x ≡ false → Each (λ y. test y ≡ false) rest) × Falls test rest
+
+  pub point_bound : (test : A → Bool) (l : List A) → point test l ≤ length l
+  point_bound _ [] = omega
+  point_bound test (x ∷ l) = grind (point_bound test l)
+
+  each_at : (P : A → Type 0) (l : List A) (i : ℕ) {x : A} → Each P l → get_elem? l i ≡ some x → P x
+  each_at _ [] _ _ found = absurd (grind only found)
+  each_at P (y ∷ l) zero each found = subst P (cc only found) each.0
+  each_at P (_ ∷ l) (suc i) each found = each_at P l i each.1 found
+
+  -- What fails is at the point or after it. This holds of any list.
+  pub fails_after : (test : A → Bool) (l : List A) (i : ℕ) {x : A}
+      → get_elem? l i ≡ some x → test x ≡ false → point test l ≤ i
+  fails_after _ [] _ _ _ = omega
+  fails_after test (y ∷ l) zero found fails =
+      let is : test y ≡ false = ap test (cc only found) ∙ fails in rw is omega
+  fails_after test (y ∷ l) (suc i) found fails =
+      by_bool (test y)
+        (λ is. rw is (omega only (fails_after test l i found fails)))
+        λ isnt. rw isnt omega
+
+  pub passes_before : (test : A → Bool) (l : List A) (i : ℕ) {x : A}
+      → Falls test l → get_elem? l i ≡ some x → test x ≡ true → i < point test l
+  passes_before _ [] _ _ found _ = absurd (grind only found)
+  passes_before test (y ∷ l) zero falls found passes =
+      let is : test y ≡ true = ap test (cc only found) ∙ passes in rw is omega
+  passes_before test (y ∷ l) (suc i) falls found passes =
+      by_bool (test y)
+        (λ is. rw is (omega only (passes_before test l i falls.1 found passes)))
+        λ isnt. absurd (grind only (each_at (λ z. test z ≡ false) l i (falls.0 isnt) found, passes))
+
+  pub is_there : (l : List A) (i : ℕ) → i < length l → (x : A) × (get_elem? l i ≡ some x)
+  is_there [] _ short = absurd (omega only short)
+  is_there (x ∷ _) zero _ = (x, refl)
+  is_there (_ ∷ l) (suc i) short = is_there l i (omega only short)
+
+  -- ---- The loop that `find_page` and `find_in_page` run, with at most `fuel` rounds
+
+  abbrev pub half : ℕ → ℕ → ℕ
+  half low high = low + (high - low) / 2
+
+  pub half_between : (low high : ℕ) → low < high → (low ≤ half low high) × (half low high < high)
+  half_between low high open_ = (omega, omega)
+
+  abbrev pub turn : (A → Bool) → Option A → (up down stay : ℕ) → ℕ
+  turn _ none _ _ stay = stay
+  turn test (some x) up down _ = cond (test x) up down
+
+  abbrev pub search : (A → Bool) → List A → (fuel low high : ℕ) → ℕ
+  search _ _ zero low _ = low
+  search test l (suc fuel) low high =
+      cond (ltb low high)
+        (turn test (get_elem? l (half low high)) (search test l fuel (suc (half low high)) high)
+          (search test l fuel low (half low high)) low)
+        low
+
+  -- Each round keeps the point from `low` to `high`, and brings them closer.
+  search_between : (test : A → Bool) (l : List A) → Falls test l → (fuel low high : ℕ)
+      → low ≤ point test l → point test l ≤ high → high ≤ length l → high ≤ low + fuel
+      → search test l fuel low high ≡ point test l
+  search_between _ _ _ zero low high from to _ near = omega only (from, to, near)
+  search_between test l falls (suc fuel) low high from to inside near =
+      by_bool (ltb low high)
+        (λ is.
+          let open_ : low < high = grind only is in
+          let mid = half low high in
+          let bounds = half_between low high open_ in
+          let there = is_there l mid (omega only (bounds.1, inside)) in
+          rw (is, there.1) (by_bool (test there.0)
+            (λ passes. rw passes
+              (search_between test l falls fuel (suc mid) high
+                (passes_before test l mid falls there.1 passes) to inside
+                (omega only (near, bounds.0))))
+            λ fails. rw fails
+              (search_between test l falls fuel low mid from
+                (fails_after test l mid there.1 fails)
+                (omega only (bounds.1, inside)) (omega only (near, bounds.1)))))
+        λ isnt. rw isnt (grind only (isnt, from, to))
+
+  pub search_finds : (test : A → Bool) (l : List A) → Falls test l
+      → search test l (length l) 0 (length l) ≡ point test l
+  search_finds test l falls =
+      search_between test l falls (length l) 0 (length l) omega (point_bound test l) omega omega

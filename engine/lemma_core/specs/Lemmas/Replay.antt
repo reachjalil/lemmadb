@@ -1,0 +1,152 @@
+-- Recovery reads back the log that it kept, frame by frame, for any bytes that it was given.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_wal.specs use
+    Fits, HEADER, MAX_PAYLOAD, frame, frames, inside, recover as recovered_frames
+from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, frames-append, inside_is, recover_finds, round_trip, torn
+from Rattle.lemma_core.specs.Engine use LAST, append, fresh, recover, replay, with_tables
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Numbers, Plain, all_applied
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
+from Rattle.lemma_core.types use Db, Table, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use length, length-append, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One frame
+
+abbrev pub with_frame : List Table → (payload : List ℕ) → Db → Db
+with_frame tables payload db = record {
+  tables = tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
+  log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames
+}
+
+abbrev pub Room : (payload : List ℕ) → Db → Type 0
+Room payload db = (db.frames ≢ LAST) × (length payload ≤ MAX_PAYLOAD)
+
+pub append_room : (payload : List ℕ) (db : Db) → Room payload db
+    → append payload db ≡ (with_frame db.tables payload db, true)
+append_room payload db room =
+    let test : (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD) ≡ true =
+      grind only (room.0, (leb-eq-true_iff (length payload) MAX_PAYLOAD).1 room.1) in
+    rw test refl
+
+pub append_or_not : (payload : List ℕ) (db : Db) → Room payload db ⊎ (append payload db ≡ (db, false))
+append_or_not payload db = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+    (λ is. inl (λ e. grind only (is, e), (leb-eq-true_iff (length payload) MAX_PAYLOAD).0 (grind only is)))
+    (λ isnt. inr (rw isnt refl))
+
+abbrev pub Applies : (payload : List ℕ) → List Op → Db → Type 0
+Applies payload ops db = (ops_of payload ≡ some ops) × (can_apply_all db.tables ops ≡ true) × Room payload db
+
+replay_one : (payload : List ℕ) (ops : List Op) (rest : List (List ℕ)) (db : Db) → Applies payload ops db
+    → replay (payload ∷ rest) db ≡ replay rest (with_frame (apply_all ops db.tables) payload db)
+replay_one payload ops rest db can =
+    rw (can.0, can.1, append_room payload db can.2) refl
+
+replay_stops : (payload : List ℕ) (rest : List (List ℕ)) (db : Db)
+    → ((ops : List Op) × Applies payload ops db) ⊎ (replay (payload ∷ rest) db ≡ db)
+replay_stops payload rest db = go (ops_of payload) refl
+  where
+    go : (read : Option (List Op)) → ops_of payload ≡ read
+        → ((ops : List Op) × Applies payload ops db) ⊎ (replay (payload ∷ rest) db ≡ db)
+    go none is = inr (rw is refl)
+    go (some ops) is = by_bool (can_apply_all db.tables ops)
+        (λ can. elim (append_or_not payload db) [
+          | inl room ↦ inl (ops, (is, can, room))
+          | inr full ↦ inr (rw (is, can, full) refl)
+        ])
+        (λ cannot. inr (rw (is, cannot) refl))
+
+-- ---- All of them. `Replayed ps db`: every one of these payloads was applied, and gave `db`.
+
+pub data Replayed : List (List ℕ) → Db → Type 0 where
+  nothing : Replayed [] fresh
+  more : {ps : List (List ℕ)} {db : Db} (payload : List ℕ) (ops : List Op) → Applies payload ops db
+      → Replayed ps db → Replayed (ps ++ [ payload ]) (with_frame (apply_all ops db.tables) payload db)
+
+pub replay_after : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (rest : List (List ℕ))
+    → replay (ps ++ rest) fresh ≡ replay rest db
+replay_after _ _ nothing rest = refl
+replay_after _ _ (more {ps} {db} payload ops can before) rest =
+    ap (λ all. replay all fresh) (append_assoc ps [ payload ] rest)
+    ∙ replay_after ps db before (payload ∷ rest) ∙ replay_one payload ops rest db can
+
+pub replays : (ps : List (List ℕ)) (db : Db) → Replayed ps db → replay ps fresh ≡ db
+replays ps db before = ap (λ all. replay all fresh) (sym (append-nil ps)) ∙ replay_after ps db before []
+
+keeps_some : (rest ps : List (List ℕ)) (db : Db) → Replayed ps db
+    → (kept : List (List ℕ)) × Replayed kept (replay rest db)
+keeps_some [] ps db before = (ps, before)
+keeps_some (payload ∷ rest) ps db before = elim (replay_stops payload rest db) [
+  | inl can ↦
+      let after = keeps_some rest (ps ++ [ payload ]) (with_frame (apply_all can.0 db.tables) payload db)
+            (more payload can.0 can.1 before) in
+      (after.0, subst (Replayed after.0) (sym (replay_one payload can.0 rest db can.1)) after.1)
+  | inr stops ↦ (ps, subst (Replayed ps) (sym stops) before)
+]
+
+pub recover_keeps : (bytes : List ℕ) → (kept : List (List ℕ)) × Replayed kept (recover bytes).0
+recover_keeps bytes = keeps_some (recovered_frames bytes).0 [] fresh nothing
+
+-- ---- What a replayed database holds
+
+pub record Kept (ps : List (List ℕ)) (db : Db) : Type 0 where
+  pub log : db.log ≡ frames 1 ps
+  pub count : db.frames ≡ length ps
+  pub fits : Fits ps
+  pub status : db.status ≡ [ 2, 1 ]
+  pub active : db.active ≡ []
+  pub good : Good db.tables
+  pub plain : (t id : ℕ) → Plain (cell db.tables t id)
+  pub numbers : Numbers db.tables
+
+pub one_more : (ps : List (List ℕ)) (payload : List ℕ)
+    → frames 1 ps ++ frame (suc (length ps)) payload ≡ frames 1 (ps ++ [ payload ])
+one_more ps payload = sym (append-nil _) ∙ append_assoc (frames 1 ps) (frame (suc (length ps)) payload) []
+    ∙ ap (λ n. frames 1 ps ++ (frame n payload ++ [])) {x = suc (length ps)} {y = 1 + length ps} omega
+    ∙ sym (frames-append 1 ps [ payload ])
+
+pub kept : (ps : List (List ℕ)) (db : Db) → Replayed ps db → Kept ps db
+kept _ _ nothing = record {
+  log = refl; count = refl; fits = tt; status = refl; active = refl;
+  good = λ _. new_sound 0; plain = λ _ _. inl refl; numbers = λ _. (omega, omega, refl);
+}
+kept _ _ (more {ps} {db} payload ops can before) =
+    let was = kept ps db before in
+    let now = all_applied ops db.tables was.good can.1 in
+    record {
+      log = ap₂ (λ log n. log ++ frame (suc n) payload) was.log was.count ∙ one_more ps payload;
+      count = omega only (was.count, length-append ps [ payload ]);
+      fits = fits-append ps [ payload ] was.fits (can.2.1, tt);
+      status = was.status; active = was.active;
+      good = now.good; plain = now.plain was.plain; numbers = now.numbers was.numbers;
+    }
+
+-- ---- Recovering again
+
+pub recover_log : (ps : List (List ℕ)) (db : Db) → Replayed ps db → recover db.log ≡ (db, length db.log)
+recover_log ps db before =
+    let holds = kept ps db before in
+    let back : replay (recovered_frames db.log).0 fresh ≡ db =
+      ap (λ log. replay (recovered_frames log).0 fresh) holds.log
+      ∙ ap (λ found. replay found.0 fresh) (round_trip ps holds.fits) ∙ replays ps db before in
+    ap (λ db. (db, length db.log)) back
+
+pub recover_again : (bytes : List ℕ) → recover (recover bytes).0.log ≡ recover bytes
+recover_again bytes = recover_log (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1
+
+-- A replayed log cut at any byte gives back its whole frames.
+pub recover_cut : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (n : ℕ)
+    → (recover (take n db.log)).0 ≡ replay (inside n ps) fresh
+recover_cut ps db before n =
+    let holds = kept ps db before in
+    ap (λ log. replay (recovered_frames (take n log)).0 fresh) holds.log
+    ∙ ap (λ found. replay found.0 fresh) (torn n ps holds.fits)

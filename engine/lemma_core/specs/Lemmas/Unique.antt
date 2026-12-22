@@ -1,0 +1,286 @@
+-- A unique index keeps its promise, through any calls and any restarts of the engine's own log.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_key.specs use encode_key
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use frame, frames, inside
+from Rattle.lemma_wal.specs.Lemmas.Recovering use frames-append, inside_is
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, Rows, append_ops, build_index, create_index, create_table, empty, oldest, recover, table_at, vacuum, with_locks, with_tables
+from Rattle.lemma_core.specs.Heap use Ascending, ids
+from Rattle.lemma_core.specs.Lemmas.Finding use above_at
+from Rattle.lemma_core.specs.Lemmas.Recovery use cut_keeps, mirror, part, recover_is_copy
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use last, live
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, Mirror, append_ops_is, refused_it, wrote
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, Truth, by_one, reach_good, reach_truth, still
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the, the_append, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, look_first, look_row, numbers, rows_of, rows_rise, seen_rows_of
+from Rattle.lemma_core.specs.Lemmas.Replay use Kept, kept, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, added_cell, shown
+from Rattle.lemma_core.specs.Lemmas.Running use later_begun, later_set
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use same_indexes
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use
+    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Insert, Step, Update, Vacuum, reach_quiet, step_after, step_reach, vacuum_fewer
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use
+    Promise, Unique, filled_apart, plain_unique, promised, shapes_at, swept_shapes, unique_delete, unique_fewer, unique_index, unique_insert,
+    unique_later, unique_update
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, among_at, shape, shapes
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use Reach, committed, recovers, start, table_rows
+from Rattle.lemma_core.specs.Table use Tree, all_under, bytes_or_none, changed, fill, fill_unique, has_null, new_table, project, with_index
+from Rattle.lemma_core.types use AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, Keyed, Outcome, Table, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use get_elem?, get_or, length, set, take, take-append, take-nil, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the engine itself can come to. A crash leaves the first bytes of its log, whatever their
+-- number, and recovery starts from those.
+
+pub data Ran : Db → Type 0 where
+  created : Ran empty
+  called : {db after : Db} → Ran db → Step db after → Ran after
+  restarted : (n : ℕ) {old : Db} → Ran old → Ran (recover (take n old.log)).0
+
+pub ran_reach : {db : Db} → Ran db → Reach db
+ran_reach created = start
+ran_reach (called before step) = step_reach step (ran_reach before)
+ran_reach (restarted n {old} _) = recovers (take n old.log)
+
+-- ---- Every call
+
+abbrev Holds : Db → Type 0
+Holds db = Unique db.tables db.status
+
+keeps_unique : (old : List ℕ) → Keeps Holds old
+keeps_unique old = record {
+  waits = λ _ _ was. was;
+  locks = λ _ _ _ was. was;
+  logs = λ _ _ was. was;
+  leaves = λ _ _ was. was;
+  fails = λ _ _ _ _ was. was;
+  settles = λ xid outcome db low _ undecided was.
+      unique_later db.tables db.status (set db.status xid outcome) (later_set db.status xid outcome low undecided) was;
+  inserts = λ xid table at row db w _ free was. unique_insert db.tables db.status table xid w.low (w.good table) row free was;
+  updates = λ xid table at id from spot row db aim _ free was.
+      unique_update db.tables db.status table xid aim.writing.low (aim.writing.good table) id spot aim.place aim.version aim.there aim.free.1
+        was row free;
+  deletes = λ xid table at id from spot db aim _ was.
+      unique_delete db.tables db.status table xid aim.writing.low (aim.writing.good table) id spot aim.place aim.version aim.there aim.free.1 was;
+}
+
+create_table_unique : (columns : ℕ) (db : Db) → Holds db → Holds (create_table columns db).0
+create_table_unique columns db was = go (append_ops (ops_bytes [ AddTable columns ]) db) (append_ops_is [ AddTable columns ] db)
+  where
+    tables : List Table
+    tables = db.tables ++ [ new_table columns ]
+    old : (t : ℕ) (it : List ℕ × Bool) → Among it (shapes (the tables t)) → Among it (shapes (the db.tables t))
+    old t it there = by_bool (eqb t (length db.tables))
+        (λ is.
+          let new : the tables t ≡ new_table columns = the_append columns t db.tables ∙ rw is refl in
+          absurd (subst (λ table. Among it (shapes table)) new there))
+        (λ isnt.
+          let same : the tables t ≡ the db.tables t = the_append columns t db.tables ∙ rw isnt refl in
+          subst (λ table. Among it (shapes table)) same there)
+    go : (step : Db × Bool) → Logged [ AddTable columns ] db step
+        → Holds (cond {A = Db × Option ℕ} step.1
+          (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables)) (step.0, none)).0
+    go _ refused_it = was
+    go _ (wrote _ _ _) = λ t others there a b differ v w in_a in_b. was t others (old t (others, true) there) a b differ v w
+        (subst (Among v) (added_cell columns db.tables t a) in_a) (subst (Among w) (added_cell columns db.tables t b) in_b)
+
+create_index_unique : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Reach db → Holds db → Holds (create_index table columns unique db).0
+create_index_unique table columns unique db reach was = by_bool
+    (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+    (λ is. rw is was)
+    (λ isnt. rw isnt (go (grind only isnt) (blocker 0 table BUILDING db.locks) refl))
+  where
+    Left : Db × Outcome → Type 0
+    Left it = Holds it.0
+    op : Op
+    op = AddIndex table unique columns
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+    tree : Tree
+    tree = fill (table_at table db).records columns first.0
+    built : table < length db.tables → blocker 0 table BUILDING db.locks ≡ none → first.1 ≡ true
+        → (step : Db × Bool) → Logged [ op ] free step
+        → Holds (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique tree) step.0.tables) step.0, Done) (step.0, BadInput)).0
+    built _ _ _ _ refused_it = was
+    built low idle full _ (wrote _ _ _) =
+        let story : Truth db = reach_truth db reach in
+        unique_index db.tables db.status table columns unique tree low
+          (λ is. filled_apart db.tables db.status db.locks table columns story.running.first story.running.known (reach_quiet db reach).1 idle
+            (rw is at full)) was
+    go : table < length db.tables → (found : Option ℕ) → blocker 0 table BUILDING db.locks ≡ found
+        → Left (elim found [
+          | some holder ↦ (db, Blocked holder)
+          | none ↦ cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
+        ])
+    go low (some _) _ = was
+    go low none idle = by_bool first.1
+        (λ is. rw is (built low idle is (append_ops (ops_bytes [ op ]) free) (append_ops_is [ op ] free)))
+        (λ isnt. rw isnt was)
+
+take_front : (n : ℕ) (a b : List ℕ) → n ≤ length a → take n (a ++ b) ≡ take n a
+take_front n a b low = take-append n a b ∙ ap (λ m. take n a ++ take m b) {x = n - length a} {y = 0} omega ∙ append-nil (take n a)
+
+step_unique : (db after : Db) → Reach db → Step db after → Holds db → Holds after
+step_unique db after reach step was = go after step
+  where
+    story : Truth db
+    story = reach_truth db reach
+    good : Good db.tables
+    good = reach_good db reach
+    keeps : Keeps Holds db.log
+    keeps = keeps_unique db.log
+    go : (after : Db) → Step db after → Holds after
+    go _ (Begin repeatable) = unique_later db.tables db.status (db.status ++ [ 0 ]) (later_begun db.status) was
+    go _ (Insert xid table row _ _ _) = insert_keeps Holds db.log keeps xid table row db good story was
+    go _ (Update xid table id row _ _ _ _) = update_keeps Holds db.log keeps xid table id row db good story was
+    go _ (Delete xid table id _ _ _) = delete_keeps Holds db.log keeps xid table id db good story was
+    go _ (Commit xid _) = commit_keeps Holds db.log keeps xid db story was
+    go _ (Abort xid _) = abort_keeps Holds db.log keeps xid db story was
+    go _ Vacuum = unique_fewer db.tables (vacuum db).0.tables db.status
+        (λ t. shapes_at (vacuum db).0.tables t ∙ ap (λ l. get_or l t []) (swept_shapes db.status (oldest db) db.tables) ∙ sym (shapes_at db.tables t))
+        (vacuum_fewer db reach) was
+    go _ (CreateTable columns _) = create_table_unique columns db was
+    go _ (CreateIndex table columns unique _ _ _) = create_index_unique table columns unique db reach was
+
+-- ---- Every restart
+
+abbrev Sees : Db → Type 0
+Sees db = Promise db.tables [ 2, 1 ]
+
+-- After recovery, the whole log promises what the tables did.
+whole_sees : (db : Db) → Reach db → Holds db → Sees (recover db.log).0
+whole_sees db reach was t columns there a b differ x y sees_a sees_b clash =
+    let it : Mirror db.tables db.status db.log db.frames = mirror db reach in
+    let copy : (recover db.log).0 ≡ it.copy = ap (λ (it : Db × ℕ). it.0) (recover_is_copy db reach) in
+    let same : shapes (the (recover db.log).0.tables t) ≡ shapes (the db.tables t) =
+      shapes_at (recover db.log).0.tables t ∙ ap (λ l. get_or l t []) (same_indexes db reach) ∙ sym (shapes_at db.tables t) in
+    let rows = λ (id : ℕ). ap (λ (db : Db). shown (state [ 2, 1 ]) db.tables t id) copy ∙ it.rows t id in
+    promised db.tables db.status was t columns (subst (Among (columns, true)) same there) a b differ x y
+      (sym (rows a) ∙ sees_a) (sym (rows b) ∙ sees_b) clash
+
+-- What holds of an engine that ran: now, and after a crash that leaves any part of the log.
+pub record Upheld (db : Db) : Type 0 where
+  pub now : Holds db
+  pub later : (n : ℕ) → Sees (recover (take n db.log)).0
+
+called_keeps : (db after : Db) → Reach db → Step db after → Upheld db → Upheld after
+called_keeps db after reach step was = record { now = now; later = later }
+  where
+    now : Holds after
+    now = step_unique db after reach step was.now
+    whole : Sees (recover after.log).0
+    whole = whole_sees after (step_reach step reach) now
+    short : (n : ℕ) → n < length after.log → Grew db after → Sees (recover (take n after.log)).0
+    short n _ (still same) = subst (λ log. Sees (recover (take n log)).0) (sym same) (was.later n)
+    short n less (by_one payload room same) = by_bool (leb (length db.log) n)
+        (λ is.
+          let torn : (recover (take n (db.log ++ frame (suc db.frames) payload))).0 ≡ (mirror db reach).copy =
+            part db reach payload room n ((leb-eq-true_iff (length db.log) n).0 is) (omega only (less, ap (λ l. length l) same)) in
+          let copy : (recover db.log).0 ≡ (mirror db reach).copy = ap (λ (it : Db × ℕ). it.0) (recover_is_copy db reach) in
+          subst Sees (copy ∙ sym torn ∙ ap (λ log. (recover (take n log)).0) (sym same)) (whole_sees db reach was.now))
+        (λ isnt.
+          let first : take n after.log ≡ take n db.log = ap (take n) same ∙ take_front n db.log (frame (suc db.frames) payload) (grind only isnt) in
+          subst (λ log. Sees (recover log).0) (sym first) (was.later n))
+    later : (n : ℕ) → Sees (recover (take n after.log)).0
+    later n = by_bool (leb (length after.log) n)
+        (λ is. subst (λ log. Sees (recover log).0) (sym (take_of_length-le after.log ((leb-eq-true_iff (length after.log) n).0 is))) whole)
+        (λ isnt. short n (grind only isnt) (step_after db after step reach).1)
+
+-- What is left of a log that was cut and recovered is the start of the log.
+cut_again : (n m : ℕ) (old : Db) → Reach old → (k : ℕ) × (take m (recover (take n old.log)).0.log ≡ take k old.log)
+cut_again n m old reach =
+    let (ps, log, cuts) = cut_keeps old reach in
+    let split = inside_is 1 n ps in
+    let front = frames 1 (inside n ps) in
+    let more = frames (1 + length (inside n ps)) split.0 in
+    let whole : old.log ≡ front ++ more = log ∙ ap (frames 1) split.1 ∙ frames-append 1 (inside n ps) split.0 in
+    by_bool (leb (length front) m)
+      (λ is. (length front, ap (take m) (cuts n) ∙ take_of_length-le front ((leb-eq-true_iff (length front) m).0 is)
+        ∙ sym (ap (take (length front)) whole ∙ take_left front more)))
+      (λ isnt. (m, ap (take m) (cuts n) ∙ sym (ap (take m) whole ∙ take_front m front more (grind only isnt))))
+
+restarted_keeps : (n : ℕ) (old : Db) → Reach old → Upheld old → Upheld (recover (take n old.log)).0
+restarted_keeps n old reach was = record {
+  now = subst (Unique db.tables) (sym is.status) (plain_unique db.tables is.plain (was.later n));
+  later = λ m. let again = cut_again n m old reach in subst (λ log. Sees (recover log).0) (sym again.1) (was.later again.0);
+}
+  where
+    db : Db
+    db = (recover (take n old.log)).0
+    is : Kept (recover_keeps (take n old.log)).0 db
+    is = kept (recover_keeps (take n old.log)).0 db (recover_keeps (take n old.log)).1
+
+pub ran_keeps : {db : Db} → Ran db → Upheld db
+ran_keeps created = record {
+  now = λ _ _ _ _ _ _ _ _ among _ _. absurd among;
+  later = λ n. subst (λ log. Sees (recover log).0) (sym (take-nil n)) λ _ _ there _ _ _ _ _ _ _ _. absurd there;
+}
+ran_keeps (called {db} {after} before step) = called_keeps db after (ran_reach before) step (ran_keeps before)
+ran_keeps (restarted n {old} before) = restarted_keeps n old (ran_reach before) (ran_keeps before)
+
+-- ---- In the words of what a new transaction reads
+
+element_is : (tables : List Table) (t : ℕ) (table : Table) → get_elem? tables t ≡ some table → the tables t ≡ table
+element_is [] _ _ is = absurd cc
+element_is (_ ∷ _) zero table is = cc only is
+element_is (_ ∷ rest) (suc t) table is = element_is rest t table is
+
+element_map : {A B : Type 0} (f : A → B) (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ some x → get_elem? (map f l) i ≡ some (f x)
+element_map f [] _ x is = absurd cc
+element_map f (_ ∷ _) zero x is = ap (λ x. some (f x)) {x = _} {y = x} (cc only is)
+element_map f (_ ∷ rest) (suc i) x is = element_map f rest i x is
+
+look_there : (rows : Rows) (p id : ℕ) (row : List Value) → Ascending (numbers rows) → get_elem? rows p ≡ some (id, row) → look id rows ≡ some row
+look_there [] _ _ _ _ is = absurd cc
+look_there (first ∷ rest) zero id row _ is =
+    let same : first ≡ (id, row) = cc only is in subst (λ (it : ℕ × List Value). look it.0 (first ∷ rest) ≡ some it.1) same (look_first first rest)
+look_there (first ∷ rest) (suc p) id row rises is =
+    let less = above_at first.0 id (numbers rest) p rises.0 (element_map (λ (it : ℕ × List Value). it.0) rest p (id, row) is) in
+    let isnt : eqb first.0 id ≡ false = grind only less in rw isnt (look_there rest p id row rises.1 is)
+
+-- Two rows that a new transaction reads from one table never have the same key in a unique index,
+-- unless there is a NULL in it. `Ran` is needed, and `Reach` isn't enough: see `UniqueForged`.
+pub unique_holds : (db : Db) → Ran db
+    → (t : ℕ) (table : Table) → get_elem? db.tables t ≡ some table
+    → (i : ℕ) (index : Keyed) → get_elem? table.indexes i ≡ some index → index.unique ≡ true
+    → (columns : ℕ) (rows : Rows) → get_elem? (committed db) t ≡ some (columns, rows)
+    → (p q a b : ℕ) (x y : List Value) → get_elem? rows p ≡ some (a, x) → get_elem? rows q ≡ some (b, y) → a ≢ b
+    → project x index.columns ≡ project y index.columns → has_null (project x index.columns) ≡ true
+unique_holds db ran t table there i index at unique columns rows read p q a b x y row_a row_b differ same =
+    by_bool (has_null (project x index.columns)) (λ is. is) λ real.
+      absurd (promised db.tables db.status (ran_keeps ran).now t index.columns promise a b differ x y
+        (sees p a x row_a) (sees q b y row_b)
+        (real, ap has_null (sym same) ∙ real, ap (λ key. bytes_or_none (encode_key key (map (λ _. false) key))) same))
+  where
+    here : the db.tables t ≡ table
+    here = element_is db.tables t table there
+    promise : Among (index.columns, true) (shapes (the db.tables t))
+    promise = subst (λ table. Among (index.columns, true) (shapes table)) (sym here)
+        (among_at (index.columns, true) (shapes table) i (element_map shape table.indexes i index at ∙ ap (λ b. some (index.columns, b)) unique))
+    rows_are : rows ≡ rows_of (live (state db.status)) table.records
+    rows_are =
+        let is : (columns, rows) ≡ table_rows db table = cc only (read, element_map (table_rows db) db.tables t table there) in
+        ap (λ (it : ℕ × Rows). it.1) is ∙ seen_rows_of db (reach_truth db (ran_reach ran)).running table.records
+    rises : Ascending (ids table.records)
+    rises = subst (λ (table : Table). Ascending (ids table.records)) here (reach_good db (ran_reach ran) t).ascending
+    sees : (p id : ℕ) (row : List Value) → get_elem? rows p ≡ some (id, row) → shown (state db.status) db.tables t id ≡ some row
+    sees p id row is =
+        let live_rows = rows_of (live (state db.status)) table.records in
+        ap (λ (table : Table). last (live (state db.status)) (versions_of id table.records)) here
+        ∙ sym (look_row (live (state db.status)) id table.records rises)
+        ∙ look_there live_rows p id row (rows_rise (live (state db.status)) table.records rises) (ap (λ rows. get_elem? rows p) (sym rows_are) ∙ is)

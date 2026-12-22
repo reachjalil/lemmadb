@@ -1,0 +1,250 @@
+-- One turn, and the end, of each loop in `src/`. An index gives `get_elem? xs i ≡ some x`, and the
+-- next index is `i + 1`, as the code's goals have them.
+pub mod Building
+pub mod Bytes
+pub mod Calls
+pub mod Changes
+pub mod Checks
+pub mod Decoding
+pub mod Ghosts
+pub mod Lists
+pub mod Logging
+pub mod Plans
+pub mod Tables
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use Path, deadlock
+from Rattle.lemma_lock.specs.Lemmas.Deadlock use deadlock_exact
+from Rattle.lemma_row.types use Null, Value
+from Rattle.lemma_core.specs.Engine use active_at, running, without_waiter
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
+    at_or, at_fits, cut_back, cut_front, finish, pass, push, ran, stop, take_turn, turn
+from Rattle.lemma_core.specs.Table use all_under, column, has_null, is_null, project, same_bytes
+from Rattle.lemma_core.types use Active
+from native.Bool use eqb, ltb
+from native.List use get_or-eq_default,
+    drop, drop_of_length-le, get_elem?, length, length-append, length-take_of_le, take, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Tests that answer yes or no
+
+pub bool_is : (a b : Bool) → ((a ≡ true) ↔ (b ≡ true)) → a ≡ b
+bool_is true b both = sym (both.0 refl)
+bool_is false true both = both.1 refl
+bool_is false false _ = refl
+
+pub deadlock_is : (answer : Bool) (waits : List (ℕ × ℕ)) (start : ℕ)
+    → ((answer ≡ true) ↔ Path waits start start) → answer ≡ deadlock waits start
+deadlock_is answer waits start is =
+    let exact = deadlock_exact waits start in
+    bool_is answer (deadlock waits start) (λ yes. exact.1 (is.0 yes), λ yes. is.1 (exact.0 yes))
+
+-- ---- `project`
+
+pub project_next : (row : List Value) (columns : List ℕ) (i : ℕ) (key : List Value) {c : ℕ}
+    → get_elem? columns i ≡ some c → key ++ project row (drop i columns) ≡ project row columns
+    → (key ++ [ column row c ]) ++ project row (drop (i + 1) columns) ≡ project row columns
+project_next row columns i key {c} found =
+    push (project row) columns i key (project row columns) [ column row c ] found refl
+
+-- The two branches in the loop
+pub project_there : (row : List Value) (columns : List ℕ) (i : ℕ) (key : List Value) {c : ℕ} {v : Value}
+    → get_elem? columns i ≡ some c → get_elem? row c ≡ some v
+    → key ++ project row (drop i columns) ≡ project row columns
+    → (key ++ [ v ]) ++ project row (drop (i + 1) columns) ≡ project row columns
+project_there row columns i key {c} found there is =
+    ap (λ v. (key ++ [ v ]) ++ project row (drop (i + 1) columns)) (sym (at_or row c Null there))
+    ∙ project_next row columns i key found is
+
+pub project_null : (row : List Value) (columns : List ℕ) (i : ℕ) (key : List Value) {c : ℕ}
+    → get_elem? columns i ≡ some c → length row ≤ c
+    → key ++ project row (drop i columns) ≡ project row columns
+    → (key ++ [ Null ]) ++ project row (drop (i + 1) columns) ≡ project row columns
+project_null row columns i key {c} found past is =
+    ap (λ v. (key ++ [ v ]) ++ project row (drop (i + 1) columns)) (sym (get_or-eq_default row Null past))
+    ∙ project_next row columns i key found is
+
+pub project_end : (row : List Value) (columns : List ℕ) (i : ℕ) (key : List Value) → length columns ≤ i
+    → key ++ project row (drop i columns) ≡ project row columns → key ≡ project row columns
+project_end row columns i key past = finish (project row) columns i key (project row columns) past refl
+
+-- ---- `has_null`
+
+pub not_null : (v : Value) → v ≢ Null → is_null v ≡ false
+not_null v isnt = by_bool (is_null v) (λ is. absurd (isnt (null v is))) λ fails. fails
+  where
+    null : (v : Value) → is_null v ≡ true → v ≡ Null
+    null v is = grind_qf
+
+pub null_here : (key : List Value) (i : ℕ) → get_elem? key i ≡ some Null
+    → has_null (drop i key) ≡ has_null key → true ≡ has_null key
+null_here key i found = stop has_null key i (has_null key) found refl
+
+pub null_next : (key : List Value) (i : ℕ) {v : Value} → get_elem? key i ≡ some v → is_null v ≡ false
+    → has_null (drop i key) ≡ has_null key → has_null (drop (i + 1) key) ≡ has_null key
+null_next key i found isnt =
+    pass has_null key i (has_null key) found (ap (λ b. b || has_null (drop (i + 1) key)) isnt)
+
+pub null_end : (key : List Value) (i : ℕ) → length key ≤ i → has_null (drop i key) ≡ has_null key
+    → false ≡ has_null key
+null_end key i past = ran has_null key i (has_null key) past refl
+
+-- ---- `key_bytes`: one `false` for each column
+
+abbrev pub rising : List Value → List Bool
+rising key = map (λ _. false) key
+
+pub rising_next : (key : List Value) (i : ℕ) (made : List Bool) → i < length key
+    → made ++ rising (drop i key) ≡ rising key → (made ++ [ false ]) ++ rising (drop (i + 1) key) ≡ rising key
+rising_next key i made inside is =
+    append_assoc made [ false ] (rising (drop (i + 1) key))
+    ∙ ap (λ l. made ++ l) (sym (go key i inside)) ∙ is
+  where
+    go : (key : List Value) (i : ℕ) → i < length key → rising (drop i key) ≡ false ∷ rising (drop (i + 1) key)
+    go [] _ inside = absurd omega
+    go (_ ∷ key) zero _ = refl
+    go (v ∷ key) (suc i) inside =
+        go key i omega ∙ ap (λ n. false ∷ rising (drop n (v ∷ key))) (let same : suc (i + 1) ≡ suc i + 1 = omega in same)
+
+pub rising_end : (key : List Value) (i : ℕ) (made : List Bool) → length key ≤ i
+    → made ++ rising (drop i key) ≡ rising key → made ≡ rising key
+rising_end key i made past = finish rising key i made (rising key) past refl
+
+-- ---- `same_bytes`
+
+pub same_next : (a b : List ℕ) (i : ℕ) {x y : ℕ} → get_elem? a i ≡ some x → get_elem? b i ≡ some y → x ≡ y
+    → take i a ≡ take i b → take (i + 1) a ≡ take (i + 1) b
+same_next a b i {x} {y} at_a at_b same is =
+    take_turn a i at_a ∙ (λ j. is j ++ [ same j ]) ∙ sym (take_turn b i at_b)
+
+pub same_not : (a b : List ℕ) (i : ℕ) {x y : ℕ} → get_elem? a i ≡ some x → get_elem? b i ≡ some y → x ≢ y
+    → (false ≡ true) ↔ (a ≡ b)
+same_not a b i at_a at_b differs =
+    (λ never. absurd cc, λ is. absurd (differs (cc only (at_a, at_b, ap (λ l. get_elem? l i) is))))
+
+pub same_long : (a b : List ℕ) → length a ≢ length b → (false ≡ true) ↔ (a ≡ b)
+same_long a b differs = (λ never. absurd cc, λ is. absurd (differs (ap length is)))
+
+pub same_end : (a b : List ℕ) (i : ℕ) → length a ≡ length b → length a ≤ i → take i a ≡ take i b
+    → (true ≡ true) ↔ (a ≡ b)
+same_end a b i long past is =
+    (λ _. sym (take_of_length-le a past) ∙ is ∙ take_of_length-le b (omega (long, past)), λ _. refl)
+
+-- What a caller gets
+pub same_is : (answer : Bool) (a b : List ℕ) → ((answer ≡ true) ↔ (a ≡ b)) → answer ≡ same_bytes a b
+same_is answer a b is =
+    let known = same_bytes_iff a b in
+    bool_is answer (same_bytes a b) (λ yes. known.1 (is.0 yes), λ yes. is.1 (known.0 yes))
+
+-- ---- `all_under`, in `create_index` and `can_apply`
+
+pub under_next : (count : ℕ) (columns : List ℕ) (i : ℕ) {c : ℕ} → get_elem? columns i ≡ some c → c < count
+    → all_under count (drop i columns) ≡ all_under count columns
+    → all_under count (drop (i + 1) columns) ≡ all_under count columns
+under_next count columns i {c} found less =
+    let is : ltb c count ≡ true = grind only less in
+    pass (all_under count) columns i (all_under count columns) found
+      (ap (λ b. b && all_under count (drop (i + 1) columns)) is)
+
+pub under_not : (count : ℕ) (columns : List ℕ) (i : ℕ) {c : ℕ} → get_elem? columns i ≡ some c → count ≤ c
+    → all_under count (drop i columns) ≡ all_under count columns → false ≡ all_under count columns
+under_not count columns i {c} found more =
+    let isnt : ltb c count ≡ false = grind only more in
+    stop (all_under count) columns i (all_under count columns) found
+      (ap (λ b. b && all_under count (drop (i + 1) columns)) isnt)
+
+pub under_end : (count : ℕ) (columns : List ℕ) (i : ℕ) → length columns ≤ i
+    → all_under count (drop i columns) ≡ all_under count columns → true ≡ all_under count columns
+under_end count columns i past = ran (all_under count) columns i (all_under count columns) past refl
+
+-- ---- `active_at`: the place in what is left, moved by what went before
+
+abbrev pub shifted : ℕ → Option ℕ → Option ℕ
+shifted _ none = none
+shifted n (some i) = some (n + i)
+
+pub active_start : (xid : ℕ) (active : List Active) → shifted 0 (active_at xid active) ≡ active_at xid active
+active_start xid active = go (active_at xid active)
+  where
+    go : (at : Option ℕ) → shifted 0 at ≡ at
+    go none = refl
+    go (some i) = ap some omega
+
+pub active_next : (xid : ℕ) (active : List Active) (i : ℕ) {mine : Active} → get_elem? active i ≡ some mine
+    → mine.xid ≢ xid → shifted i (active_at xid (drop i active)) ≡ active_at xid active
+    → shifted (i + 1) (active_at xid (drop (i + 1) active)) ≡ active_at xid active
+active_next xid active i {mine} found other is =
+    let isnt : eqb mine.xid xid ≡ false = grind only other in
+    let rest = active_at xid (drop (i + 1) active) in
+    sym (ap (λ l. shifted i (active_at xid l)) (turn active i found) ∙ rw isnt (go rest)) ∙ is
+  where
+    go : (at : Option ℕ) → shifted i (elim at [ none ↦ none | some k ↦ some (suc k) ]) ≡ shifted (i + 1) at
+    go none = refl
+    go (some k) = ap some omega
+
+pub active_here : (xid : ℕ) (active : List Active) (i : ℕ) {mine : Active} → get_elem? active i ≡ some mine
+    → mine.xid ≡ xid → shifted i (active_at xid (drop i active)) ≡ active_at xid active
+    → some i ≡ active_at xid active
+active_here xid active i {mine} found same is =
+    let yes : eqb mine.xid xid ≡ true = grind only same in
+    let start : i ≡ i + 0 = omega in
+    ap some start ∙ sym (ap (λ l. shifted i (active_at xid l)) (turn active i found) ∙ rw yes refl) ∙ is
+
+pub active_end : (xid : ℕ) (active : List Active) (i : ℕ) → length active ≤ i
+    → shifted i (active_at xid (drop i active)) ≡ active_at xid active → none ≡ active_at xid active
+active_end xid active i past is =
+    sym (ap (λ l. shifted i (active_at xid l)) (drop_of_length-le active past)) ∙ is
+
+-- ---- `running`
+
+pub running_next : (active : List Active) (i : ℕ) (xids : List ℕ) {mine : Active} → get_elem? active i ≡ some mine
+    → mine.failed ≡ false → xids ++ running (drop i active) ≡ running active
+    → (xids ++ [ mine.xid ]) ++ running (drop (i + 1) active) ≡ running active
+running_next active i xids {mine} found runs =
+    push running active i xids (running active) [ mine.xid ] found (rw runs refl)
+
+pub running_skip : (active : List Active) (i : ℕ) (xids : List ℕ) {mine : Active} → get_elem? active i ≡ some mine
+    → mine.failed ≡ true → xids ++ running (drop i active) ≡ running active
+    → xids ++ running (drop (i + 1) active) ≡ running active
+running_skip active i xids found gone is =
+    ap (λ l. xids ++ l) (sym (ap running (turn active i found) ∙ rw gone refl)) ∙ is
+
+pub running_end : (active : List Active) (i : ℕ) (xids : List ℕ) → length active ≤ i
+    → xids ++ running (drop i active) ≡ running active → xids ≡ running active
+running_end active i xids past = finish running active i xids (running active) past refl
+
+-- ---- `forget_waits`: the waits before `i` stay, and those from it on are still to be read
+
+mod _ (xid : ℕ) (old : List (ℕ × ℕ)) where
+  abbrev pub Forgetting : List (ℕ × ℕ) → ℕ → Type 0
+  Forgetting waits i = (i ≤ length waits) × (take i waits ++ without_waiter xid (drop i waits) ≡ without_waiter xid old)
+
+  mod _ (waits : List (ℕ × ℕ)) (i : ℕ) where
+    pub forget_one : {wait : ℕ × ℕ} → get_elem? waits i ≡ some wait → wait.0 ≡ xid → Forgetting waits i
+        → Forgetting (take i waits ++ drop (i + 1) waits) i
+    forget_one {wait} found its (fits, is) =
+        let yes : eqb wait.0 xid ≡ true = grind only its in
+        let rest = drop (i + 1) waits in
+        ( omega (length-append (take i waits) rest, length-take_of_le i waits fits)
+        , (λ j. cut_front waits rest i fits j ++ without_waiter xid (cut_back waits rest i fits j))
+          ∙ ap (λ l. take i waits ++ l) (sym (ap (without_waiter xid) (turn waits i found) ∙ rw yes refl)) ∙ is)
+
+    pub forget_next : {wait : ℕ × ℕ} → get_elem? waits i ≡ some wait → wait.0 ≢ xid → Forgetting waits i
+        → Forgetting waits (i + 1)
+    forget_next {wait} found other (_, is) =
+        let isnt : eqb wait.0 xid ≡ false = grind only other in
+        ( omega (at_fits waits i found)
+        , ap (λ l. l ++ without_waiter xid (drop (i + 1) waits)) (take_turn waits i found)
+          ∙ append_assoc (take i waits) [ wait ] (without_waiter xid (drop (i + 1) waits))
+          ∙ ap (λ l. take i waits ++ l) (sym (ap (without_waiter xid) (turn waits i found) ∙ rw isnt refl)) ∙ is)
+
+    pub forget_end : length waits ≤ i → Forgetting waits i → waits ≡ without_waiter xid old
+    forget_end past (_, is) =
+        sym (append-nil waits)
+        ∙ sym (λ j. take_of_length-le waits past j ++ without_waiter xid (drop_of_length-le waits past j)) ∙ is

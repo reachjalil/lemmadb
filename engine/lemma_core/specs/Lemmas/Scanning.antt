@@ -1,0 +1,316 @@
+-- An index scan gives what a full scan gives. The claims are at the end.
+pub mod Covering
+pub mod Keeping
+pub mod Matching
+pub mod Reaching
+pub mod Rising
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs use Sorted, has
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use has as has_id, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, index_scan, matching, reader, row_at, rows_found, rows_through, rows_with, scan,
+    scan_keyed, seen_row, seen_rows, snapshot_of, table_at, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Finding use
+    above_through, find_above, ids_with_has, ids_with_rise, not_above, same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
+from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows, equal_rows, matching_equal
+from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
+from Rattle.lemma_core.specs.Sound use AllSorted, AllSound, Reach, Sound
+from Rattle.lemma_core.specs.Table use
+    Covered, RecordsIn, Tree, VersionsIn, has_null, ids_with, key_bytes, key_of, new_table,
+    same_bytes, versions_at
+from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
+  -- What one row gives
+  abbrev given : ℕ → List Version → Rows
+  given id versions =
+      matching columns key (with_id id (row_at versions (seen_version status snap versions)) [])
+
+  abbrev looked_up : List Record → ℕ → List Version
+  looked_up records id = versions_at records (find id (ids records))
+
+  given_first : (id : ℕ) (row : Option (List Value)) (rest : Rows)
+      → matching columns key (with_id id row rest)
+        ≡ matching columns key (with_id id row []) ++ matching columns key rest
+  given_first _ none _ = refl
+  given_first _ (some row) _ =
+      by_bool (same_bytes (key_of columns row) key) (λ is. rw is refl) λ isnt. rw isnt refl
+
+  nothing_there : (found : List ℕ) → rows_found status snap [] columns key found ≡ []
+  nothing_there [] = refl
+  nothing_there (_ ∷ found) = nothing_there found
+
+  look_past : (it : Record) (records : List Record) (id : ℕ)
+      → eqb it.id id ≡ false
+      → looked_up (it ∷ records) id ≡ looked_up records id
+  look_past it records id differs = rw differs (past (find id (ids records)))
+    where
+      past : (at : Option ℕ) → versions_at (it ∷ records) (later at) ≡ versions_at records at
+      past none = refl
+      past (some _) = refl
+
+  found_past : (it : Record) (records : List Record) (found : List ℕ)
+      → AllAbove it.id found
+      → rows_found status snap (it ∷ records) columns key found
+        ≡ rows_found status snap records columns key found
+  found_past _ _ [] _ = refl
+  found_past it records (id ∷ found) above =
+      let differs : eqb it.id id ≡ false = grind only above.0 in
+      rw (look_past it records id differs, found_past it records found above.1) refl
+
+  -- A row that is not found gives nothing.
+  abbrev Complete : List Record → List ℕ → Type 0
+  Complete [] _ = Unit {0}
+  Complete (it ∷ records) found =
+      (has_id it.id found ≡ false → given it.id it.versions ≡ []) × Complete records found
+
+  complete_after : (id : ℕ) (records : List Record) (found : List ℕ)
+      → AllAbove id (ids records)
+      → Complete records (id ∷ found)
+      → Complete records found
+  complete_after _ [] _ _ _ = tt
+  complete_after id (it ∷ records) found above all =
+      (λ absent. all.0 (grind only (above.0, absent)),
+        complete_after id records found above.1 all.1)
+
+  -- Both lists rise, so they are read as in a merge.
+  merged : (records : List Record) (found : List ℕ)
+      → Ascending (ids records)
+      → Ascending found
+      → Complete records found
+      → rows_found status snap records columns key found
+        ≡ matching columns key (seen_rows status snap records)
+  merged [] found _ _ _ = nothing_there found
+  merged (it ∷ records) found rises climbs all =
+      go (λ found. merged records found rises.1) found climbs all
+      ∙ sym (given_first it.id (seen_row status snap it) (seen_rows status snap records))
+    where
+      Rest : List ℕ → Type 0
+      Rest found =
+          rows_found status snap records columns key found
+          ≡ matching columns key (seen_rows status snap records)
+
+      go :
+          ((found : List ℕ) → Ascending found → Complete records found → Rest found)
+          → (found : List ℕ) → Ascending found
+          → Complete (it ∷ records) found
+          → rows_found status snap (it ∷ records) columns key found
+            ≡ given it.id it.versions ++ matching columns key (seen_rows status snap records)
+      go again [] _ all = rw (all.0 refl) (again [] tt all.1)
+      go again (id ∷ found) climbs all =
+          by_bool (ltb id it.id)
+            (λ less.
+              let smaller : id < it.id = grind only less in
+              let before_all : AllAbove id (ids (it ∷ records)) =
+                (smaller, above_through id it.id (ids records) smaller rises.0) in
+              let absent = find_above id (ids (it ∷ records)) before_all in
+              rw absent
+                (go again found climbs.1 (complete_after id (it ∷ records) found before_all all)))
+            λ reached.
+              by_bool (eqb it.id id)
+                (λ is.
+                  let same : id ≡ it.id = grind only is in
+                  let above : AllAbove it.id found = subst (λ i. AllAbove i found) same climbs.0 in
+                  let left = subst (λ i. Complete records (i ∷ found)) same all.1 in
+                  rw is (
+                    rw same (
+                      ap (λ l. given it.id it.versions ++ l)
+                        (found_past it records found above
+                          ∙ again found climbs.1
+                              (complete_after it.id records found rises.0 left)))))
+                λ differs.
+                  let more : it.id < id = grind only (reached, differs) in
+                  let after : AllAbove it.id (id ∷ found) =
+                    (more, above_through it.id id found more climbs.0) in
+                  rw (all.0 (not_above it.id (id ∷ found) after))
+                    (found_past it records (id ∷ found) after ∙ again (id ∷ found) climbs all.1)
+
+  -- A version that the scan shows is one of the row's, so the index has its key.
+  unseen : (tree : Tree) (id : ℕ) (versions : List Version)
+      → VersionsIn columns tree id versions
+      → has (key, id) tree ≡ false
+      → given id versions ≡ []
+  unseen _ _ [] _ _ = refl
+  unseen tree id (version ∷ rest) covered absent =
+      split (seen_version status snap rest) (visible status snap version.xmin version.xmax)
+        (unseen tree id rest covered.1 absent)
+    where
+      split : (after : Option ℕ) (here : Bool)
+          → matching columns key (with_id id (row_at rest after) []) ≡ []
+          → matching columns key (with_id id (row_at (version ∷ rest) (newest here after)) []) ≡ []
+      split none false _ = refl
+      split none true _ =
+          by_bool (same_bytes (key_of columns version.row) key)
+            (λ is.
+              let there = ap (λ k. has (k, id) tree) (sym ((same_bytes_iff _ key).0 is)) in
+              absurd (cc only (there, covered.0, absent)))
+            λ isnt. rw isnt refl
+      split (some i) _ is = is
+
+  complete : (tree : Tree) (records : List Record)
+      → RecordsIn columns tree records
+      → Complete records (ids_with tree key)
+  complete _ [] _ = tt
+  complete tree (it ∷ records) covered =
+      (λ absent.
+          unseen tree it.id it.versions covered.0 (sym (ids_with_has tree key it.id) ∙ absent),
+        complete tree records covered.1)
+
+at_index : (records : List Record) (indexes : List Keyed) (i : ℕ) (keyed : Keyed)
+    → AllSorted indexes
+    → Covered records indexes
+    → get_elem? indexes i ≡ some keyed
+    → Sorted keyed.tree × RecordsIn keyed.columns keyed.tree records
+at_index records [] _ _ _ _ found = absurd cc
+at_index records (first ∷ _) zero keyed sorted covered found =
+    let same : first ≡ keyed = cc only found in
+    subst (λ (it : Keyed). Sorted it.tree × RecordsIn it.columns it.tree records) same
+      (sorted.0, covered.0)
+at_index records (_ ∷ indexes) (suc i) keyed sorted covered found =
+    at_index records indexes i keyed sorted.1 covered.1 found
+
+-- Looking through the index, and at every row again, gives the rows that a full scan filters out.
+pub rows_through_is : (table : Table)
+    → Sound table
+    → (i : ℕ) (keyed : Keyed) → get_elem? table.indexes i ≡ some keyed
+    → (status : List ℕ) (snap : Snapshot) (key : List Value)
+    → rows_through status snap table keyed key ≡ rows_with status snap table keyed key
+rows_through_is table sound i keyed found status snap key =
+    let (sorted, covered) =
+      at_index table.records table.indexes i keyed sound.sorted sound.covered found in
+    ap (cond (has_null key) []) (
+      merged status snap keyed.columns (key_bytes key) table.records
+        (ids_with keyed.tree (key_bytes key)) sound.ascending
+        (ids_with_rise keyed.tree (key_bytes key) sorted)
+        (complete status snap keyed.columns (key_bytes key) keyed.tree table.records covered))
+
+-- ---- What the code computes: `index_scan`, with the rows looked up through the index
+
+abbrev pub found_keyed : Option Keyed → (key : List Value) (at table : ℕ) → Db → Option Rows
+found_keyed none _ _ _ _ = none
+found_keyed (some keyed) key at table db =
+    cond (eqb (length keyed.columns) (length key))
+      (some (rows_through db.status (snapshot_of at db) (table_at table db) keyed key)) none
+
+abbrev pub index_found : (xid table index : ℕ) (key : List Value) → Db → Option Rows
+index_found xid table index key db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ found_keyed (get_elem? (table_at table db).indexes index) key at table db
+]
+
+table_sound :
+    (i : ℕ) (tables : List Table) → AllSound tables → Sound (get_or tables i (new_table 0))
+table_sound _ [] _ = new_sound 0
+table_sound zero (_ ∷ _) sound = sound.0
+table_sound (suc i) (_ ∷ tables) sound = table_sound i tables sound.1
+
+pub index_found_is : (xid table index : ℕ) (key : List Value) (db : Db)
+    → Reach db
+    → index_found xid table index key db ≡ index_scan xid table index key db
+index_found_is xid table index key db reached = by_reader (reader xid table db)
+  where
+    sound : Sound (table_at table db)
+    sound = table_sound table db.tables (reach_sound db reached)
+
+    by_index : (at : ℕ) (it : Option Keyed)
+        → get_elem? (table_at table db).indexes index ≡ it
+        → found_keyed it key at table db ≡ scan_keyed it key at table db
+    by_index _ none _ = refl
+    by_index at (some keyed) is =
+        ap (λ rows. cond (eqb (length keyed.columns) (length key)) (some rows) none)
+          (rows_through_is (table_at table db) sound index keyed is db.status (snapshot_of at db)
+            key)
+
+    by_reader : (at : Option ℕ)
+        → (elim at [
+          | none ↦ none
+          | some at ↦ found_keyed (get_elem? (table_at table db).indexes index) key at table db
+        ])
+          ≡ (elim at [
+            | none ↦ none
+            | some at ↦ scan_keyed (get_elem? (table_at table db).indexes index) key at table db
+          ])
+    by_reader none = refl
+    by_reader (some at) = by_index at (get_elem? (table_at table db).indexes index) refl
+
+-- ---- An index scan and a full scan of the same transaction
+
+pub record Answers (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows) : Type 0 where
+  pub all : Rows
+  pub scanned : scan xid table db ≡ some all
+  pub keyed : Keyed
+  pub indexed : get_elem? (table_at table db).indexes index ≡ some keyed
+  pub as_long : length keyed.columns ≡ length key
+  pub filtered : rows ≡ cond (has_null key) [] (matching keyed.columns (key_bytes key) all)
+
+pub index_scan_answers : (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)
+    → index_scan xid table index key db ≡ some rows
+    → Answers xid table index key db rows
+index_scan_answers xid table index key db rows found = by_reader (reader xid table db) refl found
+  where
+    indexes : List Keyed
+    indexes = (table_at table db).indexes
+
+    seen : ℕ → Rows
+    seen at = seen_rows db.status (snapshot_of at db) (table_at table db).records
+
+    shown : Option ℕ → Option Rows
+    shown it = elim it [ none ↦ none | some at ↦ some (seen at) ]
+
+    by_index : (at : ℕ) (it : Option Keyed)
+        → reader xid table db ≡ some at
+        → get_elem? indexes index ≡ it
+        → scan_keyed it key at table db ≡ some rows
+        → Answers xid table index key db rows
+    by_index _ none _ _ found = absurd cc
+    by_index at (some keyed) reads is found =
+        by_bool (eqb (length keyed.columns) (length key))
+          (λ long. record {
+            all = seen at;
+            scanned = ap shown reads;
+            keyed = keyed;
+            indexed = is;
+            as_long = grind only long;
+            filtered = sym (cc only (rw long at found));
+          })
+          λ isnt. absurd (cc only (rw isnt at found))
+
+    by_reader : (it : Option ℕ)
+        → reader xid table db ≡ it
+        → elim it [ none ↦ none | some at ↦ scan_keyed (get_elem? indexes index) key at table db ]
+          ≡ some rows
+        → Answers xid table index key db rows
+    by_reader none _ found = absurd cc
+    by_reader (some at) reads found = by_index at (get_elem? indexes index) reads refl found
+
+-- An answer that the code finds through the index is what the full scan shows, less what doesn't match.
+pub index_scan_complete : (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)
+    → Reach db
+    → index_found xid table index key db ≡ some rows
+    → Answers xid table index key db rows
+index_scan_complete xid table index key db rows reached found =
+    index_scan_answers xid table index key db rows
+      (sym (index_found_is xid table index key db reached) ∙ found)
+
+-- In terms of values: SQL's `=` on every column, for a key with no NULL
+pub answers_equal :
+    (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)
+    (it : Answers xid table index key db rows)
+    → has_null key ≡ false
+    → AreValues key
+    → AreRows it.all
+    → rows ≡ equal_rows it.keyed.columns key it.all
+answers_equal xid table index key db rows it no_null good ok =
+    it.filtered ∙ rw no_null (matching_equal it.keyed.columns key it.all it.as_long good ok)

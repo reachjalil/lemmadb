@@ -1,0 +1,19 @@
+diff --git a/antt/crates/antt-elab/src/artifact.rs b/antt/crates/antt-elab/src/artifact.rs
+index 49c11bc7..63da8d13 100644
+--- a/antt/crates/antt-elab/src/artifact.rs
++++ b/antt/crates/antt-elab/src/artifact.rs
+@@ -453,6 +453,14 @@ fn build_stamp() -> &'static (String, Option<String>) {
+ /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
+ /// there is none to read, and what to do about it.
+ fn linker_build_id() -> Result<String, String> {
++    // Local change for macOS, which has no /proc. It only names the cache's folder.
++    #[cfg(target_os = "macos")]
++    {
++        use std::os::unix::fs::MetadataExt;
++        let path = std::env::current_exe().map_err(|e| e.to_string())?;
++        let about = std::fs::metadata(&path).map_err(|e| e.to_string())?;
++        return Ok(format!("mac-{:x}-{:x}-{:x}-{:x}", about.len(), about.mtime(), about.mtime_nsec(), about.ino()));
++    }
+     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
+         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
+     })?;

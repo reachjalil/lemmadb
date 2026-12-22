@@ -1,0 +1,233 @@
+-- Recovery gives back exactly the committed rows, and a crash loses at most the commit that was
+-- being written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_wal.specs use HEADER, frame, frames, inside, recover as recovered_frames
+from Rattle.lemma_wal.specs.Lemmas.Framing use length-frame
+from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, inside_is, torn
+from Rattle.lemma_core.specs.Engine use commit, empty, fresh, recover, replay
+from Rattle.lemma_core.specs.Lemmas.Isolation use Call, Calls, and_call, nothing as no_call
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use After, Grew, Truth, by_call, by_one, commit_after, reach_good, reach_truth, still
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use same_view
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use shown
+from Rattle.lemma_core.specs.Lemmas.Replay use Kept, Replayed, Room, kept, more, nothing, one_more, recover_cut, recover_log, replays, with_frame
+from Rattle.lemma_core.specs.Table use apply_all
+from Rattle.lemma_core.specs.Lemmas.Running use recovers_running, Running
+from Rattle.lemma_core.specs.Sound use Fits, Reach, commits, committed, recovers, start
+from Rattle.lemma_core.types use Db
+from native.Bool use leb, leb-eq-true_iff
+from native.List use length, length-append, take, take-append, take-nil, take_left, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. The whole log
+
+mod _ (db : Db) (reach : Reach db) where
+  pub mirror : Mirror db.tables db.status db.log db.frames
+  mirror = (reach_truth db reach).mirror
+
+  copy_holds : Kept mirror.payloads mirror.copy
+  copy_holds = kept mirror.payloads mirror.copy mirror.replayed
+
+  pub recover_is_copy : recover db.log ≡ (mirror.copy, length db.log)
+  recover_is_copy = subst (λ log. recover log ≡ (mirror.copy, length log)) mirror.log_is
+      (recover_log mirror.payloads mirror.copy mirror.replayed)
+
+  copy_view : committed mirror.copy ≡ committed db
+  copy_view = same_view mirror.copy db copy_running (reach_truth db reach).running copy_holds.good (reach_good db reach) mirror.alike
+      λ t id. ap (λ status. shown (state status) mirror.copy.tables t id) copy_holds.status ∙ mirror.rows t id
+    where
+      copy_running : Running mirror.copy.status mirror.copy.active
+      copy_running = subst (λ status. Running status mirror.copy.active) (sym copy_holds.status)
+          (subst (Running [ 2, 1 ]) (sym copy_holds.active) recovers_running)
+
+  log_is_frames : db.log ≡ frames 1 mirror.payloads
+  log_is_frames = sym mirror.log_is ∙ copy_holds.log
+
+  pub durable : committed (recover db.log).0 ≡ committed db
+  durable = ap (λ (it : Db × ℕ). committed it.0) recover_is_copy ∙ copy_view
+
+  -- Its log is what it was, too, so nothing is lost for the next time.
+  pub same_log : (recover db.log).0.log ≡ db.log
+  same_log = ap (λ (it : Db × ℕ). it.0.log) recover_is_copy ∙ mirror.log_is
+
+  -- ---- 2. A log that ends in part of a frame
+
+  inside_whole : (n lsn : ℕ) (ps : List (List ℕ)) (payload : List ℕ) → length (frames lsn ps) ≤ n
+      → n < length (frames lsn ps) + (HEADER + length payload) → inside n (ps ++ [ payload ]) ≡ ps
+  inside_whole n lsn [] payload _ less =
+      let isnt : leb (HEADER + length payload) n ≡ false = grind only less in rw isnt refl
+  inside_whole n lsn (p ∷ ps) payload room less =
+      let size = length-append (frame lsn p) (frames (suc lsn) ps) in
+      let one = length-frame lsn p in
+      let is : leb (HEADER + length p) n ≡ true =
+        (leb-eq-true_iff (HEADER + length p) n).1 (omega only (room, size, one)) in
+      rw is (ap (λ rest. p ∷ rest) (inside_whole (n - (HEADER + length p)) (suc lsn) ps payload
+        (omega only (room, size, one)) (omega only (room, less, size, one))))
+
+  pub part : (payload : List ℕ) → Room payload db → (n : ℕ) → length db.log ≤ n
+      → n < length (db.log ++ frame (suc db.frames) payload)
+      → (recover (take n (db.log ++ frame (suc db.frames) payload))).0 ≡ mirror.copy
+  part payload room n past short =
+      let ps = mirror.payloads in
+      let whole : db.log ++ frame (suc db.frames) payload ≡ frames 1 (ps ++ [ payload ]) =
+        ap₂ (λ log n. log ++ frame (suc n) payload) log_is_frames (sym mirror.frames_is ∙ copy_holds.count) ∙ one_more ps payload in
+      let last_part : inside n (ps ++ [ payload ]) ≡ ps =
+        inside_whole n 1 ps payload (omega only (past, ap (λ l. length l) log_is_frames))
+          (omega only (short, ap (λ l. length l) log_is_frames, length-append db.log (frame (suc db.frames) payload),
+            length-frame (suc db.frames) payload)) in
+      ap (λ log. replay (recovered_frames (take n log)).0 fresh) whole
+      ∙ ap (λ found. replay found.0 fresh) (torn n (ps ++ [ payload ]) (fits-append ps [ payload ] copy_holds.fits (room.1, tt)))
+      ∙ ap (λ ps. replay ps fresh) last_part ∙ replays ps mirror.copy mirror.replayed
+
+  pub torn_view : (payload : List ℕ) → Room payload db → (n : ℕ) → length db.log ≤ n
+      → n < length (db.log ++ frame (suc db.frames) payload)
+      → (committed (recover (take n (db.log ++ frame (suc db.frames) payload))).0 ≡ committed db)
+        × ((recover (take n (db.log ++ frame (suc db.frames) payload))).0.log ≡ db.log)
+  torn_view payload room n past short =
+      let is = part payload room n past short in (ap committed is ∙ copy_view, ap (λ (db : Db). db.log) is ∙ mirror.log_is)
+
+-- A commit that writes nothing changes nothing that others see.
+pub unwritten : (xid : ℕ) (db : Db) → Reach db → Fits xid → (commit xid db).0.log ≡ db.log
+    → committed (commit xid db).0 ≡ committed db
+unwritten xid db reach fits same =
+    sym (durable (commit xid db).0 (commits xid fits reach)) ∙ ap (λ log. committed (recover log).0) same ∙ durable db reach
+
+-- If COMMIT wrote a frame, a crash before the last byte of it leaves what was committed before, and
+-- the whole frame leaves what is committed after.
+pub crash : (xid : ℕ) (db : Db) → Reach db → Fits xid → (written : List ℕ) → written ≢ []
+    → (commit xid db).0.log ≡ db.log ++ written
+    → ((front back : List ℕ) → written ≡ front ++ back → back ≢ [] → committed (recover (db.log ++ front)).0 ≡ committed db)
+      × (committed (recover (db.log ++ written)).0 ≡ committed (commit xid db).0)
+crash xid db reach fits written some_ is =
+    (go (commit_after xid db (reach_truth db reach)).1,
+      ap (λ log. committed (recover log).0) (sym is) ∙ durable (commit xid db).0 (commits xid fits reach))
+  where
+    nonempty : (l : List ℕ) → l ≢ [] → 0 < length l
+    nonempty [] some_ = absurd (some_ refl)
+    nonempty (_ ∷ _) _ = omega
+    go : Grew db (commit xid db).0
+        → (front back : List ℕ) → written ≡ front ++ back → back ≢ [] → committed (recover (db.log ++ front)).0 ≡ committed db
+    go (still same) front back _ _ = absurd (omega only (ap (λ l. length l) (sym is ∙ same), length-append db.log written, nonempty written some_))
+    go (by_one payload room same) front back parts rest =
+        let log : db.log ++ frame (suc db.frames) payload ≡ (db.log ++ front) ++ back =
+          sym same ∙ is ∙ ap (λ l. db.log ++ l) parts ∙ sym (append_assoc db.log front back) in
+        let n = length (db.log ++ front) in
+        let cut : take n (db.log ++ frame (suc db.frames) payload) ≡ db.log ++ front =
+          ap (take n) log ∙ take_left (db.log ++ front) back in
+        ap (λ log. committed (recover log).0) (sym cut)
+        ∙ (torn_view db reach payload room n (omega only (length-append db.log front))
+          (omega only (ap (λ l. length l) log, length-append (db.log ++ front) back, nonempty back rest))).0
+
+-- ---- 3. A log cut at any byte
+
+-- `db` was `was` some calls ago. A database that recovery gave was, before that, what the first
+-- part of its log gives.
+pub data Came : (was db : Db) → Type 0 where
+  by_calls : {was db : Db} → Calls (λ _ _ _. Unit {0}) was db → Came was db
+  by_recovery : (bytes : List ℕ) (n : ℕ) {db : Db} → Calls (λ _ _ _. Unit {0}) (recover bytes).0 db
+      → Came (recover (take n (recover bytes).0.log)).0 db
+
+pub record CutAt (n : ℕ) (db : Db) : Type 0 where
+  pub was : Db
+  pub reached : Reach was
+  pub came : Came was db
+  pub log : (recover (take n db.log)).0.log ≡ was.log
+  pub view : committed (recover (take n db.log)).0 ≡ committed was
+
+came_on : (was db after : Db) → Came was db → Call db after → Came was after
+came_on _ db after (by_calls calls) call = by_calls (and_call calls call tt)
+came_on _ db after (by_recovery bytes n calls) call = by_recovery bytes n (and_call calls call tt)
+
+uncut : (n : ℕ) (db : Db) → Reach db → length db.log ≤ n → CutAt n db
+uncut n db reach past =
+    let all : take n db.log ≡ db.log = take_of_length-le db.log past in
+    record {
+      was = db; reached = reach; came = by_calls no_call;
+      log = ap (λ log. (recover log).0.log) all ∙ same_log db reach;
+      view = ap (λ log. committed (recover log).0) all ∙ durable db reach;
+    }
+
+-- Whatever byte the log ends at, recovery gives what was committed at some time before.
+pub cut : (n : ℕ) (db : Db) → Reach db → CutAt n db
+cut n = by_call (CutAt n) (uncut n empty start omega)
+    (λ bytes. record {
+      was = (recover (take n (recover bytes).0.log)).0; reached = recovers (take n (recover bytes).0.log);
+      came = by_recovery bytes n no_call; log = refl; view = refl;
+    })
+    λ db after reach reach_after call does past. by_bool (leb (length after.log) n)
+      (λ is. uncut n after reach_after ((leb-eq-true_iff (length after.log) n).0 is))
+      (λ isnt. go db after reach call past (does (reach_truth db reach)).1 (grind only isnt))
+  where
+    go : (db after : Db) → Reach db → Call db after → CutAt n db → Grew db after → n < length after.log → CutAt n after
+    go db after reach call past (still same) short = record {
+      was = past.was; reached = past.reached; came = came_on past.was db after past.came call;
+      log = ap (λ log. (recover (take n log)).0.log) same ∙ past.log;
+      view = ap (λ log. committed (recover (take n log)).0) same ∙ past.view;
+    }
+    go db after reach call past (by_one payload room same) short = by_bool (leb (length db.log) n)
+        (λ is.
+          let views = torn_view db reach payload room n ((leb-eq-true_iff (length db.log) n).0 is)
+                (omega only (short, ap (λ l. length l) same)) in
+          record {
+            was = db; reached = reach; came = by_calls (and_call no_call call tt);
+            log = ap (λ log. (recover (take n log)).0.log) same ∙ views.1;
+            view = ap (λ log. committed (recover (take n log)).0) same ∙ views.0;
+          })
+        (λ isnt.
+          let first : take n after.log ≡ take n db.log =
+            ap (take n) same ∙ take-append n db.log (frame (suc db.frames) payload)
+            ∙ ap (λ m. take n db.log ++ take m (frame (suc db.frames) payload)) {x = n - length db.log} {y = 0}
+                (omega only (small n (length db.log) isnt))
+            ∙ append-nil (take n db.log) in
+          record {
+            was = past.was; reached = past.reached; came = came_on past.was db after past.came call;
+            log = ap (λ log. (recover log).0.log) first ∙ past.log;
+            view = ap (λ log. committed (recover log).0) first ∙ past.view;
+          })
+      where
+        small : (n m : ℕ) → leb m n ≡ false → n < m
+        small n m isnt = grind only isnt
+
+-- And those are the frames that are whole. `inside` is the first payloads whose frames fit.
+first_frames : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (k : ℕ) → (was : Db) × Replayed (take k ps) was
+first_frames _ _ nothing k = (fresh, subst (λ ps. Replayed ps fresh) (sym (take-nil k)) nothing)
+first_frames _ _ (more {ps} {db} payload ops can before) k = by_bool (leb (suc (length ps)) k)
+    (λ is.
+      let all : take k (ps ++ [ payload ]) ≡ ps ++ [ payload ] = take_of_length-le (ps ++ [ payload ])
+            (omega only ((leb-eq-true_iff (suc (length ps)) k).0 is, length-append ps [ payload ])) in
+      let now = with_frame (apply_all ops db.tables) payload db in
+      (now, subst (λ ps. Replayed ps now) (sym all) (more payload ops can before)))
+    (λ isnt.
+      let fewer : take k (ps ++ [ payload ]) ≡ take k ps =
+        take-append k ps [ payload ]
+        ∙ ap (λ m. take k ps ++ take m [ payload ]) {x = k - length ps} {y = 0} (omega only (small k (length ps) isnt))
+        ∙ append-nil (take k ps) in
+      let was = first_frames ps db before k in
+      (was.0, subst (λ ps. Replayed ps was.0) (sym fewer) was.1))
+  where
+    small : (k m : ℕ) → leb (suc m) k ≡ false → k ≤ m
+    small k m isnt = grind only isnt
+
+pub cut_keeps : (db : Db) → Reach db
+    → (payloads : List (List ℕ)) × (db.log ≡ frames 1 payloads)
+      × ((n : ℕ) → (recover (take n db.log)).0.log ≡ frames 1 (inside n payloads))
+cut_keeps db reach = (ps, log_is_frames db reach, λ n.
+    let split = inside_is 1 n ps in
+    let k = length (inside n ps) in
+    let first : take k ps ≡ inside n ps = ap (take k) split.1 ∙ take_left (inside n ps) split.0 in
+    let was = first_frames ps it.copy it.replayed k in
+    ap (λ log. (recover (take n log)).0.log) (sym it.log_is)
+    ∙ ap (λ (db : Db). db.log) (recover_cut ps it.copy it.replayed n
+      ∙ ap (λ ps. replay ps fresh) (sym first) ∙ replays (take k ps) was.0 was.1)
+    ∙ (kept (take k ps) was.0 was.1).log ∙ ap (frames 1) first)
+  where
+    it : Mirror db.tables db.status db.log db.frames
+    it = mirror db reach
+    ps : List (List ℕ)
+    ps = it.payloads

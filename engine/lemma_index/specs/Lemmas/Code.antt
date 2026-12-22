@@ -1,0 +1,532 @@
+-- The same facts for lists of entries, as the code's goals have them: an index gives
+-- `get_elem? xs i ≡ some v`, and `Vec` says `take` and `drop` at `i` and `i + 1`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use
+    Each, Pair, Paged, Sized, Sorted, ahead, before, cmp, cmp_bytes, cmp_nat, contents, cut, first, flat, has, has_at, home, left_from,
+    page_at, pair, pairs, point, put, range, rank, spliced, split_at, starts_by, sum, under, view, walk
+from Rattle.lemma_index.specs.Lemmas.Order use bytes_answers, cmp_answers, cmp_flip, cmp_is, flip
+from Rattle.lemma_index.specs.Lemmas.Paging use
+    add, add_flat, add_sized, added, cut_home, has_home, page_falls, pages_fall, put_home, remove,
+    remove_flat, remove_sized, removed, sorted_at, without
+from Rattle.lemma_index.specs.Lemmas.Ranging use
+    ahead_end, ahead_full, ahead_next, ahead_past, left_end, left_next, range_from_home
+from Rattle.lemma_index.specs.Lemmas.Searching use fails_after, passes_before, point_bound
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, cut_absent, cut_length, cut_sorted, put_length, put_present, put_sorted
+from Rattle.lemma_index.types use Entry, PAGE
+from native.Bool use eqb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-drop, length-map, map-drop, map-set, map-take, set, take
+from std.Bool use false, not, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A B : Type 0} (f : A → B) where
+  map_at : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → get_elem? (map f l) i ≡ some (f x)
+  map_at [] _ found = absurd (grind only found)
+  map_at (_ ∷ _) zero found = ap (λ it. map_some it) found
+    where
+      map_some : Option A → Option B
+      map_some none = none
+      map_some (some x) = some (f x)
+  map_at (_ ∷ l) (suc i) found = map_at l i found
+
+  map_added : (l : List A) (i : ℕ) (x : A)
+      → map f (take i l ++ (x ∷ drop i l)) ≡ take i (map f l) ++ (f x ∷ drop i (map f l))
+  map_added l zero x = refl
+  map_added [] (suc i) x = refl
+  map_added (y ∷ l) (suc i) x = ap (λ r. f y ∷ r) (map_added l i x)
+
+  map_removed : (l : List A) (i : ℕ)
+      → map f (take i l ++ drop (suc i) l) ≡ take i (map f l) ++ drop (suc i) (map f l)
+  map_removed [] zero = refl
+  map_removed (_ ∷ _) zero = refl
+  map_removed [] (suc i) = refl
+  map_removed (y ∷ l) (suc i) = ap (λ r. f y ∷ r) (map_removed l i)
+
+pub page_is : (pages : List (List Entry)) (p : ℕ) {page : List Entry} → get_elem? pages p ≡ some page
+    → page_at (view pages) p ≡ pairs page
+page_is [] _ found = absurd (grind only found)
+page_is (_ ∷ _) zero found = ap pairs (cc only found)
+page_is (_ ∷ pages) (suc p) found = page_is pages p found
+
+view_long : (pages : List (List Entry)) → length (view pages) ≡ length pages
+view_long pages = length-map pages pairs
+
+pub page_sorted : (pages : List (List Entry)) (p : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → Sorted (contents pages) → Sorted (pairs page)
+page_sorted pages p found short sorted =
+    subst Sorted (page_is pages p found)
+      (sorted_at (view pages) p (omega only (short, view_long pages)) sorted)
+
+pub page_some : (pages : List (List Entry)) (p : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page → Paged pages → (0 < length page) × (length page ≤ PAGE)
+page_some [] _ found _ = absurd (grind only found)
+page_some (first ∷ _) zero {page} found paged =
+    let same_page : first ≡ page = cc only found in
+    subst (λ page. (0 < length page) × (length page ≤ PAGE)) same_page
+      (omega only (paged.0.0, length-map first pair), omega only (paged.0.1, length-map first pair))
+page_some (_ ∷ pages) (suc p) found paged = page_some pages p found paged.1
+
+-- ---- `compare_entry` and the tests of both searches
+
+pub has_at_is : (x : Pair) (page : List Entry) (i : ℕ) {e : Entry} → get_elem? page i ≡ some e
+    → has_at x (pairs page) i ≡ eqb (cmp (pair e) x) 1
+has_at_is _ [] _ found = absurd (grind only found)
+has_at_is x (y ∷ _) zero {e} found =
+    let same_entry : y ≡ e = cc only found in
+    ap (λ y. eqb (cmp x (pair y)) 1) same_entry ∙ turned (cmp (pair e) x) (cmp_flip (pair e) x)
+  where
+    turned : (n : ℕ) → cmp x (pair e) ≡ flip n → eqb (cmp x (pair e)) 1 ≡ eqb n 1
+    turned zero is = rw is refl
+    turned (suc zero) is = rw is refl
+    turned (suc (suc n)) is = rw is grind
+has_at_is x (_ ∷ page) (suc i) found = has_at_is x page i found
+
+pub has_at_none : (x : Pair) (page : List Entry) (i : ℕ) → length page ≤ i
+    → has_at x (pairs page) i ≡ false
+has_at_none _ [] _ _ = refl
+has_at_none _ (_ ∷ _) zero past = absurd (omega only past)
+has_at_none x (_ ∷ page) (suc i) past = has_at_none x page i (omega only past)
+
+-- The loop of `find_in_page` keeps `low ≤ rank ≤ high`.
+pub in_page_low : (x : Pair) (page : List Entry) (i : ℕ) {e : Entry} → Sorted (pairs page)
+    → get_elem? page i ≡ some e → cmp (pair e) x ≡ 0 → i < rank x (pairs page)
+in_page_low x page i sorted found is =
+    passes_before (λ y. before y x) (pairs page) i (page_falls x (pairs page) sorted)
+      (map_at pair page i found) (rw is refl)
+
+pub in_page_high : (x : Pair) (page : List Entry) (i : ℕ) {e : Entry}
+    → get_elem? page i ≡ some e → cmp (pair e) x ≢ 0 → rank x (pairs page) ≤ i
+in_page_high x page i {e} found isnt =
+    fails_after (λ y. before y x) (pairs page) i (map_at pair page i found)
+      (by_bool (before (pair e) x) (λ is. absurd (isnt (grind only is))) (λ fails. fails))
+
+pub rank_bound : (x : Pair) (page : List Entry) → rank x (pairs page) ≤ length page
+rank_bound x page =
+    omega only (point_bound (λ y. before y x) (pairs page), length-map page pair)
+
+starts_is : (x : Pair) (page : List Entry) {e : Entry} → get_elem? page 0 ≡ some e
+    → starts_by x (pairs page) ≡ not (eqb (cmp (pair e) x) 2)
+starts_is _ [] found = absurd (grind only found)
+starts_is x (y ∷ _) {e} found =
+    let same_entry : y ≡ e = cc only found in
+    ap (λ y. not (before x (pair y))) same_entry ∙ turned (cmp (pair e) x) (cmp_flip (pair e) x) (cmp_answers (pair e) x)
+  where
+    turned : (n : ℕ) → cmp x (pair e) ≡ flip n → n < 3 → not (eqb (cmp x (pair e)) 0) ≡ not (eqb n 2)
+    turned zero is _ = rw is refl
+    turned (suc zero) is _ = rw is refl
+    turned (suc (suc n)) is small = let two : suc (suc n) ≡ 2 = omega only small in rw (is, two) refl
+
+-- The loop of `find_page` keeps `low ≤ point ≤ high`.
+pub in_pages_low : (x : Pair) (pages : List (List Entry)) (p : ℕ) {page : List Entry} {e : Entry}
+    → Paged pages → Sorted (contents pages)
+    → get_elem? pages p ≡ some page → get_elem? page 0 ≡ some e → cmp (pair e) x ≢ 2
+    → p < point (starts_by x) (view pages)
+in_pages_low x pages p {page} {e} paged sorted found head isnt =
+    passes_before (starts_by x) (view pages) p (pages_fall x PAGE (view pages) paged sorted)
+      (map_at pairs pages p found)
+      (starts_is x page head
+        ∙ by_bool (eqb (cmp (pair e) x) 2) (λ is. absurd (isnt (grind only is))) λ fails. rw fails refl)
+
+pub in_pages_high : (x : Pair) (pages : List (List Entry)) (p : ℕ) {page : List Entry} {e : Entry}
+    → get_elem? pages p ≡ some page → get_elem? page 0 ≡ some e → cmp (pair e) x ≡ 2
+    → point (starts_by x) (view pages) ≤ p
+in_pages_high x pages p {page} found head is =
+    fails_after (starts_by x) (view pages) p (map_at pairs pages p found)
+      (starts_is x page head ∙ rw is refl)
+
+pub pages_bound : (x : Pair) (pages : List (List Entry))
+    → point (starts_by x) (view pages) ≤ length pages
+pages_bound x pages = omega only (point_bound (starts_by x) (view pages), view_long pages)
+
+-- ---- `compare_bytes`
+
+turn_at : (s t : List ℕ) (i : ℕ) {a b : ℕ} → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → cmp_bytes (drop i s) (drop i t) ≡ first (cmp_nat a b) (cmp_bytes (drop (suc i) s) (drop (suc i) t))
+turn_at [] _ _ found _ = absurd (grind only found)
+turn_at (_ ∷ _) [] _ _ found = absurd (grind only found)
+turn_at (a' ∷ s) (b' ∷ t) zero {a} {b} p q =
+    let left : a' ≡ a = cc only p in
+    let right : b' ≡ b = cc only q in
+    λ i. first (cmp_nat (left i) (right i)) (cmp_bytes s t)
+turn_at (_ ∷ s) (_ ∷ t) (suc i) p q = turn_at s t i p q
+
+next_is : (i : ℕ) → suc i ≡ i + 1
+next_is i = omega
+
+pub bytes_turn : (s t : List ℕ) (i : ℕ) {a b : ℕ} → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → cmp_bytes (drop i s) (drop i t) ≡ first (cmp_nat a b) (cmp_bytes (drop (i + 1) s) (drop (i + 1) t))
+bytes_turn s t i {a} {b} p q =
+    turn_at s t i p q ∙ ap (λ n. first (cmp_nat a b) (cmp_bytes (drop n s) (drop n t))) (next_is i)
+
+pub bytes_less : (s t : List ℕ) (i : ℕ) {a b : ℕ} → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → a < b → cmp_bytes (drop i s) (drop i t) ≡ 0
+bytes_less s t i {a} {b} p q less =
+    let is : cmp_nat a b ≡ 0 = grind only less in
+    bytes_turn s t i p q ∙ ap (λ n. first n (cmp_bytes (drop (i + 1) s) (drop (i + 1) t))) is
+
+pub bytes_more : (s t : List ℕ) (i : ℕ) {a b : ℕ} → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → b < a → cmp_bytes (drop i s) (drop i t) ≡ 2
+bytes_more s t i {a} {b} p q more =
+    let is : cmp_nat a b ≡ 2 = grind only more in
+    bytes_turn s t i p q ∙ ap (λ n. first n (cmp_bytes (drop (i + 1) s) (drop (i + 1) t))) is
+
+pub bytes_next : (s t : List ℕ) (i : ℕ) {a b : ℕ} → get_elem? s i ≡ some a → get_elem? t i ≡ some b
+    → ¬ (a < b) → ¬ (b < a)
+    → cmp_bytes (drop (i + 1) s) (drop (i + 1) t) ≡ cmp_bytes (drop i s) (drop i t)
+bytes_next s t i {a} {b} p q not_less not_more =
+    let tie : cmp_nat a b ≡ 1 = grind only (not_less, not_more) in
+    sym (bytes_turn s t i p q ∙ ap (λ n. first n (cmp_bytes (drop (i + 1) s) (drop (i + 1) t))) tie)
+
+short_less : (l : List ℕ) → 0 < length l → cmp_bytes [] l ≡ 0
+short_less [] more = absurd (omega only more)
+short_less (_ ∷ _) _ = refl
+
+long_more : (l : List ℕ) → 0 < length l → cmp_bytes l [] ≡ 2
+long_more [] more = absurd (omega only more)
+long_more (_ ∷ _) _ = refl
+
+pub bytes_short : (s t : List ℕ) (i : ℕ) → length s ≤ i → i < length t
+    → cmp_bytes (drop i s) (drop i t) ≡ 0
+bytes_short s t i past more =
+    ap (λ l. cmp_bytes l (drop i t)) (drop_of_length-le s past)
+    ∙ short_less (drop i t) (grind only (length-drop i t, more))
+
+pub bytes_long : (s t : List ℕ) (i : ℕ) → i < length s → length t ≤ i
+    → cmp_bytes (drop i s) (drop i t) ≡ 2
+bytes_long s t i more past =
+    ap (cmp_bytes (drop i s)) (drop_of_length-le t past)
+    ∙ long_more (drop i s) (grind only (length-drop i s, more))
+
+pub bytes_done : (s t : List ℕ) (i : ℕ) → length s ≤ i → length t ≤ i
+    → cmp_bytes (drop i s) (drop i t) ≡ 1
+bytes_done s t i p q = λ j. cmp_bytes (drop_of_length-le s p j) (drop_of_length-le t q j)
+
+-- ---- `compare_entry`
+
+pub entry_by_key : (e : Entry) (key : List ℕ) (id : ℕ) → cmp_bytes e.key key ≢ 1
+    → cmp (pair e) (key, id) ≡ cmp_bytes e.key key
+entry_by_key e key id differ =
+    cmp_is (pair e) (key, id) ∙ go (cmp_bytes e.key key) differ (bytes_answers e.key key)
+  where
+    go : (n : ℕ) → n ≢ 1 → n < 3 → first n (cmp_nat e.id id) ≡ n
+    go zero _ _ = refl
+    go (suc zero) differ _ = absurd (differ refl)
+    go (suc (suc n)) _ small = omega only small
+
+pub entry_by_id : (e : Entry) (key : List ℕ) (id : ℕ) → cmp_bytes e.key key ≡ 1
+    → cmp (pair e) (key, id) ≡ cmp_nat e.id id
+entry_by_id e key id equal = cmp_is (pair e) (key, id) ∙ ap (λ n. first n (cmp_nat e.id id)) equal
+
+-- ---- `split`, `put_at` and `cut_at`: a page is taken, changed and written back
+
+view_set : (pages : List (List Entry)) (p : ℕ) (page : List Entry)
+    → view (set pages p page) ≡ set (view pages) p (pairs page)
+view_set pages p page = map-set pairs pages p page
+
+long_enough : (pages : List (List Entry)) (p : ℕ) → p < length pages → p < length (view pages)
+long_enough pages p short = omega only (short, view_long pages)
+
+pub split_is : (pages : List (List Entry)) (p half : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page
+    → view (take (p + 1) (set pages p (take half page))
+          ++ (drop half page ∷ drop (p + 1) (set pages p (take half page))))
+        ≡ split_at (view pages) p half
+split_is pages p half {page} found =
+    let old : page_at (view pages) p ≡ pairs page = page_is pages p found in
+    let halved : view (set pages p (take half page)) ≡ set (view pages) p (take half (pairs page)) =
+          view_set pages p (take half page) ∙ ap (set (view pages) p) (map-take pair half page) in
+    map_added pairs (set pages p (take half page)) (p + 1) (drop half page)
+    ∙ (λ i. take (sym (next_is p) i) (halved i)
+          ++ (map-drop pair half page i ∷ drop (sym (next_is p) i) (halved i)))
+    ∙ ap (λ page. take (suc p) (set (view pages) p (take half page))
+          ++ (drop half page ∷ drop (suc p) (set (view pages) p (take half page)))) (sym old)
+
+-- The pages after an entry was put into page `p`, and before a split.
+view_put : (pages : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
+    → get_elem? pages p ≡ some page
+    → view (set pages p (take i page ++ (e ∷ drop i page)))
+        ≡ set (view pages) p (added (pair e) (page_at (view pages) p) i)
+view_put pages p i e {page} found =
+    view_set pages p (take i page ++ (e ∷ drop i page))
+    ∙ ap (set (view pages) p)
+        (map_added pair page i e ∙ ap (λ page. added (pair e) page i) (sym (page_is pages p found)))
+
+two : 2 ≤ PAGE
+two = omega
+
+Placed : (pages after : List (List Entry)) (p i : ℕ) (new : List Pair) (j : ℕ) → Type 0
+Placed pages after p i new j =
+    (contents after ≡ spliced (view pages) p i new j) × Paged after
+
+add_is : (pages after : List (List Entry)) (p i : ℕ) (e : Entry) → p < length pages → Paged pages
+    → view after ≡ add PAGE (pair e) (view pages) p i → Placed pages after p i (pair e ∷ []) i
+unfolding Placed
+add_is pages after p i e short paged is =
+    let inside = long_enough pages p short in
+    (ap flat is ∙ add_flat PAGE (pair e) (view pages) p i inside,
+      subst (Sized PAGE) (sym is) (add_sized PAGE (pair e) (view pages) p i two paged inside))
+
+new_long : (pages : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
+    → get_elem? pages p ≡ some page
+    → length (added (pair e) (page_at (view pages) p) i) ≡ length (take i page ++ (e ∷ drop i page))
+new_long pages p i e {page} found =
+    ap (λ page. length (added (pair e) page i)) (page_is pages p found)
+    ∙ ap length (sym (map_added pair page i e))
+    ∙ length-map (take i page ++ (e ∷ drop i page)) pair
+
+pub put_small : (pages : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → Paged pages
+    → length (take i page ++ (e ∷ drop i page)) ≤ PAGE
+    → (contents (set pages p (take i page ++ (e ∷ drop i page)))
+            ≡ spliced (view pages) p i (pair e ∷ []) i)
+        × Paged (set pages p (take i page ++ (e ∷ drop i page)))
+unfolding Placed
+put_small pages p i e {page} found short paged fits =
+    let new = added (pair e) (page_at (view pages) p) i in
+    let isnt : ltb PAGE (length new) ≡ false = grind only (fits, new_long pages p i e found) in
+    add_is pages (set pages p (take i page ++ (e ∷ drop i page))) p i e short paged
+      (view_put pages p i e found ∙ rw isnt refl)
+
+pub put_large : (pages after : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → Paged pages
+    → PAGE < length (take i page ++ (e ∷ drop i page))
+    → view after ≡ split_at (view (set pages p (take i page ++ (e ∷ drop i page)))) p (PAGE / 2)
+    → (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after
+unfolding Placed
+put_large pages after p i e {page} found short paged over is =
+    let new = added (pair e) (page_at (view pages) p) i in
+    let large : ltb PAGE (length new) ≡ true = grind only (over, new_long pages p i e found) in
+    add_is pages after p i e short paged
+      (is ∙ ap (λ pages. split_at pages p (PAGE / 2)) (view_put pages p i e found) ∙ rw large refl)
+
+view_cut : (pages : List (List Entry)) (p i : ℕ) {page : List Entry} → get_elem? pages p ≡ some page
+    → view (set pages p (take i page ++ drop (i + 1) page))
+        ≡ set (view pages) p (removed (page_at (view pages) p) i)
+view_cut pages p i {page} found =
+    view_set pages p (take i page ++ drop (i + 1) page)
+    ∙ ap (set (view pages) p)
+        (ap (λ n. pairs (take i page ++ drop n page)) (sym (next_is i)) ∙ map_removed pair page i
+          ∙ ap (λ page. removed page i) (sym (page_is pages p found)))
+
+cut_long : (pages : List (List Entry)) (p i : ℕ) {page : List Entry} → get_elem? pages p ≡ some page
+    → length (removed (page_at (view pages) p) i) ≡ length (take i page ++ drop (i + 1) page)
+cut_long pages p i {page} found =
+    ap (λ page. length (removed page i)) (page_is pages p found)
+    ∙ ap length (sym (map_removed pair page i))
+    ∙ length-map (take i page ++ drop (suc i) page) pair
+    ∙ ap (λ n. length (take i page ++ drop n page)) (next_is i)
+
+remove_is : (pages after : List (List Entry)) (p i : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → i < length page → Paged pages
+    → view after ≡ remove (view pages) p i → Placed pages after p i [] (suc i)
+unfolding Placed
+remove_is pages after p i {page} found short inside paged is =
+    let there = long_enough pages p short in
+    let place : i < length (page_at (view pages) p) =
+          rw (page_is pages p found) (omega only (inside, length-map page pair)) in
+    (ap flat is ∙ remove_flat (view pages) p i there,
+      subst (Sized PAGE) (sym is) (remove_sized PAGE (view pages) p i paged there place))
+
+pub cut_small : (pages : List (List Entry)) (p i : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → i < length page → Paged pages
+    → 0 < length (take i page ++ drop (i + 1) page)
+    → (contents (set pages p (take i page ++ drop (i + 1) page)) ≡ spliced (view pages) p i [] (i + 1))
+        × Paged (set pages p (take i page ++ drop (i + 1) page))
+unfolding Placed
+cut_small pages p i {page} found short inside paged some_ =
+    let isnt : eqb (length (removed (page_at (view pages) p) i)) 0 ≡ false =
+          grind only (some_, cut_long pages p i found) in
+    subst (λ j. Placed pages (set pages p (take i page ++ drop (i + 1) page)) p i [] j) (next_is i)
+      (remove_is pages (set pages p (take i page ++ drop (i + 1) page)) p i found short inside paged
+        (view_cut pages p i found ∙ rw isnt refl))
+
+pub cut_empty : (pages : List (List Entry)) (p i : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page → p < length pages → i < length page → Paged pages
+    → length (take i page ++ drop (i + 1) page) ≡ 0
+    → let changed = set pages p (take i page ++ drop (i + 1) page) in
+      (contents (take p changed ++ drop (p + 1) changed) ≡ spliced (view pages) p i [] (i + 1))
+        × Paged (take p changed ++ drop (p + 1) changed)
+unfolding Placed
+cut_empty pages p i {page} found short inside paged none_ =
+    let changed = set pages p (take i page ++ drop (i + 1) page) in
+    let is : eqb (length (removed (page_at (view pages) p) i)) 0 ≡ true =
+          grind only (none_, cut_long pages p i found) in
+    subst (λ j. Placed pages (take p changed ++ drop (p + 1) changed) p i [] j) (next_is i)
+      (remove_is pages (take p changed ++ drop (p + 1) changed) p i found short inside paged
+      (ap (λ n. view (take p changed ++ drop n changed)) (sym (next_is p))
+        ∙ map_removed pairs changed p
+        ∙ ap (λ pages. without pages p) (view_cut pages p i found)
+        ∙ rw is refl))
+
+-- ---- `insert` and `remove`, from what `find_page`, `find_in_page` and `is_at` answer
+
+mod _ (x : Pair) (pages : List (List Entry)) (p i : ℕ) {page : List Entry}
+    (some_ : 0 < length pages) (paged : Paged pages) (sorted : Sorted (contents pages))
+    (home_is : p ≡ home x (view pages)) (found : get_elem? pages p ≡ some page)
+    (place_is : i ≡ rank x (pairs page)) where
+  the_page : page_at (view pages) (home x (view pages)) ≡ pairs page
+  the_page = ap (page_at (view pages)) (sym home_is) ∙ page_is pages p found
+
+  the_place : rank x (page_at (view pages) (home x (view pages))) ≡ i
+  the_place = ap (rank x) the_page ∙ sym place_is
+
+  -- So `is_at` answers for the whole index.
+  pub has_is : has x (contents pages) ≡ has_at x (pairs page) i
+  has_is =
+      has_home x PAGE (view pages) (long_enough pages 0 some_) paged sorted
+      ∙ (λ j. has_at x (the_page j) (the_place j))
+
+  pub insert_same : has_at x (pairs page) i ≡ true → contents pages ≡ put x (contents pages)
+  insert_same is = sym (put_present x (contents pages) sorted (has_is ∙ is))
+
+  pub insert_done : (after : List (List Entry)) → has_at x (pairs page) i ≡ false
+      → contents after ≡ spliced (view pages) p i (x ∷ []) i → contents after ≡ put x (contents pages)
+  insert_done after absent is =
+      let at_home : has_at x (page_at (view pages) (home x (view pages)))
+                (rank x (page_at (view pages) (home x (view pages)))) ≡ false =
+            (λ j. has_at x (the_page j) (the_place j)) ∙ absent in
+      is
+      ∙ (λ j. spliced (view pages) (home_is j) (sym the_place j) (x ∷ []) (sym the_place j))
+      ∙ put_home x PAGE (view pages) (long_enough pages 0 some_) paged sorted at_home
+
+  pub insert_longer : (after : List (List Entry)) → has_at x (pairs page) i ≡ false
+      → contents after ≡ put x (contents pages)
+      → length (contents after) ≡ length (contents pages) + 1
+  insert_longer after absent is =
+      ap length is ∙ put_length x (contents pages) (has_is ∙ absent) ∙ next_is _
+
+  pub remove_none : has_at x (pairs page) i ≡ false → contents pages ≡ cut x (contents pages)
+  remove_none isnt = sym (cut_absent x (contents pages) (has_is ∙ isnt))
+
+  pub remove_done : (after : List (List Entry)) → has_at x (pairs page) i ≡ true
+      → contents after ≡ spliced (view pages) p i [] (i + 1) → contents after ≡ cut x (contents pages)
+  remove_done after is_there is =
+      let at_home : has_at x (page_at (view pages) (home x (view pages)))
+                (rank x (page_at (view pages) (home x (view pages)))) ≡ true =
+            (λ j. has_at x (the_page j) (the_place j)) ∙ is_there in
+      is
+      ∙ ap (spliced (view pages) p i []) (sym (next_is i))
+      ∙ (λ j. spliced (view pages) (home_is j) (sym the_place j) [] (suc (sym the_place j)))
+      ∙ cut_home x PAGE (view pages) (long_enough pages 0 some_) paged sorted at_home
+
+  pub remove_shorter : (after : List (List Entry)) → has_at x (pairs page) i ≡ true
+      → contents after ≡ cut x (contents pages)
+      → length (contents pages) ≡ length (contents after) + 1
+  remove_shorter after is_there is =
+      cut_length x (contents pages) sorted (has_is ∙ is_there) ∙ ap suc (ap length (sym is)) ∙ next_is _
+
+-- Both keep the order.
+pub put_keeps : (x : Pair) (pages after : List (List Entry)) → Sorted (contents pages)
+    → contents after ≡ put x (contents pages) → Sorted (contents after)
+put_keeps x pages after sorted is = subst Sorted (sym is) (put_sorted x (contents pages) sorted)
+
+pub cut_keeps : (x : Pair) (pages after : List (List Entry)) → Sorted (contents pages)
+    → contents after ≡ cut x (contents pages) → Sorted (contents after)
+cut_keeps x pages after sorted is = subst Sorted (sym is) (cut_sorted x (contents pages) sorted)
+
+pub empty_is : (pages : List (List Entry)) → length pages ≡ 0 → contents pages ≡ []
+empty_is [] _ = refl
+empty_is (_ ∷ _) none_ = absurd (omega only none_)
+
+-- ---- `walk_page`
+
+map_turn : {A B : Type 0} (f : A → B) (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x
+    → drop i (map f l) ≡ f x ∷ drop (i + 1) (map f l)
+map_turn _ [] _ found = absurd (grind only found)
+map_turn f (y ∷ l) zero {x} found = let is : y ≡ x = cc only found in ap (λ y. f y ∷ map f l) is
+map_turn f (y ∷ l) (suc i) {x} found =
+    map_turn f l i found ∙ ap (λ n. f x ∷ drop n (f y ∷ map f l)) (ap suc (sym (next_is i)) ∙ next_is (suc i))
+
+mod _ (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (page : List Entry) (i : ℕ)
+    (rest : List Pair) where
+  pub walk_next : {e : Entry} → get_elem? page i ≡ some e → under high e.key ≡ true
+      → length out < limit
+      → ahead out limit high (drop i (pairs page) ++ rest)
+          ≡ ahead (out ++ (e.id ∷ [])) limit high (drop (i + 1) (pairs page) ++ rest)
+  walk_next {e} found is room =
+      ap (λ l. ahead out limit high (l ++ rest)) (map_turn pair page i found)
+      ∙ ahead_next out limit high (pair e) _ is room
+
+  pub walk_past : {e : Entry} → get_elem? page i ≡ some e → under high e.key ≡ false
+      → ahead out limit high (drop i (pairs page) ++ rest) ≡ out
+  walk_past {e} found past =
+      ap (λ l. ahead out limit high (l ++ rest)) (map_turn pair page i found)
+      ∙ ahead_past out limit high (pair e) _ past
+
+  pub walk_full : limit ≤ length out → ahead out limit high (drop i (pairs page) ++ rest) ≡ out
+  walk_full full = ahead_full out limit high _ full
+
+  pub walk_over : length page ≤ i
+      → ahead out limit high (drop i (pairs page) ++ rest) ≡ ahead out limit high rest
+  walk_over past =
+      let over : drop i (pairs page) ≡ [] =
+            drop_of_length-le (pairs page) (omega only (past, length-map page pair)) in
+      ap (λ l. ahead out limit high (l ++ rest)) over
+
+-- ---- `range`, and `walk_pages`, whose loop keeps `ahead out limit high (left_from (view pages) p from)`
+
+pub range_begins : (low : List ℕ) (high : Option (List ℕ)) (limit : ℕ) (pages : List (List Entry))
+    (p from : ℕ) {page : List Entry} → 0 < length pages → Paged pages → Sorted (contents pages)
+    → p ≡ home (low, 0) (view pages) → get_elem? pages p ≡ some page
+    → from ≡ rank (low, 0) (pairs page)
+    → walk limit high (left_from (view pages) p from) ≡ range low high limit (contents pages)
+range_begins low high limit pages p from {page} some_ paged sorted home_is found place_is =
+    let x : Pair = (low, 0) in
+    sym (
+      range_from_home low high limit PAGE (view pages) (long_enough pages 0 some_) paged sorted
+      ∙ (λ j. walk limit high
+            (left_from (view pages) (sym home_is j)
+              (the_place x pages p from some_ paged sorted home_is found place_is j))))
+
+pub range_page : (pages : List (List Entry)) (p from : ℕ) {page : List Entry}
+    → get_elem? pages p ≡ some page
+    → left_from (view pages) p from ≡ drop from (pairs page) ++ flat (drop (suc p) (view pages))
+range_page pages p from found =
+    ap (λ page. drop from page ++ flat (drop (suc p) (view pages))) (page_is pages p found)
+
+pub range_goes_on : (pages : List (List Entry)) (p : ℕ)
+    → flat (drop (suc p) (view pages)) ≡ left_from (view pages) (p + 1) 0
+range_goes_on pages p = left_next (view pages) p ∙ ap (λ p. left_from (view pages) p 0) (next_is p)
+
+pub range_ends : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (pages : List (List Entry))
+    (p from : ℕ) → length pages ≤ p → ahead out limit high (left_from (view pages) p from) ≡ out
+range_ends out limit high pages p from past =
+    ap (ahead out limit high) (left_end (view pages) p from (omega only (past, view_long pages)))
+    ∙ ahead_end out limit high
+
+-- ---- `pages`
+
+pub sum_push : (s : List ℕ) (n : ℕ) → sum (s ++ (n ∷ [])) ≡ sum s + n
+sum_push [] n = omega
+sum_push (m ∷ s) n = omega (sum_push s n)
+
+pub each_push : {A : Type 0} (P : A → Type 0) (s : List A) (x : A) → Each P s → P x
+    → Each P (s ++ (x ∷ []))
+each_push _ [] _ _ new = (new, tt)
+each_push P (_ ∷ s) x each new = (each.0, each_push P s x each.1 new)
+
+pub contents_long : (page : List Entry) (rest : List (List Entry))
+    → length (contents (page ∷ rest)) ≡ length page + length (contents rest)
+contents_long page rest =
+    length-append (pairs page) (contents rest) ∙ ap (λ n. n + length (contents rest)) (length-map page pair)
+
+-- ---- The first pairs of all
+
+pub first_full : (out rest : List Pair) (limit : ℕ) → length out ≤ limit → limit ≤ length out
+    → out ≡ take limit (out ++ rest)
+first_full [] _ zero _ _ = refl
+first_full [] _ (suc _) _ long = absurd omega
+first_full (_ ∷ _) _ zero short _ = absurd omega
+first_full (x ∷ out) rest (suc limit) short long = ap (λ l. x ∷ l) (first_full out rest limit (omega short) (omega long))
+
+pub first_all : (out : List Pair) (limit : ℕ) → length out ≤ limit → out ≡ take limit (out ++ [])
+first_all [] zero _ = refl
+first_all [] (suc _) _ = refl
+first_all (_ ∷ _) zero short = absurd omega
+first_all (x ∷ out) (suc limit) short = ap (λ l. x ∷ l) (first_all out limit (omega short))
+
+pub first_next : (out rest : List Pair) (it : Pair) → (out ++ [ it ]) ++ rest ≡ out ++ (it ∷ rest)
+first_next [] _ _ = refl
+first_next (x ∷ out) rest it = ap (λ l. x ∷ l) (first_next out rest it)

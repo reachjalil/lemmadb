@@ -1,0 +1,274 @@
+-- One step, and the end, of each loop in `src/lib.rt` whose invariant takes more than unfolding.
+-- They say nothing of the code. `proofs/Lib.antt` names the goal that each should answer.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.specs use
+    Each, Sorted, against, ahead, cell, edge, greater, has_value, is_null, joined, lesser, merge,
+    pairs, place, select, sort, spot
+from Rattle.lemma_exec.specs.Lemmas.Comparing use compare-le, rows-ordered
+from Rattle.lemma_exec.specs.Lemmas.Joining use edge-high, edge-low, joined-sorted, pairs-edge, pairs-stop
+from Rattle.lemma_exec.specs.Lemmas.Sorting use merge-nil, merge-place, merge-sort
+from Rattle.lemma_exec.specs.Lemmas.Stable use merge-sorted, place-sorted, sort-sorted, take-sorted
+from Rattle.lemma_exec.specs.Lemmas.TopK use
+    behind-all, place-length, place-spot, sort-length, spot-high, spot-length, spot-low, top-batch, top-end, top-late,
+    top-step
+from Rattle.lemma_row.types use Null, Value
+from Rattle.lemma_exec.specs.Lemmas.Totals use greater_assoc, lesser_assoc
+from Rattle.lemma_row.specs use compare
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-take, take, take-append-drop, take_of_length-le
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Rows : Type 0
+Rows = List (List Value)
+
+mod _ (column : ℕ) (desc : Bool) where
+  -- position: the search closes in on the spot.
+  pub position-low : (row other : List Value) (s : Rows) (middle : ℕ) → Sorted (ahead column desc) s
+      → get_elem? s middle ≡ some other → ahead column desc row other ≡ false
+      → middle + 1 ≤ spot (ahead column desc) row s
+  position-low row other s middle in_order found after =
+      omega (spot-low (ahead column desc) (rows-ordered column desc) row s middle in_order found after)
+
+  pub position-high : (row other : List Value) (s : Rows) (middle : ℕ)
+      → get_elem? s middle ≡ some other → ahead column desc row other ≡ true
+      → spot (ahead column desc) row s ≤ middle
+  position-high row other s middle = spot-high (ahead column desc) row s middle
+
+  -- enter: writing at the spot is `place`.
+  pub enter-is : (row : List Value) (s : Rows)
+      → take (spot (ahead column desc) row s) s ++ row ∷ drop (spot (ahead column desc) row s) s
+        ≡ place (ahead column desc) row s
+  enter-is row s = sym (place-spot (ahead column desc) row s)
+
+  pub enter-within : (row : List Value) (s : Rows) → spot (ahead column desc) row s ≤ length s
+  enter-within row s = spot-length (ahead column desc) row s
+
+  pub enter-sorted : (row : List Value) (s : Rows) → Sorted (ahead column desc) s
+      → Sorted (ahead column desc) (place (ahead column desc) row s)
+  enter-sorted = place-sorted (ahead column desc) (rows-ordered column desc)
+
+  -- sort_run
+  pub run-step : (row : List Value) (s rest : Rows)
+      → merge (ahead column desc) (place (ahead column desc) row s) (sort (ahead column desc) rest)
+        ≡ merge (ahead column desc) s (sort (ahead column desc) (row ∷ rest))
+  run-step row s rest =
+      sym (merge-place (ahead column desc) (rows-ordered column desc) row s (sort (ahead column desc) rest))
+
+  pub run-end : (s : Rows) → merge (ahead column desc) s [] ≡ s
+  run-end = merge-nil (ahead column desc)
+
+  -- sort_by
+  pub halves-sort : (half : ℕ) (rows : Rows)
+      → merge (ahead column desc) (sort (ahead column desc) (take half rows))
+          (sort (ahead column desc) (drop half rows))
+        ≡ sort (ahead column desc) rows
+  halves-sort half rows =
+      merge-sort (ahead column desc) (rows-ordered column desc) (take half rows) (drop half rows)
+      ∙ ap (sort (ahead column desc)) (take-append-drop half rows)
+
+  pub sorted-rows : (rows : Rows) → Sorted (ahead column desc) (sort (ahead column desc) rows)
+  sorted-rows = sort-sorted (ahead column desc) (rows-ordered column desc)
+
+  -- first_of
+  pub cut-sorted : (k : ℕ) (s : Rows) → Sorted (ahead column desc) s → Sorted (ahead column desc) (take k s)
+  cut-sorted = take-sorted (ahead column desc)
+
+  pub batch-sorted : (best fresh : Rows) → Sorted (ahead column desc) best
+      → Sorted (ahead column desc) (merge (ahead column desc) best (sort (ahead column desc) fresh))
+  batch-sorted best fresh in_order =
+      merge-sorted (ahead column desc) (rows-ordered column desc) best (sort (ahead column desc) fresh)
+        in_order (sort-sorted (ahead column desc) (rows-ordered column desc) fresh)
+
+  mod _ (k : ℕ) where
+    -- top_k: a limit that no row exceeds.
+    pub all-wanted : (rows : Rows) → length rows ≤ k
+        → take k (sort (ahead column desc) rows) ≡ sort (ahead column desc) rows
+    all-wanted rows few =
+        take_of_length-le (sort (ahead column desc) rows) (omega (sort-length (ahead column desc) rows))
+
+    -- What `top_narrow` keeps true, with the rows that are left.
+    abbrev pub Narrow : (rows best rest : Rows) → Type 0
+    Narrow rows best rest =
+        (take k (merge (ahead column desc) best (sort (ahead column desc) rest))
+            ≡ take k (sort (ahead column desc) rows))
+        × (length best ≤ k) × Sorted (ahead column desc) best
+
+    pub narrow-start : (rows : Rows) → Narrow rows [] rows
+    narrow-start rows = (refl, omega, tt)
+
+    pub narrow-room : (rows best rest : Rows) (row : List Value) → Narrow rows best (row ∷ rest)
+        → length (place (ahead column desc) row best) ≤ k
+        → Narrow rows (place (ahead column desc) row best) rest
+    narrow-room rows best rest row (is, _, in_order) few =
+        (ap (take k) (run-step row best rest) ∙ is, few, enter-sorted row best in_order)
+
+    pub narrow-full : (rows best rest : Rows) (row : List Value) → Narrow rows best (row ∷ rest)
+        → k < length (place (ahead column desc) row best)
+        → Narrow rows
+              (take (length (place (ahead column desc) row best) - 1) (place (ahead column desc) row best)) rest
+    narrow-full rows best rest row (is, few, in_order) over =
+        let placed : Rows = place (ahead column desc) row best in
+        let one_over : length placed - 1 ≡ k = omega (place-length (ahead column desc) row best) in
+        subst (λ n. Narrow rows (take n placed) rest) (sym one_over)
+          (top-step (ahead column desc) (rows-ordered column desc) k row best (sort (ahead column desc) rest) ∙ is,
+            omega (length-take k placed),
+            cut-sorted k placed (enter-sorted row best in_order))
+
+    -- A row that doesn't come before the last of a full buffer comes before none of it.
+    pub full-behind : (best : Rows) (row last : List Value) → 0 < k → Sorted (ahead column desc) best
+        → k ≤ length best → length best ≤ k → get_elem? best (k - 1) ≡ some last
+        → ahead column desc row last ≡ false
+        → Each (λ it. ahead column desc row it ≡ false) best
+    full-behind best row last some_ in_order full few found after =
+        behind-all (ahead column desc) (rows-ordered column desc) (k - 1) row best in_order omega found after
+
+    pub narrow-skip : (rows best rest : Rows) (row last : List Value) → 0 < k → Narrow rows best (row ∷ rest)
+        → k ≤ length best → get_elem? best (k - 1) ≡ some last → ahead column desc row last ≡ false
+        → Narrow rows best rest
+    narrow-skip rows best rest row last some_ (is, few, in_order) full found after =
+        (sym (top-late (ahead column desc) (rows-ordered column desc) k row best [] rest
+              (full-behind best row last some_ in_order full few found after) full) ∙ is, few, in_order)
+
+    pub narrow-end : (rows best : Rows) → Narrow rows best [] → best ≡ take k (sort (ahead column desc) rows)
+    narrow-end rows best (is, few, _) = sym (top-end (ahead column desc) k best few) ∙ is
+
+    -- What `top_wide` keeps true, with a batch that waits.
+    abbrev pub Wide : (rows best fresh rest : Rows) → Type 0
+    Wide rows best fresh rest =
+        (take k (merge (ahead column desc) best (sort (ahead column desc) (fresh ++ rest)))
+            ≡ take k (sort (ahead column desc) rows))
+        × (length best ≤ k) × Sorted (ahead column desc) best
+
+    pub wide-start : (rows : Rows) → Wide rows [] [] rows
+    wide-start rows = (refl, omega, tt)
+
+    pub wide-push : (rows best fresh rest : Rows) (row : List Value) → Wide rows best fresh (row ∷ rest)
+        → Wide rows best (fresh ++ row ∷ []) rest
+    wide-push rows best fresh rest row =
+        subst (λ all. (take k (merge (ahead column desc) best (sort (ahead column desc) all))
+              ≡ take k (sort (ahead column desc) rows)) × (length best ≤ k) × Sorted (ahead column desc) best)
+          (sym (append_assoc fresh (row ∷ []) rest))
+
+    pub wide-flush : (rows best fresh rest : Rows) → Wide rows best fresh rest
+        → Wide rows (take k (merge (ahead column desc) best (sort (ahead column desc) fresh))) [] rest
+    wide-flush rows best fresh rest (is, _, in_order) =
+        let all : Rows = merge (ahead column desc) best (sort (ahead column desc) fresh) in
+        (top-batch (ahead column desc) (rows-ordered column desc) k best fresh rest ∙ is,
+          omega (length-take k all),
+          cut-sorted k all (batch-sorted best fresh in_order))
+
+    pub wide-skip : (rows best fresh rest : Rows) (row last : List Value) → 0 < k
+        → Wide rows best fresh (row ∷ rest) → k ≤ length best → get_elem? best (k - 1) ≡ some last
+        → ahead column desc row last ≡ false
+        → Wide rows best fresh rest
+    wide-skip rows best fresh rest row last some_ (is, few, in_order) full found after =
+        (sym (top-late (ahead column desc) (rows-ordered column desc) k row best fresh rest
+              (full-behind best row last some_ in_order full few found after) full) ∙ is, few, in_order)
+
+    pub wide-end : (rows best fresh : Rows) → Wide rows best fresh []
+        → take k (merge (ahead column desc) best (sort (ahead column desc) fresh))
+          ≡ take k (sort (ahead column desc) rows)
+    wide-end rows best fresh (is, _, _) =
+        ap (λ all. take k (merge (ahead column desc) best (sort (ahead column desc) all))) (sym (append-nil fresh)) ∙ is
+
+drop-at : {A : Type 0} (s : List A) (i : ℕ) {x : A} → get_elem? s i ≡ some x → drop i s ≡ x ∷ drop (i + 1) s
+drop-at [] i found = absurd cc
+drop-at (y ∷ ys) zero found = grind
+drop-at (y ∷ ys) (suc i) found = grind (drop-at ys i found)
+
+drop-sorted : (column : ℕ) (i : ℕ) (s : Rows) → Sorted (ahead column false) s
+    → Sorted (ahead column false) (drop i s)
+drop-sorted column zero s in_order = in_order
+drop-sorted column (suc i) [] _ = tt
+drop-sorted column (suc i) (x ∷ xs) in_order = drop-sorted column i xs in_order.1
+
+pub against-le : (column : ℕ) (key : Value) (row : List Value) → against column key row ≤ 2
+against-le column key row = compare-le (cell column row) key
+
+-- first_at: the search closes in on the edge.
+pub edge-after : (column : ℕ) (key : Value) (rows : Rows) (row : List Value) (middle : ℕ)
+    → Sorted (ahead column false) rows → get_elem? rows middle ≡ some row → against column key row ≡ 0
+    → middle + 1 ≤ edge column key rows
+edge-after column key rows row middle in_order found less =
+    omega (edge-low column key rows middle in_order found less)
+
+pub edge-before : (column : ℕ) (key : Value) (rows : Rows) (row : List Value) (middle : ℕ)
+    → get_elem? rows middle ≡ some row → 1 ≤ against column key row → edge column key rows ≤ middle
+edge-before column key rows row middle = edge-high column key rows middle
+
+mod _ (lcol rcol : ℕ) (l : List Value) (right : Rows) where
+  -- What `probe` keeps true: `before` is `out` at the start.
+  abbrev pub Probing : (before out : Rows) → ℕ → Type 0
+  Probing before out i =
+      out ++ pairs lcol rcol l (drop i right) ≡ before ++ pairs lcol rcol l right
+
+  pub probe-start : (before : Rows) → Probing before before (edge rcol (cell lcol l) right)
+  probe-start before = ap (λ it. before ++ it) (pairs-edge lcol rcol l right)
+
+  pub probe-hit : (before out : Rows) (i : ℕ) (r : List Value) → Probing before out i
+      → get_elem? right i ≡ some r → is_null (cell lcol l) ≡ false → against rcol (cell lcol l) r ≡ 1
+      → Probing before (out ++ (l ++ r) ∷ []) (i + 1)
+  probe-hit before out i r is found valued equal =
+      let all : pairs lcol rcol l (drop i right) ≡ (l ++ r) ∷ pairs lcol rcol l (drop (i + 1) right) =
+            ap (pairs lcol rcol l) (drop-at right i found) ∙ grind only (valued, equal) in
+      append_assoc out ((l ++ r) ∷ []) (pairs lcol rcol l (drop (i + 1) right)) ∙ ap (λ it. out ++ it) (sym all) ∙ is
+
+  pub probe-miss : (before out : Rows) (i : ℕ) (r : List Value) → Probing before out i
+      → get_elem? right i ≡ some r → against rcol (cell lcol l) r ≡ 0
+      → Probing before out (i + 1)
+  probe-miss before out i r is found less =
+      let all : pairs lcol rcol l (drop i right) ≡ pairs lcol rcol l (drop (i + 1) right) =
+            ap (pairs lcol rcol l) (drop-at right i found) ∙ grind only (less) in
+      ap (λ it. out ++ it) (sym all) ∙ is
+
+  pub probe-stop : (before out : Rows) (i : ℕ) (r : List Value) → Sorted (ahead rcol false) right
+      → Probing before out i → get_elem? right i ≡ some r → against rcol (cell lcol l) r ≡ 2
+      → out ≡ before ++ pairs lcol rcol l right
+  probe-stop before out i r in_order is found past =
+      let sorted_rest : Sorted (ahead rcol false) (r ∷ drop (i + 1) right) =
+            subst (Sorted (ahead rcol false)) (drop-at right i found) (drop-sorted rcol i right in_order) in
+      let none_left : pairs lcol rcol l (drop i right) ≡ [] =
+            ap (pairs lcol rcol l) (drop-at right i found)
+            ∙ pairs-stop lcol rcol l r (drop (i + 1) right) sorted_rest past in
+      sym (append-nil out) ∙ ap (λ it. out ++ it) (sym none_left) ∙ is
+
+  pub probe-end : (before out : Rows) (i : ℕ) → Probing before out i → length right ≤ i
+      → out ≡ before ++ pairs lcol rcol l right
+  probe-end before out i is past =
+      sym (append-nil out) ∙ ap (λ it. out ++ pairs lcol rcol l it) (sym (drop_of_length-le right past)) ∙ is
+
+-- join_eq
+pub join-end : (lcol rcol : ℕ) (left right : Rows)
+    → joined lcol rcol left (sort (ahead rcol false) (select (has_value rcol) right)) ≡ joined lcol rcol left right
+join-end = joined-sorted
+
+-- min_max
+pub lesser-start : (b : Value) → lesser Null b ≡ b
+lesser-start b = grind
+
+pub lesser-end : (a : Value) → lesser a Null ≡ a
+lesser-end a = grind
+
+pub greater-end : (a : Value) → greater a Null ≡ a
+greater-end a = grind
+
+-- The next value replaces the least or greatest so far, or changes nothing, whatever follows.
+pub lesser-taken : (low v rest : Value) → compare v low ≡ 0 → lesser low (lesser v rest) ≡ lesser v rest
+lesser-taken low v rest less = sym (lesser_assoc low v rest) ∙ ap (λ it. lesser it rest) (grind only (less))
+
+pub lesser-kept : (low v rest : Value) → eqb (compare v low) 0 ≡ false
+    → lesser low (lesser v rest) ≡ lesser low rest
+lesser-kept low v rest more = sym (lesser_assoc low v rest) ∙ ap (λ it. lesser it rest) (grind only (more))
+
+pub greater-taken : (high v rest : Value) → is_null v ≡ false → (is_null high || eqb (compare v high) 2) ≡ true
+    → greater high (greater v rest) ≡ greater v rest
+greater-taken high v rest valued more =
+    sym (greater_assoc high v rest) ∙ ap (λ it. greater it rest) (grind only (valued, more))
+
+pub greater-kept : (high v rest : Value) → (is_null high || eqb (compare v high) 2) ≡ false
+    → greater high (greater v rest) ≡ greater high rest
+greater-kept high v rest less =
+    sym (greater_assoc high v rest) ∙ ap (λ it. greater it rest) (grind only (less))

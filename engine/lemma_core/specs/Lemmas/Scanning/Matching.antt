@@ -1,0 +1,88 @@
+-- The bytes of two keys are the same exactly when their values are.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_key.specs use encode_key
+from Rattle.lemma_key.specs.Lemmas.Order use key_equal
+from Rattle.lemma_row.specs use AreValues, IsValue, compare_rows
+from Rattle.lemma_row.specs.Lemmas.Order use rows_equal
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, matching
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Table use column, key_bytes, project, same_bytes
+from native.Bool use eqb
+from native.List use length, length-map
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub equal_rows : (columns : List ℕ) (key : List Value) → Rows → Rows
+equal_rows _ _ [] = []
+equal_rows columns key (it ∷ rest) =
+    cond (eqb (compare_rows (project it.1 columns) key) 1) (it ∷ equal_rows columns key rest)
+      (equal_rows columns key rest)
+
+-- What the code's types ensure of rows
+abbrev pub AreRows : Rows → Type 0
+AreRows [] = Unit {0}
+AreRows (it ∷ rest) = AreValues it.1 × AreRows rest
+
+project_values :
+    (row : List Value) (columns : List ℕ) → AreValues row → AreValues (project row columns)
+project_values _ [] _ = tt
+project_values row (i ∷ columns) ok = (one row i ok, project_values row columns ok)
+  where
+    one : (row : List Value) (i : ℕ) → AreValues row → IsValue (column row i)
+    one [] _ _ = tt
+    one (_ ∷ _) zero ok = ok.0
+    one (_ ∷ row) (suc i) ok = one row i ok.1
+
+abbrev rising : List Value → List Bool
+rising key = map (λ _. false) key
+
+rising_same : (r s : List Value) → length r ≡ length s → rising r ≡ rising s
+rising_same [] [] _ = refl
+rising_same [] (_ ∷ _) long = absurd omega
+rising_same (_ ∷ _) [] long = absurd omega
+rising_same (_ ∷ r) (_ ∷ s) long = ap (λ l. false ∷ l) (rising_same r s omega)
+
+key_encoded : (key : List Value) → encode_key key (rising key) ≡ some (key_bytes key)
+key_encoded key =
+    let full : eqb (length key) (length (rising key)) ≡ true =
+      grind only (length-map key λ (_ : Value). false) in
+    rw full refl
+
+bools_same : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+bools_same true _ there _ = sym (there refl)
+bools_same false true _ back = back refl
+bools_same false false _ _ = refl
+
+same_key : (r s : List Value)
+    → length r ≡ length s
+    → AreValues r
+    → AreValues s
+    → same_bytes (key_bytes r) (key_bytes s) ≡ eqb (compare_rows r s) 1
+same_key r s long ok good =
+    let encoded =
+      subst (λ desc. encode_key s desc ≡ some (key_bytes s)) (sym (rising_same r s long))
+        (key_encoded s) in
+    let keys =
+      key_equal (rising r) r s (key_bytes r) (key_bytes s) ok good (key_encoded r) encoded in
+    let bytes = same_bytes_iff (key_bytes r) (key_bytes s) in
+    let rows = rows_equal r s in
+    bools_same (same_bytes (key_bytes r) (key_bytes s)) (eqb (compare_rows r s) 1)
+      (λ is. grind only (rows.1 (keys.0 (bytes.0 is))))
+      λ is. bytes.1 (keys.1 (rows.0 (grind only is)))
+
+pub matching_equal : (columns : List ℕ) (key : List Value) (rows : Rows)
+    → length columns ≡ length key
+    → AreValues key
+    → AreRows rows
+    → matching columns (key_bytes key) rows ≡ equal_rows columns key rows
+matching_equal _ _ [] _ _ _ = refl
+matching_equal columns key (it ∷ rows) long good ok =
+    let fits : length (project it.1 columns) ≡ length key =
+      length-map columns (column it.1) ∙ long in
+    rw (same_key (project it.1 columns) key fits (project_values it.1 columns ok.0) good,
+        matching_equal columns key rows long good ok.1)
+      refl

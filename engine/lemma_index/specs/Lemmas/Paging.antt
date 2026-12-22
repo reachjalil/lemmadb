@@ -1,0 +1,434 @@
+-- A sorted list in pages: where a pair belongs, and what a change to one page does to the list.
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use
+    Above, Below, Each, Pair, Sized, Sorted, before, cut, flat, has, has_at, home, page_at, point, put,
+    rank, spliced, split_at, starts_by
+from Rattle.lemma_index.specs.Lemmas.Order use before_through, before_total
+from Rattle.lemma_index.specs.Lemmas.Searching use Falls, point_bound
+from Rattle.lemma_index.specs.Lemmas.Sorting use
+    above_parts, above_through, below_join, below_of_apart, below_through, by_bool, cut_absent,
+    cut_at_rank, cut_between, cut_sorted, has_at_rank, has_between, put_at_rank, put_between,
+    put_present, put_sorted, sorted_parts
+from native.Bool use eqb, ltb
+from native.List use drop, length, length-drop, length-set, length-take, set, set-set, take,
+    take-append-drop
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Both searches look for a point
+
+above_fails : (x y : Pair) (l : List Pair) → before y x ≡ false → Above y l
+    → Each (λ z. before z x ≡ false) l
+above_fails _ _ [] _ _ = tt
+above_fails x y (z ∷ l) fails above =
+    (by_bool (before z x)
+        (λ is. absurd (grind only (fails, before_through y z x above.0 is))) (λ isnt. isnt),
+      above_fails x y l fails above.1)
+
+pub page_falls : (x : Pair) (page : List Pair) → Sorted page → Falls (λ y. before y x) page
+page_falls _ [] _ = tt
+page_falls x (y ∷ l) sorted = (λ fails. above_fails x y l fails sorted.0, page_falls x l sorted.1)
+
+later_fail : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages → Above x (flat pages)
+    → Each (λ page. starts_by x page ≡ false) pages
+later_fail _ _ [] _ _ = tt
+later_fail x most ([] ∷ _) sized _ = absurd (omega only (sized.0.0))
+later_fail x most ((y ∷ page) ∷ pages) sized above =
+    (rw above.0 refl, later_fail x most pages sized.1 (above_parts x page (flat pages) above.1).1)
+
+pub pages_fall : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages
+    → Sorted (flat pages) → Falls (starts_by x) pages
+pages_fall _ _ [] _ _ = tt
+pages_fall x most ([] ∷ _) sized _ = absurd (omega only (sized.0.0))
+pages_fall x most ((y ∷ page) ∷ pages) sized sorted =
+    (λ fails.
+        let is : before x y ≡ true = grind only fails in
+        later_fail x most pages sized.1
+          (above_through x y (flat pages) is (above_parts y page (flat pages) sorted.0).1),
+      pages_fall x most pages sized.1 (sorted_parts (y ∷ page) (flat pages) sorted).1)
+
+-- ---- The page of a pair
+
+above_point : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages
+    → Sorted (flat pages) → Above x (flat (drop (point (starts_by x) pages) pages))
+above_point _ _ [] _ _ = tt
+above_point x most ([] ∷ _) sized _ = absurd (omega only (sized.0.0))
+above_point x most ((y ∷ page) ∷ pages) sized sorted =
+    by_bool (before x y)
+      (λ is. rw is (is, above_through x y _ is sorted.0))
+      λ isnt. rw isnt
+        (above_point x most pages sized.1 (sorted_parts (y ∷ page) (flat pages) sorted).1)
+
+below_first : (x z : Pair) (l : List Pair) → before x z ≡ false → Below z l → Below x l
+below_first x z l fails below = elim (before_total z x) [
+    | inl is ↦ below_through z x l is below
+    | inr (inl equal) ↦ subst (λ w. Below w l) equal below
+    | inr (inr is) ↦ absurd (grind only (fails, is))
+  ]
+
+below_point : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages
+    → Sorted (flat pages) → Below x (flat (take (point (starts_by x) pages - 1) pages))
+below_point _ _ [] _ _ = tt
+below_point x most (page ∷ []) _ _ = by_bool (starts_by x page) (λ is. rw is tt) λ isnt. rw isnt tt
+below_point x most (page ∷ [] ∷ _) sized _ = absurd (omega only (sized.1.0.0))
+below_point x most (page ∷ (z ∷ next) ∷ pages) sized sorted =
+    let rest = (z ∷ next) ∷ pages in
+    let k = point (starts_by x) pages in
+    by_bool (starts_by x page)
+      (λ is.
+        by_bool (before x z) (λ later. rw (is, later) tt)
+          λ isnt.
+            let there : point (starts_by x) (page ∷ rest) - 1 ≡ suc k = rw (is, isnt) omega in
+            let next_there : point (starts_by x) rest - 1 ≡ k = rw isnt omega in
+            let front : Below x page =
+                  below_first x z page isnt
+                    (below_of_apart page z (next ++ flat pages) (sorted_parts page (flat rest) sorted).2)
+                  in
+            let back : Below x (flat (take k rest)) =
+                  subst (λ n. Below x (flat (take n rest))) next_there
+                    (below_point x most ((z ∷ next) ∷ pages) sized.1
+                      (sorted_parts page (flat rest) sorted).1)
+                  in
+            subst (λ n. Below x (flat (take n (page ∷ rest)))) (sym there)
+              (below_join x page (flat (take k rest)) front back))
+      λ isnt. rw isnt tt
+
+pub home_bound : (x : Pair) (pages : List (List Pair)) → 0 < length pages → home x pages < length pages
+home_bound x pages some_ = omega only (point_bound (starts_by x) pages, some_)
+
+pub home_after : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages
+    → Sorted (flat pages) → Below x (flat (take (home x pages) pages))
+home_after = below_point
+
+pub home_before : (x : Pair) (most : ℕ) (pages : List (List Pair)) → Sized most pages
+    → Sorted (flat pages) → Above x (flat (drop (suc (home x pages)) pages))
+home_before x most pages sized sorted =
+    go (point (starts_by x) pages) pages (above_point x most pages sized sorted)
+  where
+    go : (n : ℕ) (pages : List (List Pair)) → Above x (flat (drop n pages))
+        → Above x (flat (drop (suc (n - 1)) pages))
+    go zero [] _ = tt
+    go zero (page ∷ pages) above = (above_parts x page (flat pages) above).1
+    go (suc n) pages above =
+        let there : n ≡ suc n - 1 = omega in subst (λ m. Above x (flat (drop (suc m) pages))) there above
+
+-- ---- One page and the rest
+
+pub flat_append : (s t : List (List Pair)) → flat (s ++ t) ≡ flat s ++ flat t
+flat_append [] _ = refl
+flat_append (page ∷ s) t =
+    ap (λ l. page ++ l) (flat_append s t) ∙ sym (append_assoc page (flat s) (flat t))
+
+pub flat_at : (pages : List (List Pair)) (p : ℕ) → p < length pages
+    → flat pages ≡ flat (take p pages) ++ (page_at pages p ++ flat (drop (suc p) pages))
+flat_at [] _ short = absurd (omega only short)
+flat_at (_ ∷ _) zero _ = refl
+flat_at (page ∷ pages) (suc p) short =
+    ap (λ l. page ++ l) (flat_at pages p (omega only short))
+    ∙ sym (append_assoc page (flat (take p pages)) _)
+
+pub sorted_at : (pages : List (List Pair)) (p : ℕ) → p < length pages → Sorted (flat pages)
+    → Sorted (page_at pages p)
+sorted_at pages p short sorted =
+    let whole = subst Sorted (flat_at pages p short) sorted in
+    let back = (sorted_parts (flat (take p pages)) _ whole).1 in
+    (sorted_parts (page_at pages p) _ back).0
+
+-- ---- What the home page and the place in it say of the whole list
+
+mod _ (x : Pair) (most : ℕ) (pages : List (List Pair)) (some_ : 0 < length pages)
+    (sized : Sized most pages) (sorted : Sorted (flat pages)) where
+  parted : flat pages ≡ flat (take (home x pages) pages)
+        ++ (page_at pages (home x pages) ++ flat (drop (suc (home x pages)) pages))
+  parted = flat_at pages (home x pages) (home_bound x pages some_)
+
+  in_order : Sorted (page_at pages (home x pages))
+  in_order = sorted_at pages (home x pages) (home_bound x pages some_) sorted
+
+  -- If `x` is anywhere, it is at its place in its page.
+  pub has_home : has x (flat pages)
+        ≡ has_at x (page_at pages (home x pages)) (rank x (page_at pages (home x pages)))
+  has_home =
+      ap (has x) parted
+      ∙ has_between x (flat (take (home x pages) pages)) (page_at pages (home x pages))
+            (flat (drop (suc (home x pages)) pages))
+            (home_after x most pages sized sorted) (home_before x most pages sized sorted)
+      ∙ has_at_rank x (page_at pages (home x pages)) in_order
+
+  -- Putting `x` at its place in its page puts it into the list.
+  pub put_home :
+      has_at x (page_at pages (home x pages)) (rank x (page_at pages (home x pages))) ≡ false
+      → spliced pages (home x pages) (rank x (page_at pages (home x pages))) (x ∷ [])
+            (rank x (page_at pages (home x pages)))
+          ≡ put x (flat pages)
+  put_home absent =
+      let page = page_at pages (home x pages) in
+      let front = flat (take (home x pages) pages) in
+      let back = flat (drop (suc (home x pages)) pages) in
+      sym (
+        ap (put x) parted
+        ∙ put_between x front page back (home_after x most pages sized sorted)
+              (home_before x most pages sized sorted)
+        ∙ ap (λ l. front ++ (l ++ back)) (put_at_rank x page absent)
+        ∙ ap (λ l. front ++ l) (append_assoc (take (rank x page) page) (x ∷ drop (rank x page) page) back))
+
+  pub cut_home :
+      has_at x (page_at pages (home x pages)) (rank x (page_at pages (home x pages))) ≡ true
+      → spliced pages (home x pages) (rank x (page_at pages (home x pages))) []
+            (suc (rank x (page_at pages (home x pages))))
+          ≡ cut x (flat pages)
+  cut_home is_there =
+      let page = page_at pages (home x pages) in
+      let front = flat (take (home x pages) pages) in
+      let back = flat (drop (suc (home x pages)) pages) in
+      sym (
+        ap (cut x) parted
+        ∙ cut_between x front page back (home_after x most pages sized sorted)
+              (home_before x most pages sized sorted)
+        ∙ ap (λ l. front ++ (l ++ back)) (cut_at_rank x page in_order is_there)
+        ∙ ap (λ l. front ++ l)
+              (append_assoc (take (rank x page) page) (drop (suc (rank x page)) page) back))
+
+-- ---- What the code does to its pages
+
+mod _ {A : Type 0} where
+  each_join : (P : A → Type 0) (s t : List A) → Each P s → Each P t → Each P (s ++ t)
+  each_join _ [] _ _ back = back
+  each_join P (_ ∷ s) t front back = (front.0, each_join P s t front.1 back)
+
+  each_take : (P : A → Type 0) (n : ℕ) (l : List A) → Each P l → Each P (take n l)
+  each_take _ zero _ _ = tt
+  each_take _ (suc _) [] _ = tt
+  each_take P (suc n) (_ ∷ l) each = (each.0, each_take P n l each.1)
+
+  each_drop : (P : A → Type 0) (n : ℕ) (l : List A) → Each P l → Each P (drop n l)
+  each_drop _ zero _ each = each
+  each_drop _ (suc _) [] _ = tt
+  each_drop P (suc n) (_ ∷ l) each = each_drop P n l each.1
+
+  each_set : (P : A → Type 0) (l : List A) (i : ℕ) (x : A) → Each P l → P x → Each P (set l i x)
+  each_set _ [] _ _ _ _ = tt
+  each_set _ (_ ∷ _) zero _ each new = (new, each.1)
+  each_set P (_ ∷ l) (suc i) x each new = (each.0, each_set P l i x each.1 new)
+
+page_set : (pages : List (List Pair)) (p : ℕ) (page : List Pair) → p < length pages
+    → page_at (set pages p page) p ≡ page
+page_set [] _ _ short = absurd (omega only short)
+page_set (_ ∷ _) zero _ _ = refl
+page_set (_ ∷ pages) (suc p) page short = page_set pages p page (omega only short)
+
+-- Writing one page leaves the rest of the list as it was.
+pub set_flat : (pages : List (List Pair)) (p : ℕ) (page : List Pair) → p < length pages
+    → flat (set pages p page) ≡ flat (take p pages) ++ (page ++ flat (drop (suc p) pages))
+set_flat [] _ _ short = absurd (omega only short)
+set_flat (_ ∷ _) zero _ _ = refl
+set_flat (old ∷ pages) (suc p) page short =
+    ap (λ l. old ++ l) (set_flat pages p page (omega only short))
+    ∙ sym (append_assoc old (flat (take p pages)) _)
+
+pub set_sized : (most : ℕ) (pages : List (List Pair)) (p : ℕ) (page : List Pair) → Sized most pages
+    → 0 < length page → length page ≤ most → Sized most (set pages p page)
+set_sized most pages p page sized some_ fits =
+    each_set (λ page. (0 < length page) × (length page ≤ most)) pages p page sized (some_, fits)
+
+-- Splitting a page keeps the list.
+pub split_flat : (pages : List (List Pair)) (p half : ℕ) → p < length pages
+    → flat (split_at pages p half) ≡ flat pages
+split_flat [] _ _ short = absurd (omega only short)
+split_flat (page ∷ pages) zero half _ =
+    sym (append_assoc (take half page) (drop half page) (flat pages))
+    ∙ ap (λ l. l ++ flat pages) (take-append-drop half page)
+split_flat (page ∷ pages) (suc p) half short =
+    ap (λ l. page ++ l) (split_flat pages p half (omega only short))
+
+-- And both halves fit, if page `p` was too large by one and the others fit.
+pub split_sized : (most : ℕ) (pages : List (List Pair)) (p : ℕ) (page : List Pair) (half : ℕ)
+    → p < length pages → Sized most pages → length page ≤ suc most → 0 < half → half ≤ most
+    → half < length page → Sized most (split_at (set pages p page) p half)
+split_sized most pages p page half short sized fits some_ small inside =
+    let Fits : List Pair → Type 0 = λ page. (0 < length page) × (length page ≤ most) in
+    let front : Fits (take half page) = grind only (length-take half page, some_, small, inside) in
+    let back : Fits (drop half page) = grind only (length-drop half page, some_, fits, inside) in
+    let halved = each_set Fits pages p (take half page) sized front in
+    rw (page_set pages p page short, set-set pages p page (take half page))
+      (each_join Fits (take (suc p) (set pages p (take half page))) _
+        (each_take Fits (suc p) _ halved) (back, each_drop Fits (suc p) _ halved))
+
+-- An empty page can go.
+abbrev pub without : List (List Pair) → (p : ℕ) → List (List Pair)
+without pages p = take p pages ++ drop (suc p) pages
+
+pub without_flat : (pages : List (List Pair)) (p : ℕ) → p < length pages
+    → flat (without (set pages p []) p) ≡ flat (set pages p [])
+without_flat [] _ short = absurd (omega only short)
+without_flat (_ ∷ _) zero _ = refl
+without_flat (page ∷ pages) (suc p) short =
+    ap (λ l. page ++ l) (without_flat pages p (omega only short))
+
+pub without_sized : (most : ℕ) (pages : List (List Pair)) (p : ℕ) (page : List Pair)
+    → Sized most pages → Sized most (without (set pages p page) p)
+without_sized _ [] zero _ _ = tt
+without_sized _ [] (suc _) _ _ = tt
+without_sized _ (_ ∷ _) zero _ sized = sized.1
+without_sized most (_ ∷ pages) (suc p) page sized = (sized.0, without_sized most pages p page sized.1)
+
+-- ---- The whole of an insert and of a remove, on pages
+
+abbrev pub added : Pair → List Pair → (i : ℕ) → List Pair
+added x page i = take i page ++ (x ∷ drop i page)
+
+abbrev pub removed : List Pair → (i : ℕ) → List Pair
+removed page i = take i page ++ drop (suc i) page
+
+-- What the code's `put_at` does: a page that gets too large is split in half.
+abbrev pub add : (most : ℕ) → Pair → List (List Pair) → (p i : ℕ) → List (List Pair)
+add most x pages p i =
+    let page = added x (page_at pages p) i in
+    cond (ltb most (length page)) (split_at (set pages p page) p (most / 2)) (set pages p page)
+
+-- What the code's `cut_at` does: a page that gets empty goes.
+abbrev pub remove : List (List Pair) → (p i : ℕ) → List (List Pair)
+remove pages p i =
+    let page = removed (page_at pages p) i in
+    cond (eqb (length page) 0) (without (set pages p page) p) (set pages p page)
+
+pub add_flat : (most : ℕ) (x : Pair) (pages : List (List Pair)) (p i : ℕ) → p < length pages
+    → flat (add most x pages p i) ≡ spliced pages p i (x ∷ []) i
+add_flat most x pages p i short =
+    let old = page_at pages p in
+    let page = added x old i in
+    let whole : flat (set pages p page) ≡ spliced pages p i (x ∷ []) i =
+          set_flat pages p page short
+          ∙ ap (λ l. flat (take p pages) ++ l) (append_assoc (take i old) (x ∷ drop i old) _) in
+    by_bool (ltb most (length page))
+      (λ is.
+        let still : p < length (set pages p page) = omega only (short, length-set pages p page) in
+        rw is (split_flat (set pages p page) p (most / 2) still ∙ whole)) λ isnt. rw isnt whole
+
+page_sized : (most : ℕ) (pages : List (List Pair)) (p : ℕ) → Sized most pages → p < length pages
+    → (0 < length (page_at pages p)) × (length (page_at pages p) ≤ most)
+page_sized _ [] _ _ short = absurd (omega only short)
+page_sized _ (_ ∷ _) zero sized _ = sized.0
+page_sized most (_ ∷ pages) (suc p) sized short = page_sized most pages p sized.1 (omega only short)
+
+pub added_length : (x : Pair) (page : List Pair) (i : ℕ) → length (added x page i) ≡ suc (length page)
+added_length x page zero = refl
+added_length x [] (suc i) = refl
+added_length x (y ∷ page) (suc i) = ap suc (added_length x page i)
+
+pub removed_length : (page : List Pair) (i : ℕ) → i < length page
+    → suc (length (removed page i)) ≡ length page
+removed_length [] _ short = absurd (omega only short)
+removed_length (_ ∷ _) zero _ = refl
+removed_length (_ ∷ page) (suc i) short = ap suc (removed_length page i (omega only short))
+
+pub add_sized : (most : ℕ) (x : Pair) (pages : List (List Pair)) (p i : ℕ) → 2 ≤ most
+    → Sized most pages → p < length pages → Sized most (add most x pages p i)
+add_sized most x pages p i two sized short =
+    let page = added x (page_at pages p) i in
+    let long = added_length x (page_at pages p) i in
+    let old = page_sized most pages p sized short in
+    by_bool (ltb most (length page))
+      (λ is. rw is
+        (split_sized most pages p page (most / 2) short sized (omega only (long, old.1)) omega omega
+          (let over : most < length page = grind only is in omega only (over, two))))
+      λ isnt. rw isnt
+        (set_sized most pages p page sized (omega only long) (grind only isnt))
+
+is_empty : {A : Type 0} (l : List A) → eqb (length l) 0 ≡ true → l ≡ []
+is_empty [] _ = refl
+is_empty (_ ∷ _) is = absurd (grind only is)
+
+pub remove_flat : (pages : List (List Pair)) (p i : ℕ) → p < length pages
+    → flat (remove pages p i) ≡ spliced pages p i [] (suc i)
+remove_flat pages p i short =
+    let old = page_at pages p in
+    let page = removed old i in
+    let whole : flat (set pages p page) ≡ spliced pages p i [] (suc i) =
+          set_flat pages p page short
+          ∙ ap (λ l. flat (take p pages) ++ l) (append_assoc (take i old) (drop (suc i) old) _) in
+    by_bool (eqb (length page) 0)
+      (λ is.
+        let empty = is_empty page is in
+        rw is (
+          subst (λ l. flat (without (set pages p l) p) ≡ flat (set pages p l)) (sym empty)
+            (without_flat pages p short)
+          ∙ whole))
+      λ isnt. rw isnt whole
+
+pub remove_sized : (most : ℕ) (pages : List (List Pair)) (p i : ℕ)
+    → Sized most pages → p < length pages → i < length (page_at pages p)
+    → Sized most (remove pages p i)
+remove_sized most pages p i sized short inside =
+    let page = removed (page_at pages p) i in
+    let shorter = removed_length (page_at pages p) i inside in
+    let old = page_sized most pages p sized short in
+    by_bool (eqb (length page) 0) (λ is. rw is (without_sized most pages p page sized))
+      λ isnt. rw isnt
+        (set_sized most pages p page sized (grind only isnt) (omega only (shorter, old.1)))
+
+-- What an index always holds.
+abbrev pub Sound : (most : ℕ) → List (List Pair) → Type 0
+Sound most pages = Sized most pages × Sorted (flat pages)
+
+abbrev pub paged_put : (most : ℕ) → Pair → List (List Pair) → List (List Pair)
+paged_put _ x [] = (x ∷ []) ∷ []
+paged_put most x (first ∷ rest) =
+    let pages = first ∷ rest in
+    let page = page_at pages (home x pages) in
+    cond (has_at x page (rank x page)) pages (add most x pages (home x pages) (rank x page))
+
+abbrev pub paged_cut : Pair → List (List Pair) → List (List Pair)
+paged_cut _ [] = []
+paged_cut x (first ∷ rest) =
+    let pages = first ∷ rest in
+    let page = page_at pages (home x pages) in
+    cond (has_at x page (rank x page)) (remove pages (home x pages) (rank x page)) pages
+
+has_at_bound : (x : Pair) (l : List Pair) (i : ℕ) → has_at x l i ≡ true → i < length l
+has_at_bound _ [] _ is = absurd (grind only is)
+has_at_bound _ (_ ∷ _) zero _ = omega
+has_at_bound x (_ ∷ l) (suc i) is = omega only (has_at_bound x l i is)
+
+pub paged_put_is : (most : ℕ) (x : Pair) (pages : List (List Pair)) → 2 ≤ most → Sound most pages
+    → (flat (paged_put most x pages) ≡ put x (flat pages)) × Sound most (paged_put most x pages)
+paged_put_is most x [] two _ = (refl, (((omega, omega only two), tt), (tt, tt)))
+paged_put_is most x (first ∷ rest) two sound =
+    let pages = first ∷ rest in
+    let some_ : 0 < length pages = omega in
+    let p = home x pages in
+    let page = page_at pages p in
+    let short = home_bound x pages some_ in
+    by_bool (has_at x page (rank x page))
+      (λ is.
+        let is_there = has_home x most pages some_ sound.0 sound.1 ∙ is in
+        rw is (sym (put_present x (flat pages) sound.1 is_there), sound))
+      λ isnt.
+        let same_list : flat (add most x pages p (rank x page)) ≡ put x (flat pages) =
+              add_flat most x pages p (rank x page) short
+              ∙ put_home x most pages some_ sound.0 sound.1 isnt in
+        rw isnt (same_list, (add_sized most x pages p (rank x page) two sound.0 short,
+          subst Sorted (sym same_list) (put_sorted x (flat pages) sound.1)))
+
+pub paged_cut_is : (most : ℕ) (x : Pair) (pages : List (List Pair)) → Sound most pages
+    → (flat (paged_cut x pages) ≡ cut x (flat pages)) × Sound most (paged_cut x pages)
+paged_cut_is most x [] _ = (refl, (tt, tt))
+paged_cut_is most x (first ∷ rest) sound =
+    let pages = first ∷ rest in
+    let some_ : 0 < length pages = omega in
+    let p = home x pages in
+    let page = page_at pages p in
+    let short = home_bound x pages some_ in
+    by_bool (has_at x page (rank x page))
+      (λ is.
+        let same_list : flat (remove pages p (rank x page)) ≡ cut x (flat pages) =
+              remove_flat pages p (rank x page) short
+              ∙ cut_home x most pages some_ sound.0 sound.1 is in
+        rw is (same_list,
+          (remove_sized most pages p (rank x page) sound.0 short (has_at_bound x page (rank x page) is),
+            subst Sorted (sym same_list) (cut_sorted x (flat pages) sound.1))))
+      λ isnt.
+        let absent = has_home x most pages some_ sound.0 sound.1 ∙ isnt in
+        rw isnt (sym (cut_absent x (flat pages) absent), sound)

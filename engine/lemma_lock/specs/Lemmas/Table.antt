@@ -1,0 +1,246 @@
+-- Granting and releasing keep the table free of conflicts, and only a real conflict blocks.
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_lock.specs use
+    Compatible, In, after, blocker, conflicts, entry, holds, in_way, is_entry, recorded, released,
+    tried
+from Rattle.lemma_lock.specs.Lemmas.Modes use symmetric
+from Rattle.lemma_lock.types use Held
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- what is in a table
+
+in_append : (held : Held) (s t : List Held) → In held (s ++ t) → In held s ⊎ In held t
+in_append held [] t is = inr is
+in_append held (x ∷ s) t (inl same) = inl (inl same)
+in_append held (x ∷ s) t (inr is) =
+    elim (in_append held s t is) [ inl left ↦ inl (inr left) | inr right ↦ inr right ]
+
+in_front : (held : Held) (s t : List Held) → In held s → In held (s ++ t)
+in_front held [] t is = absurd is
+in_front held (x ∷ s) t (inl same) = inl same
+in_front held (x ∷ s) t (inr is) = inr (in_front held s t is)
+
+in_back : (held : Held) (s t : List Held) → In held t → In held (s ++ t)
+in_back held [] t is = is
+in_back held (x ∷ s) t is = inr (in_back held s t is)
+
+-- ---- blocking
+
+both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false is = absurd (false≢true is)
+both false _ is = absurd (false≢true is)
+
+is_in_way : (owner object mode : ℕ) (held : Held) → in_way owner object mode held ≡ true
+    → (held.owner ≢ owner) × (held.object ≡ object) × (conflicts held.mode mode ≡ true)
+is_in_way owner object mode held is =
+    let (one, rest) = both (not (eqb held.owner owner)) _ is in
+    let (two, three) = both (eqb held.object object) _ rest in
+    (λ e. grind only (one, e), grind only (two), three)
+
+not_in_way : (owner object mode : ℕ) (held : Held) → in_way owner object mode held ≡ false
+    → held.owner ≢ owner → held.object ≡ object → conflicts held.mode mode ≡ false
+not_in_way owner object mode held is other here =
+    let one : eqb held.owner owner ≡ false = grind only (other) in
+    let two : eqb held.object object ≡ true = grind only (here) in
+    rw (one, two) at is
+
+-- A request is blocked only by another owner, who holds a conflicting mode on that object.
+abbrev pub Blocks : (owner object mode other : ℕ) → List Held → Type 0
+Blocks owner object mode other table =
+    (held : Held) × In held table × (held.owner ≡ other) × (other ≢ owner)
+      × (held.object ≡ object) × (conflicts held.mode mode ≡ true)
+
+pub blocker_real : (owner object mode : ℕ) (table : List Held) (other : ℕ)
+    → blocker owner object mode table ≡ some other → Blocks owner object mode other table
+blocker_real owner object mode [] other is = absurd cc
+blocker_real owner object mode (held ∷ rest) other is =
+    go (in_way owner object mode held) refl (blocker_real owner object mode rest other)
+  where
+    go : (b : Bool) → in_way owner object mode held ≡ b
+        → (blocker owner object mode rest ≡ some other → Blocks owner object mode other rest)
+        → Blocks owner object mode other (held ∷ rest)
+    go true b _ =
+        let way : some held.owner ≡ some other = rw b at is in
+        let same : held.owner ≡ other = cc in
+        let facts = is_in_way owner object mode held b in
+        (held, inl refl, same, λ e. facts.0 (same ∙ e), facts.1, facts.2)
+    go false b later =
+        let found = later (rw b at is) in
+        (found.0, inr found.1, found.2, found.3, found.4, found.5)
+
+-- A granted request conflicts with nobody else's lock.
+pub blocker_none : (owner object mode : ℕ) (table : List Held) → blocker owner object mode table ≡ none
+    → (held : Held) → In held table → held.owner ≢ owner → held.object ≡ object
+    → conflicts held.mode mode ≡ false
+blocker_none owner object mode [] free held is other here = absurd is
+blocker_none owner object mode (first ∷ rest) free held is other here =
+    go (in_way owner object mode first) refl is
+      (λ clear later. blocker_none owner object mode rest clear held later other here)
+  where
+    go : (b : Bool) → in_way owner object mode first ≡ b → (first ≡ held) ⊎ In held rest
+        → (blocker owner object mode rest ≡ none → In held rest → conflicts held.mode mode ≡ false)
+        → conflicts held.mode mode ≡ false
+    go true b _ _ = let way : some first.owner ≡ none = rw b at free in absurd cc
+    go false b (inl same) _ =
+        not_in_way owner object mode held (ap (in_way owner object mode) (sym same) ∙ b) other here
+    go false b (inr later) known = known (rw b at free) later
+
+-- ---- granting
+
+-- A granted lock is in the table.
+held_after : (owner object mode : ℕ) (table : List Held)
+    → holds owner object mode (table ++ [ entry owner object mode ]) ≡ true
+held_after owner object mode [] = grind
+held_after owner object mode (held ∷ rest) =
+    go (is_entry owner object mode held) (held_after owner object mode rest)
+  where
+    go : (b : Bool) → holds owner object mode (rest ++ [ entry owner object mode ]) ≡ true
+        → (b || holds owner object mode (rest ++ [ entry owner object mode ])) ≡ true
+    go true _ = refl
+    go false later = later
+
+pub granted_holds : (owner object mode : ℕ) (table : List Held)
+    → holds owner object mode (recorded owner object mode table) ≡ true
+granted_holds owner object mode table = go (holds owner object mode table) refl
+  where
+    go : (b : Bool) → holds owner object mode table ≡ b
+        → holds owner object mode (recorded owner object mode table) ≡ true
+    go true b = rw (b, b) refl
+    go false b = rw b (held_after owner object mode table)
+
+-- Asking again adds no duplicate.
+pub granted_once : (owner object mode : ℕ) (table : List Held)
+    → recorded owner object mode (recorded owner object mode table) ≡ recorded owner object mode table
+granted_once owner object mode table =
+    let same = recorded owner object mode table in
+    ap (λ b. cond b same (same ++ [ entry owner object mode ])) (granted_holds owner object mode table)
+
+recorded_from : (owner object mode : ℕ) (table : List Held) (held : Held)
+    → In held (recorded owner object mode table)
+    → In held table ⊎ (entry owner object mode ≡ held)
+recorded_from owner object mode table held = go (holds owner object mode table)
+  where
+    go : (b : Bool) → In held (cond b table (table ++ [ entry owner object mode ]))
+        → In held table ⊎ (entry owner object mode ≡ held)
+    go true is = inl is
+    go false is =
+        elim (in_append held table [ entry owner object mode ] is) [
+          inl old ↦ inl old
+          | inr (inl new) ↦ inr new
+          | inr (inr none_left) ↦ absurd none_left
+        ]
+
+recorded_keeps : (owner object mode : ℕ) (table : List Held) (held : Held)
+    → In held table → In held (recorded owner object mode table)
+recorded_keeps owner object mode table held is = go (holds owner object mode table)
+  where
+    go : (b : Bool) → In held (cond b table (table ++ [ entry owner object mode ]))
+    go true = is
+    go false = in_front held table [ entry owner object mode ] is
+
+pub blocked_keeps : (owner object mode : ℕ) (table : List Held) (other : ℕ)
+    → blocker owner object mode table ≡ some other → tried owner object mode table ≡ table
+blocked_keeps owner object mode table other is = ap (λ b. after owner object mode b table) is
+
+pub granted_holds_it : (owner object mode : ℕ) (table : List Held)
+    → blocker owner object mode table ≡ none → holds owner object mode (tried owner object mode table) ≡ true
+granted_holds_it owner object mode table free =
+    ap (λ b. holds owner object mode (after owner object mode b table)) free
+    ∙ granted_holds owner object mode table
+
+-- A request takes no lock from anyone.
+pub tried_keeps : (owner object mode : ℕ) (table : List Held) (held : Held)
+    → In held table → In held (tried owner object mode table)
+tried_keeps owner object mode table held is = go (blocker owner object mode table)
+  where
+    go : (b : Option ℕ) → In held (after owner object mode b table)
+    go (some _) = is
+    go none = recorded_keeps owner object mode table held is
+
+pub granted_compatible : (owner object mode : ℕ) (table : List Held) → Compatible table
+    → blocker owner object mode table ≡ none → Compatible (recorded owner object mode table)
+granted_compatible owner object mode table fine free a b in_a in_b apart same =
+    go (recorded_from owner object mode table a in_a) (recorded_from owner object mode table b in_b)
+  where
+    old_new : (x y : Held) → In x table → entry owner object mode ≡ y → x.owner ≢ y.owner
+        → x.object ≡ y.object → conflicts x.mode y.mode ≡ false
+    old_new x y old new other here =
+        ap (λ h. conflicts x.mode h.mode) (sym new)
+        ∙ blocker_none owner object mode table free x old
+          (λ e. other (e ∙ ap (λ h. h.owner) new)) (here ∙ ap (λ h. h.object) (sym new))
+    go : In a table ⊎ (entry owner object mode ≡ a) → In b table ⊎ (entry owner object mode ≡ b)
+        → conflicts a.mode b.mode ≡ false
+    go (inl old_a) (inl old_b) = fine a b old_a old_b apart same
+    go (inl old_a) (inr new_b) = old_new a b old_a new_b apart same
+    go (inr new_a) (inl old_b) =
+        symmetric a.mode b.mode ∙ old_new b a old_b new_a (λ e. apart (sym e)) (sym same)
+    go (inr new_a) (inr new_b) = absurd (apart (ap (λ h. h.owner) (sym new_a ∙ new_b)))
+
+pub empty_compatible : Compatible []
+empty_compatible a b in_a _ _ _ = absurd in_a
+
+-- No request, granted or not, leaves two owners with conflicting modes on one object.
+pub tried_compatible : (owner object mode : ℕ) (table : List Held) → Compatible table
+    → Compatible (tried owner object mode table)
+tried_compatible owner object mode table fine = go (blocker owner object mode table) refl
+  where
+    go : (b : Option ℕ) → blocker owner object mode table ≡ b → Compatible (after owner object mode b table)
+    go (some _) _ = fine
+    go none free = granted_compatible owner object mode table fine free
+
+-- ---- releasing
+
+-- What is left was there, and is another owner's ..
+pub released_from : (owner : ℕ) (table : List Held) (held : Held) → In held (released owner table)
+    → In held table × (held.owner ≢ owner)
+released_from owner [] held is = absurd is
+released_from owner (first ∷ rest) held is =
+    go (eqb first.owner owner) refl is (released_from owner rest held)
+  where
+    go : (b : Bool) → eqb first.owner owner ≡ b
+        → In held (cond b (released owner rest) (first ∷ released owner rest))
+        → (In held (released owner rest) → In held rest × (held.owner ≢ owner))
+        → In held (first ∷ rest) × (held.owner ≢ owner)
+    go true _ is later = let (old, other) = later is in (inr old, other)
+    go false b (inl same) _ = (inl same, λ e. let mine : first.owner ≡ owner = ap (λ h. h.owner) same ∙ e in grind only (b, mine))
+    go false b (inr is) later = let (old, other) = later is in (inr old, other)
+
+-- .. and every other owner's lock is left.
+pub released_keeps : (owner : ℕ) (table : List Held) (held : Held) → In held table
+    → held.owner ≢ owner → In held (released owner table)
+released_keeps owner [] held is other = absurd is
+released_keeps owner (first ∷ rest) held is other =
+    go (eqb first.owner owner) refl is (λ old. released_keeps owner rest held old other)
+  where
+    go : (b : Bool) → eqb first.owner owner ≡ b → (first ≡ held) ⊎ In held rest
+        → (In held rest → In held (released owner rest))
+        → In held (cond b (released owner rest) (first ∷ released owner rest))
+    go true b (inl same) _ =
+        let mine : first.owner ≡ owner = grind only (b) in
+        absurd (other (ap (λ h. h.owner) (sym same) ∙ mine))
+    go true b (inr old) later = later old
+    go false b (inl same) _ = inl same
+    go false b (inr old) later = inr (later old)
+
+-- The order stays, since releasing works on each part of the table by itself.
+pub released_append : (owner : ℕ) (s t : List Held)
+    → released owner (s ++ t) ≡ released owner s ++ released owner t
+released_append owner [] t = refl
+released_append owner (held ∷ s) t = go (eqb held.owner owner) (released_append owner s t)
+  where
+    go : (b : Bool) → released owner (s ++ t) ≡ released owner s ++ released owner t
+        → cond b (released owner (s ++ t)) (held ∷ released owner (s ++ t))
+          ≡ cond b (released owner s) (held ∷ released owner s) ++ released owner t
+    go true same = same
+    go false same = ap (λ rest. held ∷ rest) same
+
+pub released_compatible : (owner : ℕ) (table : List Held) → Compatible table
+    → Compatible (released owner table)
+released_compatible owner table fine a b in_a in_b =
+    fine a b (released_from owner table a in_a).0 (released_from owner table b in_b).0

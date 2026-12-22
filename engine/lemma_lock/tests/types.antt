@@ -1,0 +1,7 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_lock.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+
+pub record Held : Type 0 where
+  pub owner : ℕ
+  pub object : ℕ
+  pub mode : ℕ

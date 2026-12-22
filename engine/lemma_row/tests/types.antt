@@ -1,0 +1,11 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_row.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool
+from std.List use List
+
+pub data Value : Type 0 where
+  Null : Value
+  Flag : Bool → Value
+  Int : ℤ → Value
+  Text : List ℕ → Value

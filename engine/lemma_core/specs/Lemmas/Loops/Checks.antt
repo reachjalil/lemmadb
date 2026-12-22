@@ -1,0 +1,356 @@
+-- Loops that only read: the version that a snapshot sees, the unique checks, and the rows that a scan finds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, live_snapshots, matching, row_at, rows_found, seen_rows, snapshot_for, stored_in, stored_tables,
+    with_id
+from Rattle.lemma_core.specs.Heap use find, holds_key, ids, newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, finish, pass, push, ran, stop, turn
+from Rattle.lemma_core.specs.Table use
+    all_allow, any_with_key, has_null, ids_allow, is_own, key_allows, key_of, no_record, or_else, project,
+    record_holds, same_bytes, unique_allows, versions_at
+from Rattle.lemma_core.types use
+    Active, Db, Free, Keyed, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict,
+    heap-Version as Version
+from native.List use drop, drop_of_length-le, get_elem?, length, length-map
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `heap.rt`: the version that a snapshot sees. This loop runs backward.
+
+mod _ (status : List ℕ) (snap : Snapshot) where
+  abbrev pub Unseen : (versions : List Version) (left : ℕ) → Type 0
+  Unseen versions left =
+      (left ≤ length versions) × (seen_version status snap (drop left versions) ≡ none)
+
+  seen_at : (versions : List Version) (i : ℕ) {v : Version} → get_elem? versions i ≡ some v
+      → visible status snap v.xmin v.xmax ≡ true
+      → seen_version status snap (drop (suc i) versions) ≡ none → seen_version status snap versions ≡ some i
+  seen_at [] _ found _ _ = absurd cc
+  seen_at (first ∷ rest) zero {v} found is after =
+      let same : first ≡ v = cc only found in
+      rw (same, is, after) refl
+  seen_at (first ∷ rest) (suc i) found is after = rw (seen_at rest i found is after) refl
+
+  pub seen_start : (versions : List Version) → Unseen versions (length versions)
+  seen_start versions = (omega, ap (seen_version status snap) (drop_of_length-le versions omega))
+
+  pub seen_next : (versions : List Version) (left : ℕ) {v : Version} → Unseen versions left → 0 < left
+      → get_elem? versions (left - 1) ≡ some v → visible status snap v.xmin v.xmax ≡ false
+      → Unseen versions (left - 1)
+  seen_next versions left {v} (fits, none_yet) some_ found isnt =
+      let back : left - 1 + 1 ≡ left = omega in
+      let after : seen_version status snap (drop (left - 1 + 1) versions) ≡ none =
+            ap (λ n. seen_version status snap (drop n versions)) back ∙ none_yet in
+      (omega, ap (seen_version status snap) (turn versions (left - 1) found) ∙ rw (isnt, after) refl)
+
+  pub seen_found : (versions : List Version) (left : ℕ) {v : Version} → Unseen versions left → 0 < left
+      → get_elem? versions (left - 1) ≡ some v → visible status snap v.xmin v.xmax ≡ true
+      → some (left - 1) ≡ seen_version status snap versions
+  seen_found versions left (_, none_yet) some_ found is =
+      let back : suc (left - 1) ≡ left = omega in
+      sym (seen_at versions (left - 1) found is
+        (ap (λ n. seen_version status snap (drop n versions)) back ∙ none_yet))
+
+  pub seen_end : (versions : List Version) (left : ℕ) → Unseen versions left → ¬ (0 < left)
+      → none ≡ seen_version status snap versions
+  seen_end versions left (_, none_yet) over =
+      let start : left ≡ 0 = omega in
+      sym (ap (λ n. seen_version status snap (drop n versions)) (sym start) ∙ none_yet)
+
+  -- So the version is there to be read.
+  pub seen_fits : (versions : List Version) (i : ℕ) → seen_version status snap versions ≡ some i
+      → i < length versions
+  seen_fits [] _ is = absurd cc
+  seen_fits (version ∷ rest) i is =
+      split (seen_version status snap rest) (visible status snap version.xmin version.xmax) refl
+        (λ j. seen_fits rest j) is
+    where
+      split : (after : Option ℕ) (here : Bool) → seen_version status snap rest ≡ after
+          → ((j : ℕ) → seen_version status snap rest ≡ some j → j < length rest)
+          → newest here after ≡ some i → i < length (version ∷ rest)
+      split none true _ _ is = let first : 0 ≡ i = cc in omega
+      split none false _ _ is = absurd cc
+      split (some j) _ later again is =
+          let next : suc j ≡ i = cc in
+          omega (again j later, next)
+
+-- ---- What the unique checks share
+
+stops : (verdict next : Verdict) → verdict ≢ Free → or_else verdict next ≡ verdict
+stops Free _ isnt = absurd (isnt refl)
+stops TooLate _ _ = refl
+stops (Wait _) _ _ = refl
+
+-- The place that `find` gives is in the list.
+pub place_fits : (id : ℕ) (records : List Record) (at : ℕ) → find id (ids records) ≡ some at → at < length records
+place_fits id records at found =
+    omega (at_fits (ids records) at (find_gives id (ids records) at found),
+      length-map records (λ (it : Record). it.id))
+
+-- ---- `any_with_key`
+
+mod _ (columns key : List ℕ) (versions : List Version) where
+  abbrev pub Looking : ℕ → Type 0
+  Looking i = any_with_key columns key (drop i versions) ≡ any_with_key columns key versions
+
+  mod _ (i : ℕ) where
+    pub any_here : {v : Version} → get_elem? versions i ≡ some v → same_bytes (key_of columns v.row) key ≡ true
+        → Looking i → true ≡ any_with_key columns key versions
+    any_here found is =
+        stop (any_with_key columns key) versions i (any_with_key columns key versions) found
+          (ap (λ b. b || any_with_key columns key (drop (i + 1) versions)) is)
+
+    pub any_next : {v : Version} → get_elem? versions i ≡ some v → same_bytes (key_of columns v.row) key ≡ false
+        → Looking i → Looking (i + 1)
+    any_next found isnt =
+        pass (any_with_key columns key) versions i (any_with_key columns key versions) found
+          (ap (λ b. b || any_with_key columns key (drop (i + 1) versions)) isnt)
+
+    pub any_end : length versions ≤ i → Looking i → false ≡ any_with_key columns key versions
+    any_end past = ran (any_with_key columns key) versions i (any_with_key columns key versions) past refl
+
+mod _ (status : List ℕ) (own : ℕ) where
+  -- ---- `record_holds`
+
+  mod _ (versions : List Version) (columns key : List ℕ) where
+    holding : List Version → Verdict
+    holding versions = record_holds status own versions columns key
+
+    abbrev pub Holding : ℕ → Type 0
+    Holding i = record_holds status own (drop i versions) columns key ≡ record_holds status own versions columns key
+
+    mod _ (i : ℕ) where
+      mod _ {v : Version} (found : get_elem? versions i ≡ some v) where
+        pub hold_other : same_bytes (key_of columns v.row) key ≡ false → Holding i → Holding (i + 1)
+        unfolding holding
+        hold_other other = pass holding versions i (holding versions) found (rw other refl)
+
+        pub hold_next : same_bytes (key_of columns v.row) key ≡ true → holds_key status own v ≡ Free
+            → Holding i → Holding (i + 1)
+        unfolding holding
+        hold_next same free = pass holding versions i (holding versions) found (rw (same, free) refl)
+
+        pub hold_stop : same_bytes (key_of columns v.row) key ≡ true → holds_key status own v ≢ Free
+            → Holding i → holds_key status own v ≡ record_holds status own versions columns key
+        unfolding holding
+        hold_stop same held =
+            stop holding versions i (holding versions) found
+              (rw same (stops (holds_key status own v) (holding (drop (i + 1) versions)) held))
+
+      pub hold_end : length versions ≤ i → Holding i → Free ≡ record_holds status own versions columns key
+      unfolding holding
+      hold_end past = ran holding versions i (holding versions) past refl
+
+  -- ---- `key_allows`
+
+  mod _ (records : List Record) (id : Option ℕ) (columns key found : List ℕ) where
+    allowed : List ℕ → Verdict
+    allowed found = ids_allow status own records id columns key found
+
+    abbrev pub Allowing : ℕ → Type 0
+    Allowing i = ids_allow status own records id columns key (drop i found) ≡ ids_allow status own records id columns key found
+
+    mod _ (i : ℕ) where
+      mod _ {other : ℕ} (it : get_elem? found i ≡ some other) where
+        pub id_own : is_own id other ≡ true → Allowing i → Allowing (i + 1)
+        unfolding allowed
+        id_own own_row = pass allowed found i (allowed found) it (rw own_row refl)
+
+        -- No row has the id now.
+        pub id_none : is_own id other ≡ false → find other (ids records) ≡ none → Allowing i → Allowing (i + 1)
+        unfolding allowed
+        id_none not_own gone = pass allowed found i (allowed found) it (rw (not_own, gone) refl)
+
+        mod _ (not_own : is_own id other ≡ false) {at : ℕ} {row : Record} (place : find other (ids records) ≡ some at)
+            (there : get_elem? records at ≡ some row) where
+          verdict_is : versions_at records (find other (ids records)) ≡ row.versions
+          verdict_is = ap (versions_at records) place ∙ ap (λ (r : Record). r.versions) (at_or records at no_record there)
+
+          pub id_next : record_holds status own row.versions columns key ≡ Free → Allowing i → Allowing (i + 1)
+          unfolding allowed
+          id_next free = pass allowed found i (allowed found) it (rw (not_own, verdict_is, free) refl)
+
+          pub id_stop : record_holds status own row.versions columns key ≢ Free → Allowing i
+              → record_holds status own row.versions columns key ≡ ids_allow status own records id columns key found
+          unfolding allowed
+          id_stop held =
+              stop allowed found i (allowed found) it
+                (rw (not_own, verdict_is)
+                  (stops (record_holds status own row.versions columns key) (allowed (drop (i + 1) found)) held))
+
+      pub id_end : length found ≤ i → Allowing i → Free ≡ ids_allow status own records id columns key found
+      unfolding allowed
+      id_end past = ran allowed found i (allowed found) past refl
+
+  -- ---- `unique_allows`
+
+  mod _ (table : Table) (id : Option ℕ) (row : List Value) where
+    all : List Keyed → Verdict
+    all indexes = all_allow status own table id row indexes
+
+    abbrev pub Asking : ℕ → Type 0
+    Asking i = all_allow status own table id row (drop i table.indexes) ≡ unique_allows status own table id row
+
+    mod _ (i : ℕ) where
+      -- What the code asks before it looks
+      abbrev pub asks : Keyed → Bool
+      asks keyed = keyed.unique && not (has_null (project row keyed.columns))
+
+      abbrev pub answer : Keyed → Verdict
+      answer keyed = key_allows status own table id keyed.columns keyed.tree (key_of keyed.columns row)
+
+      mod _ {keyed : Keyed} (found : get_elem? table.indexes i ≡ some keyed) where
+        pub unique_skip : asks keyed ≡ false → Asking i → Asking (i + 1)
+        unfolding all
+        unique_skip skips = pass all table.indexes i (all table.indexes) found (rw skips refl)
+
+        pub unique_next : asks keyed ≡ true → answer keyed ≡ Free → Asking i → Asking (i + 1)
+        unfolding all
+        unique_next asked free = pass all table.indexes i (all table.indexes) found (rw (asked, free) refl)
+
+        pub unique_stop : asks keyed ≡ true → answer keyed ≢ Free → Asking i
+            → answer keyed ≡ unique_allows status own table id row
+        unfolding all
+        unique_stop asked held =
+            stop all table.indexes i (all table.indexes) found
+              (rw asked (stops (answer keyed) (all (drop (i + 1) table.indexes)) held))
+
+      pub unique_end : length table.indexes ≤ i → Asking i → Free ≡ unique_allows status own table id row
+      unfolding all
+      unique_end past = ran all table.indexes i (all table.indexes) past refl
+
+-- ---- `scan`
+
+mod _ (status : List ℕ) (snap : Snapshot) (records : List Record) where
+  abbrev pub Scanned : Rows → ℕ → Type 0
+  Scanned rows i = rows ++ seen_rows status snap (drop i records) ≡ seen_rows status snap records
+
+  mod _ (rows : Rows) (i : ℕ) where
+    mod _ {it : Record} (found : get_elem? records i ≡ some it) where
+      pub scan_next : {seen : ℕ} {v : Version} → seen_version status snap it.versions ≡ some seen
+          → get_elem? it.versions seen ≡ some v → Scanned rows i → Scanned (rows ++ [ (it.id, v.row) ]) (i + 1)
+      scan_next {seen} {v} sees there =
+          push (seen_rows status snap) records i rows (seen_rows status snap records) [ (it.id, v.row) ] found
+            (ap (λ at. with_id it.id (row_at it.versions at) (seen_rows status snap (drop (i + 1) records))) sees
+              ∙ ap (λ (v : Version). (it.id, v.row) ∷ seen_rows status snap (drop (i + 1) records))
+                  (at_or it.versions seen _ there))
+
+      pub scan_skip : seen_version status snap it.versions ≡ none → Scanned rows i → Scanned rows (i + 1)
+      scan_skip sees is =
+          ap (λ l. rows ++ l) (sym (ap (seen_rows status snap) (turn records i found)
+            ∙ ap (λ at. with_id it.id (row_at it.versions at) (seen_rows status snap (drop (i + 1) records))) sees)) ∙ is
+
+    pub scan_end : length records ≤ i → Scanned rows i → rows ≡ seen_rows status snap records
+    scan_end past = finish (seen_rows status snap) records i rows (seen_rows status snap records) past refl
+
+  -- ---- `index_scan`
+
+  mod _ (columns key found : List ℕ) where
+    looked : List ℕ → Rows
+    looked found = rows_found status snap records columns key found
+
+    abbrev pub Looked : Rows → ℕ → Type 0
+    Looked rows i = rows ++ rows_found status snap records columns key (drop i found)
+        ≡ rows_found status snap records columns key found
+
+    mod _ (rows : Rows) (i : ℕ) where
+      mod _ {id : ℕ} (it : get_elem? found i ≡ some id) where
+        skips : matching columns key (with_id id
+              (row_at (versions_at records (find id (ids records)))
+                (seen_version status snap (versions_at records (find id (ids records))))) []) ≡ []
+            → Looked rows i → Looked rows (i + 1)
+        skips nothing is =
+            ap (λ l. rows ++ l) (sym (ap (λ l. rows_found status snap records columns key l) (turn found i it)
+              ∙ ap (λ l. l ++ rows_found status snap records columns key (drop (i + 1) found)) nothing)) ∙ is
+
+        pub look_none : find id (ids records) ≡ none → Looked rows i → Looked rows (i + 1)
+        look_none gone = skips (rw gone refl)
+
+        mod _ {at : ℕ} {row : Record} (place : find id (ids records) ≡ some at)
+            (there : get_elem? records at ≡ some row) where
+          versions_are : versions_at records (find id (ids records)) ≡ row.versions
+          versions_are = ap (versions_at records) place ∙ ap (λ (r : Record). r.versions) (at_or records at no_record there)
+
+          pub look_unseen : seen_version status snap row.versions ≡ none → Looked rows i → Looked rows (i + 1)
+          look_unseen unseen = skips (rw (versions_are, unseen) refl)
+
+          mod _ {seen : ℕ} {v : Version} (sees : seen_version status snap row.versions ≡ some seen)
+              (that : get_elem? row.versions seen ≡ some v) where
+            row_is : with_id id (row_at (versions_at records (find id (ids records)))
+                  (seen_version status snap (versions_at records (find id (ids records))))) []
+                ≡ [ (id, v.row) ]
+            row_is = rw (versions_are, sees) (ap (λ (v : Version). [ (id, v.row) ]) (at_or row.versions seen _ that))
+
+            pub look_other : same_bytes (key_of columns v.row) key ≡ false → Looked rows i → Looked rows (i + 1)
+            look_other other = skips (ap (matching columns key) row_is ∙ rw other refl)
+
+            pub look_next : same_bytes (key_of columns v.row) key ≡ true → Looked rows i
+                → Looked (rows ++ [ (id, v.row) ]) (i + 1)
+            look_next same =
+                push (λ l. rows_found status snap records columns key l) found i rows
+                  (rows_found status snap records columns key found) [ (id, v.row) ] it
+                  (ap (λ l. matching columns key l ++ rows_found status snap records columns key (drop (i + 1) found)) row_is
+                    ∙ rw same refl)
+
+      pub look_end : length found ≤ i → Looked rows i → rows ≡ rows_found status snap records columns key found
+      look_end past =
+          finish (λ l. rows_found status snap records columns key l) found i rows
+            (rows_found status snap records columns key found) past refl
+
+-- ---- `stored`: this row's table, and then the tables after it
+
+mod _ (tables : List Table) where
+  abbrev pub Counted : (count t : ℕ) → Type 0
+  Counted count t = count + stored_tables (drop t tables) ≡ stored_tables tables
+
+  -- `records` are those of table `t`.
+  abbrev pub Counting : (t : ℕ) (records : List Record) (count i : ℕ) → Type 0
+  Counting t records count i =
+      count + stored_in (drop i records) + stored_tables (drop (t + 1) tables) ≡ stored_tables tables
+
+  mod _ (t count : ℕ) where
+    mod _ {table : Table} (found : get_elem? tables t ≡ some table) where
+      pub count_start : Counted count t → Counting t table.records count 0
+      count_start is = omega (is, ap stored_tables (turn tables t found))
+
+      pub count_next : (i : ℕ) {it : Record} → get_elem? table.records i ≡ some it → Counting t table.records count i
+          → Counting t table.records (count + length it.versions) (i + 1)
+      count_next i row is = omega (is, ap stored_in (turn table.records i row))
+
+      pub count_done : (i : ℕ) → length table.records ≤ i → Counting t table.records count i → Counted count (t + 1)
+      count_done i past is = omega (is, ap stored_in (drop_of_length-le table.records past))
+
+    pub count_end : length tables ≤ t → Counted count t → count ≡ stored_tables tables
+    count_end past is = omega (is, ap stored_tables (drop_of_length-le tables past))
+
+-- ---- The snapshots that VACUUM collects
+
+mod _ (db : Db) (active : List Active) where
+  live : List Active → List Snapshot
+  live active = live_snapshots active db
+
+  abbrev pub Live : List Snapshot → ℕ → Type 0
+  Live made i = made ++ live_snapshots (drop i active) db ≡ live_snapshots active db
+
+  mod _ (i : ℕ) (made : List Snapshot) where
+    pub live_next : {mine : Active} → get_elem? active i ≡ some mine → mine.failed ≡ false → Live made i
+        → Live (made ++ [ snapshot_for (some mine) db ]) (i + 1)
+    unfolding live
+    live_next {mine} found runs = push live active i made (live active) [ snapshot_for (some mine) db ] found (rw runs refl)
+
+    pub live_skip : {mine : Active} → get_elem? active i ≡ some mine → mine.failed ≡ true → Live made i
+        → Live made (i + 1)
+    live_skip found gone is =
+        ap (λ l. made ++ l) (sym (ap (λ l. live_snapshots l db) (turn active i found) ∙ rw gone refl)) ∙ is
+
+    pub live_end : length active ≤ i → Live made i → made ≡ live_snapshots active db
+    unfolding live
+    live_end past = finish live active i made (live active) past refl

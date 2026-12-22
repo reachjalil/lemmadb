@@ -1,0 +1,146 @@
+-- What each loop keeps true, and what makes each loop and recursion end.
+-- `specs/Lemmas/Loops.antt` has the steps that take more than unfolding.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.lemma_exec.crate.given use
+    count_sum-given, filter-given, first_at-given, glue-given, join_eq-given, merge_rows-given, min_max-given,
+    position-given, probe-given, scan-given, sort_run-given, top_narrow-given, top_wide-given, with_value-given
+from Rattle.lemma_exec.specs use
+    Sorted, ahead, any_int, count_of, edge, greater, has_value, joined, largest, lesser, merge, pairs, select,
+    smallest, sort, spot, total_of, where_true
+from Rattle.lemma_exec.specs.Lemmas.Loops use Narrow, Probing, Wide
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_row.types use Value
+from RattleIntegers.Integer use magnitude, ◌+ℤ◌
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, ◌||◌
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub size_of : Pred → ℕ
+size_of (IsNull _) = 0
+size_of (Compare _ _ _) = 0
+size_of (And p q) = suc (size_of p + size_of q)
+size_of (Or p q) = suc (size_of p + size_of q)
+size_of (Not p) = suc (size_of p)
+
+abbrev pub Pred-impl-Drop-drop-size : Pred → ℕ
+Pred-impl-Drop-drop-size = size_of
+
+abbrev pub eval-size : RefValue Pred → RefValue (List Value) → ℕ
+eval-size pred _ = size_of pred.now
+
+abbrev pub sort_by-size : List (List Value) → ℕ → Bool → ℕ
+sort_by-size rows _ _ = length rows
+
+abbrev pub filter {𝓁} : filter-given {𝓁, _}
+filter = record {
+  loop-row = λ now.
+      now.kept ++ where_true now.args.pred.now now.row-iterator ≡ where_true now.args.pred.now now.args.rows;
+}
+
+abbrev pub position {𝓁} : position-given {𝓁, _}
+position = record {
+  search = λ now.
+      let at = spot (ahead now.args.column now.args.desc) now.args.row.now now.args.sorted.now in
+      (now.low ≤ at) × (at ≤ now.high) × (now.high ≤ length now.args.sorted.now);
+  search-measure = λ now. now.high - now.low;
+}
+
+abbrev pub merge_rows {𝓁} : merge_rows-given {𝓁, _}
+merge_rows = record {
+  both = λ now.
+      now.merged ++ merge (ahead now.args.column now.args.desc) now.lefts now.rights
+      ≡ merge (ahead now.args.column now.args.desc) now.args.left now.args.right;
+  both-measure = λ now. length now.lefts + length now.rights;
+  loop-a = λ now.
+      now.merged ++ (now.a-iterator ++ now.rights)
+      ≡ merge (ahead now.args.column now.args.desc) now.args.left now.args.right;
+  loop-b = λ now.
+      now.merged ++ now.b-iterator ≡ merge (ahead now.args.column now.args.desc) now.args.left now.args.right;
+}
+
+abbrev pub sort_run {𝓁} : sort_run-given {𝓁, _}
+sort_run = record {
+  loop-row = λ now.
+      let before = ahead now.args.column now.args.desc in
+      (merge before now.sorted (sort before now.row-iterator) ≡ sort before now.args.rows)
+      × Sorted before now.sorted;
+}
+
+abbrev pub top_narrow {𝓁} : top_narrow-given {𝓁, _}
+top_narrow = record {
+  loop-row = λ now. Narrow now.args.column now.args.desc now.args.k now.args.rows now.best now.row-iterator;
+}
+
+abbrev pub top_wide {𝓁} : top_wide-given {𝓁, _}
+top_wide = record {
+  loop-row = λ now.
+      Wide now.args.column now.args.desc now.args.k now.args.rows now.best now.fresh now.row-iterator;
+}
+
+abbrev pub glue {𝓁} : glue-given {𝓁, _}
+glue = record {
+  loop-a = λ now. now.row ++ now.a-iterator ≡ now.args.l.now;
+  loop-b = λ now. now.row ++ now.b-iterator ≡ now.args.l.now ++ now.args.r.now;
+}
+
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-r = λ now.
+      now.out.old ++ pairs now.args.lcol now.args.rcol now.args.l.now now.r-iterator
+      ≡ now.args.out.old ++ pairs now.args.lcol now.args.rcol now.args.l.now now.args.right.now;
+}
+
+abbrev pub first_at {𝓁} : first_at-given {𝓁, _}
+first_at = record {
+  search = λ now.
+      let at = edge now.args.column now.args.key.now now.args.right.now in
+      (now.low ≤ at) × (at ≤ now.high) × (now.high ≤ length now.args.right.now);
+  search-measure = λ now. now.high - now.low;
+}
+
+abbrev pub probe {𝓁} : probe-given {𝓁, _}
+probe = record {
+  equal = λ now.
+      Probing now.args.lcol now.args.rcol now.args.l.now now.args.right.now now.args.out.old now.out.old now.i;
+  equal-measure = λ now. length now.right - now.i;
+}
+
+abbrev pub with_value {𝓁} : with_value-given {𝓁, _}
+with_value = record {
+  loop-row = λ now.
+      now.kept ++ select (has_value now.args.column) now.row-iterator
+      ≡ select (has_value now.args.column) now.args.rows.now;
+}
+
+abbrev pub join_eq {𝓁} : join_eq-given {𝓁, _}
+join_eq = record {
+  loop-l = λ now.
+      now.out ++ joined now.args.lcol now.args.rcol now.l-iterator now.args.right.now
+      ≡ joined now.args.lcol now.args.rcol now.args.left.now now.args.right.now;
+  loop-m = λ now.
+      now.out ++ joined now.args.lcol now.args.rcol now.m-iterator now.sorted
+      ≡ joined now.args.lcol now.args.rcol now.args.left.now now.sorted;
+}
+
+abbrev pub count_sum {𝓁} : count_sum-given {𝓁, _}
+count_sum = record {
+  loop-row = λ now.
+      (now.count + count_of now.args.column now.row-iterator ≡ count_of now.args.column now.args.rows.now)
+      × ((now.any || any_int now.args.column now.row-iterator) ≡ any_int now.args.column now.args.rows.now)
+      × (now.total +ℤ total_of now.args.column now.row-iterator ≡ total_of now.args.column now.args.rows.now)
+      × (magnitude now.total ≤ now.count * 2 ^ 63)
+      × (now.count + length now.row-iterator ≤ length now.args.rows.now);
+}
+
+abbrev pub min_max {𝓁} : min_max-given {𝓁, _}
+min_max = record {
+  loop-row = λ now.
+      (lesser now.low.now (smallest now.args.column now.row-iterator) ≡ smallest now.args.column now.args.rows.now)
+      × (greater now.high.now (largest now.args.column now.row-iterator)
+            ≡ largest now.args.column now.args.rows.now);
+}

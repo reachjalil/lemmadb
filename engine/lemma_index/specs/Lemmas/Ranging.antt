@@ -1,0 +1,177 @@
+-- A walk along a sorted list from the right place gives what filtering all of it does.
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use
+    Above, Below, Pair, Sized, Sorted, ahead, before, cmp_bytes, cmp_nat, first, flat, home, ids, inside,
+    left_from, page_at, range, rank, under, walk, within
+from Rattle.lemma_index.specs.Lemmas.Order use
+    before_not_after, before_through, bytes_same, bytes_through, cmp_is, first_of_key
+from Rattle.lemma_index.specs.Lemmas.Paging use flat_at, home_after, home_before, home_bound
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from native.List use drop, drop-nil, length, length-append, take
+from native.Bool use eqb
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A pair that comes earlier has a key that is no greater.
+keys_rise : (high : List ℕ) (y z : Pair) → before y z ≡ true
+    → cmp_bytes z.0 high ≡ 0 → cmp_bytes y.0 high ≡ 0
+keys_rise high y z is low = go (cmp_bytes y.0 z.0) refl
+  where
+    go : (n : ℕ) → cmp_bytes y.0 z.0 ≡ n → cmp_bytes y.0 high ≡ 0
+    go zero less = bytes_through y.0 z.0 high less low
+    go (suc zero) equal = ap (λ s. cmp_bytes s high) (bytes_same y.0 z.0 equal) ∙ low
+    go (suc (suc n)) more = absurd (grind only (is, cmp_is y z, more))
+
+under_earlier : (high : Option (List ℕ)) (y z : Pair) → before y z ≡ true
+    → under high z.0 ≡ true → under high y.0 ≡ true
+under_earlier none _ _ _ _ = refl
+under_earlier (some high) y z is low =
+    grind only (keys_rise high y z is (grind only low))
+
+-- Once a key is not under `high`, no later one is.
+none_under : (low : List ℕ) (high : Option (List ℕ)) (y : Pair) (l : List Pair)
+    → under high y.0 ≡ false → Above y l → within low high l ≡ []
+none_under _ _ _ [] _ _ = refl
+none_under low high y (z ∷ l) past above =
+    let z_past : under high z.0 ≡ false =
+          by_bool (under high z.0)
+            (λ is. absurd (grind only (past, under_earlier high y z above.0 is))) (λ isnt. isnt) in
+    by_bool (inside low high z.0) (λ is. absurd (grind only (is, z_past)))
+      λ isnt. rw isnt (none_under low high y l past above.1)
+
+rank_zero : (x y : Pair) (l : List Pair) → before y x ≡ false → Above y l → rank x l ≡ 0
+rank_zero _ _ [] _ _ = refl
+rank_zero x y (z ∷ l) isnt above =
+    let later : before z x ≡ false =
+          by_bool (before z x)
+            (λ is. absurd (grind only (isnt, before_through y z x above.0 is))) (λ fails. fails) in
+    rw later refl
+
+-- Filtering a sorted list by `low ≤ key < high` and taking `limit` is walking along it from the
+-- place of (low, 0).
+pub range_is_walk : (low : List ℕ) (high : Option (List ℕ)) (limit : ℕ) (l : List Pair) → Sorted l
+    → range low high limit l ≡ walk limit high (drop (rank (low, 0) l) l)
+range_is_walk low high zero [] _ = refl
+range_is_walk low high (suc _) [] _ = refl
+range_is_walk low high limit (y ∷ l) sorted =
+    by_bool (before y (low, 0))
+      (λ early.
+        let out : inside low high y.0 ≡ false = grind only (early, first_of_key low y) in
+        rw (early, out) (range_is_walk low high limit l sorted.1))
+      λ isnt.
+        let same_test : inside low high y.0 ≡ under high y.0 =
+              grind only (isnt, first_of_key low y) in
+        rw isnt (from (λ n. range_is_walk low high n l sorted.1) limit isnt same_test)
+  where
+    from : ((n : ℕ) → range low high n l ≡ walk n high (drop (rank (low, 0) l) l))
+        → (limit : ℕ) → before y (low, 0) ≡ false → inside low high y.0 ≡ under high y.0
+        → range low high limit (y ∷ l) ≡ walk limit high (y ∷ l)
+    from _ zero _ _ = refl
+    from later (suc n) isnt same_test =
+        by_bool (under high y.0)
+          (λ is.
+            let rest : range low high n l ≡ walk n high l =
+                  later n
+                  ∙ ap (λ i. walk n high (drop i l)) (rank_zero (low, 0) y l isnt sorted.0) in
+            rw (same_test, is) (ap (λ ids. y.1 ∷ ids) rest))
+          λ past.
+            rw (same_test, past) (ap (λ kept. take (suc n) (ids kept)) (none_under low high y l past sorted.0))
+
+-- No key is between `key` and `key` with a 0 at its end, so a scan for one key can be a range.
+pub one_key : (key k : List ℕ) → inside key (some (key ++ (0 ∷ []))) k ≡ eqb (cmp_bytes k key) 1
+one_key [] [] = refl
+one_key [] (zero ∷ []) = refl
+one_key [] (zero ∷ _ ∷ _) = refl
+one_key [] (suc a ∷ s) = grind
+one_key (_ ∷ _) [] = refl
+one_key (b ∷ key) (a ∷ k) = go (cmp_nat a b) (one_key key k)
+  where
+    go : (n : ℕ)
+        → inside key (some (key ++ (0 ∷ []))) k ≡ eqb (cmp_bytes k key) 1
+        → (not (eqb (first n (cmp_bytes k key)) 0) && eqb (first n (cmp_bytes k (key ++ (0 ∷ [])))) 0)
+            ≡ eqb (first n (cmp_bytes k key)) 1
+    go zero _ = refl
+    go (suc zero) rest = rest
+    go (suc (suc n)) _ = grind
+
+-- ---- The place of (low, 0) in pages
+
+rank_below : (x : Pair) (s t : List Pair) → Below x s → drop (rank x (s ++ t)) (s ++ t) ≡ drop (rank x t) t
+rank_below _ [] _ _ = refl
+rank_below x (_ ∷ s) t below = rw below.0 (rank_below x s t below.1)
+
+rank_above : (x : Pair) (s t : List Pair) → Above x t
+    → drop (rank x (s ++ t)) (s ++ t) ≡ drop (rank x s) s ++ t
+rank_above _ [] [] _ = refl
+rank_above x [] (y ∷ t) above = rw (before_not_after x y above.0) refl
+rank_above x (y ∷ s) t above =
+    by_bool (before y x) (λ is. rw is (rank_above x s t above)) λ isnt. rw isnt refl
+
+-- So `range` starts at that place of the home page, and goes on through the pages after it.
+pub range_from_home : (low : List ℕ) (high : Option (List ℕ)) (limit most : ℕ)
+    (pages : List (List Pair)) → 0 < length pages → Sized most pages → Sorted (flat pages)
+    → range low high limit (flat pages)
+        ≡ walk limit high
+            (left_from pages (home (low, 0) pages) (rank (low, 0) (page_at pages (home (low, 0) pages))))
+range_from_home low high limit most pages some_ sized sorted =
+    let x : Pair = (low, 0) in
+    let p = home x pages in
+    let page = page_at pages p in
+    let front = flat (take p pages) in
+    let back = flat (drop (suc p) pages) in
+    range_is_walk low high limit (flat pages) sorted
+    ∙ ap (λ l. walk limit high (drop (rank x l) l)) (flat_at pages p (home_bound x pages some_))
+    ∙ ap (walk limit high)
+        (rank_below x front (page ++ back) (home_after x most pages sized sorted)
+          ∙ rank_above x page back (home_before x most pages sized sorted))
+
+-- From the end of one page, a walk goes on at the start of the next.
+pub left_next : (pages : List (List Pair)) (p : ℕ)
+    → flat (drop (suc p) pages) ≡ left_from pages (suc p) 0
+left_next [] _ = refl
+left_next (_ ∷ []) zero = refl
+left_next (_ ∷ _ ∷ _) zero = refl
+left_next (_ ∷ pages) (suc p) = left_next pages p
+
+pub left_end : (pages : List (List Pair)) (p i : ℕ) → length pages ≤ p → left_from pages p i ≡ []
+left_end [] p i _ = append-nil (drop i []) ∙ drop-nil i
+left_end (_ ∷ _) zero _ past = absurd (omega only past)
+left_end (_ ∷ pages) (suc p) i past = left_end pages p i (omega only past)
+
+-- ---- One step of the walk, as the loops take it. `out` is what they have so far.
+
+pub ahead_start : (limit : ℕ) (high : Option (List ℕ)) (rest : List Pair)
+    → ahead [] limit high rest ≡ walk limit high rest
+ahead_start limit high rest =
+    let whole : limit - 0 ≡ limit = omega in ap (λ n. walk n high rest) whole
+
+pub ahead_end : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) → ahead out limit high [] ≡ out
+ahead_end out limit high = go (limit - length out)
+  where
+    go : (n : ℕ) → out ++ walk n high [] ≡ out
+    go zero = append-nil out
+    go (suc _) = append-nil out
+
+pub ahead_full : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (rest : List Pair)
+    → limit ≤ length out → ahead out limit high rest ≡ out
+ahead_full out limit high rest full =
+    let none_left : limit - length out ≡ 0 = omega in
+    rw none_left (append-nil out)
+
+pub ahead_past : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (x : Pair) (rest : List Pair)
+    → under high x.0 ≡ false → ahead out limit high (x ∷ rest) ≡ out
+ahead_past out limit high x rest past = go (limit - length out)
+  where
+    go : (n : ℕ) → out ++ walk n high (x ∷ rest) ≡ out
+    go zero = append-nil out
+    go (suc _) = rw past (append-nil out)
+
+pub ahead_next : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (x : Pair) (rest : List Pair)
+    → under high x.0 ≡ true → length out < limit
+    → ahead out limit high (x ∷ rest) ≡ ahead (out ++ (x.1 ∷ [])) limit high rest
+ahead_next out limit high x rest is room =
+    let one_more : limit - length out ≡ suc (limit - length (out ++ (x.1 ∷ []))) =
+          grind only (length-append out (x.1 ∷ []), room) in
+    rw one_more (rw is (sym (append_assoc out (x.1 ∷ []) _)))

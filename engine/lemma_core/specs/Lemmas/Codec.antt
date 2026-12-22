@@ -1,0 +1,177 @@
+-- Reading a frame gives back exactly the operations that were written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lemma_row.specs use encode_row, of_little_endian
+from Rattle.lemma_row.specs.Lemmas.Format use decode_encode
+from Rattle.lemma_row.specs.Lemmas.Numbers use le_inverse, le_length
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Ops use
+    AreOps, IsOp, Words, before_ops, body_of, gone_of, index_columns, index_count, joined, op_bytes, op_of, ops_bytes, ops_from, ops_of, put_bytes,
+    put_id_of, put_of, put_row_of, put_size_of, with_part, with_word, word_bytes, words_bytes, words_of
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use drop_left, length, length-append, take_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+fits : (a b : ℕ) → leb a (a + b) ≡ true
+fits a b = grind
+
+mod _ {A : Type 0} where
+  part_read : (part rest : List ℕ) (size : ℕ) (next : List ℕ → List ℕ → Option A) → size ≡ length part
+      → with_part size (part ++ rest) next ≡ next part rest
+  part_read part rest size next is =
+      rw is (rw (length-append part rest, take_left part rest, drop_left part rest,
+              fits (length part) (length rest)) refl)
+
+  any_word_read : (word rest : List ℕ) (next : ℕ → List ℕ → Option A) → length word ≡ 8
+      → with_word (word ++ rest) next ≡ next (of_little_endian word) rest
+  any_word_read word rest next is =
+      part_read word rest 8 (λ part left. next (of_little_endian part) left) (sym is)
+
+  word_read : (n : ℕ) (rest : List ℕ) (next : ℕ → List ℕ → Option A) → n < 2 ^ 64
+      → with_word (word_bytes n ++ rest) next ≡ next n rest
+  word_read n rest next small =
+      any_word_read (word_bytes n) rest next (le_length 8 n)
+      ∙ ap (λ w. next w rest) (le_inverse 8 n small)
+
+words_length : (words : List ℕ) → length (words_bytes words) ≡ 8 * length words
+words_length [] = refl
+words_length (n ∷ rest) = omega (words_length rest)
+
+words_read : (words : List ℕ) → Words words → words_of (length words) (words_bytes words) ≡ words
+words_read [] _ = refl
+words_read (n ∷ rest) small =
+    ap (λ w. w ∷ words_of (length rest) (words_bytes rest)) (le_inverse 8 n small.0)
+    ∙ ap (λ l. n ∷ l) (words_read rest small.1)
+
+bit_read : (unique : Bool) → (leb (cond unique 1 0) 1 ≡ true) × (eqb (cond unique 1 0) 1 ≡ unique)
+bit_read true = (refl, refl)
+bit_read false = (refl, refl)
+
+-- One operation, with anything after it
+pub Reads : Op → List ℕ → Type 0
+Reads op bytes = (rest : List ℕ) → op_of (bytes ++ rest) ≡ some (op, rest)
+
+table_reads : (columns : ℕ) → columns < 2 ^ 64 → Reads (AddTable columns) (1 ∷ word_bytes columns)
+unfolding Reads
+table_reads columns small rest = word_read columns rest (body_of 1) small
+
+gone_reads : (table id : ℕ) → table < 2 ^ 64 → id < 2 ^ 64
+    → Reads (Gone table id) (4 ∷ word_bytes table ++ word_bytes id)
+unfolding Reads
+gone_reads table id small_table small_id rest =
+    ap (λ b. with_word b (body_of 4)) (append_assoc (word_bytes table) (word_bytes id) rest)
+    ∙ word_read table (word_bytes id ++ rest) (body_of 4) small_table
+    ∙ word_read id rest (gone_of table) small_id
+
+index_reads : (table : ℕ) (unique : Bool) (columns : List ℕ) → IsOp (AddIndex table unique columns)
+    → Reads (AddIndex table unique columns)
+      (2 ∷ word_bytes table ++ (cond unique 1 0 ∷ word_bytes (length columns) ++ words_bytes columns))
+unfolding Reads
+index_reads table unique columns small rest =
+    let count = length columns in
+    let words = words_bytes columns in
+    let u : ℕ = cond unique 1 0 in
+    ap (λ b. with_word b (body_of 2)) (append_assoc (word_bytes table) (u ∷ word_bytes count ++ words) rest)
+    ∙ word_read table (u ∷ (word_bytes count ++ words) ++ rest) (body_of 2) small.0
+    ∙ ap (λ c. cond c (with_word ((word_bytes count ++ words) ++ rest) (index_count table u)) none)
+        (bit_read unique).0
+    ∙ ap (λ b. with_word b (index_count table u)) (append_assoc (word_bytes count) words rest)
+    ∙ word_read count (words ++ rest) (index_count table u) small.1
+    ∙ part_read words rest (8 * count) (index_columns table u count) (sym (words_length columns))
+    ∙ ap (λ b. some (AddIndex table b (words_of count words), rest)) (bit_read unique).1
+    ∙ ap (λ c. some (AddIndex table unique c, rest)) (words_read columns small.2)
+
+put_reads : (table id : ℕ) (row : List Value) (bytes : List ℕ) → encode_row row ≡ some bytes
+    → IsOp (Put table id row)
+    → Reads (Put table id row)
+      (3 ∷ word_bytes table ++ (word_bytes id ++ (word_bytes (length bytes) ++ bytes)))
+unfolding Reads
+put_reads table id row bytes is small rest =
+    let size = word_bytes (length bytes) in
+    ap (λ b. with_word b (body_of 3)) (append_assoc (word_bytes table) (word_bytes id ++ (size ++ bytes)) rest)
+    ∙ word_read table ((word_bytes id ++ (size ++ bytes)) ++ rest) (body_of 3) small.0
+    ∙ ap (λ b. with_word b (put_id_of table)) (append_assoc (word_bytes id) (size ++ bytes) rest)
+    ∙ word_read id ((size ++ bytes) ++ rest) (put_id_of table) small.1
+    ∙ ap (λ b. with_word b (put_size_of table id)) (append_assoc size bytes rest)
+    ∙ word_read (length bytes) (bytes ++ rest) (put_size_of table id) (small.3 bytes is)
+    ∙ part_read bytes rest (length bytes) (put_row_of table id) refl
+    ∙ ap (λ r. put_of table id r rest) (decode_encode row bytes small.2 is)
+
+moved : (op : Op) (a b : List ℕ) → some a ≡ some b → Reads op a → Reads op b
+moved op a b is it = subst (Reads op) (cc is) it
+
+pub op_read : (op : Op) (bytes : List ℕ) → IsOp op → op_bytes op ≡ some bytes → Reads op bytes
+op_read (AddTable columns) bytes small is = moved _ _ bytes is (table_reads columns small)
+op_read (Gone table id) bytes small is = moved _ _ bytes is (gone_reads table id small.0 small.1)
+op_read (AddIndex table unique columns) bytes small is =
+    moved _ _ bytes is (index_reads table unique columns small)
+op_read (Put table id row) bytes small is = split (encode_row row) refl is
+  where
+    split : (e : Option (List ℕ)) → encode_row row ≡ e → put_bytes table id e ≡ some bytes
+        → Reads (Put table id row) bytes
+    split none _ is = absurd cc
+    split (some encoded) same is = moved _ _ bytes is (put_reads table id row encoded same small)
+
+-- An operation's bytes are never empty, so the count of bytes bounds the count of operations.
+some_bytes : (op : Op) (bytes : List ℕ) → op_bytes op ≡ some bytes → 0 < length bytes
+some_bytes op [] is = absurd (never op is)
+  where
+    never : (op : Op) → op_bytes op ≡ some [] → ⊥
+    never (AddTable _) is = cc
+    never (AddIndex _ _ _) is = cc
+    never (Gone _ _) is = cc
+    never (Put table id row) is = empty (encode_row row) is
+      where
+        empty : (e : Option (List ℕ)) → put_bytes table id e ≡ some [] → ⊥
+        empty none is = cc
+        empty (some _) is = cc
+some_bytes op (_ ∷ rest) is = omega
+
+next_op : (op : Op) (first rest : List ℕ) (most : ℕ) → 0 < length first
+    → op_of (first ++ rest) ≡ some (op, rest)
+    → ops_from (suc most) (first ++ rest) ≡ before_ops op (ops_from most rest)
+next_op op [] rest most has _ = absurd omega
+next_op op (tag ∷ first) rest most has is =
+    ap (λ (read : Option (Op × List ℕ)). elim read [
+      | none ↦ none
+      | some found ↦ before_ops found.0 (ops_from most found.1)
+    ]) is
+
+read_all : (ops : List Op) (bytes : List ℕ) (most : ℕ) → AreOps ops → ops_bytes ops ≡ some bytes
+    → length bytes ≤ most → ops_from most bytes ≡ some ops
+unfolding Reads
+read_all [] [] most _ _ _ = refl
+read_all [] (_ ∷ _) most _ is _ = absurd cc
+read_all (op ∷ ops) bytes most small is enough =
+    split (λ rest most. read_all ops rest most small.1) (op_bytes op) (ops_bytes ops) refl refl is
+  where
+    Again : Type 0
+    Again = (rest : List ℕ) (most : ℕ) → ops_bytes ops ≡ some rest → length rest ≤ most
+        → ops_from most rest ≡ some ops
+
+    build : Again → (first rest : List ℕ) (most : ℕ) → op_bytes op ≡ some first → ops_bytes ops ≡ some rest
+        → length (first ++ rest) ≤ most → ops_from most (first ++ rest) ≡ some (op ∷ ops)
+    build _ first rest zero one _ enough =
+        absurd (omega (some_bytes op first one, length-append first rest, enough))
+    build again first rest (suc most) one others enough =
+        next_op op first rest most (some_bytes op first one) (op_read op first small.0 one rest)
+        ∙ ap (before_ops op) (again rest most others
+              (omega (some_bytes op first one, length-append first rest, enough)))
+
+    split : Again → (a b : Option (List ℕ)) → op_bytes op ≡ a → ops_bytes ops ≡ b → joined a b ≡ some bytes
+        → ops_from most bytes ≡ some (op ∷ ops)
+    split _ none _ _ _ is = absurd cc
+    split _ (some _) none _ _ is = absurd cc
+    split again (some first) (some rest) one others is =
+        let same : first ++ rest ≡ bytes = cc is in
+        subst (λ b. ops_from most b ≡ some (op ∷ ops)) same
+          (build again first rest most one others (rw same enough))
+
+-- What a commit wrote is what recovery reads.
+pub ops_round_trip : (ops : List Op) (bytes : List ℕ) → AreOps ops → ops_bytes ops ≡ some bytes
+    → ops_of bytes ≡ some ops
+ops_round_trip ops bytes small is = read_all ops bytes (length bytes) small is omega

@@ -1,0 +1,170 @@
+-- What a query means, with no word of indexes, and then how the code answers it.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌
+from Rattle.lemma_exec.specs use ahead, sort, truth, where_true
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_index.specs use Pair
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, index_scan, reader, row_at, scan, snapshot_of, table_at
+from Rattle.lemma_core.specs.Heap use find, ids, seen_version
+from Rattle.lemma_core.specs.Table use has_null, key_of, same_bytes, versions_at
+from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub without_ids : Rows → List (List Value)
+without_ids rows = map (λ (it : ℕ × List Value). it.1) rows
+
+abbrev pub ordered : (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Rows → List (List Value)
+ordered pred column desc limit rows = take limit (sort (ahead column desc) (where_true pred (without_ids rows)))
+
+-- Scan, filter, sort, and take. This is the whole contract.
+abbrev pub query : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value))
+query xid table pred column desc limit db = elim (scan xid table db) [
+  | none ↦ none
+  | some rows ↦ some (ordered pred column desc limit rows)
+]
+
+-- ---- The choice of an index
+
+abbrev pub first_some : {A : Type 0} → Option A → Option A → Option A
+first_some none other = other
+first_some (some x) _ = some x
+
+abbrev pub pinned : Pred → ℕ → Option Value
+pinned (IsNull _) _ = none
+pinned (Compare at op value) column = cond (eqb at column) (cond (eqb op 0) (some value) none) none
+pinned (And left right) column = first_some (pinned left column) (pinned right column)
+pinned (Or _ _) _ = none
+pinned (Not _) _ = none
+
+abbrev pub before_key : Option Value → Option (List Value) → Option (List Value)
+before_key (some value) (some rest) = some (value ∷ rest)
+before_key _ _ = none
+
+abbrev pub key_for : Pred → List ℕ → Option (List Value)
+key_for _ [] = some []
+key_for pred (column ∷ rest) = before_key (pinned pred column) (key_for pred rest)
+
+abbrev pub Choice : Type 0
+Choice = Option (ℕ × List Value)
+
+abbrev pub next_choice : Choice → Choice
+next_choice none = none
+next_choice (some it) = some (suc it.0, it.1)
+
+abbrev pub chosen : Pred → List Keyed → Choice
+chosen _ [] = none
+chosen pred (keyed ∷ rest) = elim (key_for pred keyed.columns) [
+  | some key ↦ some (0, key)
+  | none ↦ next_choice (chosen pred rest)
+]
+
+abbrev pub choose : (table : ℕ) → Pred → Db → Choice
+choose table pred db = cond (leb (length db.tables) table) none (chosen pred (table_at table db).indexes)
+
+-- ---- Stopping early in an index that has the order of the ORDER BY
+
+abbrev pub is_only : (column : ℕ) → List ℕ → Bool
+is_only column [ one ] = eqb one column
+is_only _ _ = false
+
+abbrev pub index_on : (column : ℕ) → List Keyed → Option ℕ
+index_on _ [] = none
+index_on column (keyed ∷ rest) = cond (is_only column keyed.columns) (some 0) (elim (index_on column rest) [
+  | none ↦ none
+  | some i ↦ some (suc i)
+])
+
+-- The row counts here if its key is this entry's. An older version can have left other entries.
+abbrev pub entry_with : (columns : List ℕ) (pred : Pred) → Pair → Option (List Value) → List (List Value)
+    → List (List Value)
+entry_with _ _ _ none rest = rest
+entry_with columns pred entry (some row) rest =
+    cond (same_bytes (key_of columns row) entry.0 && eqb (truth pred row) 1) (row ∷ rest) rest
+
+abbrev pub entry_row : (status : List ℕ) → Snapshot → List Record → Pair → Option (List Value)
+entry_row status snap records entry =
+    let versions = versions_at records (find entry.1 (ids records)) in
+    row_at versions (seen_version status snap versions)
+
+-- The rows that meet the condition, in the order of these entries
+abbrev pub walked : (status : List ℕ) → Snapshot → List Record → (columns : List ℕ) (pred : Pred) → List Pair
+    → List (List Value)
+walked _ _ _ _ _ [] = []
+walked status snap records columns pred (entry ∷ rest) =
+    entry_with columns pred entry (entry_row status snap records entry) (walked status snap records columns pred rest)
+
+abbrev pub if_enough : (limit most size : ℕ) → List (List Value) → Option (List (List Value))
+if_enough limit most size rows =
+    cond (leb limit (length rows) || leb size most) (some (take limit rows)) none
+
+abbrev pub early : (at table : ℕ) → Keyed → Pred → (limit : ℕ) → Db → Option (List (List Value))
+early at table keyed pred limit db = if_enough limit (limit * 4 + 64) (length keyed.tree)
+    (walked db.status (snapshot_of at db) (table_at table db).records keyed.columns pred
+      (take (limit * 4 + 64) keyed.tree))
+
+abbrev pub early_in : Option ℕ → (at table : ℕ) → Pred → (limit : ℕ) → Db → Option (List (List Value))
+early_in none _ _ _ _ _ = none
+early_in (some i) at table pred limit db = elim (get_elem? (table_at table db).indexes i) [
+  | none ↦ none
+  | some keyed ↦ early at table keyed pred limit db
+]
+
+abbrev pub try_early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value))
+try_early xid table pred column desc limit db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ cond (desc || ltb 4096 limit) none
+      (early_in (index_on column (table_at table db).indexes) at table pred limit db)
+]
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some none = false
+is_some (some _) = true
+
+abbrev pub stops_early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → Bool
+stops_early xid table pred column desc limit db = elim (choose table pred db) [
+  | some _ ↦ false
+  | none ↦ is_some (try_early xid table pred column desc limit db)
+]
+
+-- ---- All of it
+
+-- The rows that the code filters if it doesn't stop early
+abbrev pub candidates : (xid table : ℕ) → Pred → Db → Option Rows
+candidates xid table pred db = elim (choose table pred db) [
+  | some it ↦ index_scan xid table it.0 it.1 db
+  | none ↦ scan xid table db
+]
+
+abbrev pub query_filtered : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value))
+query_filtered xid table pred column desc limit db = elim (candidates xid table pred db) [
+  | none ↦ none
+  | some rows ↦ some (ordered pred column desc limit rows)
+]
+
+abbrev pub or_filtered : (early filtered : Option (List (List Value))) → Option (List (List Value))
+or_filtered none filtered = filtered
+or_filtered (some rows) _ = some rows
+
+abbrev pub query_run : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value))
+query_run xid table pred column desc limit db =
+    let filtered = query_filtered xid table pred column desc limit db in
+    elim (choose table pred db) [
+      | some _ ↦ filtered
+      | none ↦ or_filtered (try_early xid table pred column desc limit db) filtered
+    ]
+
+abbrev pub index_used : (table : ℕ) → Pred → Db → Option ℕ
+index_used table pred db = elim (choose table pred db) [
+  | some it ↦ cond (has_null it.1) none (some it.0)
+  | none ↦ none
+]

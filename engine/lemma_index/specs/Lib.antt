@@ -1,0 +1,184 @@
+-- An index means one sorted list of (key, id) pairs. Nothing here knows of pages until the last part.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.types use Entry, PAGE
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Pair : Type 0
+Pair = List ℕ × ℕ
+
+-- ---- Order. Every comparison answers 0 for less, 1 for equal and 2 for greater.
+
+abbrev pub cmp_nat : ℕ → ℕ → ℕ
+cmp_nat a b = cond (ltb a b) 0 (cond (ltb b a) 2 1)
+
+-- The first difference decides, and what follows it is not read.
+abbrev pub first : ℕ → ℕ → ℕ
+first zero _ = 0
+first (suc zero) rest = rest
+first (suc (suc _)) _ = 2
+
+abbrev pub cmp_bytes : List ℕ → List ℕ → ℕ
+cmp_bytes [] [] = 1
+cmp_bytes [] (_ ∷ _) = 0
+cmp_bytes (_ ∷ _) [] = 2
+cmp_bytes (a ∷ s) (b ∷ t) = first (cmp_nat a b) (cmp_bytes s t)
+
+-- By key, and then by id.
+unfoldable pub cmp : Pair → Pair → ℕ
+cmp a b = first (cmp_bytes a.0 b.0) (cmp_nat a.1 b.1)
+
+abbrev pub before : Pair → Pair → Bool
+before a b = eqb (cmp a b) 0
+
+abbrev pub same : Pair → Pair → Bool
+same a b = eqb (cmp a b) 1
+
+-- ---- The plain index: a linear search in one list
+
+-- Each pair of the list is before `x`.
+abbrev pub Below : Pair → List Pair → Type 0
+Below _ [] = Unit {0}
+Below x (y ∷ rest) = (before y x ≡ true) × Below x rest
+
+-- `x` is before each pair of the list.
+abbrev pub Above : Pair → List Pair → Type 0
+Above _ [] = Unit {0}
+Above x (y ∷ rest) = (before x y ≡ true) × Above x rest
+
+-- Strictly, so no pair is there twice.
+abbrev pub Sorted : List Pair → Type 0
+Sorted [] = Unit {0}
+Sorted (x ∷ rest) = Above x rest × Sorted rest
+
+abbrev pub has : Pair → List Pair → Bool
+has _ [] = false
+has x (y ∷ rest) = same x y || has x rest
+
+-- `x` goes before the first pair that is not before it, unless that is `x` itself.
+abbrev pub put : Pair → List Pair → List Pair
+put x [] = x ∷ []
+put x (y ∷ rest) = cond (before y x) (y ∷ put x rest) (cond (same x y) (y ∷ rest) (x ∷ y ∷ rest))
+
+abbrev pub cut : Pair → List Pair → List Pair
+cut _ [] = []
+cut x (y ∷ rest) = cond (same x y) (cut x rest) (y ∷ cut x rest)
+
+abbrev pub seen : Option (RefValue (List ℕ)) → Option (List ℕ)
+seen none = none
+seen (some it) = some it.now
+
+-- Without a `high`, every key is under it.
+abbrev pub under : Option (List ℕ) → List ℕ → Bool
+under none _ = true
+under (some high) key = eqb (cmp_bytes key high) 0
+
+-- low ≤ key < high
+abbrev pub inside : (low : List ℕ) (high : Option (List ℕ)) (key : List ℕ) → Bool
+inside low high key = not (eqb (cmp_bytes key low) 0) && under high key
+
+abbrev pub within : (low : List ℕ) (high : Option (List ℕ)) → List Pair → List Pair
+within _ _ [] = []
+within low high (x ∷ rest) = cond (inside low high x.0) (x ∷ within low high rest) (within low high rest)
+
+abbrev pub ids : List Pair → List ℕ
+ids list = map (λ (it : Pair). it.1) list
+
+abbrev pub range : (low : List ℕ) (high : Option (List ℕ)) (limit : ℕ) → List Pair → List ℕ
+range low high limit list = take limit (ids (within low high list))
+
+-- ---- Searching
+
+mod _ {A : Type 0} where
+  -- How many come before the first that fails the test.
+  abbrev pub point : (A → Bool) → List A → ℕ
+  point _ [] = 0
+  point test (x ∷ rest) = cond (test x) (suc (point test rest)) 0
+
+  abbrev pub Each : (A → Type 0) → List A → Type 0
+  Each _ [] = Unit {0}
+  Each P (x ∷ rest) = P x × Each P rest
+
+-- The place of `x` in a page: how many of its pairs are before `x`.
+abbrev pub rank : Pair → List Pair → ℕ
+rank x page = point (λ y. before y x) page
+
+abbrev pub has_at : Pair → List Pair → ℕ → Bool
+has_at _ [] _ = false
+has_at x (y ∷ _) zero = same x y
+has_at x (_ ∷ rest) (suc i) = has_at x rest i
+
+-- What a walk along a sorted list gives: ids until `limit`, or until a key is not under `high`.
+abbrev pub walk : (limit : ℕ) (high : Option (List ℕ)) → List Pair → List ℕ
+walk zero _ _ = []
+walk (suc _) _ [] = []
+walk (suc n) high (x ∷ rest) = cond (under high x.0) (x.1 ∷ walk n high rest) []
+
+-- ---- Pages
+
+abbrev pub pair : Entry → Pair
+pair entry = (entry.key, entry.id)
+
+abbrev pub pairs : List Entry → List Pair
+pairs page = map pair page
+
+abbrev pub view : List (List Entry) → List (List Pair)
+view pages = map pairs pages
+
+abbrev pub flat : List (List Pair) → List Pair
+flat [] = []
+flat (page ∷ rest) = page ++ flat rest
+
+abbrev pub contents : List (List Entry) → List Pair
+contents pages = flat (view pages)
+
+-- Each page has from 1 to `most` pairs.
+abbrev pub Sized : (most : ℕ) → List (List Pair) → Type 0
+Sized most pages = Each (λ page. (0 < length page) × (length page ≤ most)) pages
+
+-- The first pair of a page is not after `x`.
+abbrev pub starts_by : Pair → List Pair → Bool
+starts_by _ [] = true
+starts_by x (y ∷ _) = not (before x y)
+
+-- The last page that starts by `x`, or else the first page. If `x` is anywhere, it is there.
+abbrev pub home : Pair → List (List Pair) → ℕ
+home x pages = point (starts_by x) pages - 1
+
+abbrev pub page_at : List (List Pair) → ℕ → List Pair
+page_at pages p = get_or pages p []
+
+-- The contents with `added` in place of what page `p` has from `i` to `j`.
+abbrev pub spliced : (pages : List (List Pair)) (p i : ℕ) (added : List Pair) (j : ℕ) → List Pair
+spliced pages p i added j =
+    flat (take p pages)
+    ++ (take i (page_at pages p) ++ (added ++ (drop j (page_at pages p) ++ flat (drop (suc p) pages))))
+
+-- Page `p` keeps its first `half` pairs, and the rest become the page after it.
+abbrev pub split_at : List (List Pair) → (p half : ℕ) → List (List Pair)
+split_at pages p half =
+    let halved = set pages p (take half (page_at pages p)) in
+    take (suc p) halved ++ (drop half (page_at pages p) ∷ drop (suc p) halved)
+
+-- What is left from place `i` of page `p` on.
+abbrev pub left_from : (pages : List (List Pair)) (p i : ℕ) → List Pair
+left_from pages p i = drop i (page_at pages p) ++ flat (drop (suc p) pages)
+
+abbrev pub Paged : List (List Entry) → Type 0
+Paged pages = Sized PAGE (view pages)
+
+-- ---- A walk that has given `out` so far, and still has `rest` before it
+
+abbrev pub ahead : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (rest : List Pair) → List ℕ
+ahead out limit high rest = out ++ walk (limit - length out) high rest
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (n ∷ rest) = n + sum rest

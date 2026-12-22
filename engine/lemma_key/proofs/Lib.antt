@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.lemma_key.specs.Lemmas.Loops use
+    directed_append, directed_next, escaped_end, escaped_other, escaped_zero, parts_end, parts_next
+from std.List use append-nil, append_assoc
+
+-- No Rattle compiler has run on this crate yet, so nothing here answers a goal by name.
+-- Every fact below is a lemma that AnTT has checked. If goals stay open, start with these,
+-- all of `specs.Lemmas.Loops`:
+--   encode_key: a turn is `parts_next` at the two elements, and the end is `parts_end`.
+--   push_byte: split on `desc`, then `refl`.
+--   push_bytes: a turn is `directed_next`, and the end splits on `desc`.
+--   push_text: a turn is `escaped_zero` or `escaped_other`, and the end is `escaped_end`.
+--   push_part: `directed_append` splits the tag from what follows, with `append_assoc`.
+--   raised: `raised_from_least` for the subtraction, and `raised_word` for the cast.
+pub ruleset default_tactic =
+    (with_elements, append-nil, append_assoc, directed_append, directed_next, escaped_end,
+      escaped_other, escaped_zero, parts_end, parts_next)

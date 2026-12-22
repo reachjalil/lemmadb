@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/lemmadb/lemmadb"
+homepage = "https://lemmadb.com"
+
+# A sum that doesn't fit stops the program instead of wrapping. Until the Rattle
+# compiler has accepted the engine, nothing else rules that out.
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# The engine's tests go through millions of short histories.
+[profile.dev.package.lemmadb-core]
+opt-level = 2

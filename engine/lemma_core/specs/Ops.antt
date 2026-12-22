@@ -1,0 +1,139 @@
+-- The bytes of one log frame: what a transaction did, one operation after another.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌^◌, ◌<◌
+from Rattle.lemma_row.specs use AreValues, decode_row, encode_row, little_endian, of_little_endian
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Writing
+
+abbrev pub word_bytes : ℕ → List ℕ
+word_bytes n = little_endian 8 n
+
+abbrev pub words_bytes : List ℕ → List ℕ
+words_bytes [] = []
+words_bytes (n ∷ rest) = word_bytes n ++ words_bytes rest
+
+abbrev pub put_bytes : (table id : ℕ) → Option (List ℕ) → Option (List ℕ)
+put_bytes _ _ none = none
+put_bytes table id (some row) =
+    some (3 ∷ word_bytes table ++ (word_bytes id ++ (word_bytes (length row) ++ row)))
+
+abbrev pub op_bytes : Op → Option (List ℕ)
+op_bytes (AddTable columns) = some (1 ∷ word_bytes columns)
+op_bytes (AddIndex table unique columns) =
+    some (2 ∷ word_bytes table
+      ++ (cond unique 1 0 ∷ word_bytes (length columns) ++ words_bytes columns))
+op_bytes (Put table id row) = put_bytes table id (encode_row row)
+op_bytes (Gone table id) = some (4 ∷ word_bytes table ++ word_bytes id)
+
+abbrev pub joined : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+joined (some a) (some b) = some (a ++ b)
+joined _ _ = none
+
+abbrev pub ops_bytes : List Op → Option (List ℕ)
+ops_bytes [] = some []
+ops_bytes (op ∷ rest) = joined (op_bytes op) (ops_bytes rest)
+
+-- ---- Reading. Each reader takes from the front, and hands on what is left.
+
+abbrev pub first_word : List ℕ → Option ℕ
+first_word bytes = cond (leb 8 (length bytes)) (some (of_little_endian (take 8 bytes))) none
+
+mod _ {A : Type 0} where
+  abbrev pub with_word : List ℕ → (ℕ → List ℕ → Option A) → Option A
+  with_word bytes next = cond (leb 8 (length bytes))
+      (next (of_little_endian (take 8 bytes)) (drop 8 bytes)) none
+
+  abbrev pub with_part : (size : ℕ) → List ℕ → (List ℕ → List ℕ → Option A) → Option A
+  with_part size bytes next = cond (leb size (length bytes)) (next (take size bytes) (drop size bytes)) none
+
+abbrev pub words_of : ℕ → List ℕ → List ℕ
+words_of zero _ = []
+words_of (suc count) bytes = of_little_endian (take 8 bytes) ∷ words_of count (drop 8 bytes)
+
+abbrev pub first_words : ℕ → List ℕ → Option (List ℕ)
+first_words count bytes = cond (leb (8 * count) (length bytes)) (some (words_of count bytes)) none
+
+abbrev pub Read : Type 0
+Read = Option (Op × List ℕ)
+
+abbrev pub put_of : (table id : ℕ) → Option (List Value) → List ℕ → Read
+put_of _ _ none _ = none
+put_of table id (some row) rest = some (Put table id row, rest)
+
+abbrev pub index_columns : (table unique count : ℕ) → (columns rest : List ℕ) → Read
+index_columns table unique count columns rest =
+    some (AddIndex table (eqb unique 1) (words_of count columns), rest)
+
+abbrev pub index_count : (table unique count : ℕ) → List ℕ → Read
+index_count table unique count rest = with_part (8 * count) rest (index_columns table unique count)
+
+abbrev pub index_of : (table : ℕ) → List ℕ → Read
+index_of _ [] = none
+index_of table (unique ∷ bytes) = cond (leb unique 1) (with_word bytes (index_count table unique)) none
+
+abbrev pub put_row_of : (table id : ℕ) → (row rest : List ℕ) → Read
+put_row_of table id row rest = put_of table id (decode_row row) rest
+
+abbrev pub put_size_of : (table id size : ℕ) → List ℕ → Read
+put_size_of table id size rest = with_part size rest (put_row_of table id)
+
+abbrev pub put_id_of : (table id : ℕ) → List ℕ → Read
+put_id_of table id rest = with_word rest (put_size_of table id)
+
+abbrev pub gone_of : (table id : ℕ) → List ℕ → Read
+gone_of table id rest = some (Gone table id, rest)
+
+-- What follows a tag and the table's number, which every operation starts with. For a new table
+-- that number is how many columns it has.
+abbrev pub body_of : (tag table : ℕ) → List ℕ → Read
+body_of tag table rest =
+    cond (eqb tag 1) (some (AddTable table, rest))
+    (cond (eqb tag 2) (index_of table rest)
+    (cond (eqb tag 3) (with_word rest (put_id_of table))
+    (cond (eqb tag 4) (with_word rest (gone_of table)) none)))
+
+abbrev pub op_of : List ℕ → Read
+op_of [] = none
+op_of (tag ∷ bytes) = with_word bytes (body_of tag)
+
+abbrev pub before_ops : Op → Option (List Op) → Option (List Op)
+before_ops _ none = none
+before_ops op (some rest) = some (op ∷ rest)
+
+-- An operation has at least one byte, so there are at most as many as there are bytes.
+abbrev pub ops_from : (most : ℕ) → List ℕ → Option (List Op)
+ops_from _ [] = some []
+ops_from zero (_ ∷ _) = none
+ops_from (suc most) (tag ∷ bytes) = elim (op_of (tag ∷ bytes)) [
+  | none ↦ none
+  | some found ↦ before_ops found.0 (ops_from most found.1)
+]
+
+abbrev pub ops_of : List ℕ → Option (List Op)
+ops_of bytes = ops_from (length bytes) bytes
+
+-- ---- What the code's types ensure of an operation
+
+abbrev pub Words : List ℕ → Type 0
+Words [] = Unit {0}
+Words (n ∷ rest) = (n < 2 ^ 64) × Words rest
+
+abbrev pub IsOp : Op → Type 0
+IsOp (AddTable columns) = columns < 2 ^ 64
+IsOp (AddIndex table _ columns) = (table < 2 ^ 64) × (length columns < 2 ^ 64) × Words columns
+IsOp (Put table id row) =
+    (table < 2 ^ 64) × (id < 2 ^ 64) × AreValues row
+    × ((bytes : List ℕ) → encode_row row ≡ some bytes → length bytes < 2 ^ 64)
+IsOp (Gone table id) = (table < 2 ^ 64) × (id < 2 ^ 64)
+
+abbrev pub AreOps : List Op → Type 0
+AreOps [] = Unit {0}
+AreOps (op ∷ rest) = IsOp op × AreOps rest

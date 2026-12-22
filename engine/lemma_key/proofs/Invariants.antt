@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use drop, length, ◌++◌, ◌≡◌, ◌≤◌
+from Rattle.lemma_key.crate.given use encode_key-given, push_bytes-given, push_text-given
+use Rattle.lemma_key.specs as specs
+
+abbrev pub encode_key {𝓁} : encode_key-given {𝓁, _}
+encode_key = record {
+  loop-i = λ now. (now.i ≤ length now.row.now) × (length now.row.now ≡ length now.desc.now)
+      × (now.key ++ specs.parts (drop now.i now.row.now) (drop now.i now.desc.now)
+        ≡ specs.parts now.row.now now.desc.now);
+}
+
+abbrev pub push_bytes {𝓁} : push_bytes-given {𝓁, _}
+push_bytes = record {
+  loop-byte = λ now. now.key.old ++ specs.directed now.desc now.byte-iterator
+      ≡ now.args.key.old ++ specs.directed now.desc now.bytes.now;
+}
+
+abbrev pub push_text {𝓁} : push_text-given {𝓁, _}
+push_text = record {
+  loop-byte = λ now. now.key.old ++ specs.directed now.desc (specs.escaped now.byte-iterator)
+      ≡ now.args.key.old ++ specs.directed now.desc (specs.escaped now.text.now);
+}

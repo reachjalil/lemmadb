@@ -1,0 +1,136 @@
+[
+  {
+    "name": "another-polynomial",
+    "function": "eight_steps",
+    "file": "src/lib.rt",
+    "old": "0x82F6_3B78",
+    "new": "0xEDB8_8320",
+    "breaks": "eight_steps ensures: POLY is the Castagnoli polynomial"
+  },
+  {
+    "name": "seven-steps-per-byte",
+    "file": "src/lib.rt",
+    "old": "let mut left: u32 = 8;",
+    "new": "let mut left: u32 = 7;",
+    "breaks": "eight_steps ensures"
+  },
+  {
+    "name": "last-table-entry-left-zero",
+    "file": "src/lib.rt",
+    "old": "'fill: while i < 256 {",
+    "new": "'fill: while i < 255 {",
+    "breaks": "table ensures"
+  },
+  {
+    "name": "high-bits-lost",
+    "file": "src/lib.rt",
+    "old": "as usize] ^ (crc / 256);",
+    "new": "as usize];",
+    "breaks": "update ensures"
+  },
+  {
+    "name": "no-final-flip",
+    "file": "src/lib.rt",
+    "old": "!update(ONES, bytes)",
+    "new": "update(ONES, bytes)",
+    "breaks": "crc32c ensures"
+  },
+  {
+    "name": "checksum-skips-length-and-lsn",
+    "file": "src/lib.rt",
+    "old": "!update(update(ONES, &place), payload)",
+    "new": "!update(ONES, payload)",
+    "breaks": "header ensures"
+  },
+  {
+    "name": "checksum-skips-payload",
+    "file": "src/lib.rt",
+    "old": "!update(update(ONES, &place), payload)",
+    "new": "!update(ONES, &place)",
+    "breaks": "header ensures"
+  },
+  {
+    "name": "length-in-other-byte-order",
+    "file": "src/lib.rt",
+    "old": "(payload.len() as u32).to_be_bytes()",
+    "new": "(payload.len() as u32).to_le_bytes()",
+    "breaks": "header ensures"
+  },
+  {
+    "name": "limit-off-by-one",
+    "file": "src/lib.rt",
+    "old": "if payload.len() > MAX_PAYLOAD {",
+    "new": "if payload.len() >= MAX_PAYLOAD {",
+    "breaks": "append_frame ensures answer"
+  },
+  {
+    "name": "refusal-still-writes",
+    "file": "src/lib.rt",
+    "old": "    if payload.len() > MAX_PAYLOAD {\n",
+    "new": "    if payload.len() > MAX_PAYLOAD {\n        log.push(0);\n",
+    "breaks": "append_frame ensures written"
+  },
+  {
+    "name": "recovery-ignores-checksum",
+    "file": "src/lib.rt",
+    "old": "&log[..HEADER] != header(lsn, payload).as_slice()",
+    "new": "log[..16] != header(lsn, payload)[..16]",
+    "breaks": "next_frame ensures"
+  },
+  {
+    "name": "recovery-ignores-lsn",
+    "file": "src/lib.rt",
+    "old": "&log[..HEADER] != header(lsn, payload).as_slice()",
+    "new": "&log[..HEADER] != header(u64::from_be_bytes([log[8], log[9], log[10], log[11], log[12], log[13], log[14], log[15]]), payload).as_slice()",
+    "breaks": "next_frame ensures"
+  },
+  {
+    "name": "recovery-ignores-magic",
+    "file": "src/lib.rt",
+    "old": "&log[..HEADER] != header(lsn, payload).as_slice()",
+    "new": "log[4..HEADER] != header(lsn, payload)[4..]",
+    "breaks": "next_frame ensures"
+  },
+  {
+    "name": "recovery-accepts-large-frames",
+    "file": "src/lib.rt",
+    "old": "if size > MAX_PAYLOAD {",
+    "new": "if size > 2 * MAX_PAYLOAD {",
+    "breaks": "next_frame ensures"
+  },
+  {
+    "name": "torn-frame-one-byte-short",
+    "file": "src/lib.rt",
+    "old": "if size > log.len() - HEADER {",
+    "new": "if size > log.len() - HEADER + 1 {",
+    "breaks": "next_frame bounds of the slice"
+  },
+  {
+    "name": "whole-last-frame-refused",
+    "file": "src/lib.rt",
+    "old": "if size > log.len() - HEADER {",
+    "new": "if size >= log.len() - HEADER {",
+    "breaks": "next_frame ensures"
+  },
+  {
+    "name": "good-length-includes-tail",
+    "file": "src/lib.rt",
+    "old": "None => return (found, at),",
+    "new": "None => return (found, log.len()),",
+    "breaks": "recover ensures"
+  },
+  {
+    "name": "lsns-start-at-zero",
+    "file": "src/lib.rt",
+    "old": "let mut lsn: u64 = 1;",
+    "new": "let mut lsn: u64 = 0;",
+    "breaks": "recover ensures"
+  },
+  {
+    "name": "recovery-returns-nothing",
+    "file": "src/lib.rt",
+    "old": "None => return (found, at),",
+    "new": "None => return (Vec::new(), 0),",
+    "breaks": "recover ensures"
+  }
+]

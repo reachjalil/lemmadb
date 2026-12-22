@@ -1,0 +1,110 @@
+-- Cleanup removes nothing that a snapshot can see, and it is not held back for nothing.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_mvcc.specs use
+    Finished, Later, Live, Taken, ended, has, horizon, removable, seen, state, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Horizon use horizon_low, passed
+from Rattle.lemma_mvcc.specs.Lemmas.Seeing use is_ended, never_changes
+from Rattle.lemma_mvcc.types use Snapshot
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Deleted : List ℕ → (old xmax : ℕ) → Type 0
+Deleted status old xmax = (xmax ≢ 0) × (xmax < old) × (state status xmax ≡ 1)
+
+-- The rule in words, both ways. So `return false` is no implementation of it.
+pub removable_means : (status : List ℕ) (old xmin xmax : ℕ)
+    → (removable status old xmin xmax ≡ true)
+      ↔ ((xmin ≡ 0) ⊎ ((state status xmin ≡ 2) ⊎ Deleted status old xmax))
+removable_means status old xmin xmax = (split (eqb xmin 0) (eqb (state status xmin) 2) refl refl, join)
+  where
+    split : (a b : Bool) → eqb xmin 0 ≡ a → eqb (state status xmin) 2 ≡ b
+        → removable status old xmin xmax ≡ true
+        → (xmin ≡ 0) ⊎ ((state status xmin ≡ 2) ⊎ Deleted status old xmax)
+    split true _ none_made _ _ = inl grind
+    split false true _ aborted _ = inr (inl grind)
+    split false false a b is = inr (inr (λ zero_max. grind, grind, grind))
+    join : (xmin ≡ 0) ⊎ ((state status xmin ≡ 2) ⊎ Deleted status old xmax)
+        → removable status old xmin xmax ≡ true
+    join (inl none_made) = rw none_made refl
+    join (inr (inl aborted)) = grind
+    join (inr (inr (real, before, committed))) = grind
+
+-- A deleted version goes as soon as its delete committed before the horizon.
+pub progress : (status : List ℕ) (old xmin xmax : ℕ) → xmax ≢ 0 → xmax < old
+    → state status xmax ≡ 1 → removable status old xmin xmax ≡ true
+progress status old xmin xmax real before committed =
+    (removable_means status old xmin xmax).1 (inr (inr (real, before, committed)))
+
+-- An aborted delete, or one that is still running, removes nothing that was inserted.
+pub keeps : (status : List ℕ) (old xmin xmax : ℕ) → xmin ≢ 0 → state status xmin ≢ 2
+    → state status xmax ≢ 1 → removable status old xmin xmax ≡ false
+keeps status old xmin xmax real inserted deleting = grind
+
+-- What was kept of a committed insert is seen by a snapshot with this same horizon,
+-- so a rule that knows only the horizon can't remove more.
+pub needed : (status : List ℕ) (old xmin xmax : ℕ) → xmin ≢ 0 → xmin < old
+    → state status xmin ≡ 1 → removable status old xmin xmax ≡ false
+    → let snap : Snapshot = record { own = 0; next = old; running = [] } in
+      (visible status snap xmin xmax ≡ true) × (horizon [ snap ] old ≡ old)
+needed status old xmin xmax real before committed kept = (grind, grind)
+
+-- A snapshot to which everything that finished before `old` has ended can't see a removable version.
+dead : (status after : List ℕ) (old xmin xmax : ℕ) (snap : Snapshot)
+    → removable status old xmin xmax ≡ true → Later status after → Live after snap
+    → ((xid : ℕ) → xid < old → Finished status xid → ended snap xid ≡ true)
+    → visible after snap xmin xmax ≡ false
+dead status after old xmin xmax snap is later live all =
+    go ((removable_means status old xmin xmax).0 is)
+  where
+    unseen : state status xmin ≡ 2 → (own : Bool) → eqb xmin snap.own ≡ own
+        → (z : Bool) → eqb xmin 0 ≡ z → seen after snap xmin ≡ false
+    unseen aborted _ _ true none_made = rw none_made refl
+    unseen aborted true mine false real =
+        let still : state after xmin ≡ 2 = later xmin (inr aborted) ∙ aborted in
+        let same : xmin ≡ snap.own = grind in
+        absurd (live (λ e. grind) (inr (rw (sym same) still)))
+    unseen aborted false other false real =
+        let still : state after xmin ≡ 2 = later xmin (inr aborted) ∙ aborted in grind
+    go : (xmin ≡ 0) ⊎ ((state status xmin ≡ 2) ⊎ Deleted status old xmax)
+        → visible after snap xmin xmax ≡ false
+    go (inl none_made) = rw none_made refl
+    go (inr (inl aborted)) = rw (unseen aborted (eqb xmin snap.own) refl (eqb xmin 0) refl) refl
+    go (inr (inr (real, before, committed))) =
+        let still : state after xmax ≡ 1 = later xmax (inl committed) ∙ committed in
+        let end : ended snap xmax ≡ true = all xmax before (inl committed) in
+        let gone : seen after snap xmax ≡ true = rw (end, still) grind in
+        rw gone grind
+
+-- No live snapshot sees a removable version, now or after more transactions end.
+pub safe_now : (status after : List ℕ) (snaps : List Snapshot) (next xmin xmax : ℕ)
+    → removable status (horizon snaps next) xmin xmax ≡ true
+    → (i : ℕ) (snap : Snapshot) → get_elem? snaps i ≡ some snap
+    → Later status after → Live after snap → visible after snap xmin xmax ≡ false
+safe_now status after snaps next xmin xmax is i snap at later live =
+    dead status after (horizon snaps next) xmin xmax snap is later live
+      (λ xid old _. passed snaps next i snap at xid old)
+
+-- Nor does a snapshot that is taken later, however long it then lives.
+pub safe_later : (status then after : List ℕ) (snaps : List Snapshot) (next later_next xmin xmax : ℕ)
+    → removable status (horizon snaps next) xmin xmax ≡ true
+    → Later status then → next ≤ later_next
+    → (snap : Snapshot) → Taken then later_next snap → Later then after
+    → visible after snap xmin xmax ≡ false
+safe_later status then after snaps next later_next xmin xmax is later more snap taken last =
+    rw (never_changes then after later_next snap taken last xmin,
+        never_changes then after later_next snap taken last xmax)
+      (dead status then (horizon snaps next) xmin xmax snap is later taken.live all)
+  where
+    all : (xid : ℕ) → xid < horizon snaps next → Finished status xid → ended snap xid ≡ true
+    all xid old was = go (has xid snap.running) refl
+      where
+        still : Finished then xid
+        still = let same = later xid was in elim was [ inl one ↦ inl (same ∙ one) | inr two ↦ inr (same ∙ two) ]
+        go : (h : Bool) → has xid snap.running ≡ h → ended snap xid ≡ true
+        go true is = absurd (taken.waiting xid is still)
+        go false is = is_ended snap xid (omega (old, horizon_low snaps next, more, taken.bound)) is

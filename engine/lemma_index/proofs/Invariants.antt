@@ -1,0 +1,68 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lemma_index.crate.given use
+    compare_bytes-given, find_in_page-given, find_page-given, first_of-given, sizes_of-given, walk_page-given,
+    walk_pages-given
+from Rattle.lemma_index.specs use
+    Each, Pair, Paged, ahead, cmp_bytes, contents, left_from, pairs, point, rank, seen, starts_by, sum,
+    view, walk
+from Rattle.lemma_index.types use PAGE
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+-- What is left of both keys compares as the whole keys do.
+abbrev pub compare_bytes {𝓁} : compare_bytes-given {𝓁, _}
+compare_bytes = record {
+  scan = λ now. (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
+      × (cmp_bytes (drop now.i now.a.now) (drop now.i now.b.now) ≡ cmp_bytes now.a.now now.b.now);
+  scan-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub find_in_page {𝓁} : find_in_page-given {𝓁, _}
+find_in_page = record {
+  halve = λ now. (now.low ≤ rank (now.key.now, now.id) (pairs now.page.now))
+      × (rank (now.key.now, now.id) (pairs now.page.now) ≤ now.high)
+      × (now.high ≤ length now.page.now);
+  halve-measure = λ now. now.high - now.low;
+}
+
+abbrev pub find_page {𝓁} : find_page-given {𝓁, _}
+find_page = record {
+  halve = λ now. (now.low ≤ point (starts_by (now.key.now, now.id)) (view now.pages.now))
+      × (point (starts_by (now.key.now, now.id)) (view now.pages.now) ≤ now.high)
+      × (now.high ≤ length now.pages.now);
+  halve-measure = λ now. now.high - now.low;
+}
+
+-- Whatever comes after this page, the walk from here gives what the walk from `from` does.
+abbrev pub walk_page {𝓁} : walk_page-given {𝓁, _}
+walk_page = record {
+  walk = λ now. (rest : List Pair)
+      → ahead now.out.old now.limit (seen now.high) (drop now.i (pairs now.page.now) ++ rest)
+          ≡ ahead now.args.out.old now.limit (seen now.high) (drop now.from (pairs now.page.now) ++ rest);
+  walk-measure = λ now. length now.page - now.i;
+}
+
+abbrev pub walk_pages {𝓁} : walk_pages-given {𝓁, _}
+walk_pages = record {
+  pages = λ now. ahead now.out now.limit (seen now.high) (left_from (view now.pages.now) now.p now.from)
+      ≡ walk now.limit (seen now.high) (left_from (view now.pages.now) now.start now.place);
+  pages-measure = λ now. length now.pages - now.p;
+}
+
+-- What is there, then the rest of this page, then the pages after it
+abbrev pub first_of {𝓁} : first_of-given {𝓁, _}
+first_of = record {
+  pages = λ now. (length now.out ≤ now.limit)
+      × (now.out ++ contents now.page-iterator ≡ contents now.pages.now);
+  page = λ now. (length now.out ≤ now.limit)
+      × (now.out ++ (pairs now.entry-iterator ++ contents now.page-iterator) ≡ contents now.pages.now);
+}
+
+abbrev pub sizes_of {𝓁} : sizes_of-given {𝓁, _}
+sizes_of = record {
+  each = λ now.
+      (sum now.sizes + length (contents now.page-iterator) ≡ length (contents now.pages.now))
+      × Each (λ (n : ℕ). (0 < n) × (n ≤ PAGE)) now.sizes
+      × Paged now.page-iterator;
+}

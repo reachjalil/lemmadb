@@ -1,0 +1,659 @@
+-- Transactions are isolated and atomic, and VACUUM changes no answer.
+pub mod Versions
+pub mod Keeping
+pub mod Calling
+pub mod Reaching
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use ended, has, seen, state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete,
+    failed, fresh_snapshot, insert, is_failed, leave, logged, running, scan, seen_rows, settle,
+    snapshot_for, table_at, update, vacuum, with_id
+from Rattle.lemma_core.specs.Lemmas.Cleaning use
+    Rule, left, over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
+    OnlyLog, abort_quiet, begin_quiet, commit_kept, delete_quiet, insert_quiet, logged_only,
+    update_quiet, with_log
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    Kept, Quiet, at_place, fresh_sees, held_is, others_seen, own_or_committed, scan_is,
+    snapshot_held, snapshot_new, view, view_of, who, who_at, who_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use
+    InUse, create_index_quiet, create_table_kept, reach_holds, vacuum_unmoved
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
+    Follows, Holds, IsRow, IsTable, Linked, Settled, Stamped, Through, knows, linked_at
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, Running, all_at, all_map, begins_running, one_place, state_begun, state_low,
+    state_set
+from Rattle.lemma_core.specs.Sound use Reach, committed, table_rows
+from Rattle.lemma_core.specs.Table use new_table
+from Rattle.lemma_core.types use
+    Active, Db, Done, Outcome, RolledBack, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Transactions and statuses
+
+who_running : (xid : ℕ) (active : List Active)
+    → has xid (running active) ≡ true
+    → (mine : Active) × (who xid active ≡ some mine)
+who_running _ [] is = absurd (false≢true is)
+who_running xid (first ∷ rest) is =
+    by_bool (eqb first.xid xid) (λ e. (first, rw e refl))
+      λ e.
+        let later_one : has xid (running rest) ≡ true =
+          by_bool first.failed (λ dead. rw dead at is)
+            λ lives. let listed = rw lives at is in grind only (listed, e) in
+        let (mine, there) = who_running xid rest later_one in (mine, rw e there)
+
+-- An active transaction is there once.
+pub one_each : (db : Db)
+    → Reach db
+    → (i j : ℕ) (one two : Active) → get_elem? db.active i ≡ some one
+    → get_elem? db.active j ≡ some two
+    → one.xid ≡ two.xid
+    → i ≡ j
+one_each db reach i j one two at_i at_j same =
+    one_place db.active i j one two (reach_holds db reach).transactions.ascending at_i at_j same
+
+-- Status 0 is an active transaction that has not failed, and nothing else.
+pub open_is_active : (db : Db)
+    → Reach db
+    → (xid : ℕ) → xid < length db.status
+    → state db.status xid ≡ 0
+    → (mine : Active) × (who xid db.active ≡ some mine) × (mine.failed ≡ false)
+open_is_active db reach xid low zero_now =
+    let fine = (reach_holds db reach).transactions in
+    let (mine, is) = who_running xid db.active (fine.listed xid ∙ grind only (low, zero_now)) in
+    let (at, there, same) = who_at xid db.active mine is in
+    let it = all_at (IsActive db.status) db.active at mine there fine.each in
+    (mine, is,
+      by_bool mine.failed
+        (λ dead.
+          let two : state db.status mine.xid ≡ 2 = rw dead at it.now in
+          absurd (omega only (two, ap (state db.status) same, zero_now)))
+        λ lives. lives)
+
+pub version_stamped : (db : Db)
+    → Reach db
+    → (t r v : ℕ) (table : Table) (it : Record) (version : Version)
+    → get_elem? db.tables t ≡ some table
+    → get_elem? table.records r ≡ some it
+    → get_elem? it.versions v ≡ some version
+    → Stamped (length db.status) version
+version_stamped db reach t r v table it version at_t at_r at_v =
+    let rows =
+      all_at (IsTable db.status db.active) db.tables t table at_t (reach_holds db reach).rows in
+    let row = all_at (IsRow db.status db.active) table.records r it at_r rows in
+    all_at (Stamped (length db.status)) it.versions v version at_v row.0
+
+-- ---- 2. VACUUM
+
+-- Every scan gives the same after VACUUM ..
+pub vacuum_unseen :
+    (db : Db) → Reach db → (xid table : ℕ) → scan xid table (vacuum db).0 ≡ scan xid table db
+vacuum_unseen db reach = (vacuum_unmoved db (reach_holds db reach)).scans
+
+-- .. and so does what a new transaction would see.
+pub vacuum_commits_nothing : (db : Db) → Reach db → committed (vacuum db).0 ≡ committed db
+vacuum_commits_nothing db reach =
+    ((vacuum_unmoved db (reach_holds db reach)).quiet 0).commits_nothing
+
+-- ---- Calls, one or many
+
+pub data Call (db : Db) : Db → Type 0 where
+  Begin : (repeatable : Bool) → Call db (begin repeatable db)
+  Insert : (xid table : ℕ) (row : List Value) → Call db (insert xid table row db).0
+  Update : (xid table id : ℕ) (row : List Value) → Call db (update xid table id row db).0
+  Delete : (xid table id : ℕ) → Call db (delete xid table id db).0
+  Commit : (xid : ℕ) → Call db (commit xid db).0
+  Abort : (xid : ℕ) → Call db (abort xid db).0
+  Vacuum : Call db (vacuum db).0
+  CreateTable : (columns : ℕ) → Call db (create_table columns db).0
+  CreateIndex : (table : ℕ) (columns : List ℕ) (unique : Bool)
+      → Call db (create_index table columns unique db).0
+
+-- Who makes the call. No transaction has the id 0.
+abbrev pub caller : {db after : Db} → Call db after → ℕ
+caller (Insert xid _ _) = xid
+caller (Update xid _ _ _) = xid
+caller (Delete xid _ _) = xid
+caller (Commit xid) = xid
+caller (Abort xid) = xid
+caller _ = 0
+
+abbrev pub may_commit : {db after : Db} → Call db after → Bool
+may_commit (Commit _) = true
+may_commit (CreateTable _) = true
+may_commit _ = false
+
+pub data Calls (allowed : (db after : Db) → Call db after → Type 0) : Db → Db → Type 0 where
+  nothing : {db : Db} → Calls allowed db db
+  and_call : {db now after : Db}
+      → Calls allowed db now
+      → (call : Call now after) → allowed now after call
+      → Calls allowed db after
+
+-- ---- 3. REPEATABLE READ
+
+call_kept : (xid : ℕ) (mine : Active) (db after : Db)
+    → Holds db
+    → who xid db.active ≡ some mine
+    → (call : Call db after) → caller call ≢ xid
+    → (by : ℕ) × (xid ≢ by) × Kept by db after
+call_kept xid mine db _ fine is (Begin repeatable) _ =
+    let (at, there, same) = who_at xid db.active mine is in
+    let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+    (length db.status, λ e. omega only (e, same, it.low), (begin_quiet repeatable db fine).kept)
+call_kept xid mine db _ fine is (Insert by table row) apart =
+    (by, λ e. apart (sym e), (insert_quiet by table row db fine).kept)
+call_kept xid mine db _ fine is (Update by table id row) apart =
+    (by, λ e. apart (sym e), (update_quiet by table id row db fine).kept)
+call_kept xid mine db _ fine is (Delete by table id) apart =
+    (by, λ e. apart (sym e), (delete_quiet by table id db fine).kept)
+call_kept xid mine db _ fine is (Commit by) apart = (by, λ e. apart (sym e), commit_kept by db fine)
+call_kept xid mine db _ fine is (Abort by) apart =
+    (by, λ e. apart (sym e), (abort_quiet by db fine).kept)
+call_kept xid mine db _ fine is Vacuum _ =
+    (suc xid, λ e. omega only e, ((vacuum_unmoved db fine).quiet (suc xid)).kept)
+call_kept xid mine db _ fine is (CreateTable columns) _ =
+    (suc xid, λ e. omega only e, create_table_kept (suc xid) columns db fine)
+call_kept xid mine db _ fine is (CreateIndex table columns unique) _ =
+    (suc xid, λ e. omega only e, (create_index_quiet (suc xid) table columns unique db fine).kept)
+
+-- Whatever the others do, however long, the transaction goes on and reads the same rows.
+pub repeatable : (xid : ℕ) (mine : Active) (db after : Db)
+    → Reach db
+    → who xid db.active ≡ some mine
+    → mine.repeatable ≡ true
+    → Calls (λ _ _ call. caller call ≢ xid) db after
+    → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
+    → scan xid table after ≡ some rows
+repeatable xid mine db after reach is again calls table rows here = (go calls).2
+  where
+    go : {now : Db}
+        → Calls (λ _ _ call. caller call ≢ xid) db now
+        → Holds now × (who xid now.active ≡ some mine) × (scan xid table now ≡ some rows)
+    go nothing = (reach_holds db reach, is, here)
+    go (and_call {now} {after} before call apart) =
+        let (fine, active, same) = go before in
+        let (by, other, kept) = call_kept xid mine now after fine active call apart in
+        (kept.fine, kept.others xid other ∙ active,
+          kept.reads xid mine other active again table rows same)
+
+-- ---- 4. No dirty reads
+
+-- The version that a row of an answer comes from
+pub record Origin (records : List Record) (row : ℕ × List Value) (holds : Version → Type 0)
+    : Type 0 where
+  pub it : Record
+  pub r : ℕ
+  pub has_it : get_elem? records r ≡ some it
+  pub is_id : it.id ≡ row.0
+  pub version : Version
+  pub v : ℕ
+  pub has_version : get_elem? it.versions v ≡ some version
+  pub is_row : version.row ≡ row.1
+  pub really : holds version
+
+shown_from : (rule : Rule) (versions : List Version) (row : List Value)
+    → shown rule versions ≡ some row
+    → (version : Version) × (v : ℕ) × (get_elem? versions v ≡ some version)
+      × (version.row ≡ row)
+      × (rule version ≡ true)
+shown_from _ [] _ is = absurd cc
+shown_from rule (first ∷ rest) row is = go (shown rule rest) (shown_from rule rest row) is
+  where
+    From : List Version → Type 0
+    From versions =
+        (version : Version) × (v : ℕ) × (get_elem? versions v ≡ some version)
+        × (version.row ≡ row)
+        × (rule version ≡ true)
+
+    go : (last : Option (List Value))
+        → (last ≡ some row → From rest)
+        → over last (cond (rule first) (some first.row) none) ≡ some row
+        → From (first ∷ rest)
+    go none _ is =
+        by_bool (rule first) (λ sees. (first, 0, refl, cc only (rw sees at is), sees))
+          λ blind. absurd (cc only (rw blind at is))
+    go (some _) again is = let from = again is in (from.0, suc from.1, from.2, from.3, from.4)
+
+rows_from : (rule : Rule) (records : List Record) (i : ℕ) (row : ℕ × List Value)
+    → get_elem? (shown_rows rule records) i ≡ some row
+    → Origin records row λ version. rule version ≡ true
+rows_from rule [] _ _ is = absurd cc
+rows_from rule (first ∷ rest) i row is =
+    go (shown rule first.versions) refl i is λ i. rows_from rule rest i row
+  where
+    From : List Record → Type 0
+    From records = Origin records row λ version. rule version ≡ true
+
+    later_row : From rest → From (first ∷ rest)
+    later_row from = record {
+      it = from.it;
+      r = suc from.r;
+      has_it = from.has_it;
+      is_id = from.is_id;
+      version = from.version;
+      v = from.v;
+      has_version = from.has_version;
+      is_row = from.is_row;
+      really = from.really;
+    }
+
+    go : (here : Option (List Value))
+        → shown rule first.versions ≡ here
+        → (i : ℕ) → get_elem? (with_id first.id here (shown_rows rule rest)) i ≡ some row
+        → ((i : ℕ) → get_elem? (shown_rows rule rest) i ≡ some row → From rest)
+        → From (first ∷ rest)
+    go none _ i is again = later_row (again i is)
+    go (some _) _ (suc i) is again = later_row (again i is)
+    go (some values) here zero is _ =
+        let from = shown_from rule first.versions values here in
+        let same : (first.id, values) ≡ row = cc only is in
+        record {
+          it = first;
+          r = 0;
+          has_it = refl;
+          is_id = ap (λ (it : ℕ × List Value). it.0) same;
+          version = from.0;
+          v = from.1;
+          has_version = from.2;
+          is_row = from.3 ∙ ap (λ (it : ℕ × List Value). it.1) same;
+          really = from.4;
+        }
+
+-- What a scan shows was written by the transaction itself, or by one that has committed.
+pub no_dirty_read : (db : Db) (xid table : ℕ) (rows : Rows) (i : ℕ) (row : ℕ × List Value)
+    → scan xid table db ≡ some rows
+    → get_elem? rows i ≡ some row
+    → Origin
+        (table_at table db).records
+        row
+        λ version. (version.xmin ≡ xid) ⊎ (state db.status version.xmin ≡ 1)
+no_dirty_read db xid table rows i row here at_i = go (who xid db.active) refl
+  where
+    records : List Record
+    records = (table_at table db).records
+
+    go : (mine : Option Active)
+        → who xid db.active ≡ mine
+        → Origin records row λ version. (version.xmin ≡ xid) ⊎ (state db.status version.xmin ≡ 1)
+    go none is =
+        absurd (cc only (sym (scan_is xid table db) ∙ here, ap (λ mine. view mine table db) is))
+    go (some mine) is =
+        let (_, _, same) = who_at xid db.active mine is in
+        let found =
+          view_of mine table db rows
+            (ap (λ it. view it table db) (sym is) ∙ sym (scan_is xid table db) ∙ here) in
+        let snap = snapshot_for (some mine) db in
+        let from = rows_from (seen_by db.status snap) records i row (
+          ap (λ (rows : Rows). get_elem? rows i)
+            (sym (seen_rows_is db.status snap records) ∙ found.2)
+          ∙ at_i) in
+        let own : snap.own ≡ xid = by_bool mine.repeatable (λ b. rw b same) λ b. rw b same in
+        let sees : visible db.status snap from.version.xmin from.version.xmax ≡ true =
+          from.really in
+        record {
+          it = from.it;
+          r = from.r;
+          has_it = from.has_it;
+          is_id = from.is_id;
+          version = from.version;
+          v = from.v;
+          has_version = from.has_version;
+          is_row = from.is_row;
+          really =
+              by_bool (eqb from.version.xmin xid) (λ e. inl (grind only e))
+                λ e. inr (grind only (sees, own, e));
+        }
+
+-- ---- 5. Only COMMIT publishes
+
+both :
+    (xid : ℕ) (db after : Db) → Quiet xid db after → Holds after × (committed after ≡ committed db)
+both xid db after quiet = (quiet.kept.fine, quiet.commits_nothing)
+
+call_quiet : (db after : Db)
+    → Holds db
+    → (call : Call db after) → may_commit call ≡ false
+    → Holds after × (committed after ≡ committed db)
+call_quiet db _ fine (Begin repeatable) _ =
+    both (length db.status) db _ (begin_quiet repeatable db fine)
+call_quiet db _ fine (Insert xid table row) _ = both xid db _ (insert_quiet xid table row db fine)
+call_quiet db _ fine (Update xid table id row) _ =
+    both xid db _ (update_quiet xid table id row db fine)
+call_quiet db _ fine (Delete xid table id) _ = both xid db _ (delete_quiet xid table id db fine)
+call_quiet db _ fine (Commit _) is = absurd (false≢true (sym is))
+call_quiet db _ fine (Abort xid) _ = both xid db _ (abort_quiet xid db fine)
+call_quiet db _ fine Vacuum _ = both 0 db _ ((vacuum_unmoved db fine).quiet 0)
+call_quiet db _ fine (CreateTable _) is = absurd (false≢true (sym is))
+call_quiet db _ fine (CreateIndex table columns unique) _ =
+    both 0 db _ (create_index_quiet 0 table columns unique db fine)
+
+-- Until some transaction commits, a new one sees what it saw before, whatever was written or rolled back.
+pub rolled_back : (db after : Db)
+    → Reach db
+    → Calls (λ _ _ call. may_commit call ≡ false) db after
+    → committed after ≡ committed db
+rolled_back db after reach calls = (go calls).1
+  where
+    go : {now : Db}
+        → Calls (λ _ _ call. may_commit call ≡ false) db now
+        → Holds now × (committed now ≡ committed db)
+    go nothing = (reach_holds db reach, refl)
+    go (and_call {now} {after} before call silent) =
+        let (fine, same) = go before in
+        let (fine_after, last) = call_quiet now after fine call silent in (fine_after, last ∙ same)
+
+abbrev pub rows_of : Option (ℕ × Rows) → Option Rows
+rows_of none = none
+rows_of (some it) = some it.1
+
+committed_at : (db : Db) (tables : List Table) (table : ℕ)
+    → rows_of (get_elem? (map (table_rows db) tables) table)
+      ≡ cond (leb (length tables) table) none (
+          some
+            (seen_rows db.status (fresh_snapshot 0 db) (get_or tables table (new_table 0)).records))
+committed_at db [] table = let far : leb 0 table ≡ true = grind in rw far refl
+committed_at db (_ ∷ rest) zero =
+    let near : leb (suc (length rest)) 0 ≡ false = grind in rw near refl
+committed_at db (_ ∷ rest) (suc table) =
+    let same : leb (suc (length rest)) (suc table) ≡ leb (length rest) table = grind in
+    rw same (committed_at db rest table)
+
+who_new : (active : List Active) (new : Active)
+    → All (λ (it : Active). it.xid < new.xid) active
+    → who new.xid (active ++ [ new ]) ≡ some new
+who_new [] new _ = let same : eqb new.xid new.xid ≡ true = grind in rw same refl
+who_new (first ∷ rest) new low =
+    let differs : eqb first.xid new.xid ≡ false = grind only low.0 in
+    rw differs (who_new rest new low.1)
+
+-- A new transaction sees the committed view.
+pub begin_sees : (db : Db)
+    → Reach db
+    → (repeatable : Bool) (table : ℕ)
+    → scan (length db.status) table (begin repeatable db) ≡ rows_of (get_elem? (committed db) table)
+begin_sees db reach repeatable table =
+    scan_is count table after
+    ∙ ap (λ mine. view mine table after)
+        (who_new db.active new (
+          all_map (IsActive db.status) (λ (it : Active). it.xid < count) (λ _ it. it.low) db.active
+            fine.transactions.each))
+    ∙ ap (λ (rows : Rows). cond (leb (length db.tables) table) none (some rows)) same_rows
+    ∙ sym (committed_at db db.tables table)
+  where
+    fine : Holds db
+    fine = reach_holds db reach
+
+    count : ℕ
+    count = length db.status
+
+    new : Active
+    new = begun repeatable db
+
+    after : Db
+    after = begin repeatable db
+
+    sees : (xid : ℕ)
+        → xid < count
+        → seen after.status (snapshot_for (some new) after) xid
+          ≡ seen db.status (fresh_snapshot 0 db) xid
+    sees xid low =
+        by_bool new.repeatable
+          (λ again.
+            subst Sees (sym (snapshot_held new after again))
+              (rw (state_begun db.status xid) (others_seen db fine.transactions count xid other)))
+          (λ once. subst Sees (sym (snapshot_new new after once)) (
+            others_seen after (begins_running repeatable db fine.transactions) count xid other
+            ∙ rw (state_begun db.status xid) refl))
+        ∙ sym (fresh_sees db fine.transactions xid)
+      where
+        Sees : Snapshot → Type 0
+        Sees snap = seen after.status snap xid ≡ eqb (state db.status xid) 1
+
+        other : xid ≡ count → count ≡ 0
+        other e = absurd (omega only (e, low))
+
+    stamped : (tables : List Table) (table : ℕ)
+        → All (IsTable db.status db.active) tables
+        → All
+            (λ (it : Record). All (Stamped count) it.versions)
+            (get_or tables table (new_table 0)).records
+    stamped [] _ _ = tt
+    stamped (first ∷ _) zero all =
+        all_map (IsRow db.status db.active) (λ (it : Record). All (Stamped count) it.versions)
+          (λ _ row. row.0) first.records all.0
+    stamped (_ ∷ rest) (suc table) all = stamped rest table all.1
+
+    same_rows :
+        seen_rows after.status (snapshot_for (some new) after) (table_at table db).records
+        ≡ seen_rows db.status (fresh_snapshot 0 db) (table_at table db).records
+    same_rows =
+        seen_rows_among after.status db.status (snapshot_for (some new) after) (fresh_snapshot 0 db)
+          (Stamped count) (λ version it. (sees version.xmin it.low, sees version.xmax it.ended))
+          (table_at table db).records (stamped db.tables table fine.rows)
+
+-- When a transaction commits that sees each commit at once, the committed view is what it saw, all of it.
+pub commit_shows : (db : Db)
+    → Reach db
+    → (xid : ℕ) (mine : Active) → who xid db.active ≡ some mine
+    → mine.repeatable ≡ false
+    → (commit xid db).1 ≡ Done
+    → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
+    → rows_of (get_elem? (committed (commit xid db).0) table) ≡ some rows
+commit_shows db reach xid mine is new done table rows here = place (active_at xid db.active) refl
+  where
+    fine : Holds db
+    fine = reach_holds db reach
+
+    found :
+        (mine.failed ≡ false)
+        × (table < length db.tables)
+        × (seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records ≡ rows)
+    found =
+        view_of mine table db rows
+          (ap (λ it. view it table db) (sym is) ∙ sym (scan_is xid table db) ∙ here)
+
+    Shows : Db → Type 0
+    Shows after = rows_of (get_elem? (committed after) table) ≡ some rows
+
+    -- What it leaves, whatever the log holds
+    shows : (at frames : ℕ) (log : List ℕ)
+        → (commit xid db).0 ≡ leave at (settle 1 xid (with_log log frames db))
+        → Shows (commit xid db).0
+    shows at frames log left =
+        subst Shows (sym left)
+          (committed_at after db.tables table ∙ rw near (ap some (same_rows ∙ found.2)))
+      where
+        after : Db
+        after = leave at (settle 1 xid (with_log log frames db))
+
+        near : leb (length db.tables) table ≡ false
+        near = grind only found.1
+
+        running_after : Running after.status after.active
+        running_after =
+            subst (λ (it : Db). Running it.status it.active) left
+              (commit_kept xid db fine).fine.transactions
+
+        mine_is : (at : ℕ) × (get_elem? db.active at ≡ some mine) × (mine.xid ≡ xid)
+        mine_is = who_at xid db.active mine is
+
+        it : IsActive db.status mine
+        it = all_at (IsActive db.status) db.active mine_is.0 mine mine_is.1 fine.transactions.each
+
+        same_sight : (other : ℕ)
+            → seen after.status (fresh_snapshot 0 after) other
+              ≡ seen db.status (snapshot_for (some mine) db) other
+        same_sight other =
+            fresh_sees after running_after other
+            ∙ ap (λ now. eqb now 1)
+                (state_set db.status xid 1 other
+                  (subst (λ x. x < length db.status) mine_is.2 it.low))
+            ∙ committed_or_mine
+            ∙ sym (own_or_committed db fine.transactions mine.xid other)
+            ∙ ap (λ snap. seen db.status snap other) (sym (snapshot_new mine db new))
+          where
+            committed_or_mine :
+                eqb (cond (eqb other xid) 1 (state db.status other)) 1
+                ≡ (not (eqb other 0) && (eqb other mine.xid || eqb (state db.status other) 1))
+            committed_or_mine =
+                let same = mine_is.2 in
+                let real = it.real in
+                by_bool (eqb other xid)
+                  (λ e.
+                    let own : eqb other mine.xid ≡ true = grind only (e, same) in
+                    let some_id : eqb other 0 ≡ false = grind only (e, same, real) in
+                    rw (e, own, some_id) refl)
+                  λ e.
+                    let not_own : eqb other mine.xid ≡ false = grind only (e, same) in
+                    by_bool (eqb other 0)
+                      (λ z.
+                        let two : state db.status other ≡ 2 =
+                          ap (state db.status) (grind only z) ∙ fine.transactions.first in
+                        rw (e, z, two) refl)
+                      λ z. rw (e, z, not_own) refl
+
+        same_rows :
+            seen_rows after.status (fresh_snapshot 0 after) (table_at table db).records
+            ≡ seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records
+        same_rows =
+            seen_rows_same after.status db.status (fresh_snapshot 0 after)
+              (snapshot_for (some mine) db) same_sight (table_at table db).records
+
+    from_log : (at : ℕ) (wrote : Db × Bool)
+        → OnlyLog db wrote.0
+        → commit xid db ≡ commit_logged at xid wrote
+        → Shows (commit xid db).0
+    from_log at (_, false) _ how =
+        absurd (never (ap (λ (it : Db × Outcome). it.1) (sym how) ∙ done))
+      where
+        never : RolledBack ≡ Done → ⊥
+        never e = cc
+    from_log at (_, true) (log, frames, only_log) how =
+        shows at frames log
+          (ap (λ (it : Db × Outcome). it.0) how ∙ ap (λ now. leave at (settle 1 xid now)) only_log)
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → Shows (commit xid db).0
+    place none none_there =
+        absurd (cc only (sym is ∙ who_is xid db.active ∙ ap (at_place db.active) none_there))
+    place (some at) there =
+        by_bool (is_failed at db) (λ off. absurd (cc only (rw (there, off) at done)))
+          λ on. from_log at (logged at db) (logged_only at db) (rw (there, on) refl)
+
+-- ---- 6. One version of a row
+
+mod _ (db : Db) (fine : Holds db) (snap : Snapshot) (used : InUse db snap) where
+  own_open : snap.own ≢ 0 → state db.status snap.own ≡ 0
+  own_open real = elim used [
+    | inl new ↦ absurd (real (ap (λ (it : Snapshot). it.own) new))
+    | inr (mine, at, there, lives, is) ↦
+        let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+        let same : snap.own ≡ mine.xid =
+          ap (λ (it : Snapshot). it.own) is
+          ∙ by_bool mine.repeatable (λ b. rw b refl) λ b. rw b refl in
+        ap (state db.status) same ∙ rw lives at it.now
+  ]
+
+  seen_stands : (xid : ℕ) → seen db.status snap xid ≡ true → state db.status xid ≢ 2
+  seen_stands xid sees two =
+      by_bool (eqb xid snap.own)
+        (λ e.
+          let same : xid ≡ snap.own = grind only e in
+          let real : snap.own ≢ 0 = λ zero_id. grind only (sees, same, zero_id) in
+          absurd (omega only (own_open real, ap (state db.status) same, two)))
+        λ e. absurd (grind only (sees, e, two))
+
+  -- Who sees `b` sees what had settled before it.
+  settled_seen : (a b : ℕ)
+      → a ≢ 0
+      → Settled db.status db.active a b
+      → seen db.status snap b ≡ true
+      → seen db.status snap a ≡ true
+  settled_seen a b real settled sees = elim used [
+    | inl new ↦ rw new (now 0)
+    | inr (mine, at, there, lives, is) ↦
+        by_bool mine.repeatable
+          (λ again.
+            let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+            let same : snap ≡ mine.snapshot =
+              is ∙ snapshot_held mine db again ∙ held_is db.status mine it in
+            let old_b : seen db.status mine.snapshot b ≡ true =
+              subst (λ (it : Snapshot). seen db.status it b ≡ true) same sees in
+            let old_a : knows mine.snapshot a ≡ true =
+              all_at (Through a b) db.active at mine there settled.1 again (grind only old_b) in
+            subst (λ (it : Snapshot). seen db.status it a ≡ true) (sym same)
+              (grind only (old_a, real, settled.0)))
+          λ new.
+            let same : snap ≡ fresh_snapshot mine.xid db = is ∙ rw new refl in
+            rw same (now mine.xid)
+  ]
+    where
+      now : (own : ℕ) → seen db.status (fresh_snapshot own db) a ≡ true
+      now own =
+          let low : a < length db.status = state_low db.status a λ e. omega only (e, settled.0) in
+          let unlisted = fine.transactions.listed a in grind only (low, unlisted, settled.0, real)
+
+  not_both : (first second : Version)
+      → Follows db.status db.active first second
+      → visible db.status snap first.xmin first.xmax ≡ true
+      → visible db.status snap second.xmin second.xmax ≡ true
+      → ⊥
+  not_both first second follows sees_first sees_second =
+      let one : seen db.status snap first.xmin ≡ true = grind only sees_first in
+      let two : seen db.status snap second.xmin ≡ true = grind only sees_second in
+      let (some_end, order) = follows (seen_stands first.xmin one) (seen_stands second.xmin two) in
+      let gone : seen db.status snap first.xmax ≡ true = elim order [
+        | inl same ↦ ap (seen db.status snap) same ∙ two
+        | inr settled ↦ settled_seen first.xmax second.xmin some_end settled two
+      ] in
+      let zero_no : eqb first.xmax 0 ≡ false = grind only some_end in
+      absurd (grind only (sees_first, gone, zero_no))
+
+-- No snapshot in use sees two versions of a row.
+pub one_version : (db : Db)
+    → Reach db
+    → (snap : Snapshot) → InUse db snap
+    → (t r : ℕ) (table : Table) (it : Record) → get_elem? db.tables t ≡ some table
+    → get_elem? table.records r ≡ some it
+    → (i j : ℕ) (one two : Version) → get_elem? it.versions i ≡ some one
+    → get_elem? it.versions j ≡ some two
+    → visible db.status snap one.xmin one.xmax ≡ true
+    → visible db.status snap two.xmin two.xmax ≡ true
+    → i ≡ j
+one_version db reach snap used t r table it at_t at_r i j one two at_i at_j sees_one sees_two =
+    by_bool (ltb i j)
+      (λ less. absurd (apart i j one two (grind only less) at_i at_j sees_one sees_two))
+      λ not_less.
+        by_bool (ltb j i)
+          (λ less. absurd (apart j i two one (grind only less) at_j at_i sees_two sees_one))
+          λ not_more. grind only (not_less, not_more)
+  where
+    fine : Holds db
+    fine = reach_holds db reach
+
+    linked : Linked db.status db.active it.versions
+    linked =
+        (all_at (IsRow db.status db.active) table.records r it at_r
+          (all_at (IsTable db.status db.active) db.tables t table at_t fine.rows)).1
+
+    apart : (i j : ℕ) (one two : Version)
+        → i < j
+        → get_elem? it.versions i ≡ some one
+        → get_elem? it.versions j ≡ some two
+        → visible db.status snap one.xmin one.xmax ≡ true
+        → visible db.status snap two.xmin two.xmax ≡ true
+        → ⊥
+    apart i j one two less at_i at_j =
+        not_both db fine snap used one two
+          (linked_at db.status db.active it.versions i j one two linked less at_i at_j)

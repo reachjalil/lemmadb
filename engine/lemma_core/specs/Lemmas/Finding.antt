@@ -1,0 +1,267 @@
+-- What the code's loops need: rows are found by binary search, and keys by a range of an index.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use
+    Above, Pair, Sorted, cmp_bytes, cmp_nat, first, has, ids as entry_ids, inside, same, within
+from Rattle.lemma_index.specs.Lemmas.Order use bytes_same, bytes_self, cmp_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use has as has_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, position
+from Rattle.lemma_core.specs.Table use Tree, ids_with, same_bytes
+from Rattle.lemma_core.types use heap-Record as Record
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_elem?-eq-none, length, length-map, take, take_of_length-le
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rising ids
+
+pub above_through : (a b : ℕ) (l : List ℕ) → a < b → AllAbove b l → AllAbove a l
+above_through _ _ [] _ _ = tt
+above_through a b (c ∷ l) less above = (omega above.0, above_through a b l less above.1)
+
+pub not_above : (a : ℕ) (l : List ℕ) → AllAbove a l → has_id a l ≡ false
+not_above _ [] _ = refl
+not_above a (b ∷ l) above = grind only (above.0, not_above a l above.1)
+
+pub above_at : (a b : ℕ) (l : List ℕ) (i : ℕ) → AllAbove a l → get_elem? l i ≡ some b → a < b
+above_at _ _ [] _ _ found = absurd cc
+above_at a b (c ∷ l) zero above found =
+    let same : c ≡ b = cc only found in omega only (above.0, same)
+above_at a b (c ∷ l) (suc i) above found = above_at a b l i above.1 found
+
+-- ---- Binary search. Below the position every id is less, and from it on none is.
+
+pub position_bound : (id : ℕ) (l : List ℕ) → position id l ≤ length l
+position_bound _ [] = omega
+position_bound id (first ∷ l) = grind (position_bound id l)
+
+pub position_past : (id b : ℕ) (l : List ℕ) (i : ℕ)
+    → Ascending l
+    → get_elem? l i ≡ some b
+    → b < id
+    → i < position id l
+position_past _ _ [] _ _ found _ = absurd cc
+position_past id b (first ∷ l) zero _ found less =
+    let same : first ≡ b = cc only found in grind only (same, less)
+position_past id b (first ∷ l) (suc i) rises found less =
+    grind only (position_past id b l i rises.1 found less, above_at first b l i rises.0 found, less)
+
+pub position_reached :
+    (id b : ℕ) (l : List ℕ) (i : ℕ) → get_elem? l i ≡ some b → id ≤ b → position id l ≤ i
+position_reached _ _ [] _ _ _ = omega
+position_reached id b (first ∷ l) zero found least =
+    let same : first ≡ b = cc only found in grind only (same, least)
+position_reached id b (first ∷ l) (suc i) found least =
+    grind only (position_reached id b l i found least)
+
+pub find_here :
+    (id : ℕ) (l : List ℕ) → get_elem? l (position id l) ≡ some id → find id l ≡ some (position id l)
+find_here _ [] found = absurd cc
+find_here id (first ∷ l) found =
+    by_bool (ltb first id)
+      (λ less.
+        let differs : eqb first id ≡ false = grind only less in
+        rw (less, differs) (ap later (find_here id l (rw less at found))))
+      λ more.
+        let same : first ≡ id = cc only (rw more at found) in
+        let equal : eqb first id ≡ true = grind only same in rw (more, equal) refl
+
+pub find_above : (id : ℕ) (l : List ℕ) → AllAbove id l → find id l ≡ none
+find_above _ [] _ = refl
+find_above id (first ∷ l) above =
+    let differs : eqb first id ≡ false = grind only above.0 in
+    rw (differs, find_above id l above.1) refl
+
+pub find_other :
+    (id : ℕ) (l : List ℕ) → Ascending l → get_elem? l (position id l) ≢ some id → find id l ≡ none
+find_other _ [] _ _ = refl
+find_other id (first ∷ l) rises other =
+    by_bool (ltb first id)
+      (λ less.
+        let differs : eqb first id ≡ false = grind only less in
+        rw differs (ap later (find_other id l rises.1 (rw less at other))))
+      λ more.
+        by_bool (eqb first id) (λ equal. absurd (rw more at other (ap some (grind only equal))))
+          λ differs. rw differs (
+            ap later
+              (find_above id l (above_through id first l (grind only (more, differs)) rises.0)))
+
+later_is :
+    (found : Option ℕ) (i : ℕ) → later found ≡ some i → (j : ℕ) × (found ≡ some j) × (i ≡ suc j)
+later_is none _ is = absurd cc
+later_is (some j) i is = (j, refl, cc only is)
+
+-- The place that `find` gives has the id.
+pub find_gives : (id : ℕ) (l : List ℕ) (i : ℕ) → find id l ≡ some i → get_elem? l i ≡ some id
+find_gives _ [] _ found = absurd cc
+find_gives id (first ∷ l) i found =
+    by_bool (eqb first id)
+      (λ equal.
+        let same : first ≡ id = grind only equal in
+        let place : i ≡ 0 = cc only (rw equal at found) in rw place (ap some same))
+      λ differs.
+        let rest = later_is (find id l) i (rw differs at found) in
+        rw rest.2 (find_gives id l rest.0 rest.1)
+
+-- The same for rows, as the code reads them
+id_at : (records : List Record) (i : ℕ) (it : Record)
+    → get_elem? records i ≡ some it
+    → get_elem? (ids records) i ≡ some it.id
+id_at [] _ _ found = absurd cc
+id_at (first ∷ _) zero it found =
+    let same : first ≡ it = cc only found in ap (λ (it : Record). some it.id) same
+id_at (_ ∷ records) (suc i) it found = id_at records i it found
+
+pub position_fits : (id : ℕ) (records : List Record) → position id (ids records) ≤ length records
+position_fits id records =
+    omega (position_bound id (ids records), length-map records λ (it : Record). it.id)
+
+pub row_past : (id : ℕ) (records : List Record) (i : ℕ) (it : Record)
+    → Ascending (ids records)
+    → get_elem? records i ≡ some it
+    → it.id < id
+    → i < position id (ids records)
+row_past id records i it rises found =
+    position_past id it.id (ids records) i rises (id_at records i it found)
+
+pub row_reached : (id : ℕ) (records : List Record) (i : ℕ) (it : Record)
+    → get_elem? records i ≡ some it
+    → id ≤ it.id
+    → position id (ids records) ≤ i
+row_reached id records i it found =
+    position_reached id it.id (ids records) i (id_at records i it found)
+
+pub row_here : (id : ℕ) (records : List Record) (it : Record)
+    → get_elem? records (position id (ids records)) ≡ some it
+    → it.id ≡ id
+    → find id (ids records) ≡ some (position id (ids records))
+row_here id records it found is =
+    find_here id (ids records) (id_at records (position id (ids records)) it found ∙ ap some is)
+
+pub row_other : (id : ℕ) (records : List Record) (it : Record)
+    → Ascending (ids records)
+    → get_elem? records (position id (ids records)) ≡ some it
+    → it.id ≢ id
+    → find id (ids records) ≡ none
+row_other id records it rises found differs =
+    let there = id_at records (position id (ids records)) it found in
+    find_other id (ids records) rises λ is. differs (cc only (there, is))
+
+pub row_missing : (id : ℕ) (records : List Record)
+    → Ascending (ids records)
+    → length records ≤ position id (ids records)
+    → find id (ids records) ≡ none
+row_missing id records rises past =
+    let gone : get_elem? (ids records) (position id (ids records)) ≡ none =
+      get_elem?-eq-none (ids records) (omega (past, length-map records λ (it : Record). it.id)) in
+    find_other id (ids records) rises λ is. absurd (cc only (gone, is))
+
+-- ---- The entries with one key
+
+pub same_bytes_iff : (a b : List ℕ) → (same_bytes a b ≡ true) ↔ (a ≡ b)
+same_bytes_iff a b = (there a b, λ is. subst (λ it. same_bytes a it ≡ true) is (itself a))
+  where
+    there : (a b : List ℕ) → same_bytes a b ≡ true → a ≡ b
+    there [] [] _ = refl
+    there [] (_ ∷ _) is = absurd cc
+    there (_ ∷ _) [] is = absurd cc
+    there (a ∷ s) (b ∷ t) is =
+        let heads : a ≡ b = grind only is in
+        let tails : s ≡ t = there s t (grind only is) in λ i. heads i ∷ tails i
+
+    itself : (a : List ℕ) → same_bytes a a ≡ true
+    itself [] = refl
+    itself (a ∷ s) = grind only (itself s)
+
+-- Nothing sorts between a key and the key with a zero byte after it.
+inside_is : (key other : List ℕ) → inside key (some (key ++ [ 0 ])) other ≡ same_bytes other key
+inside_is [] [] = refl
+inside_is (_ ∷ _) [] = refl
+inside_is [] [ zero ] = refl
+inside_is [] (zero ∷ _ ∷ _) = refl
+inside_is [] (suc _ ∷ _) = grind
+inside_is (a ∷ key) (b ∷ other) = grind (inside_is key other)
+
+-- What `ids_with` gives, said without a range
+abbrev pub key_ids : (key : List ℕ) → Tree → List ℕ
+key_ids _ [] = []
+key_ids key (x ∷ rest) = cond (same_bytes x.0 key) (x.1 ∷ key_ids key rest) (key_ids key rest)
+
+key_ids_length : (key : List ℕ) (tree : Tree) → length (key_ids key tree) ≤ length tree
+key_ids_length _ [] = omega
+key_ids_length key (x ∷ tree) = grind (key_ids_length key tree)
+
+within_is : (key : List ℕ) (tree : Tree)
+    → entry_ids (within key (some (key ++ [ 0 ])) tree) ≡ key_ids key tree
+within_is _ [] = refl
+within_is key (x ∷ tree) = rw (inside_is key x.0) (
+    by_bool (same_bytes x.0 key) (λ is. rw is (ap (λ l. x.1 ∷ l) (within_is key tree)))
+      λ isnt. rw isnt (within_is key tree))
+
+pub ids_with_is : (tree : Tree) (key : List ℕ) → ids_with tree key ≡ key_ids key tree
+ids_with_is tree key =
+    ap (take (length tree)) (within_is key tree)
+    ∙ take_of_length-le (key_ids key tree) (key_ids_length key tree)
+
+same_bytes_is : (a b : List ℕ) → same_bytes a b ≡ eqb (cmp_bytes b a) 1
+same_bytes_is a b =
+    by_bool (same_bytes a b)
+      (λ is.
+        let equal : cmp_bytes b a ≡ 1 =
+          ap (cmp_bytes b) ((same_bytes_iff a b).0 is) ∙ bytes_self b in
+        grind only (is, equal))
+      λ isnt.
+        by_bool (eqb (cmp_bytes b a) 1)
+          (λ is.
+            absurd
+              (grind only (isnt, (same_bytes_iff a b).1 (sym (bytes_same b a (grind only is))))))
+          λ isnt'. isnt ∙ sym isnt'
+
+same_id : (key : List ℕ) (id : ℕ) (x : Pair) → same (key, id) x ≡ (same_bytes x.0 key && eqb id x.1)
+same_id key id x = rw (same_bytes_is x.0 key, cmp_is (key, id) x) (both (cmp_bytes key x.0))
+  where
+    both : (n : ℕ) → eqb (first n (cmp_nat id x.1)) 1 ≡ (eqb n 1 && eqb id x.1)
+    both zero = refl
+    both (suc zero) = grind
+    both (suc (suc _)) = grind
+
+key_ids_has :
+    (key : List ℕ) (id : ℕ) (tree : Tree) → has_id id (key_ids key tree) ≡ has (key, id) tree
+key_ids_has _ _ [] = refl
+key_ids_has key id (x ∷ tree) = rw (same_id key id x) (
+    by_bool (same_bytes x.0 key) (λ is. rw is (ap (λ b. eqb id x.1 || b) (key_ids_has key id tree)))
+      λ isnt. rw isnt (key_ids_has key id tree))
+
+key_ids_above : (key : List ℕ) (x : Pair) (tree : Tree)
+    → same_bytes x.0 key ≡ true
+    → Above x tree
+    → AllAbove x.1 (key_ids key tree)
+key_ids_above _ _ [] _ _ = tt
+key_ids_above key x (y ∷ tree) here above =
+    by_bool (same_bytes y.0 key)
+      (λ is.
+        let same_key : x.0 ≡ y.0 =
+          (same_bytes_iff x.0 key).0 here ∙ sym ((same_bytes_iff y.0 key).0 is) in
+        let level : cmp_bytes x.0 y.0 ≡ 1 = ap (cmp_bytes x.0) (sym same_key) ∙ bytes_self x.0 in
+        let less : x.1 < y.1 = grind only (above.0, cmp_is x y, level) in
+        rw is (less, key_ids_above key x tree here above.1))
+      λ isnt. rw isnt (key_ids_above key x tree here above.1)
+
+key_ids_rise : (key : List ℕ) (tree : Tree) → Sorted tree → Ascending (key_ids key tree)
+key_ids_rise _ [] _ = tt
+key_ids_rise key (x ∷ tree) sorted =
+    by_bool (same_bytes x.0 key)
+      (λ is. rw is (key_ids_above key x tree is sorted.0, key_ids_rise key tree sorted.1))
+      λ isnt. rw isnt (key_ids_rise key tree sorted.1)
+
+pub ids_with_has :
+    (tree : Tree) (key : List ℕ) (id : ℕ) → has_id id (ids_with tree key) ≡ has (key, id) tree
+ids_with_has tree key id = ap (has_id id) (ids_with_is tree key) ∙ key_ids_has key id tree
+
+pub ids_with_rise : (tree : Tree) (key : List ℕ) → Sorted tree → Ascending (ids_with tree key)
+ids_with_rise tree key sorted =
+    subst Ascending (sym (ids_with_is tree key)) (key_ids_rise key tree sorted)

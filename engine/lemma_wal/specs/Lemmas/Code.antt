@@ -1,0 +1,134 @@
+-- The facts that the code's goals come to, in the order of `src/lib.rt`.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_wal.specs use
+    HEADER, MAX_PAYLOAD, ONES, POLY, append, crc32c, crc_from, frame_crc, header, is_frame,
+    length_field, next, of_big_endian, payload_at, place, shift, shifts
+from Rattle.lemma_wal.specs.Lemmas.Checksum use byte_by_table, complement, crc-append, crc_bounded
+from Rattle.lemma_wal.specs.Lemmas.Framing use
+    frame_crc_is, is_frame_gives, is_frame_if, is_frame_starts, next_gives
+from Rattle.lemma_wal.specs.Lemmas.Recovering use Progress, append_is, progress_short
+from native.Bool use eqb
+from native.List use drop, drop-take, get_elem?, length, length-drop, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `eight_steps`: the two arms, and the end of the loop
+
+pub odd_shift : (c : ℕ) → c % 2 ≡ 1 → shift c ≡ bit_xor (c / 2) POLY
+odd_shift c odd = ap (λ p. cond (eqb p 1) (bit_xor (c / 2) POLY) (c / 2)) odd
+
+pub even_shift : (c : ℕ) → c % 2 ≢ 1 → shift c ≡ c / 2
+even_shift c even =
+    let parity : c % 2 ≡ 0 = omega in
+    ap (λ p. cond (eqb p 1) (bit_xor (c / 2) POLY) (c / 2)) parity
+
+pub no_shift : (left c : ℕ) → left ≡ 0 → shifts left c ≡ c
+no_shift left c done = ap (λ count. shifts count c) done
+
+-- ---- `TABLE`: the compiler gives a list of numbers, and `made 256 0` computes to it
+
+abbrev pub made : (count start : ℕ) → List ℕ
+made zero _ = []
+made (suc count) start = shifts 8 start ∷ made count (suc start)
+
+made_at : (count start i v : ℕ) → get_elem? (made count start) i ≡ some v → v ≡ shifts 8 (start + i)
+made_at zero start i v is = absurd (grind only is)
+made_at (suc count) start zero v is = sym (grind only is) ∙ ap (shifts 8) {x = start} {y = start + 0} omega
+made_at (suc count) start (suc i) v is =
+    made_at count (suc start) i v (grind only is) ∙ ap (shifts 8) {x = suc start + i} {y = start + suc i} omega
+
+pub table_entry : (values : List ℕ) (i v : ℕ) → values ≡ made 256 0 → get_elem? values i ≡ some v
+    → v ≡ shifts 8 i
+table_entry values i v is found =
+    made_at 256 0 i v (ap (λ l. get_elem? l i) (sym is) ∙ found) ∙ ap (shifts 8) {x = 0 + i} {y = i} omega
+
+-- ---- `update`, `crc32c` and `header`
+
+pub one_turn : (c byte entry : ℕ) (rest : List ℕ) → byte < 256
+    → entry ≡ shifts 8 (bit_xor c byte % 256)
+    → crc_from (bit_xor entry (c / 256)) rest ≡ crc_from c (byte ∷ rest)
+one_turn c byte entry rest small is =
+    ap (λ e. crc_from (bit_xor e (c / 256)) rest) is ∙ byte_by_table c byte rest small
+
+pub flipped : (bytes : List ℕ) → 2 ^ 32 - 1 - crc_from ONES bytes ≡ crc32c bytes
+flipped bytes = sym (complement (crc_from ONES bytes) (crc_bounded bytes))
+
+pub in_two_parts : (lsn : ℕ) (payload : List ℕ)
+    → 2 ^ 32 - 1 - crc_from (crc_from ONES (place lsn payload)) payload ≡ frame_crc lsn payload
+in_two_parts lsn payload =
+    ap (λ c. 2 ^ 32 - 1 - c) (sym (crc-append ONES (place lsn payload) payload))
+    ∙ flipped (place lsn payload ++ payload)
+    ∙ sym (frame_crc_is lsn payload)
+
+-- ---- `append_frame`
+
+pub two_writes : (log : List ℕ) (lsn : ℕ) (payload : List ℕ) → length payload ≤ MAX_PAYLOAD
+    → (log ++ header lsn payload) ++ payload ≡ append log lsn payload
+two_writes log lsn payload small =
+    append_assoc log (header lsn payload) payload ∙ sym (append_is log lsn payload small)
+
+-- ---- `next_frame`
+
+from_here : (log : List ℕ) (i x : ℕ) → get_elem? log i ≡ some x → drop i log ≡ x ∷ drop (suc i) log
+from_here [] i x is = absurd (grind only is)
+from_here (y ∷ log) zero x is = ap (λ z. z ∷ log) (grind only is)
+from_here (y ∷ log) (suc i) x is = from_here log i x (grind only is)
+
+pub field_is : (log : List ℕ) (a b c d : ℕ) → get_elem? log 4 ≡ some a → get_elem? log 5 ≡ some b
+    → get_elem? log 6 ≡ some c → get_elem? log 7 ≡ some d
+    → length_field log ≡ of_big_endian [ a, b, c, d ]
+field_is log a b c d is_a is_b is_c is_d =
+    ap (λ l. of_big_endian (take 4 l))
+      (from_here log 4 a is_a ∙ ap (λ l. a ∷ l) (from_here log 5 b is_b
+        ∙ ap (λ l. b ∷ l) (from_here log 6 c is_c ∙ ap (λ l. c ∷ l) (from_here log 7 d is_d))))
+
+refuses : (lsn : ℕ) (log : List ℕ) → is_frame lsn (length_field log) log ≢ true → next lsn log ≡ none
+refuses lsn log bad = go (is_frame lsn (length_field log) log) refl
+  where
+    go : (b : Bool) → is_frame lsn (length_field log) log ≡ b → cond b (some (length_field log)) none ≡ none
+    go true is = absurd (bad is)
+    go false _ = refl
+
+pub too_short : (lsn : ℕ) (log : List ℕ) → length log < HEADER + length_field log → next lsn log ≡ none
+too_short lsn log short = refuses lsn log λ is.
+    let found = is_frame_gives lsn (length_field log) log is in omega only (found.1, short)
+
+pub no_header : (lsn : ℕ) (log : List ℕ) → length log < HEADER → next lsn log ≡ none
+no_header lsn log short = too_short lsn log (omega only short)
+
+pub too_large : (lsn : ℕ) (log : List ℕ) → MAX_PAYLOAD < length_field log → next lsn log ≡ none
+too_large lsn log large = refuses lsn log λ is.
+    let found = is_frame_gives lsn (length_field log) log is in omega only (found.0, large)
+
+pub other_header : (lsn size : ℕ) (log : List ℕ) → size ≡ length_field log
+    → take HEADER log ≢ header lsn (payload_at size log) → next lsn log ≡ none
+other_header lsn size log is differ = refuses lsn log λ good.
+    differ (is_frame_starts lsn size log (ap (λ n. is_frame lsn n log) is ∙ good))
+
+pub good_header : (lsn size : ℕ) (log : List ℕ) → size ≡ length_field log → size ≤ MAX_PAYLOAD
+    → HEADER + size ≤ length log → take HEADER log ≡ header lsn (payload_at size log)
+    → next lsn log ≡ some size
+good_header lsn size log is small whole start =
+    ap₂ (λ b n. cond b (some n) none)
+      (ap (λ n. is_frame lsn n log) (sym is) ∙ is_frame_if lsn size log small whole start) (sym is)
+
+-- `&log[20..20 + size]`
+pub payload_is : (size : ℕ) (log : List ℕ)
+    → drop HEADER (take (HEADER + size) log) ≡ payload_at size log
+payload_is size log = drop-take HEADER (HEADER + size) log ∙ ap (λ n. take n (drop HEADER log)) omega
+
+-- ---- `recover`: nothing overflows, and the loop ends
+
+pub room_for : (log : List ℕ) (at lsn size : ℕ) → at ≤ length log → next lsn (drop at log) ≡ some size
+    → (HEADER + size ≤ length (drop at log)) × (at + (HEADER + size) ≤ length log)
+room_for log at lsn size within is =
+    let found = is_frame_gives lsn size (drop at log) (next_gives lsn size (drop at log) is) in
+    (found.1, omega only (found.1, length-drop at log, within))
+
+pub lsn_fits : (log : List ℕ) (found : List (List ℕ)) (at : ℕ) → Progress log found at → at < 2 ^ 64
+    → suc (length found) + 1 < 2 ^ 64
+lsn_fits log found at so_far small = omega only (progress_short log found at so_far, small)

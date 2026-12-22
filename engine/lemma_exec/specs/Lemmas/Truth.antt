@@ -1,0 +1,84 @@
+-- Three-valued logic, and what WHERE makes of it.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.lemma_exec.specs use and3, compared, not3, or3, select, truth, where_true
+from Rattle.lemma_exec.specs.Lemmas.Stable use split
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_row.types use Value
+from native.Bool use eqb
+from std.Bool use Bool, Bool-set, true
+from std.List use List, Mem, [], mem-cons, not-mem-nil, ◌∷◌
+use std.Logic.Or
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- SQL's tables, row by row: false, true, unknown.
+and3-table : (and3 0 0 ≡ 0) × (and3 0 1 ≡ 0) × (and3 0 2 ≡ 0) × (and3 1 0 ≡ 0) × (and3 1 1 ≡ 1)
+    × (and3 1 2 ≡ 2) × (and3 2 0 ≡ 0) × (and3 2 1 ≡ 2) × (and3 2 2 ≡ 2)
+and3-table = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+or3-table : (or3 0 0 ≡ 0) × (or3 0 1 ≡ 1) × (or3 0 2 ≡ 2) × (or3 1 0 ≡ 1) × (or3 1 1 ≡ 1)
+    × (or3 1 2 ≡ 1) × (or3 2 0 ≡ 2) × (or3 2 1 ≡ 1) × (or3 2 2 ≡ 2)
+or3-table = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+not3-table : (not3 0 ≡ 1) × (not3 1 ≡ 0) × (not3 2 ≡ 2)
+not3-table = (refl, refl, refl)
+
+pub and3_comm : (a b : ℕ) → and3 a b ≡ and3 b a
+and3_comm a b = grind
+
+pub or3_comm : (a b : ℕ) → or3 a b ≡ or3 b a
+or3_comm a b = grind
+
+pub and3_assoc : (a b c : ℕ) → and3 (and3 a b) c ≡ and3 a (and3 b c)
+and3_assoc a b c = grind
+
+pub or3_assoc : (a b c : ℕ) → or3 (or3 a b) c ≡ or3 a (or3 b c)
+or3_assoc a b c = grind
+
+pub de_morgan-and3 : (a b : ℕ) → not3 (and3 a b) ≡ or3 (not3 a) (not3 b)
+de_morgan-and3 a b = grind
+
+pub de_morgan-or3 : (a b : ℕ) → not3 (or3 a b) ≡ and3 (not3 a) (not3 b)
+de_morgan-or3 a b = grind
+
+pub not3-not3 : (a : ℕ) → a ≤ 2 → not3 (not3 a) ≡ a
+not3-not3 a small = grind
+
+-- NOT turns = into <>, < into >= and <= into >, also if a side is NULL.
+pub not3-equal : (a b : Value) → not3 (compared 0 a b) ≡ compared 1 a b
+not3-equal a b = grind
+
+pub not3-less : (a b : Value) → not3 (compared 2 a b) ≡ compared 5 a b
+not3-less a b = grind
+
+pub not3-at_most : (a b : Value) → not3 (compared 3 a b) ≡ compared 4 a b
+not3-at_most a b = grind
+
+pub truth-le : (p : Pred) (row : List Value) → truth p row ≤ 2
+truth-le (IsNull column) row = grind
+truth-le (Compare column op value) row = grind
+truth-le (And p q) row = grind
+truth-le (Or p q) row = grind
+truth-le (Not p) row = grind
+
+select-mem : {A : Type 0} (test : A → Bool) (x : A) (xs : List A) → Mem x (select test xs) → test x ≡ true
+select-mem test x [] found = absurd (not-mem-nil found)
+select-mem test x (y ∷ ys) found =
+    split (λ it. Mem x it → test x ≡ true) (test y)
+      (λ holds found.
+        Or.elim (Bool-set (test x) true) (mem-cons.0 found) (λ same. ap test same ∙ holds) (select-mem test x ys))
+      (λ _. select-mem test x ys) found
+
+pub where-true : (p : Pred) (rows : List (List Value)) (row : List Value)
+    → Mem row (where_true p rows) → truth p row ≡ 1
+where-true p rows row found = grind (select-mem (λ it. eqb (truth p it) 1) row rows found)
+
+-- WHERE p and WHERE NOT p never both return a row.
+pub where-apart : (p : Pred) (rows : List (List Value)) (row : List Value)
+    → Mem row (where_true p rows) → Mem row (where_true (Not p) rows) → ⊥
+where-apart p rows row kept other = grind (where-true p rows row kept, where-true (Not p) rows row other)
+
+-- Both leave out a row of which `p` is unknown.
+pub where-unknown : (p : Pred) (row : List Value) (rows : List (List Value)) → truth p row ≡ 2
+    → (where_true p (row ∷ rows) ≡ where_true p rows)
+      × (where_true (Not p) (row ∷ rows) ≡ where_true (Not p) rows)
+where-unknown p row rows unknown = (grind, grind)

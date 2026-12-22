@@ -1,0 +1,74 @@
+[
+  {
+    "name": "lengths_not_compared",
+    "file": "src/lib.rt",
+    "old": "if row.len() != desc.len() {",
+    "new": "if row.len() > desc.len() {",
+    "breaks": "There is one direction for each column."
+  },
+  {
+    "name": "sign_not_raised",
+    "file": "src/lib.rt",
+    "old": "if x < 0 { (x - i64::MIN) as u64 } else { HALF + x as u64 }",
+    "new": "if x < 0 { HALF + (x - i64::MIN) as u64 } else { x as u64 }",
+    "breaks": "Negative numbers sort before the others."
+  },
+  {
+    "name": "integer_little_endian",
+    "file": "src/lib.rt",
+    "old": "raised(*x).to_be_bytes()",
+    "new": "raised(*x).to_le_bytes()",
+    "breaks": "The highest byte of an integer comes first."
+  },
+  {
+    "name": "zero_not_escaped",
+    "file": "src/lib.rt",
+    "old": "        if byte == 0 {\n            push_byte(key, 255, desc);\n        }\n",
+    "new": "",
+    "breaks": "A zero in a text is not its end."
+  },
+  {
+    "name": "escape_not_flipped",
+    "file": "src/lib.rt",
+    "old": "            push_byte(key, 255, desc);\n        }",
+    "new": "            push_byte(key, 255, false);\n        }",
+    "breaks": "A descending text flips its escapes too."
+  },
+  {
+    "name": "one_zero_at_end",
+    "file": "src/lib.rt",
+    "old": "    push_byte(key, 0, desc);\n    push_byte(key, 0, desc);\n",
+    "new": "    push_byte(key, 0, desc);\n",
+    "breaks": "A text ends in two zeros."
+  },
+  {
+    "name": "tag_not_flipped",
+    "file": "src/lib.rt",
+    "old": "push_byte(key, INT, desc);",
+    "new": "push_byte(key, INT, false);",
+    "breaks": "A descending column flips its tag, so that NULL comes first."
+  },
+  {
+    "name": "null_sorts_first",
+    "function": "push_part",
+    "file": "src/lib.rt",
+    "old": "const NULL: u8 = 255;",
+    "new": "const NULL: u8 = 0;",
+    "breaks": "NULL is greater than every value."
+  },
+  {
+    "name": "text_tag_below_integer",
+    "function": "push_part",
+    "file": "src/lib.rt",
+    "old": "const TEXT: u8 = 6;",
+    "new": "const TEXT: u8 = 0;",
+    "breaks": "The tags are the engine's, and rise with the rank."
+  },
+  {
+    "name": "direction_of_first_column",
+    "file": "src/lib.rt",
+    "old": "push_part(&mut key, &row[i], desc[i]);",
+    "new": "push_part(&mut key, &row[i], desc[0]);",
+    "breaks": "Each column has its own direction."
+  }
+]
