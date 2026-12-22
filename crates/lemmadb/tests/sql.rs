@@ -122,6 +122,22 @@ fn a_table_comes_and_goes() {
 }
 
 #[test]
+fn a_key_gets_a_number_if_an_index_has_its_name() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE a_b (c int UNIQUE); CREATE TABLE a (b_c int UNIQUE); INSERT INTO a VALUES (1)");
+    assert_eq!(
+        error(&mut me, "INSERT INTO a VALUES (1)"),
+        "23505 duplicate key value violates unique constraint \"a_b_c_key1\" Key (b_c)=(1) already exists."
+    );
+    // A name in the text stays as it is.
+    assert_eq!(
+        error(&mut me, "CREATE TABLE d (e int, CONSTRAINT a_b_c_key UNIQUE (e))"),
+        "42P07 relation \"a_b_c_key\" already exists"
+    );
+}
+
+#[test]
 fn the_catalog_is_a_table_with_the_text_of_each_statement() {
     let db = fresh();
     let mut me = db.connect();

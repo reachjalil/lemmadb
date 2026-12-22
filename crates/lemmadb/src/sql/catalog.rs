@@ -9,7 +9,7 @@
 
 use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Drop, Name, Statement};
 use super::eval::{internal, is_null};
-use super::parse::{free_name, parse};
+use super::parse::{free_name, key_name, parse};
 use super::run::{Row, Transaction, Work, failure, key_text};
 use super::types::Type;
 use crate::{Answer, Error, Value};
@@ -303,10 +303,11 @@ impl Work<'_> {
             return if create.if_not_exists { Ok(self.skip("CREATE TABLE", exists(name))) } else { Err(exists(name)) };
         }
         let keys = self.check_table(create)?;
+        let create = self.name_keys(create);
         let number = self.turn.db().create_table(create.columns.len());
         let number = number.ok_or_else(|| internal("the engine can't make a table"))?;
-        let definition = Statement::CreateTable(CreateTable { if_not_exists: false, ..create.clone() });
-        self.add_entry(entry("table", name, name, number, Some(definition.to_string())))?;
+        let definition = Statement::CreateTable(create.clone()).to_string();
+        self.add_entry(entry("table", name, name, number, Some(definition)))?;
         for (at, (key, columns)) in create.keys.iter().zip(keys).enumerate() {
             if self.is_taken(&key.name.text) {
                 return Err(exists(&key.name.text));
@@ -318,6 +319,21 @@ impl Work<'_> {
         }
         self.transaction.made.push(number);
         Ok(self.answer("CREATE TABLE".to_string(), None, Vec::new()))
+    }
+
+    /// The same table, but a key gets another name if an index of another table has the one that the parser chose.
+    fn name_keys(&mut self, create: &CreateTable) -> CreateTable {
+        let mut create = CreateTable { if_not_exists: false, ..create.clone() };
+        let (db, xid) = (self.turn.db(), self.transaction.xid);
+        let exists = |name: &str| row_named(db, xid, name).is_some();
+        for at in 0..create.keys.len() {
+            let (table, key) = (&create.name.text, &create.keys[at]);
+            if exists(&key.name.text) && key.name.text == key_name(table, key, |_| false) {
+                let taken = |name: &str| exists(name) || create.keys.iter().any(|key| key.name.text == name);
+                create.keys[at].name.text = key_name(table, key, taken);
+            }
+        }
+        create
     }
 
     /// Finds what is wrong with a definition, and gives the columns of each key.

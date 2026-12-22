@@ -134,6 +134,13 @@ pub(super) fn free_name(table: &str, columns: &str, label: &str, taken: impl Fn(
     }
 }
 
+/// The same for a key, whose columns only stand in its name if it isn't the primary one
+pub(super) fn key_name(table: &str, key: &Key, taken: impl Fn(&str) -> bool) -> String {
+    let columns: Vec<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
+    let (columns, label) = if key.primary { (String::new(), "pkey") } else { (columns.join("_"), "key") };
+    free_name(table, &columns, label, taken)
+}
+
 /// The error is in a box, since every level of an expression keeps room on the stack for some of them.
 type Parsed<T> = Result<T, Box<Error>>;
 
@@ -727,10 +734,8 @@ fn settle_keys(table: &mut CreateTable) {
             column.not_null |= key.primary;
         }
         if key.name.text.is_empty() {
-            let columns: Vec<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
-            let (columns, label) = if key.primary { (String::new(), "pkey") } else { (columns.join("_"), "key") };
             let taken = |name: &str| table.keys.iter().any(|key| key.name.text == name);
-            table.keys[at].name.text = free_name(&table.name.text, &columns, label, taken);
+            table.keys[at].name.text = key_name(&table.name.text, key, taken);
         }
     }
 }
