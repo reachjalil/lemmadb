@@ -155,9 +155,21 @@ fn can_cast(from: Type, to: Type) -> bool {
     can_store(from, to) || is_text(from) || matches!((from, to), (Int4, Bool) | (Bool, Int4))
 }
 
+/// How many parts an operand can have that is compared with more than one value. Every comparison gets a copy
+/// of its own, so if such expressions stand in each other, each level is twice as large as the one in it.
+const LARGEST: usize = 10_000;
+
 impl Typed {
     fn new(exp: Exp, kind: Type, at: usize) -> Typed {
         Typed { exp, kind, at, is_decimal: false }
+    }
+
+    /// The same operand for one more comparison
+    fn copy(&self) -> Result<Typed, Error> {
+        if self.exp.size() > LARGEST {
+            return Err(Error::new("54001", "expression is too complex").at(self.at));
+        }
+        Ok(self.clone())
     }
 
     fn call(op: Op, args: Vec<Exp>, kind: Type, at: usize) -> Typed {
@@ -433,7 +445,7 @@ impl<'a> Binder<'a> {
                     false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
                     true => (Op::Or, Binary::Less, Binary::Greater),
                 };
-                let first = self.binary(first, inner.clone(), low, at)?;
+                let first = self.binary(first, inner.copy()?, low, at)?;
                 let second = self.binary(second, inner, high, at)?;
                 truth(Exp::Call(op, vec![first.exp, second.exp]))
             }
@@ -647,7 +659,7 @@ impl<'a> Binder<'a> {
                 None => self.condition(test, "CASE/WHEN")?,
                 Some(operand) => {
                     let test = self.expr(test)?;
-                    self.binary(Binary::Equal, operand.clone(), test, at)?.exp
+                    self.binary(Binary::Equal, operand.copy()?, test, at)?.exp
                 }
             });
             values.push(self.expr(value)?);
@@ -693,7 +705,7 @@ impl<'a> Binder<'a> {
                 return Ok(Typed::call(op, args, kind, at));
             }
             ("nullif", 2) => {
-                let first = args[0].clone();
+                let first = args[0].copy()?;
                 let (args, kind) = self.alike(args, "=", at)?;
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
                 let stays = !matches!(first.kind, Unknown | Varchar(_)) && kind != Float8;
@@ -847,18 +859,16 @@ pub fn label(expr: &Expr) -> &str {
 /// A name for an expression, and whether it is a good one. A cast and a CASE only have one if nothing in them
 /// has a better one.
 fn name_of(expr: &Expr) -> Option<(&str, bool)> {
-    let inside = |inner: &'_ Expr, name| match name_of(inner) {
-        Some((_, true)) => None,
-        _ => Some((name, false)),
+    let (inner, name) = match &expr.node {
+        Node::Column(_, name) => return Some((&name.text, true)),
+        Node::Call(call) => return Some((&call.name.text, true)),
+        Node::Cast(inner, kind) => (inner, short_name(*kind)),
+        Node::Case(_, _, Some(last)) => (last, "case"),
+        Node::Case(..) => return Some(("case", false)),
+        _ => return None,
     };
-    match &expr.node {
-        Node::Column(_, name) => Some((&name.text, true)),
-        Node::Call(call) => Some((&call.name.text, true)),
-        Node::Cast(inner, kind) => inside(inner, short_name(*kind)).or_else(|| name_of(inner)),
-        Node::Case(_, _, Some(last)) => inside(last, "case").or_else(|| name_of(last)),
-        Node::Case(..) => Some(("case", false)),
-        _ => None,
-    }
+    // Only one look inside: with two, each level of a nest would take twice as long as the one in it.
+    name_of(inner).filter(|(_, is_good)| *is_good).or(Some((name, false)))
 }
 
 /// PostgreSQL's own name for a type, where its messages have SQL's

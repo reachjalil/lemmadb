@@ -9,7 +9,8 @@ use super::types::Type;
 use crate::Error;
 use std::mem;
 
-/// How high a tree of expressions can be. So whoever walks one can use recursion, and no stack overflows.
+/// How high a tree of expressions can be, so that whoever walks one can use recursion. A statement with such a
+/// tree needs less than 1 MiB of stack in all, but up to 6 MiB in a debug build.
 const HIGHEST: usize = 200;
 
 /// How deep expressions can stand in each other in the text. The printer puts parentheses around operands, and

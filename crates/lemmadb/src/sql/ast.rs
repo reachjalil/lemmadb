@@ -36,10 +36,11 @@ pub enum Statement {
     Delete(Delete),
     Select(Box<Select>),
     Explain(Box<Statement>),
-    /// Frees dead rows and writes a shorter log
+    /// Frees dead rows and writes a shorter log, always for all tables, even if the text names some
     Vacuum,
     /// `SET name = value`, with the value as text. `None` is `DEFAULT`, which `RESET` gives too.
     Set(Name, Option<String>),
+    /// `SHOW ALL` has the name `all`, as `RESET ALL` does.
     Show(Name),
 }
 
@@ -55,7 +56,8 @@ pub struct CreateTable {
     pub name: Name,
     pub if_not_exists: bool,
     pub columns: Vec<ColumnDef>,
-    /// PRIMARY KEY and UNIQUE, of columns and of the table, in the order they were written
+    /// PRIMARY KEY and UNIQUE, of columns and of the table. The primary key is first, and there is only one key
+    /// for the same columns, as in PostgreSQL.
     pub keys: Vec<Key>,
     /// CHECK, of columns and of the table
     pub checks: Vec<Check>,
@@ -163,6 +165,7 @@ pub struct Delete {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Select {
     pub distinct: bool,
+    /// Can be empty, and then each row is
     pub items: Vec<Item>,
     /// Joined from left to right. A comma is a cross join.
     pub from: Vec<Join>,
@@ -238,9 +241,9 @@ impl PartialEq for Expr {
 pub enum Node {
     Null,
     Bool(bool),
-    /// An integer literal. One too large for an i64 is a `Decimal`.
+    /// An integer literal, with a minus before it if there is one. One too large for an i64 is a `Decimal`.
     Int(i64),
-    /// A literal with a point or an exponent, as it was written
+    /// A literal with a point or an exponent, as it was written but without `_`. It can have a minus too.
     Decimal(String),
     /// A quoted literal, whose type depends on where it stands
     Text(String),

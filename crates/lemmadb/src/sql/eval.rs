@@ -113,6 +113,12 @@ impl Exp {
         test(self) || matches!(self, Exp::Call(_, args) if args.iter().any(|arg| arg.has(test)))
     }
 
+    /// How many parts it has
+    pub fn size(&self) -> usize {
+        let Exp::Call(_, args) = self else { return 1 };
+        1 + args.iter().map(Exp::size).sum::<usize>()
+    }
+
     /// Whether it gives the same for each row of a statement
     pub fn is_fixed(&self) -> bool {
         !self
