@@ -292,7 +292,9 @@ class Page:
             raise Skipped(f"there is no {library}")
         source, program = self.folder / "main.rs", self.folder / "main"
         source.write_text(body)
-        built = subprocess.run(["rustc", "--edition", "2024", "--extern", f"lemmadb={library}", "-L", f"dependency={folder / 'deps'}",
+        # What the library needs is in `deps`, and since cargo 1.100 in a folder of its own.
+        needed = [f"-Ldependency={it}" for it in (folder / "deps", *folder.glob("build/lemmadb-core/*/out"))]
+        built = subprocess.run(["rustc", "--edition", "2024", "--extern", f"lemmadb={library}", *needed,
                                 "-D", "warnings", "-o", program, source], stderr=subprocess.PIPE, text=True)
         if built.returncode:
             return built.stderr
