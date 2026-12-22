@@ -1,0 +1,34 @@
+name: Lost or damaged data
+description: Something that was committed is gone or changed, or a database doesn't open any more.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Keep the database's folder as it is, and work on a copy. A file named log.cut-1, log.cut-2 and so on
+        holds bytes that recovery couldn't use.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What was committed, what stopped the program or the machine, and what was there afterwards.
+    validations:
+      required: true
+  - type: textarea
+    id: again
+    attributes:
+      label: How to make it happen again
+      description: If it happened once and you can't repeat it, say that. It is still worth knowing.
+  - type: textarea
+    id: files
+    attributes:
+      label: The files in the folder, with their sizes
+      description: The log has your data in it, so don't attach it unless anyone may read it.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, system, and the kind of disk and file system
+      placeholder: 0.1.0 on Linux x86-64, ext4 on an NVMe disk
+    validations:
+      required: true

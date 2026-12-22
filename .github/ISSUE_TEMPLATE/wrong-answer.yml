@@ -1,0 +1,35 @@
+name: A wrong answer
+description: LemmaDB answers a statement otherwise than PostgreSQL 18, or stops where it shouldn't.
+labels: [bug]
+body:
+  - type: textarea
+    id: sql
+    attributes:
+      label: The SQL, from an empty database
+      description: The shorter it is, the sooner it is fixed. skills/find-a-difference says how to shorten it.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: ours
+    attributes:
+      label: What LemmaDB gives
+      description: With the code of an error, as psql prints it after \set VERBOSITY verbose.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: theirs
+    attributes:
+      label: What PostgreSQL gives
+      description: If you have no PostgreSQL 18 at hand, say what you expected.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, and system
+      placeholder: 0.1.0 on Linux x86-64
+    validations:
+      required: true

@@ -1,0 +1,17 @@
+name: Something that is missing
+description: SQL, a type or a tool that you need.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do, and what stops you
+      description: SQL that should work is the best description. ROADMAP.md says what is planned and what isn't.
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you send the change?
+      options:
+        - label: Yes, or my coding agent would. PROMPTS.md shows how to ask one.

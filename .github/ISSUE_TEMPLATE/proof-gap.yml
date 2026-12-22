@@ -1,0 +1,21 @@
+name: A gap in a proof, or a claim that says too much
+description: A theorem doesn't mean what a document says, a contract allows wrong code, or a planted bug isn't caught.
+labels: [bug]
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: The theorem, contract or sentence, with its file and line.
+      placeholder: engine/lemma_wal/specs/Lemmas/Recovering.antt
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: What it says, and what is true
+      description: >
+        A change to the code that every check still passes is the best evidence there is. For a sentence, say
+        which part of it was not checked.
+    validations:
+      required: true
