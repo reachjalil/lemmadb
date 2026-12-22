@@ -54,8 +54,9 @@ export const reports = folder('benchmarks/results')
   .map(({ path, content }): Report => ({ path, ...content }))
   .filter((it) => {
     const known = Array.isArray(it.speed) && Array.isArray(it.once) && it.sizes?.code_lines && it.flush_us?.length;
-    if (!known) console.warn(`${it.path} isn't in the form that /benchmarks reads, so it is left out`);
-    return known;
+    const compares = known && it.speed.some((one) => one.database === 'LemmaDB') && it.speed.some((one) => one.database !== 'LemmaDB');
+    if (!compares) console.warn(`${it.path} is left out of /benchmarks: ${known ? 'it compares LemmaDB with nothing' : 'it has another form'}`);
+    return compares;
   })
   .sort((a, b) => b.started.localeCompare(a.started));
 export const latest: Report | undefined = reports[0];

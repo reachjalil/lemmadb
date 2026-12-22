@@ -19,7 +19,8 @@ const work: Record<string, [name: string, says: string]> = {
   'first-ten': ['First ten in order', 'from an index on the name'],
 };
 const kinds = Object.keys(work).filter((kind) => it.speed.some((one) => one.work === kind));
-const clients = (n: number) => `${n} client${n === 1 ? '' : 's'}`;
+const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+const clients = (n: number) => many(n, 'client');
 const sides: Through[] = ['server', 'library'];
 const how = { server: 'through a server', library: 'inside the program' };
 const looks: Record<System, string> = { LemmaDB: 'lemma', PostgreSQL: 'postgres', SQLite: 'sqlite' };
@@ -277,8 +278,8 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
     </div>
     <div class="figure">
       <Amounts figure={8} title="Size." rows={program}>
-        Shorter is smaller. The one program is a small one with the database in it. Empty lines aren’t counted, and neither is
-        PostgreSQL’s source.
+        Shorter is smaller. The one program is a small one with the database in it. Not counted are the libraries and files that
+        PostgreSQL needs beside its program, its source, and empty lines.
       </Amounts>
     </div>
 
@@ -286,14 +287,16 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       <h2 id="how">How it was measured</h2>
       <p>
         There is a table of {count(it.arguments.rows)} accounts with an index on the owner’s name, and a table of events that
-        grows. Each kind of work ran for {it.arguments.seconds} seconds in each of {it.arguments.rounds} rounds. The databases took
+        grows. Each kind of work ran for {many(it.arguments.seconds, 'second')} in {it.arguments.rounds === 1 ? 'one round' : `each of ${it.arguments.rounds} rounds`}. The databases took
         turns, so that no two of them worked at once. After each run the rows were counted and the balances added up, and a
         missing row or lost money would have stopped everything.
       </p>
-      <p>
-        The rounds of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at
-        most. A difference smaller than that says little.
-      </p>
+      {it.arguments.rounds > 1 && (
+        <p>
+          The rounds of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at
+          most. A difference smaller than that says little.
+        </p>
+      )}
       <ul>
         <li>
           <b>Through a server.</b> pgbench, PostgreSQL’s own tool for this, talks to LemmaDB’s server and to PostgreSQL’s over
