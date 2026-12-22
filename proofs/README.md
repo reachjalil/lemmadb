@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 38 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 12 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 15 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -37,7 +37,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | tests | Does the Rust around the engine pass its tests? | | **no result** |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
-| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 18 tests | passed, 2026-12-22 |
+| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed, 2026-12-22 |
 
 The machine was Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
@@ -160,6 +160,7 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 | **There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.**<br>Each of them is refused by its name with SQLSTATE 0A000; an inner, cross or LEFT join, GROUP BY, HAVING and DISTINCT are read. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There is no pg_catalog and no information_schema, so tools that read them don't work.**<br>That includes \d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There is no numeric, so 0.1 is refused until it is written as 0.1::float8.**<br>The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **CREATE TABLE and DROP TABLE are undone with the transaction that did them.**<br>For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are. | tested | Tests: [definitions.sql](../tests/sql/definitions.sql) |
 
 ## Storage
 
@@ -180,6 +181,8 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 |---|---|---|
 | **There are no passwords and no TLS.**<br>So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything. | missing |  |
 | **There is no COPY, LISTEN or replication, and a query can't be cancelled.**<br>The first three are refused by name; a request to cancel is taken and does nothing, so the query runs to its end. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **The server speaks version 3 of PostgreSQL's protocol, with simple and with prepared statements.**<br>For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |
+| **Broken messages end the connection that sent them, and the server goes on for the others.**<br>For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs) |
 
 ## Known gaps
 
