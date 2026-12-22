@@ -1,6 +1,7 @@
 ---
 import '../styles/site.css';
 import text from '../fonts/lemma-text.woff2?url';
+import { latest } from '../lib/benchmarks';
 
 interface Props {
   title: string;
@@ -17,6 +18,7 @@ const nav = [
   ['Learn', '/#learn'],
   ['The theorem', '/#theorem'],
   ['What is proved', '/proofs'],
+  ...(latest ? [['Benchmarks', '/benchmarks']] : []),
   ['Notes', '/notes'],
 ];
 const full = bare ? title : `${title} · LemmaDB`;

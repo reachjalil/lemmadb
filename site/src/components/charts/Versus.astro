@@ -1,0 +1,107 @@
+---
+// How much LemmaDB does in a second beside another database, as a ratio. Left of the line it does less.
+import { type Speed, times } from '../../lib/benchmarks';
+
+interface Pair {
+  name: string;
+  clients: string;
+  mine: Speed;
+  other: Speed;
+}
+interface Props {
+  figure: number;
+  pairs: Pair[];
+}
+const { figure, pairs } = Astro.props;
+const others = [...new Set(pairs.map((it) => it.other.database))];
+const rows = [...new Set(pairs.map((it) => `${it.name}|${it.clients}`))].map((key) => {
+  const [name, clients] = key.split('|');
+  return { name, clients, pairs: others.map((other) => pairs.find((it) => it.name === name && it.clients === clients && it.other.database === other)) };
+});
+const ratio = ({ mine, other }: Pair) => mine.per_second / other.per_second;
+// The axis goes as far to the left as to the right, in steps of twice as much. A long one has a line at every second step.
+const far = Math.max(1, Math.ceil(Math.max(...pairs.map((it) => Math.abs(Math.log2(ratio(it)))))));
+const lines = far > 4 ? 2 : 1;
+const reach = Math.ceil(far / lines) * lines;
+const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
+---
+<figure class="versus" style={`--step: ${(50 / reach) * lines}%`}>
+  <table style={`--others: ${others.length}`}>
+    <thead>
+      <tr>
+        <td></td>
+        {others.map((it) => (
+          <th scope="col"><b>Beside {it}</b><span class="ways" aria-hidden="true"><span>slower</span><span>faster</span></span></th>
+        ))}
+      </tr>
+    </thead>
+    <tbody>
+      {rows.map((row, i) => (
+        <tr class:list={{ first: row.name !== rows[i - 1]?.name }}>
+          <th scope="row"><b>{row.name}</b> <span>{row.clients}</span></th>
+          {row.pairs.map((it) => (
+            <td>
+              {it && (
+                <>
+                  <span class="plot" aria-hidden="true">
+                    <i class="line" style={`left: ${Math.min(place(it), 50).toFixed(2)}%; right: ${(100 - Math.max(place(it), 50)).toFixed(2)}%`}></i>
+                    <i class="dot" style={`left: ${place(it).toFixed(2)}%`}></i>
+                  </span>
+                  <span class="value">{times(ratio(it))}</span>
+                </>
+              )}
+            </td>
+          ))}
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <figcaption>
+    <b>Figure {figure}. LemmaDB’s speed as a multiple of the other one’s.</b> A dot in the middle is the same speed. Each thin line
+    is {lines === 1 ? 'twice' : 'four times'} the speed of the one to its left.
+  </figcaption>
+</figure>
+
+<style>
+  th, td { border: 0; padding: 0; }
+  tr { display: grid; grid-template-columns: 10.6rem 5.4rem repeat(var(--others), minmax(0, 1fr)); column-gap: 0; align-items: stretch; }
+  thead tr { border-bottom: 1px solid var(--ink); padding-bottom: 0.3rem; }
+  thead td { grid-column: 1 / 3; }
+  thead b { display: block; line-height: 1.3; }
+  thead th { align-self: end; }
+  thead th, tbody td { margin-left: 2.2rem; }
+  .ways { display: grid; grid-template-columns: 1fr 1fr 3.4rem; font-weight: 400; font-size: 0.86rem; color: var(--soft); }
+  .ways > :first-child { text-align: right; padding-right: 0.6rem; }
+  .ways > :last-child { padding-left: 0.6rem; }
+  /* The work and the number of clients are one heading for a reader, and two columns to the eye. */
+  tbody th { display: contents; font-weight: 400; }
+  tbody th :is(b, span) { align-self: center; }
+  tbody th b { font-weight: 400; visibility: hidden; }
+  .first th b { visibility: visible; }
+  tbody th span { color: var(--soft); }
+  .first:not(:first-child) { border-top: 1px solid var(--line); }
+  tbody td { display: grid; grid-template-columns: 1fr 3.4rem; align-items: center; }
+  /* The line in the middle is the same speed. Each thin one is twice as much as the one before it. */
+  .plot {
+    position: relative; align-self: stretch; min-height: 1.9rem;
+    background:
+      linear-gradient(var(--ink), var(--ink)) center / 1px 100% no-repeat,
+      repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--step));
+  }
+  .plot i { position: absolute; top: 50%; }
+  .line { border-top: 1.5px solid var(--ink); transform: translateY(-50%); }
+  .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--ink); transform: translate(-50%, -50%); }
+  .value { text-align: right; }
+  @media (width < 48rem) {
+    tr { grid-template-columns: 4.6rem repeat(var(--others), minmax(0, 1fr)); font-size: 0.94rem; }
+    thead td { grid-column: auto; }
+    thead th, tbody td { margin-left: 0.7rem; }
+    .ways, tbody td { grid-template-columns: 1fr 1fr 2.5rem; }
+    tbody td { grid-template-columns: 1fr 2.5rem; }
+    .ways { font-size: 0.78rem; }
+    .ways > :first-child { padding-right: 0.3rem; }
+    .ways > :last-child { padding-left: 0.3rem; }
+    tbody th b { display: none; }
+    .first th b { display: block; grid-column: 1 / -1; font-weight: 600; padding-top: 0.45rem; }
+  }
+</style>

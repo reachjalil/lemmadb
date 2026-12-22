@@ -1,0 +1,82 @@
+---
+// Amounts of several things as bars, with the numbers beside them: over the protocol on the left, inside one
+// program on the right. Each list of bars has a scale of its own that begins at zero.
+import type { System, Through } from '../../lib/benchmarks';
+
+interface Bar {
+  system: System;
+  /** What else tells this bar from the others. Bars with the same words stand together. */
+  note?: string;
+  value: number;
+  text: string;
+}
+interface Row {
+  title: string;
+  says?: string;
+  bars: Record<Through, Bar[]>;
+}
+interface Props {
+  figure: number;
+  title: string;
+  rows: Row[];
+}
+const { figure, title, rows } = Astro.props;
+const names = { server: 'Through a server', library: 'Inside one program' };
+const sides = (Object.keys(names) as Through[]).filter((side) => rows.some((it) => it.bars[side].length));
+const looks = { LemmaDB: 'lemma', PostgreSQL: 'postgres', SQLite: 'sqlite' };
+---
+<figure class="amounts" style={`--sides: ${sides.length}`}>
+  <div class="row heads" aria-hidden="true"><span></span>{sides.map((it) => <b>{names[it]}</b>)}</div>
+  {rows.map((row) => (
+    <div class="row">
+      <p><b>{row.title}</b>{row.says && <span>{row.says}</span>}</p>
+      {sides.map((side) => {
+        const bars = row.bars[side];
+        if (!bars.length) return <span></span>;
+        const most = Math.max(...bars.map((it) => it.value));
+        return (
+          <table>
+            <caption><span class="hidden">{row.title}, </span>{names[side]}</caption>
+            <tbody>
+              {bars.map((bar, i) => (
+                <tr class:list={{ first: i > 0 && bar.note !== bars[i - 1].note }}>
+                  {bar.note && <td class="note"><span class:list={{ hidden: bar.note === bars[i - 1]?.note }}>{bar.note}</span></td>}
+                  <th scope="row">{bar.system}</th>
+                  <td class="value"><i class={looks[bar.system]} style={`--part: ${(bar.value / most).toFixed(4)}`}></i>{bar.text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        );
+      })}
+    </div>
+  ))}
+  <figcaption><b>Figure {figure}. {title}</b> <slot /></figcaption>
+</figure>
+
+<style>
+  .row { display: grid; grid-template-columns: 11rem repeat(var(--sides), minmax(0, 1fr)); column-gap: 2rem; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
+  .heads { border-color: var(--ink); padding-block: 0 0.3rem; }
+  .row b { font-weight: 600; }
+  p span { display: block; font-size: 0.86rem; line-height: 1.35; color: var(--soft); }
+  table { align-self: start; font-size: 0.94rem; line-height: 1.5; }
+  caption { position: absolute; clip-path: inset(50%); }
+  .hidden { position: absolute; clip-path: inset(50%); }
+  tr { display: flex; align-items: center; }
+  .first { margin-top: 0.4rem; }
+  th, td { border: 0; padding: 0; font-weight: 400; }
+  .note { flex: 0 0 4.7rem; color: var(--soft); }
+  th { flex: 0 0 5.1rem; }
+  .value { flex: 1; display: flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+  /* The number has its place after the longest bar, too. */
+  i { height: 0.72rem; width: max(2px, calc(var(--part) * (100% - 4.8rem))); border: 1.5px solid var(--ink); }
+  .lemma { background: var(--ink); }
+  .sqlite { background: color-mix(in oklab, var(--soft), var(--paper) 25%); border-color: transparent; background-clip: border-box; }
+  @media (width < 52rem) {
+    .heads { display: none; }
+    .row { grid-template-columns: minmax(0, 1fr); row-gap: 0.7rem; }
+    .row:nth-child(2) { border-top: 1px solid var(--ink); }
+    caption { position: static; clip-path: none; text-align: left; font-size: 0.86rem; color: var(--soft); padding-bottom: 0.15rem; }
+    .note { flex-basis: 4.8rem; }
+  }
+</style>

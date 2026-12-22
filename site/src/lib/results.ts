@@ -9,6 +9,11 @@ export const sample = process.env.LEMMADB_SAMPLE;
 const from = sample ?? root;
 const read = (path: string) => JSON.parse(readFileSync(join(from, path), 'utf8'));
 const here = (path: string) => existsSync(join(from, path));
+/** Every .json file of a folder, with its path in the repository */
+export const folder = (path: string): { path: string; content: any }[] =>
+  (here(path) ? readdirSync(join(from, path)) : [])
+    .filter((it) => it.endsWith('.json'))
+    .map((it) => ({ path: `${path}/${it}`, content: read(`${path}/${it}`) }));
 
 /** Each label of a claim, with its name and its mark, which site.css draws */
 export const labels = {
@@ -79,9 +84,8 @@ export const names: Record<string, string> = {
   'postgres-locks': 'locks against PostgreSQL',
 };
 const place = ({ check }: Result) => (check in names ? Object.keys(names).indexOf(check) : Infinity);
-export const results: Result[] = (here('proofs/results') ? readdirSync(join(from, 'proofs/results')) : [])
-  .filter((it) => it.endsWith('.json'))
-  .map((it): Result => read(`proofs/results/${it}`))
+export const results = folder('proofs/results')
+  .map((it): Result => it.content)
   .sort((a, b) => (place(a) === place(b) ? a.check.localeCompare(b.check) : place(a) - place(b)));
 
 /** The results about files that have changed since. record.py knows which files a check depends on. */

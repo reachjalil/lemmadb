@@ -1,0 +1,122 @@
+---
+// How long pieces of work took: a row for each database, on one logarithmic axis. The chart is its own table.
+import { time } from '../../lib/benchmarks';
+
+interface Row {
+  name: string;
+  /** What else tells this row from the others */
+  how: string;
+  look: string;
+  /** Microseconds from and to, and how many pieces took that long */
+  took: [from: number, to: number, count: number][];
+  median: number;
+  p95: number;
+  p99: number;
+}
+interface Props {
+  figure: number;
+  title: string;
+  rows: Row[];
+}
+const { figure, title, rows } = Astro.props;
+
+const low = Math.log10(Math.min(...rows.flatMap(({ took }) => took.map(([from]) => from))) * 0.94);
+const high = Math.log10(Math.max(...rows.flatMap(({ took }) => took.map(([, to]) => to))) * 1.04);
+/** The place of a time on the axis, from 0 to 1 */
+const place = (us: number) => (Math.log10(us) - low) / (high - low);
+const powers = Array.from({ length: Math.ceil(high) - Math.floor(low) + 1 }, (_, i) => 10 ** (Math.floor(low) + i));
+const ticks = powers.flatMap((it) => (high - low < 1.6 ? [it, 2 * it, 5 * it] : [it])).filter((it) => place(it) > 0.01 && place(it) < 0.99);
+
+const steps = 160;
+const [wide, tall] = [800, 40];
+/** A row: the share of the pieces in each step of the axis. The highest step fills the row, and none that has any is empty. */
+function shape({ took }: Row) {
+  const shares = new Array(steps).fill(0);
+  for (const [from, to, count] of took) {
+    const [a, b] = [place(from) * steps, Math.max(place(to), place(from) + 1e-6) * steps];
+    for (let i = Math.floor(a); i < b && i < steps; i++) shares[i] += (count * (Math.min(b, i + 1) - Math.max(a, i))) / (b - a);
+  }
+  const most = Math.max(...shares);
+  const tops = shares.map((it) => (it > 0 ? +(tall - Math.max((it / most) * (tall - 1), 1.5)).toFixed(1) : tall));
+  let path = '';
+  tops.forEach((top, i) => {
+    const [x, before] = [(i * wide) / steps, tops[i - 1] ?? tall];
+    if (top !== before) path += `${before === tall ? `M${x} ${tall}` : `H${x}`}V${top}`;
+  });
+  return tops.at(-1) === tall ? path : `${path}H${wide}V${tall}`;
+}
+const percent = (us: number) => `${(place(us) * 100).toFixed(2)}%`;
+---
+<figure class="spread">
+  <table>
+    <thead>
+      <tr>
+        <td></td>
+        <td class="axis" aria-hidden="true">{ticks.map((it) => <span style={`left: ${percent(it)}`}>{time(it).replace('.0', '')}</span>)}</td>
+        <th scope="col" class="number">Median</th>
+        <th scope="col" class="number">p95</th>
+        <th scope="col" class="number">p99</th>
+      </tr>
+    </thead>
+    <tbody>
+      {rows.map((row) => (
+        <tr>
+          <th scope="row"><b>{row.name}</b> <span>{row.how}</span></th>
+          <td class="plot" aria-hidden="true">
+            <svg viewBox={`0 0 ${wide} ${tall}`} preserveAspectRatio="none">
+              <path class="grid" d={`M0 ${tall}H${wide}${ticks.map((it) => `M${+(place(it) * wide).toFixed(1)} 0V${tall}`).join('')}`} />
+              <path class={row.look} d={shape(row)} />
+            </svg>
+            <i class="reach" style={`left: ${percent(row.median)}; right: calc(100% - ${percent(row.p99)})`}></i>
+            <i class="tick" style={`left: ${percent(row.p95)}`}></i>
+            <i class="tick" style={`left: ${percent(row.p99)}`}></i>
+            <i class="dot" style={`left: ${percent(row.median)}`}></i>
+          </td>
+          <td class="number" data-name="median">{time(row.median)}</td>
+          <td class="number" data-name="p95">{time(row.p95)}</td>
+          <td class="number" data-name="p99">{time(row.p99)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <figcaption><b>Figure {figure}. {title}</b> <slot /></figcaption>
+</figure>
+
+<style>
+  th, td { border: 0; padding: 0; }
+  tr { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr) repeat(3, 4.4rem); align-items: end; }
+  thead { font-size: 0.86rem; }
+  thead tr { padding-bottom: 0.25rem; border-bottom: 1px solid var(--ink); }
+  thead th { font-weight: 400; }
+  .axis { position: relative; height: 1.4rem; color: var(--soft); }
+  .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  tbody tr { border-bottom: 1px solid var(--line); }
+  tbody th { font-weight: 400; line-height: 1.25; padding-bottom: 0.75rem; }
+  tbody th b { display: block; font-weight: 600; }
+  tbody th span { font-size: 0.86rem; color: var(--soft); }
+  .number { padding-bottom: 0.7rem; }
+  thead .number { padding-bottom: 0; }
+  .plot { position: relative; padding: 0.7rem 0 1.05rem; align-self: stretch; }
+  svg { display: block; width: 100%; height: 2.5rem; overflow: visible; }
+  path { vector-effect: non-scaling-stroke; }
+  .grid { fill: none; stroke: var(--line); }
+  .lemma { fill: var(--ink); }
+  .postgres { fill: var(--paper); stroke: var(--ink); stroke-width: 1.4; }
+  .sqlite { fill: color-mix(in oklab, var(--soft), var(--paper) 25%); }
+  .disk { fill: var(--wash); stroke: var(--soft); }
+  /* Under a row: a dot for the median, and a line to p99 with a tick for p95 */
+  .plot i { position: absolute; bottom: 0.5rem; }
+  .reach { border-top: 1.5px solid var(--ink); }
+  .tick { height: 0.5rem; margin-bottom: -0.2rem; border-left: 1.5px solid var(--ink); transform: translateX(-50%); }
+  .dot { width: 0.56rem; height: 0.56rem; margin-bottom: -0.24rem; border-radius: 50%; background: var(--ink); transform: translateX(-50%); }
+  @media (width < 48rem) {
+    tr { grid-template-columns: repeat(3, 1fr); }
+    tr > :first-child, .axis, .plot { grid-column: 1 / -1; }
+    tr > td:first-child { display: none; }
+    tbody th { padding: 0.8rem 0 0; }
+    tbody th b { display: inline; }
+    .number { text-align: left; }
+    thead .number { display: none; }
+    td.number::before { content: attr(data-name) ' '; font-size: 0.86rem; color: var(--soft); }
+  }
+</style>

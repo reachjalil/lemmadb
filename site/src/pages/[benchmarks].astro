@@ -1,0 +1,355 @@
+---
+// LemmaDB beside PostgreSQL and SQLite. The page is there as soon as benchmarks/results has a file, and
+// every number in it comes from the newest one.
+import Amounts from '../components/charts/Amounts.astro';
+import Spread from '../components/charts/Spread.astro';
+import Versus from '../components/charts/Versus.astro';
+import Page from '../layouts/Page.astro';
+import { type Once, type Speed, type System, type Through, bytes, digits, latest, median, rate, reports, time, times } from '../lib/benchmarks';
+import { count } from '../lib/facts';
+import { commit, day, sample, web } from '../lib/results';
+
+export const getStaticPaths = () => (latest ? [{ params: { benchmarks: 'benchmarks' } }] : []);
+
+const it = latest!;
+const work: Record<string, [name: string, says: string]> = {
+  insert: ['Insert a row', 'one commit for each'],
+  transfer: ['Move money', 'two updates and a commit'],
+  read: ['Read a row by its key', 'one row of the table'],
+  'first-ten': ['First ten in order', 'from an index on the name'],
+};
+const kinds = Object.keys(work).filter((kind) => it.speed.some((one) => one.work === kind));
+const clients = (n: number) => `${n} client${n === 1 ? '' : 's'}`;
+const sides: Through[] = ['server', 'library'];
+const how = { server: 'through a server', library: 'inside the program' };
+const looks: Record<System, string> = { LemmaDB: 'lemma', PostgreSQL: 'postgres', SQLite: 'sqlite' };
+/** The same thing for both sides, LemmaDB first */
+const both = <T,>(make: (side: Through) => T[]) => Object.fromEntries(sides.map((side) => [side, make(side)])) as Record<Through, T[]>;
+
+// ---- Speed
+
+const pairs = kinds.flatMap((kind) =>
+  it.speed
+    .filter((one) => one.work === kind && one.database === 'LemmaDB')
+    .flatMap((mine) =>
+      it.speed
+        .filter((one) => one.work === kind && one.through === mine.through && one.clients === mine.clients && one !== mine)
+        .map((other) => ({ kind, name: work[kind][0], clients: clients(mine.clients), mine, other })),
+    ),
+).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || a.mine.clients - b.mine.clients);
+const ratio = ({ mine, other }: (typeof pairs)[number]) => mine.per_second / other.per_second;
+// Runs of the same thing differ by a few percent.
+const near = 1.1;
+const faster = pairs.filter((one) => ratio(one) > near);
+const slower = pairs.filter((one) => ratio(one) < 1 / near);
+const same = pairs.length - faster.length - slower.length;
+
+const step = (time: number) => 2 ** Math.max(Math.floor(Math.log2(Math.max(time, 1))) - 6, 0);
+const spread = (one: Speed) => {
+  const each = one.unit === 'ns' ? 1000 : 1;
+  return {
+    name: one.database, how: how[one.through], look: looks[one.database],
+    took: one.times.map(([from, n]): [number, number, number] => [Math.max(from, 0.5) / each, (from + step(from)) / each, n]),
+    median: one.median_us, p95: one.p95_us, p99: one.p99_us,
+  };
+};
+const flushes = [...it.flush_us].sort((a, b) => a - b);
+const share = (part: number) => flushes[Math.min(Math.ceil(part * flushes.length), flushes.length) - 1];
+const disk = {
+  name: 'The disk alone', how: `${flushes.length} flushes`, look: 'disk',
+  took: flushes.map((us): [number, number, number] => [us * 0.99, us * 1.01, 1]), median: share(0.5), p95: share(0.95), p99: share(0.99),
+};
+const alone = (kind: string) =>
+  sides.flatMap((side) => it.speed.filter((one) => one.work === kind && one.clients === 1 && one.through === side)).map(spread);
+const speeds = (kind: string) => ({
+  title: work[kind][0],
+  says: work[kind][1],
+  bars: both((side) =>
+    it.speed
+      .filter((one) => one.work === kind && one.through === side)
+      .sort((a, b) => a.clients - b.clients)
+      .map((one) => ({ system: one.database, note: clients(one.clients), value: one.per_second, text: rate(one.per_second) })),
+  ),
+});
+
+// ---- What was measured once
+
+const found = (value: (one: Once) => number, text: (n: number) => string) =>
+  both((side) => it.once.filter((one) => one.through === side).map((one) => ({ system: one.database, value: value(one), text: text(value(one)) })));
+const seconds = (n: number) => time(n * 1e6);
+const once = [
+  { title: 'Open after a kill', says: 'and count the rows', bars: found((one) => median(one.open_seconds), seconds) },
+  { title: 'Start with nothing', says: 'store a row and read it', bars: found((one) => median(one.new_seconds), seconds) },
+];
+const memory = [
+  { title: 'When new', bars: found((one) => one.memory_new_bytes, bytes) },
+  { title: 'When filled', says: `with ${count(it.arguments.rows)} rows and an index`, bars: found((one) => one.memory_filled_bytes, bytes) },
+];
+const systems = (of: Record<string, number>) => Object.entries(of) as [System, number][];
+const lines = it.sizes.code_lines;
+const [engine, around] = [lines["LemmaDB's engine"], lines['LemmaDB around it']];
+const program = [
+  {
+    title: 'The program',
+    says: 'without what only a debugger reads',
+    bars: {
+      server: systems(it.sizes.server_bytes).map(([system, n]) => ({ system, value: n, text: bytes(n) })),
+      library: systems(it.sizes.library_bytes).map(([system, n]) => ({ system, value: n, text: bytes(n) })),
+    },
+  },
+  {
+    title: 'The source',
+    says: 'lines, without comments and tests',
+    bars: { server: [], library: systems({ LemmaDB: engine + around, SQLite: lines.SQLite }).map(([system, n]) => ({ system, value: n, text: count(n) })) },
+  },
+];
+
+// ---- How it was measured
+
+const { machine, versions } = it;
+const memoryOf = `${Math.round(machine.memory_bytes / 2 ** 30)} GiB`;
+const busy = it.load.before[0] > machine.cores / 4;
+const settings = Object.entries(it.settings).flatMap(([system, of]) =>
+  typeof of === 'string' ? [] : [[system, Object.entries(of).filter(([name]) => !name.includes(' ')).map(([name, value]) => `${name} = ${value}`)] as const]);
+const script = 'benchmarks/run.py';
+const title = 'Speed and size, beside PostgreSQL and SQLite';
+const failures = it.speed.filter((one) => one.failures > 0);
+// How far the slowest and the fastest round of the same work lie apart, as a share of the mean
+const apart = it.speed.map((one) => (Math.max(...one.per_second_by_round) - Math.min(...one.per_second_by_round)) / one.per_second);
+const percent = (share: number) => `${digits(share * 100)} percent`;
+
+// ---- Where LemmaDB is slower. A reason stands only beside what it explains, and the rest is listed without one.
+
+const isRead = (one: (typeof pairs)[number]) => one.kind === 'read' || one.kind === 'first-ten';
+const [manyReads, oneCommits] = [
+  slower.filter((one) => isRead(one) && one.mine.clients > 1),
+  slower.filter((one) => !isRead(one) && one.mine.clients === 1),
+];
+const unexplained = slower.filter((one) => !manyReads.includes(one) && !oneCommits.includes(one));
+const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.find((one) => one.database === name && one.through === 'library'));
+---
+<Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
+  <div class="wrap">
+    <div class="prose head">
+      <h1>{title}</h1>
+      <p class="lead">
+        LemmaDB does a small part of what PostgreSQL and SQLite do. Here they all do the same few things, and each has its
+        commits on the disk before it says that they are done.
+      </p>
+      {sample && <p class="warning"><b>Made-up data.</b> This is a trial of the page, and its numbers mean nothing.</p>}
+      {busy && (
+        <p class="warning">
+          <b>The machine was busy.</b> In the minute before this began, {digits(it.load.before[0])} programs on average wanted to
+          run on its {machine.cores} cores. Take these numbers as a rehearsal.
+        </p>
+      )}
+      <p>
+        Measured on {day(it.started)} on one machine: {machine.processor}, {machine.cores} cores, {memoryOf} of memory,
+        {machine.system.startsWith('macOS') ? `macOS ${machine.system.split('-')[1]}` : 'Linux'}. The clients were on it too.
+        <a href={web(script)}>One script</a> measured everything, and <a href={web(it.path)}>one file</a> has all the numbers.
+        What was run, and with which settings, is <a href="#how">further down</a>.
+      </p>
+
+      <h2 id="faster">Where it is faster, and where it isn’t</h2>
+      <p>
+        In {faster.length} of {pairs.length} comparisons LemmaDB did more in a second than the other database, in {slower.length} it did
+        less, and in {same} they were within {Math.round((near - 1) * 100)} percent.
+      </p>
+    </div>
+    <div class="figure">
+      <Versus figure={1} pairs={pairs} />
+    </div>
+    <div class="prose">
+      {slower.length > 0 && (
+        <>
+          <h3 id="loses">Where LemmaDB loses, and why</h3>
+          <ul>
+            {manyReads.length > 0 && (
+              <li>
+                <b>Many clients that read.</b> The engine does one statement at a time, so more clients wait in a line.
+                PostgreSQL and SQLite read for several of them at once.
+              </li>
+            )}
+            {oneCommits.length > 0 && (
+              <li>
+                <b>One client that commits.</b> LemmaDB’s log grows with each commit, and the file system has to store the new
+                length too. PostgreSQL writes into files that it made beforehand.
+              </li>
+            )}
+            {unexplained.length > 0 && (
+              <li>
+                <b>And without a reason that we know:</b> {unexplained.map((one, i) =>
+                  `${i ? ', ' : ''}${one.name.toLowerCase()} with ${one.clients} beside ${one.other.database} (${times(ratio(one))})`)}.
+              </li>
+            )}
+            {ours && theirs && median(ours.open_seconds) > median(theirs.open_seconds) && (
+              <li>
+                <b>Opening a database.</b> LemmaDB reads its whole log and builds every index again, which takes longer with
+                every row. The others have their tables and indexes in files, and read only the last part of a log.
+              </li>
+            )}
+            {ours && theirs && ours.memory_filled_bytes > theirs.memory_filled_bytes && (
+              <li>
+                <b>Memory.</b> LemmaDB keeps every row and every index there, so a database can’t be larger than memory.
+                SQLite reads the pages that it needs and keeps a few.
+              </li>
+            )}
+          </ul>
+        </>
+      )}
+    </div>
+
+    <div class="prose">
+      <h2 id="commits">Durable commits</h2>
+      <p>
+        A commit that has to survive a power cut waits until the disk says that it is stored. That wait is called a flush. One
+        client that commits one row after the other waits for a flush each time, whatever the database. The first row shows
+        this disk with no database at all.
+      </p>
+      <p>
+        A median says that half of the commits took no longer. p95 and p99 are the same for 95 and 99 of 100, and there the
+        slow ones show.
+      </p>
+    </div>
+    <div class="figure">
+      <Spread figure={2} title="How long one insert took, with its commit." rows={[disk, ...alone('insert')]}>
+        One client, on a logarithmic scale. The higher a row is at a time, the more commits took that long. Under it are a dot for the
+        median and a line as far as p99, with a tick at p95.
+      </Spread>
+    </div>
+    <div class="prose">
+      <p>
+        With several clients, commits that arrive during a flush can share the next one. LemmaDB and PostgreSQL do that. In
+        SQLite one connection writes at a time.
+      </p>
+    </div>
+    <div class="figure">
+      <Amounts figure={3} title="Commits in a second." rows={['insert', 'transfer'].filter((kind) => kinds.includes(kind)).map(speeds)}>
+        Longer is better. Each list has a scale of its own that begins at zero.
+      </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="reads">Reads</h2>
+      <p>
+        A read by key finds one row through the index of the primary key, and nothing has to be flushed for it. A server gets the question
+        in a message and answers with another. Inside one program there are none, and what is left is the database’s own work.
+      </p>
+    </div>
+    <div class="figure">
+      <Spread figure={4} title="How long one read by key took." rows={alone('read')}>One client.</Spread>
+    </div>
+    <div class="figure">
+      <Amounts figure={5} title="Reads in a second." rows={['read', 'first-ten'].filter((kind) => kinds.includes(kind)).map(speeds)}>
+        Longer is better.
+      </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="start">Starting, and starting again</h2>
+      <p>
+        Each database was filled and then killed, so that it had no chance to clean up. The time is from the start until it
+        has counted the {count(it.arguments.rows)} accounts.
+      </p>
+    </div>
+    <div class="figure">
+      <Amounts figure={6} title="Time to the first answer." rows={once}>
+        Shorter is better. The median of {it.once[0].open_seconds.length} times.
+      </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="memory">Memory</h2>
+    </div>
+    <div class="figure">
+      <Amounts figure={7} title="Memory that the program takes." rows={memory}>
+        Shorter is better. For PostgreSQL it is the server with all of its processes, and what they share counts once.
+      </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="size">Size</h2>
+      <p>
+        LemmaDB is {count(engine)} lines of Rattle for the engine, with its contracts, and {count(around)} lines of Rust around
+        it, with the server and the shell. SQLite is {count(lines.SQLite)} lines of C, without its shell. Much of the difference
+        is what LemmaDB can’t do.
+      </p>
+    </div>
+    <div class="figure">
+      <Amounts figure={8} title="Size." rows={program}>
+        Shorter is smaller. The one program is a small one with the database in it. Empty lines aren’t counted, and neither is
+        PostgreSQL’s source.
+      </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="how">How it was measured</h2>
+      <p>
+        There is a table of {count(it.arguments.rows)} accounts with an index on the owner’s name, and a table of events that
+        grows. Each kind of work ran for {it.arguments.seconds} seconds in each of {it.arguments.rounds} rounds. The databases took
+        turns, so that no two of them worked at once. After each run the rows were counted and the balances added up, and a
+        missing row or lost money would have stopped everything.
+      </p>
+      <p>
+        The rounds of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at
+        most. A difference smaller than that says little.
+      </p>
+      <ul>
+        <li>
+          <b>Through a server.</b> pgbench, PostgreSQL’s own tool for this, talks to LemmaDB’s server and to PostgreSQL’s over
+          the same protocol, with prepared statements. The time goes from the first message of a piece of work until its last
+          answer is back.
+        </li>
+        <li>
+          <b>Inside one program.</b> A small program calls LemmaDB’s library, and another calls SQLite’s. There is no server.
+        </li>
+      </ul>
+      <p>
+        These settings make a commit wait for the disk. LemmaDB has none, because it always waits. The rest is as PostgreSQL and
+        SQLite come, and with other settings both could be faster at some of this.
+      </p>
+      <table class="settings">
+        <tbody>
+          {settings.map(([system, lines]) => <tr><th scope="row">{system}</th><td>{lines.map((line) => <code>{line}</code>)}</td></tr>)}
+        </tbody>
+      </table>
+      <p>
+        The versions were LemmaDB {versions.LemmaDB} at commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{it.has_changes && ' with changes that weren’t committed'},
+        PostgreSQL {versions.PostgreSQL} and SQLite {versions.SQLite}.
+      </p>
+      {failures.length > 0 && (
+        <p>
+          Some pieces of work ended with an error and aren’t in the times: {failures.map((one, i) =>
+            `${i ? ', ' : ''}${count(one.failures)} of ${count(one.failures + one.count)} with ${one.database} ${how[one.through]} (${work[one.work][0].toLowerCase()}, ${clients(one.clients)})`)}.
+        </p>
+      )}
+
+      <h2 id="leaves-out">What this leaves out</h2>
+      <ul>
+        <li>PostgreSQL does far more: databases larger than memory, replication, roles, extensions, queries on several cores, and far more of SQL. SQLite, too, works with files larger than memory.</li>
+        <li>The pieces of work are small. There is no large join, no report over the whole table, and no database that has been in use for weeks.</li>
+        <li>It is one machine and one disk. How long a flush takes differs a lot from disk to disk, and with it every number about commits.</li>
+      </ul>
+
+      <h2 id="run">Measure it yourself</h2>
+      <p>This builds LemmaDB, measures all three, and writes a new file of results. It needs Rust, Python 3, a C compiler and PostgreSQL 18.</p>
+      <pre><code>python3 {script}</code></pre>
+      {reports.length > 1 && (
+        <p>
+          Earlier results: {reports.slice(1).map((one, i) => <>{i > 0 && ', '}<a href={web(one.path)}>{day(one.started)}</a></>)}.
+        </p>
+      )}
+    </div>
+  </div>
+</Page>
+
+<style>
+  .head { padding-top: clamp(2rem, 5vw, 4.2rem); }
+  .head h1 + p { margin-top: 1.5rem; }
+  .warning { border-left: 3px solid var(--lost); padding-left: 0.9rem; }
+  .figure { margin-top: 1.8rem; }
+  .figure + .prose:not(:has(> h2)) { margin-top: 2.2rem; }
+  .settings { width: auto; }
+  .settings code { display: block; line-height: 1.7; white-space: normal; overflow-wrap: anywhere; }
+  .settings th { padding-right: 1.6rem; }
+</style>
