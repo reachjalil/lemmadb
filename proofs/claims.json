@@ -697,7 +697,7 @@
       "area": "protocol",
       "label": "tested",
       "says": "A client can stop its statement, or give it a time limit.",
-      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops at the next row that it looks at, so one long sort is finished first, and nothing stops a commit.",
+      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows, but reading the rows of one table is a single step, and so are a join by = and a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/wire.rs", "protocol"]
     },
