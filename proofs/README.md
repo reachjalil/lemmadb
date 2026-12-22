@@ -30,7 +30,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed at `759126c`, 2026-12-22 |
 | [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 214 planted, 214 caught, 0 caught by a crash, 0 caught by a test that never ends | passed at `00f107c`, 2026-12-22 |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,508 calls, 21 functions | passed at `b224a44`, 2026-12-22 |
-| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | passed at `7a8179c`, 2026-12-22 |
+| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | passed at `0181f8b`, 2026-12-22 |
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed at `7a8179c`, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed at `759126c`, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed at `c61715c`, 2026-12-22 |
@@ -38,7 +38,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `b224a44`, 2026-12-22 |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
-| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed at `759126c`, 2026-12-22 |
+| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 22 tests | passed at `5bd50b1`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
 since then. The checks ran on Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
@@ -189,7 +189,7 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | **There are no passwords and no TLS.**<br>So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything. | missing |  |
 | **There is no COPY, LISTEN or replication.**<br>Each of them is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **The server speaks version 3 of PostgreSQL's protocol, with simple and with prepared statements.**<br>For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |
-| **A client can stop its statement, or give it a time limit.**<br>For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops at the next row that it looks at, so one long sort is finished first, and nothing stops a commit. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs) |
+| **A client can stop its statement, or give it a time limit.**<br>For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops at the next row that it looks at, so one long sort is finished first, and nothing stops a commit. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |
 | **Broken messages end the connection that sent them, and the server goes on for the others.**<br>For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody. | tested | Tests: [tests.rs](../crates/lemmadb/src/wire/tests.rs), [wire.rs](../crates/lemmadb/tests/wire.rs) |
 
 ## Known gaps
@@ -209,7 +209,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 21 minutes in total.
+`rattle`, and `table.py` writes this page from the results. These checks took 14 minutes in total.
 They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
