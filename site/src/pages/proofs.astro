@@ -87,7 +87,7 @@ const machines = [...new Set(results.map((it) => it.machine))].map((all) => {
 const apart = new Set(machines.map((it) => it.name)).size === machines.length;
 const on = (machine: string) => (apart ? machine.split(', ')[0] : machine);
 const time = (seconds: number) => {
-  const [n, unit] = seconds < 120 ? [Math.ceil(seconds), 'second'] : [Math.round(seconds / 60), 'minute'];
+  const [n, unit] = seconds < 120 ? [Math.max(Math.round(seconds), 1), 'second'] : [Math.round(seconds / 60), 'minute'];
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
 };
 const used = ({ versions: { rustc, postgresql, rattle }, machine }: Result) => [
