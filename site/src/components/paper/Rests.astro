@@ -1,0 +1,35 @@
+---
+// What holds the argument together, from the words of this paper down to the machine.
+import { code } from '../../lib/facts';
+import Figure from './Figure.astro';
+
+const step = code.covers === 'Nothing yet'
+  ? { kind: 'tested', says: '<b>Tested.</b> Calls that the code made are computed again from the contracts by the checker. Proving it for all calls is the work of the Rattle compiler, and that is still to come.' }
+  : { kind: code.all ? 'checked' : 'tested', says: code.short };
+const chain: ([node: string, more: string] | { kind: string; says: string })[] = [
+  ['What this paper says', 'in English and in mathematics'],
+  { kind: 'read', says: 'Compared by people. The exact statement is under each theorem.' },
+  ['The theorems', 'in AnTT'],
+  { kind: 'checked', says: '<b>Checked.</b> AnTT accepted a proof of each one. AnTT itself is trusted.' },
+  ['The contracts, and the definitions that they name', 'in AnTT'],
+  step,
+  ['The code', 'in Rattle'],
+  { kind: 'trusted', says: '<b>Trusted.</b> A script takes out the contracts, and the Rust compiler makes the program.' },
+  ['The engine that runs', ''],
+  { kind: 'trusted', says: '<b>Trusted,</b> and tested. The Rust around the engine calls it, stores its log and flushes it.' },
+  ['The database that you use', ''],
+  { kind: 'trusted', says: '<b>Trusted.</b> The operating system, the processor and the disk do what they say.' },
+  ['The machine', ''],
+];
+---
+<Figure id="rests" title="What the argument rests on." class="rests">
+  <ol>
+    {chain.map((it) => Array.isArray(it)
+      ? <li class="node"><b>{it[0]}</b>{it[1] && <span class="soft">, {it[1]}</span>}</li>
+      : <li class={`link ${it.kind}`}><i aria-hidden="true"></i><p set:html={it.says} /></li>)}
+  </ol>
+  <Fragment slot="says">
+    Green is checked by machine, blue is tested, and dotted is trusted. What the paper says is true of the database in front of
+    you if every link holds.
+  </Fragment>
+</Figure>

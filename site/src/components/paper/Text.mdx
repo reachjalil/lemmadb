@@ -1,0 +1,606 @@
+import { all, code, count } from '../../lib/facts';
+import { isOpen } from '../../lib/repository';
+import { day } from '../../lib/results';
+import { claim, link, piece, planted, result, statement } from './paper';
+import Checks from './Checks.astro';
+import Cite from './Cite.astro';
+import Excerpt from './Excerpt.astro';
+import Frame from './Frame.astro';
+import Interface from './Interface.astro';
+import Keys from './Keys.astro';
+import M from './M.astro';
+import Moments from './Moments.astro';
+import Parts from './Parts.astro';
+import Related from './Related.mdx';
+import Rests from './Rests.astro';
+import Section from './Section.astro';
+import See from './See.astro';
+import Skew from './Skew.astro';
+import Snapshots from './Snapshots.astro';
+import Speed from './Speed.astro';
+import Theorem from './Theorem.astro';
+import Theorems from './Theorems.astro';
+import Update from './Update.astro';
+
+export const checked = result('theorems');
+export const nothing = code.covers === 'Nothing yet';
+
+<Section id="problem">
+
+A database makes promises that take a sentence each. What you committed survives a crash. A transaction that asked for
+one state of the data reads one state. A unique key is unique.
+
+Promises like these seldom break on an ordinary day. They break when two transactions touch a row in an order that
+nobody thought of, or when the power goes between two bytes of a write. There are many such cases: two transactions of
+ten steps each can interleave in 184,756 ways, before anything has crashed.
+
+Tests sample them. The best tests sample them very well, with simulated machines <Cite id="foundationdb" />, with every
+branch covered <Cite id="sqlite" />, or by searching recorded histories for contradictions <Cite id="elle" />. A test
+that passes still speaks only of the cases that it tried.
+
+Meanwhile the way code is written has changed. A coding agent can rewrite a lock manager in minutes, and the result
+reads well whether it's right or wrong. Code is no longer the scarce thing. A judge is: something that refuses a
+plausible mistake, every time, without getting tired.
+
+LemmaDB tries to have such a judge for the core of a database. The core is kept small enough that one can write down in
+full what each part computes. And it's written down for a machine. A proof checker reads these definitions and the
+theorems about them, and it either accepts a proof or names the step that fails.
+
+### What this paper claims
+
+Four words have an exact meaning here, and each has a mark.
+
+<ul class="marks">
+<li><span class="box"></span><b>Proved design.</b> The checker accepted a theorem about the definitions that the contracts in the code name. That holds for each theorem in this paper.</li>
+<li><span class="box full"></span><b>Proved code.</b> The Rattle compiler accepted a function against its contract, with nothing left open. {nothing ? 'So far that is nothing.' : code.short}</li>
+<li><span class="box test"></span><b>Tested.</b> Compared with PostgreSQL, random tests, planted bugs, crash tests. This is what we know about the code that runs.</li>
+<li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler, the Rust around the engine, the operating system, the processor and the disk.</li>
+</ul>
+
+So the theorems say that a design is right. They'd hold for any code that follows it. Whether ours does is tested, and
+not proved. LemmaDB is a research preview, and it isn't ready for data that anyone would miss.
+
+</Section>
+
+<Section id="design">
+
+The engine is a state machine in memory. A call such as `update` or `commit` goes in, the state changes, and an answer
+comes out. The engine opens no file, starts no thread and reads no clock. What has to outlive it, it appends to a list of
+bytes, the *log*, and whoever runs the engine stores those bytes.
+
+This has two uses. The same engine runs in a server, inside another program or in a browser, and it made the bytes and the
+answers in several figures of this paper. And a call is a function in the mathematical sense, from one state to the next, so a theorem
+can speak of every state at once. We write <M t="D" /> for a state, a *database*. It's *reachable* if calls lead to it
+from the empty database, or from one that recovery built out of some bytes. Most theorems here are about all reachable
+databases.
+
+<Parts />
+
+One thread calls the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
+the caller asks again once that one has ended. No call has a precondition either: one that makes no sense, such as a
+write to a table that isn't there, gets an answer that says so.
+
+<Interface />
+
+### The life of an UPDATE
+
+<Update />
+
+The new version of the row is in memory from step 3 on, and no other transaction sees it. COMMIT does two things in
+one call: it puts one record into the log with all that the transaction wrote, and it marks the transaction as committed.
+From then on others can see its rows. But the client hears nothing before the disk has confirmed the record, and neither
+does anyone who has read those rows.
+
+A transaction can end at any step instead. If the row was changed by a transaction that is still open, the answer is
+`Blocked`, and the program waits. If waiting would close a circle, it's `Deadlock`. If the transaction reads from a
+snapshot that is older than the row's newest version, it's `Conflict`, and if a unique index has the key already, it's
+`Duplicate`. After any of these three the transaction has been rolled back.
+
+Around the engine is ordinary Rust. It turns SQL into calls, joins and groups the rows that come back, keeps sessions and
+files, and speaks PostgreSQL's protocol, so `psql` can connect. [A list](/#postgres) says which SQL it takes so far. It
+matters as much as the rest: it decides when to flush, and it lets one statement at a time use the engine, which is what the
+theorems assume. No theorem is about it.
+
+</Section>
+
+<Section id="guarantees">
+
+<See exhibit="theorems" /> has every theorem of this paper in one sentence. The section beside it has the exact
+statement, and the conditions, some of which matter. One is the same everywhere: numbers in calls and rows fit into 64 bits. The
+types of the code see to that.
+
+<Theorems />
+
+{!isOpen && <p>Each exact statement names the file and the line where it stands. The repository opens with version 0.1 of LemmaDB, and from then on these names are links.</p>}
+
+### What isn't covered
+
+- **The code.** That it follows the definitions is tested (<See section="evaluation" />).
+- **SQL.** The theorems are about calls of the engine. What a SELECT means, and which calls it becomes, is up to the
+  ordinary Rust around it.
+- **The disk.** The theorems are about the bytes of the log. That the disk keeps them is taken as given
+  (<See section="recovery" />).
+- **SERIALIZABLE.** The isolation levels are READ COMMITTED and REPEATABLE READ. The second is snapshot isolation, so
+  write skew is possible (<See section="snapshots" />).
+- **Time.** No theorem says how long a call takes, or that a transaction that waits will get its turn.
+- **Memory.** No theorem covers a machine that runs out of it.
+
+[Another page](/proofs) lists all that we claim, with the condition of each claim and the theorems and tests behind it. That
+list is longer than this table.
+
+</Section>
+
+<Section id="method">
+
+A claim passes through four texts before the checker agrees with it. We follow a small one from end to end: which
+transactions does a snapshot see?
+
+**The code** is Rust, in Rattle's dialect. A snapshot holds the number of the transaction that took it, `own`; the first
+number that hadn't been given out, `next`; and the transactions that hadn't finished, `running`. The list `status` has a
+byte for each transaction: 0 while it runs, 1 if it committed, 2 if it was rolled back.
+
+<Excerpt it={piece('engine/lemma_mvcc/src/lib.rt', 'pub fn seen(')} />
+
+**The contract** is the line that begins with `ensures`. The sign `≡` means “is equal to”, and `status.now` is the list
+that `status` refers to. So the contract says: the result is what `specs.seen` gives for the same arguments.
+
+**The definitions** say what that is. They're written in AnTT, the language of Rattle's proof checker.
+
+<Excerpt it={piece('engine/lemma_mvcc/specs/Lib.antt', 'abbrev pub ended :', '')} />
+<Excerpt it={piece('engine/lemma_mvcc/specs/Lib.antt', 'abbrev pub seen :', '')} />
+
+This `seen` is a function too, but one of mathematics. It has no loop and no memory, and its numbers have no upper end.
+It says that a snapshot sees its own transaction, and any other that had ended when the snapshot was taken and had
+committed. A person can read that and agree or disagree, and has to: no machine can tell whether we defined the right
+thing.
+
+**The theorem** is something that we want to be true of the definition, and that isn't obvious from it. While others
+begin, commit and roll back, a snapshot goes on seeing the same.
+
+<Excerpt it={claim('never_changes')} />
+
+Read an arrow as “given”. Given that the snapshot was taken when the outcomes were `status`, and given that `after` is
+what they became later, the answer for each transaction is the same after as before. `Later` allows everything that can
+happen: whoever had finished keeps the outcome, and the others may do anything. The proof takes some twenty lines. If the
+snapshot counts a transaction as ended, its outcome hasn't changed. If not, `ended` is false, and nobody looks at the
+outcome.
+
+**The checker** gets the definitions, the statement and the proof, and goes through every step. It doesn't look for a
+proof, and it has no opinion on whether a theorem is worth having. {checked && <>On {day(checked.date)} it went through {checked.counts.files} files with {count(checked.counts.declarations)} definitions and theorems of ours, from an empty cache, in {checked.seconds} seconds. They contain {checked.counts.axioms === 0 ? 'no axiom' : `${checked.counts.axioms} axioms`} and {checked.counts.holes === 0 ? 'no gap' : `${checked.counts.holes} gaps`}.</>} What we take on trust is the checker itself, and with it its built-in arithmetic on numbers and strings.
+
+<Rests />
+
+### The step that is missing
+
+{nothing ? 'Nobody has proved yet that the code keeps its contracts.' : code.short} That's the work of the Rattle
+compiler. It turns each function into goals: for `seen`, that each of its four ways out returns what the definition
+gives. For a loop it also needs an invariant, a statement that holds each time round. We've written the invariants,
+and answers to the goals that it can't settle by itself. Only the compiler can check these. It runs on x86-64 Linux with AVX2, and
+nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
+
+What connects them today is a comparison. The definitions can be computed. So a script lets the code make random calls, and
+the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
+theorem can be true and say less than it seems to, because a definition is off. A definition that says something else than
+the code does would show up here too.
+
+</Section>
+
+<Section id="recovery">
+
+All data lives in memory. When the program stops, the log is all that's left, and *recovery* builds the database again
+from it. We call *committed* what a transaction that begins now would see: of each table, how many columns it has, and its
+rows.
+
+<Theorem id="durable">
+
+Stop the program when its whole log has been stored, and start it again. New transactions then see exactly what they'd
+have seen before: every change that was committed, and nothing of a transaction that wasn't. The log is the same as well,
+so the next restart starts from the same bytes.
+
+<M slot="math" block t="\begin{gathered} \mathrm{committed}(\mathrm{recover}(\mathrm{log}(D))) = \mathrm{committed}(D) \\ \mathrm{log}(\mathrm{recover}(\mathrm{log}(D))) = \mathrm{log}(D) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is any reachable database, <M t="\mathrm{log}(D)" /> the bytes that it has written, and <M t="\mathrm{recover}(b)" /> the database that recovery builds from the bytes <M t="b" />.</span>
+
+</Theorem>
+
+### What is in the log
+
+When a transaction that wrote something commits, the engine appends one record to the log, a *frame*. A transaction that
+only read appends nothing. Nor does one that is still running, so there's never anything to undo: the log has all of a
+transaction or none of it.
+
+<Frame />
+
+Recovery starts at the first byte and expects frame 1, then frame 2, and so on. It stops at the first place where no good
+frame with the next number begins. Perhaps too few bytes are left, or the mark isn't there, the length is impossible, the
+number is another one or the checksum doesn't match. Whatever comes after that place is not used, even if there are good
+frames in it. They were written by transactions that may have read what is now gone.
+
+### A crash in the middle of a commit
+
+<Theorem id="crash">
+
+The power fails while COMMIT is writing its frame. If the end of the frame is missing, be it one byte or all of them,
+recovery gives what was committed before. If the frame is whole, it gives what is committed after. There's no third case.
+
+<M slot="math" block t="\begin{gathered} R_p = \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} p) \\ \mathrm{committed}(R_p) = \begin{cases} \mathrm{committed}(D) & p \ne w \\ \mathrm{committed}(D') & p = w \end{cases} \end{gathered}" />
+
+<span slot="where"><M t="D" /> is reachable, <M t="D'" /> is <M t="D" /> after a COMMIT, and <M t="w" /> is what this COMMIT added to the log, one byte or more. The sign <M t="⧺" /> puts one list of bytes after another. <M t="p" /> is a first part of <M t="w" />: none of its bytes, some of them or all.</span>
+
+</Theorem>
+
+<Moments />
+
+The last frame isn't the only one that can be missing. Several commits may have been on their way to the disk at once. So the next
+theorem allows for a log that ends at any byte whatever.
+
+<Theorem id="cut">
+
+Take the log and keep only its first so many bytes. Recovery keeps exactly the frames that are whole. What it gives is
+what had been committed at some earlier moment of this very database, never a mixture of two moments.
+
+<M slot="math" block t="\begin{gathered} \mathrm{log}(D) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_k \\ \mathrm{log}(R) = \mathrm{log}(W) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_j \\ \mathrm{committed}(R) = \mathrm{committed}(W) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is reachable, and <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> once was, some calls ago. If <M t="D" /> itself began with a recovery, <M t="W" /> can also be what the first part of the recovered log gives.</span>
+
+</Theorem>
+
+### Recovering twice, and the indexes
+
+The program can die again during recovery, or just after it. So recovery must not depend on having been the first.
+
+<Theorem id="again">
+
+What recovery kept is a log too, and recovering from that gives the very same database, down to the last detail. This holds
+for any bytes at all, damaged ones included.
+
+<M slot="math" block t="\mathrm{recover}(\mathrm{log}(\mathrm{recover}(b))) = \mathrm{recover}(b)" />
+
+<span slot="where"><M t="b" /> is any list of bytes.</span>
+
+</Theorem>
+
+The log says which indexes there are, and doesn't have their entries. Recovery makes those from the rows.
+
+<Theorem id="rebuilt">
+
+After a recovery every index has one entry for each row that a new transaction sees, with the key of that row, and has no
+other entry. The entries are in order.
+
+<M slot="math" block t="\begin{gathered} (k, i) \in I \iff \text{row } i \text{ is there, with the key } k \\ |I| = \text{the number of rows} \\ I \text{ is sorted} \end{gathered}" />
+
+<span slot="where"><M t="I" /> is any index of any table in <M t="\mathrm{recover}(b)" />, for any bytes <M t="b" />, and the rows are those of its table that a new transaction sees.</span>
+
+</Theorem>
+
+### What a checksum can do, and what it can't
+
+The checksum is CRC-32C, which file systems and network protocols use too. It covers the frame's length, its number and its
+content.
+
+<Theorem id="byte">
+
+Change one byte in the content of a frame, and the checksum doesn't fit any more. Recovery stops before this frame and
+keeps all the earlier ones. A change to the frame's first 20 bytes is noticed as well, however many of them it touches, as
+long as the length still reads the same.
+
+<M slot="math" block t="\begin{gathered} \mathrm{crc}(a \mathbin{⧺} x \mathbin{⧺} c) = \mathrm{crc}(a \mathbin{⧺} y \mathbin{⧺} c) \implies x = y \\ \mathrm{read}(f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_k \mathbin{⧺} f' \mathbin{⧺} z) = f_1, \ldots, f_k \end{gathered}" />
+
+<span slot="where"><M t="x" /> and <M t="y" /> are single bytes, and <M t="a" />, <M t="c" /> and <M t="z" /> are any bytes. <M t="f'" /> is frame number <M t="k + 1" /> with one byte of its content changed, or with other bytes in front of its content that give the same length. And <M t="\mathrm{read}" /> gives the good frames at the start of a log.</span>
+
+</Theorem>
+
+That's all that is proved about damage, and it's less than one might hope for. A disk may store the pieces of a frame in any
+order, so a crash can leave a frame with its end there and a hole in the middle. Then only the checksum stands in the way, and
+several wrong bytes can leave it right. For random damage the chance is about one in four billion. If the length has changed, the
+checksum is worked out over other bytes; it will nearly always fail, and no theorem says that it must.
+
+A checksum is no signature either. Whoever can write to the file can write good frames. And a log that has lost its last frames
+as a whole looks like a shorter log. Only the disk can prevent that.
+
+### What a flush has to do
+
+The theorems end where the bytes leave the engine. A write that the operating system has accepted can still sit in a buffer
+when the power goes. So the program around the engine asks for a flush after each write, and it lets no answer out before the
+flush has come back. That goes for reads too. A SELECT can see a commit that is still on its way to the disk, and then its
+answer waits for the same flush. Commits that arrive during one flush share the next.
+
+If a write or a flush fails, nobody can tell what the disk now has, and trying again can make it worse
+<Cite id="fsync" />. The program then takes no more work until it has read the log again from the start. A client whose COMMIT
+was under way gets an error saying that its outcome isn't known.
+
+The log grows with every change. So from time to time the program copies what is still there into a new engine and lets the log of
+that one take the place of the old. Before that, it recovers from the new log and compares every row.
+
+None of this is proved. It's ordinary Rust, tested with a simulated disk that fails after any number of bytes, and by killing the
+program. And behind it is a drive that has to mean what it says. If it confirms a flush too early, a power cut can lose a
+commit that a client has already heard of, and nothing in this paper can prevent that.
+
+</Section>
+
+<Section id="keys">
+
+An index is a sorted list. LemmaDB turns the columns of a key into one string of bytes and compares these strings byte by
+byte, so the index itself doesn't need to know about types, directions or NULL. In return, the bytes have to sort exactly
+as the rows do.
+
+The rules are short. A whole number is `02` and its eight bytes, the highest first, with the sign turned round so that −1
+comes before 0. Text is `06`, then its bytes, then `00 00` to end it, and a zero byte inside the text is written `00 ff`. NULL is
+`ff` and comes last, as in PostgreSQL. In a descending column each byte <M t="b" /> becomes <M t="255 - b" />.
+
+<Keys />
+
+<Theorem id="key">
+
+Compare the bytes of two keys, and you've compared the rows, column by column, each in its direction. Two rows have the
+same key only if they're equal. And no key is the beginning of another one.
+
+<M slot="math" block t="\begin{gathered} \mathrm{cmp}(\mathrm{key}(r), \mathrm{key}(s)) = \mathrm{cmp}(r, s) \\ \mathrm{key}(r) = \mathrm{key}(s) \iff r = s \\ \mathrm{key}(r) \mathbin{⧺} z = \mathrm{key}(s) \implies z = \emptyset \end{gathered}" />
+
+<span slot="where"><M t="r" /> and <M t="s" /> are two rows with the columns of the key, for any mix of ascending and descending columns, <M t="\mathrm{cmp}" /> says less, equal or greater, and <M t="z" /> is any list of bytes. Text is compared by its bytes, as PostgreSQL does with <code>{'COLLATE "C"'}</code>.</span>
+
+</Theorem>
+
+The theorem covers more than the engine uses. Its indexes are all ascending today.
+
+</Section>
+
+<Section id="snapshots">
+
+An UPDATE doesn't overwrite a row. It adds a *version* and notes on the old one who replaced it. So each version has the
+number of the transaction that made it, and maybe that of one that deleted it. A transaction reads through a *snapshot*. The
+snapshot decides whose work it sees, and that decides which version of a row it sees, if any. PostgreSQL works this way,
+and the rules here are PostgreSQL's.
+
+<Theorem id="snapshot">
+
+A snapshot sees a transaction's work if that had committed when the snapshot was taken. It sees nothing of the others, apart from
+its own transaction, even if they commit a moment later. And however much later it's used, it sees the same.
+
+<M slot="math" block t="\begin{gathered} \mathrm{seen}_{\tau}(s, x) = \mathrm{seen}_{\sigma}(s, x) \\ \mathrm{seen}_{\tau}(s, x) \iff \sigma(x) = \text{committed} \end{gathered}" />
+
+<span slot="where"><M t="\sigma" /> has the outcome of each transaction at the moment when the snapshot <M t="s" /> was taken, and <M t="\tau" /> at any later one. <M t="x" /> is any transaction. In the second line it had begun when <M t="s" /> was taken, and it isn't the one that took it.</span>
+
+</Theorem>
+
+REPEATABLE READ takes one snapshot when it begins and keeps it to the end. READ COMMITTED takes a new one for each
+statement. <See exhibit="snapshots" /> has one transaction of each kind, reading the same row while others change it.
+
+<Snapshots />
+
+<Theorem id="repeatable">
+
+A REPEATABLE READ transaction that hasn't changed anything in the meantime gets the same rows each time it reads a table. Others may
+insert, update, delete, commit, roll back, build an index or clean up as they like.
+
+<M slot="math" block t="\mathrm{scan}(t, T, D') = \mathrm{scan}(t, T, D)" />
+
+<span slot="where"><M t="t" /> is an open REPEATABLE READ transaction in a reachable database <M t="D" />, <M t="D'" /> is what any number of calls by others make of <M t="D" />, and <M t="\mathrm{scan}(t, T, D)" /> are the rows of table <M t="T" /> that <M t="t" /> reads.</span>
+
+</Theorem>
+
+<Theorem id="dirty">
+
+Every row that a transaction reads was written by itself or by a transaction that has committed. And no snapshot that is in
+use shows two versions of one row.
+
+<M slot="math" block t="\begin{gathered} (i, r) \in \mathrm{scan}(t, T, D) \implies \\ \text{a version of row } i \text{ has the values } r \text{, and} \\ t \text{ or a committed transaction made it} \end{gathered}" />
+<M slot="math" block t="\mathrm{visible}(s, v) \land \mathrm{visible}(s, w) \implies v = w" />
+
+<span slot="where"><M t="v" /> and <M t="w" /> are versions of one row in a reachable database, and <M t="s" /> is a snapshot in use there: a new one, or that of an open transaction. The first part holds in any state, reachable or not.</span>
+
+</Theorem>
+
+<Theorem id="commit">
+
+A new transaction sees what is committed. And that doesn't change, whatever is written, blocked, rolled back or cleaned
+up, until some transaction commits.
+
+<M slot="math" block t="\begin{gathered} \mathrm{scan}(\text{new}, T, \mathrm{begin}(D)) = \mathrm{committed}(D)_T \\ \mathrm{committed}(D') = \mathrm{committed}(D) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is reachable, and <M t="D'" /> is what any calls but COMMIT and CREATE TABLE make of it. CREATE TABLE commits by itself.</span>
+
+</Theorem>
+
+A snapshot settles what a transaction reads. A write has to deal with the present. When a REPEATABLE READ transaction wants to
+change a row that another one has changed and committed since, it's rolled back, with the error that PostgreSQL gives: “could not
+serialize access due to concurrent update”. A READ COMMITTED transaction that had to wait for such a change tries again, and then
+finds the row as it has become.
+
+### Write skew
+
+One snapshot for a whole transaction is a strong promise, but it's weaker than running transactions one after another. The gap has a
+name, *write skew* <Cite id="berenson" />, and it's easy to fall into.
+
+<Skew />
+
+Each transaction did the right thing for what it saw. They changed different rows, so neither was in the other's way. PostgreSQL's
+SERIALIZABLE watches for such pairs and rolls one of them back <Cite id="ssi" />. LemmaDB has no SERIALIZABLE, and refuses it when
+asked. Where this matters, let both transactions change one row in common, such as the number of people on call. Then the second one is
+rolled back.
+
+### Cleaning up
+
+Old versions have to go some time. VACUUM removes a version if its insert was rolled back, or if its delete was committed before
+anything that a snapshot in use could still be waiting for.
+
+<Theorem id="vacuum">
+
+No open transaction can tell from what it reads that VACUUM has run, and neither can one that begins later.
+
+<M slot="math" block t="\begin{gathered} \mathrm{scan}(t, T, \mathrm{vacuum}(D)) = \mathrm{scan}(t, T, D) \\ \mathrm{committed}(\mathrm{vacuum}(D)) = \mathrm{committed}(D) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is any reachable database, <M t="t" /> any transaction and <M t="T" /> any table.</span>
+
+</Theorem>
+
+This doesn't say that VACUUM removes all it could. It can keep a version that nobody will ever see, and in{' '}
+<See exhibit="snapshots" /> it does: the 70 stays as long as the first reader is open, although neither reader will see it again.
+PostgreSQL's rule does the same.
+
+</Section>
+
+<Section id="queries">
+
+An index can go wrong in two ways. It can miss a row, and it can show one that the transaction shouldn't see. LemmaDB's
+indexes have entries for all stored versions, and each row that an entry leads to is checked again.
+
+<Theorem id="index">
+
+What the engine finds through an index is what it'd find by reading the whole table and keeping the rows with that key. If there's a
+NULL in the key, it finds nothing, as `=` is never true of NULL.
+
+<M slot="math" block t="\mathrm{find}(I, k) = \{\, (i, r) \in \mathrm{scan}(t, T, D) \mid \mathrm{key}_I(r) = k \,\}" />
+
+<span slot="where"><M t="D" /> is reachable, <M t="I" /> is an index on the table <M t="T" />, and <M t="k" /> has a value for each of its columns and no NULL. With a NULL the left side is empty. Both sides are lists, and they have the same order.</span>
+
+</Theorem>
+
+A query here is a condition, an order and a limit on one table. Its definition has four steps and doesn't mention indexes: read the
+table, keep the rows for which the condition is true, sort them, take the first so many. The code may do better. As keys sort like
+rows, a condition such as `a = 1 AND b > 2` gives a first and a last key in an index on `a` and `b`, and only what lies between them has
+to be read. For `ORDER BY` with a small `LIMIT` an index may have the rows in order already, and then the code can stop early.
+Otherwise it keeps the best rows as it goes, and doesn't sort the rest.
+
+<Theorem id="query">
+
+Whichever way the engine takes, the rows and their order are the ones that the four steps give. An index changes the time and
+never the answer.
+
+<M slot="math" block t="\mathrm{run}(q, t, D) = \mathrm{take}_m(\mathrm{sort}_c(\mathrm{filter}_p(\mathrm{scan}(t, T, D))))" />
+
+<span slot="where"><M t="q" /> is the query with the condition <M t="p" />, the column <M t="c" /> to sort by, up or down, and the limit <M t="m" />. <M t="D" /> is reachable, and the values in its rows and in <M t="p" /> are ones that the types of the code can hold. Rows with the same value in <M t="c" /> stay in the order of the table.</span>
+
+</Theorem>
+
+<Theorem id="reads">
+
+When an early stop finds too little, the table is read after all. With few indexes that costs little. With one index, no query reads
+more than the whole table, an eighth of it and 640 more, counted in rows and in index entries. Each further index can add a twelfth and
+300.
+
+<M slot="math" block t="\begin{gathered} \mathrm{reads}(q, t, D) \le n + \tfrac{8}{3}\,(i + 2)(n/128 + 64) \\ {} + 2i\,(n/32 + 64) \end{gathered}" />
+
+<span slot="where"><M t="n" /> is the number of rows that the table has stored, whether the transaction sees them or not, and <M t="i" /> the number of its indexes. Finding the place in an index where to begin isn't counted. And a count of reads is no time.</span>
+
+</Theorem>
+
+<Theorem id="unique">
+
+Two different rows that a new transaction reads from a table never have the same key in a unique index, unless there's a NULL in
+it. That's so after any calls and after any number of crashes and recoveries, wherever the log was cut.
+
+<M slot="math" block t="\begin{gathered} (i, r), (j, s) \in \mathrm{committed}(D)_T, \\ i \ne j,\ \mathrm{key}_I(r) = \mathrm{key}_I(s) \\ \implies \mathrm{key}_I(r) \text{ has a NULL} \end{gathered}" />
+
+<span slot="where"><M t="I" /> is a unique index on the table <M t="T" />, and <M t="D" /> is a database that the engine itself has come to: by calls from the empty one, and by recovering from the first bytes of its own log.</span>
+
+</Theorem>
+
+The condition on <M t="D" /> is narrower here than elsewhere, and it has to be. In a forged log two rows can have one unique key.
+Recovery takes such a log, and the checker has accepted{' '}
+<a href={link('engine/lemma_core/specs/Lemmas/UniqueForged.antt')}>an example</a>. So whoever can write to the log is trusted.
+
+</Section>
+
+<Section id="waiting">
+
+A transaction waits when another one holds a lock that is in its way. This section says which locks there are, and what happens
+when a wait would never end.
+
+Table locks have the eight modes of PostgreSQL, and the same ones conflict. The engine itself asks for two of them, one to
+write to a table and one to build an index on it. A transaction that wants to change a row also waits for an open one that has
+changed it.
+
+<Theorem id="locks">
+
+If no two transactions hold locks that conflict, then that's still so after any request, granted or refused, and after a transaction
+has let go of its locks.
+
+<M slot="math" block t="\mathrm{compatible}(L) \implies \mathrm{compatible}(L')" />
+
+<span slot="where"><M t="L" /> is the list of the locks that are held, and <M t="L'" /> is that list after any request for a lock, or after a transaction has let go of all its locks. In a compatible list no two transactions hold locks on one table that conflict.</span>
+
+</Theorem>
+
+Before a transaction waits, the engine writes down whom it would wait for, and looks for a circle.
+
+<Theorem id="deadlock">
+
+The engine reports a deadlock if and only if the waits that it has written down lead from a transaction back to itself. There's no
+false alarm, and no circle is overlooked.
+
+<M slot="math" block t="\mathrm{deadlock}(W, t) \iff t \to_W \cdots \to_W t" />
+
+<span slot="where"><M t="W" /> is the list of who waits for whom, and <M t="t \to_W u" /> says that <M t="t" /> waits for <M t="u" />. The path has at least one step.</span>
+
+</Theorem>
+
+</Section>
+
+<Section id="evaluation">
+
+Everything so far is about definitions. This section is about the code that runs. Nothing in it is a proof.
+
+The code that runs is the Rattle source with its contracts taken out by a script, and compiled by the ordinary Rust compiler. So the
+statements that run are the ones that the contracts are written for. They're tested in five ways.
+
+- **By themselves**, with unit tests and random ones, and with overflow checks on.
+- **Against planted bugs.** {count(all.bugs)} small mistakes with names, such as “{planted('lemma_mvcc', 'a transaction that began after is seen')}”, are put into copies of the engine, one at a time. Some test has to fail for each.
+- **Against their contracts.** The code makes random calls, and each call becomes a statement: this contract, with these arguments, gives this result. The checker then computes the contract. That compares the code with the very definitions that the theorems are about, one call at a time.
+- **In all short histories.** A program tries every sequence of moves by two transactions on one small table, and checks a unique index after each of them and again after recovering from the log.
+- **Against PostgreSQL 18.** Both get the same random work, with several transactions at once at both isolation levels, and have to give the same rows, the same conflicts and the same waits. Twice in each history PostgreSQL is stopped without warning, and the engine loses all but its log.
+
+The Rust around the engine has tests of its own. The same scripts of SQL go to LemmaDB and to PostgreSQL 18, and `psql` has to show
+the same for both. The tests of the protocol have to pass with PostgreSQL in LemmaDB's place as well. And files are cut, damaged and
+left behind by a program that was killed (<See section="recovery" />).
+
+<Checks />
+
+Each way has a blind spot. The comparison of the engine with PostgreSQL gives up on a lock long before PostgreSQL looks for a
+deadlock, so it doesn't cover those. Its crash leaves the log in memory, so no disk takes part. And random work rarely meets a case that needs three unlikely things at once,
+which is the reason for wanting proofs.
+
+<Speed />
+
+</Section>
+
+<Section id="limits">
+
+**The code isn't proved.** {nothing ? 'This is the largest gap, and everything above should be read with it in mind.' : code.short} The theorems and the code meet in tests.
+
+**Everything lives in memory.** A database has to fit there, and a start reads the whole log. The log on disk is there to survive a
+crash, and not to hold more.
+
+**One statement at a time.** The engine is one state machine, so it uses one processor core. Commits can share a flush, but they
+can't run side by side.
+
+**It's small.** To the engine a value is NULL, a boolean, a whole number of 64 bits or text. The program around it writes its other
+types, such as dates, as one of these. Text sorts by its bytes. There are no foreign keys and no SERIALIZABLE, and
+much of PostgreSQL's SQL [is missing](/#postgres).
+
+**The log is trusted.** Damage is noticed, within the limits of a checksum. A forgery isn't.
+
+**The tools are young.** [Rattle](https://github.com/anthropics/rattle) is a research preview. Its authors say that its checker
+isn't verified itself and that the step from its source to its first intermediate form is trusted. A mistake there could let a wrong
+proof pass. We ran the checker on a Mac, with a small patch that changes how it names its cache. Its authors stand by its answers on
+x86-64 Linux only.
+
+**The surroundings are trusted.** That's the Rust compiler, the program around the engine, the operating system, the processor and the
+drive.
+
+### What would fill the box
+
+{code.all ? 'The box in our name is full. For that' : 'The box in our name is open. Before we fill it,'} the Rattle compiler has to accept every function in every part of the engine
+against its contract, with no goal left open. The record of that run has to be in the repository, with the version that it's about. A
+part that has been accepted before the others is listed as that part, and the rest as tested.
+
+Even a full box would say nothing about SQL text, sessions, files or the disk. It'd say that the {count(all.rattle)} lines in the middle do
+what is written about them.
+
+</Section>
+
+<Section id="related">
+
+<Related />
+
+</Section>

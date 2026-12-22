@@ -1,0 +1,55 @@
+---
+// How much work was done each second, from the newest file in benchmarks/results. Without one, nothing of this is there.
+import { latest, rate, type Speed, type Through } from '../../lib/benchmarks';
+import { day } from '../../lib/results';
+import Figure from './Figure.astro';
+import { link } from './paper';
+import See from './See.astro';
+
+const kinds = { insert: 'Insert a row', transfer: 'Move money', read: 'Read one row', 'first-ten': 'Read ten in order' };
+const lists = ([['server', 'Over PostgreSQL’s protocol'], ['library', 'Inside one program']] as [Through, string][])
+  .map(([through, title]) => {
+    const speed = latest?.speed.filter((it) => it.through === through && it.work in kinds) ?? [];
+    const systems = [...new Set(speed.map((it) => it.database))];
+    const clients = [...new Set(speed.map((it) => it.clients))].sort((a, b) => a - b);
+    const columns = clients.flatMap((n) => systems.map((system) => [system, n] as const));
+    const of = (kind: string) => columns.map(([system, n]) => speed.find((it) => it.work === kind && it.database === system && it.clients === n));
+    const rows = Object.entries(kinds)
+      .map(([kind, name]) => ({ name, found: of(kind) }))
+      .filter((row): row is { name: string; found: Speed[] } => row.found.length > 0 && row.found.every((it) => it));
+    return { title, systems, clients, rows };
+  })
+  .filter((list) => list.rows.length > 0);
+const failed = latest?.speed.some((it) => it.failures > 0);
+const busy = latest && latest.load.before[0] > latest.machine.cores / 4;
+---
+{latest && lists.length > 0 && (
+  <h3>How fast it is</h3>
+  <p>
+    LemmaDB, PostgreSQL and SQLite were given the same small pieces of work, and each piece that changes something counts only once it’s on the
+    disk. <See exhibit="speed" /> has how many of them were done in a second. The other two can do far more than LemmaDB, and they
+    don’t need to have all data in memory. So these numbers say what a small core costs, and don’t say that it can take their
+    place. <a href="/benchmarks">Another page</a> has the times, the memory and the size, and says where LemmaDB is slower.
+  </p>
+  <Figure id="speed" title="Pieces of work done in a second." class="speed">
+    {lists.map((list) => (
+      <table>
+        <caption>{list.title}</caption>
+        <thead>
+          <tr><td></td>{list.clients.map((n) => <th scope="colgroup" class="number" colspan={list.systems.length}>{n} client{n > 1 && 's'}</th>)}</tr>
+          <tr><td></td>{list.clients.map(() => list.systems.map((system) => <th scope="col" class="number">{system}</th>))}</tr>
+        </thead>
+        <tbody>
+          {list.rows.map((row) => <tr><th scope="row">{row.name}</th>{row.found.map((it) => <td class="number">{rate(it.per_second)}</td>)}</tr>)}
+        </tbody>
+      </table>
+    ))}
+    <Fragment slot="says">
+      Measured on {day(latest.started)} on {latest.machine.processor} with {latest.machine.cores} cores, beside
+      {Object.entries(latest.versions).filter(([name]) => name === 'PostgreSQL' || name === 'SQLite').map(([name, version]) => `${name} ${version}`).join(' and ')},
+      as <a href={link(latest.path)}>its record</a> says. Moving money is two updates and a commit.
+      {busy && ' The machine had other work to do at the same time.'}
+      {failed && ' Some pieces ended with an error, and the other page says which.'}
+    </Fragment>
+  </Figure>
+)}

@@ -1,0 +1,278 @@
+/* The paper: one column of text, and beside it on a wide screen the contents. */
+.paper { padding-top: clamp(2rem, 5vw, 3.6rem); }
+.paper > * { max-width: var(--measure); min-width: 0; }
+@media (width >= 62rem) {
+  .paper { display: grid; grid-template-columns: minmax(0, var(--measure)) minmax(0, 1fr); column-gap: 4.5rem; }
+  .paper > :is(header, .body) { grid-column: 1; }
+  .paper > .contents { grid-column: 2; grid-row: 1 / span 2; align-self: start; position: sticky; top: 1.8rem; margin-top: 0; max-height: calc(100vh - 3rem); overflow-y: auto; }
+}
+.paper h1 { max-width: 34rem; }
+.paper .byline { margin-top: 1rem; color: var(--soft); }
+.abstract { margin-top: 1.8rem; border-block: 1px solid var(--line); padding-block: 1.1rem 1.25rem; }
+.abstract h2, .contents h2 { font-size: 0.95rem; font-weight: 600; letter-spacing: 0; }
+.abstract p { margin-top: 0.35rem; font-size: 0.97rem; }
+.abstract p + p { margin-top: 0.7rem; }
+
+.contents { margin-top: 1.6rem; font-size: 0.92rem; line-height: 1.4; }
+.contents ol { list-style: none; padding: 0; margin-top: 0.5rem; counter-reset: section; }
+.contents li { counter-increment: section; }
+.contents li a { display: grid; grid-template-columns: 1.6rem 1fr; padding-block: 0.22rem; text-decoration: none; }
+.contents li a::before { content: counter(section); color: var(--soft); font-variant-numeric: tabular-nums; }
+.contents li:last-child a::before { content: ''; }
+.contents a:hover { text-decoration: underline; text-decoration-color: var(--proof); }
+.contents a[aria-current] { font-weight: 600; }
+
+/* Text */
+.paper b, .keys td .turn, .snapshots .changed { font-weight: 600; }
+.body section { margin-top: 3.6rem; }
+.body section > * + *, .theorem > * + * { margin-top: 1rem; }
+.body h2 { font-size: 1.4rem; }
+.body h2:has(> a:first-child) { padding-left: 1.9rem; text-indent: -1.9rem; }
+.body h2 > a:first-child { display: inline-block; min-width: 1.9rem; text-indent: 0; color: var(--soft); text-decoration: none; }
+.body h2 > a:first-child:hover { color: var(--proof); }
+.body section > h3 { margin-top: 2.3rem; }
+.body section > :is(h2, h3) + * { margin-top: 0.75rem; }
+.body :is(ul, ol) { padding-left: 1.4rem; }
+.body li + li { margin-top: 0.35rem; }
+.body .marks { list-style: none; padding: 0; }
+.body .marks li { padding-left: 1.6rem; position: relative; }
+.body .marks .box { position: absolute; left: 0; top: 0.5em; }
+.see { text-decoration-thickness: 1px; }
+.kept { white-space: nowrap; }
+.cite { text-decoration: none; color: inherit; white-space: nowrap; font-variant-numeric: lining-nums; }
+.cite:hover { text-decoration: underline; }
+
+/* Theorems. The rule on the left says that a machine has checked what stands beside it. */
+.theorem { border-left: 2px solid var(--proof); padding-left: 1.15rem; }
+.body section > .theorem { margin-block: 1.9rem; }
+.body section > .theorem + .theorem { margin-top: 0; }
+.theorem h3 { font-weight: 400; text-wrap: wrap; }
+.theorem h3 a { font-weight: 600; text-decoration: none; margin-right: 0.35rem; }
+.theorem > h3 + * { margin-top: 0.4rem; }
+/* temml marks the cells that stand left and right, and lines that need room. */
+.tml-left { text-align: left; text-align: -webkit-left; }
+.tml-right { text-align: right; text-align: -webkit-right; }
+mtable.tml-jot > mtr > mtd { padding-block: 0.6ex; }
+.maths { overflow-x: auto; overflow-y: hidden; padding-block: 0.2rem; }
+.maths math + math { margin-top: 0.8rem; }
+.where { font-size: 0.92rem; line-height: 1.55; color: var(--soft); }
+.where math, .where i, .where a { color: var(--ink); }
+.theorem details { position: relative; }
+.theorem summary { cursor: pointer; font-size: 0.92rem; width: fit-content; padding-block: 0.1rem; }
+.theorem summary:hover { color: var(--proof); }
+.tombstone { position: absolute; right: 0; top: 0.55rem; }
+.exact { margin-top: 0.7rem; }
+.exact pre, .excerpt pre { white-space: pre-wrap; overflow-wrap: break-word; }
+.paper pre .line { display: block; padding-left: calc((var(--in) + 4) * 1ch); text-indent: calc((var(--in) + 4) * -1ch); }
+.exact pre a { text-decoration-thickness: 1px; text-decoration-color: color-mix(in oklab, var(--proof), transparent 55%); }
+.exact p, .excerpt p, .more { font-size: 0.86rem; color: var(--soft); margin-top: 0.3rem; }
+.exact p a, .excerpt p a { color: inherit; text-decoration-color: var(--line); }
+:is(.exact, .excerpt) p a[href]:hover { color: var(--proof); }
+
+/* Figures and tables */
+.body .exhibit { margin-block: 2.4rem; }
+.exhibit table { font-size: 0.92rem; line-height: 1.45; }
+.exhibit thead th { font-weight: 500; vertical-align: bottom; line-height: 1.25; font-size: 0.86rem; color: var(--soft); }
+.exhibit tbody th { font-weight: 400; }
+.exhibit :is(th, td) { padding-block: 0.42rem; }
+.exhibit tbody tr:last-child > * { border-bottom: 1px solid var(--ink); }
+.exhibit thead tr:first-child > * { border-top: 1px solid var(--ink); }
+
+.exhibit a { text-decoration-thickness: 1px; }
+.sizes code { font-weight: 600; margin-right: 0.45rem; }
+.calls th { white-space: nowrap; padding-right: 1.5rem; }
+.claims td:first-child, .checks td:first-child { width: 1.2rem; padding-right: 0.6rem; }
+.claims tbody th { padding-right: 1.1rem; }
+.checks a { text-decoration-color: var(--line); }
+
+/* The life of an UPDATE: four lines, and the step stands on the line of whoever takes it. */
+.life ol { list-style: none; padding: 0; counter-reset: step; }
+.body .life li { --lane-width: 1.5rem; margin: 0; counter-increment: step; display: grid; grid-template-columns: 1rem calc(3 * var(--lane-width) + 0.9rem) minmax(0, 1fr); column-gap: 0.9rem; }
+.life li::before { content: counter(step); color: var(--soft); font-size: 0.86rem; padding-top: 0.3rem; font-variant-numeric: lining-nums; }
+.life li > div { padding-block: 0.22rem 0.5rem; font-size: 0.97rem; line-height: 1.5; }
+.life code { white-space: normal; }
+.life .or { font-size: 0.86rem; color: var(--soft); }
+.life .track { position: relative; }
+.life .track i { position: absolute; }
+.life .lane { top: 0; bottom: 0; left: calc(var(--lane) * var(--lane-width) + 0.45rem); border-left: 2px dotted color-mix(in oklab, var(--soft), var(--paper) 55%); }
+.life li:first-child .lane { top: 0.95rem; }
+.life li:last-child .lane { bottom: auto; height: 0.95rem; }
+.life .lane.ours { border-left-style: solid; }
+.life .pass { top: calc(0.95rem - 0.5px); left: calc(var(--from) * var(--lane-width) + 0.45rem); width: calc((var(--to) - var(--from)) * var(--lane-width) + 2px); border-top: 1px solid var(--ink); }
+.life .stop { left: calc(var(--at) * var(--lane-width) + 0.45rem + 1px - 0.35rem); top: 0.6rem; width: 0.7rem; height: 0.7rem; border: 2px dotted var(--soft); background: var(--paper); }
+.life .stop.ours { border: 2px solid var(--proof); }
+
+/* What the argument rests on: things, and between them the kind of link */
+.rests ol { list-style: none; padding: 0; }
+.body .rests li { margin: 0; }
+.rests .link { position: relative; padding: 0.55rem 0 0.55rem 2rem; font-size: 0.92rem; line-height: 1.5; color: var(--soft); }
+.rests .link b { color: var(--ink); font-weight: 600; }
+.rests .link i { position: absolute; left: 0.45rem; top: 0.15rem; bottom: 0.15rem; width: 5px; }
+.rests .read i { border-left: 1px solid var(--soft); margin-left: 2px; }
+.rests .checked i { background: var(--proof); }
+.rests .tested i { background: repeating-linear-gradient(135deg, var(--test) 0 2px, transparent 2px 5px); }
+.rests .trusted i { border-left: 3px dotted var(--soft); margin-left: 1px; }
+
+/* One record of the log */
+.frame dl > div { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); border-bottom: 1px solid var(--line); padding-block: 0.45rem; }
+.frame dl > div:first-child { border-top: 1px solid var(--ink); }
+.frame dl > div:last-child { border-bottom-color: var(--ink); }
+.frame dd { margin: 0; grid-column: 2; font-size: 0.92rem; color: var(--soft); line-height: 1.5; }
+.frame dd.data { font: 0.78rem/1.7 var(--mono); color: var(--ink); padding-top: 0.12rem; }
+
+/* A crash at each moment */
+.moments :is(th, td) { vertical-align: top; }
+.moments tbody th { width: 34%; }
+.bar { display: flex; gap: 3px; padding-top: 0.3rem; }
+.bar i { height: 0.8rem; box-sizing: border-box; }
+.bar .old { width: 4.4rem; background: var(--proof-wash); border: 1px solid var(--proof); }
+.bar .new { width: 2.4rem; border: 1px dotted var(--soft); }
+.bar .torn { border: 1px solid var(--lost); border-right-style: dotted; background: linear-gradient(to right, var(--lost-wash) var(--part), transparent var(--part)); }
+.bar .whole { border: 1px dashed var(--proof); }
+.bar .sure { border: 1px solid var(--proof); background: var(--proof-wash); }
+.moments .by { display: block; font-size: 0.86rem; color: var(--soft); white-space: nowrap; }
+
+/* Rows and their key bytes */
+:is(.keys, .speed) caption { text-align: left; font-size: 0.92rem; padding-bottom: 0.35rem; }
+.exhibit table + table { margin-top: 1.6rem; }
+.keys .wrong caption { color: var(--lost); }
+.keys tbody th { white-space: nowrap; font: 0.78rem/1.7 var(--mono); width: 8.4rem; }
+.keys tbody td { font: 0.78rem/1.7 var(--mono); }
+.keys td i { font-style: normal; display: inline-block; margin-right: 0.42em; }
+.keys td .second { border-left: 1px solid var(--soft); padding-left: 0.42em; }
+.keys td .turn { text-decoration: underline 2px; text-underline-offset: 0.35em; }
+
+/* Two readers and three writers */
+.snapshots table { table-layout: fixed; }
+.snapshots tbody :is(th, td) { vertical-align: top; }
+.snapshots :is(th, td) { padding-right: 0.9rem; }
+.snapshots thead th:nth-child(4), .snapshots thead th:nth-child(5) { width: 9.3rem; padding-left: 0.8rem; }
+.snapshots thead th:last-child { width: 3.6rem; }
+.snapshots thead small { display: block; font-size: 0.78rem; white-space: nowrap; }
+.snapshots .pick { width: 3rem; padding-right: 0.4rem; }
+.snapshots .pick input { accent-color: var(--ink); margin: 0; vertical-align: -0.1em; }
+.still .pick, .snapshots:has(.still) .live-only, .snapshots:not(:has(.still)) .still-only { display: none; }
+.snapshots .here { display: none; font-size: 0.86rem; color: var(--soft); }
+.snapshots .begins .here { display: block; }
+.snapshots .track { position: relative; width: 4rem; }
+.snapshots .track i { position: absolute; left: calc(var(--lane) * 1.1rem + 0.2rem); width: 1rem; font-style: normal; text-align: center; }
+.snapshots thead .track i { bottom: 0.42rem; }
+.snapshots tbody .track i { top: 0; bottom: 0; }
+.snapshots tbody .track i::before, .snapshots tbody .track i::after { content: ''; position: absolute; }
+/* The line of an open transaction */
+.snapshots .track .from::before { top: 1.1rem; bottom: -1px; left: calc(50% - 1px); border-left: 2px solid var(--ink); }
+.snapshots .track .to::before { top: 0; height: 0.8rem; left: calc(50% - 1px); border-left: 2px solid var(--ink); }
+/* Where it begins, commits or is rolled back */
+.snapshots .track i::after { left: calc(50% - 0.3rem); top: 0.8rem; width: 0.6rem; height: 0.6rem; }
+.snapshots .track .from::after { left: calc(50% - 0.35rem); top: 1.05rem; width: 0.7rem; height: 0; border-top: 2px solid var(--ink); }
+.snapshots .track .kept::after { background: var(--ink); border-radius: 50%; }
+.snapshots .track .undone::after { border: 2px solid var(--lost); border-radius: 50%; }
+.snapshots [data-reader] { padding-left: 0.8rem; }
+.snapshots .open { box-shadow: inset 2px 0 0 var(--soft); }
+
+/* Write skew */
+.skew :is(th, td) { width: 50%; }
+.skew tfoot td { font-weight: 600; border-bottom: 1px solid var(--ink); color: var(--lost); }
+
+/* Speed */
+.speed table { table-layout: fixed; }
+.speed thead td { width: 9.4rem; }
+.speed thead tr:first-child > * { border-bottom: 0; padding-bottom: 0; }
+.speed thead tr:first-child th { text-align: center; }
+.speed thead tr:last-child > * { border-bottom: 1px solid var(--ink); }
+
+/* On a narrow screen some tables become something else. */
+@media screen and (width < 40rem) {
+  .maths { font-size: 0.94em; }
+  .theorem { padding-left: 0.9rem; }
+
+  .body .life li { --lane-width: 1.05rem; column-gap: 0.7rem; }
+
+  .calls thead, .moments thead { position: absolute; clip-path: inset(50%); }
+  .calls :is(table, tbody, tr, th, td), .moments :is(table, tbody, tr, th, td) { display: block; }
+  .calls tbody { border-top: 1px solid var(--ink); }
+  .calls tbody tr > th { border: 0 !important; padding-bottom: 0; }
+  .calls tbody td { padding-top: 0.1rem; }
+
+  .moments tbody { border-top: 1px solid var(--ink); }
+  .moments tbody tr { padding-block: 0.6rem; border-bottom: 1px solid var(--line); }
+  .moments tbody tr:last-child { border-bottom-color: var(--ink); }
+  .moments tbody tr > * { border: 0 !important; padding: 0; width: auto; }
+  .moments .bar { padding-block: 0.35rem 0.25rem; }
+  .moments [data-label]::before { content: attr(data-label) ': '; color: var(--soft); }
+  .moments .by { display: inline; margin-left: 0.3rem; }
+
+  .snapshots :is(table, thead, tbody) { display: block; }
+  .snapshots tr { display: grid; grid-template-columns: 1.7rem minmax(0, 1fr) 4.6rem 4.6rem; border-bottom: 1px solid var(--line); }
+  .snapshots:has(.still) tr { grid-template-columns: minmax(0, 1fr) 4.6rem 4.6rem; }
+  .snapshots thead tr { border-block: 1px solid var(--ink); align-items: end; }
+  .snapshots tbody tr:last-child { border-color: var(--ink); }
+  .snapshots tr > * { border: 0 !important; padding-right: 0; width: auto !important; }
+  .snapshots :is(.track, .pick span, small, thead th:last-child) { display: none; }
+  .snapshots .pick, .snapshots [data-reader] { grid-row: span 2; }
+  .snapshots thead th:nth-child(n + 4), .snapshots [data-reader] { padding-left: 0.55rem; }
+  .snapshots tbody th { padding-bottom: 0; }
+  .snapshots .stored { grid-row: 2; padding-top: 0; font-size: 0.86rem; color: var(--soft); }
+  .snapshots:not(:has(.still)) .stored { grid-column: 2; }
+  .snapshots .stored::before { content: 'Versions stored: '; }
+
+  .speed tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+  .speed tr:last-child { border-color: var(--ink); }
+  .speed tr > * { border-bottom: 0 !important; }
+  .speed thead tr:first-child { border: 0; }
+  .speed thead td { display: none; }
+  .speed [colspan] { grid-column: span 2; }
+  .speed tbody th { grid-column: 1 / -1; padding-bottom: 0; }
+  .speed tbody td { padding-top: 0; }
+}
+
+/* On paper: A4, black on white, with every statement open. scripts/pdf.mjs makes public/lemmadb-paper.pdf with this. */
+@page {
+  size: A4;
+  margin: 23mm 28mm 25mm;
+  @bottom-center { content: counter(page); font: 9pt 'Lemma Text', serif; font-variant-numeric: lining-nums; color: #65625a; }
+}
+@media print {
+  html:root { color-scheme: light; --paper: #fff; --wash: #f6f5f1; }
+  html { font-size: 10pt; line-height: 1.42; }
+  .paper { display: block; padding: 0; max-width: none; }
+  .paper > *, .paper h1 { max-width: none; }
+  .paper h1 { font-size: 20pt; }
+  .contents ol { columns: 2; column-gap: 2.5rem; }
+  .contents li { break-inside: avoid; }
+  .contents li a { padding-block: 0.1rem; }
+  .body section { margin-top: 2.1rem; }
+  .body section > * + * { margin-top: 0.65rem; }
+  .body section > h3 { margin-top: 1.5rem; }
+  .body section > .theorem { margin-block: 1.3rem; }
+  .body .exhibit { margin-block: 1.6rem; }
+  .theorem > * + * { margin-top: 0.55rem; }
+  .exhibit :is(th, td) { padding-block: 0.27rem; }
+  .exhibit table, .where, .rests .link { line-height: 1.35; }
+
+  /* A paragraph stays in one piece: Chrome leaves the last line of a short one alone on the next page, whatever `widows` says. */
+  p, li { break-inside: avoid; }
+  /* So does a theorem. What the checker read may go on the next page, one statement at a time. */
+  h2, h3, summary { break-after: avoid; }
+  .exhibit, .excerpt, .exact, .marks li, .references li, tr { break-inside: avoid; }
+  .theorem > :is(.maths, .where), .maths + .where, figcaption { break-before: avoid; }
+  .theorem > :not(details) { break-inside: avoid; }
+  .theorem > h3 + *, .theorem > p { break-after: avoid; }
+  /* The table of all theorems is as long as a page, so it may go on, with five rows or more on each. */
+  .exhibit.claims { break-inside: auto; }
+  .claims tr:nth-child(-n + 4) { break-after: avoid; }
+  .claims tr:nth-last-child(-n + 4) { break-before: avoid; }
+
+  .theorem details::details-content { content-visibility: visible; display: block; height: auto; }
+  .theorem summary { list-style: none; color: var(--soft); }
+  .theorem summary::-webkit-details-marker { display: none; }
+  .exact { margin-top: 0.4rem; }
+  .paper pre { font-size: 0.74rem; line-height: 1.45; padding: 0.5rem 0.8rem; }
+  .cite, .see, .exhibit a { text-decoration: none; }
+  .references { font-size: 0.9rem; line-height: 1.38; }
+
+  .snapshots .pick, .snapshots .live-only { display: none; }
+  .snapshots .still-only { display: inline !important; }
+}
+.paperonly { display: none; }
+@media print { .paperonly { display: inline; } }

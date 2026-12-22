@@ -1,0 +1,39 @@
+---
+// The life of an UPDATE, as steps that pass from the client to the disk and back. The track on the left shows whose step it is.
+import Figure from './Figure.astro';
+
+const lanes = ['Client', 'Program', 'Engine', 'Disk'];
+const steps: { who: string; does: string; or?: string }[] = [
+  { who: 'Client', does: 'Sends <code>UPDATE accounts SET balance = 70 WHERE name = \'Ada\'</code>.' },
+  { who: 'Program', does: 'Reads the SQL text and begins a transaction. A <code>query</code> finds the row, and then it calls <code>update</code>.' },
+  { who: 'Engine', does: 'Locks the table for writing and finds the version of the row that this transaction sees. If nobody is in the way, it adds the new version and its index entries, and answers <code>Done</code>.', or: 'Or <code>Blocked</code>, <code>Deadlock</code>, <code>Conflict</code> or <code>Duplicate</code>' },
+  { who: 'Client', does: 'Hears that one row was updated, and sends <code>COMMIT</code>.' },
+  { who: 'Engine', does: '<code>commit</code> puts one record at the end of the log, marks the transaction as committed and lets go of its locks.' },
+  { who: 'Program', does: 'Writes the new bytes of the log to its file and asks for a flush.' },
+  { who: 'Disk', does: 'Confirms that they’re stored.' },
+  { who: 'Client', does: 'Hears that the transaction has committed.' },
+];
+const lane = (who: string) => lanes.indexOf(who);
+---
+<Figure id="update" title="The life of an UPDATE." class="life">
+  <ol>
+    {steps.map((it, i) => {
+      const from = i > 0 ? lane(steps[i - 1].who) : lane(it.who);
+      const to = lane(it.who);
+      return (
+        <li style={`--from: ${Math.min(from, to)}; --to: ${Math.max(from, to)}; --at: ${to}`}>
+          <span class="track" aria-hidden="true">
+            {lanes.map((_, j) => <i class:list={['lane', j === 2 && 'ours']} style={`--lane: ${j}`}></i>)}
+            {from !== to && <i class="pass"></i>}
+            <i class:list={['stop', to === 2 && 'ours']}></i>
+          </span>
+          <div><p><b>{it.who}.</b> <Fragment set:html={it.does} /></p>{it.or && <p class="or" set:html={it.or} />}</div>
+        </li>
+      );
+    })}
+  </ol>
+  <Fragment slot="says">
+    From left to right the four lines are the client, the program around the engine, the engine and the disk. The theorems are
+    about the open boxes on the third line. The dotted lines are trusted.
+  </Fragment>
+</Figure>

@@ -1,0 +1,53 @@
+---
+// The checks of the code whose results are in the repository. One that hasn't run, or hasn't passed, isn't in the table.
+import { count } from '../../lib/facts';
+import { isOpen } from '../../lib/repository';
+import { day, old } from '../../lib/results';
+import Figure from './Figure.astro';
+import { type Counts, link, result } from './paper';
+
+const lines: [name: string, says: (n: Record<string, string>) => string][] = [
+  ['generated', () => 'What cargo compiles is the Rattle source with only the contracts removed'],
+  ['host', (n) => `${n.tests} tests of the ${n.crates} parts, with overflow checks on`],
+  ['faults', (n) => `${n.caught} of ${n.planted} planted bugs made a test fail`],
+  ['agree', (n) => `${n.calls} calls in random histories gave what the checker computed from their contracts`],
+  ['agree-parts', (n) => `${n.calls} random calls of the smaller parts did so too`],
+  ['histories', (n) => `All ${n.histories} histories of up to ${n.moves} moves kept the promise of a unique index`],
+  ['postgres', (n) => `${n.answers} answers were those of PostgreSQL, ${n['after a crash']} of them after a crash`],
+  ['postgres-operators', (n) => `${n.queries} random queries gave PostgreSQL’s rows`],
+  ['postgres-locks', (n) => `All ${n['pairs of modes']} pairs of lock modes conflict or don’t, as in PostgreSQL`],
+  ['tests', (n) => `${n.tests} tests of the Rust around the engine passed`],
+  ['sql-scripts', (n) => `${n.scripts} scripts of SQL showed the same in psql as with PostgreSQL`],
+  ['sql-random', (n) => `${n.answers} answers to random SQL were those of PostgreSQL, through ${n.crashes} crashes`],
+  ['protocol', (n) => `${n.tests} tests of the protocol passed with PostgreSQL in LemmaDB’s place`],
+];
+const found = lines.flatMap(([name, says]) => {
+  const it = result(name);
+  if (!it) return [];
+  const line = says(Object.fromEntries(Object.entries(it.counts as Counts).map(([key, value]) => [key, count(value)])));
+  if (line.includes('undefined')) throw new Error(`proofs/results/${name}.json doesn’t count what the paper quotes: ${line}`);
+  return [{ ...it, name, line }];
+});
+const only = (list: string[]) => [...new Set(list)].join(' and ');
+---
+{found.length > 0 && (
+  <Figure id="checks" title="The checks of the code, as they last ran." class="checks">
+    <table>
+      <thead><tr><th scope="col" colspan="2">Result</th><th scope="col" class="number">Seconds</th></tr></thead>
+      <tbody>
+        {found.map((it) => (
+          <tr>
+            <td><span class="box test" role="img" aria-label="Tested"></span></td>
+            <td><a href={link(`proofs/results/${it.name}.json`)}>{it.line}</a></td>
+            <td class="number">{it.seconds}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <Fragment slot="says">
+      Run on {only(found.map((it) => day(it.date)))}, on {only(found.map((it) => it.machine))}.
+      {isOpen ? 'Each line leads to its record, with the command that repeats it.' : 'Their records, with the commands that repeat them, are in the repository.'}{' '}
+      {found.some((it) => old.has(it.name)) && <>Some of the files that they read have changed since, and <a href="/proofs#checks">the list of all checks</a> says for which.</>}
+    </Fragment>
+  </Figure>
+)}

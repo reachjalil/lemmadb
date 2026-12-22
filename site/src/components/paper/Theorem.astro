@@ -1,0 +1,27 @@
+---
+// A theorem three times: in English (the slot), in mathematics (`math` and `where`), and as the checker read it.
+import { box, linked, link, statement, theorem } from './paper';
+const it = theorem(Astro.props.id);
+const exact = it.names.map(statement);
+const marks = new Set(it.names.map(box));
+if (marks.size > 1) throw new Error(`Theorem “${it.id}” is proved for the code only in part`);
+const [mark] = marks;
+const files = [...new Set(exact.map((one) => one.file))];
+---
+<div class="theorem" id={`theorem-${it.id}`}>
+  <h3><a href={`#theorem-${it.id}`}>Theorem {it.number}</a>{it.title}</h3>
+  <slot />
+  <div class="maths"><slot name="math" /></div>
+  <div class="where"><slot name="where" /></div>
+  <details>
+    <summary>As the checker read it</summary>
+    <span class={`${mark} tombstone`} role="img" aria-label={mark === 'box' ? 'Proved design' : 'Proved code'}></span>
+    {exact.map((one) => (
+      <div class="exact">
+        <pre><code set:html={linked(one)} /></pre>
+        <p><a href={link(one.file, one.line)}>{one.file.replace('engine/', '')}, line {one.line}</a></p>
+      </div>
+    ))}
+    {Astro.slots.has('more') && <p class="more"><slot name="more" /></p>}
+  </details>
+</div>

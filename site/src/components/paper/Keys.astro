@@ -1,0 +1,58 @@
+---
+// Rows and the bytes of their keys, which the engine made while the site was built. A second list shows what a simpler rule would do.
+import { readFile } from 'node:fs/promises';
+import { type Keyed, start } from '../../lib/engine';
+import Figure from './Figure.astro';
+
+const rows = (await start(await readFile('src/engine.wasm'))).keys();
+const hex = (byte: number) => byte.toString(16).padStart(2, '0');
+
+function order(a: number[], b: number[]): number {
+  const at = a.findIndex((byte, i) => byte !== b[i]);
+  if (at < 0) return a.length - b.length;
+  return at >= b.length ? 1 : a[at] - b[at];
+}
+for (const [i, it] of rows.entries()) if (i > 0 && order(rows[i - 1].key, it.key) >= 0) throw new Error('The rows in the figure of keys aren’t in order');
+
+/** The first byte that isn't the one of the row above */
+const turn = (list: number[][], i: number) => (i === 0 ? -1 : list[i].findIndex((byte, k) => byte !== list[i - 1][k]));
+
+const name = (bytes: number[] | null) =>
+  bytes === null ? 'NULL' : `'${bytes.map((byte) => (byte < 32 ? `\\${byte}` : String.fromCharCode(byte))).join('')}'`;
+const label = ({ row: [text, number] }: Keyed) => `${name(text)}, ${number === null ? 'NULL' : String(number).replace('-', '−')}`;
+
+// Text with one zero to end it and nothing done about a zero inside
+const simple = rows
+  .filter((it) => it.row[0]?.[0] === 97 && it.row[0].length !== 2 && it.row[1] === 2)
+  .map((it) => ({ ...it, name: it.row[0]!.length + 2, key: [6, ...it.row[0]!, 0, ...it.key.slice(it.name)] }));
+const wrong = simple.toSorted((a, b) => order(a.key, b.key));
+if (wrong.length !== 2 || wrong[0] === simple[0]) throw new Error('The simpler rule in the figure of keys isn’t wrong');
+const lists = [
+  { title: 'The engine’s keys, in order', rows },
+  { title: 'A simpler rule: text ends with one 00. The order comes out wrong', rows: wrong, wrong: true },
+];
+---
+<Figure id="keys" title="Why the bytes sort as the rows do." class="keys">
+  {lists.map((list) => (
+    <table class:list={[list.wrong && 'wrong']}>
+      <caption>{list.title}</caption>
+      <thead><tr><th scope="col">Name, number</th><th scope="col">Key</th></tr></thead>
+      <tbody>
+        {list.rows.map((it, i) => (
+          <tr>
+            <th scope="row">{label(it)}</th>
+            <td>{it.key.map((byte, k) => (
+              <i class:list={[k === turn(list.rows.map((r) => r.key), i) && 'turn', k === it.name && 'second']}>{hex(byte)}</i>
+            ))}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  ))}
+  <Fragment slot="says">
+    Compare each key with the one above it. The first byte that differs is underlined, and it’s the larger one. −1 comes before 2, as
+    its first byte after the <code>02</code> is <code>7f</code> and not <code>80</code>. The name with a zero byte in it, <code>'a\0\1'</code>, comes after
+    <code>'a'</code> because its zero is written <code>00 ff</code>. Without that, in the second list, the key goes on with <code>01</code> where the
+    other one has the <code>02</code> of its number, and so it lands in front.
+  </Fragment>
+</Figure>

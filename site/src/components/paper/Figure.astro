@@ -1,0 +1,15 @@
+---
+// The frame of a figure or a table: its number, its title and what to see in it.
+import { exhibit } from './paper';
+interface Props {
+  id: string;
+  title: string;
+  class?: string;
+}
+const { id, title, class: more } = Astro.props;
+const it = exhibit(id);
+---
+<figure id={it.anchor} class:list={['exhibit', more]}>
+  <slot />
+  <figcaption><b>{it.name}. {title}</b> <slot name="says" /></figcaption>
+</figure>

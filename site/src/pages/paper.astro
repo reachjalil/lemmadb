@@ -1,0 +1,74 @@
+---
+import '../components/paper/paper.css';
+import { references, result, sections } from '../components/paper/paper';
+import Text from '../components/paper/Text.mdx';
+import Page from '../layouts/Page.astro';
+import { all, code, count } from '../lib/facts';
+
+const checked = result('theorems');
+const contents = [...sections, { id: 'references', title: 'References' }];
+---
+<Page
+  bare
+  title="LemmaDB: a small database core with a machine-checked design"
+  description="How LemmaDB’s engine works, what is proved about its design, what is only tested, and what is taken on trust. Each theorem in words, in mathematics and as the proof checker read it."
+>
+  <article class="wrap paper">
+    <header>
+      <h1>LemmaDB: a small database core with a machine-checked design</h1>
+      <p class="byline">
+        The LemmaDB contributors<br />22 December 2026, version 0.1<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
+      </p>
+      <div class="abstract">
+        <h2>Abstract</h2>
+        <p>
+          LemmaDB is a small PostgreSQL-style database. Its core has the rows, index keys, snapshots, locks, indexes, the log,
+          crash recovery and the operators of simple queries, in {count(all.rattle)} lines of Rattle. Rattle is a language
+          like Rust in which a function carries a contract, a statement of what it computes that a proof checker can read.
+          We wrote down what a database promises as theorems about the definitions that these contracts name: a crash loses
+          no committed row, a snapshot never changes, an index never changes an answer. {checked &&
+          <>The checker has accepted them, without an axiom or a gap in {count(checked.counts.declarations as number)} definitions and theorems.</>}
+        </p>
+        <p>
+          That the code computes what its contracts say {code.all ? 'is what the Rattle compiler has accepted.' : code.covers === 'Nothing yet' ? 'isn’t proved yet.' : 'is proved only in part.'} It’s
+          tested: against PostgreSQL&nbsp;18, with planted bugs, and by letting the checker compute the answers to calls that the
+          code made. This paper explains the design, gives each theorem in words, in mathematics and as it was checked, and
+          says what none of them covers. LemmaDB is a research preview. All rows have to fit in memory, and it isn’t ready
+          for data that anyone would miss.
+        </p>
+      </div>
+    </header>
+    <nav aria-label="Contents" class="contents">
+      <h2>Contents</h2>
+      <ol>
+        {contents.map((it) => <li><a href={`#${it.id}`}>{it.title}</a></li>)}
+      </ol>
+    </nav>
+    <div class="body">
+      <Text />
+      <section id="references">
+        <h2>References</h2>
+        <ol class="references">
+          {references.map((it) => (
+            <li id={`ref-${it.id}`}>{it.by}. <a href={it.at}>{it.title}</a>{!it.title.endsWith('?') && '.'}{it.where && ` ${it.where.replace(/ (?=\d+$)/, '\u00a0')}.`}<span class="paperonly"> {it.at.replace('https://', '')}</span></li>
+          ))}
+        </ol>
+      </section>
+    </div>
+  </article>
+</Page>
+
+<script>
+  // The list of contents shows where the reader is. Without this it's a list of links.
+  const links = new Map([...document.querySelectorAll<HTMLAnchorElement>('.contents a')].map((it) => [it.hash.slice(1), it]));
+  const seen = new Set<string>();
+  const watch = new IntersectionObserver((entries) => {
+    for (const it of entries) it.isIntersecting ? seen.add(it.target.id) : seen.delete(it.target.id);
+    const [now] = [...links.keys()].filter((id) => seen.has(id));
+    if (now) for (const [id, link] of links) id === now ? link.setAttribute('aria-current', 'true') : link.removeAttribute('aria-current');
+  }, { rootMargin: '-15% 0px -70% 0px' });
+  for (const id of links.keys()) watch.observe(document.getElementById(id)!);
+
+  // A link into a closed statement opens it, and so does printing.
+  addEventListener('beforeprint', () => document.querySelectorAll('details').forEach((it) => (it.open = true)));
+</script>

@@ -1,0 +1,15 @@
+---
+// Mathematics. It is set as MathML while the site is built, so the page needs no script for it.
+import temml from 'temml';
+interface Props {
+  t: string;
+  block?: boolean;
+}
+const { t, block = false } = Astro.props;
+// `strict` would refuse signs that the font has and TeX hasn't, such as ⧺.
+const html = temml
+  .renderToString(t, { displayMode: block, throwOnError: true, strict: false })
+  // In this font a prime is as high as it should be without being a superscript.
+  .replace(/<msup>(<mi>.<\/mi>)<mo [^>]*tml-prime[^>]*>′<\/mo><\/msup>/g, '<mrow>$1<mo lspace="0" rspace="0">′</mo></mrow>');
+---
+<Fragment set:html={html} />

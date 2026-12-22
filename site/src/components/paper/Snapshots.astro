@@ -1,0 +1,55 @@
+---
+// Two readers of one row while others change it. The engine answers, here while the site is built and later in the browser.
+import { readFile } from 'node:fs/promises';
+import wasm from '../../engine.wasm?url';
+import { start } from '../../lib/engine';
+import Figure from './Figure.astro';
+import { begins, calls, cell, run } from './snapshots';
+
+const moments = run(await start(await readFile('src/engine.wasm')), begins);
+// Each writer makes one change and ends with the next call.
+const writers = ['A', 'B', 'C'].map((who) => {
+  const from = calls.findIndex((it) => it.who === who);
+  return { who, from, to: from + 1, commits: calls[from + 1].does === 'commit' };
+});
+---
+<Figure id="snapshots" title="Two readers and three writers." class="snapshots">
+  <table class="still" data-wasm={wasm}>
+    <thead>
+      <tr>
+        <th scope="col" class="pick"><span>Begin</span></th>
+        <th scope="col" class="track">{writers.map((it, k) => <i style={`--lane: ${k}`}>{it.who}</i>)}</th>
+        <th scope="col">What happens</th>
+        <th scope="col">First reader <small>REPEATABLE READ</small></th>
+        <th scope="col">Second reader <small>READ COMMITTED</small></th>
+        <th scope="col">Versions stored</th>
+      </tr>
+    </thead>
+    <tbody>
+      {calls.map((it, i) => (
+        <tr class:list={[i === begins && 'begins']}>
+          <td class="pick">{it.does !== 'vacuum' && <input type="radio" name="begins" value={i} checked={i === begins} aria-label={`Both readers begin after: ${it.says}`} />}</td>
+          <td class="track" aria-hidden="true">
+            {writers.map((w, k) => (i === w.from || i === w.to) && <i class:list={i === w.from ? ['from'] : ['to', w.commits ? 'kept' : 'undone']} style={`--lane: ${k}`}></i>)}
+          </td>
+          <th scope="row">{it.says} <span class="here">Both readers begin.</span></th>
+          {moments[i].sees.map((value, k) => (
+            <td data-reader class:list={[i >= begins && 'open', i > begins && value !== moments[i - 1].sees[k] && 'changed']}>{cell(value)}</td>
+          ))}
+          <td class="stored"><span data-stored>{moments[i].stored}</span></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <Fragment slot="says">
+    Time runs downwards. Both readers read the balance after every call from the moment when they begin. The first one is REPEATABLE
+    READ and keeps its snapshot. The second is READ COMMITTED and takes a new one each time. Neither ever sees the 0 that B took back.
+    The engine computed the numbers,
+    <span class="still-only">while this page was built.</span><span class="live-only">and does so again in your browser when you pick another moment to begin.</span>
+  </Fragment>
+</Figure>
+
+<script>
+  import { live } from './snapshots';
+  for (const table of document.querySelectorAll<HTMLTableElement>('.snapshots table')) live(table);
+</script>

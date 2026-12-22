@@ -1,0 +1,10 @@
+---
+import { section } from './paper';
+const it = section(Astro.props.id);
+// Without this, a browser may put the full stop after a formula at the beginning of the next line.
+const text = (await Astro.slots.render('default')).replace(/<math>(?:(?!<\/math>).)*<\/math>[.,;:)]+/gs, '<span class="kept">$&</span>');
+---
+<section id={it.id}>
+  <h2><a href={`#${it.id}`} aria-label={`Link to section ${it.number}`}>{it.number}</a>{it.title}</h2>
+  <Fragment set:html={text} />
+</section>

@@ -1,0 +1,34 @@
+---
+// The calls of the engine. Each name has to be in the source, so the table can't list a call that isn't there.
+import Figure from './Figure.astro';
+import { read } from './paper';
+
+const source = read('engine/lemma_core/src/lib.rt') + read('engine/lemma_core/src/plan.rt');
+const calls: [names: string[], says: string][] = [
+  [['begin'], 'Starts a transaction, READ COMMITTED or REPEATABLE READ, and gives its number.'],
+  [['insert', 'update', 'delete'], 'Write one row. The answer says that it’s done, or why it can’t be done now.'],
+  [['scan', 'get', 'index_scan', 'matching', 'query'], 'Read a table, a row, the rows with a key, those that meet a condition, or the answer to a query.'],
+  [['commit', 'abort'], 'End a transaction.'],
+  [['hold'], 'Keeps one snapshot for as long as a READ COMMITTED statement needs it.'],
+  [['create_table', 'create_index'], 'Commit by themselves.'],
+  [['vacuum'], 'Removes versions of rows that nobody can see any more.'],
+  [['log'], 'Gives the bytes to store before anybody hears that a transaction has committed.'],
+  [['recover'], 'Builds a database from such bytes, and says how many of them were good.'],
+];
+const listed = calls.flatMap(([names]) => names);
+for (const name of listed) if (!source.includes(`pub fn ${name}(`)) throw new Error(`The engine has no call “${name}”, which the paper lists`);
+// These aren't in the table, and its caption says so.
+const others = ['new', 'stored', 'query_counted', 'stops_early', 'uses_index'];
+for (const [, name] of source.matchAll(/pub fn (\w+)\(/g)) if (![...listed, ...others].includes(name)) console.warn(`The paper has a table of calls, and “${name}” isn't in it`);
+---
+<Figure id="calls" title="The calls." class="calls">
+  <table>
+    <thead><tr><th scope="col">Call</th><th scope="col">What it does</th></tr></thead>
+    <tbody>
+      {calls.map(([names, says]) => (
+        <tr><th scope="row">{names.map((name, i) => <>{i > 0 && ', '}<code>{name}</code></>)}</th><td>{says}</td></tr>
+      ))}
+    </tbody>
+  </table>
+  <Fragment slot="says">There’s no other way to change a database. Five calls are left out: one makes an empty database, and the others only tell how the engine did something.</Fragment>
+</Figure>

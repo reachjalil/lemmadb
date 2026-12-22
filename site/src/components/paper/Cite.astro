@@ -1,0 +1,6 @@
+---
+// A paper, by its number in the list of references: [4]
+import { reference } from './paper';
+const it = reference(Astro.props.id);
+---
+<a class="cite" href={`#ref-${it.id}`} aria-label={`Reference ${it.number}: ${it.title}`}>[{it.number}]</a>

@@ -1,0 +1,38 @@
+---
+// A crash at each moment in the life of a commit, and what is left of it.
+import Figure from './Figure.astro';
+import See from './See.astro';
+
+// `disk` is how much of the new record is on the disk, and `sure` whether the disk has confirmed it.
+const moments = [
+  { when: 'The transaction is still running.', disk: 0, heard: 'Its updates are done', left: 'Without it', by: 'durable' },
+  { when: 'COMMIT has put the record into the log, in memory.', disk: 0, heard: 'Nothing yet', left: 'Without it', by: 'crash' },
+  { when: 'The first part of the record is on the disk.', disk: 0.55, heard: 'Nothing yet', left: 'Without it', by: 'crash' },
+  { when: 'All of it is written. The disk hasn’t confirmed the flush.', disk: 1, heard: 'Nothing yet', left: 'With it if all its bytes got there, and without it if the end is missing', by: 'crash' },
+  { when: 'The disk has confirmed.', disk: 1, sure: true, heard: 'Nothing yet, and it may never hear', left: 'With it', by: 'crash', disks: true },
+  { when: 'The answer has reached the client.', disk: 1, sure: true, heard: 'COMMIT', left: 'With it', by: 'durable', disks: true },
+];
+---
+<Figure id="moments" title="A crash at each moment of a commit." class="moments">
+  <table>
+    <thead><tr><th scope="col">The crash comes when</th><th scope="col">The log on the disk</th><th scope="col">The client has heard</th><th scope="col">After a restart</th></tr></thead>
+    <tbody>
+      {moments.map((it) => (
+        <tr>
+          <th scope="row">{it.when}</th>
+          <td>
+            <span class="bar" role="img" aria-label={it.disk === 0 ? 'Only the earlier records' : it.disk < 1 ? 'The earlier records and a part of the new one' : it.sure ? 'All records, confirmed' : 'All records, not confirmed'}>
+              <i class="old"></i><i class:list={['new', it.disk > 0 && it.disk < 1 && 'torn', it.disk === 1 && (it.sure ? 'sure' : 'whole')]} style={`--part: ${it.disk * 100}%`}></i>
+            </span>
+          </td>
+          <td data-label="The client has heard">{it.heard}</td>
+          <td data-label="After a restart">{it.left} <span class="by"><span class="box" aria-hidden="true"></span> <See theorem={it.by} />{it.disks && <>, <span class="box trust" aria-hidden="true"></span> the disk</>}</span></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <Fragment slot="says">
+    The long box is the log so far, and the short one is the record of this commit. Green bytes are kept, and amber ones are dropped. In
+    the fifth line the commit is safe and the client can’t know it. It has to connect again and look.
+  </Fragment>
+</Figure>

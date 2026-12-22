@@ -1,0 +1,31 @@
+import Cite from './Cite.astro';
+import See from './See.astro';
+
+**Verified storage.** FSCQ is a file system with a proof that its code meets its specification, crashes included
+<Cite id="fscq" />. Perennial brings such proofs to programs that also do several things at once <Cite id="perennial" />, and GoJournal
+is a journal proved with it <Cite id="gojournal" />. VeriBetrKV proves a key-value store by treating the disk as one more machine
+that can answer late or lose what it was sent <Cite id="veribetrkv" />. IronFleet proves distributed systems down to the code that runs
+<Cite id="ironfleet" />. All of these have what LemmaDB lacks, a proof about the code.
+
+**Verified databases.** Malecha and others wrote a small relational database in Coq, with its algebra, its B+ trees and its query
+optimizations, and proved that the implementation meets the specification <Cite id="malecha" />. LemmaDB asks less of its proofs so far, and
+asks it about other things: transactions, snapshots and recovery.
+
+**Kernels, compilers and Rust.** seL4 <Cite id="sel4" /> and CompCert <Cite id="compcert" /> showed that it can be done for a kernel and for a
+compiler that people use. Verus checks Rust code against contracts with an automatic solver <Cite id="verus" />. Rattle has the same aim and
+another judge, a small language of proofs.
+
+**What proofs miss.** Fonseca and others looked for bugs in three verified systems and found 16, most of them where proved parts meet
+unproved ones <Cite id="fonseca" />. That's why so much of this paper is about the edges.
+
+**Lighter methods.** Engineers at Amazon check designs with TLA+ <Cite id="aws" />, which like our theorems speaks of the design and not of the
+code. For a storage node of S3 they keep a small model beside the code and compare the two by tests <Cite id="s3" />. Our comparison of
+the code with its contracts (<See section="evaluation" />) is close to that, with the model being what the theorems are about.
+
+**Testing.** FoundationDB runs a whole cluster in a simulation that can repeat every failure <Cite id="foundationdb" />. SQLite's tests cover
+every branch of its core, and break its disk and its memory on purpose <Cite id="sqlite" />. Elle finds broken isolation by looking for circles in what
+clients have read and written <Cite id="elle" />. For the code as it is today, these are the standards that it has to be measured by.
+
+**Isolation.** Berenson and others described snapshot isolation and write skew <Cite id="berenson" />, and Adya gave isolation
+levels exact definitions that don't depend on locks <Cite id="adya" />. PostgreSQL gets from snapshots to SERIALIZABLE by watching for dangerous
+pairs of dependencies <Cite id="ssi" />.

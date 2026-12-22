@@ -1,0 +1,35 @@
+---
+// The parts of the engine, with their size as it is when the site is built.
+import { all, count, parts } from '../../lib/facts';
+import Figure from './Figure.astro';
+import { section } from './paper';
+
+const where: Record<string, string[]> = {
+  key: ['keys'],
+  mvcc: ['snapshots'],
+  lock: ['waiting'],
+  index: ['queries'],
+  wal: ['recovery'],
+  exec: ['queries'],
+  core: ['recovery', 'snapshots', 'queries', 'waiting'],
+};
+---
+<Figure id="parts" title="The engine in eight parts." class="sizes">
+  <table>
+    <thead>
+      <tr><th scope="col">Part</th><th scope="col" class="number">Lines of Rattle</th><th scope="col" class="number">Lines of statements and proofs</th><th scope="col">Sections</th></tr>
+    </thead>
+    <tbody>
+      {parts.map((it) => (
+        <tr>
+          <th scope="row"><code>{it.name}</code> {it.what}</th>
+          <td class="number">{count(it.rattle)}</td>
+          <td class="number">{count(it.proof)}</td>
+          <td>{(where[it.name] ?? []).map((id, i) => <>{i > 0 && ', '}<a href={`#${id}`}>{section(id).number}</a></>)}</td>
+        </tr>
+      ))}
+    </tbody>
+    <tfoot><tr><th scope="row">All</th><td class="number">{count(all.rattle)}</td><td class="number">{count(all.proof)}</td><td></td></tr></tfoot>
+  </table>
+  <Fragment slot="says">Counted from the source when this page was built, comments included. The tests aren’t in it.</Fragment>
+</Figure>

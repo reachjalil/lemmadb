@@ -1,0 +1,24 @@
+---
+import Figure from './Figure.astro';
+import { old } from '../../lib/results';
+import { box, section, theorems } from './paper';
+---
+<Figure id="theorems" title="What the checker has accepted." class="claims">
+  <table>
+    <thead><tr><th scope="col" colspan="2">Theorem</th><th scope="col">What it says</th><th scope="col" class="number">Section</th></tr></thead>
+    <tbody>
+      {theorems.map((it, i) => (
+        <tr>
+          <td><span class={box(it.names[0])} role="img" aria-label={box(it.names[0]) === 'box' ? 'Proved design' : 'Proved code'}></span></td>
+          <th scope="row"><a href={`#theorem-${it.id}`}>{i + 1}</a></th>
+          <td>{it.says}</td>
+          <td class="number"><a href={`#${it.section}`}>{section(it.section).number}</a></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <Fragment slot="says">
+    An open box is a proof about the design. A full one would be a proof about the code.
+    {old.has('theorems') && <>Some of the files have changed since the checker last read them all, as <a href="/proofs#checks">the list of checks</a> says.</>}
+  </Fragment>
+</Figure>

@@ -1,0 +1,31 @@
+---
+// One record of the log, field by field. The engine wrote these bytes while the site was built.
+import { readFile } from 'node:fs/promises';
+import { start } from '../../lib/engine';
+import Figure from './Figure.astro';
+
+const { commits, bytes } = (await start(await readFile('src/engine.wasm'))).accounts();
+const at = 2;
+const frame = bytes.slice(commits[at - 1].end, commits[at].end);
+const hex = (from: number, to: number) => frame.slice(from, to).map((byte) => byte.toString(16).padStart(2, '0')).join(' ');
+const number = (from: number, to: number) => frame.slice(from, to).reduce((sum, byte) => sum * 256 + byte, 0);
+const length = number(4, 8);
+if (length !== frame.length - 20 || number(8, 16) !== at + 1) throw new Error('The figure of a frame reads its fields wrongly');
+const fields = [
+  ['Mark', hex(0, 4), 'The letters LMW1. Every record begins with them.'],
+  ['Length', hex(4, 8), `The content has ${length} bytes.`],
+  ['Number', hex(8, 16), `This is record ${at + 1} of its log. The next one has to be ${at + 2}.`],
+  ['Checksum', hex(16, 20), 'CRC-32C of the length, the number and the content.'],
+  ['Content', hex(20, frame.length), 'What the transaction wrote: row 1 of table 0 is now Ada with 70, and row 2 is Bo with 30.'],
+];
+---
+<Figure id="frame" title="One commit in the log." class="frame">
+  <dl>
+    {fields.map(([name, data, says]) => (
+      <div><dt>{name}</dt><dd class="data">{data}</dd><dd>{says}</dd></div>
+    ))}
+  </dl>
+  <Fragment slot="says">
+    The {frame.length} bytes that the engine wrote when 30 moved from Ada to Bo, as in Figure 1 of the <a href="/">home page</a>.
+  </Fragment>
+</Figure>

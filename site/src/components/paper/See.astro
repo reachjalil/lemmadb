@@ -1,0 +1,16 @@
+---
+// “Section 5”, “Theorem 2”, “Figure 3” or “Table 1”, with a number that can't go wrong.
+import { exhibit, section, theorem } from './paper';
+interface Props {
+  section?: string;
+  theorem?: string;
+  exhibit?: string;
+}
+const it = Astro.props;
+const [href, text] = it.section
+  ? [`#${it.section}`, `Section ${section(it.section).number}`]
+  : it.theorem
+    ? [`#theorem-${it.theorem}`, `Theorem ${theorem(it.theorem).number}`]
+    : [`#${exhibit(it.exhibit!).anchor}`, exhibit(it.exhibit!).name];
+---
+<a class="see" href={href}>{text.replace(' ', '\u00a0')}</a>

@@ -1,0 +1,41 @@
+---
+// Write skew, as the engine lets it happen while the site is built. If it ever stopped allowing it, the build would stop too.
+import { readFile } from 'node:fs/promises';
+import { start } from '../../lib/engine';
+import Figure from './Figure.astro';
+
+const it = await start(await readFile('src/engine.wasm'));
+it.fresh();
+const setup = it.begin(false);
+const [ada, bo] = [it.insert(setup, 1), it.insert(setup, 1)];
+it.commit(setup);
+const [one, two] = [it.begin(true), it.begin(true)];
+const onCall = (xid: number) => it.read(xid, ada)! + it.read(xid, bo)!;
+const seen = [onCall(one), onCall(two)];
+const done = [it.update(one, ada, 0), it.update(two, bo, 0), it.commit(one), it.commit(two)];
+const left = onCall(it.begin(true));
+if (seen.join() !== '2,2' || done.includes(false) || left !== 0) throw new Error('The engine doesn’t do what the figure of write skew says');
+const steps = [
+  ['Ada', 'Reads who is on call: 2 people'],
+  ['Bo', 'Reads who is on call: 2 people'],
+  ['Ada', 'Takes herself off, as 1 is left'],
+  ['Bo', 'Takes himself off, as 1 is left'],
+  ['Ada', 'COMMIT succeeds'],
+  ['Bo', 'COMMIT succeeds'],
+];
+---
+<Figure id="skew" title="Write skew." class="skew">
+  <table>
+    <thead><tr><th scope="col">Ada’s transaction</th><th scope="col">Bo’s transaction</th></tr></thead>
+    <tbody>
+      {steps.map(([who, does]) => (
+        <tr><td>{who === 'Ada' && does}</td><td>{who === 'Bo' && does}</td></tr>
+      ))}
+    </tbody>
+    <tfoot><tr><td colspan="2">Now nobody is on call.</td></tr></tfoot>
+  </table>
+  <Fragment slot="says">
+    Ada and Bo are both on call, and one of them has to be. Each transaction checks that and takes one person off, under REPEATABLE READ.
+    Run one after the other, in either order, the second would have seen that only one was left. The engine ran this while the page was built.
+  </Fragment>
+</Figure>

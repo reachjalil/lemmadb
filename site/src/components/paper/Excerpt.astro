@@ -1,0 +1,12 @@
+---
+// A piece of the source as it stands in the repository, with a link to its line.
+import { link, plain, type Piece } from './paper';
+interface Props {
+  it: Piece;
+}
+const { it } = Astro.props;
+---
+<div class="excerpt">
+  <pre><code set:html={plain(it.text)} /></pre>
+  <p><a href={link(it.path, it.line)}>{it.path.replace('engine/', '')}, line {it.line}</a></p>
+</div>
