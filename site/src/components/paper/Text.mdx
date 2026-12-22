@@ -554,7 +554,8 @@ in a browser, where addresses have 32 bits. The code is tested in five ways.
 - **Against PostgreSQL 18.** Both get the same random work, with several transactions at once at both isolation levels, and have to give the same rows, the same conflicts and the same waits. Twice in each history PostgreSQL is stopped without warning, and the engine loses all but its log.
 
 The Rust around the engine has tests of its own. The same scripts of SQL go to LemmaDB and to PostgreSQL 18, and `psql` has to show
-the same for both. What LemmaDB does otherwise on purpose is in one more script, with the answers of each. Most tests of the protocol
+the same for both. What LemmaDB does otherwise on purpose is in one more script, with the answers of each. Random statements go to
+both as well, from one session or from two or three that get in each other's way, deadlocks included. Most tests of the protocol
 have to pass with PostgreSQL in LemmaDB's place as well, and the others are about what LemmaDB leaves out or limits. And files are cut,
 damaged and left behind by a program that was killed (<See section="recovery" />).
 
