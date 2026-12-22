@@ -1,7 +1,8 @@
 ---
 import Page from '../../layouts/Page.astro';
-const notes = Object.values(import.meta.glob('./*.mdx', { eager: true }))
-  .map((it: any) => ({ url: it.url, ...it.frontmatter }))
+// Astro's own `url` of a note is wrong if a folder above the repository is called pages.
+const notes = Object.entries(import.meta.glob('./*.mdx', { eager: true }))
+  .map(([file, it]: [string, any]) => ({ url: `/notes/${file.slice(2, -4)}`, ...it.frontmatter }))
   .sort((a, b) => a.order - b.order);
 ---
 <Page title="Notes" description="How LemmaDB is made, and what it might be good for.">
