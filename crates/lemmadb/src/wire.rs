@@ -25,6 +25,7 @@ const CLIENTS: usize = 100;
 const KEPT: usize = 1000;
 /// The largest message. One commit can't write more than this either.
 const LARGEST: usize = 64 << 20;
+/// The largest row of an answer, as in PostgreSQL
 const LARGEST_ROW: usize = 1 << 30;
 /// The largest first message, as in PostgreSQL
 const LARGEST_FIRST: usize = 10_000;
@@ -297,8 +298,7 @@ impl Client {
                 out.extend(bytes.unwrap_or_default());
             }
         });
-        // PostgreSQL's limit, which also keeps every length within the protocol's 32 bits. The statement may have
-        // committed by now, so the connection ends, and no error says that nothing was done.
+        // The statement may have committed by now. So the connection ends, and no error says that nothing was done.
         if self.out.len() - start > LARGEST_ROW {
             self.out.truncate(start);
             let text = "string buffer exceeds maximum allowed length (1073741823 bytes)";
