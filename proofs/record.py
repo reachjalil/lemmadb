@@ -171,7 +171,9 @@ def tests(out, _):
 
 
 def scripts(out, _):
-    return {"scripts": number(r"^all (\d+) scripts give the same", out)}
+    """differences.sql isn't counted. It has what LemmaDB does otherwise on purpose, beside PostgreSQL's answers."""
+    find(r"^all \d+ scripts give the same", out)
+    return {"scripts": len(find(r"^same +(?!differences$)(\w+)$", out))}
 
 
 def random_sql(out, _):
