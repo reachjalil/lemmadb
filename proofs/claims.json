@@ -745,8 +745,8 @@
       "id": "sql-limits",
       "area": "sql",
       "label": "tested",
-      "says": "A transaction that writes more than 64 MiB, an expression that makes a longer text than that, a join or a generate_series that gives more than ten million rows, or a join that would look at more than a billion pairs is refused, and leaves nothing behind.",
-      "means": "With PostgreSQL's code for an exceeded limit, and words of our own; a statement below these limits can still take much memory, and keep the other sessions waiting for as long as it runs.",
+      "says": "A statement that goes beyond one of these four limits is refused, and leaves nothing behind.",
+      "means": "They are 64 MiB for what a transaction writes and for a text that an expression makes, ten million rows for what a join or a generate_series gives, and a billion pairs of rows for what a join looks at. The error has PostgreSQL's code for an exceeded limit, and words of our own. Below these limits a statement can still take much memory, and keep the other sessions waiting for as long as it runs.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs", "crates/lemmadb/tests/sql.rs"]
     },
