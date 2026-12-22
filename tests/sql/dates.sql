@@ -23,10 +23,7 @@ SELECT '2024-01-01 12:00:00+05'::timestamp, '2024-01-01 12:00:00+05'::timestampt
 SELECT '2000-02-29'::date, '2024-02-29'::date;
 SELECT '1900-02-29'::date;
 SELECT '2024-02-30'::date;
-SELECT '2024-13-01'::date;
 SELECT '2024-01-01 25:00:00'::timestamp;
-SELECT 'someday'::date;
-SELECT ''::date;
 
 -- Days are counted, so whole numbers can be added and two dates subtracted.
 SELECT '2024-02-28'::date + 2, '2024-03-01'::date - 1, '2024-03-01'::date - '2023-03-01'::date;

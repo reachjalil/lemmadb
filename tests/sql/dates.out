@@ -77,22 +77,9 @@ SELECT '2024-02-30'::date;
 ERROR:  22008: date/time field value out of range: "2024-02-30"
 LINE 1: SELECT '2024-02-30'::date;
                ^
-SELECT '2024-13-01'::date;
-ERROR:  22008: date/time field value out of range: "2024-13-01"
-LINE 1: SELECT '2024-13-01'::date;
-               ^
-HINT:  Perhaps you need a different "DateStyle" setting.
 SELECT '2024-01-01 25:00:00'::timestamp;
 ERROR:  22008: date/time field value out of range: "2024-01-01 25:00:00"
 LINE 1: SELECT '2024-01-01 25:00:00'::timestamp;
-               ^
-SELECT 'someday'::date;
-ERROR:  22007: invalid input syntax for type date: "someday"
-LINE 1: SELECT 'someday'::date;
-               ^
-SELECT ''::date;
-ERROR:  22007: invalid input syntax for type date: ""
-LINE 1: SELECT ''::date;
                ^
 -- Days are counted, so whole numbers can be added and two dates subtracted.
 SELECT '2024-02-28'::date + 2, '2024-03-01'::date - 1, '2024-03-01'::date - '2023-03-01'::date;

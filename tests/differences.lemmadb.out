@@ -1,32 +1,47 @@
 -- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
--- There is no numeric. A literal with a point is a double, so it is only as exact as one.
+-- What LemmaDB doesn't have at all is not here. It says so by name, with the code 0A000.
+-- There is no numeric. PostgreSQL gives that type to a number with a point, so LemmaDB refuses such a number
+-- where nothing else says what it is, and doesn't read it as a double, which would be nearly right.
 SELECT 0.1 + 0.2;
 ERROR:  0A000: the type numeric is not supported by LemmaDB yet
 LINE 1: SELECT 0.1 + 0.2;
-               ^
-HINT:  A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.
-SELECT 1.10;
-ERROR:  0A000: the type numeric is not supported by LemmaDB yet
-LINE 1: SELECT 1.10;
                ^
 HINT:  A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.
 SELECT 1::numeric;
 ERROR:  0A000: the type numeric is not supported by LemmaDB yet
 LINE 1: SELECT 1::numeric;
                   ^
--- So a sum or an average that PostgreSQL gives as numeric has another type here. The sum of bigints is a bigint,
--- which can overflow, and the average of integers is a double.
+SELECT 1.5::float8, 1.5 * 2::float8;
+ float8 | ?column? 
+--------+----------
+    1.5 |        3
+(1 row)
+
+-- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it is a bigint, which
+-- can be too small for it.
 CREATE TABLE much (small int, large bigint);
 INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
-SELECT sum(large) FROM much;
-ERROR:  22003: bigint out of range
 SELECT avg(small) FROM much;
 ERROR:  0A000: avg(integer), which is a numeric in PostgreSQL, is not supported by LemmaDB yet
 LINE 1: SELECT avg(small) FROM much;
                ^
 HINT:  Write avg(x::float8) for a double precision.
--- SERIALIZABLE is refused. The engine lets two transactions each read what the other one writes, so it can't
--- keep that promise. PostgreSQL would.
+SELECT avg(small::float8) FROM much;
+ avg 
+-----
+ 1.5
+(1 row)
+
+SELECT sum(large) FROM much WHERE small = 1;
+         sum         
+---------------------
+ 9223372036854775807
+(1 row)
+
+SELECT sum(large) FROM much;
+ERROR:  22003: bigint out of range
+-- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
+-- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 ERROR:  0A000: SERIALIZABLE is not supported by LemmaDB yet
 LINE 1: BEGIN ISOLATION LEVEL SERIALIZABLE;
@@ -35,3 +50,32 @@ DETAIL:  The engine compares what transactions write and not what they read, so 
 HINT:  Use REPEATABLE READ.
 ROLLBACK;
 WARNING:  25P01: there is no transaction in progress
+-- Dates are read in one form only, so the hint is another one.
+SELECT '2024-13-01'::date;
+ERROR:  22008: date/time field value out of range: "2024-13-01"
+LINE 1: SELECT '2024-13-01'::date;
+               ^
+SELECT 'someday'::date;
+ERROR:  22007: invalid input syntax for type date: "someday"
+LINE 1: SELECT 'someday'::date;
+               ^
+HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
+SELECT 'January 8, 1999'::date;
+ERROR:  22007: invalid input syntax for type date: "January 8, 1999"
+LINE 1: SELECT 'January 8, 1999'::date;
+               ^
+HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
+-- An index can't be dropped inside of a transaction.
+CREATE INDEX much_small ON much (small);
+BEGIN;
+DROP INDEX much_small;
+ERROR:  25001: DROP INDEX cannot run inside a transaction block
+ROLLBACK;
+-- EXPLAIN says how a query is done, without guesses of what it costs.
+EXPLAIN SELECT * FROM much WHERE small = 1;
+             QUERY PLAN              
+-------------------------------------
+ Index Scan using much_small on much
+   Index Cond: (small = 1)
+(2 rows)
+

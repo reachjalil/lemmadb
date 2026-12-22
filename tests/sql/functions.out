@@ -1,0 +1,266 @@
+-- Functions: what they give at the edges, and what they refuse.
+-- Text is counted in characters, from 1. A start before the text takes from the length.
+SELECT substr('héllo', 2, 3), substr('hello', 4), substr('hello', 4, 10), substr('hello', 9), substr('hello', 2, 0);
+ substr | substr | substr | substr | substr 
+--------+--------+--------+--------+--------
+ éll    | lo     | lo     |        | 
+(1 row)
+
+SELECT substr('hello', 0, 3), substr('hello', -1, 4), substr('hello', -5, 2), substring('hello', 2, 2);
+ substr | substr | substr | substring 
+--------+--------+--------+-----------
+ he     | he     |        | el
+(1 row)
+
+SELECT substr('hello', 2, -1);
+ERROR:  22011: negative substring length not allowed
+SELECT left('héllo', 2), left('hello', -2), left('hello', 99), right('héllo', 4), right('hello', -2), right('hello', -99);
+ left | left | left  | right | right | right 
+------+------+-------+-------+-------+-------
+ hé   | hel  | hello | éllo  | llo   | 
+(1 row)
+
+SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('日本語', '語');
+ strpos | strpos | strpos | strpos 
+--------+--------+--------+--------
+      3 |      0 |      1 |      3
+(1 row)
+
+SELECT length('日本'), char_length('日本'), octet_length('日本'), length('\x00ff'::bytea), octet_length('\x00ff'::bytea);
+ length | char_length | octet_length | length | octet_length 
+--------+-------------+--------------+--------+--------------
+      2 |           2 |            6 |      2 |            2
+(1 row)
+
+-- All occurrences are replaced, from the left, and none of an empty text.
+SELECT replace('banana', 'an', 'AN'), replace('aaa', 'aa', 'b'), replace('abc', '', 'x'), replace('abc', 'b', '');
+ replace | replace | replace | replace 
+---------+---------+---------+---------
+ bANANa  | ba      | abc     | ac
+(1 row)
+
+-- Without a second argument they take spaces away, and otherwise each character that is in it.
+SELECT '[' || btrim('  a b ') || ']', '[' || ltrim('  a b ') || ']', '[' || rtrim('  a b ') || ']';
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ [a b]    | [a b ]   | [  a b]
+(1 row)
+
+SELECT btrim('xyabcxyz', 'zyx'), ltrim('aabb', 'a'), rtrim('aabb', 'b'), btrim('abc', ''), btrim('ääbä', 'ä');
+ btrim | ltrim | rtrim | btrim | btrim 
+-------+-------+-------+-------+-------
+ abc   | bb    | aa    | abc   | b
+(1 row)
+
+-- concat leaves a NULL out, and everything else gives NULL for one.
+SELECT concat('a', NULL, 1, true, '2024-02-29'::date), concat(NULL), concat(NULL) IS NULL;
+    concat     | concat | ?column? 
+---------------+--------+----------
+ a1t2024-02-29 |        | f
+(1 row)
+
+SELECT upper(NULL), length(NULL), replace('a', NULL, 'b'), substr('a', NULL), left(NULL, 1), abs(NULL::int), mod(1, NULL);
+ upper | length | replace | substr | left | abs | mod 
+-------+--------+---------+--------+------+-----+-----
+       |        |         |        |      |     |    
+(1 row)
+
+-- Halves go to the even neighbour.
+SELECT round(0.5::float8), round(1.5::float8), round(2.5::float8), round(-1.5::float8), round('NaN'::float8);
+ round | round | round | round | round 
+-------+-------+-------+-------+-------
+     0 |     2 |     2 |    -2 |   NaN
+(1 row)
+
+SELECT floor(-1.5::float8), ceil(-1.5::float8), ceiling(1.2::float8), floor('-Infinity'::float8), abs(-2.5::float8);
+ floor | ceil | ceiling |   floor   | abs 
+-------+------+---------+-----------+-----
+    -2 |   -1 |       2 | -Infinity | 2.5
+(1 row)
+
+SELECT sqrt(2::float8), power(2, 10::float8), pow(2::float8, -1), power(0::float8, 0), power(1, 'NaN'::float8);
+        sqrt        | power | pow | power | power 
+--------------------+-------+-----+-------+-------
+ 1.4142135623730951 |  1024 | 0.5 |     1 |     1
+(1 row)
+
+SELECT sqrt(-1::float8);
+ERROR:  2201F: cannot take square root of a negative number
+SELECT power(0::float8, -1);
+ERROR:  2201F: zero raised to a negative power is undefined
+SELECT power(-8::float8, 0.5::float8);
+ERROR:  2201F: a negative number raised to a non-integer power yields a complex result
+SELECT power(10::float8, 400);
+ERROR:  22003: value out of range: overflow
+SELECT mod(7, 3), mod(-7, 3), mod(7, -3), mod(7::smallint, 4::smallint), mod(7::bigint, 4);
+ mod | mod | mod | mod | mod 
+-----+-----+-----+-----+-----
+   1 |  -1 |   1 |   3 |   3
+(1 row)
+
+SELECT mod(5, 0);
+ERROR:  22012: division by zero
+SELECT abs(-7), abs(-7::smallint), abs((-9223372036854775807)::bigint);
+ abs | abs |         abs         
+-----+-----+---------------------
+   7 |   7 | 9223372036854775807
+(1 row)
+
+SELECT abs((-32768)::smallint);
+ERROR:  22003: smallint out of range
+-- The type of what a function gives follows from its arguments.
+SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |        pg_typeof         
+-----------+-----------+-----------+-----------+-----------+--------------------------
+ integer   | bigint    | unknown   | unknown   | boolean   | timestamp with time zone
+(1 row)
+
+SELECT pg_typeof(abs(1::smallint)), pg_typeof(1::smallint + 1), pg_typeof(1 + 1::bigint), pg_typeof(2 * 1::float8);
+ pg_typeof | pg_typeof | pg_typeof |    pg_typeof     
+-----------+-----------+-----------+------------------
+ smallint  | integer   | bigint    | double precision
+(1 row)
+
+SELECT pg_typeof(length('a')), pg_typeof('a'::varchar(3)), pg_typeof('a'::varchar(3) || 'b'), pg_typeof(concat(1, 2));
+ pg_typeof |     pg_typeof     | pg_typeof | pg_typeof 
+-----------+-------------------+-----------+-----------
+ integer   | character varying | text      | text
+(1 row)
+
+SELECT current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
+ ?column? | ?column? 
+----------+----------
+ f        | t
+(1 row)
+
+-- For these there is no such function, or more than one.
+SELECT nothing(1);
+ERROR:  42883: function nothing(integer) does not exist
+LINE 1: SELECT nothing(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT length(5);
+ERROR:  42883: function length(integer) does not exist
+LINE 1: SELECT length(5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT upper();
+ERROR:  42883: function upper() does not exist
+LINE 1: SELECT upper();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT upper('a', 'b');
+ERROR:  42883: function upper(unknown, unknown) does not exist
+LINE 1: SELECT upper('a', 'b');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT substr('hello', 'a');
+ERROR:  22P02: invalid input syntax for type integer: "a"
+LINE 1: SELECT substr('hello', 'a');
+                               ^
+SELECT abs('a'::text);
+ERROR:  42883: function abs(text) does not exist
+LINE 1: SELECT abs('a'::text);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- Over many rows
+CREATE TABLE vote (id int, says bool, why text);
+INSERT INTO vote VALUES (1, true, 'a'), (2, true, 'b'), (3, NULL, NULL), (4, false, 'c');
+SELECT bool_and(says), bool_or(says), every(says) FROM vote;
+ bool_and | bool_or | every 
+----------+---------+-------
+ f        | t       | f
+(1 row)
+
+SELECT bool_and(says), bool_or(says) FROM vote WHERE id < 4;
+ bool_and | bool_or 
+----------+---------
+ t        | t
+(1 row)
+
+SELECT bool_and(says), bool_or(says), string_agg(why, ',') FROM vote WHERE id = 3;
+ bool_and | bool_or | string_agg 
+----------+---------+------------
+          |         | 
+(1 row)
+
+SELECT string_agg(why, ', ') FROM vote;
+ string_agg 
+------------
+ a, b, c
+(1 row)
+
+SELECT string_agg(why, '') FROM vote WHERE id < 3;
+ string_agg 
+------------
+ ab
+(1 row)
+
+SELECT string_agg(why, NULL) FROM vote;
+ string_agg 
+------------
+ abc
+(1 row)
+
+SELECT string_agg(id, ',') FROM vote;
+ERROR:  42883: function string_agg(integer, unknown) does not exist
+LINE 1: SELECT string_agg(id, ',') FROM vote;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT bool_and(id) FROM vote;
+ERROR:  42883: function bool_and(integer) does not exist
+LINE 1: SELECT bool_and(id) FROM vote;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT upper(string_agg(why, '-')) FROM vote HAVING count(*) > 3;
+ upper 
+-------
+ A-B-C
+(1 row)
+
+-- In FROM, a function can give rows.
+SELECT * FROM generate_series(1, 3);
+ generate_series 
+-----------------
+               1
+               2
+               3
+(3 rows)
+
+SELECT n, n * n AS square FROM generate_series(5, 1, -2) AS n;
+ n | square 
+---+--------
+ 5 |     25
+ 3 |      9
+ 1 |      1
+(3 rows)
+
+SELECT * FROM generate_series(3, 1);
+ generate_series 
+-----------------
+(0 rows)
+
+SELECT s FROM generate_series(1, 3) AS s WHERE s <> 2;
+ s 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT * FROM generate_series(1, 3, 0);
+ERROR:  22023: step size cannot equal zero
+SELECT * FROM generate_series(9223372036854775806, 9223372036854775807);
+   generate_series   
+---------------------
+ 9223372036854775806
+ 9223372036854775807
+(2 rows)
+
+SELECT v.id, n FROM vote v JOIN generate_series(1, 2) AS n ON n <= v.id AND v.id < 3 ORDER BY v.id, n;
+ id | n 
+----+---
+  1 | 1
+  2 | 1
+  2 | 2
+(3 rows)
+
