@@ -1,0 +1,24 @@
+{
+  "check": "faults",
+  "asks": "Do the tests notice each bug that was planted in the code?",
+  "command": "python3 engine/tools/faults.py lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
+  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
+  "date": "2026-12-22T18:28:57Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "versions": {
+    "rustc": "1.94.1",
+    "python": "3.15.2"
+  },
+  "counts": {
+    "planted": 180,
+    "caught": 180,
+    "caught by a crash": 0,
+    "caught by a test that never ends": 0
+  },
+  "seconds": 660.0,
+  "outcome": "passed",
+  "reads": {
+    "files": 29,
+    "sha256": "936698b5be43bd51decb59ae2bb01d968c21d0bb084a79c06a081b15a6e6c14a"
+  }
+}
