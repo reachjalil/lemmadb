@@ -53,13 +53,15 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    deallocate|declare|discard|do|execute|fetch|grant|listen|load|lock|merge|move|notify|prepare|reassign|refresh|\
-    reindex|release|revoke|savepoint|table|truncate|unlisten|values|with";
+    deallocate|declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
+    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|values|with";
 
 /// Behind CREATE and DROP
-const OBJECTS: &str = "aggregate|cast|collation|conversion|database|domain|event trigger|extension|foreign|function|\
-    group|language|materialized view|operator|or replace|owned|policy|procedure|publication|role|rule|schema|\
-    sequence|server|statistics|subscription|temp|temporary|text search|trigger|type|unlogged|user|view";
+const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
+    default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
+    local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
+    publication|recursive view|role|routine|rule|schema|sequence|server|statistics|subscription|temp|temporary|\
+    text search|transform|trigger|trusted|type|unlogged|user|view";
 
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key share|\
@@ -75,8 +77,12 @@ const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extra
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "bit|bpchar|char|character|cidr|dec|decimal|float4|inet|interval|json|jsonb|macaddr|money|name|\
-    national|nchar|numeric|oid|point|real|regclass|time|timetz|tsquery|tsvector|varbit|xml";
+const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|dec|decimal|\
+    float4|inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
+    macaddr|macaddr8|money|name|national|nchar|nummultirange|numeric|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
+    point|polygon|real|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
+    regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
+    tsvector|txid_snapshot|varbit|xid|xid8|xml";
 
 /// A label can't be one of these words without AS, since the query could go on with them.
 const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|for|from|grant|group|having|hour|\
@@ -542,7 +548,9 @@ impl Parser<'_> {
     fn create_table(&mut self) -> Parsed<CreateTable> {
         let if_not_exists = self.eat("if not exists");
         let name = self.table()?;
-        self.without("as")?;
+        if self.is("as") {
+            return self.refuse("CREATE TABLE AS");
+        }
         if self.is("( )") {
             return self.refuse("a table without columns");
         }
@@ -744,7 +752,9 @@ impl Parser<'_> {
         let ends = self.at_end() || self.is(";|)|from|where|group|having|order|limit|offset|fetch");
         let none = !distinct && !self.eat("all") && ends;
         let items = if none { Vec::new() } else { self.list(Self::item)? };
-        self.without("into")?;
+        if self.is("into") {
+            return self.refuse("SELECT INTO");
+        }
         let from = if self.eat("from") { self.from()? } else { Vec::new() };
         let filter = self.optional("where")?;
         let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
