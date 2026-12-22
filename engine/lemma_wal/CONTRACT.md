@@ -35,6 +35,9 @@ after good frames never lose one, and the frames of the answer are the bytes tha
   does that, and neither does any change to the header that keeps the length: there are
   theorems about both. A changed length moves the end of the frame, and the checksum could
   match there by chance, about once in 4 billion.
+- If the log ends inside a frame, the length shows that bytes are missing. If something else
+  stands behind the cut, such as the zeros of a file that has room for more, only the
+  checksum can show it.
 - CRC-32C isn't cryptographic. Anyone who can write the log can forge a frame.
 - A log that ends early at the end of a frame looks complete. Recovery can't tell
   that later frames were lost.
