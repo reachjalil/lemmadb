@@ -3,8 +3,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use
-    Fits, HEADER, MAX_PAYLOAD, frame, frames, inside, recover as recovered_frames
-from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, frames-append, inside_is, recover_finds, round_trip, torn
+    Ends, Fits, HEADER, MAX_PAYLOAD, frame, frames, inside, recover as recovered_frames
+from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, fits-append, frames-append, inside_is, recover_finds, round_trip, torn
 from Rattle.lemma_core.specs.Engine use LAST, append, fresh, recover, replay, with_tables
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Numbers, Plain, all_applied
@@ -142,6 +142,16 @@ recover_log ps db before =
 
 pub recover_again : (bytes : List ℕ) → recover (recover bytes).0.log ≡ recover bytes
 recover_again bytes = recover_log (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1
+
+-- What stands behind the log changes nothing, unless it begins with a good frame.
+pub recover_behind : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (rest : List ℕ) → Ends (suc (length ps)) rest
+    → recover (db.log ++ rest) ≡ (db, length db.log)
+recover_behind ps db before rest ends =
+    let holds = kept ps db before in
+    let back : replay (recovered_frames (db.log ++ rest)).0 fresh ≡ db =
+      ap (λ log. replay (recovered_frames (log ++ rest)).0 fresh) holds.log
+      ∙ ap (λ found. replay found.0 fresh) (bad_tail ps rest holds.fits ends) ∙ replays ps db before in
+    ap (λ db. (db, length db.log)) back
 
 -- A replayed log cut at any byte gives back its whole frames.
 pub recover_cut : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (n : ℕ)

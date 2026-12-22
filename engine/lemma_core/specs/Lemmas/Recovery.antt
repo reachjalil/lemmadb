@@ -4,22 +4,22 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use state
-from Rattle.lemma_wal.specs use HEADER, frame, frames, inside, recover as recovered_frames
+from Rattle.lemma_wal.specs use Ends, HEADER, frame, frames, inside, recover as recovered_frames
 from Rattle.lemma_wal.specs.Lemmas.Framing use length-frame
-from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, inside_is, torn
+from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, inside_is, torn, zeros_end
 from Rattle.lemma_core.specs.Engine use commit, empty, fresh, recover, replay
 from Rattle.lemma_core.specs.Lemmas.Isolation use Call, Calls, and_call, nothing as no_call
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use After, Grew, Truth, by_call, by_one, commit_after, reach_good, reach_truth, still
 from Rattle.lemma_core.specs.Lemmas.RecoveryViews use same_view
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use shown
-from Rattle.lemma_core.specs.Lemmas.Replay use Kept, Replayed, Room, kept, more, nothing, one_more, recover_cut, recover_log, replays, with_frame
+from Rattle.lemma_core.specs.Lemmas.Replay use Kept, Replayed, Room, kept, more, nothing, one_more, recover_behind, recover_cut, recover_log, replays, with_frame
 from Rattle.lemma_core.specs.Table use apply_all
 from Rattle.lemma_core.specs.Lemmas.Running use recovers_running, Running
 from Rattle.lemma_core.specs.Sound use Fits, Reach, commits, committed, recovers, start
 from Rattle.lemma_core.types use Db
 from native.Bool use leb, leb-eq-true_iff
-from native.List use length, length-append, take, take-append, take-nil, take_left, take_of_length-le
+from native.List use length, length-append, replicate, take, take-append, take-nil, take_left, take_of_length-le
 from std.Bool use cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
@@ -55,6 +55,18 @@ mod _ (db : Db) (reach : Reach db) where
   -- Its log is what it was, too, so nothing is lost for the next time.
   pub same_log : (recover db.log).0.log ≡ db.log
   same_log = ap (λ (it : Db × ℕ). it.0.log) recover_is_copy ∙ mirror.log_is
+
+  -- Whatever stands behind the log, such as part of a commit or damage, changes nothing, unless it begins with a
+  -- frame whose number and checksum are right.
+  pub behind : (rest : List ℕ) → Ends (suc db.frames) rest → recover (db.log ++ rest) ≡ recover db.log
+  behind rest ends = ap (λ log. recover (log ++ rest)) (sym mirror.log_is)
+      ∙ recover_behind mirror.payloads mirror.copy mirror.replayed rest
+          (subst (λ n. Ends (suc n) rest) (sym mirror.frames_is ∙ copy_holds.count) ends)
+      ∙ ap (λ log. (mirror.copy, length log)) mirror.log_is ∙ sym recover_is_copy
+
+  -- Zeros behind the log are room for the next commits, and never one of them.
+  pub zeros_behind : (n : ℕ) → recover (db.log ++ replicate n 0) ≡ recover db.log
+  zeros_behind n = behind (replicate n 0) (zeros_end (suc db.frames) n)
 
   -- ---- 2. A log that ends in part of a frame
 

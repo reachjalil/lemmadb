@@ -11,7 +11,7 @@ from Rattle.lemma_wal.specs.Lemmas.Framing use
     next_gives, one_frame, other_lsn, split
 from native.Bool use leb, leb-eq-true_iff
 from native.List use
-    drop, drop-drop, length, length-append, length-drop, length-take, take, take-append,
+    drop, drop-drop, length, length-append, length-drop, length-take, replicate, take, take-append,
     take-append-drop, take_left, take_of_length-le
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
@@ -175,6 +175,12 @@ pub wrong_lsn : (lsn other : ℕ) (payload more : List ℕ) → lsn < 2 ^ 64 →
     → Ends lsn (frame other payload ++ more)
 wrong_lsn lsn other payload more small_lsn small_other differ q later _ is =
     differ (sym (other_lsn other lsn payload q more later small_other small_lsn is))
+
+-- Zeros stop recovery too. The magic number shows it, so this needs no checksum.
+pub zeros_end : (lsn n : ℕ) → Ends lsn (replicate n 0)
+unfolding replicate
+zeros_end lsn zero payload more small is = empty_ends lsn [] omega payload more small is
+zeros_end lsn (suc n) payload more _ is = absurd (grind only is)
 
 -- ---- Torn writes: a log cut at any byte
 --
