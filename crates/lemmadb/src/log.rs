@@ -42,8 +42,11 @@ pub trait Log: Send {
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
 pub struct Folder {
+    /// From the root on, so that it stays the same folder if the program moves to another one
     path: PathBuf,
     file: File,
+    /// How many bytes of the log are durable
+    len: u64,
     // The lock ends when this file is closed.
     _lock: File,
 }
@@ -51,49 +54,69 @@ pub struct Folder {
 impl Folder {
     /// Opens the folder, and makes it if it isn't there. A second program gets `WouldBlock`.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Folder> {
-        let path = path.as_ref().to_path_buf();
-        fs::create_dir_all(&path)?;
-        let lock = OpenOptions::new().write(true).create(true).truncate(false).open(path.join("lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(ErrorKind::WouldBlock, "another program has this database open"));
-            }
-            Err(TryLockError::Error(error)) => return Err(error),
+        if !cfg!(unix) {
+            // On Windows a program can't flush a folder, so a new name in one could be lost.
+            let why = "LemmaDB keeps a database in a folder on Linux, macOS and other Unix systems only";
+            return Err(io::Error::new(ErrorKind::Unsupported, why));
         }
-        match fs::remove_file(path.join("log.new")) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        make(path.as_ref())?;
+        let path = path.as_ref().canonicalize()?;
+        let lock = open(&path.join("lock"))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => {
+                io::Error::new(ErrorKind::WouldBlock, format!("the database in {} is already open", path.display()))
+            }
+            TryLockError::Error(error) => about(&path)(error),
+        })?;
+        let draft = path.join("log.new");
+        match fs::remove_file(&draft) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(about(&draft)(error)),
             _ => {}
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.join("log"))?;
-        let folder = Folder { path, file, _lock: lock };
-        folder.flush_names()?;
-        Ok(folder)
+        let file = open(&path.join("log"))?;
+        flush(&path)?;
+        Ok(Folder { path, len: file.metadata()?.len(), file, _lock: lock })
     }
+}
 
-    /// Makes new names in the folder last, and the folder's own name in its parent.
-    fn flush_names(&self) -> io::Result<()> {
-        File::open(&self.path)?.sync_all()?;
-        match self.path.canonicalize()?.parent() {
-            Some(parent) => File::open(parent)?.sync_all(),
-            None => Ok(()),
+/// Puts the path in front of an error, since the system's text leaves it out.
+fn about(path: &Path) -> impl FnOnce(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(about(path))
+}
+
+/// Writes a file that wasn't there and flushes it, or leaves none.
+fn create(path: &Path, bytes: &[u8]) -> io::Result<File> {
+    let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path).map_err(about(path))?;
+    match file.write_all(bytes).and_then(|()| file.sync_all()) {
+        Ok(()) => Ok(file),
+        Err(error) => {
+            let _ = fs::remove_file(path);
+            Err(about(path)(error))
         }
     }
+}
 
-    fn keep(&self, rest: &[u8]) -> io::Result<()> {
-        for n in 1u64.. {
-            match OpenOptions::new().write(true).create_new(true).open(self.path.join(format!("log.cut-{n}"))) {
-                Ok(mut file) => {
-                    file.write_all(rest)?;
-                    file.sync_all()?;
-                    return self.flush_names();
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
+/// Makes the names in a folder durable, which the flush of a file doesn't do.
+fn flush(folder: &Path) -> io::Result<()> {
+    File::open(folder).and_then(|it| it.sync_all()).map_err(about(folder))
+}
+
+/// Makes a folder and the missing ones above it. Each has a durable name before anything is in it.
+fn make(folder: &Path) -> io::Result<()> {
+    if !folder.is_dir() {
+        if let Some(above) = folder.parent().filter(|it| !it.as_os_str().is_empty()) {
+            make(above)?;
         }
-        unreachable!("a folder can't hold 2^64 files")
+        match fs::create_dir(folder) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(about(folder)(error)),
+            _ => {}
+        }
     }
+    folder.canonicalize().map_err(about(folder))?.parent().map_or(Ok(()), flush)
 }
 
 impl Log for Folder {
@@ -106,27 +129,38 @@ impl Log for Folder {
 
     fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
         if !rest.is_empty() {
-            self.keep(rest)?;
+            let mut names = (1u64..).map(|n| self.path.join(format!("log.cut-{n}")));
+            create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), rest)?;
+            flush(&self.path)?;
             self.file.set_len(good)?;
         }
         self.file.seek(SeekFrom::Start(good))?;
-        self.file.sync_all()
+        self.file.sync_all()?;
+        self.len = good;
+        Ok(())
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)?;
         // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
-        self.file.sync_data()
+        let done = self.file.write_all(bytes).and_then(|()| self.file.sync_data());
+        if done.is_err() {
+            // The system can go on showing bytes that the disk never got, and say nothing at the next
+            // flush. So they go, before a new start takes them for stored. If this fails too, it changes nothing.
+            let _ = self.file.set_len(self.len);
+            return done;
+        }
+        self.len += bytes.len() as u64;
+        Ok(())
     }
 
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         let draft = self.path.join("log.new");
-        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&draft)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&draft, self.path.join("log"))?;
+        let file = create(&draft, bytes)?;
+        fs::rename(&draft, self.path.join("log")).map_err(about(&draft))?;
         self.file = file;
-        self.flush_names()
+        self.len = bytes.len() as u64;
+        // Until this is done, a power cut can bring the old log back.
+        flush(&self.path)
     }
 }
 
@@ -149,5 +183,116 @@ impl Log for Memory {
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.0 = bytes.to_vec();
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A folder for one test, which is gone after it
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(test: &str) -> Place {
+            let path = std::env::temp_dir().join(format!("lemmadb-{}-{test}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Place(path)
+        }
+
+        /// Opens the folder as the database does, with this many good bytes, and gives all that it had.
+        fn open(&self, good: usize) -> (Folder, Vec<u8>) {
+            let mut folder = Folder::open(&self.0).unwrap();
+            let bytes = folder.read().unwrap();
+            folder.cut(good as u64, &bytes[good..]).unwrap();
+            (folder, bytes)
+        }
+
+        fn has(&self, name: &str) -> Option<Vec<u8>> {
+            fs::read(self.0.join(name)).ok()
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn one_program_at_a_time_has_a_folder() {
+        let place = Place::new("lock");
+        let (mut first, _) = place.open(0);
+        first.append(b"one").unwrap();
+        fs::write(place.0.join("log.new"), "the first program may be writing this").unwrap();
+        let error = Folder::open(&place.0).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        assert!(place.has("log.new").is_some(), "the second one touched what isn't its own");
+        first.append(b"two").unwrap();
+        drop(first);
+        assert_eq!(place.open(6).1, b"onetwo");
+        assert_eq!(place.has("log.new"), None);
+    }
+
+    #[test]
+    fn what_is_cut_off_is_kept() {
+        let place = Place::new("cut");
+        place.open(0).0.append(b"good, bad").unwrap();
+        place.open(4).0.append(b" and new").unwrap();
+        assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
+        place.open(8);
+        assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
+        assert_eq!(place.has("log.cut-2").unwrap(), b" new");
+        assert_eq!(place.open(8).1, b"good and");
+        assert_eq!(place.has("log.cut-3"), None);
+    }
+
+    #[test]
+    fn a_new_log_takes_the_place_of_the_old() {
+        let place = Place::new("replace");
+        let (mut folder, _) = place.open(0);
+        folder.append(b"a long log").unwrap();
+        folder.replace(b"short").unwrap();
+        assert_eq!(place.has("log").unwrap(), b"short");
+        folder.append(b"er").unwrap();
+        folder.replace(b"new").unwrap();
+        folder.append(b"er").unwrap();
+        drop(folder);
+        assert_eq!(place.open(5).1, b"newer");
+        assert_eq!(place.has("log.new"), None);
+    }
+
+    #[test]
+    fn missing_folders_are_made() {
+        let place = Place::new("make");
+        let deep = place.0.join("a/b/../c/db");
+        let folder = Folder::open(&deep).unwrap();
+        assert_eq!(folder.path, place.0.canonicalize().unwrap().join("a/c/db"));
+        drop(folder);
+        Folder::open(&deep).unwrap();
+        // One that the program was given with a path from where it is now
+        let near = PathBuf::from(format!("target/lemmadb-{}-near", std::process::id()));
+        let folder = Folder::open(&near).unwrap();
+        assert!(folder.path.is_absolute(), "it would be another folder after a change of directory");
+        drop(folder);
+        fs::remove_dir_all(near).unwrap();
+    }
+
+    #[test]
+    fn an_error_names_the_file() {
+        let place = Place::new("error");
+        let text = |path: PathBuf| Folder::open(path).err().unwrap().to_string();
+        fs::write(place.0.join("file"), "").unwrap();
+        assert!(text(place.0.join("file")).contains("/file/lock: "));
+        assert!(text(place.0.join("file/db")).contains("/file/db: "));
+        let closed = place.0.join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, PermissionsExt::from_mode(0o555)).unwrap();
+        // Permissions don't stop root.
+        if fs::write(closed.join("probe"), "").is_err() {
+            assert!(text(closed.clone()).contains("/closed/lock: "));
+            assert!(text(closed.join("db")).contains("/closed/db: "));
+        }
     }
 }

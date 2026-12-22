@@ -6,12 +6,15 @@
 //!
 //! No answer leaves before all that it rests on is durable. A read can see a commit that is
 //! still on its way to the disk, so a read waits for that flush too.
+//!
+//! There is one mutex. Nobody keeps it while they sleep or flush, except to put a shorter log in place.
 
 use crate::Error;
 use crate::log::Log;
 use lemmadb_core::lemma_core::{Db, Outcome};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Condvar, LockResult, Mutex, MutexGuard};
 
 /// What opening a log found.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,17 +27,20 @@ pub struct Recovered {
 
 pub struct Store {
     engine: Mutex<Engine>,
-    /// Told each time that a transaction ends, and when the log breaks
+    /// Told each time that a transaction ends, and when nobody can go on
     ended: Condvar,
-    log: Mutex<Box<dyn Log>>,
-    /// The position up to which the log is durable. It only grows.
-    durable: AtomicU64,
+    /// Told each time that a flush is over, however it went
+    flushed: Condvar,
 }
 
 struct Engine {
     db: Db,
+    /// `None` while a session writes to it, which it does without the engine
+    log: Option<Box<dyn Log>>,
     /// The position of the log's first byte. A log that gets shorter moves it, so that positions only grow.
     base: u64,
+    /// The position up to which the log is durable
+    durable: u64,
     /// How many transactions are open
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
@@ -42,7 +48,7 @@ struct Engine {
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
-    /// Why nothing more can be written. What is durable is then unknown until the log is read again.
+    /// Why nobody can go on. What is stored is then unknown until the log is read again.
     broken: Option<Error>,
 }
 
@@ -50,6 +56,21 @@ impl Engine {
     fn end(&self) -> u64 {
         self.base + self.db.log().len() as u64
     }
+
+    fn sound(&self) -> Result<(), Error> {
+        self.broken.clone().map_or(Ok(()), Err)
+    }
+}
+
+/// A panic in the middle of a statement can leave a half-made change, so nobody may go on after one.
+fn checked(engine: LockResult<MutexGuard<'_, Engine>>) -> MutexGuard<'_, Engine> {
+    engine.unwrap_or_else(|poisoned| {
+        let mut engine = poisoned.into_inner();
+        engine.broken.get_or_insert_with(|| {
+            Error::new("XX000", "a statement stopped in the middle, so the database has to be opened again")
+        });
+        engine
+    })
 }
 
 /// VACUUM reads every row, so it waits until this many were written and as many as half of all.
@@ -59,70 +80,20 @@ impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
         let (db, good) = Db::recover(&bytes);
-        log.cut(good as u64, &bytes[good..])?;
+        let (good, rest) = (good as u64, &bytes[good..]);
+        log.cut(good, rest)?;
         let left = db.stored();
-        let engine = Engine { db, base: 0, open: 0, ends: 0, written: 0, left, broken: None };
-        let recovered = Recovered { good: good as u64, cut: (bytes.len() - good) as u64 };
-        let store = Store {
-            engine: Mutex::new(engine),
-            ended: Condvar::new(),
-            log: Mutex::new(log),
-            durable: AtomicU64::new(good as u64),
-        };
-        Ok((store, recovered))
+        let engine =
+            Engine { db, log: Some(log), base: 0, durable: good, open: 0, ends: 0, written: 0, left, broken: None };
+        let store = Store { engine: Mutex::new(engine), ended: Condvar::new(), flushed: Condvar::new() };
+        Ok((store, Recovered { good, cut: rest.len() as u64 }))
     }
 
     /// Takes the engine, for one statement or a part of one.
     pub fn enter(&self) -> Result<Turn<'_>, Error> {
-        let engine = self.lock();
-        match &engine.broken {
-            Some(error) => Err(error.clone()),
-            None => Ok(Turn { store: self, engine: Some(engine) }),
-        }
-    }
-
-    /// A panic in the middle of a statement can leave a half-made change, so nobody may go on after one.
-    fn lock(&self) -> MutexGuard<'_, Engine> {
-        self.engine.lock().unwrap_or_else(|poisoned: PoisonError<_>| {
-            let mut engine = poisoned.into_inner();
-            engine.broken.get_or_insert_with(|| {
-                Error::new("XX000", "a statement stopped in the middle, so the database has to be opened again")
-            });
-            engine
-        })
-    }
-
-    /// Returns once the log is durable up to this position. Whoever gets the log first writes for all.
-    fn flush(&self, end: u64) -> Result<(), Error> {
-        if self.durable.load(Ordering::Acquire) >= end {
-            return Ok(());
-        }
-        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
-        let from = self.durable.load(Ordering::Acquire);
-        if from >= end {
-            return Ok(());
-        }
-        let (bytes, to) = {
-            let engine = self.lock();
-            if let Some(error) = &engine.broken {
-                return Err(unknown(error));
-            }
-            (engine.db.log()[(from - engine.base) as usize..].to_vec(), engine.end())
-        };
-        if let Err(error) = log.append(&bytes) {
-            return Err(unknown(&self.break_with(error)));
-        }
-        self.durable.store(to, Ordering::Release);
-        Ok(())
-    }
-
-    fn break_with(&self, error: std::io::Error) -> Error {
-        let mut engine = self.lock();
-        let error = Error::new("58030", format!("could not write the log: {error}"))
-            .hint("Open the database again to see what is stored.");
-        let first = engine.broken.get_or_insert(error).clone();
-        self.ended.notify_all();
-        first
+        let turn = Turn { store: self, engine: Some(checked(self.engine.lock())) };
+        turn.engine().sound()?;
+        Ok(turn)
     }
 
     /// Puts a shorter log in place of this one, if no transaction is open, and says whether it did.
@@ -130,25 +101,24 @@ impl Store {
     /// `build` makes another engine with the same content. Commits that weren't durable yet are part
     /// of that content, so they are durable once the new log is.
     pub fn shorten(&self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<bool, Error> {
-        // The log first and then the engine, as in `flush`. Nobody takes them the other way round.
-        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut engine = self.lock();
-        if let Some(error) = &engine.broken {
-            return Err(error.clone());
+        let mut turn = self.enter()?;
+        while turn.engine().open == 0 && turn.engine().log.is_none() {
+            turn.sleep(&self.flushed);
+            turn.engine().sound()?;
         }
+        let engine = turn.engine_mut();
         if engine.open > 0 {
             return Ok(false);
         }
         let db = build(&mut engine.db)?;
-        if let Err(error) = log.replace(db.log()) {
-            drop(engine);
-            return Err(self.break_with(error));
+        if let Err(error) = engine.log.as_mut().expect("nobody writes to the log").replace(db.log()) {
+            return Err(turn.break_with(error));
         }
         engine.base = engine.end();
         engine.left = db.stored();
         engine.written = 0;
         engine.db = db;
-        self.durable.store(engine.end(), Ordering::Release);
+        engine.durable = engine.end();
         Ok(true)
     }
 
@@ -160,17 +130,10 @@ impl Store {
     }
 }
 
-/// Whether the commits that waited for this flush are stored, nobody can say before the next start.
-fn unknown(error: &Error) -> Error {
-    let mut error = error.clone();
-    error.detail = Some("Whether this transaction was committed is unknown.".to_string());
-    error
-}
-
 /// The engine, while one session has it.
 pub struct Turn<'a> {
     store: &'a Store,
-    // `None` only while `wait` hands it over.
+    // `None` only while this session sleeps or flushes.
     engine: Option<MutexGuard<'a, Engine>>,
 }
 
@@ -197,17 +160,22 @@ impl Turn<'_> {
     /// Commits, and `finish` then makes it durable. `written` is how many rows the transaction wrote.
     pub fn commit(&mut self, xid: u64, written: usize) -> Outcome {
         let outcome = self.engine_mut().db.commit(xid);
-        self.ended(written);
+        self.ended(outcome, written);
         outcome
     }
 
-    /// Ends a transaction that is open. Also after an error of the engine, which has undone it by then.
+    /// Ends a transaction that is open, also one that the engine has undone after an error. Others may
+    /// wait for it, so it is better done at the error than at the ROLLBACK that follows.
     pub fn abort(&mut self, xid: u64, written: usize) {
-        self.engine_mut().db.abort(xid);
-        self.ended(written);
+        let outcome = self.engine_mut().db.abort(xid);
+        self.ended(outcome, written);
     }
 
-    fn ended(&mut self, written: usize) {
+    fn ended(&mut self, outcome: Outcome, written: usize) {
+        // It had ended before.
+        if outcome == Outcome::NoTransaction {
+            return;
+        }
         let engine = self.engine_mut();
         engine.open -= 1;
         engine.ends += 1;
@@ -229,16 +197,22 @@ impl Turn<'_> {
 
     /// Lets the others work until a transaction has ended. The engine finds deadlocks before anyone waits.
     pub fn wait(&mut self) -> Result<(), Error> {
+        let store = self.store;
+        if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
+            return Err(Error::new("55P03", "canceling statement due to lock timeout")
+                .detail("There are no threads here, so the other transaction can't end while this one waits."));
+        }
         let before = self.engine().ends;
         while self.engine().ends == before {
-            if let Some(error) = &self.engine().broken {
-                return Err(error.clone());
-            }
-            let engine = self.engine.take().expect("a turn has the engine");
-            let engine = self.store.ended.wait(engine);
-            self.engine = Some(engine.unwrap_or_else(PoisonError::into_inner));
+            self.sleep(&store.ended);
+            self.engine().sound()?;
         }
         Ok(())
+    }
+
+    fn sleep(&mut self, until: &Condvar) {
+        let engine = self.engine.take().expect("a turn has the engine");
+        self.engine = Some(checked(until.wait(engine)));
     }
 
     /// How long the log is, for whoever decides whether it is time for a shorter one.
@@ -251,11 +225,607 @@ impl Turn<'_> {
         self.engine().open
     }
 
-    /// Lets go of the engine, and returns once all that this turn has done or seen is durable.
+    /// Lets go of the engine, and returns once all that this turn has done or seen is durable. Call it
+    /// before any answer. An error is one too: "duplicate key" tells of a row.
     pub fn finish(mut self) -> Result<(), Error> {
-        let end = self.engine().end();
         let store = self.store;
+        let end = self.engine().end();
+        while self.engine().durable < end {
+            // Whether a commit that waited for a failed flush is stored, nobody can say before the next start.
+            let unknown = |error: Error| error.detail("Whether this transaction was committed is unknown.");
+            self.engine().sound().map_err(unknown)?;
+            match self.engine_mut().log.take() {
+                Some(log) => self.flush(log),
+                None => self.sleep(&store.flushed),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes all that isn't durable yet, for everybody who waits for it. The others work meanwhile.
+    fn flush(&mut self, mut log: Box<dyn Log>) {
+        let engine = self.engine.take().expect("a turn has the engine");
+        let bytes = engine.db.log()[(engine.durable - engine.base) as usize..].to_vec();
+        let end = engine.end();
+        drop(engine);
+        // A log that panics has left nobody knows what, as one that fails.
+        let done = catch_unwind(AssertUnwindSafe(|| log.append(&bytes)))
+            .unwrap_or_else(|_| Err(io::Error::other("the program stopped in the middle of it")));
+        self.engine = Some(checked(self.store.engine.lock()));
+        self.engine_mut().log = Some(log);
+        match done {
+            Ok(()) => self.engine_mut().durable = end,
+            Err(error) => drop(self.break_with(error)),
+        }
+        self.store.flushed.notify_all();
+    }
+
+    /// After a write that failed nobody can know what is stored, so nobody goes on.
+    fn break_with(&mut self, error: io::Error) -> Error {
+        let error = Error::from(error);
+        let error = Error { message: format!("could not write the log: {}", error.message), ..error }
+            .hint("Open the database again to see what is stored.");
+        self.store.ended.notify_all();
+        self.engine_mut().broken.get_or_insert(error).clone()
+    }
+}
+
+impl Drop for Turn<'_> {
+    /// After a panic, those who wait for a transaction have to hear that nobody can go on.
+    fn drop(&mut self) {
         self.engine = None;
-        store.flush(end)
+        if self.store.engine.is_poisoned() {
+            self.store.ended.notify_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lemmadb_core::lemma_row::Value;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::thread;
+    use std::time::Duration;
+
+    /// A disk that a test can look at, hold up and break
+    #[derive(Default)]
+    struct Disk {
+        bytes: Vec<u8>,
+        /// How many of them are left after a power cut
+        durable: usize,
+        flushes: usize,
+        /// It breaks once it has taken this many more bytes. If that was all of a write, only the flush fails.
+        room: Option<usize>,
+        /// It panics where it would give an error.
+        panics: bool,
+        /// Writes wait while this is set.
+        held: bool,
+        broken: bool,
+        /// Writes after one that failed. There must be none.
+        late: usize,
+    }
+
+    impl Disk {
+        /// How many of the bytes fit, and whether the write works.
+        fn take(&mut self, size: usize) -> (usize, bool) {
+            self.late += usize::from(self.broken);
+            self.broken |= self.room.is_some_and(|room| room <= size);
+            let fits = if self.broken { self.room.unwrap_or(0) } else { size };
+            self.room = self.room.map(|room| room - fits);
+            (fits, !self.broken)
+        }
+
+        fn after_a_power_cut(&self) -> Vec<i64> {
+            numbers(&mut Db::recover(&self.bytes[..self.durable]).0)
+        }
+    }
+
+    /// The log of a store, on a disk that the test has too
+    #[derive(Clone, Default)]
+    struct Shared(Arc<(Mutex<Disk>, Condvar)>);
+
+    impl Shared {
+        fn disk(&self) -> MutexGuard<'_, Disk> {
+            self.0.0.lock().unwrap()
+        }
+
+        fn hold(&self, held: bool) {
+            self.disk().held = held;
+            self.0.1.notify_all();
+        }
+
+        fn result(&self, works: bool) -> io::Result<()> {
+            let panics = self.disk().panics;
+            assert!(works || !panics, "the test wants this panic");
+            if works { Ok(()) } else { Err(io::Error::new(io::ErrorKind::StorageFull, "the disk is full")) }
+        }
+    }
+
+    impl Log for Shared {
+        fn read(&mut self) -> io::Result<Vec<u8>> {
+            Ok(self.disk().bytes.clone())
+        }
+
+        fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
+            let mut disk = self.disk();
+            assert_eq!(disk.bytes.split_off(good as usize), rest);
+            disk.durable = good as usize;
+            Ok(())
+        }
+
+        fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            let mut disk = self.0.1.wait_while(self.disk(), |disk| disk.held).unwrap();
+            let (fits, works) = disk.take(bytes.len());
+            disk.bytes.extend_from_slice(&bytes[..fits]);
+            if works {
+                disk.durable = disk.bytes.len();
+                disk.flushes += 1;
+            }
+            drop(disk);
+            self.result(works)
+        }
+
+        fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+            let mut disk = self.disk();
+            let (fits, works) = disk.take(bytes.len());
+            if fits == bytes.len() {
+                disk.bytes = bytes.to_vec();
+                disk.durable = fits;
+            }
+            drop(disk);
+            self.result(works)
+        }
+    }
+
+    /// A store on this disk, with one table of numbers
+    fn open(disk: &Shared) -> Arc<Store> {
+        let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
+        if found.good == 0 {
+            let mut turn = store.enter().unwrap();
+            turn.db().create_table(1).unwrap();
+            turn.finish().unwrap();
+        }
+        Arc::new(store)
+    }
+
+    /// What is there after a new start. The disk works again, as one that was full and has been emptied.
+    fn reopen(disk: &Shared) -> Arc<Store> {
+        let bytes = disk.disk().bytes.clone();
+        *disk.disk() = Disk { bytes, ..Disk::default() };
+        open(disk)
+    }
+
+    fn commit(turn: &mut Turn, number: i64) {
+        let xid = turn.begin(false);
+        assert!(matches!(turn.db().insert(xid, 0, vec![Value::Int(number)]), Outcome::Row(_)));
+        assert_eq!(turn.commit(xid, 1), Outcome::Done);
+    }
+
+    fn insert(store: &Store, number: i64) -> Result<(), Error> {
+        let mut turn = store.enter()?;
+        commit(&mut turn, number);
+        turn.finish()
+    }
+
+    fn numbers(db: &mut Db) -> Vec<i64> {
+        let xid = db.begin(false);
+        let rows = db.scan(xid, 0).unwrap_or_default();
+        db.abort(xid);
+        rows.iter().map(|(_, row)| number(row)).collect()
+    }
+
+    fn number(row: &[Value]) -> i64 {
+        let Value::Int(number) = row[0] else { panic!("the tables have numbers only") };
+        number
+    }
+
+    fn read(store: &Store) -> Result<Vec<i64>, Error> {
+        let mut turn = store.enter()?;
+        let seen = numbers(turn.db());
+        turn.finish()?;
+        Ok(seen)
+    }
+
+    /// Runs a session on a thread of its own. The answer comes through the channel, if it comes.
+    fn session<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+        let (tell, answer) = channel();
+        thread::spawn(move || tell.send(work()));
+        answer
+    }
+
+    fn soon<T>(answer: &Receiver<T>) -> T {
+        answer.recv_timeout(Duration::from_secs(20)).expect("the session has to end")
+    }
+
+    fn waits<T>(answer: &Receiver<T>) -> bool {
+        answer.recv_timeout(Duration::from_millis(50)).is_err()
+    }
+
+    #[test]
+    fn a_write_can_stop_at_any_byte() {
+        let mut whole = 0;
+        for room in 0.. {
+            let disk = Shared::default();
+            let store = open(&disk);
+            disk.disk().room = Some(room);
+            let done = (1..=5).take_while(|n| insert(&store, *n).is_ok()).count() as i64;
+            if done == 5 {
+                break;
+            }
+            assert_eq!(read(&store).unwrap_err().code, "53100");
+            assert_eq!(insert(&store, 9).unwrap_err().message, "could not write the log: the disk is full");
+            assert_eq!(disk.disk().late, 0);
+
+            let store = reopen(&disk);
+            let found = read(&store).unwrap();
+            // The commit in doubt is there if all its bytes were written, and only the flush failed.
+            whole += usize::from(found.len() as i64 == done + 1);
+            assert!(found == Vec::from_iter(1..=done) || found == Vec::from_iter(1..=done + 1));
+            insert(&store, 100).unwrap();
+            assert_eq!(read(&reopen(&disk)).unwrap(), [&found[..], &[100]].concat());
+        }
+        assert_eq!(whole, 5);
+    }
+
+    /// Waits until the engine has this many rows, durable or not.
+    fn until(store: &Store, rows: usize) {
+        while numbers(store.enter().unwrap().db()).len() < rows {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn commits_that_come_during_a_flush_share_the_next() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let before = disk.disk().flushes;
+        disk.hold(true);
+        let sessions = Vec::from_iter((0..8).map(|n| {
+            let (store, disk) = (store.clone(), disk.clone());
+            session(move || {
+                insert(&store, n).unwrap();
+                disk.disk().after_a_power_cut().contains(&n)
+            })
+        }));
+        until(&store, 8);
+        assert!(sessions.iter().all(waits), "acknowledged before the flush was over");
+        disk.hold(false);
+        assert!(sessions.iter().all(soon), "acknowledged before it was durable");
+        assert_eq!(disk.disk().flushes - before, 2);
+    }
+
+    #[test]
+    fn a_reader_waits_until_what_it_saw_is_durable() {
+        for breaks in [false, true] {
+            let disk = Shared::default();
+            let store = open(&disk);
+            disk.hold(true);
+            let (one, other) = (store.clone(), store.clone());
+            let writer = session(move || insert(&one, 7));
+            until(&store, 1);
+            let reader = session(move || read(&other));
+            assert!(waits(&reader), "it told of a commit that a power cut could undo");
+            disk.disk().room = breaks.then_some(10);
+            disk.hold(false);
+            assert_eq!(soon(&writer).is_err(), breaks);
+            assert_eq!(soon(&reader).ok(), (!breaks).then_some(vec![7]));
+        }
+    }
+
+    /// One session holds a row, one waits for it, one flushes, and one waits for that flush.
+    /// Gives the store, and what the last three get once the disk goes on.
+    fn four_sessions(disk: &Shared) -> (Arc<Store>, [Receiver<Result<(), Error>>; 3]) {
+        let store = open(disk);
+        insert(&store, 1).unwrap();
+        let mut turn = store.enter().unwrap();
+        let holder = turn.begin(false);
+        assert_eq!(turn.db().delete(holder, 0, 1), Outcome::Done);
+        turn.finish().unwrap();
+        disk.hold(true);
+        let mut all = [1, 2, 3].map(|_| store.clone()).into_iter();
+        let mut next = || all.next().unwrap();
+        let (one, two, three) = (next(), next(), next());
+        let waiter = session(move || {
+            let mut turn = one.enter()?;
+            let xid = turn.begin(false);
+            // Any end of a transaction wakes it, and then it has to ask again.
+            while turn.db().delete(xid, 0, 1) == Outcome::Blocked(holder) {
+                turn.wait()?;
+            }
+            Ok(())
+        });
+        assert!(waits(&waiter));
+        let flusher = session(move || insert(&two, 2));
+        until(&store, 2);
+        let follower = session(move || insert(&three, 3));
+        until(&store, 3);
+        assert!(waits(&follower));
+        (store, [waiter, flusher, follower])
+    }
+
+    #[test]
+    fn after_a_failed_write_everybody_gets_an_error() {
+        for panics in [false, true] {
+            let disk = Shared::default();
+            let (store, waiting) = four_sessions(&disk);
+            (disk.disk().room, disk.disk().panics) = (Some(5), panics);
+            disk.hold(false);
+            let code = if panics { "58030" } else { "53100" };
+            assert_eq!(waiting.each_ref().map(|it| soon(it).unwrap_err().code), [code; 3]);
+            assert_eq!(insert(&store, 4).unwrap_err().code, code);
+            assert_eq!(read(&store).unwrap_err().code, code);
+            assert_eq!(store.shorten(|_| Ok(Db::new())).unwrap_err().code, code);
+            assert_eq!(disk.disk().late, 0);
+            assert_eq!(read(&reopen(&disk)).unwrap(), [1]);
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_statement_wakes_those_who_wait() {
+        let disk = Shared::default();
+        let (store, [waiter, flusher, follower]) = four_sessions(&disk);
+        let other = store.clone();
+        let panics = session(move || {
+            let _turn = other.enter().unwrap();
+            panic!("the test wants this panic");
+        });
+        assert!(panics.recv().is_err());
+        assert_eq!(soon(&waiter).unwrap_err().code, "XX000");
+        assert_eq!(read(&store).unwrap_err().code, "XX000");
+        // This commit was whole before the panic, so its flush counts.
+        disk.hold(false);
+        soon(&flusher).unwrap();
+        assert_eq!(soon(&follower).unwrap_err().code, "XX000");
+        assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2]);
+    }
+
+    /// Another engine with the same rows, and with the same ids if none was deleted
+    fn rebuild(db: &mut Db) -> Result<Db, Error> {
+        let mut new = Db::new();
+        let (from, to) = (db.begin(false), new.begin(false));
+        for table in 0.. {
+            let Some(rows) = db.scan(from, table) else { break };
+            new.create_table(1).unwrap();
+            for (_, row) in rows {
+                assert!(matches!(new.insert(to, table, row), Outcome::Row(_)));
+            }
+        }
+        db.abort(from);
+        assert_eq!(new.commit(to), Outcome::Done);
+        Ok(new)
+    }
+
+    #[test]
+    fn a_shorter_log_has_what_was_not_durable_yet() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        for n in 1..=50 {
+            insert(&store, n).unwrap();
+        }
+        let mut turn = store.enter().unwrap();
+        let long = turn.log_len();
+        let xid = turn.begin(false);
+        for id in 1..=48 {
+            assert_eq!(turn.db().delete(xid, 0, id), Outcome::Done);
+        }
+        drop(turn);
+        assert_eq!(store.shorten(rebuild), Ok(false), "a transaction was open");
+
+        // Nobody has flushed these two.
+        let mut turn = store.enter().unwrap();
+        assert_eq!(turn.commit(xid, 48), Outcome::Done);
+        commit(&mut turn, 51);
+        turn.abort(xid, 0);
+        assert_eq!(turn.others(), 0, "a transaction can end only once");
+        drop(turn);
+        assert_eq!(disk.disk().after_a_power_cut().len(), 50);
+        assert_eq!(store.shorten(rebuild), Ok(true));
+        assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51]);
+        assert!(store.enter().unwrap().log_len() < long / 5);
+
+        // The positions go on from there.
+        let flushes = disk.disk().flushes;
+        assert_eq!(read(&store).unwrap(), [49, 50, 51]);
+        assert_eq!(disk.disk().flushes, flushes);
+        insert(&store, 52).unwrap();
+        assert_eq!(disk.disk().flushes, flushes + 1);
+        assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51, 52]);
+        assert_eq!(store.log_bytes().unwrap(), disk.disk().bytes);
+    }
+
+    #[test]
+    fn a_log_can_get_shorter_while_sessions_wait_for_a_flush() {
+        // Who gets the engine first after the flush is up to the system, so this tries it often.
+        for _ in 0..50 {
+            let disk = Shared::default();
+            let store = open(&disk);
+            disk.hold(true);
+            let (one, two, three) = (store.clone(), store.clone(), store.clone());
+            let flusher = session(move || insert(&one, 1));
+            until(&store, 1);
+            let follower = session(move || insert(&two, 2));
+            until(&store, 2);
+            let shorter = session(move || three.shorten(rebuild));
+            thread::sleep(Duration::from_millis(1));
+            disk.hold(false);
+            assert_eq!((soon(&flusher), soon(&follower), soon(&shorter)), (Ok(()), Ok(()), Ok(true)));
+            assert_eq!(disk.disk().after_a_power_cut(), [1, 2]);
+        }
+    }
+
+    #[test]
+    fn a_shorter_log_can_fail_at_any_byte() {
+        for room in 0.. {
+            let disk = Shared::default();
+            let store = open(&disk);
+            for n in 1..=3 {
+                insert(&store, n).unwrap();
+            }
+            disk.disk().room = Some(room);
+            if store.shorten(rebuild) == Ok(true) {
+                break;
+            }
+            assert_eq!(insert(&store, 4).unwrap_err().code, "53100");
+            assert_eq!(disk.disk().late, 0);
+            assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn opening_makes_durable_what_a_killed_program_had_only_written() {
+        let disk = Shared::default();
+        insert(&open(&disk), 1).unwrap();
+        // As if the kill had come between the write and the flush
+        disk.disk().durable = 0;
+        assert_eq!(read(&open(&disk)).unwrap(), [1]);
+        assert_eq!(disk.disk().after_a_power_cut(), [1]);
+    }
+
+    #[test]
+    fn a_damaged_log_gives_a_beginning_of_the_history() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let mut history = vec![(0, vec![]), (store.log_bytes().unwrap().len(), vec![])];
+        let mut then = |store: &Store| history.push((store.log_bytes().unwrap().len(), read(store).unwrap()));
+        for n in 1..=4 {
+            insert(&store, n).unwrap();
+            then(&store);
+        }
+        let mut turn = store.enter().unwrap();
+        assert_eq!(turn.db().create_index(0, vec![0], true), Outcome::Done);
+        turn.finish().unwrap();
+        then(&store);
+        let mut turn = store.enter().unwrap();
+        let xid = turn.begin(false);
+        assert_eq!(turn.db().update(xid, 0, 2, vec![Value::Int(20)]), Outcome::Done);
+        assert_eq!(turn.db().delete(xid, 0, 3), Outcome::Done);
+        assert_eq!(turn.commit(xid, 2), Outcome::Done);
+        turn.finish().unwrap();
+        then(&store);
+        assert_eq!(history.last().unwrap().1, [1, 20, 4]);
+
+        let bytes = store.log_bytes().unwrap();
+        // The bytes before `sound` are as they were, and the one there isn't.
+        let check = |damaged: &[u8], sound: usize| {
+            let (end, rows) = history.iter().rfind(|(end, _)| *end <= sound).unwrap();
+            let disk = Shared::default();
+            disk.disk().bytes = damaged.to_vec();
+            let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
+            assert_eq!((found.good, found.cut), (*end as u64, (damaged.len() - end) as u64));
+            assert_eq!(read(&store).unwrap(), *rows, "the log is good up to byte {sound}");
+            assert_eq!(disk.disk().bytes, bytes[..*end]);
+        };
+        for at in 0..bytes.len() {
+            check(&bytes[..at], at);
+            for other in (0..=255).filter(|other| *other != bytes[at]) {
+                let mut damaged = bytes.clone();
+                damaged[at] = other;
+                check(&damaged, at);
+            }
+        }
+        check(&bytes, bytes.len());
+    }
+
+    /// Any number for each call, the same ones each time
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % limit
+        }
+    }
+
+    const ACCOUNTS: u64 = 4;
+
+    /// Moves one unit between two accounts, in two statements, and notes the transfer in table 1.
+    /// The note says which it was: a number of its own, and the two accounts.
+    fn transfer(store: &Store, note: i64) -> Result<(), Error> {
+        let (from, to) = ((note as u64) % ACCOUNTS + 1, (note as u64) / ACCOUNTS % ACCOUNTS + 1);
+        'again: loop {
+            let mut turn = store.enter()?;
+            let xid = turn.begin(false);
+            for (id, change) in [(from, -1), (to, 1)] {
+                loop {
+                    let balance = number(&turn.db().get(xid, 0, id).unwrap());
+                    match turn.db().update(xid, 0, id, vec![Value::Int(balance + change)]) {
+                        Outcome::Done => break,
+                        Outcome::Blocked(_) => turn.wait()?,
+                        Outcome::Deadlock => {
+                            turn.abort(xid, 1);
+                            continue 'again;
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+                turn.finish()?;
+                turn = store.enter()?;
+            }
+            assert!(matches!(turn.db().insert(xid, 1, vec![Value::Int(note)]), Outcome::Row(_)));
+            assert_eq!(turn.commit(xid, 3), Outcome::Done);
+            return turn.finish();
+        }
+    }
+
+    /// Four sessions move money until the disk breaks. Then exactly the transfers that are noted have
+    /// happened, all that were acknowledged are among them, and at most one more of each session.
+    #[test]
+    fn sessions_move_money_on_a_disk_that_breaks() {
+        let mut shorter = 0;
+        for seed in 1..=60 {
+            let mut random = Random(seed);
+            let disk = Shared::default();
+            let store = open(&disk);
+            let mut turn = store.enter().unwrap();
+            turn.db().create_table(1).unwrap();
+            for _ in 0..ACCOUNTS {
+                commit(&mut turn, 0);
+            }
+            turn.finish().unwrap();
+            disk.disk().room = Some(random.below(15_000) as usize);
+            let sessions = Vec::from_iter((0..4).map(|s| {
+                let (store, mut random) = (store.clone(), Random(seed * 100 + s));
+                session(move || {
+                    let (mut acknowledged, mut shorter) = (Vec::new(), 0);
+                    loop {
+                        // The session and the place in it make the number its own.
+                        let place = (acknowledged.len() as u64 * 4 + s) * ACCOUNTS * ACCOUNTS;
+                        let note = (place + random.below(ACCOUNTS * ACCOUNTS)) as i64;
+                        if transfer(&store, note).is_err() {
+                            return (acknowledged, note, shorter);
+                        }
+                        acknowledged.push(note);
+                        if random.below(5) == 0 {
+                            shorter += usize::from(store.shorten(rebuild) == Ok(true));
+                        }
+                    }
+                })
+            }));
+            let ends = Vec::from_iter(sessions.iter().map(soon));
+            assert_eq!(disk.disk().late, 0, "seed {seed}");
+
+            let store = reopen(&disk);
+            let mut turn = store.enter().unwrap();
+            let xid = turn.begin(false);
+            let mut table = |at| Vec::from_iter(turn.db().scan(xid, at).unwrap().iter().map(|(_, row)| number(row)));
+            let (balances, notes) = (table(0), table(1));
+            let mut expected = [0; ACCOUNTS as usize];
+            for note in &notes {
+                expected[*note as usize % 4] -= 1;
+                expected[*note as usize / 4 % 4] += 1;
+            }
+            assert_eq!(balances, expected, "seed {seed}");
+            let mut left = BTreeSet::from_iter(notes);
+            for (acknowledged, doubt, times) in ends {
+                assert!(acknowledged.iter().all(|note| left.remove(note)), "seed {seed} lost a transfer");
+                left.remove(&doubt);
+                shorter += times;
+            }
+            assert!(left.is_empty(), "seed {seed} has transfers that nobody made");
+        }
+        assert!(shorter > 0, "no log got shorter, so this has not tested it");
     }
 }
