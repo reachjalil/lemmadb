@@ -12,7 +12,13 @@ pub mod Ops
 pub mod Plans
 pub mod Reading
 pub mod Rows
+pub mod Starting
+pub mod Undoing
 pub mod Writing
+
+
+
+
 
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.lemma_core.specs.Lemmas.Finding use position_fits, row_past, row_reached, same_bytes_iff
@@ -21,8 +27,7 @@ from Rattle.lemma_core.specs.Lemmas.Loops use
     null_here, null_next, project_end, project_null, project_there, rising_end, rising_next, running_end,
     running_next, running_skip, same_end, same_long, same_next, same_not, under_end, under_next, under_not
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use
-    can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row, gone_end, gone_next, small_ops, tree_done,
-    tree_end, tree_row
+    can_end, can_next, can_stop, small_ops, tree_done, tree_end, tree_row
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use
     byte_end, byte_next, encode_end, encode_next, encode_start, encode_stop, index_end, index_next, index_start,
     word_end, word_next, word_short, word_start
@@ -36,9 +41,9 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use columns_end, columns_next, columns_start, decode_end, decode_start
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use once_end, once_new, once_rising, once_same
 from Rattle.lemma_core.specs.Lemmas.Loops.Pages use
-    for_end, for_fits, for_here, for_next, for_start, order_end, order_last, order_next, order_not, page_full,
-    page_short, ties_end, ties_fit, ties_here, ties_next, ties_start, walk_end, walk_next, walk_none, walk_other,
-    walk_unseen
+    for_better, for_end, for_fits, for_other, for_short, for_start, order_end, order_last, order_next, order_not,
+    page_full, page_short, ties_end, ties_fit, ties_here, ties_next, ties_start, walk_end, walk_next, walk_none,
+    walk_other, walk_unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use
     all_end, all_next, all_other, all_unseen, bound_end, bound_here, bound_next, constant_is, count_all, count_ids,
     count_none, count_rows, counted_is, few_best, few_end, few_not, few_other, match_none, match_some, nulls_end,
@@ -70,19 +75,30 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Changes use
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use clean_end, sweep_end, sweep_table
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use
     tree_skip, counts_null, counts_not, tree_put, tree_twice, width_at, width_past, index_nowhere, put_nowhere,
-    gone_nowhere, index_fits, put_fits, gone_fits, small_op, dropped_is, dropped_none, put_is, applied, applied_none
-pub from Rattle.lemma_core.crate.proofs.Building use
-    fill_unique-returns-then-len-gt0, can_apply-returns, apply-invariant_of-deref_mut, drop_row-returns,
-    drop_row-invariant_of-table, put_row-invariant_of-table
+    gone_nowhere, index_fits, put_fits, gone_fits, small_op
+from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
+    putting_start, putting_next, putting_end, entering_row, entering_version, entering_row_end, entering_end,
+    recording_next, recording_end, refilled_next, refilled_end, finished, finishing_start, finishing_inside,
+    finishing_ready, finishing_next, finishing_end, gathering_start, gathering_end, gathering_bad, gathering_cannot,
+    gathering_refused, gathering_frame, gathering_op, gathering_frame_end, noted_index, noted_put, noted_gone,
+    noted_low, noted_no_index, noted_no_put, noted_no_gone, keeps_noted_index, keeps_noted_id, keeps_finished
+from Rattle.lemma_core.specs.Lemmas.Replaying use gathered_ready
+from Rattle.lemma_core.crate.proofs.Starting use applied, applied_none
+from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use
+    mark_none, mark_failed, mark_is, apart_one, apart_next, apart_end, kept_open, back_start, back_next, back_found,
+    back_end, last_there, last_empty, last_other, popped_none, back_none, back_kept, back_popped, op_past, op_put,
+    op_gone, op_table, op_index, take_start, take_next, undo_none, undo_failed, undo_not, undo_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use failed_here, fail_stops, failed_past
+pub from Rattle.lemma_core.crate.proofs.Building use fill_unique-returns-then-len-gt0, can_apply-returns
 pub from Rattle.lemma_core.crate.proofs.Cleaning use
     ids_with-returns, vacuum_table-invariant_of-table, impl-Db-stored-loop-i-init, impl-Db-stored-loop-i-preserved,
     impl-Db-vacuum-tables-preserved, impl-Db-vacuum-returns, impl-Db-recover-returns
 pub from Rattle.lemma_core.crate.proofs.Holding use
     impl-Db-hold-returns, impl-Db-fail-returns-clause-unnamed-2, impl-Db-wait-returns-then-deadlock,
-    impl-Db-wait-returns, impl-Db-commit-remove-_ended-then-not-write_log-allowed
+    impl-Db-wait-returns, impl-Db-commit-remove-_ended-allowed
 pub from Rattle.lemma_core.crate.proofs.Indexing use
     impl-Db-create_index-returns-then-not-append, impl-Db-create_index-invariant_of-deref_mut,
-    impl-Db-create_index-returns
+    impl-Db-create_index-returns, impl-Db-create_index-fill-requires-clause-sorted
 pub from Rattle.lemma_core.crate.proofs.Ops use
     heap-find-returns, ops-word_at-overflow_mul-word, ops-word_at-overflow_add-word, ops-word_at-loop-k-preserved,
     ops-put_word-returns, ops-put_op-returns, ops-op_at-returns-in_err-first, ops-op_at-returns-then-bytes-gt1,
@@ -97,40 +113,52 @@ pub from Rattle.lemma_core.crate.proofs.Rows use
     unique_allows-returns-else-verdict, unique_allows-indexes-preserved, key_allows-returns-else-verdict,
     key_allows-ids-preserved, index_row-returns, unindex_row-returns, vacuum_record-versions-preserved,
     vacuum_record-returns
+pub from Rattle.lemma_core.crate.proofs.Starting use
+    note-invariant_of-deref_mut, note-in_bounds-value-2, note-in_bounds-value-5,
+    note-invariant_of-deref_mut-then-id-lt18446744073709551615, note-returns-clause-notes, note-returns-clause-ready,
+    fill-each-init, finish-returns, finish-invariant_of-table, finish_all-tables-preserved,
+    impl-Db-recover-ops-preserved
+pub from Rattle.lemma_core.crate.proofs.Undoing use
+    take_back-returns, take_back-invariant_of-table, impl-Db-undo_to-newest-smaller, impl-Db-undo_to-returns
 pub from Rattle.lemma_core.crate.proofs.Writing use
     impl-Db-insert-invariant_of-into, impl-Db-delete-invariant_of-deref_mut, impl-Db-update-invariant_of-into,
     impl-Db-update-returns
 
-pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_length-le, clean_end, sweep_end,
-    sweep_table, tree_skip, counts_null, counts_not, tree_put, tree_twice, width_at, width_past, index_nowhere,
-    put_nowhere, gone_nowhere, index_fits, put_fits, gone_fits, small_op, dropped_is, dropped_none, put_is, applied,
-    applied_none, new_row_is, new_version_is, end_version_is, did_is, insert_refused, insert_bad, insert_waits,
-    insert_twice, insert_done, update_refused, update_bad, update_missed, update_waits, update_twice, update_done,
-    delete_refused, delete_missed, delete_done, append_full, append_long, append_done, append_keeps, append_not,
-    log_none, log_is, logged_none, logged_is, log_keeps, commit_none, abort_none, abort_is, commit_failed,
-    commit_lost, commit_done, vacuum_is, table_none, table_refused, table_is, index_empty, index_wide, index_blocked,
-    index_twice, tree_unique, tree_plain, index_unlogged, index_refused, index_built, replay_end, replay_bad,
-    replay_cannot, replay_refused, replay_frame, replay_op, replay_frame_end, recover_is, snapshot_none, snapshot_new,
-    snapshot_old, fail_is, fail_none, status_kept, fail_long, wait_fails, wait_blocks, hold_none, hold_failed,
-    hold_same, hold_on, hold_off, writer_none, writer_failed, writer_past, writer_locks, writer_waits, writer_ok,
-    target_none, target_unseen, target_free, target_waits, target_late, target_ok, reader_none, reader_not, reader_is,
-    reader_ok, scan_none, index_none, scan_is, index_past, index_other, index_null, index_is, first_id, other_id,
-    no_id, row_is, got_none, got_unseen, got_row, get_none, get_is, counted, active_fits, place_fits, seen_fits,
-    position_fits, row_past, row_reached, same_bytes_iff, active_end, active_here, active_next, active_start,
-    forget_end, forget_next, forget_one, not_null, null_end, null_here, null_next, project_end, project_null,
-    project_there, rising_end, rising_next, running_end, running_next, running_skip, same_end, same_long, same_next,
-    same_not, under_end, under_next, under_not, can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row,
-    gone_end, gone_next, small_ops, tree_done, tree_end, tree_row, byte_end, byte_next, encode_end, encode_next,
-    encode_start, encode_stop, index_end, index_next, index_start, word_end, word_next, word_short, word_start,
-    among_end, among_next, among_skip, any_end, any_here, any_next, count_done, count_end, count_next, count_start,
-    hold_end, hold_next, hold_other, hold_stop, id_end, id_none, id_own, live_end, live_next, live_skip, look_end,
-    look_none, look_unseen, scan_end, scan_next, scan_skip, seen_end, seen_found, seen_next, seen_start, unique_end,
-    columns_end, columns_next, columns_start, decode_end, decode_start, once_end, once_new, once_rising, once_same,
-    for_end, for_fits, for_here, for_next, for_start, order_end, order_last, order_next, order_not, page_full,
-    page_short, ties_end, ties_fit, ties_here, ties_next, ties_start, walk_end, walk_next, walk_none, walk_other,
-    walk_unseen, all_end, all_next, all_other, all_unseen, bound_end, bound_here, bound_next, constant_is, count_all,
-    count_ids, count_none, count_rows, counted_is, few_best, few_end, few_not, few_other, match_none, match_some,
-    nulls_end, nulls_next, pick_end, pick_gone, pick_next, pick_other, pick_unseen, rows_next, stops_is, stops_not,
-    try_end, try_ids, try_in, try_long, try_next, try_no_index, try_page, try_start, used_is, used_none, used_not,
-    clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, sweep_cut, sweep_keep, sweep_start,
-    swept_end, swept_next, swept_start, unindex_cut, unindex_done, unindex_keep)
+pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_length-le, mark_none, mark_failed,
+    mark_is, apart_one, apart_next, apart_end, kept_open, back_start, back_next, back_found, back_end, last_there,
+    last_empty, last_other, popped_none, back_none, back_kept, back_popped, op_past, op_put, op_gone, op_table,
+    op_index, take_start, take_next, undo_none, undo_failed, undo_not, undo_is, failed_here, fail_stops, failed_past,
+    clean_end, sweep_end, sweep_table, tree_skip, counts_null, counts_not, tree_put, tree_twice, width_at, width_past,
+    index_nowhere, put_nowhere, gone_nowhere, index_fits, put_fits, gone_fits, small_op, new_row_is, new_version_is,
+    end_version_is, did_is, insert_refused, insert_bad, insert_waits, insert_twice, insert_done, update_refused,
+    update_bad, update_missed, update_waits, update_twice, update_done, delete_refused, delete_missed, delete_done,
+    append_full, append_long, append_done, append_keeps, append_not, log_none, log_is, logged_none, logged_is,
+    log_keeps, commit_none, abort_none, abort_is, commit_failed, commit_lost, commit_done, vacuum_is, table_none,
+    table_refused, table_is, index_empty, index_wide, index_blocked, index_twice, tree_unique, tree_plain,
+    index_unlogged, index_refused, index_built, replay_end, replay_bad, replay_cannot, replay_refused, replay_frame,
+    replay_op, replay_frame_end, recover_is, snapshot_none, snapshot_new, snapshot_old, fail_is, fail_none,
+    status_kept, fail_long, wait_fails, wait_blocks, hold_none, hold_failed, hold_same, hold_on, hold_off,
+    writer_none, writer_failed, writer_past, writer_locks, writer_waits, writer_ok, target_none, target_unseen,
+    target_free, target_waits, target_late, target_ok, reader_none, reader_not, reader_is, reader_ok, scan_none,
+    index_none, scan_is, index_past, index_other, index_null, index_is, first_id, other_id, no_id, row_is, got_none,
+    got_unseen, got_row, get_none, get_is, counted, active_fits, place_fits, seen_fits, position_fits, row_past,
+    row_reached, same_bytes_iff, active_end, active_here, active_next, active_start, forget_end, forget_next,
+    forget_one, not_null, null_end, null_here, null_next, project_end, project_null, project_there, rising_end,
+    rising_next, running_end, running_next, running_skip, same_end, same_long, same_next, same_not, under_end,
+    under_next, under_not, can_end, can_next, can_stop, small_ops, tree_done, tree_end, tree_row, byte_end, byte_next,
+    encode_end, encode_next, encode_start, encode_stop, index_end, index_next, index_start, word_end, word_next,
+    word_short, word_start, among_end, among_next, among_skip, any_end, any_here, any_next, count_done, count_end,
+    count_next, count_start, hold_end, hold_next, hold_other, hold_stop, id_end, id_none, id_own, live_end, live_next,
+    live_skip, look_end, look_none, look_unseen, scan_end, scan_next, scan_skip, seen_end, seen_found, seen_next,
+    seen_start, unique_end, columns_end, columns_next, columns_start, decode_end, decode_start, once_end, once_new,
+    once_rising, once_same, for_better, for_end, for_fits, for_other, for_short, for_start, order_end, order_last,
+    order_next, order_not, page_full, page_short, ties_end, ties_fit, ties_here, ties_next, ties_start, walk_end,
+    walk_next, walk_none, walk_other, walk_unseen, all_end, all_next, all_other, all_unseen, bound_end, bound_here,
+    bound_next, constant_is, count_all, count_ids, count_none, count_rows, counted_is, few_best, few_end, few_not,
+    few_other, match_none, match_some, nulls_end, nulls_next, pick_end, pick_gone, pick_next, pick_other, pick_unseen,
+    rows_next, stops_is, stops_not, try_end, try_ids, try_in, try_long, try_next, try_no_index, try_page, try_start,
+    used_is, used_none, used_not, clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, sweep_cut,
+    sweep_keep, sweep_start, swept_end, swept_next, swept_start, unindex_cut, unindex_done, unindex_keep,
+    putting_next, putting_end, entering_row, entering_version, entering_row_end, entering_end, recording_next,
+    recording_end, refilled_next, finishing_start, finishing_inside, finishing_ready, finishing_end, gathering_start,
+    gathering_frame, gathering_frame_end, applied, applied_none)

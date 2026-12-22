@@ -3,9 +3,9 @@
 
 //! Index keys whose byte order is the order of the rows.
 //!
-//! The bytes are those of the engine's `OrderKeyCodec`: a tag for each column, integers with
-//! the sign bit flipped and the highest byte first, and text with its zeros escaped and two
-//! zeros after it. A descending column has every byte flipped.
+//! Each column gives a tag and its value: integers with the sign bit flipped and the highest
+//! byte first, and text with its zeros escaped and two zeros after it. A descending column has
+//! every byte flipped.
 
 use lemma_row::Value;
 

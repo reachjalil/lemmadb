@@ -491,6 +491,43 @@
       "tests": ["host", "faults", "agree"]
     },
     {
+      "id": "savepoint-alone",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "Nobody else notices when a transaction goes back to a savepoint.",
+      "means": "In any state at all, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows, so whoever waited for one of the changed rows can go on. The engine has savepoints, and the SQL around it doesn't yet.",
+      "theorems": [
+        {"name": "others_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
+        {"name": "gets_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "savepoint-commit",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "After going back to a savepoint, COMMIT logs the changes from before it and no others.",
+      "means": "In any state at all, and after any number of changes, if the transaction can still go back. A change that failed after the savepoint makes no difference, so one error doesn't have to cost the whole transaction.",
+      "theorems": [
+        {"name": "commits_first", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
+        {"name": "failure_undone", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "savepoint-rows",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "If one INSERT, UPDATE or DELETE followed the savepoint, going back gives everybody the rows from before it.",
+      "means": "The transaction itself too, in any state that calls can reach. For several changes in a row this isn't proved, and only tested: in random histories the engine gave the same rows as a much simpler model.",
+      "theorems": [
+        {"name": "insert_undone", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
+        {"name": "update_undone", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
+        {"name": "delete_undone", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
       "id": "transactions-postgres",
       "area": "isolation",
       "label": "tested",

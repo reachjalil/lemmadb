@@ -1,6 +1,6 @@
 -- BEGIN, INSERT, UPDATE, DELETE, COMMIT and ROLLBACK.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, deadlock, recorded
 from Rattle.lemma_mvcc.specs use seen, state, visible
@@ -10,34 +10,34 @@ from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Engine use
     LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun,
     change_versions, changed_at, commit, commit_logged, delete, delete_at_place, did, end_version,
-    ended as end_of, fail, fail_with, failed, fresh_snapshot, hold, hold_with, holding, if_free, insert, insert_at_place, is_failed, is_held, leave,
-    lock_table, logged, made, may_target, no_version, ops_at, replace, snapshot_for, snapshot_of,
+    ended as end_of, fail, fresh_snapshot, hold, holding, if_free, insert,
+    insert_at_place, is_failed, is_held, leave, lock_table, logged, made, mark, marking, may_target, no_version, ops_at, replace, snapshot_for, snapshot_of,
     stays, store, table_at, target, target_at, target_seen, undo, update, update_at_place, wait, waiting,
     with_active, with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed, shown_more
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
-    Allowed, Kept, Quiet, Ready, at_place, bare_quiet, did_quiet, fail_quiet,
+    Allowed, Kept, Quiet, Ready, at_place, bare_quiet, did_quiet, entry_quiet, fail_quiet,
     get_or_is, get_or_none, held_is, kept_through, leave_kept, passes, quiet_through, set_changes,
-    snapshot_held, undo_quiet, views_same, who, who_at, who_begun, who_changed, who_is, who_removed
+    snapshot_held, undo_quiet, views_same, who, who_at, who_begun, who_changed, who_is
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
-    Blind, Free_for, Holds, IsRow, Stamped, Through, ended_same, free_means, knows, linked_end,
-    linked_ended, linked_new
+    Blind, Ended_well, Free_for, Holds, IsRow, Stamped, Through, ended_same, free_means, knows, linked_end,
+    linked_ended, linked_new, well_ended
 from Rattle.lemma_core.specs.Lemmas.Running use
-    IsActive, Running, active_there, all_append, all_at, all_changed, all_remove, all_set, begins_running, hold_cases, holds_running,
-    later_begun, leaves_running, state_begun, state_low
+    IsActive, Running, active_there, all_append, all_at, all_changed, all_set,
+    begins_running, hold_cases, holds_running, later_begun, mark_cases, state_begun, state_low
 from Rattle.lemma_core.specs.Ops use ops_bytes
-from Rattle.lemma_core.specs.Table use no_record, remove_at, unique_allows, with_versions
+from Rattle.lemma_core.specs.Table use no_record, unique_allows, with_versions
 from Rattle.lemma_core.types use
-    Active, Db, Done, Duplicate, Free, Gone, NoTransaction, Outcome, Put, Table, TooLate, Wait,
+    Active, Db, Done, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
     heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
-from native.List use get_elem?, get_or, length, length-append, set, set-get_or
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.List use get_elem?, get_or, length, length-append, set
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌
+from std.Logic use inl, ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -61,7 +61,8 @@ insert_allowed xid db table row real low = record {
       ∙ sym (seen_rows_is db.status snap table.records);
   fine = λ old.
       all_append (IsRow db.status db.active) table.records [ new ] old
-        (((record { made = real; low = low; ended = omega only low }, tt), (tt, tt)), tt);
+        (((record { made = real; low = low; ended = omega only low }, tt),
+          ((tt, tt), (λ _ _ real. absurd (real refl), tt))), tt);
 }
   where
     new : Record
@@ -182,8 +183,14 @@ mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds
   end_fine good =
       (all_changed (Stamped (length db.status)) aim.it.versions spot.1 (end_of xid)
           (λ version _ was. record { made = was.made; low = was.low; ended = its_low }) good.0,
-        linked_ended db.status db.active xid (snapshot_of at db) its_real its_own aim.last aim.sees
-          free aim.it.versions spot.1 aim.is_last stands good.1)
+        (linked_ended db.status db.active xid (snapshot_of at db) its_real its_own aim.last aim.sees
+            free aim.it.versions spot.1 aim.is_last stands good.1.0,
+          all_changed (Ended_well db.status) aim.it.versions spot.1 (end_of xid)
+            (λ version is _.
+              let same : aim.last ≡ version = cc only (is, aim.is_last) in
+              subst (λ (version : Version). Ended_well db.status (end_of xid version)) same
+                (well_ended db.status db.active xid (snapshot_of at db) its_real its_own aim.last aim.sees free))
+            good.1.1))
 
   delete_allowed : Allowed xid db (table_at table db) (end_version xid spot)
   delete_allowed = spot_allowed (changed_at spot.1 (end_of xid)) end_shown end_fine
@@ -202,10 +209,12 @@ mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds
             let was = end_fine good in
             (all_append (Stamped (length db.status)) ended_versions [ made xid row ] was.0
                 (record { made = its_real; low = its_low; ended = omega only its_low }, tt),
-              linked_end db.status db.active ended_versions (made xid row) was.1 (
-                linked_new db.status db.active xid (snapshot_of at db) its_real its_own aim.last
-                  aim.sees free mine at fine.transactions ready.here ready.same its_now repeats
-                  aim.it.versions spot.1 row aim.is_last stands good.1)) in
+              (linked_end db.status db.active ended_versions (made xid row) was.1.0 (
+                  linked_new db.status db.active xid (snapshot_of at db) its_real its_own aim.last
+                    aim.sees free mine at fine.transactions ready.here ready.same its_now repeats
+                    aim.it.versions spot.1 row aim.is_last stands good.1.0),
+                all_append (Ended_well db.status) ended_versions [ made xid row ] was.1.1
+                  (λ _ _ real. absurd (real refl), tt))) in
       record { columns = both.columns; unseen = both.unseen; fine = both.fine }
 
 -- ---- The calls
@@ -309,7 +318,7 @@ writer_quiet xid table db fine = place (active_at xid db.active) refl
                   (record {
                     here = is;
                     same = (who_at xid db.active mine known).2;
-                    unfailed = rw is at on;
+                    unfailed = let running = rw is at on in grind only running;
                     there = grind only near;
                   })
                   (blocker xid table WRITING db.locks) refl))
@@ -363,7 +372,7 @@ insert_quiet xid table row db fine =
                   (writer_real at xid table can.0 after fine can.1)
                   (writer_low at xid table can.0 after fine can.1))))
 
-seen_at : (status : List ℕ) (snap : Snapshot) (versions : List Version) (i : ℕ)
+pub seen_at : (status : List ℕ) (snap : Snapshot) (versions : List Version) (i : ℕ)
     → seen_version status snap versions ≡ some i
     → (version : Version) × (get_elem? versions i ≡ some version)
       × (visible status snap version.xmin version.xmax ≡ true)
@@ -528,40 +537,6 @@ pub log_quiet : (xid : ℕ) (db after : Db) → Holds db → OnlyLog db after �
 log_quiet xid db after fine (log, frames, is) =
     subst (Quiet xid db) (sym is) (bare_quiet xid db fine db.locks db.waits log frames)
 
--- One that has failed leaves nothing behind.
-gone_quiet : (at : ℕ) (mine : Active) (db : Db)
-    → Holds db
-    → get_elem? db.active at ≡ some mine
-    → mine.failed ≡ true
-    → Quiet mine.xid db (leave at db)
-gone_quiet at mine db fine here dead = record {
-  kept =
-      passes mine.xid db (leave at db) fine refl transactions omega (λ _ _. refl)
-        (λ a b _ all. all_remove (Through a b) db.active at all)
-        λ other apart. who_removed other db.active at mine here λ e. apart (sym e);
-  commits_nothing = views_same db (leave at db) fine.transactions transactions refl λ _. refl;
-}
-  where
-    it : IsActive db.status mine
-    it = all_at (IsActive db.status) db.active at mine here fine.transactions.each
-
-    two : state db.status mine.xid ≡ 2
-    two = rw dead at it.now
-
-    transactions : Running db.status (remove_at at db.active)
-    transactions =
-        subst (λ status. Running status (remove_at at db.active))
-          (ap (set db.status mine.xid) (sym two) ∙ set-get_or db.status mine.xid 0)
-          (leaves_running db.status db.active at mine 2 fine.transactions here (λ e. omega only e)
-            omega (inr two))
-
-at_set : (active : List Active) (at : ℕ) (mine new : Active)
-    → get_elem? active at ≡ some mine
-    → get_elem? (set active at new) at ≡ some new
-at_set [] _ _ _ is = absurd cc
-at_set (_ ∷ _) zero _ _ _ = refl
-at_set (_ ∷ rest) (suc at) mine new is = at_set rest at mine new is
-
 pub abort_quiet : (xid : ℕ) (db : Db) → Holds db → Quiet xid db (abort xid db).0
 abort_quiet xid db fine = place (active_at xid db.active) refl
   where
@@ -596,15 +571,7 @@ commit_kept xid db fine = place (active_at xid db.active) refl
             let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
             leave_kept at mine 1 (with_log log frames db) fine there (λ e. omega only e) omega
               (inl (rw unfailed at it.now))
-        go false =
-            let now = with_log log frames db in
-            let first = fail_quiet at mine now fine there unfailed in
-            let failed_db = fail at now in
-            kept_through mine.xid now failed_db (leave at failed_db) first.kept
-              (gone_quiet at (failed mine) failed_db first.kept.fine
-                (ap (λ found. get_elem? (fail_with at found now).active at) there
-                  ∙ at_set db.active at mine (failed mine) there)
-                refl).kept
+        go false = (undo_quiet at mine (with_log log frames db) fine there).kept
 
     place : (at : Option ℕ) → active_at xid db.active ≡ at → Kept xid db (commit xid db).0
     place none is = rw is (quiet_same xid db fine).kept
@@ -613,11 +580,11 @@ commit_kept xid db fine = place (active_at xid db.active) refl
         rw is (
           by_bool (is_failed at db)
             (λ off. rw off (
-              subst (λ xid. Kept xid db (leave at db)) same
-                (gone_quiet at mine db fine there (rw there at off)).kept))
+              subst (λ xid. Kept xid db (leave at (undo xid db))) same
+                (undo_quiet at mine db fine there).kept))
             λ on. rw on (
               subst (λ xid. Kept xid db (commit_logged at xid (logged at db)).0) same
-                (ends at mine there (rw there at on) (logged at db).0 (logged at db).1
+                (ends at mine there (let running = rw there at on in grind only running) (logged at db).0 (logged at db).1
                   (logged_only at db))))
 
 -- ---- BEGIN
@@ -689,3 +656,11 @@ hold_quiet xid on db fine = hold_cases (Quiet xid db) xid on db (quiet_same xid 
             → Through a b (holding on db mine)
         through true a b done _ _ = fresh_through db mine.xid a fine.transactions done
         through false a b done stay _ = absurd (grind only (stay, looks))
+
+-- ---- SAVEPOINT
+
+pub mark_quiet : (xid : ℕ) (db : Db) → Holds db → Quiet xid db (mark xid db).0
+mark_quiet xid db fine =
+    mark_cases (Quiet xid db) xid db (quiet_same xid db fine) λ at mine here same.
+      subst (λ xid. Quiet xid db (with_active (set db.active at (marking mine)) db)) same
+        (entry_quiet at mine marking db.waits db fine here (λ _. refl) refl refl λ _ _ it. it)

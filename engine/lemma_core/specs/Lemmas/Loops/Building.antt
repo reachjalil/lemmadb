@@ -1,56 +1,25 @@
--- Building an index, and replay of one frame's operations.
+-- Building a unique index, and whether a frame can be replayed. `Starting.antt` has the rest of a replay.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_index.specs use put
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Heap use find, holds_key, ids, position
-from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
-    at_or, inserted_is, pass, ran, removed_is, stop, table_past, table_set, turn
+from Rattle.lemma_core.specs.Heap use holds_key
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use pass, ran, stop, turn
 from Rattle.lemma_core.specs.Table use
-    Tree, add_row, all_under, alone, can_apply, can_apply_all, changed, counts, drop_at, drop_row, fill,
-    fill_unique, fill_unique_versions, fill_versions, fits_width, has_null, ids_with, index_row, insert_at,
-    is_none, key_of, no_record, project, put_row, raised, remove_at, unindex_all, unindex_row, width, with_rows
+    Tree, all_under, can_apply, can_apply_all, counts, fill_unique, fill_unique_versions, fits_width, has_null,
+    ids_with, is_none, key_of, project, width
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Free, Gone, Keyed, Put, Table, TooLate, Wait, heap-Record as Record,
-    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+    AddIndex, AddTable, Free, Gone, Put, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict,
+    heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, ltb
-from native.List use drop, drop_of_length-le, get_elem?, length, set, take
+from native.List use drop, drop_of_length-le, get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
--- ---- `fill`: the rest of this row's versions, and then the rows after it
-
-mod _ (records : List Record) (columns : List ℕ) (start : Tree) where
-  abbrev pub Filled : Tree → ℕ → Type 0
-  Filled tree i = fill (drop i records) columns tree ≡ fill records columns start
-
-  -- Row `i` is `it`, and its versions before `j` are in.
-  abbrev pub Filling : (i : ℕ) (it : Record) → Tree → (j : ℕ) → Type 0
-  Filling i it tree j =
-      fill (drop (i + 1) records) columns (fill_versions columns it.id (drop j it.versions) tree)
-      ≡ fill records columns start
-
-  mod _ (i : ℕ) {it : Record} (found : get_elem? records i ≡ some it) where
-    pub fill_row : (tree : Tree) → Filled tree i → Filling i it tree 0
-    fill_row tree is = sym (ap (λ l. fill l columns tree) (turn records i found)) ∙ is
-
-    pub fill_next : (tree : Tree) (j : ℕ) {v : Version} → get_elem? it.versions j ≡ some v → Filling i it tree j
-        → Filling i it (put (key_of columns v.row, it.id) tree) (j + 1)
-    fill_next tree j that is =
-        sym (ap (λ l. fill (drop (i + 1) records) columns (fill_versions columns it.id l tree)) (turn it.versions j that)) ∙ is
-
-    pub fill_done : (tree : Tree) (j : ℕ) → length it.versions ≤ j → Filling i it tree j → Filled tree (i + 1)
-    fill_done tree j past is =
-        sym (ap (λ l. fill (drop (i + 1) records) columns (fill_versions columns it.id l tree))
-          (drop_of_length-le it.versions past)) ∙ is
-
-  pub fill_end : (tree : Tree) (i : ℕ) → length records ≤ i → Filled tree i → tree ≡ fill records columns start
-  fill_end tree i past is = sym (ap (λ l. fill l columns tree) (drop_of_length-le records past)) ∙ is
-
--- ---- `fill_unique`: the same, until two rows have one key
+-- ---- `fill_unique`: the rest of this row's versions, and then the rows after it, until two rows have one key
 
 mod _ (status : List ℕ) (records : List Record) (columns : List ℕ) (start : Tree) where
   abbrev pub Built : Tree → ℕ → Type 0
@@ -183,7 +152,7 @@ mod _ (tables : List Table) (ops : List Op) where
     pub can_end : length ops ≤ i → Applies i → true ≡ can_apply_all tables ops
     can_end past = ran (can_apply_all tables) ops i (can_apply_all tables ops) past refl
 
--- What `apply` requires, in the words of its clause: the id of a `Put` leaves room for the next one.
+-- What `note` requires, in the words of its clause: the id of a `Put` leaves room for the next one.
 abbrev pub SmallId : Op → Type 0
 SmallId op = elim op [ Put _ id _ ↦ id < 2 ^ 64 - 1 | _ ↦ Unit {0} ]
 
@@ -214,52 +183,3 @@ pub small_ops : (tables : List Table) (ops : List Op) → can_apply_all tables o
 small_ops _ [] _ = tt
 small_ops tables (op ∷ rest) can =
     let each = both_true (can_apply tables op) (can_apply_all tables rest) can in (small_op tables op each.0, small_ops tables rest each.1)
-
--- ---- `drop_row`: what is left of the row's versions
-
-mod _ (id : ℕ) (versions : List Version) (start : List Keyed) where
-  abbrev pub Dropping : List Keyed → ℕ → Type 0
-  Dropping now i = unindex_all id (drop i versions) now ≡ unindex_all id versions start
-
-  pub gone_next : (now : List Keyed) (i : ℕ) {v : Version} → get_elem? versions i ≡ some v → Dropping now i
-      → Dropping (unindex_row id v.row [] now) (i + 1)
-  gone_next now i found is = sym (ap (λ l. unindex_all id l now) (turn versions i found)) ∙ is
-
-  pub gone_end : (now : List Keyed) (i : ℕ) → length versions ≤ i → Dropping now i → now ≡ unindex_all id versions start
-  gone_end now i past is = sym (ap (λ l. unindex_all id l now) (drop_of_length-le versions past)) ∙ is
-
-pub dropped_is : (id : ℕ) (table : Table) (at : ℕ) {it : Record} (now : List Keyed)
-    → find id (ids table.records) ≡ some at → get_elem? table.records at ≡ some it
-    → now ≡ unindex_all id it.versions table.indexes
-    → with_rows table table.next_id (take at table.records ++ drop (at + 1) table.records) now ≡ drop_row id table
-dropped_is id table at {it} now place found is =
-    (λ j. with_rows table table.next_id (removed_is table.records at j) (is j))
-    ∙ ap (λ (r : Record). with_rows table table.next_id (remove_at at table.records)
-        (unindex_all id r.versions table.indexes)) (sym (at_or table.records at no_record found))
-    ∙ ap (λ at. drop_at id at table) (sym place)
-
-pub dropped_none : (id : ℕ) (table : Table) → find id (ids table.records) ≡ none → table ≡ drop_row id table
-dropped_none id table gone = ap (λ at. drop_at id at table) (sym gone)
-
--- ---- `put_row`
-
-pub put_is : (id : ℕ) (row : List Value) (table dropped : Table) (at next : ℕ) → dropped ≡ drop_row id table
-    → at ≡ position id (ids dropped.records) → next ≡ raised dropped.next_id id
-    → with_rows dropped next (take at dropped.records ++ (alone id row ∷ drop at dropped.records))
-        (index_row id row dropped.indexes)
-      ≡ put_row id row table
-put_is id row table dropped at next cleared place grown =
-    (λ j. with_rows dropped (grown j) (inserted_is dropped.records at (alone id row) j) (index_row id row dropped.indexes))
-    ∙ ap (λ at. with_rows dropped (raised dropped.next_id id) (insert_at at (alone id row) dropped.records)
-        (index_row id row dropped.indexes)) place
-    ∙ ap (add_row id row) cleared
-
--- ---- `apply`: one table changes, or there is none at that place
-
-pub applied : (tables : List Table) (at : ℕ) (change : Table → Table) {table now : Table}
-    → get_elem? tables at ≡ some table → now ≡ change table → set tables at now ≡ changed at change tables
-applied tables at change found is = ap (set tables at) is ∙ table_set tables at change found
-
-pub applied_none : (tables : List Table) (at : ℕ) (change : Table → Table) → length tables ≤ at
-    → tables ≡ changed at change tables
-applied_none tables at change past = sym (table_past tables at change past)

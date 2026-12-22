@@ -179,13 +179,16 @@ in_order _ _ [] = false
 in_order pred column (one ∷ rest) =
     cond (eqb (length rest) 0) (eqb one column) (is_some (fixed pred one) && in_order pred column rest)
 
+-- `best` is on `width` columns, and `i` is the place of the first index that is left.
+abbrev pub longest_from : Pred → (column : ℕ) → (best : Option ℕ) → (width i : ℕ) → List Keyed → Option ℕ
+longest_from _ _ best _ _ [] = best
+longest_from pred column best width i (keyed ∷ rest) =
+    cond (ltb width (length keyed.columns) && in_order pred column keyed.columns)
+      (longest_from pred column (some i) (length keyed.columns) (suc i) rest)
+      (longest_from pred column best width (suc i) rest)
+
 abbrev pub index_for : Pred → (column : ℕ) → List Keyed → Option ℕ
-index_for _ _ [] = none
-index_for pred column (keyed ∷ rest) =
-    cond (in_order pred column keyed.columns) (some 0) (elim (index_for pred column rest) [
-      | none ↦ none
-      | some i ↦ some (suc i)
-    ])
+index_for pred column indexes = longest_from pred column none 0 0 indexes
 
 -- The row counts here if its key is this entry's. An older version can have left other entries.
 abbrev pub entry_with : (columns : List ℕ) (pred : Pred) → Pair → Option (List Value) → List (List Value)

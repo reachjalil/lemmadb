@@ -4,15 +4,16 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_exec.specs use ahead, sort, truth
 from Rattle.lemma_exec.types use Pred
 from Rattle.lemma_index.specs use Pair
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use table_at
 from Rattle.lemma_core.specs.Heap use find, ids, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
-from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, finish, push, turn
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, finish, push, turn
 from Rattle.lemma_core.specs.Plan use
-    bounds, entries_of, entry_row, entry_with, fixed, in_order, index_for, is_some, page, same_key, skipped, ties,
-    walk, walked
+    bounds, entries_of, entry_row, entry_with, fixed, in_order, index_for, is_some, longest_from, page, same_key,
+    skipped, ties, walk, walked
 from Rattle.lemma_core.specs.Table use key_of, no_record, same_bytes, versions_at
 from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb, leb, ltb
@@ -21,7 +22,7 @@ from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- `in_order`
 
@@ -62,57 +63,75 @@ mod _ (pred : Pred) (column : ℕ) (columns : List ℕ) where
   pub order_end : (i : ℕ) → length columns ≤ i → Ordering_by i → false ≡ in_order pred column columns
   order_end i past is = sym (ap (in_order pred column) (drop_of_length-le columns past)) ∙ is
 
--- ---- `index_for`: the place in what is left, moved by what went before
-
-abbrev pub pushed : ℕ → Option ℕ → Option ℕ
-pushed _ none = none
-pushed n (some i) = some (n + i)
+-- ---- `index_for`: the best so far, and the indexes from `i` on
 
 mod _ (pred : Pred) (column : ℕ) (indexes : List Keyed) where
-  abbrev pub Seeking : ℕ → Type 0
-  Seeking i = pushed i (index_for pred column (drop i indexes)) ≡ index_for pred column indexes
+  abbrev pub Seeking : Option ℕ → (width i : ℕ) → Type 0
+  Seeking best width i = longest_from pred column best width i (drop i indexes) ≡ index_for pred column indexes
 
-  pub for_start : Seeking 0
-  for_start = go (index_for pred column indexes)
+  pub for_start : Seeking none 0 0
+  for_start = refl
+
+  mod _ (best : Option ℕ) (width i : ℕ) where
+    mod _ {keyed : Keyed} (found : get_elem? indexes i ≡ some keyed) (so_far : Seeking best width i) where
+      next_is : suc i ≡ i + 1
+      next_is = omega
+
+      for_left : longest_from pred column best width i (keyed ∷ drop (i + 1) indexes) ≡ index_for pred column indexes
+      for_left = sym (ap (longest_from pred column best width i) (turn indexes i found)) ∙ so_far
+
+      pub for_better : width < length keyed.columns → in_order pred column keyed.columns ≡ true
+          → Seeking (some i) (length keyed.columns) (i + 1)
+      for_better more is =
+          let longer : ltb width (length keyed.columns) ≡ true = grind only more in
+          ap (λ n. longest_from pred column (some i) (length keyed.columns) n (drop (i + 1) indexes)) (sym next_is)
+          ∙ (rw (longer, is) at for_left)
+
+      for_same : ltb width (length keyed.columns) && in_order pred column keyed.columns ≡ false → Seeking best width (i + 1)
+      for_same isnt =
+          ap (λ n. longest_from pred column best width n (drop (i + 1) indexes)) (sym next_is) ∙ (rw isnt at for_left)
+
+      pub for_short : length keyed.columns ≤ width → Seeking best width (i + 1)
+      for_short few = for_same (let short : ltb width (length keyed.columns) ≡ false = grind only few in rw short refl)
+
+      pub for_other : in_order pred column keyed.columns ≡ false → Seeking best width (i + 1)
+      for_other isnt = for_same (grind only isnt)
+
+    pub for_end : length indexes ≤ i → Seeking best width i → best ≡ index_for pred column indexes
+    for_end past is = sym (ap (longest_from pred column best width i) (drop_of_length-le indexes past)) ∙ is
+
+  -- What is chosen is one of the indexes, and has the order.
+  abbrev Has : ℕ → Type 0
+  Has k = (keyed : Keyed) × (get_elem? indexes k ≡ some keyed) × (in_order pred column keyed.columns ≡ true)
+
+  pub index_for_is : (k : ℕ) → index_for pred column indexes ≡ some k → Has k
+  index_for_is k = go indexes none 0 0 refl (λ _ wrong. absurd cc)
     where
-      go : (it : Option ℕ) → pushed 0 it ≡ it
-      go none = refl
-      go (some i) = ap some omega
+      go : (rest : List Keyed) (best : Option ℕ) (width i : ℕ) → drop i indexes ≡ rest
+          → ((j : ℕ) → best ≡ some j → Has j) → longest_from pred column best width i rest ≡ some k → Has k
+      go [] _ _ _ _ good is = good k is
+      go (keyed ∷ rest) best width i left good is =
+          let behind : drop (suc i) indexes ≡ rest = drop_more indexes i left in
+          by_bool (ltb width (length keyed.columns) && in_order pred column keyed.columns)
+            (λ better. go rest (some i) (length keyed.columns) (suc i) behind
+              (λ j same. subst Has (cc only same) (keyed, drop_first indexes i left, grind only better)) (rw better at is))
+            (λ worse. go rest best width (suc i) behind good (rw worse at is))
+        where
+          drop_more : (l : List Keyed) (i : ℕ) → drop i l ≡ keyed ∷ rest → drop (suc i) l ≡ rest
+          drop_more [] zero wrong = absurd cc
+          drop_more [] (suc _) wrong = absurd cc
+          drop_more (_ ∷ _) zero same = cc only same
+          drop_more (_ ∷ l) (suc i) same = drop_more l i same
 
-  mod _ (i : ℕ) {keyed : Keyed} (found : get_elem? indexes i ≡ some keyed) (so_far : Seeking i) where
-    for_left : pushed i (index_for pred column (keyed ∷ drop (i + 1) indexes)) ≡ index_for pred column indexes
-    for_left = sym (ap (λ l. pushed i (index_for pred column l)) (turn indexes i found)) ∙ so_far
-
-    pub for_next : in_order pred column keyed.columns ≡ false → Seeking (i + 1)
-    for_next other = go (index_for pred column (drop (i + 1) indexes)) ∙ (rw other at for_left)
-      where
-        go : (it : Option ℕ)
-            → pushed (i + 1) it ≡ pushed i (elim it [ none ↦ none | some k ↦ some (suc k) ])
-        go none = refl
-        go (some k) = ap some omega
-
-    pub for_here : in_order pred column keyed.columns ≡ true → some i ≡ index_for pred column indexes
-    for_here is = let same : i ≡ i + 0 = omega in ap some same ∙ (rw is at for_left)
-
-  pub for_end : (i : ℕ) → length indexes ≤ i → Seeking i → none ≡ index_for pred column indexes
-  for_end i past is = sym (ap (λ l. pushed i (index_for pred column l)) (drop_of_length-le indexes past)) ∙ is
+          drop_first : (l : List Keyed) (i : ℕ) → drop i l ≡ keyed ∷ rest → get_elem? l i ≡ some keyed
+          drop_first [] zero wrong = absurd cc
+          drop_first [] (suc _) wrong = absurd cc
+          drop_first (_ ∷ _) zero same = cc only same
+          drop_first (_ ∷ l) (suc i) same = drop_first l i same
 
   -- So `indexes[index]` is there.
-  pub for_fits : (i : ℕ) → index_for pred column indexes ≡ some i → i < length indexes
-  for_fits i is = go indexes i is
-    where
-      go : (indexes : List Keyed) (i : ℕ) → index_for pred column indexes ≡ some i → i < length indexes
-      go [] _ is = absurd cc
-      go (keyed ∷ rest) i is =
-          split (index_for pred column rest) (in_order pred column keyed.columns) refl (go rest) is
-        where
-          split : (after : Option ℕ) (here : Bool) → index_for pred column rest ≡ after
-              → ((j : ℕ) → index_for pred column rest ≡ some j → j < length rest)
-              → cond here (some 0) (elim after [ none ↦ none | some k ↦ some (suc k) ]) ≡ some i
-              → i < length (keyed ∷ rest)
-          split _ true _ _ is = let first : 0 ≡ i = cc in omega
-          split none false _ _ is = absurd cc
-          split (some j) false later again is = let next : suc j ≡ i = cc in omega (again j later, next)
+  pub for_fits : (k : ℕ) → index_for pred column indexes ≡ some k → k < length indexes
+  for_fits k is = at_fits indexes k (index_for_is k is).1
 
 -- ---- `ties`
 

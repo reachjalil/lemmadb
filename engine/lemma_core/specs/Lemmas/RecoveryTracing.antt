@@ -1,0 +1,784 @@
+-- What a transaction did to a row, taken back change by change. Each time the row is what the changes before
+-- gave, so `undo_to` leaves a row like any other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    before, changed_at, ended, ended_in, made, opened, popped, reopened, taken_at, taken_back, undo_op, undo_ops
+from Rattle.lemma_core.specs.Heap use find, ids
+from Rattle.lemma_core.specs.Lemmas.Cleaning use left
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
+    Cell, Dead, Ends, Held, State, Target, Test, Untouched, aborted_stands, apart_stands, cell_aborts, cell_commits,
+    count, count_append, count_changed, v_stands, count_left, count_less, count_same, foreign, held_aborted,
+    held_apart, implied, last, left_cell, left_held, left_stands, live, made_or_ended_by, never, one, or_row,
+    others_away, remains, stands, last_same
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use absent, cell, the, versions_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row, after
+from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use open_again, popped_made
+from Rattle.lemma_core.specs.Table use changed, new_table
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, Table, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-length, drop-nil, drop_of_length-le, get_elem?, length, length-append, take, take-append-drop,
+    take-append_of_le, take-length, take-nil, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A row without the last changes
+
+abbrev pub back_op : (x : ℕ) → Op → (t id : ℕ) → List Version → List Version
+back_op x (Put at i _) t id vs = cond (eqb at t && eqb i id) (before x true vs) vs
+back_op x (Gone at i) t id vs = cond (eqb at t && eqb i id) (before x false vs) vs
+back_op _ (AddTable _) _ _ vs = vs
+back_op _ (AddIndex _ _ _) _ _ vs = vs
+
+abbrev pub back : (x : ℕ) → List Op → (t id : ℕ) → List Version → List Version
+back _ [] _ _ vs = vs
+back x (op ∷ later) t id vs = back_op x op t id (back x later t id vs)
+
+pub back_append : (x : ℕ) (one two : List Op) (t id : ℕ) (vs : List Version)
+    → back x (one ++ two) t id vs ≡ back x one t id (back x two t id vs)
+back_append _ [] _ _ _ _ = refl
+back_append x (op ∷ one) two t id vs = ap (back_op x op t id) (back_append x one two t id vs)
+
+before_none : (x : ℕ) (added : Bool) → before x added [] ≡ []
+before_none _ true = refl
+before_none _ false = refl
+
+the_any : (at t : ℕ) (change : Table → Table) (tables : List Table) → change (new_table 0) ≡ new_table 0
+    → the (changed at change tables) t ≡ cond (eqb at t) (change (the tables t)) (the tables t)
+the_any at t change [] same = by_bool (eqb at t) (λ is. rw is (sym same)) (λ isnt. rw isnt refl)
+the_any zero zero _ (_ ∷ _) _ = refl
+the_any zero (suc t) _ (_ ∷ _) _ = grind only
+the_any (suc at) zero _ (_ ∷ _) _ = grind only
+the_any (suc at) (suc t) change (_ ∷ rest) same = grind only (the_any at t change rest same)
+
+rows_back : (x i : ℕ) (added : Bool) (table : Table) (id : ℕ) → versions_of id (taken_back x i added table).records
+    ≡ cond (eqb i id) (before x added (versions_of i table.records)) (versions_of id table.records)
+rows_back x i added table id = go (find i (ids table.records)) refl
+  where
+    go : (at : Option ℕ) → find i (ids table.records) ≡ at → versions_of id (taken_at x i added at table).records
+        ≡ cond (eqb i id) (before x added (versions_of i table.records)) (versions_of id table.records)
+    go none is = by_bool (eqb i id)
+        (λ e.
+          let nothing : versions_of i table.records ≡ [] = absent i table.records is in
+          rw (e, nothing) (subst (λ id. versions_of id table.records ≡ []) (grind only e) nothing ∙ sym (before_none x added)))
+        (λ e. rw e refl)
+    go (some place) is = versions_changed i place id (before x added) table.records is
+
+one_back : (x at i : ℕ) (added : Bool) (t id : ℕ) (tables : List Table) → cell (changed at (taken_back x i added) tables) t id
+    ≡ cond (eqb at t && eqb i id) (before x added (cell tables t id)) (cell tables t id)
+one_back x at i added t id tables =
+    ap (λ (it : Table). versions_of id it.records) (the_any at t (taken_back x i added) tables refl) ∙ by_bool (eqb at t)
+      (λ is. rw is (rows_back x i added (the tables t) id ∙ by_bool (eqb i id)
+        (λ e. rw e (ap (λ i. before x added (versions_of i (the tables t).records)) (grind only e)))
+        (λ e. rw e refl)))
+      (λ isnt. rw isnt refl)
+
+pub cell_back : (x : ℕ) (ops : List Op) (t id : ℕ) (tables : List Table) → cell (undo_ops x ops tables) t id ≡ back x ops t id (cell tables t id)
+cell_back _ [] _ _ _ = refl
+cell_back x (op ∷ later) t id tables = go op ∙ ap (back_op x op t id) (cell_back x later t id tables)
+  where
+    others : List Table
+    others = undo_ops x later tables
+    go : (op : Op) → cell (undo_op x op (undo_ops x later tables)) t id ≡ back_op x op t id (cell (undo_ops x later tables) t id)
+    go (Put at i _) = one_back x at i true t id (undo_ops x later tables)
+    go (Gone at i) = one_back x at i false t id (undo_ops x later tables)
+    go (AddTable _) = refl
+    go (AddIndex _ _ _) = refl
+
+-- ---- What it has done to the row so far
+
+-- `x` hasn't touched the row, or the row is `x`'s, and what it noted last is what it would leave.
+abbrev pub Effect : State → (x : ℕ) → List Op → (t id next : ℕ) → List Version → Type 0
+Effect s x ops t id next vs =
+    (Untouched x vs × ((old : Row) → after ops t id old ≡ old))
+    ⊎ (Held s x vs × ((old : Row) → after ops t id old ≡ last (stands s x) vs) × (id < next))
+
+-- If it commits, the row is what it noted.
+pub commit_shows : (s u : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Ends s x 1 u
+    → Effect s x ops t id next vs → last (live u) vs ≡ after ops t id (last (live s) vs)
+commit_shows s u x ops t id next vs ends (inl it) =
+    last_same (made_or_ended_by x) (live u) (live s) vs it.0
+      (λ v isnt. grind only (ends v.xmin, ends v.xmax, isnt))
+    ∙ sym (it.1 (last (live s) vs))
+commit_shows s u x ops t id next vs ends (inr it) =
+    last_same (λ _. false) (live u) (stands s x) vs (never vs)
+      (λ v _. grind only (ends v.xmin, ends v.xmax))
+    ∙ sym (it.1 (last (live s) vs))
+
+mod _ (s u : State) (x y : ℕ) (differ : x ≢ y) (running : s y ≡ 0) (ops : List Op) (t id next : ℕ) (vs : List Version) where
+  pub after_commit : s x ≡ 0 → Ends s x 1 u → Effect s y ops t id next vs → Effect u y ops t id next vs
+  after_commit open_ ends (inl it) = inl it
+  after_commit open_ ends (inr it) =
+      let apart = others_away s y x vs it.0 open_ (λ e. differ (sym e)) in
+      inr (held_apart s u x 1 y vs (λ e. omega) ends apart it.0,
+        (λ old. it.1 old ∙ sym (last_same (made_or_ended_by x) (stands u y) (stands s y) vs apart λ v. apart_stands s u x 1 y v ends)),
+        it.2)
+
+  pub after_abort : s x ≢ 1 → Ends s x 2 u → Effect s y ops t id next vs → Effect u y ops t id next vs
+  after_abort open_ ends (inl it) = inl it
+  after_abort open_ ends (inr it) =
+      inr (held_aborted s u x y vs open_ ends it.0,
+        (λ old. it.1 old ∙ sym (last_same (λ _. false) (stands u y) (stands s y) vs (never vs) λ v _. aborted_stands s u x y v open_ ends)),
+        it.2)
+
+-- ---- What is true of a row while `x` works on it
+
+abbrev pub not_by : ℕ → Test
+not_by x v = not (eqb v.xmin x)
+
+abbrev pub ended_by : ℕ → Test
+ended_by x v = eqb v.xmax x
+
+-- What `x` made comes last, and nothing that it ended comes after the version that it would leave.
+abbrev pub Order : State → ℕ → List Version → Type 0
+Order _ _ [] = Unit {0}
+Order s x (v ∷ rest) =
+    (v.xmin ≡ x → count (not_by x) rest ≡ 0) × (stands s x v ≡ true → count (ended_by x) rest ≡ 0) × Order s x rest
+
+-- `x` made it and another ended it for good, or `x` ended it though it was rolled back.
+abbrev pub odd : State → ℕ → Test
+odd s x v = (eqb v.xmin x && eqb (s v.xmax) 1) || (eqb v.xmax x && eqb (s v.xmin) 2)
+
+pub record Tidy (s : State) (x : ℕ) (vs : List Version) : Type 0 where
+  pub order : Order s x vs
+  pub usual : count (odd s x) vs ≡ 0
+
+pub untouched_tidy : (s : State) (x : ℕ) (vs : List Version) → Untouched x vs → Tidy s x vs
+untouched_tidy s x vs apart = record {
+  order = go vs apart;
+  usual = omega only (apart, count_less (odd s x) (made_or_ended_by x) vs λ v is. grind only is);
+}
+  where
+    go : (vs : List Version) → Untouched x vs → Order s x vs
+    go [] _ = tt
+    go (v ∷ rest) apart =
+        let here : made_or_ended_by x v ≡ false = grind only apart in
+        let more : Untouched x rest = omega only apart in
+        (λ is. absurd (grind only (here, is)),
+          (λ _. omega only (more, count_less (ended_by x) (made_or_ended_by x) rest λ v is. grind only is)),
+          go rest more)
+
+none_ended : (x : ℕ) (vs : List Version) → count (ended_by x) vs ≡ 0 → ended_in x vs ≡ false
+none_ended _ [] _ = refl
+none_ended x (v ∷ rest) none_of =
+    let here : eqb v.xmax x ≡ false = grind only none_of in rw here (none_ended x rest (omega only none_of))
+
+order_after : (s : State) (x : ℕ) (vs : List Version) (i : ℕ) (v : Version) → get_elem? vs i ≡ some v → stands s x v ≡ true
+    → Order s x vs → ended_in x (drop (suc i) vs) ≡ false
+order_after s x [] _ _ is _ _ = absurd cc
+order_after s x (w ∷ rest) zero v is yes_ order =
+    let same : w ≡ v = cc only is in none_ended x rest (order.1 (ap (stands s x) same ∙ yes_))
+order_after s x (_ ∷ rest) (suc i) v is yes_ order = order_after s x rest i v is yes_ order.2
+
+-- ---- A row that `x` hasn't touched stays as it is.
+
+popped_apart : (x : ℕ) (vs : List Version) → Untouched x vs → popped x vs ≡ vs
+popped_apart _ [] _ = refl
+popped_apart x (v ∷ []) apart = let here : eqb v.xmin x ≡ false = grind only apart in rw here refl
+popped_apart x (v ∷ (w ∷ rest)) apart = ap (λ l. v ∷ l) (popped_apart x (w ∷ rest) (omega only apart))
+
+reopened_apart : (x : ℕ) (vs : List Version) → Untouched x vs → reopened x vs ≡ vs
+reopened_apart _ [] _ = refl
+reopened_apart x (v ∷ rest) apart =
+    let here : eqb v.xmax x ≡ false = grind only apart in
+    let more : Untouched x rest = omega only apart in
+    let none_of : ended_in x rest ≡ false =
+      none_ended x rest (omega only (more, count_less (ended_by x) (made_or_ended_by x) rest λ v is. grind only is)) in
+    rw (none_of, here) refl
+
+before_apart : (x : ℕ) (added : Bool) (vs : List Version) → Untouched x vs → before x added vs ≡ vs
+before_apart x true vs apart = ap (reopened x) (popped_apart x vs apart) ∙ reopened_apart x vs apart
+before_apart x false vs apart = reopened_apart x vs apart
+
+-- One step back is a step of `before`, or none.
+back_step : (P : List Version → Type 0) (x : ℕ) (op : Op) (t id : ℕ) (vs : List Version) → P vs → ((added : Bool) → P (before x added vs))
+    → P (back_op x op t id vs)
+back_step P x (Put at i _) t id vs same goes = by_bool (eqb at t && eqb i id) (λ is. rw is (goes true)) (λ isnt. rw isnt same)
+back_step P x (Gone at i) t id vs same goes = by_bool (eqb at t && eqb i id) (λ is. rw is (goes false)) (λ isnt. rw isnt same)
+back_step P x (AddTable _) t id vs same _ = same
+back_step P x (AddIndex _ _ _) t id vs same _ = same
+
+pub back_apart : (x : ℕ) (ops : List Op) (t id : ℕ) (vs : List Version) → Untouched x vs → back x ops t id vs ≡ vs
+back_apart _ [] _ _ _ _ = refl
+back_apart x (op ∷ later) t id vs apart =
+    ap (back_op x op t id) (back_apart x later t id vs apart) ∙ back_step (λ ws. ws ≡ vs) x op t id vs refl λ added. before_apart x added vs apart
+
+pub back_none : (x : ℕ) (ops : List Op) (t id : ℕ) → back x ops t id [] ≡ []
+back_none x ops t id = back_apart x ops t id [] refl
+
+-- ---- What comes back are the first versions of the row. Some that `x` ended are open again.
+
+-- `w` is `v`, or `v` without its end by `x`.
+abbrev pub From : (x : ℕ) → (w v : Version) → Type 0
+From x w v = (v ≡ w) ⊎ ((v.xmax ≡ x) × (opened v ≡ w))
+
+abbrev pub Came : ℕ → (ws vs : List Version) → Type 0
+Came _ [] _ = Unit {0}
+Came _ (_ ∷ _) [] = ⊥
+Came x (w ∷ ws) (v ∷ vs) = From x w v × Came x ws vs
+
+came_same : (x : ℕ) (vs : List Version) → Came x vs vs
+came_same _ [] = tt
+came_same x (_ ∷ rest) = (inl refl, came_same x rest)
+
+from_through : (x : ℕ) (u w v : Version) → From x u w → From x w v → From x u v
+from_through x u w v (inl a) (inl b) = inl (b ∙ a)
+from_through x u w v (inl a) (inr (ends, b)) = inr (ends, b ∙ a)
+from_through x u w v (inr (ends, a)) (inl b) = inr (ap (λ (v : Version). v.xmax) b ∙ ends, ap opened b ∙ a)
+from_through x u w v (inr (_, a)) (inr (ends, b)) = inr (ends, ap opened b ∙ a)
+
+came_through : (x : ℕ) (us ws vs : List Version) → Came x us ws → Came x ws vs → Came x us vs
+came_through _ [] _ _ _ _ = tt
+came_through x (u ∷ us) (w ∷ ws) (v ∷ vs) one two = (from_through x u w v one.0 two.0, came_through x us ws vs one.1 two.1)
+came_through _ (_ ∷ _) [] _ one _ = absurd one
+came_through _ (_ ∷ _) (_ ∷ _) [] _ two = absurd two
+
+came_popped : (x : ℕ) (vs : List Version) → Came x (popped x vs) vs
+came_popped _ [] = tt
+came_popped x (v ∷ []) = by_bool (eqb v.xmin x) (λ is. rw is tt) (λ isnt. rw isnt (inl refl, tt))
+came_popped x (v ∷ (w ∷ rest)) = (inl refl, came_popped x (w ∷ rest))
+
+came_reopened : (x : ℕ) (vs : List Version) → Came x (reopened x vs) vs
+came_reopened _ [] = tt
+came_reopened x (v ∷ rest) = by_bool (ended_in x rest) (λ is. rw is (inl refl, came_reopened x rest))
+    (λ isnt. rw isnt (by_bool (eqb v.xmax x) (λ mine. rw mine (inr (grind only mine, refl), came_same x rest))
+      (λ other. rw other (inl refl, came_same x rest))))
+
+pub came_back : (x : ℕ) (ops : List Op) (t id : ℕ) (vs : List Version) → Came x (back x ops t id vs) vs
+came_back x [] _ _ vs = came_same x vs
+came_back x (op ∷ later) t id vs =
+    let ws = back x later t id vs in
+    let more = came_back x later t id vs in
+    back_step (λ us. Came x us vs) x op t id ws more λ added. came_through x (before x added ws) ws vs (before_came added ws) more
+  where
+    before_came : (added : Bool) (vs : List Version) → Came x (before x added vs) vs
+    before_came true vs = came_through x (reopened x (popped x vs)) (popped x vs) vs (came_reopened x (popped x vs)) (came_popped x vs)
+    before_came false vs = came_reopened x vs
+
+-- So there are no more versions of any kind.
+mod _ (x : ℕ) (p : Test) (opens : (v : Version) → p (opened v) ≡ true → p v ≡ true) where
+  came_less : (ws vs : List Version) → Came x ws vs → count p ws ≤ count p vs
+  came_less [] _ _ = omega
+  came_less (_ ∷ _) [] came = absurd came
+  came_less (w ∷ ws) (v ∷ vs) (inl same, came) = omega only (came_less ws vs came, ap (λ v. one (p v)) same)
+  came_less (w ∷ ws) (v ∷ vs) (inr (_, same), came) =
+      omega only (came_less ws vs came, ap (λ v. one (p v)) same, implied (p (opened v)) (p v) (opens v))
+
+  pub back_less : (ops : List Op) (t id : ℕ) (vs : List Version) → count p (back x ops t id vs) ≤ count p vs
+  back_less ops t id vs = came_less (back x ops t id vs) vs (came_back x ops t id vs)
+
+-- Whoever sees nothing of `x` sees no difference.
+mod _ (x : ℕ) (p : Test) (blind : (v : Version) → v.xmin ≡ x → p v ≡ false) (opens : (v : Version) → v.xmax ≡ x → p (opened v) ≡ p v) where
+  popped_last : (vs : List Version) → last p (popped x vs) ≡ last p vs
+  popped_last [] = refl
+  popped_last (v ∷ []) = by_bool (eqb v.xmin x)
+      (λ is. let no_ : p v ≡ false = blind v (grind only is) in rw (is, no_) refl)
+      (λ isnt. rw isnt refl)
+  popped_last (v ∷ (w ∷ rest)) = ap (λ row. or_row row (p v) v.row) (popped_last (w ∷ rest))
+
+  reopened_last : (vs : List Version) → last p (reopened x vs) ≡ last p vs
+  reopened_last [] = refl
+  reopened_last (v ∷ rest) = by_bool (ended_in x rest)
+      (λ is. rw is (ap (λ row. or_row row (p v) v.row) (reopened_last rest)))
+      (λ isnt. rw isnt (by_bool (eqb v.xmax x)
+        (λ mine. rw mine (ap (λ b. or_row (last p rest) b v.row) (opens v (grind only mine))))
+        (λ other. rw other refl)))
+
+  pub back_last : (ops : List Op) (t id : ℕ) (vs : List Version) → last p (back x ops t id vs) ≡ last p vs
+  back_last [] _ _ _ = refl
+  back_last (op ∷ later) t id vs =
+      back_step (λ ws. last p ws ≡ last p (back x later t id vs)) x op t id (back x later t id vs) refl
+        (λ added. before_last added (back x later t id vs))
+      ∙ back_last later t id vs
+    where
+      before_last : (added : Bool) (vs : List Version) → last p (before x added vs) ≡ last p vs
+      before_last true vs = reopened_last (popped x vs) ∙ popped_last vs
+      before_last false vs = reopened_last vs
+
+-- ---- Two rows that differ only in this: an end that was rolled back in one, and none or another such in the other
+
+abbrev pub Alike_end : State → Version → Version → Type 0
+Alike_end s v w = (v.xmin ≡ w.xmin) × (v.row ≡ w.row) × ((v.xmax ≡ w.xmax) ⊎ ((s v.xmax ≡ 2) × (s w.xmax ≡ 2)))
+
+abbrev pub Close : State → List Version → List Version → Type 0
+Close _ [] [] = Unit {0}
+Close s (v ∷ vs) (w ∷ ws) = Alike_end s v w × Close s vs ws
+Close _ [] (_ ∷ _) = ⊥
+Close _ (_ ∷ _) [] = ⊥
+
+pub close_same : (s : State) (vs : List Version) → Close s vs vs
+close_same _ [] = tt
+close_same s (_ ∷ rest) = ((refl, refl, inl refl), close_same s rest)
+
+-- A test that treats all the ends that were rolled back alike
+abbrev Fair : State → Test → Type 0
+Fair s p = (v w : Version) → Alike_end s v w → p v ≡ p w
+
+fair : (s : State) (f : ℕ → ℕ → Bool) → ((m a b : ℕ) → s a ≡ 2 → s b ≡ 2 → f m a ≡ f m b) → Fair s (λ v. f v.xmin v.xmax)
+fair s f same v w (m, _, inl a) = ap₂ f m a
+fair s f same v w (m, _, inr (a, b)) = ap (λ m. f m v.xmax) m ∙ same w.xmin v.xmax w.xmax a b
+
+close_count : (s : State) (p : Test) → Fair s p → (vs ws : List Version) → Close s vs ws → count p vs ≡ count p ws
+close_count _ _ _ [] [] _ = refl
+close_count s p all (v ∷ vs) (w ∷ ws) close = ap₂ (λ a b. one a + b) (all v w close.0) (close_count s p all vs ws close.1)
+close_count _ _ _ [] (_ ∷ _) close = absurd close
+close_count _ _ _ (_ ∷ _) [] close = absurd close
+
+close_last : (s : State) (p : Test) → Fair s p → (vs ws : List Version) → Close s vs ws → last p vs ≡ last p ws
+close_last _ _ _ [] [] _ = refl
+close_last s p all (v ∷ vs) (w ∷ ws) close =
+    ap (λ row. or_row row (p v) v.row) (close_last s p all vs ws close.1)
+    ∙ ap₂ (or_row (last p ws)) (all v w close.0) close.0.1
+close_last _ _ _ [] (_ ∷ _) close = absurd close
+close_last _ _ _ (_ ∷ _) [] close = absurd close
+
+mod _ (s : State) (x : ℕ) (running : s x ≡ 0) where
+  -- An end that was rolled back isn't one by `x`.
+  differs : (a : ℕ) → s a ≡ 2 → eqb a x ≡ false
+  differs a two = by_bool (eqb a x) (λ is. absurd (omega only (running, two, ap s {x = a} {y = x} (grind only is)))) λ isnt. isnt
+
+  fair_stands : Fair s (stands s x)
+  fair_stands = fair s (λ m a. (eqb m x || eqb (s m) 1) && not (eqb a x || eqb (s a) 1))
+      λ m a b one two. rw (differs a one, differs b two, one, two) refl
+
+  fair_foreign : Fair s (foreign s x)
+  fair_foreign = fair s (λ m a. (eqb (s m) 0 && not (eqb m x)) || (eqb (s a) 0 && not (eqb a x)))
+      λ m a b one two. rw (differs a one, differs b two, one, two) refl
+
+  fair_remains : Fair s (remains s x)
+  fair_remains = fair s (λ m a. (eqb (s m) 1 && not (eqb (s a) 1)) && not (eqb a x))
+      λ m a b one two. rw (differs a one, differs b two, one, two) refl
+
+  fair_touched : Fair s (made_or_ended_by x)
+  fair_touched = fair s (λ m a. eqb m x || eqb a x) λ m a b one two. rw (differs a one, differs b two) refl
+
+  fair_ended : Fair s (ended_by x)
+  fair_ended = fair s (λ _ a. eqb a x) λ m a b one two. rw (differs a one, differs b two) refl
+
+  fair_odd : Fair s (odd s x)
+  fair_odd = fair s (λ m a. (eqb m x && eqb (s a) 1) || (eqb a x && eqb (s m) 2))
+      λ m a b one two. rw (differs a one, differs b two, one, two) refl
+
+  close_held : (vs ws : List Version) → Close s vs ws → Held s x vs → Held s x ws
+  close_held vs ws close held =
+      (sym (close_count s (foreign s x) fair_foreign vs ws close) ∙ held.0, sym (close_count s (remains s x) fair_remains vs ws close) ∙ held.1)
+
+  close_order : (vs ws : List Version) → Close s vs ws → Order s x vs → Order s x ws
+  close_order [] [] _ _ = tt
+  close_order (v ∷ vs) (w ∷ ws) close order =
+      ((λ is. sym (close_count s (not_by x) (fair s (λ m _. not (eqb m x)) λ _ _ _ _ _. refl) vs ws close.1) ∙ order.0 (close.0.0 ∙ is)),
+        (λ is. sym (close_count s (ended_by x) fair_ended vs ws close.1) ∙ order.1 (fair_stands v w close.0 ∙ is)),
+        close_order vs ws close.1 order.2)
+  close_order [] (_ ∷ _) close _ = absurd close
+  close_order (_ ∷ _) [] close _ = absurd close
+
+  pub close_tidy : (vs ws : List Version) → Close s vs ws → Tidy s x vs → Tidy s x ws
+  close_tidy vs ws close tidy = record {
+    order = close_order vs ws close tidy.order;
+    usual = sym (close_count s (odd s x) fair_odd vs ws close) ∙ tidy.usual;
+  }
+
+  pub close_effect : (ops : List Op) (t id next : ℕ) (vs ws : List Version) → Close s vs ws
+      → Effect s x ops t id next vs → Effect s x ops t id next ws
+  close_effect ops t id next vs ws close (inl it) = inl (sym (close_count s (made_or_ended_by x) fair_touched vs ws close) ∙ it.0, it.1)
+  close_effect ops t id next vs ws close (inr it) =
+      inr (close_held vs ws close it.0, (λ old. it.1 old ∙ close_last s (stands s x) fair_stands vs ws close), it.2)
+
+  close_popped : (vs ws : List Version) → Close s vs ws → Close s (popped x vs) (popped x ws)
+  close_popped [] [] _ = tt
+  close_popped (v ∷ []) (w ∷ []) close =
+      let same : eqb v.xmin x ≡ eqb w.xmin x = ap (λ m. eqb m x) close.0.0 in
+      by_bool (eqb w.xmin x) (λ is. rw (same, is) tt) (λ isnt. rw (same, isnt) close)
+  close_popped (_ ∷ (v ∷ vs)) (_ ∷ (w ∷ ws)) close = (close.0, close_popped (v ∷ vs) (w ∷ ws) close.1)
+  close_popped [] (_ ∷ _) close = absurd close
+  close_popped (_ ∷ _) [] close = absurd close
+  close_popped (_ ∷ []) (_ ∷ (_ ∷ _)) close = absurd close.1
+  close_popped (_ ∷ (_ ∷ _)) (_ ∷ []) close = absurd close.1
+
+  close_ended : (vs ws : List Version) → Close s vs ws → ended_in x vs ≡ ended_in x ws
+  close_ended [] [] _ = refl
+  close_ended (v ∷ vs) (w ∷ ws) close = ap₂ (λ a b. a || b) (fair_ended v w close.0) (close_ended vs ws close.1)
+  close_ended [] (_ ∷ _) close = absurd close
+  close_ended (_ ∷ _) [] close = absurd close
+
+  close_reopened : (vs ws : List Version) → Close s vs ws → Close s (reopened x vs) (reopened x ws)
+  close_reopened [] [] _ = tt
+  close_reopened (v ∷ vs) (w ∷ ws) close =
+      let later : ended_in x vs ≡ ended_in x ws = close_ended vs ws close.1 in
+      let here : eqb v.xmax x ≡ eqb w.xmax x = fair_ended v w close.0 in
+      by_bool (ended_in x ws) (λ is. rw (later, is) (close.0, close_reopened vs ws close.1))
+        λ isnt. rw (later, isnt) (by_bool (eqb w.xmax x)
+          (λ is. rw (here, is) ((close.0.0, close.0.1, inl refl), close.1)) (λ isnt. rw (here, isnt) close))
+  close_reopened [] (_ ∷ _) close = absurd close
+  close_reopened (_ ∷ _) [] close = absurd close
+
+  close_step : (op : Op) (t id : ℕ) (vs ws : List Version) → Close s vs ws → Close s (back_op x op t id vs) (back_op x op t id ws)
+  close_step (Put at i _) t id vs ws close = by_bool (eqb at t && eqb i id)
+      (λ is. rw is (close_reopened (popped x vs) (popped x ws) (close_popped vs ws close))) (λ isnt. rw isnt close)
+  close_step (Gone at i) t id vs ws close = by_bool (eqb at t && eqb i id) (λ is. rw is (close_reopened vs ws close)) (λ isnt. rw isnt close)
+  close_step (AddTable _) t id vs ws close = close
+  close_step (AddIndex _ _ _) t id vs ws close = close
+
+  pub close_back : (ops : List Op) (t id : ℕ) (vs ws : List Version) → Close s vs ws → Close s (back x ops t id vs) (back x ops t id ws)
+  close_back [] _ _ _ _ close = close
+  close_back (op ∷ later) t id vs ws close = close_step op t id (back x later t id vs) (back x later t id ws) (close_back later t id vs ws close)
+
+pub close_cell : (s : State) (vs ws : List Version) → Close s vs ws → Cell s vs → Cell s ws
+close_cell s vs ws close cell = record {
+  single = λ y running. subst (λ n. n ≤ 1) (close_count s (stands s y) (fair_stands s y running) vs ws close) (cell.single y running);
+  holder = λ y running. elim (cell.holder y running) [
+    | inl free ↦ inl (sym (close_count s (made_or_ended_by y) (fair_touched s y running) vs ws close) ∙ free)
+    | inr held ↦ inr (close_held s y running vs ws close held)
+  ];
+}
+
+-- ---- One write of `x`, and the row without it
+
+abbrev without : ℕ → List Version → List Version
+without i vs = changed_at i opened vs
+
+opened_close : (s : State) (vs : List Version) (i : ℕ) (v : Version) → s 0 ≡ 2 → get_elem? vs i ≡ some v → s v.xmax ≡ 2
+    → Close s (without i vs) vs
+opened_close s [] _ _ _ is _ = absurd cc
+opened_close s (w ∷ rest) zero v zeroth is undone =
+    let same : w ≡ v = cc only is in ((refl, refl, inr (zeroth, ap (λ (v : Version). s v.xmax) same ∙ undone)), close_same s rest)
+opened_close s (w ∷ rest) (suc i) v zeroth is undone = ((refl, refl, inl refl), opened_close s rest i v zeroth is undone)
+
+count_kept : (p : Test) (i : ℕ) (change : Version → Version) (vs : List Version) → ((v : Version) → p (change v) ≡ p v)
+    → count p (changed_at i change vs) ≡ count p vs
+count_kept _ _ _ [] _ = refl
+count_kept p zero change (v ∷ rest) same = ap (λ b. one b + count p rest) (same v)
+count_kept p (suc i) change (v ∷ rest) same = ap (λ n. one (p v) + n) (count_kept p i change rest same)
+
+mod _ (s : State) (x : ℕ) (running : s x ≡ 0) (zeroth : s 0 ≡ 2) (vs : List Version) (i : ℕ) (v : Version) (at : get_elem? vs i ≡ some v)
+    (target : Target s x v) (cell : Cell s vs) (tidy : Tidy s x vs) where
+  abbrev ended_now : List Version
+  ended_now = changed_at i (ended x) vs
+
+  pub reopens : Close s (reopened x ended_now) vs
+  reopens = subst (λ ws. Close s ws vs)
+      (sym (open_again x vs i at (order_after s x vs i v at (v_stands s x running vs i v at target cell) tidy.order)))
+      (opened_close s vs i v zeroth at target.1)
+
+  pub unmade : (row : List Value) → Close s (before x true (ended_now ++ [ made x row ])) vs
+  unmade row = subst (λ ws. Close s (reopened x ws) vs) (sym (popped_made x row ended_now)) reopens
+
+  -- Nothing stands for `x` any more, so nothing has to come after the rest.
+  order_ended : (vs : List Version) (i : ℕ) → count (stands s x) (changed_at i (ended x) vs) ≡ 0
+      → Order s x vs → Order s x (changed_at i (ended x) vs)
+  order_ended [] _ _ _ = tt
+  order_ended (v ∷ rest) zero gone order = (order.0, (λ is. absurd (omega only (gone, ap one is))), order.2)
+  order_ended (v ∷ rest) (suc i) gone order =
+      ((λ is. count_kept (not_by x) i (ended x) rest (λ _. refl) ∙ order.0 is), (λ is. absurd (omega only (gone, ap one is))),
+        order_ended rest i (omega only gone) order.2)
+
+  pub tidy_ended : count (stands s x) ended_now ≡ 0 → Tidy s x ended_now
+  tidy_ended gone = record {
+    order = order_ended vs i gone tidy.order;
+    usual =
+        let not_odd : odd s x (ended x v) ≡ false = elim target.0 [
+          | inl mine ↦ grind only (mine, running, ap s mine)
+          | inr there ↦ grind only (there, running)
+        ] in
+        omega only (tidy.usual, count_changed (odd s x) i (ended x) vs v at, ap one not_odd);
+  }
+
+pub tidy_made : (s : State) (x : ℕ) (row : List Value) (vs : List Version) → s x ≡ 0 → s 0 ≡ 2 → count (stands s x) vs ≡ 0 → Tidy s x vs
+    → Tidy s x (vs ++ [ made x row ])
+tidy_made s x row vs running zeroth gone tidy = record {
+  order = go vs gone tidy.order;
+  usual =
+      let not_odd : odd s x (made x row) ≡ false = grind only (zeroth, running, ap s {x = 0} {y = x}) in
+      omega only (tidy.usual, count_append (odd s x) vs [ made x row ], ap one not_odd);
+}
+  where
+    go : (vs : List Version) → count (stands s x) vs ≡ 0 → Order s x vs → Order s x (vs ++ [ made x row ])
+    go [] _ _ = ((λ _. refl), (λ _. refl), tt)
+    go (v ∷ rest) gone order =
+        ((λ is. let its : not_by x (made x row) ≡ false = grind in
+            omega only (order.0 is, count_append (not_by x) rest [ made x row ], ap one its)),
+          (λ is. absurd (omega only (gone, ap one is))), go rest (omega only gone) order.2)
+
+-- ---- Every step back
+
+-- A row and the changes that `x` has made to it so far
+pub record Stage (s : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) : Type 0 where
+  pub cell : Cell s vs
+  pub effect : Effect s x ops t id next vs
+  pub tidy : Tidy s x vs
+
+-- At each mark `k`, the row without the later changes is what the first `k` gave.
+abbrev pub Traced : State → (x : ℕ) → List Op → (t id next : ℕ) → List Version → Type 0
+Traced s x ops t id next vs = (k : ℕ) → Stage s x (take k ops) t id next (back x (drop k ops) t id vs)
+
+pub traced_now : (s : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Traced s x ops t id next vs → Stage s x ops t id next vs
+traced_now s x ops t id next vs all =
+    subst (λ ops. Stage s x ops t id next vs) (take-length ops)
+      (subst (λ later. Stage s x (take (length ops) ops) t id next (back x later t id vs)) (drop-length ops) (all (length ops)))
+
+mod _ (s : State) (x : ℕ) (running : s x ≡ 0) (ops : List Op) (op : Op) (t id next next' : ℕ) (more : next ≤ next') (vs vs' : List Version) where
+  stage_moves : (ops : List Op) (vs ws : List Version) → Close s vs ws → Stage s x ops t id next vs → Stage s x ops t id next' ws
+  stage_moves ops vs ws close it = record {
+    cell = close_cell s vs ws close it.cell;
+    effect = elim (close_effect s x running ops t id next vs ws close it.effect) [
+      | inl free ↦ inl free
+      | inr held ↦ inr (held.0, held.1, omega only (held.2, more))
+    ];
+    tidy = close_tidy s x running vs ws close it.tidy;
+  }
+
+  -- `x` changes something, and that can be taken back.
+  pub traced_more : Close s vs (back_op x op t id vs') → Stage s x (ops ++ [ op ]) t id next' vs' → Traced s x ops t id next vs
+      → Traced s x (ops ++ [ op ]) t id next' vs'
+  traced_more close now all k = by_bool (leb k (length ops))
+      (λ is.
+        let low : k ≤ length ops = (leb-eq-true_iff k (length ops)).0 is in
+        rw (take-append_of_le k ops [ op ] low, drop-append_of_le k ops [ op ] low, back_append x (drop k ops) [ op ] t id vs')
+          (stage_moves (take k ops) (back x (drop k ops) t id vs) (back x (drop k ops) t id (back_op x op t id vs'))
+            (close_back s x running (drop k ops) t id vs (back_op x op t id vs') close) (all k)))
+      λ isnt.
+        let long : length (ops ++ [ op ]) ≤ k = omega only (length-append ops [ op ], not_less k (length ops) isnt) in
+        rw (take_of_length-le (ops ++ [ op ]) long, drop_of_length-le (ops ++ [ op ]) long) now
+    where
+      not_less : (a b : ℕ) → leb a b ≡ false → suc b ≤ a
+      not_less a b isnt = grind only isnt
+
+pub close_other : (s : State) (vs ws : List Version) → Close s vs ws → Close s ws vs
+close_other _ [] [] _ = tt
+close_other s (v ∷ vs) (w ∷ ws) ((m, row, inl a), rest) = ((sym m, sym row, inl (sym a)), close_other s vs ws rest)
+close_other s (v ∷ vs) (w ∷ ws) ((m, row, inr (a, b)), rest) = ((sym m, sym row, inr (b, a)), close_other s vs ws rest)
+close_other _ [] (_ ∷ _) close = absurd close
+close_other _ (_ ∷ _) [] close = absurd close
+
+-- Another transaction changes the row, which `y` has never touched.
+pub traced_other : (s : State) (y : ℕ) (ops : List Op) (t id next next' : ℕ) (vs vs' : List Version) → Cell s vs' → Untouched y vs'
+    → (Held s y vs → id < next → ⊥) → Traced s y ops t id next vs → Traced s y ops t id next' vs'
+traced_other s y ops t id next next' vs vs' cell free nobody all k = elim (traced_now s y ops t id next vs all).effect [
+  | inr held ↦ absurd (nobody held.0 held.2)
+  | inl was ↦
+      let before_it : Effect s y (take k ops) t id next vs =
+        subst (Effect s y (take k ops) t id next) (back_apart y (drop k ops) t id vs was.0) (all k).effect in
+      rw (back_apart y (drop k ops) t id vs' free) (record {
+        cell = cell;
+        effect = elim before_it [ inl it ↦ inl (free, it.1) | inr held ↦ absurd (nobody held.0 held.2) ];
+        tidy = untouched_tidy s y vs' free;
+      })
+]
+
+-- A transaction that has changed nothing
+pub traced_new : (s : State) (x t id next : ℕ) (vs : List Version) → Cell s vs → Untouched x vs → Traced s x [] t id next vs
+traced_new s x t id next vs cell free k = rw (take-nil k, drop-nil k) (record {
+  cell = cell; effect = inl (free, λ _. refl); tidy = untouched_tidy s x vs free;
+})
+
+pub traced_grows : (s : State) (y : ℕ) (ops : List Op) (t id next next' : ℕ) → next ≤ next' → (vs : List Version)
+    → Traced s y ops t id next vs → Traced s y ops t id next' vs
+traced_grows s y ops t id next next' more vs all k =
+    let it = all k in
+    record { cell = it.cell; tidy = it.tidy; effect = elim it.effect [
+      | inl free ↦ inl free
+      | inr held ↦ inr (held.0, held.1, omega only (held.2, more))
+    ] }
+
+-- ---- Another transaction ends.
+
+tidy_same : (s t : State) (y : ℕ) (r : Test) → ((v : Version) → r v ≡ false → (stands t y v ≡ stands s y v) × (odd t y v ≡ odd s y v))
+    → (vs : List Version) → count r vs ≡ 0 → Tidy s y vs → Tidy t y vs
+tidy_same s t y r same vs none_of tidy = record {
+  order = go vs none_of tidy.order;
+  usual = count_same r (odd t y) (odd s y) vs none_of (λ v isnt. (same v isnt).1) ∙ tidy.usual;
+}
+  where
+    go : (vs : List Version) → count r vs ≡ 0 → Order s y vs → Order t y vs
+    go [] _ _ = tt
+    go (v ∷ rest) none_of order =
+        let here : r v ≡ false = grind only none_of in
+        (order.0, (λ is. order.1 (sym (same v here).0 ∙ is)), go rest (omega only none_of) order.2)
+
+mod _ (s u : State) (x y : ℕ) (differ : x ≢ y) (running : s y ≡ 0) (ops : List Op) (t id next : ℕ) (vs : List Version) where
+  -- What it left alone looks the same.
+  tidy_apart : (outcome : ℕ) → Ends s x outcome u → Untouched x vs → Tidy s y vs → Tidy u y vs
+  tidy_apart outcome ends apart = tidy_same s u y (made_or_ended_by x)
+      (λ v isnt. (apart_stands s u x outcome y v ends isnt, grind only (ends v.xmin, ends v.xmax, isnt))) vs apart
+
+  pub traced_commits : s x ≡ 0 → Ends s x 1 u → Traced s y ops t id next vs → Traced u y ops t id next vs
+  traced_commits open_ ends all k =
+      let vs = back y (drop k ops) t id vs in
+      let it = all k in
+      record {
+        cell = cell_commits s u x vs open_ ends it.cell;
+        effect = after_commit s u x y differ running (take k ops) t id next vs open_ ends it.effect;
+        tidy = elim it.effect [
+          | inl free ↦ untouched_tidy u y vs free.0
+          | inr held ↦ tidy_same s u y (made_or_ended_by x)
+              (λ v isnt. (apart_stands s u x 1 y v ends isnt, grind only (ends v.xmin, ends v.xmax, isnt))) vs
+              (others_away s y x vs held.0 open_ (λ e. differ (sym e))) it.tidy
+        ];
+      }
+
+  pub traced_aborts : (s x ≡ 0) ⊎ (s x ≡ 2) → Ends s x 2 u → Traced s y ops t id next vs → Traced u y ops t id next vs
+  traced_aborts open_ ends all k =
+      let vs = back y (drop k ops) t id vs in
+      let it = all k in
+      let not_one : s x ≢ 1 = elim open_ [ inl a ↦ λ e. omega only (a, e) | inr b ↦ λ e. omega only (b, e) ] in
+      record {
+        cell = cell_aborts s u x vs not_one ends it.cell;
+        effect = after_abort s u x y differ running (take k ops) t id next vs not_one ends it.effect;
+        tidy = elim it.effect [
+          | inl free ↦ untouched_tidy u y vs free.0
+          | inr held ↦ elim open_ [
+              | inl still ↦ tidy_same s u y (made_or_ended_by x)
+                  (λ v isnt. (apart_stands s u x 2 y v ends isnt, grind only (ends v.xmin, ends v.xmax, isnt))) vs
+                  (others_away s y x vs held.0 still (λ e. differ (sym e))) it.tidy
+              | inr done ↦ tidy_same s u y (λ _. false)
+                  (λ v _. (aborted_stands s u x y v not_one ends,
+                    grind only (ends v.xmin, ends v.xmax, done, ap s {x = v.xmin} {y = x}, ap s {x = v.xmax} {y = x}))) vs (never vs) it.tidy
+            ]
+        ];
+      }
+
+-- ---- VACUUM takes nothing that a step back needs.
+
+mod _ (s : State) (gone : Test) (dead : Dead s gone) (y : ℕ) (running : s y ≡ 0) (zeroth : s 0 ≡ 2) where
+  made_stays : (v : Version) → odd s y v ≡ false → eqb v.xmin y ≡ true → gone v ≡ false
+  made_stays v usual mine = by_bool (gone v) (λ is. elim (dead v is) [
+    | inl two ↦ absurd (omega only (running, two, ap s {x = v.xmin} {y = y} (grind only mine)))
+    | inr one_ ↦ absurd (grind only (usual, mine, one_))
+  ]) λ isnt. isnt
+
+  ended_stays : (v : Version) → odd s y v ≡ false → eqb v.xmax y ≡ true → gone v ≡ false
+  ended_stays v usual mine = by_bool (gone v) (λ is. elim (dead v is) [
+    | inl two ↦ absurd (grind only (usual, mine, two))
+    | inr one_ ↦ absurd (omega only (running, one_, ap s {x = v.xmax} {y = y} (grind only mine)))
+  ]) λ isnt. isnt
+
+  opened_stays : (v : Version) → odd s y v ≡ false → eqb v.xmax y ≡ true → gone (opened v) ≡ false
+  opened_stays v usual mine = by_bool (gone (opened v)) (λ is. elim (dead (opened v) is) [
+    | inl two ↦ absurd (grind only (usual, mine, two))
+    | inr one_ ↦ absurd (omega only (zeroth, one_))
+  ]) λ isnt. isnt
+
+  popped_left : (vs : List Version) → Order s y vs → count (odd s y) vs ≡ 0 → popped y (left gone vs) ≡ left gone (popped y vs)
+  popped_left [] _ _ = refl
+  popped_left (v ∷ []) _ usual = by_bool (eqb v.xmin y)
+      (λ mine. let stays : gone v ≡ false = made_stays v (grind only usual) mine in rw (stays, mine) refl)
+      (λ other. by_bool (gone v) (λ is. rw (is, other) (rw is refl)) (λ isnt. rw (isnt, other) (rw isnt refl)))
+  popped_left (v ∷ (w ∷ rest)) order usual =
+      let more = popped_left (w ∷ rest) order.2 (omega only usual) in
+      by_bool (gone v) (λ is. rw is more) (λ isnt. rw isnt (front (left gone (w ∷ rest)) refl ∙ ap (λ l. v ∷ l) more))
+    where
+      front : (l : List Version) → left gone (w ∷ rest) ≡ l → popped y (v ∷ l) ≡ v ∷ popped y l
+      front (_ ∷ _) _ = refl
+      front [] empty_ = by_bool (eqb v.xmin y)
+          (λ mine.
+            let next : eqb w.xmin y ≡ true = grind only (order.0 (grind only mine)) in
+            let stays : gone w ≡ false = made_stays w (grind only usual) next in
+            absurd (cc only (rw stays at empty_)))
+          (λ other. rw other refl)
+
+  ended_left : (vs : List Version) → count (odd s y) vs ≡ 0 → ended_in y (left gone vs) ≡ ended_in y vs
+  ended_left [] _ = refl
+  ended_left (v ∷ rest) usual =
+      let more = ended_left rest (omega only usual) in
+      by_bool (eqb v.xmax y)
+        (λ mine. let stays : gone v ≡ false = ended_stays v (grind only usual) mine in rw stays (rw mine refl))
+        (λ other. by_bool (gone v) (λ is. rw (is, other) more) (λ isnt. rw isnt (rw other more)))
+
+  reopened_left : (vs : List Version) → count (odd s y) vs ≡ 0 → reopened y (left gone vs) ≡ left gone (reopened y vs)
+  reopened_left [] _ = refl
+  reopened_left (v ∷ rest) usual =
+      let more = reopened_left rest (omega only usual) in
+      let same = ended_left rest (omega only usual) in
+      by_bool (ended_in y rest)
+        (λ later. by_bool (gone v)
+          (λ is. rw (is, later) (rw is more))
+          (λ isnt. rw (isnt, same, later) (rw isnt (ap (λ l. v ∷ l) more))))
+        (λ none_of. by_bool (eqb v.xmax y)
+          (λ mine.
+            let stays : gone v ≡ false = ended_stays v (grind only usual) mine in
+            let opens : gone (opened v) ≡ false = opened_stays v (grind only usual) mine in
+            rw (stays, same, none_of, mine) (rw opens refl))
+          (λ other. by_bool (gone v)
+            (λ is. rw (is, none_of, other) (rw is (reopened_apart_ended (left gone rest) (same ∙ none_of))))
+            (λ isnt. rw (isnt, same, none_of, other) (rw isnt refl))))
+    where
+      reopened_apart_ended : (vs : List Version) → ended_in y vs ≡ false → reopened y vs ≡ vs
+      reopened_apart_ended [] _ = refl
+      reopened_apart_ended (v ∷ rest) none_of =
+          let a : ended_in y rest ≡ false = grind only none_of in let b : eqb v.xmax y ≡ false = grind only none_of in rw (a, b) refl
+
+  step_left : (op : Op) (t id : ℕ) (vs : List Version) → Tidy s y vs → back_op y op t id (left gone vs) ≡ left gone (back_op y op t id vs)
+  step_left (Put at i _) t id vs tidy = by_bool (eqb at t && eqb i id)
+      (λ is. rw is (ap (reopened y) (popped_left vs tidy.order tidy.usual)
+        ∙ reopened_left (popped y vs) (omega only (tidy.usual, came_less y (odd s y)
+            (λ v is. absurd (grind only (is, zeroth, running, ap s {x = 0} {y = y}))) (popped y vs) vs (came_popped y vs)))))
+      (λ isnt. rw isnt refl)
+  step_left (Gone at i) t id vs tidy = by_bool (eqb at t && eqb i id) (λ is. rw is (reopened_left vs tidy.usual)) (λ isnt. rw isnt refl)
+  step_left (AddTable _) _ _ _ _ = refl
+  step_left (AddIndex _ _ _) _ _ _ _ = refl
+
+  pub back_left : (ops : List Op) (t id : ℕ) (vs : List Version) → ((k : ℕ) → Tidy s y (back y (drop k ops) t id vs))
+      → back y ops t id (left gone vs) ≡ left gone (back y ops t id vs)
+  back_left [] _ _ _ _ = refl
+  back_left (op ∷ later) t id vs all =
+      ap (back_op y op t id) (back_left later t id vs λ k. all (suc k)) ∙ step_left op t id (back y later t id vs) (all 1)
+
+  tidy_left : (vs : List Version) → Tidy s y vs → Tidy s y (left gone vs)
+  tidy_left vs tidy = record { order = go vs tidy.order; usual = omega only (tidy.usual, count_left (odd s y) gone vs) }
+    where
+      go : (vs : List Version) → Order s y vs → Order s y (left gone vs)
+      go [] _ = tt
+      go (v ∷ rest) order = by_bool (gone v) (λ is. rw is (go rest order.2))
+          λ isnt. rw isnt ((λ is. omega only (order.0 is, count_left (not_by y) gone rest)),
+            (λ is. omega only (order.1 is, count_left (ended_by y) gone rest)), go rest order.2)
+
+  pub traced_left : (ops : List Op) (t id next : ℕ) (vs : List Version) → Traced s y ops t id next vs → Traced s y ops t id next (left gone vs)
+  traced_left ops t id next vs all k =
+      let it = all k in
+      let ws = back y (drop k ops) t id vs in
+      rw (back_left (drop k ops) t id vs λ j. subst (λ later. Tidy s y (back y later t id vs)) (sym (drop-drop j k ops)) (all (k + j)).tidy) (record {
+        cell = left_cell s gone ws it.cell;
+        effect = elim it.effect [
+          | inl free ↦ inl (omega only (free.0, count_left (made_or_ended_by y) gone ws), free.1)
+          | inr held ↦ inr (left_held s gone y ws held.0, (λ old. held.1 old ∙ sym (left_stands s gone dead y ws running)), held.2)
+        ];
+        tidy = tidy_left ws it.tidy;
+      })
+
+-- ---- `undo_to`
+
+mod _ {A : Type 0} where
+  -- Of a list that was cut before, the rest is what comes after an earlier place in the whole.
+  pub cut_place : (k m : ℕ) (l : List A) → (n : ℕ) × (take k (take m l) ≡ take n l) × (drop k (take m l) ++ drop m l ≡ drop n l)
+  cut_place zero m l = (0, refl, take-append-drop m l)
+  cut_place (suc _) zero l = (0, refl, refl)
+  cut_place (suc _) (suc _) [] = (0, refl, refl)
+  cut_place (suc k) (suc m) (x ∷ l) = let (n, front, rest) = cut_place k m l in (suc n, ap (λ l. x ∷ l) front, rest)
+
+pub traced_cut : (s : State) (x m : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Traced s x ops t id next vs
+    → Traced s x (take m ops) t id next (back x (drop m ops) t id vs)
+traced_cut s x m ops t id next vs all k =
+    let (n, front, rest) = cut_place k m ops in
+    subst (Stage s x (take k (take m ops)) t id next) (ap (λ later. back x later t id vs) (sym rest)
+        ∙ back_append x (drop k (take m ops)) (drop m ops) t id vs)
+      (subst (λ some_. Stage s x some_ t id next (back x (drop n ops) t id vs)) (sym front) (all n))
+
+-- What another transaction has done to the row, while `x` goes back
+pub traced_while : (s : State) (x y : ℕ) → x ≢ y → s x ≡ 0 → s y ≡ 0 → y ≢ 0 → (mine ops later : List Op) (t id next : ℕ) (vs : List Version)
+    → Effect s x mine t id next vs → Cell s (back x later t id vs) → Traced s y ops t id next vs → Traced s y ops t id next (back x later t id vs)
+traced_while s x y differ running still real mine ops later t id next vs effect cell all = by_bool (eqb (count (made_or_ended_by x) vs) 0)
+    (λ is. rw (back_apart x later t id vs (grind only is)) all)
+    λ isnt. elim effect [
+      | inl free ↦ absurd (grind only (isnt, free.0))
+      | inr held ↦
+          let away : Untouched y vs = others_away s x y vs held.0 still differ in
+          let less = back_less x (made_or_ended_by y) (λ v is. grind only (is, real)) later t id vs in
+          traced_other s y ops t id next next vs (back x later t id vs) cell (omega only (away, less))
+            (λ its _. absurd (grind only (isnt, others_away s y x vs its running λ e. differ (sym e)))) all
+    ]

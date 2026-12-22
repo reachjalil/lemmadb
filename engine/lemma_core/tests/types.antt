@@ -56,6 +56,8 @@ pub record Active : Type 0 where
   pub repeatable : Bool
   pub held : Bool
   pub failed : Bool
+  pub marked : Bool
+  pub stopped : Bool
   pub snapshot : Snapshot
   pub ops : List ops-Op
 

@@ -2,6 +2,7 @@
 pub mod Versions
 pub mod Keeping
 pub mod Calling
+pub mod Undoing
 pub mod Reaching
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
@@ -10,24 +11,24 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete,
-    failed, fresh_snapshot, hold, insert, is_failed, leave, logged, running, scan, seen_rows, settle,
+    failed, fresh_snapshot, hold, insert, is_failed, leave, logged, mark, running, scan, seen_rows, settle,
     snapshot_for, stays, table_at, update, vacuum, with_id
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     Rule, left, over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
-    OnlyLog, abort_quiet, begin_quiet, commit_kept, delete_quiet, hold_quiet, insert_quiet, logged_only,
-    update_quiet, with_log
+    OnlyLog, commit_kept, logged_only, with_log
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     Kept, Quiet, at_place, fresh_sees, held_is, others_seen, own_or_committed, scan_is,
     snapshot_held, snapshot_new, view, view_of, who, who_at, who_is
 from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use
-    InUse, create_index_quiet, create_table_kept, reach_holds, vacuum_unmoved
+    InUse, caller, may_commit, reach_does, reach_holds, vacuum_unmoved
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
     Follows, Holds, IsRow, IsTable, Linked, Settled, Stamped, Through, knows, linked_at
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, IsActive, Running, all_at, all_map, begins_running, one_place, state_begun, state_low,
     state_set
-from Rattle.lemma_core.specs.Sound use Reach, committed, table_rows
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, UndoTo, Update, Vacuum, called, committed, table_rows
 from Rattle.lemma_core.specs.Table use new_table
 from Rattle.lemma_core.types use
     Active, Db, Done, Outcome, RolledBack, Table, heap-Record as Record, heap-Version as Version
@@ -106,35 +107,7 @@ pub vacuum_commits_nothing : (db : Db) → Reach db → committed (vacuum db).0 
 vacuum_commits_nothing db reach =
     ((vacuum_unmoved db (reach_holds db reach)).quiet 0).commits_nothing
 
--- ---- Calls, one or many
-
-pub data Call (db : Db) : Db → Type 0 where
-  Begin : (repeatable : Bool) → Call db (begin repeatable db)
-  Hold : (xid : ℕ) (on : Bool) → Call db (hold xid on db).0
-  Insert : (xid table : ℕ) (row : List Value) → Call db (insert xid table row db).0
-  Update : (xid table id : ℕ) (row : List Value) → Call db (update xid table id row db).0
-  Delete : (xid table id : ℕ) → Call db (delete xid table id db).0
-  Commit : (xid : ℕ) → Call db (commit xid db).0
-  Abort : (xid : ℕ) → Call db (abort xid db).0
-  Vacuum : Call db (vacuum db).0
-  CreateTable : (columns : ℕ) → Call db (create_table columns db).0
-  CreateIndex : (table : ℕ) (columns : List ℕ) (unique : Bool)
-      → Call db (create_index table columns unique db).0
-
--- Who makes the call. No transaction has the id 0.
-abbrev pub caller : {db after : Db} → Call db after → ℕ
-caller (Hold xid _) = xid
-caller (Insert xid _ _) = xid
-caller (Update xid _ _ _) = xid
-caller (Delete xid _ _) = xid
-caller (Commit xid) = xid
-caller (Abort xid) = xid
-caller _ = 0
-
-abbrev pub may_commit : {db after : Db} → Call db after → Bool
-may_commit (Commit _) = true
-may_commit (CreateTable _) = true
-may_commit _ = false
+-- ---- Many calls
 
 pub data Calls (allowed : (db after : Db) → Call db after → Type 0) : Db → Db → Type 0 where
   nothing : {db : Db} → Calls allowed db db
@@ -144,33 +117,6 @@ pub data Calls (allowed : (db after : Db) → Call db after → Type 0) : Db →
       → Calls allowed db after
 
 -- ---- 3. REPEATABLE READ
-
-call_kept : (xid : ℕ) (mine : Active) (db after : Db)
-    → Holds db
-    → who xid db.active ≡ some mine
-    → (call : Call db after) → caller call ≢ xid
-    → (by : ℕ) × (xid ≢ by) × Kept by db after
-call_kept xid mine db _ fine is (Begin repeatable) _ =
-    let (at, there, same) = who_at xid db.active mine is in
-    let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
-    (length db.status, λ e. omega only (e, same, it.low), (begin_quiet repeatable db fine).kept)
-call_kept xid mine db _ fine is (Hold by on) apart =
-    (by, λ e. apart (sym e), (hold_quiet by on db fine).kept)
-call_kept xid mine db _ fine is (Insert by table row) apart =
-    (by, λ e. apart (sym e), (insert_quiet by table row db fine).kept)
-call_kept xid mine db _ fine is (Update by table id row) apart =
-    (by, λ e. apart (sym e), (update_quiet by table id row db fine).kept)
-call_kept xid mine db _ fine is (Delete by table id) apart =
-    (by, λ e. apart (sym e), (delete_quiet by table id db fine).kept)
-call_kept xid mine db _ fine is (Commit by) apart = (by, λ e. apart (sym e), commit_kept by db fine)
-call_kept xid mine db _ fine is (Abort by) apart =
-    (by, λ e. apart (sym e), (abort_quiet by db fine).kept)
-call_kept xid mine db _ fine is Vacuum _ =
-    (suc xid, λ e. omega only e, ((vacuum_unmoved db fine).quiet (suc xid)).kept)
-call_kept xid mine db _ fine is (CreateTable columns) _ =
-    (suc xid, λ e. omega only e, create_table_kept (suc xid) columns db fine)
-call_kept xid mine db _ fine is (CreateIndex table columns unique) _ =
-    (suc xid, λ e. omega only e, (create_index_quiet (suc xid) table columns unique db fine).kept)
 
 -- Whatever the others do, however long, a transaction with one snapshot goes on and reads the same rows.
 pub stays_same : (xid : ℕ) (mine : Active) (db after : Db)
@@ -184,12 +130,15 @@ stays_same xid mine db after reach is again calls table rows here = (go calls).2
   where
     go : {now : Db}
         → Calls (λ _ _ call. caller call ≢ xid) db now
-        → Holds now × (who xid now.active ≡ some mine) × (scan xid table now ≡ some rows)
-    go nothing = (reach_holds db reach, is, here)
+        → Reach now × (who xid now.active ≡ some mine) × (scan xid table now ≡ some rows)
+    go nothing = (reach, is, here)
     go (and_call {now} {after} before call apart) =
-        let (fine, active, same) = go before in
-        let (by, other, kept) = call_kept xid mine now after fine active call apart in
-        (kept.fine, kept.others xid other ∙ active,
+        let (now_reach, active, same) = go before in
+        let (at, there, named) = who_at xid now.active mine active in
+        let it = all_at (IsActive now.status) now.active at mine there (reach_holds now now_reach).transactions.each in
+        let (by, other, kept) = (reach_does now after now_reach call).kept xid (λ e. it.real (named ∙ e))
+              (λ e. omega only (e, named, it.low)) apart in
+        (called now_reach call, kept.others xid other ∙ active,
           kept.reads xid mine other active again table rows same)
 
 pub repeatable : (xid : ℕ) (mine : Active) (db after : Db)
@@ -332,28 +281,6 @@ no_dirty_read db xid table rows i row here at_i = go (who xid db.active) refl
 
 -- ---- 5. Only COMMIT publishes
 
-both :
-    (xid : ℕ) (db after : Db) → Quiet xid db after → Holds after × (committed after ≡ committed db)
-both xid db after quiet = (quiet.kept.fine, quiet.commits_nothing)
-
-call_quiet : (db after : Db)
-    → Holds db
-    → (call : Call db after) → may_commit call ≡ false
-    → Holds after × (committed after ≡ committed db)
-call_quiet db _ fine (Begin repeatable) _ =
-    both (length db.status) db _ (begin_quiet repeatable db fine)
-call_quiet db _ fine (Hold xid on) _ = both xid db _ (hold_quiet xid on db fine)
-call_quiet db _ fine (Insert xid table row) _ = both xid db _ (insert_quiet xid table row db fine)
-call_quiet db _ fine (Update xid table id row) _ =
-    both xid db _ (update_quiet xid table id row db fine)
-call_quiet db _ fine (Delete xid table id) _ = both xid db _ (delete_quiet xid table id db fine)
-call_quiet db _ fine (Commit _) is = absurd (false≢true (sym is))
-call_quiet db _ fine (Abort xid) _ = both xid db _ (abort_quiet xid db fine)
-call_quiet db _ fine Vacuum _ = both 0 db _ ((vacuum_unmoved db fine).quiet 0)
-call_quiet db _ fine (CreateTable _) is = absurd (false≢true (sym is))
-call_quiet db _ fine (CreateIndex table columns unique) _ =
-    both 0 db _ (create_index_quiet 0 table columns unique db fine)
-
 -- Until some transaction commits, a new one sees what it saw before, whatever was written or rolled back.
 pub rolled_back : (db after : Db)
     → Reach db
@@ -363,11 +290,11 @@ rolled_back db after reach calls = (go calls).1
   where
     go : {now : Db}
         → Calls (λ _ _ call. may_commit call ≡ false) db now
-        → Holds now × (committed now ≡ committed db)
-    go nothing = (reach_holds db reach, refl)
+        → Reach now × (committed now ≡ committed db)
+    go nothing = (reach, refl)
     go (and_call {now} {after} before call silent) =
-        let (fine, same) = go before in
-        let (fine_after, last) = call_quiet now after fine call silent in (fine_after, last ∙ same)
+        let (now_reach, same) = go before in
+        (called now_reach call, (reach_does now after now_reach call).silent silent ∙ same)
 
 abbrev pub rows_of : Option (ℕ × Rows) → Option Rows
 rows_of none = none
@@ -472,7 +399,7 @@ commit_shows db reach xid mine is new done table rows here = place (active_at xi
     fine = reach_holds db reach
 
     found :
-        (mine.failed ≡ false)
+        ((mine.failed || mine.stopped) ≡ false)
         × (table < length db.tables)
         × (seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records ≡ rows)
     found =
@@ -660,7 +587,7 @@ one_version db reach snap used t r table it at_t at_r i j one two at_i at_j sees
     linked : Linked db.status db.active it.versions
     linked =
         (all_at (IsRow db.status db.active) table.records r it at_r
-          (all_at (IsTable db.status db.active) db.tables t table at_t fine.rows)).1
+          (all_at (IsTable db.status db.active) db.tables t table at_t fine.rows)).1.0
 
     apart : (i j : ℕ) (one two : Version)
         → i < j

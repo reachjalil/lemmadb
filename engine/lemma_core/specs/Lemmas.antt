@@ -16,6 +16,8 @@ pub mod RecoveryTables
 pub mod RecoveryWrites
 pub mod ReplayOps
 pub mod Replay
+pub mod RecoveryTracing
+pub mod Replaying
 pub mod RecoveryRunning
 pub mod RecoveryLog
 pub mod RecoveryCalls
@@ -24,8 +26,10 @@ pub mod RecoveryViews
 pub mod RecoveryIndexes
 pub mod Recovery
 pub mod Loops
+pub mod Undoing
 pub mod UniqueVersions
 pub mod UniqueTables
+pub mod UniqueTracing
 pub mod UniqueCalls
 pub mod UniqueReach
 pub mod UniqueIndexes

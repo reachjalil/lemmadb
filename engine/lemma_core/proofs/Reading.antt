@@ -6,7 +6,8 @@ from Prim.Native.Nat use ◌+◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use kept
 from Rattle.lemma_core.specs use
-    find, has_null, ids, ids_with, key_bytes, key_of, reader, rows_found, same_bytes, seen_version, snapshot_of, table_at
+    find, has_null, ids, ids_with, key_bytes, key_of, reader, rows_found, same_bytes, seen_version, snapshot_of,
+    table_at
 from Rattle.lemma_core.specs.Lemmas.Loops use same_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use index_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use look_end, look_next, look_none, look_other, look_unseen

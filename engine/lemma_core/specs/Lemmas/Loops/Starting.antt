@@ -1,0 +1,409 @@
+-- `recover` and what it calls: the rows of a log, gathered and then put into their tables.
+-- `Lemmas/Replaying.antt` has what one operation does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Pair, Sorted, has, put, same
+from Rattle.lemma_index.specs.Lemmas.Order use is_same, same_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, put_has, put_sorted
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use LAST, Rows, append, changed_at, fresh, replay, with_tables
+from Rattle.lemma_core.specs.Lemmas.Loops use bool_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallIds, small_ops
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
+    Mapped, at_fits, at_set, finish as pushed_all, changed_set, mapped_end, mapped_next, table_past, table_set,
+    take_turn, turn
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use
+    Replayed, Replaying, append_keeps, replay_bad, replay_cannot, replay_end, replay_frame, replay_op,
+    replay_refused
+from Rattle.lemma_core.specs.Lemmas.Replaying use can_finished, finish_sound, gathered_is, ready_pair, tree_is
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use covered_of_rows
+from Rattle.lemma_wal.specs use MAX_PAYLOAD
+from Rattle.lemma_core.specs.Heap use AllBelow, ids
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Replaying use
+    AllReady, Ready, cut_out, filled, finish, finish_all, gathered, index_entries, put_all, put_in, records_of,
+    version_entries, with_next
+from Rattle.lemma_core.specs.Sound use AllSorted
+from Rattle.lemma_core.specs.Table use
+    Covered, Tree, alone, can_apply_all, fill, fill_versions, key_of, raised, with_index, with_rows, with_tree
+from Rattle.lemma_core.types use
+    AddIndex, Db, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.List use drop, drop_of_length-le, get_elem?, length, set, take
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, Mem, Perm, [], append-nil, append_assoc, map, mem-cons_of_mem, mem-cons_self, ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌
+use std.List.Perm
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `fill`: the entries go in in any order
+
+put_both : (a b : List Pair) (tree : Tree) → put_all (a ++ b) tree ≡ put_all b (put_all a tree)
+put_both [] _ _ = refl
+put_both (x ∷ a) b tree = put_both a b (put x tree)
+
+entries_filled : (columns : List ℕ) (records : List Record) (tree : Tree)
+    → put_all (index_entries records columns) tree ≡ fill records columns tree
+entries_filled _ [] _ = refl
+entries_filled columns (it ∷ rest) tree =
+    put_both (version_entries columns it.id it.versions) (index_entries rest columns) tree
+    ∙ ap (put_all (index_entries rest columns)) (one it.versions tree)
+    ∙ entries_filled columns rest (fill_versions columns it.id it.versions tree)
+  where
+    one : (versions : List Version) (tree : Tree)
+        → put_all (version_entries columns it.id versions) tree ≡ fill_versions columns it.id versions tree
+    one [] _ = refl
+    one (version ∷ rest) tree = one rest (put (key_of columns version.row, it.id) tree)
+
+put_all_sorted : (entries : List Pair) (tree : Tree) → Sorted tree → Sorted (put_all entries tree)
+put_all_sorted [] _ sorted = sorted
+put_all_sorted (x ∷ rest) tree sorted = put_all_sorted rest (put x tree) (put_sorted x tree sorted)
+
+put_all_has : (z : Pair) (entries : List Pair) (tree : Tree) → has z (put_all entries tree) ≡ (has z entries || has z tree)
+put_all_has _ [] _ = refl
+put_all_has z (x ∷ rest) tree = grind only (put_all_has z rest (put x tree), put_has x z tree)
+
+mem_has : (z : Pair) (l : List Pair) → Mem z l ↔ (has z l ≡ true)
+mem_has z [] = (λ there. absurd (grind only there), λ is. absurd cc)
+mem_has z (x ∷ l) =
+    ( λ there. grind (mem_has z l, is_same z x)
+    , λ is. by_bool (same z x)
+        (λ here. subst (λ w. Mem z (w ∷ l)) (same_is z x here) mem-cons_self)
+        λ other. mem-cons_of_mem x ((mem_has z l).1 (grind only (is, other))))
+
+perm_has : (z : Pair) {a b : List Pair} → Perm a b → has z a ≡ has z b
+perm_has z {a} {b} perm =
+    bool_is (has z a) (has z b)
+      ( λ is. (mem_has z b).0 ((Perm.mem_iff perm).0 ((mem_has z a).1 is))
+      , λ is. (mem_has z a).0 ((Perm.mem_iff perm).1 ((mem_has z b).1 is)) )
+
+-- Two orders give two sorted trees that have the same.
+any_order : {a b : List Pair} (tree : Tree) → Sorted tree → Perm a b → put_all a tree ≡ put_all b tree
+any_order {a} {b} tree sorted perm =
+    tree_is (put_all a tree) (put_all b tree) (put_all_sorted a tree sorted) (put_all_sorted b tree sorted) λ z.
+      put_all_has z a tree ∙ ap (λ found. found || has z tree) (perm_has z perm) ∙ sym (put_all_has z b tree)
+
+mod _ (records : List Record) (columns : List ℕ) (old : Tree) where
+  -- The entries that are left go into `tree`.
+  abbrev pub Putting : List Pair → Tree → Type 0
+  Putting rest tree = put_all rest tree ≡ fill records columns old
+
+  -- `Index` keeps its pairs sorted, and `sort_unstable_by` permutes.
+  pub putting_start : (entries sorted : List Pair) → Sorted old → entries ≡ index_entries records columns
+      → Perm entries sorted → Putting sorted old
+  putting_start entries sorted rises is perm =
+      sym (any_order old rises perm) ∙ ap (λ l. put_all l old) is ∙ entries_filled columns records old
+
+  pub putting_next : (x : Pair) (rest : List Pair) (tree now : Tree) → now ≡ put x tree → Putting (x ∷ rest) tree
+      → Putting rest now
+  putting_next x rest tree now is so_far = ap (put_all rest) is ∙ so_far
+
+  pub putting_end : (tree : Tree) → Putting [] tree → tree ≡ fill records columns old
+  putting_end _ so_far = so_far
+
+-- ---- `index_entries`
+
+mod _ (records : List Record) (columns : List ℕ) where
+  abbrev entries : List Record → List Pair
+  entries rest = index_entries rest columns
+
+  abbrev pub Entering : List Pair → ℕ → Type 0
+  Entering out i = out ++ entries (drop i records) ≡ entries records
+
+  -- Inside row `i`, the versions from `j` on are left.
+  abbrev pub Entering_row : ℕ → Record → List Pair → ℕ → Type 0
+  Entering_row i it out j =
+      out ++ (version_entries columns it.id (drop j it.versions) ++ entries (drop (i + 1) records)) ≡ entries records
+
+  mod _ (i : ℕ) (out : List Pair) where
+    pub entering_row : {it : Record} → get_elem? records i ≡ some it → Entering out i → Entering_row i it out 0
+    entering_row found so_far = sym (ap (λ l. out ++ entries l) (turn records i found)) ∙ so_far
+
+    pub entering_version : (it : Record) (j : ℕ) {version : Version} → get_elem? it.versions j ≡ some version
+        → Entering_row i it out j → Entering_row i it (out ++ [ (key_of columns version.row, it.id) ]) (j + 1)
+    entering_version it j {version} found so_far =
+        append_assoc out [ (key_of columns version.row, it.id) ]
+          (version_entries columns it.id (drop (j + 1) it.versions) ++ entries (drop (i + 1) records))
+        ∙ sym (ap (λ l. out ++ (version_entries columns it.id l ++ entries (drop (i + 1) records)))
+            (turn it.versions j found)) ∙ so_far
+
+    pub entering_row_end : (it : Record) (j : ℕ) → length it.versions ≤ j → Entering_row i it out j → Entering out (i + 1)
+    entering_row_end it j past so_far =
+        sym (ap (λ l. out ++ (version_entries columns it.id l ++ entries (drop (i + 1) records)))
+          (drop_of_length-le it.versions past)) ∙ so_far
+
+    pub entering_end : length records ≤ i → Entering out i → out ≡ entries records
+    entering_end past = pushed_all entries records i out (entries records) past refl
+
+-- ---- `records_of`, over what is left of the map
+
+mod _ (rows : Rows) where
+  abbrev pub Recording : List Record → Rows → Type 0
+  Recording out rest = out ++ records_of rest ≡ records_of rows
+
+  pub recording_next : (out : List Record) (id : ℕ) (row : List Value) (rest : Rows) → Recording out ((id, row) ∷ rest)
+      → Recording (out ++ [ alone id row ]) rest
+  recording_next out id row rest so_far = append_assoc out [ alone id row ] (records_of rest) ∙ so_far
+
+  pub recording_end : (out : List Record) → Recording out [] → out ≡ records_of rows
+  recording_end out so_far = sym (append-nil out) ∙ so_far
+
+-- ---- `finish`
+
+mod _ (records : List Record) (old : List Keyed) where
+  -- The indexes before `i` are filled.
+  abbrev pub Refilled : List Keyed → ℕ → Type 0
+  Refilled now i = Mapped (filled records) old now i
+
+  mod _ (now : List Keyed) (i : ℕ) where
+    pub refilled_next : {it : Keyed} (tree : Tree) → Refilled now i → get_elem? now i ≡ some it
+        → tree ≡ fill records it.columns [] → Refilled (set now i (with_tree it tree)) (i + 1)
+    refilled_next {it} tree so_far found is =
+        subst (λ tree. Refilled (set now i (with_tree it tree)) (i + 1)) (sym is)
+          (mapped_next (filled records) old now i so_far found)
+
+    pub refilled_end : length old ≤ i → Refilled now i → now ≡ map (filled records) old
+    refilled_end = mapped_end (filled records) old now i
+
+pub finished : (table : Table) (rows : Rows) (records : List Record) (indexes : List Keyed) → records ≡ records_of rows
+    → indexes ≡ map (filled records) table.indexes
+    → with_rows table table.next_id records indexes ≡ finish table rows
+finished table rows records indexes is filled_are =
+    ap (with_rows table table.next_id records) filled_are
+    ∙ ap (λ records. with_rows table table.next_id records (map (filled records) table.indexes)) is
+
+-- ---- `finish_all`: the tables before `t` have their rows.
+
+set_parts : (l : List Table) (t : ℕ) (x : Table) → t < length l
+    → (take (t + 1) (set l t x) ≡ take t l ++ [ x ]) × (drop (t + 1) (set l t x) ≡ drop (t + 1) l)
+set_parts l t x inside =
+    (take_turn (set l t x) t (at_set l t x inside) ∙ ap (λ a. a ++ [ x ]) (front l t), behind l t)
+  where
+    front : (l : List Table) (t : ℕ) → take t (set l t x) ≡ take t l
+    front [] zero = refl
+    front [] (suc _) = refl
+    front (_ ∷ _) zero = refl
+    front (y ∷ l) (suc t) = ap (λ l. y ∷ l) (front l t)
+
+    behind : (l : List Table) (t : ℕ) → drop (t + 1) (set l t x) ≡ drop (t + 1) l
+    behind l t = ap (λ n. drop n (set l t x)) (next t) ∙ go l t ∙ ap (λ n. drop n l) (sym (next t))
+      where
+        next : (t : ℕ) → t + 1 ≡ suc t
+        next t = omega
+
+        go : (l : List Table) (t : ℕ) → drop (suc t) (set l t x) ≡ drop (suc t) l
+        go [] _ = refl
+        go (_ ∷ _) zero = refl
+        go (_ ∷ l) (suc t) = go l t
+
+mod _ (old : List Table) (rows : List Rows) where
+  abbrev pub Finishing : List Table → ℕ → List Rows → Type 0
+  Finishing now t rest = (take t now ++ finish_all (drop t now) rest ≡ finish_all old rows) × AllReady (drop t now) rest
+
+  pub finishing_start : AllReady old rows → Finishing old 0 rows
+  finishing_start ready = (refl, ready)
+
+  mod _ (now : List Table) (t : ℕ) where
+    -- There is a table for each map.
+    pub finishing_inside : (found : Rows) (rest : List Rows) → Finishing now t (found ∷ rest) → t < length now
+    finishing_inside found rest so_far = go now t so_far.1
+      where
+        go : (l : List Table) (t : ℕ) → AllReady (drop t l) (found ∷ rest) → t < length l
+        go [] zero wrong = absurd wrong
+        go [] (suc _) wrong = absurd wrong
+        go (_ ∷ _) zero _ = omega
+        go (_ ∷ l) (suc t) ready = omega (go l t ready)
+
+    mod _ {its : Table} (there : get_elem? now t ≡ some its) (found : Rows) (rest : List Rows)
+        (so_far : Finishing now t (found ∷ rest)) where
+      ready_here : AllReady (its ∷ drop (t + 1) now) (found ∷ rest)
+      ready_here = subst (λ l. AllReady l (found ∷ rest)) (turn now t there) so_far.1
+
+      pub finishing_ready : Ready its found
+      finishing_ready = ready_here.0
+
+      pub finishing_next : (after : Table) → after ≡ finish its found → Finishing (set now t after) (t + 1) rest
+      finishing_next after is =
+          let inside = at_fits now t there in
+          let same = set_parts now t after inside in
+          ( ap₂ (λ a b. a ++ finish_all b rest) same.0 same.1
+            ∙ append_assoc (take t now) [ after ] (finish_all (drop (t + 1) now) rest)
+            ∙ ap (λ (it : Table). take t now ++ (it ∷ finish_all (drop (t + 1) now) rest)) is
+            ∙ sym (ap (λ l. take t now ++ finish_all l (found ∷ rest)) (turn now t there)) ∙ so_far.0
+          , subst (λ l. AllReady l rest) (sym same.1) ready_here.1 )
+
+    pub finishing_end : Finishing now t [] → now ≡ finish_all old rows
+    finishing_end so_far = go now t so_far.1 ∙ so_far.0
+      where
+        go : (l : List Table) (t : ℕ) → AllReady (drop t l) [] → l ≡ take t l ++ finish_all (drop t l) []
+        go [] zero _ = refl
+        go [] (suc _) _ = refl
+        go (_ ∷ _) zero wrong = absurd wrong
+        go (table ∷ l) (suc t) ready = ap (λ l. table ∷ l) (go l t ready)
+
+-- ---- `recover`. What the log has so far is `whole db rows`, though `db` has no rows yet.
+
+abbrev pub whole : Db → List Rows → Db
+whole db rows = with_tables (finish_all db.tables rows) db
+
+-- `append` never looks at the tables.
+append_whole : (payload : List ℕ) (db now : Db) (rows : List Rows) (answer : Bool) → (now, answer) ≡ append payload db
+    → (whole now rows, answer) ≡ append payload (whole db rows)
+append_whole payload db now rows answer is =
+    ap (λ (it : Db × Bool). (whole it.0 rows, it.1)) is
+    ∙ by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD) (λ fits. rw fits refl) λ fails. rw fails refl
+
+mod _ (payloads : List (List ℕ)) where
+  -- Between two frames
+  abbrev pub Gathering : ℕ → Db → List Rows → Type 0
+  Gathering i db rows = Replayed payloads i (whole db rows) × AllReady db.tables rows
+
+  -- Inside frame `i`, once it is logged
+  abbrev pub Gathering_ops : ℕ → Db → List Rows → List Op → Type 0
+  Gathering_ops i db rows rest = Replaying payloads i (whole db rows) rest × AllReady db.tables rows × SmallIds rest
+
+  abbrev pub Gathered : Db → List Rows → Type 0
+  Gathered db rows = (whole db rows ≡ replay payloads fresh) × AllReady db.tables rows
+
+  pub gathering_start : (db : Db) → db ≡ fresh → Gathering 0 db []
+  gathering_start db is = subst (λ db. Gathering 0 db []) (sym is) (refl, tt)
+
+  mod _ (i : ℕ) (db : Db) (rows : List Rows) (so_far : Gathering i db rows) where
+    pub gathering_end : length payloads ≤ i → Gathered db rows
+    gathering_end past = (replay_end payloads i (whole db rows) past so_far.0, so_far.1)
+
+    mod _ {payload : List ℕ} (found : get_elem? payloads i ≡ some payload) where
+      pub gathering_bad : none ≡ ops_of payload → Gathered db rows
+      gathering_bad is = (replay_bad payloads i (whole db rows) found so_far.0 is, so_far.1)
+
+      mod _ {ops : List Op} (is : some ops ≡ ops_of payload) where
+        pub gathering_cannot : false ≡ can_apply_all db.tables ops → Gathered db rows
+        gathering_cannot cannot =
+            ( replay_cannot payloads i (whole db rows) found so_far.0 is (cannot ∙ can_finished db.tables rows ops so_far.1)
+            , so_far.1 )
+
+        mod _ (can : true ≡ can_apply_all db.tables ops) (now : Db) where
+          can_whole : true ≡ can_apply_all (whole db rows).tables ops
+          can_whole = can ∙ can_finished db.tables rows ops so_far.1
+
+          ready_now : (answer : Bool) → (now, answer) ≡ append payload db → AllReady now.tables rows
+          ready_now answer wrote =
+              subst (λ tables. AllReady tables rows) (sym (append_keeps payload db now answer wrote).0) so_far.1
+
+          pub gathering_refused : (now, false) ≡ append payload db → Gathered now rows
+          gathering_refused wrote =
+              ( replay_refused payloads i (whole db rows) found so_far.0 is can_whole (whole now rows)
+                  (append_whole payload db now rows false wrote)
+              , ready_now false wrote )
+
+          pub gathering_frame : (now, true) ≡ append payload db → Gathering_ops i now rows ops
+          gathering_frame wrote =
+              ( replay_frame payloads i (whole db rows) found so_far.0 is can_whole (whole now rows)
+                  (append_whole payload db now rows true wrote)
+              , ready_now true wrote
+              , small_ops db.tables ops (sym can) )
+
+  mod _ (i : ℕ) (db : Db) (rows : List Rows) where
+    pub gathering_op : (op : Op) (rest : List Op) (tables : List Table) (after : List Rows)
+        → (tables, after) ≡ gathered op db.tables rows → AllReady tables after
+        → Gathering_ops i db rows (op ∷ rest) → Gathering_ops i (with_tables tables db) after rest
+    gathering_op op rest tables after is ready (so_far, ready_before, small) =
+        ( replay_op payloads i (whole db rows) op rest (finish_all tables after)
+            (ap (λ (it : List Table × List Rows). finish_all it.0 it.1) is ∙ gathered_is op db.tables rows small.0 ready_before)
+            so_far
+        , ready, small.1 )
+
+    pub gathering_frame_end : Gathering_ops i db rows [] → Gathering (i + 1) db rows
+    gathering_frame_end so_far = (so_far.0, so_far.1)
+
+-- ---- `note`: one place in the tables, and the same place in the maps
+
+rows_past : (l : List Rows) (at : ℕ) (edit : Rows → Rows) → length l ≤ at → changed_at at edit l ≡ l
+rows_past [] _ _ _ = refl
+rows_past (_ ∷ _) zero _ past = absurd omega
+rows_past (y ∷ l) (suc at) edit past = ap (λ l. y ∷ l) (rows_past l at edit omega)
+
+mod _ (tables : List Table) (rows : List Rows) (at : ℕ) where
+  mod _ {its : Table} (there : get_elem? tables at ≡ some its) where
+    pub noted_index : (unique : Bool) (columns : List ℕ) (now : Table) → now ≡ with_index columns unique [] its
+        → (set tables at now, rows) ≡ gathered (AddIndex at unique columns) tables rows
+    noted_index unique columns now is =
+        ap (λ now. (set tables at now, rows)) is
+        ∙ ap (λ tables. (tables, rows)) (table_set tables at (with_index columns unique []) there)
+
+    mod _ {found : Rows} (found_there : get_elem? rows at ≡ some found) where
+      pub noted_put : (id : ℕ) (row : List Value) (now : Table) (after : Rows) → now ≡ with_next id its
+          → after ≡ put_in id row found
+          → (set tables at now, set rows at after) ≡ gathered (Put at id row) tables rows
+      noted_put id row now after is after_is =
+          ap₂ (λ (now : Table) (after : Rows). (set tables at now, set rows at after)) is after_is
+          ∙ ap₂ (λ (tables : List Table) (rows : List Rows). (tables, rows)) (table_set tables at (with_next id) there)
+              (changed_set rows at (put_in id row) found_there)
+
+      pub noted_gone : (id : ℕ) (after : Rows) → after ≡ cut_out id found
+          → (tables, set rows at after) ≡ gathered (Gone at id) tables rows
+      noted_gone id after is =
+          ap (λ (after : Rows). (tables, set rows at after)) is
+          ∙ ap (λ (rows : List Rows). (tables, rows)) (changed_set rows at (cut_out id) found_there)
+
+    -- The next id stays as it is.
+    pub noted_low : (id : ℕ) → raised its.next_id id ≡ its.next_id → set tables at (with_next id its) ≡ tables
+    noted_low id same =
+        ap (λ n. set tables at (with_rows its n its.records its.indexes)) same ∙ set_same tables at there
+      where
+        set_same : (l : List Table) (at : ℕ) {its : Table} → get_elem? l at ≡ some its → set l at its ≡ l
+        set_same [] _ _ = refl
+        set_same (y ∷ l) zero there = ap (λ y. y ∷ l) (sym (cc only there))
+        set_same (y ∷ l) (suc at) there = ap (λ l. y ∷ l) (set_same l at there)
+
+  -- No table has this number.
+  mod _ (past : length tables ≤ at) (ready : AllReady tables rows) where
+    pub noted_no_index : (unique : Bool) (columns : List ℕ) → (tables, rows) ≡ gathered (AddIndex at unique columns) tables rows
+    noted_no_index unique columns =
+        ap (λ tables. (tables, rows)) (sym (table_past tables at (with_index columns unique []) past))
+
+    rows_none : (edit : Rows → Rows) → rows ≡ changed_at at edit rows
+    rows_none edit = sym (rows_past rows at edit (omega (past, ready_pair tables rows ready)))
+
+    pub noted_no_put : (id : ℕ) (row : List Value) → (tables, rows) ≡ gathered (Put at id row) tables rows
+    noted_no_put id row =
+        ap₂ (λ (tables : List Table) (rows : List Rows). (tables, rows)) (sym (table_past tables at (with_next id) past))
+          (rows_none (put_in id row))
+
+    pub noted_no_gone : (id : ℕ) → (tables, rows) ≡ gathered (Gone at id) tables rows
+    noted_no_gone id = ap (λ (rows : List Rows). (tables, rows)) (rows_none (cut_out id))
+
+-- ---- What the ghost fields of a table need
+
+-- `note`: a table without rows
+mod _ (table now : Table) (keeps : Keeps table) (empty : table.records ≡ []) where
+  pub keeps_noted_index : (columns : List ℕ) (unique : Bool) → now ≡ with_index columns unique [] table → Keeps now
+  keeps_noted_index columns unique is = subst Keeps (sym is) (record {
+    ascending = keeps.ascending; fresh = keeps.fresh; sorted = one_more table.indexes keeps.sorted;
+    covered = subst (λ (l : List Record). Covered l (table.indexes ++ [ last ])) (sym empty)
+      (covered_of_rows [] (table.indexes ++ [ last ]) tt);
+    valued = keeps.valued
+  })
+    where
+      last : Keyed
+      last = record { columns = columns; unique = unique; tree = [] }
+
+      one_more : (l : List Keyed) → AllSorted l → AllSorted (l ++ [ last ])
+      one_more [] _ = (tt, tt)
+      one_more (_ ∷ l) sorted = (sorted.0, one_more l sorted.1)
+
+  pub keeps_noted_id : (id : ℕ) → now ≡ with_next id table → Keeps now
+  keeps_noted_id id is = subst Keeps (sym is) (record {
+    ascending = keeps.ascending;
+    fresh = subst (λ (l : List Record). AllBelow (raised table.next_id id) (ids l)) (sym empty) tt;
+    sorted = keeps.sorted; covered = keeps.covered; valued = keeps.valued
+  })
+
+pub keeps_finished : (table now : Table) (rows : Rows) → Ready table rows → now ≡ finish table rows → Keeps now
+keeps_finished table now rows ready is =
+    let sound = finish_sound table rows ready in
+    subst Keeps (sym is) (record {
+      ascending = sound.ascending; fresh = sound.fresh; sorted = sound.sorted; covered = sound.covered; valued = ready.valued
+    })

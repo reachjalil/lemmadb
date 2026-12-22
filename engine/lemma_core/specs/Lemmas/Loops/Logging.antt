@@ -9,7 +9,7 @@ from Rattle.lemma_mvcc.specs use horizon
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, append as appended, frame, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
     BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_logged, create_index,
-    create_table, fail, fresh, is_failed, leave, live_snapshots, logged, ops_at, recover, replay, settle,
+    create_table, fresh, is_failed, leave, live_snapshots, logged, ops_at, recover, replay, settle,
     table_at, undo, vacuum, with_active, with_locks, with_tables, write_log
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, removed_is, table_set, turn
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
@@ -126,28 +126,30 @@ mod _ (xid : ℕ) (db : Db) where
     abort_is now is =
         ap (λ now. (now, Done)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym place) refl
 
-    mod _ {mine : Active} (runs : get_elem? db.active at ≡ some mine) where
-      pub commit_failed : mine.failed ≡ true → (leaving at db, RolledBack) ≡ commit xid db
-      commit_failed gone = ap (λ now. (now, RolledBack)) (leaving_is at db) ∙ rw (sym place, runs, gone) refl
+    split_commit : commit xid db
+        ≡ cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
+    split_commit = ap (λ it. elim it [
+        | none ↦ (db, NoTransaction)
+        | some at ↦ cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
+      ]) (sym place)
 
-      mod _ (going : mine.failed ≡ false) where
-        ends : commit_logged at xid (logged at db) ≡ commit xid db
-        ends = sym (ap (λ it. elim it [
-            | none ↦ (db, NoTransaction)
-            | some at ↦ cond (is_failed at db) (leave at db, RolledBack) (commit_logged at xid (logged at db))
-          ]) (sym place) ∙ ap (λ b. cond b (leave at db, RolledBack) (commit_logged at xid (logged at db))) goes_on)
-          where
-            goes_on : is_failed at db ≡ false
-            goes_on = rw runs going
+    pub commit_failed : (now : Db) → true ≡ is_failed at db → now ≡ undo xid db
+        → (leaving at now, RolledBack) ≡ commit xid db
+    commit_failed now gone is =
+        ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym gone) refl ∙ sym split_commit
 
-        pub commit_lost : (mid now : Db) → (mid, false) ≡ logged at db → now ≡ fail at mid
-            → (leaving at now, RolledBack) ≡ commit xid db
-        commit_lost mid now wrote is =
-            ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ ap (commit_logged at xid) wrote ∙ ends
+    mod _ (going : false ≡ is_failed at db) where
+      ends : commit_logged at xid (logged at db) ≡ commit xid db
+      ends = rw (sym going) refl ∙ sym split_commit
 
-        pub commit_done : (mid : Db) → (mid, true) ≡ logged at db → (leaving at (settle 1 xid mid), Done) ≡ commit xid db
-        commit_done mid wrote =
-            ap (λ now. (now, Done)) (leaving_is at (settle 1 xid mid)) ∙ ap (commit_logged at xid) wrote ∙ ends
+      pub commit_lost : (mid now : Db) → (mid, false) ≡ logged at db → now ≡ undo xid mid
+          → (leaving at now, RolledBack) ≡ commit xid db
+      commit_lost mid now wrote is =
+          ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ ap (commit_logged at xid) wrote ∙ ends
+
+      pub commit_done : (mid : Db) → (mid, true) ≡ logged at db → (leaving at (settle 1 xid mid), Done) ≡ commit xid db
+      commit_done mid wrote =
+          ap (λ now. (now, Done)) (leaving_is at (settle 1 xid mid)) ∙ ap (commit_logged at xid) wrote ∙ ends
 
 -- ---- `vacuum`
 

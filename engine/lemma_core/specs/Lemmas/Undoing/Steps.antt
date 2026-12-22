@@ -1,0 +1,124 @@
+-- INSERT, UPDATE and DELETE, as far as the change that they make: whatever holds after that change holds after the
+-- call, if it succeeds.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, recorded
+from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_core.specs.Engine use
+    Spot, WRITING, active_at, and_then, if_free, is_failed, is_held, lock_table, may_target, no_version, snapshot_of,
+    table_at, target, target_at, target_seen, wait, waiting, with_locks, with_waits, without_waiter, writer
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use seen_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use get_or_is, get_or_none
+from Rattle.lemma_core.specs.Lemmas.Running use active_there
+from Rattle.lemma_core.specs.Table use no_record
+from Rattle.lemma_core.types use
+    Active, Db, Done, Duplicate, Free, Outcome, Row, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict,
+    heap-Version as Version
+from native.Bool use leb
+from native.List use get_elem?, get_or, length
+from std.Bool use false, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub If_done : (P : Db → Type 0) → Db × Outcome → Type 0
+If_done P (after, Done) = P after
+If_done P (after, Row _) = P after
+If_done _ _ = Unit {0}
+
+-- What `writer` leaves, if the transaction can go on
+abbrev pub locked : (xid table : ℕ) → Db → Db
+locked xid table db = with_locks (recorded xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db)
+
+mod _ (P : Db → Type 0) where
+  waits_out : (at xid holder : ℕ) (db : Db) → If_done P (wait at xid holder db)
+  waits_out at xid holder db = by_bool (deadlock (waiting xid holder db).waits xid) (λ is. rw is tt) λ isnt. rw isnt tt
+
+  pub writer_then : (xid table : ℕ) (db : Db) (next : ℕ → Db → Db × Outcome)
+      → ((at : ℕ) (mine : Active)
+        → active_at xid db.active ≡ some at
+        → get_elem? db.active at ≡ some mine
+        → mine.xid ≡ xid
+        → mine.failed || mine.stopped ≡ false
+        → mine.held ≡ false
+        → table < length db.tables
+        → If_done P (next at (locked xid table db)))
+      → If_done P (and_then (writer xid table db) next)
+  writer_then xid table db next goes = place (active_at xid db.active) refl
+    where
+      start : Db
+      start = with_waits (without_waiter xid db.waits) db
+
+      locks : (at : ℕ) → If_done P (next at (locked xid table db))
+          → (holder : Option ℕ) → blocker xid table WRITING db.locks ≡ holder
+          → If_done P (and_then (lock_table at xid table start) next)
+      locks at went none is = rw is went
+      locks at went (some holder) is = rw is (waits_out at xid holder start)
+
+      place : (at : Option ℕ) → active_at xid db.active ≡ at → If_done P (and_then (writer xid table db) next)
+      place none is = rw is tt
+      place (some at) is =
+          let (mine, here, own) = active_there xid db.active at is in
+          rw is (
+            by_bool (is_failed at db) (λ off. rw off tt)
+              λ on. rw on (
+                by_bool (is_held at db || leb (length db.tables) table) (λ out. rw out tt)
+                  λ near. rw near (
+                    locks at
+                      (goes at mine is here own (rw here at on)
+                        (let free = rw here at near in grind only free) (grind only near))
+                      (blocker xid table WRITING db.locks) refl)))
+
+  pub if_free_then : (at xid : ℕ) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
+      → If_done P (next db) → If_done P (if_free at xid Duplicate verdict next db)
+  if_free_then at xid Free next db went = went
+  if_free_then at xid (Wait holder) next db _ = waits_out at xid holder db
+  if_free_then at xid TooLate next db _ = tt
+
+  pub target_then : (at xid table id : ℕ) (db : Db) (next : Spot → Db → Db × Outcome)
+      → ((spot : Spot) (it : Record) (last : Version)
+        → find id (ids (table_at table db).records) ≡ some spot.0
+        → get_elem? (table_at table db).records spot.0 ≡ some it
+        → get_elem? it.versions spot.1 ≡ some last
+        → visible db.status (snapshot_of at db) last.xmin last.xmax ≡ true
+        → may_end db.status xid last.xmax ≡ Free
+        → If_done P (next spot db))
+      → If_done P (and_then (target at xid table id db) next)
+  target_then at xid table id db next goes = place (find id (ids records)) refl
+    where
+      records : List Record
+      records = (table_at table db).records
+
+      snap : Snapshot
+      snap = snapshot_of at db
+
+      verdict : (spot : Spot) (it : Verdict) → (it ≡ Free → If_done P (next spot db))
+          → If_done P (and_then (may_target at xid spot it db) next)
+      verdict spot Free went = went refl
+      verdict spot (Wait holder) _ = waits_out at xid holder db
+      verdict spot TooLate _ = tt
+
+      seen : (place : ℕ) (it : Record) → find id (ids records) ≡ some place → get_elem? records place ≡ some it
+          → (found : Option ℕ) → seen_version db.status snap it.versions ≡ found
+          → If_done P (and_then (target_seen at xid place it.versions found db) next)
+      seen place it _ _ none _ = tt
+      seen place it there here (some i) is =
+          let (last, that, sees) = seen_at db.status snap it.versions i is in
+          verdict (place, i) (may_end db.status xid (get_or it.versions i no_version).xmax)
+            λ free. goes (place, i) it last there here that sees
+              (rw (get_or_is it.versions i no_version last that) at free)
+
+      row : (place : ℕ) (it : Option Record) → find id (ids records) ≡ some place → get_elem? records place ≡ it
+          → If_done P (and_then (target_at at xid records (some place) db) next)
+      row place none _ is = rw (get_or_none records place no_record is) tt
+      row place (some it) there is =
+          rw (get_or_is records place no_record it is) (
+            seen place it there is (seen_version db.status snap it.versions) refl)
+
+      place : (found : Option ℕ) → find id (ids records) ≡ found
+          → If_done P (and_then (target at xid table id db) next)
+      place none is = rw is tt
+      place (some p) is = rw is (row p (get_elem? records p) is refl)

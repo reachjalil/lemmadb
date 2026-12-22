@@ -154,8 +154,8 @@ from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
 from Rattle.lemma_core.specs.Plan use index_used, matching_rows, query, reads, stops_early
 from Rattle.lemma_core.specs.Engine use
-    abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, recover,
-    scan, stored, update, vacuum
+    abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, mark, recover,
+    scan, stored, undo_to, update, vacuum
 from Rattle.lemma_core.types use
     AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Gone, Missing,
     NoTransaction, Put, RolledBack, Row

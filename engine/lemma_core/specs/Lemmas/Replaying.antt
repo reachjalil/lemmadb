@@ -1,0 +1,412 @@
+-- The code's way to replay a log gives what the definition of `recover` says: `gathered_is`, for one operation.
+-- A table is known by its rows and by what its indexes are on, since an index has just the entries of the rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs use Above, Pair, Sorted, before, has, same
+from Rattle.lemma_index.specs.Lemmas.Order use before_not_same, before_through, before_total, is_same, same_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, has_above
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, changed_at
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, position
+from Rattle.lemma_core.specs.Lemmas.Finding use above_through as ids_above, find_above
+from Rattle.lemma_core.specs.Lemmas.Loops use bool_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallId
+from Rattle.lemma_core.specs.Lemmas.RecoveryIndexes use Exact, Exacts, exacts_drop, exacts_put, fill_has
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the, versions_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use
+    Alike, Plain, alike_back, alike_grown, can_all_grow, drop_columns, drop_next
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use drop_sound, put_sound
+from Rattle.lemma_core.specs.Lemmas.Valuing use valued_drop, valued_put
+from Rattle.lemma_core.specs.Replaying use
+    AllReady, Ready, cut_out, filled, finish, finish_all, gathered, put_in, records_of, with_next
+from Rattle.lemma_core.specs.Sound use AllSorted, Sound
+from Rattle.lemma_core.specs.Table use
+    Covered, Tree, Valued, any_with_key, alone, apply, can_apply_all, changed, drop_at, drop_row, fill, index_row,
+    insert_at, new_table, no_record, put_row, raised, remove_at, unindex_all, unindex_row, with_index, with_rows
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A sorted tree is known by what it has.
+
+same_self : (x : Pair) → same x x ≡ true
+same_self x = is_same x x refl
+
+has_first : (x : Pair) (l : List Pair) → has x (x ∷ l) ≡ true
+has_first x l = rw (same_self x) refl
+
+above_through : {x y : Pair} (l : List Pair) → Above y l → before x y ≡ true → Above x l
+above_through [] _ _ = tt
+above_through {x} {y} (z ∷ l) above less = (before_through x y z less above.0, above_through l above.1 less)
+
+-- What is less than the first of a sorted list isn't in it.
+less_gone : (x y : Pair) (l : List Pair) → before x y ≡ true → Above y l → has x (y ∷ l) ≡ false
+less_gone x y l less above = rw (before_not_same x y less) (has_above x l (above_through l above less))
+
+pub tree_is : (a b : Tree) → Sorted a → Sorted b → ((x : Pair) → has x a ≡ has x b) → a ≡ b
+tree_is [] [] _ _ _ = refl
+tree_is [] (y ∷ b) _ _ is = absurd (cc only (is y, has_first y b))
+tree_is (x ∷ a) [] _ _ is = absurd (cc only (is x, has_first x a))
+tree_is (x ∷ a) (y ∷ b) above_a above_b is = elim (before_total x y) [
+  | inl less ↦ absurd (cc only (is x, less_gone x y b less above_b.0, has_first x a))
+  | inr (inl equal) ↦ first equal (tree_is a b above_a.1 above_b.1)
+  | inr (inr more) ↦ absurd (cc only (is y, less_gone y x a more above_a.0, has_first y b))
+]
+  where
+    first : x ≡ y → (((z : Pair) → has z a ≡ has z b) → a ≡ b) → x ∷ a ≡ y ∷ b
+    first equal others = ap₂ (λ (z : Pair) (l : List Pair). z ∷ l) equal (others rest)
+      where
+        rest : (z : Pair) → has z a ≡ has z b
+        rest z = by_bool (same z x)
+            (λ here.
+              let is_x : z ≡ x = same_is z x here in
+              let none_a : has z a ≡ false = subst (λ w. has w a ≡ false) (sym is_x) (has_above x a above_a.0) in
+              let none_b : has z b ≡ false = subst (λ w. has w b ≡ false) (sym (is_x ∙ equal)) (has_above y b above_b.0) in
+              none_a ∙ sym none_b)
+            (λ isnt.
+              let isnt_y : same z y ≡ false = subst (λ w. same z w ≡ false) equal isnt in
+              let one : has z (x ∷ a) ≡ has z a = rw isnt refl in
+              let other : has z (y ∷ b) ≡ has z b = rw isnt_y refl in
+              sym one ∙ is z ∙ other)
+
+-- ---- Indexes on the same columns with the same entries are the same.
+
+abbrev pub Shape : Type 0
+Shape = List ℕ × Bool
+
+abbrev pub shape : Keyed → Shape
+shape keyed = (keyed.columns, keyed.unique)
+
+keyed_is : (records : List Record) (a b : Keyed) → shape a ≡ shape b → Exact records a → Exact records b
+    → Sorted a.tree → Sorted b.tree → a ≡ b
+keyed_is records a b shapes exact_a exact_b sorted_a sorted_b =
+    let columns : a.columns ≡ b.columns = ap (λ (it : Shape). it.0) shapes in
+    let trees : a.tree ≡ b.tree = tree_is a.tree b.tree sorted_a sorted_b λ x.
+          exact_a x.0 x.1 ∙ ap (λ columns. any_with_key columns x.0 (versions_of x.1 records)) columns ∙ sym (exact_b x.0 x.1) in
+    λ j. record { columns = columns j; unique = (shapes j).1; tree = trees j }
+
+indexes_are : (records : List Record) (a b : List Keyed) → map shape a ≡ map shape b → All (Exact records) a → All (Exact records) b
+    → AllSorted a → AllSorted b → a ≡ b
+indexes_are _ [] [] _ _ _ _ _ = refl
+indexes_are _ [] (_ ∷ _) is _ _ _ _ = absurd cc
+indexes_are _ (_ ∷ _) [] is _ _ _ _ = absurd cc
+indexes_are records (x ∷ a) (y ∷ b) is exact_a exact_b sorted_a sorted_b =
+    ap₂ (λ (z : Keyed) (l : List Keyed). z ∷ l)
+      (keyed_is records x y (cc only is) exact_a.0 exact_b.0 sorted_a.0 sorted_b.0)
+      (indexes_are records a b (cc only is) exact_a.1 exact_b.1 sorted_a.1 sorted_b.1)
+
+-- What `finish` gives an index
+filled_exact : (records : List Record) (indexes : List Keyed) → Ascending (ids records)
+    → All (Exact records) (map (filled records) indexes)
+filled_exact _ [] _ = tt
+filled_exact records (keyed ∷ rest) rises =
+    ((λ key id. fill_has keyed.columns key id records [] rises), filled_exact records rest rises)
+
+filled_sorted : (records : List Record) (indexes : List Keyed) → AllSorted (map (filled records) indexes)
+filled_sorted _ [] = tt
+filled_sorted records (keyed ∷ rest) = (fill_sorted keyed.columns records [] tt, filled_sorted records rest)
+
+filled_covers : (records : List Record) (indexes : List Keyed) → Covered records (map (filled records) indexes)
+filled_covers _ [] = tt
+filled_covers records (keyed ∷ rest) = (fill_covers keyed.columns records [], filled_covers records rest)
+
+filled_shapes : (records : List Record) (indexes : List Keyed) → map shape (map (filled records) indexes) ≡ map shape indexes
+filled_shapes _ [] = refl
+filled_shapes records (keyed ∷ rest) = ap (λ l. shape keyed ∷ l) (filled_shapes records rest)
+
+pub finish_sound : (table : Table) (rows : Rows) → Ready table rows → Sound (finish table rows)
+finish_sound table rows ready = record {
+  ascending = ready.ascending; fresh = ready.fresh;
+  sorted = filled_sorted (records_of rows) table.indexes; covered = filled_covers (records_of rows) table.indexes
+}
+
+-- A table that recovery made, and the parts that the code keeps of it
+finish_is : (whole table : Table) (rows : Rows) → whole.columns ≡ table.columns → whole.next_id ≡ table.next_id
+    → whole.records ≡ records_of rows → map shape whole.indexes ≡ map shape table.indexes
+    → Exacts whole → Sound whole → whole ≡ finish table rows
+finish_is whole table rows columns next records shapes exact sound =
+    let exact_too = subst (λ l. All (Exact l) whole.indexes) records exact in
+    let rises = subst (λ l. Ascending (ids l)) records sound.ascending in
+    let indexes = indexes_are (records_of rows) whole.indexes (map (filled (records_of rows)) table.indexes)
+          (shapes ∙ sym (filled_shapes (records_of rows) table.indexes)) exact_too
+          (filled_exact (records_of rows) table.indexes rises) sound.sorted (filled_sorted (records_of rows) table.indexes) in
+    λ j. record { columns = columns j; next_id = next j; records = records j; indexes = indexes j }
+
+-- ---- The rows of one table, as the map and as the list of records have them
+
+all_above : (id first : ℕ) (rest : List ℕ) → ltb id first ≡ true → AllAbove first rest → AllAbove id (first ∷ rest)
+all_above id first rest less above =
+    let below : id < first = grind only less in (below, ids_above id first rest below above)
+
+at_front : (id : ℕ) (rows : Rows) → AllAbove id (ids (records_of rows)) → position id (ids (records_of rows)) ≡ 0
+at_front _ [] _ = refl
+at_front id (it ∷ _) above = let isnt : ltb it.0 id ≡ false = grind only above.0 in rw isnt refl
+
+-- What `drop_at` leaves
+abbrev left_of : Option ℕ → List Record → List Record
+left_of none records = records
+left_of (some i) records = remove_at i records
+
+left_later : (at : Option ℕ) (it : Record) (rest : List Record) → left_of (later at) (it ∷ rest) ≡ it ∷ left_of at rest
+left_later none _ _ = refl
+left_later (some _) _ _ = refl
+
+cut_records : (id : ℕ) (rows : Rows) → Ascending (ids (records_of rows))
+    → left_of (find id (ids (records_of rows))) (records_of rows) ≡ records_of (cut_out id rows)
+cut_records _ [] _ = refl
+cut_records id (it ∷ rest) rises = by_bool (ltb id it.0)
+    (λ less.
+      let none_there = find_above id (it.0 ∷ ids (records_of rest)) (all_above id it.0 (ids (records_of rest)) less rises.0) in
+      rw less (ap (λ at. left_of at (alone it.0 it.1 ∷ records_of rest)) none_there))
+    (λ not_less. by_bool (ltb it.0 id)
+      (λ more.
+        let isnt : eqb it.0 id ≡ false = grind only more in
+        rw (not_less, more, isnt)
+          (left_later (find id (ids (records_of rest))) (alone it.0 it.1) (records_of rest)
+            ∙ ap (λ l. alone it.0 it.1 ∷ l) (cut_records id rest rises.1)))
+      (λ not_more.
+        let is : eqb it.0 id ≡ true = grind only (not_less, not_more) in
+        rw (not_less, not_more, is) refl))
+
+put_records : (id : ℕ) (row : List Value) (rows : Rows) → Ascending (ids (records_of rows))
+    → insert_at (position id (ids (records_of (cut_out id rows)))) (alone id row) (records_of (cut_out id rows))
+      ≡ records_of (put_in id row rows)
+put_records _ _ [] _ = refl
+put_records id row (it ∷ rest) rises = by_bool (ltb id it.0)
+    (λ less.
+      let isnt : ltb it.0 id ≡ false = grind only less in
+      rw (less, isnt) refl)
+    (λ not_less. by_bool (ltb it.0 id)
+      (λ more. rw (not_less, more, more) (ap (λ l. alone it.0 it.1 ∷ l) (put_records id row rest rises.1)))
+      (λ not_more.
+        let is : it.0 ≡ id = grind only (not_less, not_more) in
+        let front = at_front id rest (subst (λ n. AllAbove n (ids (records_of rest))) is rises.0) in
+        rw (not_less, not_more)
+          (ap (λ i. insert_at i (alone id row) (records_of rest)) front
+            ∙ ap (λ n. alone n row ∷ records_of rest) (sym is))))
+
+plain_rows : (id : ℕ) (rows : Rows) → Ascending (ids (records_of rows)) → Plain (versions_of id (records_of rows))
+plain_rows _ [] _ = inl refl
+plain_rows id (it ∷ rest) rises = by_bool (eqb it.0 id)
+    (λ is. rw is (inr (it.1, refl)))
+    (λ isnt. rw isnt (plain_rows id rest rises.1))
+
+-- ---- Each change to one table
+
+shapes_put : (id : ℕ) (row : List Value) (indexes : List Keyed) → map shape (index_row id row indexes) ≡ map shape indexes
+shapes_put _ _ [] = refl
+shapes_put id row (keyed ∷ rest) = ap (λ l. shape keyed ∷ l) (shapes_put id row rest)
+
+shapes_gone : (id : ℕ) (gone : List Version) (indexes : List Keyed) → map shape (unindex_all id gone indexes) ≡ map shape indexes
+shapes_gone _ [] _ = refl
+shapes_gone id (version ∷ rest) indexes =
+    shapes_gone id rest (unindex_row id version.row [] indexes) ∙ one indexes
+  where
+    one : (indexes : List Keyed) → map shape (unindex_row id version.row [] indexes) ≡ map shape indexes
+    one [] = refl
+    one (keyed ∷ rest) = ap (λ l. shape keyed ∷ l) (one rest)
+
+shapes_dropped : (id : ℕ) (table : Table) → map shape (drop_row id table).indexes ≡ map shape table.indexes
+shapes_dropped id table = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → map shape (drop_at id at table).indexes ≡ map shape table.indexes
+    go none = refl
+    go (some i) = shapes_gone id (get_or table.records i no_record).versions table.indexes
+
+records_dropped : (id : ℕ) (table : Table) → (drop_row id table).records ≡ left_of (find id (ids table.records)) table.records
+records_dropped id table = go (find id (ids table.records))
+  where
+    go : (at : Option ℕ) → (drop_at id at table).records ≡ left_of at table.records
+    go none = refl
+    go (some _) = refl
+
+mod _ (table : Table) (rows : Rows) (ready : Ready table rows) where
+  abbrev whole : Table
+  whole = finish table rows
+
+  whole_exact : Exacts whole
+  whole_exact = filled_exact (records_of rows) table.indexes ready.ascending
+
+  pub finish_gone : (id : ℕ) → drop_row id whole ≡ finish table (cut_out id rows)
+  finish_gone id = finish_is (drop_row id whole) table (cut_out id rows) (drop_columns id whole) (drop_next id whole)
+      (records_dropped id whole ∙ cut_records id rows ready.ascending)
+      (shapes_dropped id whole ∙ filled_shapes (records_of rows) table.indexes)
+      (exacts_drop id whole ready.ascending (plain_rows id rows ready.ascending) whole_exact)
+      (drop_sound id whole (finish_sound table rows ready))
+
+  pub ready_gone : (id : ℕ) → Ready table (cut_out id rows)
+  ready_gone id =
+      let sound = subst Sound (finish_gone id) (drop_sound id whole (finish_sound table rows ready)) in
+      record {
+        empty = ready.empty; ascending = sound.ascending; fresh = sound.fresh;
+        valued = subst (λ (it : Table). Valued it.records) (finish_gone id) (valued_drop id whole ready.valued)
+      }
+
+  pub finish_put : (id : ℕ) (row : List Value) → id < 18446744073709551615
+      → put_row id row whole ≡ finish (with_next id table) (put_in id row rows)
+  finish_put id row small =
+      let left = drop_row id whole in
+      let records_left : left.records ≡ records_of (cut_out id rows) =
+            records_dropped id whole ∙ cut_records id rows ready.ascending in
+      finish_is (put_row id row whole) (with_next id table) (put_in id row rows) (drop_columns id whole)
+        (ap (λ n. raised n id) (drop_next id whole))
+        (ap (λ (l : List Record). insert_at (position id (ids l)) (alone id row) l) records_left
+          ∙ put_records id row rows ready.ascending)
+        (shapes_put id row left.indexes ∙ shapes_dropped id whole ∙ filled_shapes (records_of rows) table.indexes)
+        (exacts_put id row whole ready.ascending (plain_rows id rows ready.ascending) whole_exact)
+        (put_sound id row whole (finish_sound table rows ready) small)
+
+  pub ready_put : (id : ℕ) (row : List Value) → id < 18446744073709551615 → AreValues row
+      → Ready (with_next id table) (put_in id row rows)
+  ready_put id row small good =
+      let is = finish_put id row small in
+      let sound = subst Sound is (put_sound id row whole (finish_sound table rows ready) small) in
+      record {
+        empty = ready.empty; ascending = sound.ascending; fresh = sound.fresh;
+        valued = subst (λ (it : Table). Valued it.records) is (valued_put id row whole good ready.valued)
+      }
+
+  pub finish_index : (unique : Bool) (columns : List ℕ)
+      → with_index columns unique (fill whole.records columns []) whole ≡ finish (with_index columns unique [] table) rows
+  finish_index unique columns =
+      ap (with_rows table table.next_id (records_of rows)) (sym (go table.indexes))
+    where
+      last : Keyed
+      last = record { columns = columns; unique = unique; tree = [] }
+
+      go : (indexes : List Keyed) → map (filled (records_of rows)) (indexes ++ [ last ])
+          ≡ map (filled (records_of rows)) indexes ++ [ filled (records_of rows) last ]
+      go [] = refl
+      go (keyed ∷ rest) = ap (λ l. filled (records_of rows) keyed ∷ l) (go rest)
+
+  pub ready_index : (unique : Bool) (columns : List ℕ) → Ready (with_index columns unique [] table) rows
+  ready_index unique columns = record {
+    empty = ready.empty; ascending = ready.ascending; fresh = ready.fresh; valued = ready.valued
+  }
+
+-- ---- Every table
+
+pub ready_pair : (tables : List Table) (rows : List Rows) → AllReady tables rows → length rows ≡ length tables
+ready_pair [] [] _ = refl
+ready_pair [] (_ ∷ _) wrong = absurd wrong
+ready_pair (_ ∷ _) [] wrong = absurd wrong
+ready_pair (_ ∷ tables) (_ ∷ rows) ready = ap suc (ready_pair tables rows ready.1)
+
+-- One change to a finished table, `whole`, which the parts take apart
+one_finished : (whole change : Table → Table) (edit : Rows → Rows)
+    → ((table : Table) (rows : Rows) → Ready table rows → whole (finish table rows) ≡ finish (change table) (edit rows))
+    → (at : ℕ) (tables : List Table) (rows : List Rows) → AllReady tables rows
+    → finish_all (changed at change tables) (changed_at at edit rows) ≡ changed at whole (finish_all tables rows)
+one_finished _ _ _ _ _ [] [] _ = refl
+one_finished _ _ _ _ _ [] (_ ∷ _) wrong = absurd wrong
+one_finished _ _ _ _ _ (_ ∷ _) [] wrong = absurd wrong
+one_finished all change edit same zero (table ∷ tables) (rows ∷ others) ready =
+    ap (λ (it : Table). it ∷ finish_all tables others) (sym (same table rows ready.0))
+one_finished all change edit same (suc at) (table ∷ tables) (rows ∷ others) ready =
+    ap (λ l. finish table rows ∷ l) (one_finished all change edit same at tables others ready.1)
+
+one_ready : (change : Table → Table) (edit : Rows → Rows)
+    → ((table : Table) (rows : Rows) → Ready table rows → Ready (change table) (edit rows))
+    → (at : ℕ) (tables : List Table) (rows : List Rows) → AllReady tables rows
+    → AllReady (changed at change tables) (changed_at at edit rows)
+one_ready _ _ _ _ [] [] _ = tt
+one_ready _ _ _ _ [] (_ ∷ _) wrong = absurd wrong
+one_ready _ _ _ _ (_ ∷ _) [] wrong = absurd wrong
+one_ready change edit keeps zero (table ∷ tables) (rows ∷ others) ready = (keeps table rows ready.0, ready.1)
+one_ready change edit keeps (suc at) (table ∷ tables) (rows ∷ others) ready =
+    (ready.0, one_ready change edit keeps at tables others ready.1)
+
+same_tables : (at : ℕ) (tables : List Table) → changed at (λ table. table) tables ≡ tables
+same_tables _ [] = refl
+same_tables zero (_ ∷ _) = refl
+same_tables (suc at) (table ∷ tables) = ap (λ l. table ∷ l) (same_tables at tables)
+
+same_rows : (at : ℕ) (rows : List Rows) → changed_at at (λ (it : Rows). it) rows ≡ rows
+same_rows _ [] = refl
+same_rows zero (_ ∷ _) = refl
+same_rows (suc at) (it ∷ rows) = ap (λ l. it ∷ l) (same_rows at rows)
+
+finish_new : (columns : ℕ) (tables : List Table) (rows : List Rows) → AllReady tables rows
+    → finish_all (tables ++ [ new_table columns ]) (rows ++ [ [] ]) ≡ finish_all tables rows ++ [ new_table columns ]
+finish_new _ [] [] _ = refl
+finish_new _ [] (_ ∷ _) wrong = absurd wrong
+finish_new _ (_ ∷ _) [] wrong = absurd wrong
+finish_new columns (table ∷ tables) (rows ∷ others) ready =
+    ap (λ l. finish table rows ∷ l) (finish_new columns tables others ready.1)
+
+ready_new : (columns : ℕ) (tables : List Table) (rows : List Rows) → AllReady tables rows
+    → AllReady (tables ++ [ new_table columns ]) (rows ++ [ [] ])
+ready_new _ [] [] _ = (record { empty = refl; ascending = tt; fresh = tt; valued = tt }, tt)
+ready_new _ [] (_ ∷ _) wrong = absurd wrong
+ready_new _ (_ ∷ _) [] wrong = absurd wrong
+ready_new columns (_ ∷ tables) (_ ∷ others) ready = (ready.0, ready_new columns tables others ready.1)
+
+-- What an operation has to bring: `can_apply` has the id's size, and `check_row` the row.
+abbrev pub Brings : Op → Type 0
+Brings (Put _ id row) = (id < 18446744073709551615) × AreValues row
+Brings _ = Unit {0}
+
+pub gathered_ready : (op : Op) (tables : List Table) (rows : List Rows) → Brings op → AllReady tables rows
+    → AllReady (gathered op tables rows).0 (gathered op tables rows).1
+gathered_ready (AddTable columns) tables rows _ ready = ready_new columns tables rows ready
+gathered_ready (AddIndex at unique columns) tables rows _ ready =
+    subst (AllReady (changed at (with_index columns unique []) tables)) (same_rows at rows)
+      (one_ready (with_index columns unique []) (λ it. it)
+        (λ table rows ready. ready_index table rows ready unique columns) at tables rows ready)
+gathered_ready (Put at id row) tables rows brings ready =
+    one_ready (with_next id) (put_in id row)
+      (λ table rows ready. ready_put table rows ready id row brings.0 brings.1) at tables rows ready
+gathered_ready (Gone at id) tables rows _ ready =
+    subst (λ tables. AllReady tables (changed_at at (cut_out id) rows)) (same_tables at tables)
+      (one_ready (λ table. table) (cut_out id) (λ table rows ready. ready_gone table rows ready id) at tables rows ready)
+
+pub gathered_is : (op : Op) (tables : List Table) (rows : List Rows) → SmallId op → AllReady tables rows
+    → finish_all (gathered op tables rows).0 (gathered op tables rows).1 ≡ apply op (finish_all tables rows)
+gathered_is (AddTable columns) tables rows _ ready = finish_new columns tables rows ready
+gathered_is (AddIndex at unique columns) tables rows _ ready =
+    ap (finish_all (changed at (with_index columns unique []) tables)) (sym (same_rows at rows))
+    ∙ one_finished (λ table. with_index columns unique (fill table.records columns []) table) (with_index columns unique [])
+        (λ it. it) (λ table rows ready. finish_index table rows ready unique columns) at tables rows ready
+gathered_is (Put at id row) tables rows small ready =
+    one_finished (put_row id row) (with_next id) (put_in id row)
+      (λ table rows ready. finish_put table rows ready id row small) at tables rows ready
+gathered_is (Gone at id) tables rows _ ready =
+    ap (λ tables. finish_all tables (changed_at at (cut_out id) rows)) (sym (same_tables at tables))
+    ∙ one_finished (drop_row id) (λ table. table) (cut_out id)
+        (λ table rows ready. finish_gone table rows ready id) at tables rows ready
+
+-- A frame applies to the finished tables just when it applies to the ones at hand.
+finish_alike : (tables : List Table) (rows : List Rows) → AllReady tables rows → Alike tables (finish_all tables rows)
+finish_alike tables rows ready = record { size = sizes tables rows ready; widths = widths tables rows ready }
+  where
+    sizes : (tables : List Table) (rows : List Rows) → AllReady tables rows → length tables ≡ length (finish_all tables rows)
+    sizes [] [] _ = refl
+    sizes [] (_ ∷ _) wrong = absurd wrong
+    sizes (_ ∷ _) [] wrong = absurd wrong
+    sizes (_ ∷ tables) (_ ∷ rows) ready = ap suc (sizes tables rows ready.1)
+
+    widths : (tables : List Table) (rows : List Rows) → AllReady tables rows
+        → (t : ℕ) → (the tables t).columns ≡ (the (finish_all tables rows) t).columns
+    widths [] [] _ _ = refl
+    widths [] (_ ∷ _) wrong _ = absurd wrong
+    widths (_ ∷ _) [] wrong _ = absurd wrong
+    widths (_ ∷ _) (_ ∷ _) _ zero = refl
+    widths (_ ∷ tables) (_ ∷ rows) ready (suc t) = widths tables rows ready.1 t
+
+pub can_finished : (tables : List Table) (rows : List Rows) (ops : List Op) → AllReady tables rows
+    → can_apply_all tables ops ≡ can_apply_all (finish_all tables rows) ops
+can_finished tables rows ops ready =
+    let alike = finish_alike tables rows ready in
+    let whole = finish_all tables rows in
+    bool_is (can_apply_all tables ops) (can_apply_all whole ops)
+      ( can_all_grow tables whole (alike_grown tables whole alike) ops
+      , can_all_grow whole tables (alike_grown whole tables (alike_back tables whole alike)) ops )

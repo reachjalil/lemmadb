@@ -3,6 +3,7 @@
 
 use lemma_exec::{Pred, eval, sort_by};
 use lemma_row::Value;
+use lemma_core::ops::{Op, encode_ops};
 use lemma_core::{Db, Outcome, plan};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -68,10 +69,31 @@ struct Txn {
     /// READ COMMITTED with a snapshot for its statement, which is then in `seen`.
     held: bool,
     failed: bool,
+    /// It has a mark, so what it wrote stays when it fails.
+    marked: bool,
     start: usize,
     seen: Vec<Rows>,
     /// What it wrote, with every row that it ever put at an id.
     wrote: BTreeMap<(usize, u64), (Option<Row>, Vec<Row>)>,
+    /// Each write in order, to start again from the first ones.
+    steps: Vec<((usize, u64), Option<Row>)>,
+}
+
+impl Txn {
+    fn new(repeatable: bool, start: usize, seen: Vec<Rows>) -> Txn {
+        Txn { repeatable, held: false, failed: false, marked: false, start, seen, wrote: BTreeMap::new(), steps: Vec::new() }
+    }
+
+    fn over(&self) -> bool {
+        self.failed && !self.marked
+    }
+
+    fn note(&mut self, place: (usize, u64), row: Option<Row>) {
+        let entry = self.wrote.entry(place).or_insert((None, Vec::new()));
+        entry.1.extend(row.as_ref().map(|row| copy(row)));
+        entry.0 = row.as_ref().map(|row| copy(row));
+        self.steps.push((place, row));
+    }
 }
 
 #[derive(Default)]
@@ -103,7 +125,7 @@ impl Model {
     }
 
     fn holder(&self, xid: u64, table: usize, id: u64) -> Option<u64> {
-        self.running.iter().find(|(x, t)| **x != xid && !t.failed && t.wrote.contains_key(&(table, id))).map(|(x, _)| *x)
+        self.running.iter().find(|(x, t)| **x != xid && !t.over() && t.wrote.contains_key(&(table, id))).map(|(x, _)| *x)
     }
 
     fn unique(&self, xid: u64, table: usize, own: Option<u64>, row: &[Value]) -> Outcome {
@@ -114,7 +136,7 @@ impl Model {
                 continue;
             }
             let mut ids: BTreeSet<u64> = self.rows[table].keys().copied().collect();
-            for txn in self.running.values().filter(|txn| !txn.failed) {
+            for txn in self.running.values().filter(|txn| !txn.over()) {
                 ids.extend(txn.wrote.keys().filter(|(t, _)| *t == table).map(|(_, id)| *id));
             }
             for id in ids.into_iter().filter(|id| Some(*id) != own) {
@@ -167,8 +189,32 @@ impl Model {
     fn fail(&mut self, xid: u64) {
         let txn = self.running.get_mut(&xid).unwrap();
         txn.failed = true;
-        txn.wrote.clear();
+        if !txn.marked {
+            txn.wrote.clear();
+        }
         self.waits.remove(&xid);
+    }
+
+    fn mark(&mut self, xid: u64) -> Option<u64> {
+        let txn = self.running.get_mut(&xid).filter(|txn| !txn.failed)?;
+        txn.marked = true;
+        Some(txn.steps.len() as u64)
+    }
+
+    fn undo_to(&mut self, xid: u64, mark: u64) -> Outcome {
+        let Some(txn) = self.running.get_mut(&xid).filter(|txn| !txn.over()) else {
+            return Outcome::NoTransaction;
+        };
+        if !txn.marked || mark > txn.steps.len() as u64 {
+            return Outcome::BadInput;
+        }
+        (txn.failed, txn.held) = (false, false);
+        txn.wrote.clear();
+        for (place, row) in std::mem::take(&mut txn.steps).into_iter().take(mark as usize) {
+            txn.note(place, row);
+        }
+        self.waits.retain(|waiter, holder| *waiter != xid && *holder != xid);
+        Outcome::Done
     }
 
     /// `id` is `None` for an insert and `row` is `None` for a delete.
@@ -212,9 +258,7 @@ impl Model {
             result = Outcome::Row(self.next[table]);
             self.next[table]
         });
-        let entry = self.running.get_mut(&xid).unwrap().wrote.entry((table, id)).or_insert((None, Vec::new()));
-        entry.1.extend(row.as_ref().map(|row| copy(row)));
-        entry.0 = row;
+        self.running.get_mut(&xid).unwrap().note((table, id), row);
         result
     }
 
@@ -347,6 +391,7 @@ fn check_committed(db: &mut Db, rows: &[Rows], what: &str) {
 struct Counts {
     plans: [u64; 3],
     outcomes: BTreeMap<&'static str, u64>,
+    undone: BTreeMap<&'static str, u64>,
 }
 
 fn name(outcome: Outcome) -> &'static str {
@@ -369,9 +414,10 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
     let mut db = Db::new();
     let mut model = Model::default();
     let mut xids: Vec<u64> = Vec::new();
+    let mut marks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     // The committed tables after each frame of the log, for the crash test.
     let mut frames: Vec<(usize, Vec<Rows>)> = vec![(0, Vec::new())];
-    let Counts { plans, outcomes } = counts;
+    let Counts { plans, outcomes, undone } = counts;
     let mut seen = |outcome: Outcome| *outcomes.entry(name(outcome)).or_default() += 1;
     for step in 0..steps {
         let what = format!("seed {seed} step {step}");
@@ -392,14 +438,16 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
         // Every other seed has transactions fight over a few rows, which is how deadlocks come about.
         let hot = seed % 2 == 0;
         let id = 1 + rng.below(if hot { 3 } else { model.next[table].min(6) + 1 });
-        let choice = if xids.is_empty() { rng.below(4) } else { rng.below(20) };
-        match if hot && xids.len() > 1 && rng.below(2) == 0 { 7 } else { choice } {
+        let choice = if xids.is_empty() { rng.below(4) } else { rng.below(25) };
+        let stopped = model.running.get(&xid).is_some_and(|txn| txn.failed && txn.marked);
+        let choice = if stopped && rng.below(2) == 0 { 22 } else { choice };
+        match if hot && !stopped && xids.len() > 1 && rng.below(2) == 0 { 7 } else { choice } {
             0..=2 if xids.len() < 4 => {
                 let repeatable = rng.below(2) == 0;
                 let xid = db.begin(repeatable);
                 let seen = model.rows.iter().map(copies).collect();
                 let start = model.commits;
-                let txn = Txn { repeatable, held: false, failed: false, start, seen, wrote: BTreeMap::new() };
+                let txn = Txn::new(repeatable, start, seen);
                 assert!(model.running.insert(xid, txn).is_none());
                 xids.push(xid);
             }
@@ -442,11 +490,11 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     columns.push(0);
                 }
                 let unique = rng.below(2) == 0;
-                let writer = model.running.iter().any(|(_, t)| !t.failed && t.wrote.keys().any(|k| k.0 == table));
+                let writer = model.running.iter().any(|(_, t)| !t.over() && t.wrote.keys().any(|k| k.0 == table));
                 let got = db.create_index(table, columns.clone(), unique);
                 if let Outcome::Blocked(holder) = got {
                     // A writer may hold the table without having changed a row.
-                    assert!(model.running.get(&holder).is_some_and(|t| !t.failed), "{what}: index holder");
+                    assert!(model.running.get(&holder).is_some_and(|t| !t.over()), "{what}: index holder");
                 } else {
                     assert!(!writer, "{what}: an index went past a writer");
                     let mut keys = BTreeSet::new();
@@ -466,6 +514,24 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                 let logged = db.log().len();
                 assert_eq!(db.hold(xid, on), model.hold(xid, on), "{what}: hold");
                 assert_eq!(db.log().len(), logged, "{what}: hold is logged");
+            }
+            20 | 21 => {
+                let want = model.mark(xid);
+                assert_eq!(db.mark(xid), want, "{what}: mark");
+                marks.entry(xid).or_default().extend(want);
+            }
+            22..=24 => {
+                // Any mark that it made, or one that it never made
+                let made = marks.get(&xid).map_or(&[][..], |marks| &marks[..]);
+                let at = rng.below(made.len() as u64 + 1) as usize;
+                let mark = made.get(at).copied().unwrap_or(rng.below(9));
+                let failed = model.running[&xid].failed;
+                let want = model.undo_to(xid, mark);
+                assert_eq!(db.undo_to(xid, mark), want, "{what}: undo to {mark}");
+                if want == Outcome::Done {
+                    marks.entry(xid).or_default().retain(|other| *other <= mark);
+                    *undone.entry(if failed { "undone after a failure" } else { "undone" }).or_default() += 1;
+                }
             }
             _ => {}
         }
@@ -523,11 +589,12 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
 
 #[test]
 fn random_histories_match_the_model() {
-    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new() };
+    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new(), undone: BTreeMap::new() };
     for seed in 1..=3000 {
         history(seed, 120, &mut counts);
     }
-    println!("{:?}", counts.outcomes);
+    println!("{:?} {:?}", counts.outcomes, counts.undone);
+    assert!(counts.undone.len() == 2 && counts.undone.values().all(|n| *n > 300), "too few of a kind: {:?}", counts.undone);
     assert!(counts.plans.iter().all(|n| *n > 1000), "too few of a plan: {:?}", counts.plans);
     for kind in ["blocked", "deadlock", "conflict", "duplicate", "missing", "rolled back", "row", "done", "bad input"] {
         assert!(counts.outcomes.get(kind).copied().unwrap_or(0) > 100, "too few cases of {kind}");
@@ -688,11 +755,18 @@ fn an_index_is_read_only_where_the_condition_can_be_true() {
 
 /// How much a query reads that wants the first rows of an order. A try takes 8 entries more than LIMIT, as many
 /// at most from each index that the condition narrows, and then looks at the rows.
+/// Both indexes have the order. The one on two columns is better where the condition fixes the first, whichever was
+/// made first.
 #[test]
 fn an_early_stop_reads_little_and_gives_up_soon() {
+    early_stops([vec![1, 0], vec![0]]);
+    early_stops([vec![0], vec![1, 0]]);
+}
+
+fn early_stops(indexes: [Vec<usize>; 2]) {
     let mut db = Db::new();
     let table = db.create_table(3).unwrap();
-    for columns in [vec![1, 0], vec![0]] {
+    for columns in indexes {
         assert_eq!(db.create_index(table, columns, false), Outcome::Done);
     }
     let xid = db.begin(false);
@@ -867,6 +941,129 @@ fn vacuum_keeps_what_a_held_snapshot_sees_and_no_more() {
     assert_eq!((db.vacuum(), db.stored()), (1, 1));
 }
 
+/// Two committed rows with the numbers 1 and 2, and a unique index
+fn two_rows() -> Db {
+    let mut db = Db::new();
+    db.create_table(1).unwrap();
+    assert_eq!(db.create_index(0, vec![0], true), Outcome::Done);
+    let setup = db.begin(false);
+    assert_eq!((db.insert(setup, 0, int(1)), db.insert(setup, 0, int(2))), (Outcome::Row(1), Outcome::Row(2)));
+    assert_eq!(db.commit(setup), Outcome::Done);
+    db
+}
+
+/// All rows of table 0, as `id:number`
+fn all(db: &Db, xid: u64) -> String {
+    let rows = db.scan(xid, 0).unwrap();
+    rows.iter().map(|(id, row)| format!("{id}:{}", text(&row[0]))).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn undo_goes_back_to_each_mark() {
+    let mut db = two_rows();
+    let xid = db.begin(true);
+    assert_eq!(db.undo_to(xid, 0), Outcome::BadInput);
+    assert_eq!(db.update(xid, 0, 1, int(10)), Outcome::Done);
+    let first = db.mark(xid).unwrap();
+    assert_eq!(db.update(xid, 0, 1, int(11)), Outcome::Done);
+    assert_eq!(db.delete(xid, 0, 2), Outcome::Done);
+    assert_eq!(db.insert(xid, 0, int(2)), Outcome::Row(3));
+    let (second, stored) = (db.mark(xid).unwrap(), db.stored());
+    assert_eq!(db.update(xid, 0, 3, int(12)), Outcome::Done);
+    assert_eq!(db.delete(xid, 0, 1), Outcome::Done);
+    assert_eq!(db.insert(xid, 0, int(11)), Outcome::Row(4));
+    assert_eq!(all(&db, xid), "3:12 4:11");
+    for _ in 0..2 {
+        assert_eq!(db.undo_to(xid, second), Outcome::Done);
+        assert_eq!((all(&db, xid), db.stored()), ("1:11 3:2".into(), stored));
+        assert_eq!(db.delete(xid, 0, 3), Outcome::Done);
+    }
+    // The key 2 goes from row 3 back to row 2.
+    assert_eq!(db.undo_to(xid, first), Outcome::Done);
+    assert_eq!(all(&db, xid), "1:10 2:2");
+    assert_eq!(db.undo_to(xid, second), Outcome::BadInput);
+    let other = db.begin(false);
+    assert_eq!(db.insert(other, 0, int(11)), Outcome::Row(5));
+    assert_eq!(db.insert(other, 0, int(2)), Outcome::Duplicate);
+    assert_eq!(db.commit(xid), Outcome::Done);
+    assert_eq!((db.mark(xid), db.undo_to(xid, first)), (None, Outcome::NoTransaction));
+    let mut back = Db::recover(db.log()).0;
+    let (now, then) = (db.begin(false), back.begin(false));
+    assert_eq!((all(&db, now), all(&back, then)), ("1:10 2:2".into(), "1:10 2:2".into()));
+    db.vacuum();
+    assert_eq!(db.stored(), 2);
+}
+
+#[test]
+fn a_deadlock_after_a_mark_can_be_tried_again() {
+    let mut db = two_rows();
+    let (a, b) = (db.begin(false), db.begin(false));
+    assert_eq!(db.insert(b, 0, int(7)), Outcome::Row(3));
+    let mark = db.mark(b).unwrap();
+    assert_eq!(db.update(a, 0, 1, int(10)), Outcome::Done);
+    assert_eq!(db.update(b, 0, 2, int(20)), Outcome::Done);
+    assert_eq!(db.update(a, 0, 2, int(11)), Outcome::Blocked(b));
+    assert_eq!(db.update(b, 0, 1, int(21)), Outcome::Deadlock);
+    // It is stopped, and its rows are not free yet.
+    assert!(db.scan(b, 0).is_none() && db.mark(b).is_none());
+    assert_eq!((db.insert(b, 0, int(8)), db.hold(b, true)), (Outcome::NoTransaction, Outcome::NoTransaction));
+    assert_eq!(db.update(a, 0, 2, int(11)), Outcome::Blocked(b));
+    assert_eq!(db.undo_to(b, mark), Outcome::Done);
+    // The wait of `a` was for what is gone, so this is a wait and no deadlock.
+    assert_eq!(db.update(b, 0, 1, int(21)), Outcome::Blocked(a));
+    assert_eq!(db.update(a, 0, 2, int(11)), Outcome::Done);
+    assert_eq!(db.commit(a), Outcome::Done);
+    assert_eq!(db.update(b, 0, 1, int(21)), Outcome::Done);
+    assert_eq!(all(&db, b), "1:21 2:11 3:7");
+    assert_eq!(db.commit(b), Outcome::Done);
+}
+
+#[test]
+fn a_stopped_transaction_is_still_running_for_others() {
+    let mut db = two_rows();
+    let xid = db.begin(true);
+    let mark = db.mark(xid).unwrap();
+    assert_eq!(db.update(xid, 0, 1, int(2)), Outcome::Duplicate);
+    // A snapshot from now must not see what it commits later, and vacuum must keep what it sees.
+    let reader = db.begin(true);
+    let writer = db.begin(false);
+    assert_eq!(db.update(writer, 0, 2, int(3)), Outcome::Done);
+    assert_eq!(db.commit(writer), Outcome::Done);
+    db.vacuum();
+    assert_eq!(db.undo_to(xid, mark), Outcome::Done);
+    assert_eq!(all(&db, xid), "1:1 2:2");
+    assert_eq!(db.update(xid, 0, 1, int(9)), Outcome::Done);
+    assert_eq!(db.commit(xid), Outcome::Done);
+    assert_eq!(all(&db, reader), "1:1 2:2");
+    // Without `undo_to` it can only end, and then nothing of it is left.
+    for commits in [true, false] {
+        let xid = db.begin(false);
+        assert_eq!(db.insert(xid, 0, int(5)), Outcome::Row(if commits { 3 } else { 4 }));
+        db.mark(xid).unwrap();
+        assert_eq!(db.insert(xid, 0, int(5)), Outcome::Duplicate);
+        let logged = db.log().len();
+        let end = if commits { db.commit(xid) } else { db.abort(xid) };
+        assert_eq!((end, db.log().len()), (if commits { Outcome::RolledBack } else { Outcome::Done }, logged));
+        let after = db.begin(false);
+        assert_eq!(all(&db, after), "1:9 2:3");
+        assert_eq!(db.update(after, 0, 1, int(5)), Outcome::Done);
+        assert_eq!(db.abort(after), Outcome::Done);
+    }
+}
+
+#[test]
+fn undo_lets_a_held_snapshot_go() {
+    let mut db = one_row();
+    let xid = db.begin(false);
+    let mark = db.mark(xid).unwrap();
+    assert_eq!(db.hold(xid, true), Outcome::Done);
+    change(&mut db, 1..2);
+    assert_eq!(only(&db, xid), 0);
+    assert_eq!(db.undo_to(xid, mark), Outcome::Done);
+    assert_eq!(only(&db, xid), 1);
+    assert_eq!(db.update(xid, 0, 1, int(2)), Outcome::Done);
+}
+
 /// One move of two transactions, the first REPEATABLE READ and the second READ COMMITTED.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Move {
@@ -874,6 +1071,8 @@ enum Move {
     Insert(usize, i64),
     Update(usize, u64, i64),
     Delete(usize, u64),
+    Mark(usize),
+    Undo(usize),
     Commit(usize),
     Abort(usize),
     Index,
@@ -890,6 +1089,7 @@ fn play(indexed: bool, moves: &[Move]) -> (Db, bool) {
     db.commit(first);
     let mut is_indexed = indexed && db.create_index(0, vec![0], true) == Outcome::Done;
     let mut xids: [Option<u64>; 2] = [None; 2];
+    let mut marks: [Option<u64>; 2] = [None; 2];
     let mut changed = true;
     for step in moves {
         let mut on = |slot: usize, db: &mut Db| *xids[slot].get_or_insert_with(|| db.begin(slot == 0));
@@ -902,6 +1102,15 @@ fn play(indexed: bool, moves: &[Move]) -> (Db, bool) {
             Move::Insert(t, key) => { let xid = on(t, &mut db); db.insert(xid, 0, int(key)) }
             Move::Update(t, id, key) => { let xid = on(t, &mut db); db.update(xid, 0, id, int(key)) }
             Move::Delete(t, id) => { let xid = on(t, &mut db); db.delete(xid, 0, id) }
+            Move::Mark(t) => {
+                let xid = on(t, &mut db);
+                marks[t] = db.mark(xid);
+                if marks[t].is_some() { Outcome::Done } else { Outcome::Missing }
+            }
+            Move::Undo(t) => match (xids[t], marks[t]) {
+                (Some(xid), Some(mark)) => db.undo_to(xid, mark),
+                _ => Outcome::Missing,
+            },
             Move::Commit(t) | Move::Abort(t) => match xids[t].take() {
                 Some(xid) if matches!(step, Move::Commit(_)) => db.commit(xid),
                 Some(xid) => db.abort(xid),
@@ -962,7 +1171,8 @@ fn explore(indexed: bool, moves: &mut Vec<Move>, depth: usize) -> u64 {
 fn every_move() -> impl Iterator<Item = Move> {
     (0..2).flat_map(|t| {
         [Move::Begin(t), Move::Insert(t, 1), Move::Insert(t, 2), Move::Update(t, 1, 1), Move::Update(t, 1, 2),
-         Move::Update(t, 2, 1), Move::Delete(t, 1), Move::Delete(t, 2), Move::Commit(t), Move::Abort(t)]
+         Move::Update(t, 2, 1), Move::Delete(t, 1), Move::Delete(t, 2), Move::Mark(t), Move::Undo(t), Move::Commit(t),
+         Move::Abort(t)]
     }).chain([Move::Index, Move::Vacuum, Move::Restart])
 }
 
@@ -1008,6 +1218,76 @@ fn recovery_stops_at_a_damaged_byte() {
             assert_eq!(good, *ends.iter().rev().find(|end| **end <= at).unwrap(), "bit {bit} of byte {at}");
         }
     }
+}
+
+/// Logs that the engine can read, though it wouldn't write most of them. Ids come late and twice, absent rows are
+/// deleted, and an index comes before, between and after the rows.
+#[test]
+fn recovery_takes_rows_in_any_order() {
+    let mut late = 0;
+    for seed in 1..=400 {
+        let mut rng = Rng(seed * 0x9E37_79B9);
+        let mut tables: Vec<(Rows, u64, Vec<bool>)> = Vec::new();
+        let (mut log, mut frames, mut serial) = (Vec::new(), 0, 0);
+        for step in 0..40 {
+            let mut ops = Vec::new();
+            for _ in 0..1 + rng.below(5) {
+                if tables.is_empty() || step % 17 == 0 {
+                    tables.push((Rows::new(), 0, Vec::new()));
+                    ops = vec![Op::AddTable(2)];
+                    break;
+                }
+                let at = rng.below(tables.len() as u64) as usize;
+                let (rows, last, indexes) = &mut tables[at];
+                let id = 1 + rng.below(12);
+                match rng.below(12) {
+                    0 if indexes.len() < 3 => {
+                        let unique = rng.below(2) == 1;
+                        indexes.push(unique);
+                        ops.push(Op::AddIndex(at, unique, vec![unique as usize]));
+                    }
+                    0..=7 => {
+                        serial += 1;
+                        let row = || vec![Value::Int(serial % 4), Value::Int(serial)];
+                        late += (id < *last) as u64;
+                        *last = id.max(*last);
+                        rows.insert(id, row());
+                        ops.push(Op::Put(at, id, row()));
+                    }
+                    _ => {
+                        rows.remove(&id);
+                        ops.push(Op::Gone(at, id));
+                    }
+                }
+            }
+            frames += 1;
+            assert!(lemma_wal::append_frame(&mut log, frames, &encode_ops(&ops).unwrap()));
+        }
+        let (mut db, good) = Db::recover(&log);
+        assert_eq!(good, log.len(), "seed {seed}");
+        let xid = db.begin(true);
+        for (at, (rows, last, indexes)) in tables.iter().enumerate() {
+            let what = format!("seed {seed}, table {at}");
+            check_rows(db.scan(xid, at), rows, &what);
+            check_get(&db, xid, at, rows);
+            for (index, unique) in indexes.iter().enumerate() {
+                let keys = if *unique { 0..serial + 1 } else { 0..4 };
+                for key in keys {
+                    let hits = rows.iter().filter(|(_, row)| text(&row[*unique as usize]) == format!("{key}"));
+                    let hits = hits.map(|(id, row)| (*id, copy(row))).collect();
+                    check_rows(db.index_scan(xid, at, index, &int(key)), &hits, &format!("{what}, index {index}, key {key}"));
+                }
+            }
+            // No id is used again, not even that of a row that is gone. And a unique index is still one.
+            assert_eq!(db.insert(xid, at, vec![Value::Null, Value::Null]), Outcome::Row(last + 1), "{what}");
+        }
+        for (at, (rows, _, indexes)) in tables.iter().enumerate() {
+            let (Some(row), true) = (rows.values().next(), indexes.contains(&true)) else { continue };
+            assert_eq!(db.insert(xid, at, copy(row)), Outcome::Duplicate, "seed {seed}, table {at}");
+            break;
+        }
+    }
+    assert!(late > 1000, "too few late ids: {late}");
 }
 
 /// Reads and writes for each second. Run with `--ignored`.

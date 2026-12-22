@@ -7,15 +7,14 @@ use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
 from Rattle.lemma_core.specs use
-    end_version, ended, ids, index_row, made, new_table, noted, table_at, target, unique_allows, with_active,
-    with_new_row, with_new_version, with_rows, with_tables, with_versions, writer
+    ended, ids, index_row, made, new_table, noted, table_at, target, unique_allows, with_active, with_new_version,
+    with_rows, with_tables, with_versions, writer
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use target_ok
 from Rattle.lemma_core.specs.Lemmas.Loops.Changes use end_version_is, new_row_is, new_version_is, update_done
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_delete, keeps_insert, keeps_update
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, at_set
-from Rattle.lemma_core.types use
-    Done, Free, Put, Table, heap-Record as Record, heap-Version as Version
-from RattleGenerated.Prelude use Err, Ok, Result
+from Rattle.lemma_core.types use Done, Free, Put, Table, heap-Record as Record
+from RattleGenerated.Prelude use Ok
 from native.List use get_elem?, length, set
 from std.List use [], ◌++◌, ◌∷◌
 from std.Option use some

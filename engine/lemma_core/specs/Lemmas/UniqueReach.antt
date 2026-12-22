@@ -6,100 +6,40 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, entry, released, tried
 from Rattle.lemma_lock.specs.Lemmas.Table use released_keeps, tried_keeps
 from Rattle.lemma_mvcc.specs use state
-from Rattle.lemma_row.specs use AreValues
-from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, WRITING, abort, active_at, append_ops, begin, begun, changed_at, commit, commit_logged, create_index, create_table, delete, empty,
-    end_version, fail, fail_with, failed, hold, holding, insert, is_failed, leave, noted, oldest, ops_at, recover, settle, table_at, update, vacuum, with_locks,
-    with_new_row, with_new_version, with_tables
-from Rattle.lemma_core.specs.Lemmas.Cleaning use left, records_left, removed_by
+    BUILDING, WRITING, abort, active_at, append_ops, begun, changed_at, commit, commit_logged, create_index, create_table, end_version, failed,
+    holding, is_failed, leave, marking, noted, oldest, ops_at, recover, resumed, settle, stopped, table_at, vacuum, with_locks, with_new_row,
+    with_new_version, with_tables
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is, delete_story, insert_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use
-    After, Truth, abort_after, begin_after, by_option, commit_after, create_index_after, create_table_after, delete_after, hold_after, insert_after, reach_good,
-    reach_truth, the_swept, update_after, vacuum_after, versions_left
-from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Written
+    Truth, by_call, by_option, gone_cells, gone_now, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Written, all_front
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use are_ops
 from Rattle.lemma_core.specs.Lemmas.Replay use Applies, Kept, kept, recover_keeps, with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use added_cell, width_low
-from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_at, all_changed, all_remove, all_set, hold_cases, state_begun, state_set
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, all_append, all_at, all_changed, all_remove, all_set, hold_cases, mark_cases, state_begun, state_set, undo_cases
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
     Locked, changed_shapes, index_row_shapes, index_shapes, locked_delete, locked_ends, locked_fewer, locked_insert, locked_update, plain_locked,
-    same_shapes, swept_shapes
+    same_shapes, swept_shapes, undone_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueTracing use locked_undone
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Shape, among_left, shapes
 from Rattle.lemma_core.specs.Ops use Words, ops_bytes
 from Rattle.lemma_core.specs.Sound use
-    Fits, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds, inserts, recovers, start, updates
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Mark, Reach, Sound, UndoTo, Update, Vacuum
 from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, with_index
 from Rattle.lemma_core.types use Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Outcome, Put, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb
-from native.List use get_elem?, length, set
+from native.List use drop, get_elem?, length, set
 from std.Bool use Bool, cond, not, true, ◌||◌
 from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-
--- ---- One call. The bounds are those of `Reach`.
-
-pub data Step (db : Db) : Db → Type 0 where
-  Begin : (repeatable : Bool) → Step db (begin repeatable db)
-  Hold : (xid : ℕ) (on : Bool) → Fits xid → Step db (hold xid on db).0
-  Insert : (xid table : ℕ) (row : List Value) → Fits xid → Fits table → AreValues row → Step db (insert xid table row db).0
-  Update : (xid table id : ℕ) (row : List Value) → Fits xid → Fits table → Fits id → AreValues row → Step db (update xid table id row db).0
-  Delete : (xid table id : ℕ) → Fits xid → Fits table → Fits id → Step db (delete xid table id db).0
-  Commit : (xid : ℕ) → Fits xid → Step db (commit xid db).0
-  Abort : (xid : ℕ) → Fits xid → Step db (abort xid db).0
-  Vacuum : Step db (vacuum db).0
-  CreateTable : (columns : ℕ) → Fits columns → Step db (create_table columns db).0
-  CreateIndex : (table : ℕ) (columns : List ℕ) (unique : Bool) → Fits table → Fits (length columns) → Words columns
-      → Step db (create_index table columns unique db).0
-
-pub step_reach : {db after : Db} → Step db after → Reach db → Reach after
-step_reach (Begin repeatable) = begins repeatable
-step_reach (Hold xid on a) = holds xid on a
-step_reach (Insert xid table row a b values) = inserts xid table row a b values
-step_reach (Update xid table id row a b c values) = updates xid table id row a b c values
-step_reach (Delete xid table id a b c) = deletes xid table id a b c
-step_reach (Commit xid a) = commits xid a
-step_reach (Abort xid a) = aborts xid a
-step_reach Vacuum = cleans
-step_reach (CreateTable columns a) = adds_table columns a
-step_reach (CreateIndex table columns unique a few words) = adds_index table columns unique a few words
-
-pub step_after : (db after : Db) → Step db after → Reach db → After db after
-step_after db _ (Begin repeatable) reach = begin_after repeatable db (reach_truth db reach)
-step_after db _ (Hold xid on _) reach = hold_after xid on db (reach_truth db reach)
-step_after db _ (Insert xid table row _ fits values) reach = insert_after xid table row db fits values reach (reach_truth db reach)
-step_after db _ (Update xid table id row _ fits _ values) reach = update_after xid table id row db fits values reach (reach_truth db reach)
-step_after db _ (Delete xid table id _ fits _) reach = delete_after xid table id db fits reach (reach_truth db reach)
-step_after db _ (Commit xid _) reach = commit_after xid db (reach_truth db reach)
-step_after db _ (Abort xid _) reach = abort_after xid db (reach_truth db reach)
-step_after db _ Vacuum reach = vacuum_after db (reach_good db reach) (reach_truth db reach)
-step_after db _ (CreateTable columns fits) reach = create_table_after columns db fits (reach_good db reach) (reach_truth db reach)
-step_after db _ (CreateIndex table columns unique fits few words) reach =
-    create_index_after table columns unique db fits few words (reach_truth db reach)
-
-pub by_step : (P : Db → Type 0) → P empty → ((bytes : List ℕ) → P (recover bytes).0)
-    → ((db after : Db) → Reach db → Step db after → P db → P after) → (db : Db) → Reach db → P db
-by_step P none_ some_ step = go
-  where
-    go : (db : Db) → Reach db → P db
-    go _ start = none_
-    go _ (recovers bytes) = some_ bytes
-    go _ (begins repeatable {db} before) = step db _ before (Begin repeatable) (go db before)
-    go _ (holds xid on {db} a before) = step db _ before (Hold xid on a) (go db before)
-    go _ (inserts xid table row {db} a b values before) = step db _ before (Insert xid table row a b values) (go db before)
-    go _ (updates xid table id row {db} a b c values before) = step db _ before (Update xid table id row a b c values) (go db before)
-    go _ (deletes xid table id {db} a b c before) = step db _ before (Delete xid table id a b c) (go db before)
-    go _ (commits xid {db} a before) = step db _ before (Commit xid a) (go db before)
-    go _ (aborts xid {db} a before) = step db _ before (Abort xid a) (go db before)
-    go _ (cleans {db} before) = step db _ before Vacuum (go db before)
-    go _ (adds_table columns {db} a before) = step db _ before (CreateTable columns a) (go db before)
-    go _ (adds_index table columns unique {db} a few words before) = step db _ before (CreateIndex table columns unique a few words) (go db before)
 
 -- ---- What small steps keep. `promises` are the indexes' shapes, table by table.
 
@@ -130,6 +70,10 @@ keeps_fine promises old = record {
   logs = λ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
   leaves = λ at db was. record { same = was.same; rows = all_remove RowsOnly db.active at was.rows; locked = was.locked };
   fails = λ at mine db _ was. record { same = was.same; rows = all_set RowsOnly db.active at (failed mine) was.rows tt; locked = was.locked };
+  stops = λ at mine db here was. record {
+    same = was.same; rows = all_set RowsOnly db.active at (stopped mine) was.rows (all_at RowsOnly db.active at mine here was.rows);
+    locked = was.locked;
+  };
   settles = λ xid outcome db low ends _ was. record {
     same = was.same; rows = was.rows;
     locked = locked_ends db.tables db.status (set db.status xid outcome) db.locks xid
@@ -160,12 +104,7 @@ keeps_fine promises old = record {
 
 pub vacuum_fewer : (db : Db) → Reach db → (t id : ℕ) (v : Version) → Among v (cell (vacuum db).0.tables t id) → Among v (cell db.tables t id)
 vacuum_fewer db reach t id v among =
-    let gone = removed_by db.status (oldest db) in
-    let is : cell (vacuum db).0.tables t id ≡ left gone (cell db.tables t id) =
-      ap (λ (table : Table). versions_of id table.records) (the_swept db.status (oldest db) t db.tables)
-      ∙ ap (versions_of id) (records_left db.status (oldest db) (the db.tables t).records (the db.tables t).indexes)
-      ∙ versions_left gone id (the db.tables t).records (reach_good db reach t).ascending in
-    among_left v gone (cell db.tables t id) (subst (Among v) is among)
+    among_left v (gone_now db) (cell db.tables t id) (subst (Among v) (gone_cells db (reach_good db reach) t id) among)
 
 abbrev pub Quiet : Db → Type 0
 Quiet db = All RowsOnly db.active × Locked db.tables db.status db.locks
@@ -202,9 +141,6 @@ told_quiet _ _ (told _ _ _ _ now) = (now.rows, now.locked)
 
 -- ---- COMMIT and ROLLBACK
 
-failed_log : (at : ℕ) (mine : Active) (db : Db) → get_elem? db.active at ≡ some mine → (leave at (fail at db)).log ≡ db.log
-failed_log at mine db here = ap (λ found. (leave at (fail_with at found db)).log) here
-
 commit_told : (xid : ℕ) (db : Db) → Truth db → Quiet db → Fine (map shapes db.tables) (commit xid db).0 → Told db (commit xid db).0
 commit_told xid db story was = go (active_at xid db.active) refl
   where
@@ -212,7 +148,7 @@ commit_told xid db story was = go (active_at xid db.active) refl
     Goal after = Fine (map shapes db.tables) after → Told db after
     ends : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → (step : Db × Bool) → Logged mine.ops db step
         → Goal (commit_logged at xid step).0
-    ends at mine here _ refused_it now = silent (failed_log at mine db here) now
+    ends at mine here _ refused_it now = silent refl now
     ends at mine here _ (wrote payload is room) now =
         let written = all_at (Written db.tables) db.active at mine here story.holds.written in
         let rows = all_at RowsOnly db.active at mine here was.0 in
@@ -253,7 +189,7 @@ create_table_told columns db fits was = go (append_ops (ops_bytes [ AddTable col
       locked = λ t id v among. was.1 t id v (subst (Among v) (added_cell columns db.tables t id) among);
     })
 
-built_cell : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (tables : List Table) → table < length tables → (t id : ℕ)
+pub built_cell : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (tables : List Table) → table < length tables → (t id : ℕ)
     → cell (changed table (with_index columns unique tree) tables) t id ≡ cell tables t id
 built_cell table columns unique tree tables low t id =
     ap (λ (it : Table). versions_of id it.records) (the_changed table t (with_index columns unique tree) tables low)
@@ -299,7 +235,7 @@ create_index_told table columns unique db fits few words story was = by_bool
 
 -- ---- Every call
 
-pub step_told : (db after : Db) → Reach db → Step db after → Quiet db → Told db after
+pub step_told : (db after : Db) → Reach db → Call db after → Quiet db → Told db after
 step_told db after reach step was = go after step
   where
     story : Truth db
@@ -310,7 +246,7 @@ step_told db after reach step was = go after step
     promises = map shapes db.tables
     keeps : Keeps (Fine promises) db.log
     keeps = keeps_fine promises db.log
-    go : (after : Db) → Step db after → Told db after
+    go : (after : Db) → Call db after → Told db after
     go _ (Begin repeatable) = silent refl (record {
       same = refl;
       rows = all_append RowsOnly db.active [ begun repeatable db ] was.0 (tt, tt);
@@ -322,6 +258,16 @@ step_told db after reach step was = go after step
           rows = all_set RowsOnly db.active at (holding on db mine) was.0 (all_at RowsOnly db.active at mine here was.0);
           locked = was.1;
         })
+    go _ (Mark xid _) = mark_cases (Told db) xid db (silent refl (fine db was)) λ at mine here _. silent refl (record {
+      same = refl;
+      rows = all_set RowsOnly db.active at (marking mine) was.0 (all_at RowsOnly db.active at mine here was.0);
+      locked = was.1;
+    })
+    go _ (UndoTo xid to _ _) = undo_cases (Told db) xid to db (silent refl (fine db was)) λ at mine here _ on. silent refl (record {
+      same = undone_shapes mine.xid (drop to mine.ops) db.tables;
+      rows = all_set RowsOnly db.active at (resumed to mine) was.0 (all_front OnRow to mine.ops (all_at RowsOnly db.active at mine here was.0));
+      locked = locked_undone db.tables db.status db.locks mine.xid (drop to mine.ops) story.running.first was.1;
+    })
     go _ (Insert xid table row _ fits values) = silent (insert_story db.log xid table row db values fits good story).same_log
         (insert_keeps (Fine promises) db.log keeps xid table row db good story (fine db was))
     go _ (Update xid table id row _ fits _ values) = silent (update_story db.log xid table id row db values fits good story).same_log
@@ -349,5 +295,5 @@ recovered_quiet bytes =
     is = kept (recover_keeps bytes).0 db (recover_keeps bytes).1
 
 pub reach_quiet : (db : Db) → Reach db → Quiet db
-reach_quiet = by_step Quiet (tt, λ _ _ _ among. absurd among) recovered_quiet
+reach_quiet = by_call Quiet (tt, λ _ _ _ among. absurd among) recovered_quiet
     λ db after reach step was. told_quiet db after (step_told db after reach step was)

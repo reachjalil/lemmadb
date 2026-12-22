@@ -12,6 +12,7 @@ from native.Bool use eqb, ltb
 from native.List use get_elem?
 from std.Bool use false
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌≡◌
 
@@ -128,6 +129,32 @@ mod _ (before after : List Keyed)
         rows_kept records rows.1)
   rows_changed id (suc i) change (it ∷ records) there new rows =
       (kept it.id it.versions rows.0, rows_changed id i change records there new rows.1)
+
+-- The same, if the change of one row takes entries out of the indexes that no other row has
+mod _ (before after : List Keyed) (id : ℕ)
+    (kept : (other : ℕ) (its : List Version) → other ≢ id → RowIn other its before → RowIn other its after) where
+  others_kept : (records : List Record) → AllAbove id (ids records) → RowsIn records before → RowsIn records after
+  others_kept [] _ _ = tt
+  others_kept (it ∷ records) above rows =
+      (kept it.id it.versions (λ is. absurd (omega (is, above.0))) rows.0, others_kept records above.1 rows.1)
+
+  pub row_changed : (i : ℕ) (change : List Version → List Version) (records : List Record)
+      → Ascending (ids records)
+      → get_elem? (ids records) i ≡ some id
+      → ((it : Record) → get_elem? records i ≡ some it → RowIn id it.versions before
+          → RowIn id (change it.versions) after)
+      → RowsIn records before
+      → RowsIn (changed_at i (λ it. with_versions it (change it.versions)) records) after
+  row_changed _ _ [] _ _ _ _ = tt
+  row_changed zero change (it ∷ records) rises there new rows =
+      let same : it.id ≡ id = cc only there in
+      (subst (λ n. RowIn n (change it.versions) after) (sym same)
+          (new it refl (subst (λ n. RowIn n it.versions before) same rows.0)),
+        others_kept records (subst (λ n. AllAbove n (ids records)) same rises.0) rows.1)
+  row_changed (suc i) change (it ∷ records) rises there new rows =
+      let less = above_at it.id id (ids records) i rises.0 there in
+      (kept it.id it.versions (λ is. absurd (omega (is, less))) rows.0,
+        row_changed i change records rises.1 there new rows.1)
 
 pub rows_join : (a b : List Record) (indexes : List Keyed)
     → RowsIn a indexes

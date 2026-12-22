@@ -2,21 +2,20 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Indexing ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
 from Rattle.lemma_lock.specs use blocker, released, tried
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_core.specs use
-    BUILDING, all_under, append, create_index, fill, fill_unique, ops_bytes, table_at, with_index, with_locks, with_tables
+    BUILDING, all_under, append, create_index, fill, fill_unique, ops_bytes, with_index, with_locks, with_tables
 from Rattle.lemma_core.specs.Lemmas.Loops use under_end
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use first_sorted, keeps_index
 from Rattle.lemma_core.specs.Lemmas.Loops.Logging use append_keeps, index_built, index_refused, tree_plain, tree_unique
-from Rattle.lemma_core.types use AddIndex, BadInput, Db, Done, Table, ops-Op as Op
+from Rattle.lemma_core.types use AddIndex, BadInput, Done, Table
 from native.List use get_elem?, length, set
-from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use cond, false, true
+from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
 from std.Option use none, some
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
@@ -193,3 +192,17 @@ impl-Db-create_index-returns known =
           grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
     (λ j. ((known.end-self ∙ ap (λ tables. with_tables tables now) tables) j, Done))
     ∙ index_built table columns unique db there some_ under nobody starts bytes now known.borrow-fill.new after wrote tree is
+
+pub impl-Db-create_index-fill-requires-clause-sorted {𝓁} : needs.impl-Db-create_index-fill-requires-clause-sorted-goal {𝓁}
+impl-Db-create_index-fill-requires-clause-sorted known = elim known.not-then-unique.branch [
+      | inl way ↦ subst Sorted (sym (way.tree-is ∙ known.new-tree.ensures.value)) tt
+      | inr way ↦
+          let first = known.not-then-unique.tree in
+          let status = way.deref-then-unique.result.now in
+          let records = way.deref-then-unique-3.result.now in
+          let columns = way.deref-then-unique-4.result.now in
+          let is : (first, true) ≡ fill_unique status records columns [] =
+                grind only (way.tree-is, way.if-not-fill_unique.is, way.fill_unique.ensures.value,
+                  known.new-tree.ensures.value) in
+          first_sorted status records columns first is
+    ]

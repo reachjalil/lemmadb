@@ -54,9 +54,19 @@ pub record Stamped (count : ℕ) (version : Version) : Type 0 where
   pub low : version.xmin < count
   pub ended : version.xmax < count
 
+-- What a running transaction ended was its own, or committed. So it is the row that it saw, and `undo_to` opens
+-- the right version again.
+abbrev pub Ended_well : (status : List ℕ) → Version → Type 0
+Ended_well status version =
+    state status version.xmax ≢ 1
+    → state status version.xmax ≢ 2
+    → version.xmax ≢ 0
+    → (version.xmin ≡ version.xmax) ⊎ (state status version.xmin ≡ 1)
+
 abbrev pub IsRow : (status : List ℕ) → List Active → Record → Type 0
 IsRow status active it =
-    All (Stamped (length status)) it.versions × Linked status active it.versions
+    All (Stamped (length status)) it.versions
+    × (Linked status active it.versions × All (Ended_well status) it.versions)
 
 abbrev pub IsTable : (status : List ℕ) → List Active → Table → Type 0
 IsTable status active table = All (IsRow status active) table.records
@@ -99,6 +109,13 @@ mod _ (status after : List ℕ) (active others : List Active) (longer : length s
           (follows_later version) rest old.0,
         linked_later rest old.1)
 
+  ended_later : (version : Version) → Ended_well status version → Ended_well after version
+  ended_later version old one two real =
+      elim (old (λ is. one (later version.xmax (inl is) ∙ is)) (λ is. two (later version.xmax (inr is) ∙ is)) real) [
+        | inl own ↦ inl own
+        | inr done ↦ inr (later version.xmin (inl done) ∙ done)
+      ]
+
   row_later : (it : Record) → IsRow status active it → IsRow after others it
   row_later it old =
       (all_map (Stamped (length status)) (Stamped (length after))
@@ -108,7 +125,8 @@ mod _ (status after : List ℕ) (active others : List Active) (longer : length s
             ended = omega only (was.ended, longer);
           })
           it.versions old.0,
-        linked_later it.versions old.1)
+        (linked_later it.versions old.1.0,
+          all_map (Ended_well status) (Ended_well after) ended_later it.versions old.1.1))
 
   pub rows_later :
       (tables : List Table) → All (IsTable status active) tables → All (IsTable after others) tables
@@ -159,7 +177,7 @@ mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (
   ]
 
   -- No version that stands follows it.
-  dead_end : (after : Version)
+  pub dead_end : (after : Version)
       → Follows status active last after
       → state status last.xmin ≢ 2
       → state status after.xmin ≢ 2
@@ -177,6 +195,9 @@ mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (
           | inr settled ↦ absurd (omega only (settled.0, undone))
         ]
       ]
+
+  pub well_ended : Ended_well status (end_of xid last)
+  well_ended _ _ _ = by_bool (eqb last.xmin xid) (λ e. inl (grind only e)) λ e. inr (grind only (sees, own, e))
 
   pub linked_ended : (versions : List Version) (at : ℕ)
       → get_elem? versions at ≡ some last

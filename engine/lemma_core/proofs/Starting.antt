@@ -1,0 +1,331 @@
+-- `lib.rt`: the replay of a log. A `BTreeMap` in a contract is the list of its entries, and `Rattle.std` says what
+-- `insert` and `remove` do to that list. This says that it is what `put_in` and `cut_out` do.
+from RattleGenerated.Prelude use ThisTarget
+mod Starting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.core.specs.Traits.Cmp use nat_cmp
+from Rattle.lemma_index.specs use Pair
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs use
+    AllReady, Rows, Tree, changed, cut_out, finish, gathered, new_table, put_in, raised, records_of, with_index, with_next,
+    with_rows
+from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallId
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use table_past, table_set
+from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
+    Finishing, Gathering_ops, Putting, Refilled, finished, finishing_next, gathering_op, keeps_finished, keeps_noted_id,
+    keeps_noted_index,
+    noted_gone, noted_index, noted_low, noted_no_gone,
+    noted_no_index, noted_no_put, noted_put, putting_start, refilled_end
+from Rattle.lemma_core.specs.Lemmas.Replaying use Brings, gathered_ready, ready_pair
+from Rattle.lemma_core.types use Db, Keyed, Put, Table, heap-Record as Record, ops-Op as Op
+from Rattle.std.specs.Collections.BTree use altered
+from native.Bool use ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool
+from std.List use List, Perm, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub inserted : (id : ℕ) (row : List Value) (rows : Rows)
+    → altered (nat_cmp id) (some (id, row)) (some row) rows ≡ put_in id row rows
+inserted _ _ [] = refl
+inserted id row (it ∷ rest) = by_bool (ltb id it.0) (λ less. rw less refl)
+    λ not_less. by_bool (ltb it.0 id) (λ more. rw (not_less, more) (ap (λ l. it ∷ l) (inserted id row rest)))
+      λ not_more. rw (not_less, not_more) refl
+
+pub removed : (id : ℕ) (rows : Rows) → altered (nat_cmp id) none none rows ≡ cut_out id rows
+removed _ [] = refl
+removed id (it ∷ rest) = by_bool (ltb id it.0) (λ less. rw less refl)
+    λ not_less. by_bool (ltb it.0 id) (λ more. rw (not_less, more) (ap (λ l. it ∷ l) (removed id rest)))
+      λ not_more. rw (not_less, not_more) refl
+
+-- ---- `note`
+
+both : {a b : List Table} {c d : List Rows} → a ≡ b → c ≡ d
+    → ◌≡◌ {A = List Table × List Rows} (a, c) (b, d)
+both one other j = (one j, other j)
+
+indexed : (its : Table) (columns : List ℕ) (unique : Bool) {tree : Tree} {now : List Keyed}
+    → now ≡ its.indexes ++ [ record { columns = columns; unique = unique; tree = tree } ] → tree ≡ []
+    → record its { indexes = now } ≡ with_index columns unique [] its
+indexed its columns unique is empty = ap (λ indexes. record its { indexes = indexes })
+    (is ∙ ap (λ tree. its.indexes ++ [ record { columns = columns; unique = unique; tree = tree } ]) empty)
+
+ready_empty : (tables : List Table) (rows : List Rows) (at : ℕ) {its : Table} → AllReady tables rows
+    → get_elem? tables at ≡ some its → its.records ≡ []
+ready_empty [] _ _ _ there = absurd cc
+ready_empty (_ ∷ _) [] _ wrong _ = absurd wrong
+ready_empty (first ∷ _) (_ ∷ _) zero {its} ready there =
+    let same : first ≡ its = cc only there in ap (λ (it : Table). it.records) (sym same) ∙ ready.0.empty
+ready_empty (_ ∷ tables) (_ ∷ rows) (suc at) ready there = ready_empty tables rows at ready.1 there
+
+raised_up : (next id : ℕ) → next ≤ id → id < 18446744073709551615 → id + 1 ≡ raised next id
+raised_up next id low small = grind
+
+raised_not : (next id : ℕ) → (id < next) ⊎ (18446744073709551615 ≤ id) → raised next id ≡ next
+raised_not next id (inl low) = grind
+raised_not next id (inr large) = grind
+
+pub note-invariant_of-deref_mut {𝓁} : needs.note-invariant_of-deref_mut-goal {𝓁}
+note-invariant_of-deref_mut known =
+    let its = known.element-value.value in
+    let there : get_elem? known.args.tables.old known.in-AddIndex.field-0 ≡ some its =
+          grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let now : Table = record its { indexes = known.borrow-push-then-table-len.new } in
+    let is : now ≡ with_index known.in-AddIndex.field-2 known.in-AddIndex.field-1 [] its =
+          indexed its known.in-AddIndex.field-2 known.in-AddIndex.field-1 known.push-then-table-len.ensures.value
+            known.new-then-table-len.ensures.value in
+    keeping now (keeps_noted_index its now (kept known.invariant_of-value)
+      (ready_empty _ _ _ known.requires.ready there) known.in-AddIndex.field-2 known.in-AddIndex.field-1 is)
+
+pub note-in_bounds-value-2 {𝓁} : needs.note-in_bounds-value-2-goal {𝓁}
+note-in_bounds-value-2 known =
+    grind only (known.if-table-len-in-Put.is, known.len-in-Put.ensures.value,
+      known.deref_mut-then-table-len.ensures.before, ready_pair _ _ known.requires.ready)
+
+pub note-in_bounds-value-5 {𝓁} : needs.note-in_bounds-value-5-goal {𝓁}
+note-in_bounds-value-5 known =
+    grind only (known.if-table-len-in-Gone.is, known.len-in-Gone.ensures.value,
+      known.deref_mut-then-table-len-2.ensures.before, ready_pair _ _ known.requires.ready)
+
+pub note-invariant_of-deref_mut-then-id-lt18446744073709551615 {𝓁} : needs.note-invariant_of-deref_mut-then-id-lt18446744073709551615-goal {𝓁}
+note-invariant_of-deref_mut-then-id-lt18446744073709551615 known =
+    let its = known.element-value-3.value in
+    let id = known.in-Put.field-1 in
+    let there : get_elem? known.args.tables.old known.in-Put.field-0 ≡ some its =
+          grind only (known.element-value-3.is, known.deref_mut-then-id-lt18446744073709551615.ensures.before) in
+    let same : known.element-value-2.value ≡ its =
+          grind only (known.element-value-2.is, known.deref-then-table-len.ensures.value, there) in
+    let low : its.next_id ≤ id = grind only (known.if-next_id-id.is, same) in
+    let now : Table = record its { next_id = id + 1 } in
+    let is : now ≡ with_next id its =
+          ap (λ n. record its { next_id = n }) (raised_up its.next_id id low known.if-id-lt18446744073709551615.is) in
+    keeping now (keeps_noted_id its now (kept known.invariant_of-value-2)
+      (ready_empty _ _ _ known.requires.ready there) id is)
+
+-- With a table at `at`, there is a map too.
+pub note-returns-clause-notes {𝓁} : needs.note-returns-clause-notes-goal {𝓁}
+note-returns-clause-notes known =
+    let tables = known.args.tables.old in
+    let rows = known.args.rows.old in
+    elim known.match-op.branch [
+      | inl way ↦ rw way.in-AddTable.is (both
+            (way.push.ensures.value
+            ∙ (λ j. tables ++ [ record (new_table way.in-AddTable.field-0) {
+                records = way.new.ensures.value j; indexes = way.new-in-AddTable.ensures.value j } ]))
+            (way.push-in-AddTable.ensures.value ∙ ap (λ (it : Rows). rows ++ [ it ]) way.new-in-AddTable-2.ensures.value))
+      | inr (inl way) ↦
+          let at = way.in-AddIndex.field-0 in
+          rw way.in-AddIndex.is (elim way.if-table-len.branch [
+            | inl fits ↦
+                let its = fits.element-value.value in
+                let there : get_elem? tables at ≡ some its =
+                      grind only (fits.element-value.is, fits.deref_mut.ensures.before) in
+                let now : Table = record its { indexes = fits.borrow-push-then-table-len.new } in
+                let is : now ≡ with_index way.in-AddIndex.field-2 way.in-AddIndex.field-1 [] its =
+                      indexed its way.in-AddIndex.field-2 way.in-AddIndex.field-1 fits.push-then-table-len.ensures.value
+                        fits.new-then-table-len.ensures.value in
+                let done : known.args.tables.new ≡ set tables at now =
+                      grind only (fits.deref_mut.ensures.before, fits.deref_mut.ensures.after, fits.end-value) in
+                both done way.end-rows
+                ∙ noted_index tables rows at there way.in-AddIndex.field-1 way.in-AddIndex.field-2 now is
+            | inr past ↦
+                both past.end-tables way.end-rows
+                ∙ noted_no_index tables rows at (omega only (past.if-table-len.is, way.len.ensures.value)) known.requires.ready
+                    way.in-AddIndex.field-1 way.in-AddIndex.field-2
+          ])
+      | inr (inr (inl way)) ↦
+          let at = way.in-Put.field-0 in
+          rw way.in-Put.is (elim way.if-table-len-in-Put.branch [
+            | inl fits ↦
+                let id = way.in-Put.field-1 in
+                let row = way.in-Put.field-2 in
+                let found : Rows = fits.element-value.value in
+                let its = fits.element-value-2.value in
+                let after : Rows = fits.borrow-insert.new in
+                let map_there : get_elem? rows at ≡ some found =
+                      grind only (fits.element-value.is, fits.deref_mut-then-table-len.ensures.before) in
+                let there : get_elem? tables at ≡ some its =
+                      grind only (fits.element-value-2.is, fits.deref-then-table-len.ensures.value) in
+                let after_is : after ≡ put_in id row found =
+                      fits.insert-_before.ensures.value.1.1 ∙ inserted id row found in
+                let maps : known.args.rows.new ≡ set rows at after =
+                      grind only (fits.deref_mut-then-table-len.ensures.before, fits.deref_mut-then-table-len.ensures.after,
+                        fits.end-value) in
+                let put : (now : Table) → now ≡ with_next id its
+                      → (set tables at now, set rows at after) ≡ gathered (Put at id row) tables rows =
+                      λ now is. noted_put tables rows at there map_there id row now after is after_is in
+                elim fits.after-if-next_id-id.branch [
+                  | inl up ↦
+                      let last = up.element-value-3.value in
+                      let same : last ≡ its =
+                            grind only (up.element-value-3.is,
+                              up.deref_mut-then-id-lt18446744073709551615.ensures.before, there) in
+                      let now : Table = record last { next_id = id + 1 } in
+                      let low : its.next_id ≤ id = up.if-next_id-id.is in
+                      let is : now ≡ with_next id its =
+                            ap (λ (it : Table). record it { next_id = id + 1 }) same
+                            ∙ ap (λ n. record its { next_id = n })
+                                (raised_up its.next_id id low up.if-id-lt18446744073709551615.is) in
+                      let done : known.args.tables.new ≡ set tables at now =
+                            grind only (up.deref_mut-then-id-lt18446744073709551615.ensures.before,
+                              up.deref_mut-then-id-lt18446744073709551615.ensures.after, up.end-value-2) in
+                      both done maps ∙ put now is
+                  | inr stays ↦
+                      let same : raised its.next_id id ≡ its.next_id = raised_not its.next_id id
+                            (elim stays.not-then-next_id-id.branch [
+                              | inl low ↦ inl low.if-next_id-id.is
+                              | inr large ↦ inr large.if-id-lt18446744073709551615.is
+                            ]) in
+                      both
+                        (stays.end-tables ∙ sym (noted_low tables rows at there id same)) maps
+                      ∙ put (with_next id its) refl
+                ]
+            | inr past ↦
+                both past.end-tables past.end-rows
+                ∙ noted_no_put tables rows at (omega only (past.if-table-len-in-Put.is, way.len-in-Put.ensures.value))
+                    known.requires.ready way.in-Put.field-1 way.in-Put.field-2
+          ])
+      | inr (inr (inr way)) ↦
+          let at = way.in-Gone.field-0 in
+          rw way.in-Gone.is (elim way.if-table-len-in-Gone.branch [
+            | inl fits ↦
+                let id = way.in-Gone.field-1 in
+                let found : Rows = fits.element-value.value in
+                let after : Rows = fits.borrow-remove.new in
+                let map_there : get_elem? rows at ≡ some found =
+                      grind only (fits.element-value.is, fits.deref_mut-then-table-len-2.ensures.before) in
+                let after_is : after ≡ cut_out id found =
+                      fits.remove-_before.ensures.removes.1.1 ∙ removed id found in
+                let maps : known.args.rows.new ≡ set rows at after =
+                      grind only (fits.deref_mut-then-table-len-2.ensures.before,
+                        fits.deref_mut-then-table-len-2.ensures.after, fits.end-value) in
+                let (its, there) = has_some tables at
+                      (omega only (fits.if-table-len-in-Gone.is, way.len-in-Gone.ensures.value)) in
+                both way.end-tables maps
+                ∙ noted_gone tables rows at there map_there id after after_is
+            | inr past ↦
+                both way.end-tables past.end-rows
+                ∙ noted_no_gone tables rows at (omega only (past.if-table-len-in-Gone.is, way.len-in-Gone.ensures.value))
+                    known.requires.ready way.in-Gone.field-1
+          ])
+    ]
+
+ready_as : {a : List Table × List Rows} {b : List Table × List Rows} → a ≡ b → AllReady b.0 b.1 → AllReady a.0 a.1
+ready_as is = subst (λ (it : List Table × List Rows). AllReady it.0 it.1) (sym is)
+
+pub note-returns-clause-ready {𝓁} : needs.note-returns-clause-ready-goal {𝓁}
+note-returns-clause-ready known =
+    let tables = known.args.tables.old in
+    let rows = known.args.rows.old in
+    let start : AllReady tables rows = known.requires.ready in
+    let ends : (known.args.tables.new, known.args.rows.new) ≡ gathered known.args.op tables rows =
+          note-returns-clause-notes known in
+    let by : Brings known.args.op → AllReady known.args.tables.new known.args.rows.new =
+          λ brings. ready_as ends (gathered_ready known.args.op tables rows brings start) in
+    elim known.match-op.branch [
+      | inl way ↦ by (subst Brings (sym way.in-AddTable.is) tt)
+      | inr (inl way) ↦ by (subst Brings (sym way.in-AddIndex.is) tt)
+      | inr (inr (inl way)) ↦ elim way.if-table-len-in-Put.branch [
+          | inl fits ↦
+              let small : way.in-Put.field-1 < 18446744073709551615 =
+                    subst SmallId way.in-Put.is known.requires.small in
+              let valued : AreValues way.in-Put.field-2 =
+                    subst AreValues fits.deref.ensures.value fits.check_row.ensures.value in
+              by (subst Brings (sym way.in-Put.is) (small, valued))
+          | inr past ↦ ready_as (both past.end-tables past.end-rows) start
+        ]
+      | inr (inr (inr way)) ↦ by (subst Brings (sym way.in-Gone.is) tt)
+    ]
+
+-- ---- `fill`
+
+pub fill-each-init {𝓁} : needs.fill-each-init-goal {𝓁}
+fill-each-init known =
+    let args = known.args in
+    let entries = known.index_entries-entries.result in
+    let sorted = known.borrow-deref_mut.new in
+    let perm : Perm entries sorted =
+          subst (Perm entries) known.deref_mut.ensures.after
+            (subst (λ (l : List Pair). Perm l known.deref_mut.result.new) known.deref_mut.ensures.before
+              known.sort_unstable_by.ensures.permutes) in
+    let left : known.into_iter.result ≡ sorted = grind only (known.into_iter.ensures.value) in
+    subst (λ (l : List Pair). Putting args.records.now args.columns.now args.tree.old l args.tree.old) (sym left)
+      (putting_start args.records.now args.columns.now args.tree.old entries sorted known.requires.sorted
+        known.index_entries-entries.ensures.value perm)
+
+-- ---- `finish` and `finish_all`
+
+finish_done : (table : Table) (rows : Rows) (records : List Record) (indexes : List Keyed) (i : ℕ)
+    → records ≡ records_of rows → length table.indexes ≤ i → Refilled records table.indexes indexes i
+    → with_rows table table.next_id records indexes ≡ finish table rows
+finish_done table rows records indexes i is past so_far =
+    finished table rows records indexes is (refilled_end records table.indexes indexes i past so_far)
+
+pub finish-returns {𝓁} : needs.finish-returns-goal {𝓁}
+finish-returns known = known.end-table
+    ∙ finish_done known.args.table.old known.args.rows known.records_of-records.result
+    known.loop-i.table-indexes known.loop-i.i known.records_of-records.ensures.value
+    (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant.1
+
+pub finish-invariant_of-table {𝓁} : needs.finish-invariant_of-table-goal {𝓁}
+finish-invariant_of-table known =
+    let table = known.args.table.old in
+    let now : Table = record table { records = known.records_of-records.result; indexes = known.loop-i.table-indexes } in
+    keeping now (keeps_finished table now known.args.rows known.requires.ready
+      (finish_done table known.args.rows known.records_of-records.result known.loop-i.table-indexes known.loop-i.i
+        known.records_of-records.ensures.value (omega only (known.loop-i-test.is, known.len.ensures.value))
+        known.loop-i.invariant.1))
+
+pub finish_all-tables-preserved {𝓁} : needs.finish_all-tables-preserved-goal {𝓁}
+finish_all-tables-preserved known =
+    let old = known.args.tables.old in
+    let rows = known.args.rows in
+    let now = known.tables.tables in
+    let t = known.tables.t in
+    let found : Rows = known.in-Some.field-0 in
+    let rest : List Rows = known.borrow-next.new in
+    let its = known.element-value.value in
+    let after = known.borrow-finish.new in
+    let there : get_elem? now t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let left : known.tables.tables-iterator ≡ found ∷ rest =
+          grind only (known.next.ensures.value, known.in-Some.is) in
+    let so_far : Finishing old rows now t (found ∷ rest) =
+          subst (Finishing old rows now t) left known.tables.invariant in
+    let done : set now t after ≡ known.borrow-deref_mut.new =
+          grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    subst (λ (l : List Table). Finishing old rows l known.t.result rest) done
+      (subst (λ n. Finishing old rows (set now t after) n rest) (sym known.t.is)
+        (finishing_next old rows now t there found rest so_far after known.finish.ensures.value))
+
+-- ---- `recover`
+
+pub impl-Db-recover-ops-preserved {𝓁} : needs.impl-Db-recover-ops-preserved-goal {𝓁}
+impl-Db-recover-ops-preserved known =
+    let payloads = known.recover-payloads.result.0 in
+    let i = known.frames.i in
+    let db : Db = record known.borrow-append.new { tables = known.ops.db-tables } in
+    let rows : List Rows = known.ops.rows in
+    let op = known.in-Some-next.field-0 in
+    let rest : List Op = known.borrow-next.new in
+    let left : known.ops.ops-iterator ≡ op ∷ rest = grind only (known.next.ensures.value, known.in-Some-next.is) in
+    gathering_op payloads i db rows op rest known.borrow-note.new known.borrow-note-2.new
+      known.note.ensures.notes known.note.ensures.ready
+      (subst (Gathering_ops payloads i db rows) left known.ops.invariant)
+
+-- ---- `undo_op`
+
+pub applied : (tables : List Table) (at : ℕ) (change : Table → Table) {table now : Table}
+    → get_elem? tables at ≡ some table → now ≡ change table → set tables at now ≡ changed at change tables
+applied tables at change found is = ap (set tables at) is ∙ table_set tables at change found
+
+pub applied_none : (tables : List Table) (at : ℕ) (change : Table → Table) → length tables ≤ at
+    → tables ≡ changed at change tables
+applied_none tables at change past = sym (table_past tables at change past)

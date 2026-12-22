@@ -1,0 +1,393 @@
+-- The unique indexes and `undo_to`: at every mark of a running transaction, the rows without its later changes keep
+-- the promise too. So it is kept when the transaction goes back.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.types use Held as Lock
+from Rattle.lemma_mvcc.specs use Later, state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use changed_at, noted, opened, resumed, undo_ops
+from Rattle.lemma_core.specs.Lemmas.Cleaning use left
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Turned
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Dead as Gone_for, State, Test, Untouched, count, made_or_ended_by, others_away
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Working, changed_is, the_others
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use
+    Alike_end, Came, Close, From, Tidy, back, back_append, back_apart, back_left, back_less, back_op, came_back, cell_back, close_back, close_same,
+    cut_place, traced_now
+from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, Running, all_at, all_map, all_put
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use Locked, Parted, Unique, same_promises, undone_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Apart, Clash, among_left, apart_back, apart_later, clash_back, shapes
+from Rattle.lemma_core.types use Active, Table, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use drop, drop-append_of_le, drop-drop, drop_of_length-le, get_elem?, length, length-append, set, take
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- At each mark `k`, the rows without the later changes are as far apart as the rows now.
+abbrev pub Backed : List Table → State → Active → Type 0
+Backed tables s mine = mine.failed ≡ false → (k : ℕ) → Parted tables s (λ t id. back mine.xid (drop k mine.ops) t id (cell tables t id))
+
+pub record Safe (tables : List Table) (status : List ℕ) (active : List Active) : Type 0 where
+  pub now : Unique tables status
+  pub backs : All (Backed tables (state status)) active
+
+-- ---- Versions that come from others
+
+among_none : (p : Test) (vs : List Version) (v : Version) → count p vs ≡ 0 → Among v vs → p v ≡ false
+among_none _ [] _ _ among = absurd among
+among_none p (w ∷ rest) v none_of (inl here) = ap p (sym here) ∙ grind only none_of
+among_none p (w ∷ rest) v none_of (inr there) = among_none p rest v (omega only none_of) there
+
+came_among : (x : ℕ) (ws vs : List Version) (w : Version) → Came x ws vs → Among w ws → (v : Version) × Among v vs × From x w v
+came_among _ [] _ _ _ among = absurd among
+came_among _ (_ ∷ _) [] _ came _ = absurd came
+came_among x (_ ∷ _) (v ∷ _) w came (inl here) = (v, inl refl, subst (λ w. From x w v) here came.0)
+came_among x (_ ∷ ws) (_ ∷ vs) w came (inr there) = let (v, among, from) = came_among x ws vs w came.1 there in (v, inr among, from)
+
+close_among : (s : State) (vs ws : List Version) (v : Version) → Close s vs ws → Among v vs → (w : Version) × Among w ws × Alike_end s v w
+close_among _ [] _ _ _ among = absurd among
+close_among _ (_ ∷ _) [] _ close _ = absurd close
+close_among s (_ ∷ _) (w ∷ _) v close (inl here) = (w, inl refl, subst (λ v. Alike_end s v w) here close.0)
+close_among s (_ ∷ vs) (_ ∷ ws) v close (inr there) = let (w, among, alike) = close_among s vs ws v close.1 there in (w, inr among, alike)
+
+from_kept : (x : ℕ) (w v : Version) → From x w v → (w.xmin ≡ v.xmin) × (w.row ≡ v.row)
+from_kept _ w v (inl same) = (ap (λ (v : Version). v.xmin) (sym same), ap (λ (v : Version). v.row) (sym same))
+from_kept _ w v (inr (_, same)) = (ap (λ (v : Version). v.xmin) (sym same), ap (λ (v : Version). v.row) (sym same))
+
+clash_rows : (columns : List ℕ) (a a' b b' : List Value) → a ≡ a' → b ≡ b' → Clash columns a b → Clash columns a' b'
+clash_rows columns a a' b b' one two clash = subst (λ a. Clash columns a b') one (subst (Clash columns a) two clash)
+
+-- `y` is running and didn't make `v`. So without its end of the other version the two are still apart.
+apart_opened : (s : State) (y : ℕ) (v w : Version) → s y ≡ 0 → v.xmin ≢ y → w.xmax ≡ y → Apart s v w → Apart s v (opened w)
+apart_opened s y v w running other mine (inl (inl dead)) = inl (inl dead)
+apart_opened s y v w running other mine (inl (inr (inl dead))) = inl (inr (inl dead))
+apart_opened s y v w running other mine (inl (inr (inr one))) = absurd (omega only (running, one, ap s mine))
+apart_opened s y v w running other mine (inr (inl tied)) = inr (inl tied)
+apart_opened s y v w running other mine (inr (inr tied)) = absurd (other (sym tied ∙ mine))
+
+apart_from : (s : State) (y : ℕ) (v w u : Version) → s y ≡ 0 → v.xmin ≢ y → From y u w → Apart s v w → Apart s v u
+apart_from s y v w u running other (inl same) apart = subst (Apart s v) same apart
+apart_from s y v w u running other (inr (mine, same)) apart = subst (Apart s v) same (apart_opened s y v w running other mine apart)
+
+one_alike : (s : State) (v v' w : Version) → Alike_end s v v' → Apart s v' w → Apart s v w
+one_alike s v v' w (made_, _, _) (inl (inl (inl two))) = inl (inl (inl (ap s made_ ∙ two)))
+one_alike s v v' w (_, _, inl same) (inl (inl (inr one))) = inl (inl (inr (ap s same ∙ one)))
+one_alike s v v' w (_, _, inr (_, two)) (inl (inl (inr one))) = absurd (omega only (one, two))
+one_alike s v v' w _ (inl (inr dead)) = inl (inr dead)
+one_alike s v v' w (_, _, inl same) (inr (inl tied)) = inr (inl (same ∙ tied))
+one_alike s v v' w (_, _, inr (_, two)) (inr (inl tied)) = inl (inr (inl (ap s (sym tied) ∙ two)))
+one_alike s v v' w (made_, _, _) (inr (inr tied)) = inr (inr (tied ∙ sym made_))
+
+-- Rows that come from others with the same makers and values are as far apart.
+pub parted_from : (tables tables' : List Table) (s : State) (cells cells' : (t id : ℕ) → List Version)
+    → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
+    → ((t id : ℕ) (v : Version) → Among v (cells' t id) → (w : Version) × Among w (cells t id) × Alike_end s v w)
+    → Parted tables s cells → Parted tables' s cells'
+parted_from tables tables' s cells cells' same from was t columns there a b differ v w in_a in_b clash =
+    let (v', among_v, alike_v) = from t a v in_a in
+    let (w', among_w, alike_w) = from t b w in_b in
+    let apart = was t columns (subst (Among (columns, true)) (same t) there) a b differ v' w' among_v among_w
+          (clash_rows columns v.row v'.row w.row w'.row alike_v.1 alike_w.1 clash) in
+    one_alike s v v' w alike_v (apart_back s w v' (one_alike s w w' v' alike_w (apart_back s v' w' apart)))
+
+pub parted_fewer : (tables tables' : List Table) (s : State) (cells cells' : (t id : ℕ) → List Version)
+    → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
+    → ((t id : ℕ) (v : Version) → Among v (cells' t id) → Among v (cells t id)) → Parted tables s cells → Parted tables' s cells'
+parted_fewer tables tables' s cells cells' same fewer = parted_from tables tables' s cells cells' same
+    λ t id v among. (v, fewer t id v among, (refl, refl, inl refl))
+
+-- What `v` meets in a row that `y` goes back in
+meets : (s : State) (y : ℕ) → s y ≡ 0 → (ops : List Op) (t id : ℕ) (vs : List Version) (columns : List ℕ) (v w : Version) → v.xmin ≢ y
+    → ((w : Version) → Among w vs → Clash columns v.row w.row → Apart s v w) → Among w (back y ops t id vs) → Clash columns v.row w.row → Apart s v w
+meets s y running ops t id vs columns v w other all among clash =
+    let (u, there, from) = came_among y (back y ops t id vs) vs w (came_back y ops t id vs) among in
+    apart_from s y v u w running other from (all u there (clash_rows columns v.row v.row w.row u.row refl (from_kept y w u from).1 clash))
+
+not_made : (y : ℕ) (vs : List Version) (v : Version) → Untouched y vs → Among v vs → v.xmin ≢ y
+not_made y vs v free among is = absurd (grind only (among_none (made_or_ended_by y) vs v free among, is))
+
+pub untouched_if : (y : ℕ) (vs : List Version) → ((v : Version) → Among v vs → (v.xmin ≡ y) ⊎ (v.xmax ≡ y) → ⊥) → Untouched y vs
+untouched_if _ [] _ = refl
+untouched_if y (v ∷ rest) never =
+    let here : made_or_ended_by y v ≡ false = by_bool (eqb v.xmin y)
+          (λ is. absurd (never v (inl refl) (inl (grind only is))))
+          (λ one. by_bool (eqb v.xmax y) (λ is. absurd (never v (inl refl) (inr (grind only is)))) (λ two. rw (one, two) refl)) in
+    let more : Untouched y rest = untouched_if y rest λ w there. never w (inr there) in
+    rw here (omega only more)
+
+-- ---- One transaction changes a row.
+
+mod _ (tables tables' : List Table) (s : State) (x : ℕ) (running : s x ≡ 0) (op : Op) (t id : ℕ)
+    (turned : Turned s x op t id (cell tables) (cell tables')) (same : (t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
+    (now : Parted tables' s (cell tables')) where
+  at_row : (i j : ℕ) → (eqb t i && eqb id j) ≡ true → (t ≡ i) × (id ≡ j)
+  at_row i j is = (grind only is, grind only is)
+
+  step : (i j : ℕ) → Close s (back_op x op i j (cell tables' i j)) (cell tables i j)
+  step i j = by_bool (eqb t i && eqb id j)
+      (λ is.
+        let (one, two) = at_row i j is in
+        subst (λ j. Close s (back_op x op i j (cell tables' i j)) (cell tables i j)) two
+          (subst (λ i. Close s (back_op x op i id (cell tables' i id)) (cell tables i id)) one turned.undoes))
+      (λ isnt.
+        let is = turned.elsewhere i j isnt in
+        subst (λ vs. Close s vs (cell tables i j)) (sym (is.1 (cell tables' i j) ∙ is.0)) (close_same s (cell tables i j)))
+
+  -- Its own marks: what came before the change, and the change
+  pub own_backed : (mine : Active) → mine.xid ≡ x → mine.failed ≡ false → Backed tables s mine → Backed tables' s (noted op mine)
+  own_backed mine own on was _ k = subst (λ x. Parted tables' s (λ i j. back x (drop k (mine.ops ++ [ op ])) i j (cell tables' i j))) (sym own)
+      (by_bool (leb k (length mine.ops))
+        (λ is. parted_from tables tables' s (λ i j. back x (drop k mine.ops) i j (cell tables i j))
+          (λ i j. back x (drop k (mine.ops ++ [ op ])) i j (cell tables' i j)) same
+          (λ i j v. close_among s (back x (drop k (mine.ops ++ [ op ])) i j (cell tables' i j)) (back x (drop k mine.ops) i j (cell tables i j)) v
+            (before_it i j ((leb-eq-true_iff k (length mine.ops)).0 is)))
+          (subst (λ x. Parted tables s (λ i j. back x (drop k mine.ops) i j (cell tables i j))) own (was on k)))
+        (λ isnt.
+          let long : length (mine.ops ++ [ op ]) ≤ k = omega only (length-append mine.ops [ op ], not_less k (length mine.ops) isnt) in
+          subst (λ later. Parted tables' s (λ i j. back x later i j (cell tables' i j))) (sym (drop_of_length-le (mine.ops ++ [ op ]) long)) now))
+    where
+      not_less : (a b : ℕ) → leb a b ≡ false → suc b ≤ a
+      not_less a b isnt = grind only isnt
+      before_it : (i j : ℕ) → k ≤ length mine.ops
+          → Close s (back x (drop k (mine.ops ++ [ op ])) i j (cell tables' i j)) (back x (drop k mine.ops) i j (cell tables i j))
+      before_it i j low = rw (drop-append_of_le k mine.ops [ op ] low, back_append x (drop k mine.ops) [ op ] i j (cell tables' i j))
+          (close_back s x running (drop k mine.ops) i j (back_op x op i j (cell tables' i j)) (cell tables i j) (step i j))
+
+  -- The marks of another: it hasn't touched this row.
+  pub other_backed : (mine : Active) → x ≢ mine.xid → (mine.failed ≡ false → s mine.xid ≡ 0) → Backed tables s mine → Backed tables' s mine
+  other_backed mine differ runs was on k i columns there a b apart_ v w in_a in_b clash = by_bool (eqb t i && eqb id a)
+      (λ is. with_row a b apart_ v w is in_a in_b clash)
+      (λ isnt. by_bool (eqb t i && eqb id b)
+        (λ is. apart_back s w v (with_row b a (λ e. apart_ (sym e)) w v is in_b in_a (clash_back columns v.row w.row clash)))
+        (λ isnt'. was on k i columns (subst (Among (columns, true)) (same i) there) a b apart_ v w (old a isnt v in_a) (old b isnt' w in_b) clash))
+    where
+      y : ℕ
+      y = mine.xid
+      later : List Op
+      later = drop k mine.ops
+      old : (j : ℕ) → (eqb t i && eqb id j) ≡ false → (v : Version) → Among v (back mine.xid (drop k mine.ops) i j (cell tables' i j))
+          → Among v (back mine.xid (drop k mine.ops) i j (cell tables i j))
+      old j isnt v = subst (λ vs. Among v (back mine.xid (drop k mine.ops) i j vs)) (turned.elsewhere i j isnt).0
+      with_row : (a b : ℕ) → a ≢ b → (v w : Version) → (eqb t i && eqb id a) ≡ true
+          → Among v (back mine.xid (drop k mine.ops) i a (cell tables' i a)) → Among w (back mine.xid (drop k mine.ops) i b (cell tables' i b))
+          → Clash columns v.row w.row → Apart s v w
+      with_row a b apart_ v w is in_a in_b clash =
+          let y = mine.xid in
+          let later = drop k mine.ops in
+          let (one, two) = at_row i a is in
+          let free : Untouched y (cell tables' i a) =
+            subst (λ a. Untouched y (cell tables' i a)) two (subst (λ i. Untouched y (cell tables' i id)) one
+              (others_away s x y (cell tables' t id) turned.held (runs on) differ)) in
+          let here : Among v (cell tables' i a) = subst (Among v) (back_apart y later i a (cell tables' i a) free) in_a in
+          meets s y (runs on) later i b (cell tables' i b) columns v w (not_made y (cell tables' i a) v free here)
+            (λ w among. now i columns there a b apart_ v w here among) in_b clash
+
+mod _ (tables tables' : List Table) (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
+    (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (op : Op) (t id : ℕ)
+    (turned : Turned (state status) mine.xid op t id (cell tables) (cell tables'))
+    (same : (t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t)) where
+  pub safe_write : Unique tables' status → Safe tables status active → Safe tables' status (changed_at at (noted op) active)
+  safe_write now was =
+      let s = state status in
+      let runs : s mine.xid ≡ 0 = (all_at (IsActive status) active at mine here fine.each).now ∙ rw on refl in
+      record {
+        now = now;
+        backs = rw (changed_is (noted op) active at mine here) (all_put (Backed tables' s) active at (noted op mine)
+          (the_others status active at mine fine here (Backed tables s) (Backed tables' s) was.backs λ it differ running.
+            other_backed tables tables' s mine.xid runs op t id turned same now it differ running)
+          (own_backed tables tables' s mine.xid runs op t id turned same now mine refl on
+            (all_at (Backed tables s) active at mine here was.backs)));
+      }
+
+-- ---- One transaction goes back.
+
+mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
+    (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (holds : Holds tables status active) (was : Safe tables status active)
+    (m : ℕ) where
+  abbrev s : State
+  s = state status
+
+  abbrev x : ℕ
+  x = mine.xid
+
+  abbrev undone : List Op
+  undone = drop m mine.ops
+
+  abbrev after : List Table
+  after = undo_ops mine.xid (drop m mine.ops) tables
+
+  its_active : IsActive status mine
+  its_active = all_at (IsActive status) active at mine here fine.each
+
+  runs : state status mine.xid ≡ 0
+  runs = its_active.now ∙ rw on refl
+
+  its_backs : Backed tables (state status) mine
+  its_backs = all_at (Backed tables (state status)) active at mine here was.backs
+
+  same_after : (t : ℕ) → shapes (the after t) ≡ shapes (the tables t)
+  same_after = same_promises tables after (undone_shapes x undone tables)
+
+  cells_after : (t id : ℕ) → cell after t id ≡ back x undone t id (cell tables t id)
+  cells_after t id = cell_back x undone t id tables
+
+  now_after : Parted after s (cell after)
+  now_after = parted_fewer tables after s (λ t id. back x undone t id (cell tables t id)) (cell after) same_after
+      (λ t id v. subst (Among v) (cells_after t id)) (its_backs on m)
+
+  own_after : Backed after s (resumed m mine)
+  own_after _ k =
+      let (n, _, rest) = cut_place k m mine.ops in
+      let whole = λ (t id : ℕ). ap (back x (drop k (take m mine.ops)) t id) (cells_after t id)
+            ∙ sym (back_append x (drop k (take m mine.ops)) undone t id (cell tables t id))
+            ∙ ap (λ later. back x later t id (cell tables t id)) rest in
+      parted_fewer tables after s (λ t id. back x (drop n mine.ops) t id (cell tables t id))
+        (λ t id. back x (drop k (take m mine.ops)) t id (cell after t id)) same_after
+        (λ t id v. subst (Among v) (whole t id)) (its_backs on n)
+
+  -- A row that one of the two has touched, the other hasn't.
+  other_after : (it : Active) → x ≢ it.xid → (it.failed ≡ false → s it.xid ≡ 0) → Backed tables s it → Backed after s it
+  other_after it differ running old on' k t columns there a b apart_ v w in_a in_b clash = go (either a) (either b)
+    where
+      promise : Among (columns, true) (shapes (the tables t))
+      promise = subst (Among (columns, true)) (same_after t) there
+
+      either : (id : ℕ) → Untouched x (cell tables t id) ⊎ Untouched it.xid (cell tables t id)
+      either id = elim (traced_now s x mine.ops t id (the tables t).next_id (cell tables t id)
+            (all_at (Working tables s) active at mine here holds.working on t id)).effect [
+        | inl free ↦ inl free.0
+        | inr held ↦ inr (others_away s x it.xid (cell tables t id) held.0 (running on') differ)
+      ]
+
+      if_y : (id : ℕ) (v : Version) → Untouched x (cell tables t id) → Among v (back it.xid (drop k it.ops) t id (cell after t id))
+          → Among v (back it.xid (drop k it.ops) t id (cell tables t id))
+      if_y id v free = subst (λ vs. Among v (back it.xid (drop k it.ops) t id vs))
+          (cells_after t id ∙ back_apart x undone t id (cell tables t id) free)
+
+      if_x : (id : ℕ) (v : Version) → Untouched it.xid (cell tables t id) → Among v (back it.xid (drop k it.ops) t id (cell after t id))
+          → Among v (back x undone t id (cell tables t id))
+      if_x id v free =
+          let real : it.xid ≢ 0 = λ e. omega only (fine.first, running on', ap s e) in
+          let less = back_less x (made_or_ended_by it.xid) (λ v is. grind only (is, real)) undone t id (cell tables t id) in
+          subst (Among v) (ap (back it.xid (drop k it.ops) t id) (cells_after t id)
+            ∙ back_apart it.xid (drop k it.ops) t id (back x undone t id (cell tables t id)) (omega only (free, less)))
+
+      -- `it` in the first row, `x` in the second
+      both : (a b : ℕ) → a ≢ b → (v w : Version) → Untouched x (cell tables t a) → Untouched it.xid (cell tables t b)
+          → Among v (back it.xid (drop k it.ops) t a (cell tables t a)) → Among w (back x undone t b (cell tables t b))
+          → Clash columns v.row w.row → Apart s v w
+      both a b apart_ v w free_a free_b in_a in_b clash =
+          let y = it.xid in
+          let later = drop k it.ops in
+          let (w', among, from) = came_among x (back x undone t b (cell tables t b)) (cell tables t b) w
+                (came_back x undone t b (cell tables t b)) in_b in
+          let kept = from_kept x w w' from in
+          apart_back s w v (meets s y (running on') later t a (cell tables t a) columns w v
+            (λ e. not_made y (cell tables t b) w' free_b among (sym kept.0 ∙ e))
+            (λ v' in_a' clash'. apart_back s v' w (meets s x runs undone t b (cell tables t b) columns v' w
+              (not_made x (cell tables t a) v' free_a in_a')
+              (λ w' in_b'. was.now t columns promise a b apart_ v' w' in_a' in_b') in_b (clash_back columns w.row v'.row clash')))
+            in_a (clash_back columns v.row w.row clash))
+
+      go : Untouched x (cell tables t a) ⊎ Untouched it.xid (cell tables t a) → Untouched x (cell tables t b) ⊎ Untouched it.xid (cell tables t b)
+          → Apart s v w
+      go (inl one) (inl two) = old on' k t columns promise a b apart_ v w (if_y a v one in_a) (if_y b w two in_b) clash
+      go (inr one) (inr two) = its_backs on m t columns promise a b apart_ v w (if_x a v one in_a) (if_x b w two in_b) clash
+      go (inl one) (inr two) = both a b apart_ v w one two (if_y a v one in_a) (if_x b w two in_b) clash
+      go (inr one) (inl two) = apart_back s w v
+          (both b a (λ e. apart_ (sym e)) w v two one (if_y b w two in_b) (if_x a v one in_a) (clash_back columns v.row w.row clash))
+
+  pub safe_undone : Safe after status (set active at (resumed m mine))
+  safe_undone = record {
+    now = now_after;
+    backs = all_put (Backed after s) active at (resumed m mine)
+        (the_others status active at mine fine here (Backed tables s) (Backed after s) was.backs other_after) own_after;
+  }
+
+-- Whoever is still at work in a row holds the lock of its table.
+pub locked_undone : (tables : List Table) (status : List ℕ) (locks : List Lock) (x : ℕ) (ops : List Op) → state status 0 ≡ 2
+    → Locked tables status locks → Locked (undo_ops x ops tables) status locks
+locked_undone tables status locks x ops zeroth was t id v among y at_it running =
+    let (w, there, from) = came_among x (back x ops t id (cell tables t id)) (cell tables t id) v (came_back x ops t id (cell tables t id))
+          (subst (Among v) (cell_back x ops t id tables) among) in
+    was t id w there y (its w from) running
+  where
+    its : (w : Version) → From x v w → (w.xmin ≡ y) ⊎ (w.xmax ≡ y)
+    its w (inl same) = subst (λ (v : Version). (v.xmin ≡ y) ⊎ (v.xmax ≡ y)) (sym same) at_it
+    its w (inr (_, same)) = elim at_it [
+      | inl made ↦ inl (ap (λ (v : Version). v.xmin) same ∙ made)
+      | inr ended ↦ absurd (omega only (zeroth, running, ap (state status) (ap (λ (v : Version). v.xmax) same ∙ ended)))
+    ]
+
+-- ---- The other calls
+
+pub safe_later : (tables : List Table) (status status' : List ℕ) (active : List Active) → Later status status' → Safe tables status active
+    → Safe tables status' active
+safe_later tables status status' active later was = record {
+  now = go (cell tables) was.now;
+  backs = all_map (Backed tables (state status)) (Backed tables (state status'))
+      (λ it old on k. go (λ t id. back it.xid (drop k it.ops) t id (cell tables t id)) (old on k)) active was.backs;
+}
+  where
+    go : (cells : (t id : ℕ) → List Version) → Parted tables (state status) cells → Parted tables (state status') cells
+    go cells old t columns there a b differ v w in_a in_b clash =
+        apart_later status status' later v w (old t columns there a b differ v w in_a in_b clash)
+
+-- VACUUM takes the versions that nobody sees again.
+pub safe_left : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : Test) → Gone_for (state status) gone
+    → Running status active → Holds tables status active → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
+    → ((t id : ℕ) → cell tables' t id ≡ left gone (cell tables t id)) → Safe tables status active → Safe tables' status active
+safe_left tables tables' status active gone dead fine holds same cells was = record {
+  now = parted_fewer tables tables' (state status) (cell tables) (cell tables') same
+      (λ t id v among. among_left v gone (cell tables t id) (subst (Among v) (cells t id) among)) was.now;
+  backs = go active fine.each holds.working was.backs;
+}
+  where
+    one : (it : Active) → IsActive status it → Working tables (state status) it → Backed tables (state status) it → Backed tables' (state status) it
+    one it its working backs on k =
+        let y = it.xid in
+        let later = drop k it.ops in
+        let running : state status y ≡ 0 = its.now ∙ rw on refl in
+        parted_fewer tables tables' (state status) (λ t id. back y later t id (cell tables t id)) (λ t id. back y later t id (cell tables' t id)) same
+          (λ t id v among.
+            let all = λ (j : ℕ).
+                  subst (λ later. Tidy (state status) y (back y later t id (cell tables t id))) (sym (drop-drop j k it.ops))
+                    (working on t id (k + j)).tidy in
+            among_left v gone (back y later t id (cell tables t id))
+              (subst (Among v) (ap (back y later t id) (cells t id)
+                ∙ back_left (state status) gone dead y running fine.first later t id (cell tables t id) all) among))
+          (backs on k)
+    go : (active : List Active) → All (IsActive status) active → All (Working tables (state status)) active
+        → All (Backed tables (state status)) active
+        → All (Backed tables' (state status)) active
+    go [] _ _ _ = tt
+    go (it ∷ rest) each working backs = (one it each.0 working.0 backs.0, go rest each.1 working.1 backs.1)
+
+-- A table or an index is new, and the rows are the same. If the index is unique, nobody is at work on its table.
+pub safe_same : (tables tables' : List Table) (status : List ℕ) (active : List Active) → Running status active
+    → ((t id : ℕ) → cell tables' t id ≡ cell tables t id)
+    → ((t : ℕ) → ((columns : List ℕ) → Among (columns, true) (shapes (the tables' t)) → Among (columns, true) (shapes (the tables t)))
+      ⊎ ((y : ℕ) → state status y ≡ 0 → (id : ℕ) → Untouched y (cell tables' t id)))
+    → Unique tables' status → Safe tables status active → Safe tables' status active
+safe_same tables tables' status active fine cells idle now was = record { now = now; backs = go active fine.each was.backs }
+  where
+    one : (it : Active) → IsActive status it → Backed tables (state status) it → Backed tables' (state status) it
+    one it its backs on k t columns there a b differ v w in_a in_b clash =
+        let y = it.xid in
+        let later = drop k it.ops in
+        elim (idle t) [
+          | inl old ↦ backs on k t columns (old columns there) a b differ v w
+              (subst (λ vs. Among v (back y later t a vs)) (cells t a) in_a) (subst (λ vs. Among w (back y later t b vs)) (cells t b) in_b) clash
+          | inr free ↦
+              let running : state status y ≡ 0 = its.now ∙ rw on refl in
+              now t columns there a b differ v w (subst (Among v) (back_apart y later t a (cell tables' t a) (free y running a)) in_a)
+                (subst (Among w) (back_apart y later t b (cell tables' t b) (free y running b)) in_b) clash
+        ]
+    go : (active : List Active) → All (IsActive status) active → All (Backed tables (state status)) active
+        → All (Backed tables' (state status)) active
+    go [] _ _ = tt
+    go (it ∷ rest) each backs = (one it each.0 backs.0, go rest each.1 backs.1)

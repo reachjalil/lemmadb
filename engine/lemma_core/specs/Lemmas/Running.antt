@@ -3,11 +3,13 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use Finished, Later, Taken, has, state
+from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
-    active_at, begin, begun, changed_at, failed, fresh_snapshot, hold, holding, noted, running, with_active
+    active_at, back_to, begin, begun, changed_at, fail, fail_with, failed, fresh_snapshot, hold, holding, mark, marking,
+    noted, running, stop, undo, undo_to, with_active
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
 from Rattle.lemma_core.specs.Table use remove_at
-from Rattle.lemma_core.types use Active, Db, Done, NoTransaction, Outcome, ops-Op as Op
+from Rattle.lemma_core.types use Active, BadInput, Db, Done, NoTransaction, Outcome, ops-Op as Op
 from native.Bool use eqb, ltb
 from native.List use
     get_elem?, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set,
@@ -601,6 +603,90 @@ holds_running at mine on db fine is lives = record {
       taken = it.taken;
     }
 
+-- Only what the others don't see of a transaction changes.
+pub same_running : (status : List ℕ) (active : List Active) (at : ℕ) (mine other : Active)
+    → Running status active
+    → get_elem? active at ≡ some mine
+    → other.xid ≡ mine.xid
+    → other.failed ≡ mine.failed
+    → other.snapshot ≡ mine.snapshot
+    → Running status (set active at other)
+same_running status active at mine other fine is same as_failed looks = record {
+  first = fine.first;
+  known = fine.known;
+  ascending = subst Ascending (sym (xids_set active at mine other is same)) fine.ascending;
+  each = all_set (IsActive status) active at other fine.each (record {
+    real = λ e. it.real (sym same ∙ e);
+    low = subst (λ xid. xid < length status) (sym same) it.low;
+    now = ap (state status) same ∙ it.now ∙ ap (λ failed. cond failed 2 0) (sym as_failed);
+    own = ap (λ (snap : Snapshot). snap.own) looks ∙ it.own ∙ sym same;
+    taken = subst (λ snap. (before : List ℕ) × Taken before snap.next snap × Later before status) (sym looks)
+        it.taken;
+  });
+  listed = λ xid. ap (has xid) (running_set active at mine other is same as_failed) ∙ fine.listed xid;
+}
+  where
+    it : IsActive status mine
+    it = all_at (IsActive status) active at mine is fine.each
+
+-- A failure stops a transaction that has a mark, and rolls back one that has none.
+pub fail_cases : (P : Db → Type 0) (at : ℕ) (mine : Active) (db : Db)
+    → get_elem? db.active at ≡ some mine
+    → P (stop at mine db)
+    → P (undo mine.xid (with_active (set db.active at (failed mine)) db))
+    → P (fail at db)
+fail_cases P at mine db here stops rolls =
+    subst (λ found. P (fail_with at found db)) (sym here) (go mine.marked)
+  where
+    go : (marked : Bool)
+        → P (cond marked (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db)))
+    go true = stops
+    go false = rolls
+
+-- `mark` changes nothing, or this one transaction.
+pub mark_cases : (P : Db → Type 0) (xid : ℕ) (db : Db)
+    → P db
+    → ((at : ℕ) (mine : Active)
+      → get_elem? db.active at ≡ some mine
+      → mine.xid ≡ xid
+      → P (with_active (set db.active at (marking mine)) db))
+    → P (mark xid db).0
+mark_cases P xid db same changes = place (active_at xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → P (mark xid db).0
+    place none is = rw is same
+    place (some at) is =
+        let (mine, here, own) = active_there xid db.active at is in
+        rw (is, here) (
+          by_bool (mine.failed || mine.stopped) (λ off. rw off same)
+            λ on. rw on (changes at mine here own))
+
+-- `undo_to` changes nothing, or goes back.
+pub undo_cases : (P : Db → Type 0) (xid mark : ℕ) (db : Db)
+    → P db
+    → ((at : ℕ) (mine : Active)
+      → get_elem? db.active at ≡ some mine
+      → mine.xid ≡ xid
+      → mine.failed ≡ false
+      → P (back_to at mark mine db))
+    → P (undo_to xid mark db).0
+undo_cases P xid mark db same goes = place (active_at xid db.active) refl
+  where
+    split : (at : ℕ) (mine : Active) (failed out : Bool) → (failed ≡ false → P (back_to at mark mine db))
+        → P (cond {A = Db × Outcome} failed (db, NoTransaction)
+          (cond out (db, BadInput) (back_to at mark mine db, Done))).0
+    split _ _ true _ _ = same
+    split _ _ false true _ = same
+    split _ _ false false went = went refl
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → P (undo_to xid mark db).0
+    place none is = rw is same
+    place (some at) is =
+        let (mine, here, own) = active_there xid db.active at is in
+        rw (is, here)
+          (split at mine mine.failed (not mine.marked || ltb (length mine.ops) mark)
+            (goes at mine here own))
+
 -- `hold` changes nothing, or this one transaction.
 pub hold_cases : (P : Db → Type 0) (xid : ℕ) (on : Bool) (db : Db)
     → P db
@@ -616,16 +702,16 @@ hold_cases P xid on db same changes = place (active_at xid db.active) refl
     takes : (at : ℕ) (mine : Active) (failed repeats : Bool)
         → get_elem? db.active at ≡ some mine
         → mine.xid ≡ xid
-        → mine.failed ≡ failed
+        → (mine.failed || mine.stopped) ≡ failed
         → mine.repeatable ≡ repeats
         → P (cond {A = Db × Outcome} failed (db, NoTransaction)
             (cond repeats (db, Done) (with_active (set db.active at (holding on db mine)) db, Done))).0
     takes _ _ true _ _ _ _ _ = same
     takes _ _ false true _ _ _ _ = same
-    takes at mine false false here own lives looks = changes at mine here own lives looks
+    takes at mine false false here own lives looks = changes at mine here own (grind only lives) looks
 
     place : (at : Option ℕ) → active_at xid db.active ≡ at → P (hold xid on db).0
     place none is = rw is same
     place (some at) is =
         let (mine, here, own) = active_there xid db.active at is in
-        rw (is, here) (takes at mine mine.failed mine.repeatable here own refl refl)
+        rw (is, here) (takes at mine (mine.failed || mine.stopped) mine.repeatable here own refl refl)

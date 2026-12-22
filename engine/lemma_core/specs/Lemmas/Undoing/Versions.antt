@@ -1,0 +1,291 @@
+-- The rows that a snapshot sees, after changes of one transaction are taken back.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use seen, state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Spot, before, changed_at, end_version, ended as end_of, ended_in, made, opened, popped, reopened, seen_rows,
+    taken_at, taken_back, undo_op, undo_ops, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, later
+from Rattle.lemma_core.specs.Lemmas.Cleaning use
+    Rule, over, rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Ended_well, Follows, Free_for, Linked, dead_end
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.Lemmas.Scanning.Rising use ids_changed
+from Rattle.lemma_core.specs.Table use changed, new_table, with_versions
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, Gone, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A reader that sees nothing of `xid` sees no difference, whatever is taken back.
+
+mod _ (status : List ℕ) (snap : Snapshot) (xid : ℕ) (unseen : seen status snap xid ≡ false) where
+  rule : Rule
+  rule = seen_by status snap
+
+  shown_popped : (versions : List Version) → shown (seen_by status snap) (popped xid versions)
+      ≡ shown (seen_by status snap) versions
+  shown_popped [] = refl
+  shown_popped (v ∷ []) = by_bool (eqb v.xmin xid)
+      (λ is.
+        let hidden : seen status snap v.xmin ≡ false = ap (seen status snap) (grind only is) ∙ unseen in
+        rw (is, hidden) refl)
+      λ isnt. rw isnt refl
+  shown_popped (first ∷ (next ∷ rest)) =
+      ap (λ row. over row (cond (seen_by status snap first) (some first.row) none)) (shown_popped (next ∷ rest))
+
+  open_same : (v : Version) → v.xmax ≡ xid → seen_by status snap (opened v) ≡ seen_by status snap v
+  open_same v is =
+      let hidden : seen status snap v.xmax ≡ false = ap (seen status snap) is ∙ unseen in rw hidden grind
+
+  shown_reopened : (versions : List Version) → shown (seen_by status snap) (reopened xid versions)
+      ≡ shown (seen_by status snap) versions
+  shown_reopened [] = refl
+  shown_reopened (v ∷ rest) = by_bool (ended_in xid rest)
+      (λ is. rw is (ap (λ row. over row (cond (seen_by status snap v) (some v.row) none)) (shown_reopened rest)))
+      λ isnt. rw isnt (by_bool (eqb v.xmax xid)
+        (λ is. rw is (ap (λ b. over (shown (seen_by status snap) rest) (cond b (some v.row) none))
+          (open_same v (grind only is))))
+        λ other. rw other refl)
+
+  shown_before : (added : Bool) (versions : List Version) → shown (seen_by status snap) (before xid added versions)
+      ≡ shown (seen_by status snap) versions
+  shown_before true versions = shown_reopened (popped xid versions) ∙ shown_popped versions
+  shown_before false versions = shown_reopened versions
+
+  rows_taken : (id : ℕ) (added : Bool) (table : Table)
+      → seen_rows status snap (taken_back xid id added table).records ≡ seen_rows status snap table.records
+  rows_taken id added table = go (find id (ids table.records))
+    where
+      go : (at : Option ℕ) → seen_rows status snap (taken_at xid id added at table).records
+          ≡ seen_rows status snap table.records
+      go none = refl
+      go (some place) =
+          seen_rows_is status snap
+            (changed_at place (λ it. with_versions it (before xid added it.versions)) table.records)
+          ∙ rows_changed (seen_by status snap) table.records place (before xid added)
+              (λ it _. shown_before added it.versions)
+          ∙ sym (seen_rows_is status snap table.records)
+
+  abbrev rows_in : (t : ℕ) → List Table → List (ℕ × List Value)
+  rows_in t tables = seen_rows status snap (get_or tables t (new_table 0)).records
+
+  in_changed : (at t : ℕ) (change : Table → Table) (tables : List Table)
+      → ((table : Table) → seen_rows status snap (change table).records ≡ seen_rows status snap table.records)
+      → rows_in t (changed at change tables) ≡ rows_in t tables
+  in_changed _ _ _ [] _ = refl
+  in_changed zero zero _ (table ∷ _) same = same table
+  in_changed zero (suc _) _ (_ ∷ _) _ = refl
+  in_changed (suc _) zero _ (_ ∷ _) _ = refl
+  in_changed (suc at) (suc t) change (_ ∷ rest) same = in_changed at t change rest same
+
+  one_undone : (op : Op) (t : ℕ) (tables : List Table) → rows_in t (undo_op xid op tables) ≡ rows_in t tables
+  one_undone (Put at id _) t tables = in_changed at t (taken_back xid id true) tables (rows_taken id true)
+  one_undone (Gone at id) t tables = in_changed at t (taken_back xid id false) tables (rows_taken id false)
+  one_undone (AddTable _) _ _ = refl
+  one_undone (AddIndex _ _ _) _ _ = refl
+
+  pub rows_undone : (ops : List Op) (t : ℕ) (tables : List Table)
+      → rows_in t (undo_ops xid ops tables) ≡ rows_in t tables
+  rows_undone [] _ _ = refl
+  rows_undone (op ∷ rest) t tables = one_undone op t (undo_ops xid rest tables) ∙ rows_undone rest t tables
+
+-- A table changes, and changes again.
+pub rows_twice : (status : List ℕ) (snap : Snapshot) (at t : ℕ) (one two : Table → Table) (tables : List Table)
+    → ((table : Table) → get_elem? tables at ≡ some table
+      → seen_rows status snap (two (one table)).records ≡ seen_rows status snap table.records)
+    → seen_rows status snap (get_or (changed at two (changed at one tables)) t (new_table 0)).records
+      ≡ seen_rows status snap (get_or tables t (new_table 0)).records
+rows_twice _ _ _ _ _ _ [] _ = refl
+rows_twice _ _ zero zero _ _ (table ∷ _) same = same table refl
+rows_twice _ _ zero (suc _) _ _ (_ ∷ _) _ = refl
+rows_twice _ _ (suc _) zero _ _ (_ ∷ _) _ = refl
+rows_twice status snap (suc at) (suc t) one two (_ ∷ rest) same = rows_twice status snap at t one two rest same
+
+pub length_changed : (at : ℕ) (change : Table → Table) (tables : List Table)
+    → length (changed at change tables) ≡ length tables
+length_changed _ _ [] = refl
+length_changed zero _ (_ ∷ _) = refl
+length_changed (suc at) change (_ ∷ rest) = ap suc (length_changed at change rest)
+
+pub length_undone : (xid : ℕ) (ops : List Op) (tables : List Table)
+    → length (undo_ops xid ops tables) ≡ length tables
+length_undone _ [] _ = refl
+length_undone xid (op ∷ rest) tables = one op (undo_ops xid rest tables) ∙ length_undone xid rest tables
+  where
+    one : (op : Op) (tables : List Table) → length (undo_op xid op tables) ≡ length tables
+    one (Put at id _) tables = length_changed at (taken_back xid id true) tables
+    one (Gone at id) tables = length_changed at (taken_back xid id false) tables
+    one (AddTable _) _ = refl
+    one (AddIndex _ _ _) _ = refl
+
+-- ---- One version ended, and one made, and both taken back
+
+pub popped_made : (xid : ℕ) (row : List Value) (versions : List Version)
+    → popped xid (versions ++ [ made xid row ]) ≡ versions
+popped_made xid row [] = let same : eqb xid xid ≡ true = grind in rw same refl
+popped_made xid row (v ∷ []) = ap (λ l. v ∷ l) (popped_made xid row [])
+popped_made xid row (v ∷ (next ∷ rest)) = ap (λ l. v ∷ l) (popped_made xid row (next ∷ rest))
+
+mod _ (xid : ℕ) where
+  ended_there : (versions : List Version) (at : ℕ) {last : Version} → get_elem? versions at ≡ some last
+      → ended_in xid (changed_at at (end_of xid) versions) ≡ true
+  ended_there [] _ is = absurd cc
+  ended_there (_ ∷ rest) zero _ = grind only
+  ended_there (_ ∷ rest) (suc at) is = grind only (ended_there rest at is)
+
+  -- If no later version was ended by it, the one that opens is the one that it ended.
+  pub open_again : (versions : List Version) (at : ℕ) {last : Version} → get_elem? versions at ≡ some last
+      → ended_in xid (drop (suc at) versions) ≡ false
+      → reopened xid (changed_at at (end_of xid) versions) ≡ changed_at at opened versions
+  open_again [] _ is _ = absurd cc
+  open_again (v ∷ rest) zero _ alone = let same : eqb xid xid ≡ true = grind in rw (alone, same) refl
+  open_again (v ∷ rest) (suc at) is alone =
+      rw (ended_there rest at is) (ap (λ l. v ∷ l) (open_again rest at is alone))
+
+-- `last` is the version that the transaction saw and ended. No version after it was ended by the same one.
+mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (real : xid ≢ 0) (own : snap.own ≡ xid)
+    (last : Version) (sees : visible status snap last.xmin last.xmax ≡ true)
+    (free : Free_for status xid last.xmax) (now : state status xid ≡ 0) (stands : state status last.xmin ≢ 2) where
+  none_after : (rest : List Version) → All (Follows status active last) rest → All (Ended_well status) rest
+      → ended_in xid rest ≡ false
+  none_after [] _ _ = refl
+  none_after (after ∷ rest) follows well =
+      by_bool (eqb after.xmax xid) (λ is. absurd (never (grind only is)))
+        λ isnt. rw isnt (none_after rest follows.1 well.1)
+    where
+      never : after.xmax ≡ xid → ⊥
+      never is =
+          let zero_now : state status after.xmax ≡ 0 = ap (state status) is ∙ now in
+          let lives : state status after.xmin ≢ 2 =
+                elim (well.0 (λ e. omega only (e, zero_now)) (λ e. omega only (e, zero_now)) (λ e. real (sym is ∙ e))) [
+                  | inl mine ↦ λ e. omega only (e, ap (state status) mine, zero_now)
+                  | inr done ↦ λ e. omega only (e, done)
+                ] in
+          dead_end status active xid snap real own last sees free after follows.0 stands lives
+
+  pub lone : (versions : List Version) (at : ℕ) → get_elem? versions at ≡ some last → Linked status active versions
+      → All (Ended_well status) versions → ended_in xid (drop (suc at) versions) ≡ false
+  lone [] _ is _ _ = absurd cc
+  lone (first ∷ rest) zero is linked well =
+      let same : first ≡ last = cc only is in
+      none_after rest (subst (λ (v : Version). All (Follows status active v) rest) same linked.0) well.1
+  lone (_ ∷ rest) (suc at) is linked well = lone rest at is linked.1 well.1
+
+  -- To everyone who can read, the version looks as it did before.
+  pub opened_same : (other : Snapshot) → state status other.own ≢ 2
+      → seen_by status other (opened last) ≡ seen_by status other last
+  opened_same other lives = elim free [
+    | inl never ↦ rw never grind
+    | inr (inl mine) ↦
+        let gone : seen status snap last.xmax ≡ true = rw mine (grind only (real, own)) in
+        let some_end : eqb last.xmax 0 ≡ false = rw mine (grind only real) in
+        absurd (grind only (gone, some_end, sees))
+    | inr (inr undone) ↦
+        let differs : last.xmax ≢ other.own = λ e. lives (ap (state status) (sym e) ∙ undone) in
+        let hidden : seen status other last.xmax ≡ false = grind only (undone, differs) in
+        rw hidden grind
+  ]
+
+-- ---- One change of a table, and taking it back
+
+changed_end : {A : Type 0} (l : List A) (x : A) (change : A → A)
+    → changed_at (length l) change (l ++ [ x ]) ≡ l ++ [ change x ]
+changed_end [] _ _ = refl
+changed_end (y ∷ l) x change = ap (λ l. y ∷ l) (changed_end l x change)
+
+find_end : (id : ℕ) (records : List Record) (it : Record) → AllBelow id (ids records) → it.id ≡ id
+    → find id (ids (records ++ [ it ])) ≡ some (length records)
+find_end id [] it _ is = let same : eqb it.id id ≡ true = grind only is in rw same refl
+find_end id (first ∷ records) it below is =
+    let isnt : eqb first.id id ≡ false = grind only below.0 in
+    rw isnt (ap later (find_end id records it below.1 is))
+
+changed_twice : (at : ℕ) (one two : List Version → List Version) (records : List Record)
+    → changed_at at (λ it. with_versions it (two it.versions))
+        (changed_at at (λ it. with_versions it (one it.versions)) records)
+      ≡ changed_at at (λ it. with_versions it (two (one it.versions))) records
+changed_twice _ _ _ [] = refl
+changed_twice zero _ _ (_ ∷ _) = refl
+changed_twice (suc at) one two (it ∷ records) = ap (λ l. it ∷ l) (changed_twice at one two records)
+
+mod _ (status : List ℕ) (snap : Snapshot) (xid : ℕ) (table : Table) where
+  -- The row stays, with no versions.
+  pub insert_gone : (row : List Value) → AllBelow table.next_id (ids table.records)
+      → seen_rows status snap (taken_back xid table.next_id true (with_new_row xid row table)).records
+        ≡ seen_rows status snap table.records
+  insert_gone row below =
+      let new : Record = record { id = table.next_id; versions = [ made xid row ] } in
+      let left : Record = with_versions new (before xid true [ made xid row ]) in
+      let nothing : shown (seen_by status snap) left.versions ≡ none =
+            ap (λ l. shown (seen_by status snap) (reopened xid l)) (popped_made xid row []) in
+      ap (λ at. seen_rows status snap (taken_at xid table.next_id true at (with_new_row xid row table)).records)
+        (find_end table.next_id table.records new below refl)
+      ∙ ap (seen_rows status snap)
+          (changed_end table.records new (λ it. with_versions it (before xid true it.versions)))
+      ∙ seen_rows_is status snap (table.records ++ [ left ])
+      ∙ rows_more (seen_by status snap) table.records left nothing
+      ∙ sym (seen_rows_is status snap table.records)
+
+  mod _ (id : ℕ) (spot : Spot) (there : find id (ids table.records) ≡ some spot.0) {it : Record} {last : Version}
+      (found : get_elem? table.records spot.0 ≡ some it) (is_last : get_elem? it.versions spot.1 ≡ some last)
+      (alone : ended_in xid (drop (suc spot.1) it.versions) ≡ false)
+      (same : seen_by status snap (opened last) ≡ seen_by status snap last) where
+    abbrev through : List Version → List Version
+    through versions = reopened xid (changed_at spot.1 (end_of xid) versions)
+
+    row_back : (its : Record) → get_elem? table.records spot.0 ≡ some its
+        → shown (seen_by status snap) (through its.versions) ≡ shown (seen_by status snap) its.versions
+    row_back its is =
+        let which : it ≡ its = cc only (sym found ∙ is) in
+        subst (λ (it : Record).
+            shown (seen_by status snap) (through it.versions) ≡ shown (seen_by status snap) it.versions)
+          which
+          (ap (shown (seen_by status snap)) (open_again xid it.versions spot.1 is_last alone)
+            ∙ shown_changed (seen_by status snap) it.versions spot.1 opened λ version is.
+                let one : last ≡ version = cc only (sym is_last ∙ is) in
+                (subst (λ (v : Version). seen_by status snap (opened v) ≡ seen_by status snap v) one same, refl))
+
+    all_back : (change : List Version → List Version) (added : Bool)
+        → ((versions : List Version) → before xid added (change versions) ≡ through versions)
+        → seen_rows status snap
+            (changed_at spot.0 (λ it. with_versions it (before xid added it.versions))
+              (changed_at spot.0 (λ it. with_versions it (change it.versions)) table.records))
+          ≡ seen_rows status snap table.records
+    all_back change added undoes =
+        ap (seen_rows status snap) (changed_twice spot.0 change (before xid added) table.records)
+        ∙ seen_rows_is status snap
+            (changed_at spot.0 (λ it. with_versions it (before xid added (change it.versions))) table.records)
+        ∙ rows_changed (seen_by status snap) table.records spot.0 (λ versions. before xid added (change versions))
+            (λ its is. ap (shown (seen_by status snap)) (undoes its.versions) ∙ row_back its is)
+        ∙ sym (seen_rows_is status snap table.records)
+
+    still_there : (change : List Version → List Version)
+        → find id (ids (changed_at spot.0 (λ it. with_versions it (change it.versions)) table.records)) ≡ some spot.0
+    still_there change = ap (find id) (ids_changed spot.0 change table.records) ∙ there
+
+    pub delete_gone : seen_rows status snap (taken_back xid id false (end_version xid spot table)).records
+        ≡ seen_rows status snap table.records
+    delete_gone =
+        ap (λ at. seen_rows status snap (taken_at xid id false at (end_version xid spot table)).records)
+          (still_there (changed_at spot.1 (end_of xid)))
+        ∙ all_back (changed_at spot.1 (end_of xid)) false (λ _. refl)
+
+    pub update_gone : (row : List Value)
+        → seen_rows status snap (taken_back xid id true (with_new_version xid id row spot table)).records
+          ≡ seen_rows status snap table.records
+    update_gone row =
+        let change : List Version → List Version =
+              λ versions. changed_at spot.1 (end_of xid) versions ++ [ made xid row ] in
+        ap (λ at. seen_rows status snap (taken_at xid id true at (with_new_version xid id row spot table)).records)
+          (still_there change)
+        ∙ all_back change true
+            (λ versions. ap (reopened xid) (popped_made xid row (changed_at spot.1 (end_of xid) versions)))

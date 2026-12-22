@@ -48,6 +48,7 @@ pub fn run(seed: u64, steps: usize) {
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut db = Db::new();
     let mut open: Vec<u64> = Vec::new();
+    let mut marks: Vec<(u64, u64)> = Vec::new();
     // Half of the histories fight over two rows of one table.
     let hot = seed % 2 == 0;
     println!("start\t\t{db:?}");
@@ -67,7 +68,8 @@ pub fn run(seed: u64, steps: usize) {
             4 if hot => 31,
             _ if hot && open.len() < 3 && random.below(2) == 0 => 3,
             _ if hot && random.below(4) > 0 => 16 + random.below(9),
-            _ => random.below(40),
+            _ if hot && random.below(3) > 0 => 40 + random.below(5),
+            _ => random.below(45),
         };
         if choice == 0 && tables < if hot { 1 } else { 2 } {
             let columns = 1 + random.below(2) as usize;
@@ -118,6 +120,17 @@ pub fn run(seed: u64, steps: usize) {
             let on = random.below(3) > 0;
             let answer = db.hold(xid, on);
             println!("hold {xid} {on}\t{answer:?}\t{db:?}");
+        } else if choice >= 43 {
+            let answer = db.mark(xid);
+            marks.extend(answer.map(|mark| (xid, mark)));
+            println!("mark {xid}\t{answer:?}\t{db:?}");
+        } else if choice >= 40 {
+            // Mostly a mark that was made, which can be gone by now.
+            let made: Vec<(u64, u64)> = marks.iter().filter(|it| open.contains(&it.0)).copied().collect();
+            let at = random.below(made.len() as u64 + 1) as usize;
+            let (xid, mark) = if at < made.len() { made[at] } else { (xid, random.below(4)) };
+            let answer = db.undo_to(xid, mark);
+            println!("undo_to {xid} {mark}\t{answer:?}\t{db:?}");
         } else if choice <= 30 {
             let indexes = if table < tables { db.tables[table].indexes.len() as u64 } else { 0 };
             let index = random.below(indexes + 1) as usize;

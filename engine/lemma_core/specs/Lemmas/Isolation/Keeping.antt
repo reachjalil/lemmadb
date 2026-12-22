@@ -7,13 +7,14 @@ from Rattle.lemma_mvcc.specs use Later, seen, state
 from Rattle.lemma_mvcc.specs.Lemmas.Seeing use never_changes
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
-    Rows, active_at, changed_at, did, fail, fail_with, failed, fresh_snapshot, leave, noted, scan,
-    seen_rows, settle, snapshot_for, stays, table_at, undo
+    Rows, active_at, changed_at, did, fail, failed, fresh_snapshot, leave, noted, scan,
+    seen_rows, settle, snapshot_for, stays, stop, stopped, table_at, undo,
+    with_active, with_waits, without_waiter
 from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_rows_same
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Blind, Holds, IsTable, Through, rows_later
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, IsActive, Running, all_at, all_changed, all_remove, all_set, fails_running, later_set,
-    later_through, leaves_running, notes_running, state_low, state_set
+    All, IsActive, Running, all_at, all_changed, all_remove, all_set, fail_cases, fails_running, later_set,
+    later_through, leaves_running, notes_running, same_running, state_low, state_set
 from Rattle.lemma_core.specs.Sound use committed, table_rows
 from Rattle.lemma_core.specs.Table use changed, new_table, remove_at
 from Rattle.lemma_core.types use Active, Db, Table, ops-Op as Op
@@ -34,7 +35,7 @@ who xid (mine ∷ rest) = cond (eqb mine.xid xid) (some mine) (who xid rest)
 abbrev pub view : Option Active → (table : ℕ) → Db → Option Rows
 view none _ _ = none
 view (some mine) table db =
-    cond (mine.failed || leb (length db.tables) table) none
+    cond ((mine.failed || mine.stopped) || leb (length db.tables) table) none
       (some (seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records))
 
 abbrev pub at_place : List Active → Option ℕ → Option Active
@@ -65,7 +66,7 @@ scan_is xid table db =
         → scan xid table db ≡ view mine table db
     found at none is none_there = rw (is, none_there) refl
     found at (some mine) is there =
-        by_bool (mine.failed || leb (length db.tables) table) (λ off. rw (is, there, off) refl)
+        by_bool ((mine.failed || mine.stopped) || leb (length db.tables) table) (λ off. rw (is, there, off) refl)
           λ on. rw (is, there, on, there) refl
 
     place : (at : Option ℕ)
@@ -215,15 +216,15 @@ quiet_through xid a b c one two = record {
 
 pub view_of : (mine : Active) (table : ℕ) (db : Db) (rows : Rows)
     → view (some mine) table db ≡ some rows
-    → (mine.failed ≡ false)
+    → ((mine.failed || mine.stopped) ≡ false)
       × (table < length db.tables)
       × (seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records ≡ rows)
 view_of mine table db rows is =
-    by_bool (mine.failed || leb (length db.tables) table) (λ off. absurd (cc only (rw off at is)))
+    by_bool ((mine.failed || mine.stopped) || leb (length db.tables) table) (λ off. absurd (cc only (rw off at is)))
       λ on. (grind only on, grind only on, cc only (rw on at is))
 
 view_to : (mine : Active) (table : ℕ) (db : Db) (rows : Rows)
-    → mine.failed ≡ false
+    → (mine.failed || mine.stopped) ≡ false
     → table < length db.tables
     → seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records ≡ rows
     → view (some mine) table db ≡ some rows
@@ -255,7 +256,7 @@ reads_by db after other mine is stays again same table rows here =
     let found =
       view_of mine table db rows
         (ap (λ it. view it table db) (sym is) ∙ sym (scan_is other table db) ∙ here) in
-    let next = same table found.0 found.1 in
+    let next = same table (grind only (found.0)) found.1 in
     scan_is other table after
     ∙ ap (λ it. view it table after) (stays ∙ is)
     ∙ view_to mine table after rows found.0 next.0 (
@@ -346,6 +347,34 @@ bare_quiet xid db fine locks waits log frames = record {
   commits_nothing = refl;
 }
 
+-- Only what the others don't see of a transaction changes.
+pub entry_quiet : (at : ℕ) (mine : Active) (change : Active → Active) (waits : List (ℕ × ℕ)) (db : Db)
+    → Holds db
+    → get_elem? db.active at ≡ some mine
+    → ((it : Active) → (change it).xid ≡ it.xid)
+    → (change mine).failed ≡ mine.failed
+    → (change mine).snapshot ≡ mine.snapshot
+    → ((a b : ℕ) → Through a b mine → Through a b (change mine))
+    → Quiet mine.xid db (with_active (set db.active at (change mine)) (with_waits waits db))
+entry_quiet at mine change waits db fine here keeps as_failed looks through = record {
+  kept =
+      passes mine.xid db after fine refl still omega (λ _ _. refl)
+        (λ a b _ all.
+          all_set (Through a b) db.active at (change mine) all
+            (through a b (all_at (Through a b) db.active at mine here all)))
+        λ other apart.
+          ap (who other) (set_changes db.active at mine change here)
+          ∙ who_changed other db.active at mine change keeps here λ e. apart (sym e);
+  commits_nothing = views_same db after fine.transactions still refl λ _. refl;
+}
+  where
+    after : Db
+    after = with_active (set db.active at (change mine)) (with_waits waits db)
+
+    still : Running after.status after.active
+    still =
+        same_running db.status db.active at mine (change mine) fine.transactions here (keeps mine) as_failed looks
+
 -- ---- A transaction ends or fails
 
 -- `at` is the place of a transaction that can still write.
@@ -361,10 +390,10 @@ pub fail_quiet : (at : ℕ) (mine : Active) (db : Db)
     → mine.failed ≡ false
     → Quiet mine.xid db (fail at db)
 fail_quiet at mine db fine here unfailed =
-    subst (λ found. Quiet mine.xid db (fail_with at found db)) (sym here)
+    fail_cases (Quiet mine.xid db) at mine db here stops
       (record {
         kept =
-            passes mine.xid db (fail_with at (some mine) db) fine refl transactions
+            passes mine.xid db rolled fine refl transactions
               (omega (length-set db.status mine.xid 2))
               (later_set db.status mine.xid 2 it.low (inl zero_now))
               (λ a b _ all.
@@ -374,7 +403,7 @@ fail_quiet at mine db fine here unfailed =
                 ap (who other) (set_changes db.active at mine failed here)
                 ∙ who_changed other db.active at mine failed (λ _. refl) here λ e. apart (sym e);
         commits_nothing =
-            views_same db (fail_with at (some mine) db) fine.transactions transactions refl λ xid.
+            views_same db rolled fine.transactions transactions refl λ xid.
               rw (state_set db.status mine.xid 2 xid it.low) (
                 by_bool (eqb xid mine.xid)
                   (λ e.
@@ -384,6 +413,14 @@ fail_quiet at mine db fine here unfailed =
                   λ e. rw e refl);
       })
   where
+    rolled : Db
+    rolled = undo mine.xid (with_active (set db.active at (failed mine)) db)
+
+    stops : Quiet mine.xid db (stop at mine db)
+    stops =
+        entry_quiet at mine stopped (without_waiter mine.xid db.waits) db fine here (λ _. refl) refl refl
+          λ _ _ it. it
+
     it : IsActive db.status mine
     it = all_at (IsActive db.status) db.active at mine here fine.transactions.each
 

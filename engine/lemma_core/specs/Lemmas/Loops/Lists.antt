@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use changed_at
-from Rattle.lemma_core.specs.Table use changed, insert_at, remove_at
+from Rattle.lemma_core.specs.Table use changed, remove_at
 from Rattle.lemma_core.types use Table
 from native.Nat use mod-eq_of_lt
 from native.List use
@@ -65,11 +65,6 @@ mod _ {A : Type 0} where
       go [] (suc _) = refl
       go (_ ∷ _) zero = refl
       go (x ∷ l) (suc i) = ap (λ l. x ∷ l) (go l i)
-
-  pub inserted_is : (l : List A) (i : ℕ) (x : A) → take i l ++ (x ∷ drop i l) ≡ insert_at i x l
-  inserted_is l zero x = refl
-  inserted_is [] (suc _) _ = refl
-  inserted_is (y ∷ l) (suc i) x = ap (λ l. y ∷ l) (inserted_is l i x)
 
   pub changed_set : (l : List A) (i : ℕ) (change : A → A) {x : A} → get_elem? l i ≡ some x
       → set l i (change x) ≡ changed_at i change l

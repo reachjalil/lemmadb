@@ -9,15 +9,17 @@ pub mod heap;
 pub mod ops;
 pub mod plan;
 
-use crate::lemma_index::Index;
+use crate::lemma_index::{Index, compare_bytes};
 use crate::lemma_key::encode_key;
 use crate::lemma_lock::{Held, deadlock, release_all, try_lock};
 use crate::lemma_mvcc::{ABORTED, COMMITTED, RUNNING, Snapshot, horizon, removable};
 use crate::lemma_row::{Value, check_row, copy_row, copy_value};
 use crate::lemma_wal::append_frame;
+use core::cmp::Ordering;
 use core::mem;
-use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version, state};
+use heap::{Record, Verdict, Version, find, holds_key, may_end, seen_version, state};
 use ops::{Op, decode_ops, encode_ops};
+use std::collections::BTreeMap;
 
 /// ROW EXCLUSIVE, which every write takes on its table.
 const WRITING: u8 = 3;
@@ -31,11 +33,11 @@ pub enum Outcome {
     Row(u64),
     /// Another transaction is in the way. Ask again once it has ended.
     Blocked(u64),
-    /// Waiting would never end. The transaction has been rolled back.
+    /// Waiting would never end. The transaction has been rolled back or, if it has a mark, only stopped.
     Deadlock,
-    /// PostgreSQL's "could not serialize access due to concurrent update". Rolled back.
+    /// PostgreSQL's "could not serialize access due to concurrent update". Rolled back or stopped.
     Conflict,
-    /// A unique index has the key. Rolled back.
+    /// A unique index has the key. Rolled back or stopped.
     Duplicate,
     /// No such row is visible.
     Missing,
@@ -71,7 +73,12 @@ struct Active {
     repeatable: bool,
     /// READ COMMITTED reads through `snapshot` until this is taken back.
     held: bool,
+    /// It has been rolled back.
     failed: bool,
+    /// It has a mark to go back to, so a failure only stops it.
+    marked: bool,
+    /// It failed after a mark. What it did is still there, until `undo_to` or its end.
+    stopped: bool,
     snapshot: Snapshot,
     ops: Vec<Op>,
 }
@@ -259,6 +266,31 @@ fn vacuum_table(status: &[u8], horizon: u64, table: &mut Table) -> usize {
     gone
 }
 
+/// The newest version that this transaction ended is open again.
+fn reopen(versions: &mut Vec<Version>, xid: u64) {
+    let mut left = versions.len();
+    'back: while left > 0 {
+        left -= 1;
+        if versions[left].xmax == xid {
+            versions[left].xmax = 0;
+            return;
+        }
+    }
+}
+
+/// Takes back one change of a row: the version that it added goes, and the one that it ended is open again.
+fn take_back(table: &mut Table, xid: u64, id: u64, added: bool) {
+    let Some(at) = find(&table.records, id) else {
+        return;
+    };
+    let count = table.records[at].versions.len();
+    if added && count > 0 && table.records[at].versions[count - 1].xmin == xid {
+        let version = table.records[at].versions.remove(count - 1);
+        unindex_row(&mut table.indexes, id, &version.row, &table.records[at].versions);
+    }
+    reopen(&mut table.records[at].versions, xid);
+}
+
 fn add_counts(a: usize, b: usize) -> usize {
     if a > usize::MAX - b {
         // No heap has room for this many versions. Asking for it stops the program, as `Vec` does.
@@ -320,6 +352,18 @@ fn forget_waits(waits: &mut Vec<(u64, u64)>, xid: u64) {
     }
 }
 
+/// Drops the waits of this transaction and the waits for it.
+fn forget_both(waits: &mut Vec<(u64, u64)>, xid: u64) {
+    let mut i = 0;
+    while i < waits.len() {
+        if waits[i].0 == xid || waits[i].1 == xid {
+            waits.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 impl Db {
     pub fn new() -> Db {
         let mut status = Vec::new();
@@ -361,7 +405,17 @@ impl Db {
         let mut snapshot = self.fresh_snapshot(xid);
         snapshot.next = xid;
         self.status.push(RUNNING);
-        self.active.push(Active { xid, repeatable, held: false, failed: false, snapshot, ops: Vec::new() });
+        let ops = Vec::new();
+        self.active.push(Active {
+            xid,
+            repeatable,
+            held: false,
+            failed: false,
+            marked: false,
+            stopped: false,
+            snapshot,
+            ops,
+        });
         xid
     }
 
@@ -374,7 +428,7 @@ impl Db {
         let Some(at) = active_at(&self.active, xid) else {
             return Outcome::NoTransaction;
         };
-        if self.active[at].failed {
+        if self.is_failed(at) {
             return Outcome::NoTransaction;
         }
         if self.active[at].repeatable {
@@ -397,14 +451,79 @@ impl Db {
         forget_waits(&mut self.waits, xid);
     }
 
+    /// Rolls back. With a mark it only stops, so that `undo_to` finds what came before the mark.
     fn fail(&mut self, at: usize, outcome: Outcome) -> Outcome {
         if at < self.active.len() {
             let xid = self.active[at].xid;
-            self.active[at].failed = true;
-            self.active[at].ops = Vec::new();
-            self.undo(xid);
+            if self.active[at].marked {
+                self.active[at].stopped = true;
+                forget_waits(&mut self.waits, xid);
+            } else {
+                self.active[at].failed = true;
+                self.active[at].ops = Vec::new();
+                self.undo(xid);
+            }
         }
         outcome
+    }
+
+    /// Whether every call has to be refused but the end, or `undo_to` after a mark.
+    fn is_failed(&self, at: usize) -> bool {
+        at >= self.active.len() || self.active[at].failed || self.active[at].stopped
+    }
+
+    /// Remembers this place in the transaction, for `undo_to`. The mark is how many changes there are so far.
+    /// `None` if the transaction isn't running or has failed.
+    pub fn mark(&mut self, xid: u64) -> Option<u64> {
+        let at = active_at(&self.active, xid)?;
+        if self.is_failed(at) {
+            return None;
+        }
+        self.active[at].marked = true;
+        Some(self.active[at].ops.len() as u64)
+    }
+
+    /// Takes back every change since the mark, the newest first, also after a failure. What came before stays,
+    /// and the mark can be used again. Marks that were made later no longer mean anything: forget them.
+    ///
+    /// The rows are free for others again, so whoever waits for this transaction has to ask again now, as at
+    /// its end. The lock on a table stays. Tables and indexes don't belong to a transaction, and stay too.
+    /// A snapshot of `hold` ends. `BadInput` if there is no such mark, `NoTransaction` if nothing is left.
+    pub fn undo_to(&mut self, xid: u64, mark: u64) -> Outcome {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Outcome::NoTransaction;
+        };
+        if self.active[at].failed {
+            return Outcome::NoTransaction;
+        }
+        if !self.active[at].marked || mark > self.active[at].ops.len() as u64 {
+            return Outcome::BadInput;
+        }
+        'newest: while self.active[at].ops.len() as u64 > mark {
+            let last = self.active[at].ops.len() - 1;
+            let op = self.active[at].ops.remove(last);
+            self.undo_op(xid, &op);
+        }
+        self.active[at].stopped = false;
+        self.active[at].held = false;
+        forget_both(&mut self.waits, xid);
+        Outcome::Done
+    }
+
+    fn undo_op(&mut self, xid: u64, op: &Op) {
+        match op {
+            Op::Put(table, id, _row) => {
+                if *table < self.tables.len() {
+                    take_back(&mut self.tables[*table], xid, *id, true);
+                }
+            }
+            Op::Gone(table, id) => {
+                if *table < self.tables.len() {
+                    take_back(&mut self.tables[*table], xid, *id, false);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Records the wait, or finds that it would never end.
@@ -421,7 +540,7 @@ impl Db {
         let Some(at) = active_at(&self.active, xid) else {
             return Err(Outcome::NoTransaction);
         };
-        if self.active[at].failed {
+        if self.is_failed(at) {
             return Err(Outcome::NoTransaction);
         }
         if self.active[at].held || table >= self.tables.len() {
@@ -518,7 +637,7 @@ impl Db {
 
     fn reader(&self, xid: u64, table: usize) -> Option<usize> {
         let at = active_at(&self.active, xid)?;
-        if self.active[at].failed || table >= self.tables.len() { None } else { Some(at) }
+        if self.is_failed(at) || table >= self.tables.len() { None } else { Some(at) }
     }
 
     /// Every row that the transaction sees, by id. `None` if it isn't running or there is no such table.
@@ -580,12 +699,8 @@ impl Db {
         let Some(at) = active_at(&self.active, xid) else {
             return Outcome::NoTransaction;
         };
-        if self.active[at].failed {
-            let _ended = self.active.remove(at);
-            return Outcome::RolledBack;
-        }
-        if self.active[at].ops.len() > 0 && !self.write_log(at) {
-            let _outcome = self.fail(at, Outcome::BadInput);
+        if self.is_failed(at) || (self.active[at].ops.len() > 0 && !self.write_log(at)) {
+            self.undo(xid);
             let _ended = self.active.remove(at);
             return Outcome::RolledBack;
         }
@@ -710,6 +825,8 @@ impl Db {
         let (payloads, _good) = crate::lemma_wal::recover(log);
         let mut db = Db::new();
         db.status.push(COMMITTED);
+        // The rows of each table. They only go into it once the log has ended.
+        let mut rows: Vec<BTreeMap<u64, Vec<Value>>> = Vec::new();
         'frames: for i in 0..payloads.len() {
             let Some(ops) = decode_ops(&payloads[i]) else {
                 break 'frames;
@@ -718,9 +835,10 @@ impl Db {
                 break 'frames;
             }
             'ops: for op in ops {
-                apply(&mut db.tables, op);
+                note(&mut db.tables, &mut rows, op);
             }
         }
+        finish_all(&mut db.tables, rows);
         let good = db.log.len();
         (db, good)
     }
@@ -747,11 +865,34 @@ fn fill_unique(status: &[u8], records: &[Record], columns: &[usize], tree: &mut 
     true
 }
 
+/// Sorted keys always go to the last page, which is several times faster than finding the page of each.
+/// In a sorted tree the order they come in makes no difference to the result.
 fn fill(records: &[Record], columns: &[usize], tree: &mut Index) {
+    let mut entries = index_entries(records, columns);
+    entries.sort_unstable_by(|a, b| compare_entries(a, b));
+    'each: for entry in entries {
+        let (key, id) = entry;
+        let _is_new = tree.insert(key, id);
+    }
+}
+
+/// The entries that an index on these columns has for these rows.
+fn index_entries(records: &[Record], columns: &[usize]) -> Vec<(Vec<u8>, u64)> {
+    let mut entries = Vec::with_capacity(records.len());
     for i in 0..records.len() {
         for j in 0..records[i].versions.len() {
-            let _is_new = tree.insert(key_bytes(&project(&records[i].versions[j].row, columns)), records[i].id);
+            entries.push((key_bytes(&project(&records[i].versions[j].row, columns)), records[i].id));
         }
+    }
+    entries
+}
+
+/// The order of an index. `fill` is right with any order, and only fast with this one.
+fn compare_entries(a: &(Vec<u8>, u64), b: &(Vec<u8>, u64)) -> Ordering {
+    match compare_bytes(&a.0, &b.0) {
+        0 => Ordering::Less,
+        1 => a.1.cmp(&b.1),
+        _ => Ordering::Greater,
     }
 }
 
@@ -789,50 +930,63 @@ fn can_apply(tables: &[Table], op: &Op) -> bool {
     }
 }
 
-/// Applies one operation. An index is built from the rows so far, and kept up from there.
-fn apply(tables: &mut Vec<Table>, op: Op) {
+/// Applies one operation. A row goes into its table's map, and an index stays empty for now.
+fn note(tables: &mut Vec<Table>, rows: &mut Vec<BTreeMap<u64, Vec<Value>>>, op: Op) {
     match op {
         Op::AddTable(columns) => {
             tables.push(Table { columns, next_id: 1, records: Vec::new(), indexes: Vec::new() });
+            rows.push(BTreeMap::new());
         }
         Op::AddIndex(table, unique, columns) => {
             if table < tables.len() {
-                let mut tree = Index::new();
-                fill(&tables[table].records, &columns, &mut tree);
-                tables[table].indexes.push(Keyed { columns, unique, tree });
+                tables[table].indexes.push(Keyed { columns, unique, tree: Index::new() });
             }
         }
         Op::Put(table, id, row) => {
             if table < tables.len() {
-                put_row(&mut tables[table], id, row);
+                check_row(&row);
+                let _before = rows[table].insert(id, row);
+                if tables[table].next_id <= id && id < u64::MAX {
+                    tables[table].next_id = id + 1;
+                }
             }
         }
         Op::Gone(table, id) => {
             if table < tables.len() {
-                drop_row(&mut tables[table], id);
+                let _before = rows[table].remove(&id);
             }
         }
     }
 }
 
-fn drop_row(table: &mut Table, id: u64) {
-    if let Some(at) = find(&table.records, id) {
-        let gone = table.records.remove(at);
-        for i in 0..gone.versions.len() {
-            unindex_row(&mut table.indexes, id, &gone.versions[i].row, &[]);
-        }
+/// Puts the rows that a replay found into their tables.
+fn finish_all(tables: &mut Vec<Table>, rows: Vec<BTreeMap<u64, Vec<Value>>>) {
+    let mut t = 0;
+    'tables: for found in rows {
+        finish(&mut tables[t], found);
+        t += 1;
     }
 }
 
-fn put_row(table: &mut Table, id: u64, row: Vec<Value>) {
-    check_row(&row);
-    drop_row(table, id);
-    index_row(&mut table.indexes, id, &row);
-    let at = position(&table.records, id);
-    let mut versions = Vec::new();
-    versions.push(Version { xmin: 1, xmax: 0, row });
-    if table.next_id <= id && id < u64::MAX {
-        table.next_id = id + 1;
+/// The same for one table, which then gets its indexes.
+fn finish(table: &mut Table, rows: BTreeMap<u64, Vec<Value>>) {
+    let records = records_of(rows);
+    for i in 0..table.indexes.len() {
+        let mut tree = Index::new();
+        fill(&records, &table.indexes[i].columns, &mut tree);
+        table.indexes[i].tree = tree;
     }
-    table.records.insert(at, Record { id, versions });
+    table.records = records;
+}
+
+/// One version of each row, made by transaction 1.
+fn records_of(rows: BTreeMap<u64, Vec<Value>>) -> Vec<Record> {
+    let mut records = Vec::with_capacity(rows.len());
+    'each: for pair in rows {
+        let (id, row) = pair;
+        let mut versions = Vec::new();
+        versions.push(Version { xmin: 1, xmax: 0, row });
+        records.push(Record { id, versions });
+    }
+    records
 }

@@ -19,7 +19,7 @@ is judged, and an issue first saves two people from doing the same.
 | [7](#7-passwords) | Passwords | Protocol |
 | [8](#8-for-update) | `SELECT .. FOR UPDATE` | Engine, with a theorem |
 | [9](#9-max-through-an-index) | `max(a)` without reading the table | SQL, with a theorem |
-| [10](#10-savepoints) | `SAVEPOINT` | Engine, with a theorem |
+| [10](#10-savepoints-in-sql) | `SAVEPOINT` | SQL. The engine has it |
 
 ## 1. json
 
@@ -190,25 +190,23 @@ empty table, only NULLs, and rows that the same transaction has just changed. ./
 ./check postgres pass.
 ```
 
-## 10. Savepoints
+## 10. Savepoints in SQL
 
 ```text
-Read AGENTS.md, skills/change-the-engine/SKILL.md and skills/state-a-theorem/SKILL.md. Add SAVEPOINT,
-ROLLBACK TO and RELEASE to LemmaDB, since several drivers and ORMs use them for nested transactions.
+Read AGENTS.md and engine/DESIGN.md. Add SAVEPOINT, ROLLBACK TO and RELEASE to LemmaDB's SQL, since several
+drivers and ORMs use them for nested transactions.
 
-An open transaction keeps the list of its changes, `ops` in `Active` in engine/lemma_core/src/lib.rt, until
-COMMIT writes them to the log. So a savepoint can be a length of that list, and going back to it undoes the
-changes behind it in reverse. Nobody else has seen them.
+The engine has them already, with theorems. `Db::mark` gives a number for this place in a transaction, and
+`Db::undo_to` takes back every change after it, also after an error. What is missing is in crates/lemmadb: the
+statements, the names and the session's state.
 
-What is hard: a row can be changed twice, before and after the savepoint. Ids that were given out stay given
-out. Another session that waits for a row that was changed behind the savepoint goes on as soon as ROLLBACK TO
-has run, and not only at the end of the transaction. An error behind a savepoint fails the transaction only
-until ROLLBACK TO, while today the engine rolls a transaction back when it fails, so there is nothing left to
-come back to. Names can repeat, and the last one counts.
+What is hard: an error behind a savepoint fails the transaction only until ROLLBACK TO. Tables and indexes that
+were made behind the savepoint have to go too, and those that were dropped have to come back, since the engine
+doesn't take those back. Another session that waits for a row that was changed behind the savepoint goes on as
+soon as ROLLBACK TO has run, and not only at the end of the transaction. Names can repeat, and the last one
+counts.
 
-Done means: a theorem says that going back gives the rows that the transaction saw at the savepoint, and that
-no other transaction sees a difference. A planted bug that forgets the second change of a row is caught, the
-random histories in tests/random_schedules.py use savepoints, and tests/sql/savepoints.sql has PostgreSQL's
-own answers, with 25P01 outside of a transaction and 3B001 for a name that isn't there. ./check, ./check engine,
-./check bugs lemma_core, ./check proofs and ./check postgres pass.
+Done means: the random histories in tests/random_schedules.py use savepoints, and tests/sql/savepoints.sql has
+PostgreSQL's own answers, with 25P01 outside of a transaction and 3B001 for a name that isn't there. A planted
+bug that forgets a table made behind the savepoint is caught. ./check and ./check postgres pass.
 ```

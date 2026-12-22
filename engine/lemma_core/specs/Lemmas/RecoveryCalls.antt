@@ -1,43 +1,43 @@
 -- Every call keeps the log and the tables in step.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, deadlock, tried
-from Rattle.lemma_lock.types use Held as Lock
 from Rattle.lemma_mvcc.specs use state, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    LAST, Place, Spot, WRITING, abort, active_at, and_then, begin, change_versions, changed_at, commit, commit_logged,
-    delete, delete_at_place, did, end_version, ended, fail, fail_with, failed, if_free, insert, insert_at_place, is_failed, is_held, leave, lock_table,
-    logged, made, may_target, no_version, noted, ops_at, replace, settle, snapshot_for, snapshot_of, stays, store, table_at, target, target_at, target_seen, undo, update,
-    update_at_place, vacuum, wait, waiting, with_active, with_locks, with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
+    LAST, Spot, WRITING, active_at, and_then, change_versions, changed_at, delete, delete_at_place, did,
+    end_version, ended, fail, if_free, insert, insert_at_place, is_failed, is_held, made, may_target, no_version,
+    reopened, replace, snapshot_for, snapshot_of, stays, stopped, store, table_at, target, target_at, target_seen,
+    update, update_at_place, wait, waiting, with_locks, with_new_row, with_new_version, with_waits, without_waiter,
+    writer, writer_at
 from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
     Cell, Held, Ready, State, Target, beyond, count, ends_known, ends_unseen, last, last_none, live, made_known, made_last, made_unseen, makes_it, no_row, not_held, ends_it, stands
-from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, Mirror, append_ops_is, mirror_more, mirror_same, refused_it, wrote
-from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use
-    Holds, holds_abort, holds_begin, holds_commit, holds_fail, holds_same, holds_vacuum, holds_write
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror, mirror_same
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Working, holds_abort, holds_entry, holds_fail, holds_write
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use
-    below_none, cell, found_there, length_changed, the, the_changed, versions_append, versions_changed, versions_of
+    below_none, cell, found_there, the, the_changed, versions_append, versions_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use
+    Close, Tidy, back_op, reopens, tidy_ended, tidy_made, traced_now, unmade, untouched_tidy
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use Noted, gone_noted, put_noted
+from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use popped_made
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, NoTable, Numbered, Row, after_op, alike_back, alike_changed, alike_grown, shown, width_low
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, IsActive, Running, all_at, begins_running, fails_running, first_low, leaves_running, notes_running
-from Rattle.lemma_core.specs.Ops use ops_bytes
-from Rattle.lemma_core.specs.Sound use Sound
-from Rattle.lemma_core.specs.Table use can_apply, changed, no_record, remove_at, unique_allows
+    IsActive, Running, all_at, fail_cases, fails_running, notes_running, same_running
+from Rattle.lemma_core.specs.Table use can_apply, changed, no_record, unique_allows
 from Rattle.lemma_core.types use
-    Active, BadInput, Conflict, Db, Deadlock, Duplicate, Free, Gone, NoTransaction, Outcome, Put, RolledBack, Table, TooLate, Wait, heap-Record as Record,
-    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+    Active, Db, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as
+    Verdict, heap-Version as Version, ops-Op as Op
 from RattleGenerated.Prelude use Err, Ok, Result
-from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, get_or, length, set, set-get_or
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -76,7 +76,13 @@ active_is xid (mine ∷ rest) at is = by_bool (eqb mine.xid xid)
 pub on_there : (at xid : ℕ) (db : Db) → active_at xid db.active ≡ some at → is_failed at db ≡ false → At at xid db.active
 on_there at xid db is on =
     let it = active_is xid db.active at is in
-    record { mine = it.0; here = it.1; same = it.2; on = rw it.1 at on }
+    record { mine = it.0; here = it.1; same = it.2; on = let running = rw it.1 at on in grind only running }
+
+-- What a change did to the cells, and that it can be taken back
+pub record Turned (s : State) (x : ℕ) (op : Op) (t id : ℕ) (old new : (t id : ℕ) → List Version) : Type 0 where
+  pub elsewhere : (i j : ℕ) → (eqb t i && eqb id j) ≡ false → (new i j ≡ old i j) × ((ws : List Version) → back_op x op i j ws ≡ ws)
+  pub held : Held s x (new t id)
+  pub undoes : Close s (back_op x op t id (new t id)) (old t id)
 
 -- ---- `old` is the log before the call. INSERT, UPDATE and DELETE leave it alone.
 
@@ -93,7 +99,12 @@ mod _ (old : List ℕ) where
   -- ---- Failing and waiting
 
   fail_story : (at xid : ℕ) (db : Db) → At at xid db.active → Story db → Story (fail at db)
-  fail_story at xid db it story = subst (λ found. Story (fail_with at found db)) (sym it.here) (record {
+  fail_story at xid db it story = fail_cases Story at it.mine db it.here (record {
+    running = same_running db.status db.active at it.mine (stopped it.mine) story.running it.here refl refl refl;
+    holds = holds_entry at it.mine (stopped it.mine) db it.here (λ was. was) (λ was. was) story.holds;
+    mirror = story.mirror;
+    same_log = story.same_log;
+  }) (record {
     running = fails_running db.status db.active at it.mine story.running it.here it.on;
     holds = holds_fail db.status db.active at it.mine story.running it.here db.tables story.holds;
     mirror = mirror_same db.tables db.tables db.status (set db.status it.mine.xid 2) db.log db.frames
@@ -153,19 +164,10 @@ mod _ (old : List ℕ) where
   itself n = grind
 
   mod _ (xid table at : ℕ) (db : Db) (w : Writing xid table at db) (change : Table → Table) (op : Op) (id : ℕ) (vs : List Version)
-      (columns : (it : Table) → (change it).columns ≡ it.columns)
-      (next : (the db.tables table).next_id ≤ (change (the db.tables table)).next_id)
-      (numbered : Numbered (change (the db.tables table)))
       (rows : (j : ℕ) → versions_of j (change (the db.tables table)).records ≡ cond (eqb id j) vs (cell db.tables table j))
-      (elsewhere : (i j : ℕ) → (eqb table i && eqb id j) ≡ false → (old : Row) → after_op op i j old ≡ old)
-      (it_is : Cell (state db.status) vs × Held (state db.status) xid vs)
-      (known : count (beyond (length db.status)) vs ≡ 0)
-      (leaves : (old : Row) → after_op op table id old ≡ last (stands (state db.status) xid) vs)
-      (unseen : last (live (state db.status)) vs ≡ last (live (state db.status)) (cell db.tables table id))
-      (low_id : id < (change (the db.tables table)).next_id)
-      (nobody : (y : ℕ) → state db.status y ≡ 0 → xid ≢ y → Held (state db.status) y (cell db.tables table id)
-        → id < (the db.tables table).next_id → ⊥)
-      (can : can_apply db.tables op ≡ true) (noted_op : Noted op) (no_table : NoTable op) where
+      (stays : (i j : ℕ) → (eqb table i && eqb id j) ≡ false → (ws : List Version) → back_op xid op i j ws ≡ ws)
+      (holds_it : Held (state db.status) xid vs)
+      (undoes : Close (state db.status) (back_op xid op table id vs) (cell db.tables table id)) where
 
     after_it : (i : ℕ) → the (changed table change db.tables) i ≡ cond (eqb table i) (change (the db.tables i)) (the db.tables i)
     after_it i = the_changed table i change db.tables w.low
@@ -179,8 +181,27 @@ mod _ (old : List ℕ) where
           rw is (subst (λ n. versions_of j (change (the db.tables n)).records ≡ cell db.tables n j) same (rows j ∙ rw other refl)))
         (λ isnt'. rw isnt' refl)
 
-    pub row_story : Story (did at table change op db)
-    row_story =
+    row_turn : Turned (state db.status) xid op table id (cell db.tables) (cell (changed table change db.tables))
+    row_turn = record {
+      elsewhere = λ i j isnt. (other_it_is i j isnt, stays i j isnt);
+      held = subst (Held (state db.status) xid) (sym here_it_is) holds_it;
+      undoes = subst (λ vs. Close (state db.status) (back_op xid op table id vs) (cell db.tables table id)) (sym here_it_is) undoes;
+    }
+
+    row_story : (columns : (it : Table) → (change it).columns ≡ it.columns)
+        → (next : (the db.tables table).next_id ≤ (change (the db.tables table)).next_id)
+        → (numbered : Numbered (change (the db.tables table)))
+        → (elsewhere : (i j : ℕ) → (eqb table i && eqb id j) ≡ false → (old : Row) → after_op op i j old ≡ old)
+        → (it_is : Cell (state db.status) vs)
+        → (tidy : Tidy (state db.status) xid vs)
+        → (known : count (beyond (length db.status)) vs ≡ 0)
+        → (leaves : (old : Row) → after_op op table id old ≡ last (stands (state db.status) xid) vs)
+        → (unseen : last (live (state db.status)) vs ≡ last (live (state db.status)) (cell db.tables table id))
+        → (low_id : id < (change (the db.tables table)).next_id)
+        → (nobody : (y : ℕ) → state db.status y ≡ 0 → xid ≢ y → Held (state db.status) y (cell db.tables table id)
+          → id < (the db.tables table).next_id → ⊥)
+        → can_apply db.tables op ≡ true → Noted op → NoTable op → Story (did at table change op db)
+    row_story columns next numbered elsewhere it_is tidy known leaves unseen low_id nobody can noted_op no_table =
         let story = w.story in
         let mine = w.it.mine in
         let tables' = changed table change db.tables in
@@ -196,8 +217,10 @@ mod _ (old : List ℕ) where
               (by_table (λ _ it. Numbered it) numbered story.holds.numbers)
               (alike_grown db.tables tables' (alike_back tables' db.tables alike))
               (by_table (λ i it. (the db.tables i).next_id ≤ it.next_id) next (λ _. omega))
-              (λ i j isnt. (other_it_is i j isnt, elsewhere i j isnt))
-              (now (λ vs. Cell (state db.status) vs × Held (state db.status) mine.xid vs) (rw w.it.same it_is))
+              (λ i j isnt. (other_it_is i j isnt, elsewhere i j isnt, λ ws. rw w.it.same (stays i j isnt ws)))
+              (now (λ vs. Cell (state db.status) vs × Held (state db.status) mine.xid vs) (rw w.it.same (it_is, holds_it)))
+              (now (λ vs. Tidy (state db.status) mine.xid vs) (rw w.it.same tidy))
+              (now (λ vs. Close (state db.status) (back_op mine.xid op table id vs) (cell db.tables table id)) (rw w.it.same undoes))
               (now (λ vs. count (beyond (length db.status)) vs ≡ 0) known)
               (λ old. now (λ vs. after_op op table id old ≡ last (stands (state db.status) mine.xid) vs) (rw w.it.same (leaves old)))
               (rw (after_it table, itself table) low_id)
@@ -225,6 +248,32 @@ mod _ (old : List ℕ) where
       → eqb (length row) (the tables table).columns ≡ true → 0 < id → id < LAST → can_apply tables (Put table id row) ≡ true
   put_can tables table id row low same real small = rw (width_low tables table low) (grind only (same, real, small))
 
+  mod _ (xid table at : ℕ) (row : List Value) (db : Db) (w : Writing xid table at db) where
+    new_id : ℕ
+    new_id = (the db.tables table).next_id
+
+    new_rows : (j : ℕ) → versions_of j (with_new_row xid row (the db.tables table)).records
+        ≡ cond (eqb (the db.tables table).next_id j) [ made xid row ] (cell db.tables table j)
+    new_rows j = versions_append j (record { id = (the db.tables table).next_id; versions = [ made xid row ] }) (the db.tables table).records
+        (w.good table).fresh
+
+    new_is : Cell (state db.status) [ made xid row ] × Held (state db.status) xid [ made xid row ]
+    new_is = makes_it (state db.status) xid (running_now xid table at db w).0 w.story.running.first row [] (no_row (state db.status) xid)
+
+    new_undoes : Close (state db.status)
+        (back_op xid (Put table (the db.tables table).next_id row) table (the db.tables table).next_id [ made xid row ])
+        (cell db.tables table (the db.tables table).next_id)
+    new_undoes =
+        let s = state db.status in
+        let id = (the db.tables table).next_id in
+        rw (itself table, itself id) (subst (λ ws. Close s ws (cell db.tables table id)) (sym (ap (reopened xid) (popped_made xid row [])))
+          (subst (Close s []) (sym (below_none id (the db.tables table).records (w.good table).fresh)) tt))
+
+    pub store_turn : Turned (state db.status) xid (Put table (the db.tables table).next_id row) table (the db.tables table).next_id
+        (cell db.tables) (cell (changed table (with_new_row xid row) db.tables))
+    store_turn = row_turn xid table at db w (with_new_row xid row) (Put table (the db.tables table).next_id row) (the db.tables table).next_id
+        [ made xid row ] new_rows (λ i j isnt ws. rw isnt refl) new_is.1 new_undoes
+
   store_story : (xid table at : ℕ) (row : List Value) (db : Db) → AreValues row → table < 2 ^ 64 → Writing xid table at db
       → eqb (length row) (the db.tables table).columns ≡ true → eqb (the db.tables table).next_id LAST ≡ false
       → Story (store at xid table row db).0
@@ -235,14 +284,14 @@ mod _ (old : List ℕ) where
       let now = running_now xid table at db w in
       let zeroth = w.story.running.first in
       let was = w.story.holds.numbers table in
-      let new = λ (j : ℕ). versions_append j (record { id = id; versions = [ made xid row ] }) it.records (w.good table).fresh in
       let small : id < LAST = grind only (was.1, room) in
       let absent : cell db.tables table id ≡ [] = below_none id it.records (w.good table).fresh in
       row_story xid table at db w (with_new_row xid row) (Put table id row) id [ made xid row ]
+        (new_rows xid table at row db w) (λ i j isnt ws. rw isnt refl) (new_is xid table at row db w).1 (new_undoes xid table at row db w)
         (λ _. refl) omega
-        (omega, omega only small, new 0 ∙ (let isnt : eqb id 0 ≡ false = grind only was.0 in rw isnt was.2))
-        new (λ i j isnt old. rw isnt refl)
-        (makes_it s xid now.0 zeroth row [] (no_row s xid))
+        (omega, omega only small, new_rows xid table at row db w 0 ∙ (let isnt : eqb id 0 ≡ false = grind only was.0 in rw isnt was.2))
+        (λ i j isnt old. rw isnt refl) (new_is xid table at row db w).0
+        (tidy_made s xid row [] now.0 zeroth refl (untouched_tidy s xid [] refl))
         (made_known s xid now.0 (length db.status) row [] now.1 (omega only now.1) refl)
         (λ old. rw (itself table, itself id) (sym (made_last s xid now.0 zeroth row [])))
         (made_unseen s xid now.0 row [] ∙ sym (ap (last (live s)) absent))
@@ -372,6 +421,17 @@ mod _ (old : List ℕ) where
     unseen : last (live s) vs ≡ last (live s) (cell db.tables table id)
     unseen = ends_unseen s xid now.0 (cell db.tables table id) spot.1 aim.version aim.there aim.free (w.story.holds.cells table id)
 
+    tidy : Tidy s xid (cell db.tables table id)
+    tidy =
+        let mine = w.it.mine in
+        let work = all_at (Working db.tables s) db.active at mine w.it.here w.story.holds.working w.it.on table id in
+        subst (λ x. Tidy s x (cell db.tables table id)) w.it.same
+          (traced_now s mine.xid mine.ops table id it.next_id (cell db.tables table id) work).tidy
+
+    still : Tidy s xid vs
+    still = tidy_ended s xid now.0 w.story.running.first (cell db.tables table id) spot.1 aim.version aim.there aim.free
+        (w.story.holds.cells table id) tidy ready.gone
+
     low_id : id < it.next_id
     low_id = below_at it.next_id id spot.0 (ids it.records) (w.good table).fresh (find_gives id (ids it.records) spot.0 aim.place)
 
@@ -383,18 +443,43 @@ mod _ (old : List ℕ) where
     nobody y still differ held _ =
         not_held s xid now.0 (cell db.tables table id) spot.1 aim.version aim.there aim.free (w.story.holds.cells table id) y still differ held
 
+    rows_after : (change : List Version → List Version) (j : ℕ) → versions_of j (change_versions spot.0 change it).records
+        ≡ cond (eqb id j) (change (cell db.tables table id)) (cell db.tables table j)
+    rows_after change j = versions_changed id spot.0 j change it.records aim.place
+
+    mod _ (row : List Value) where
+      put_is : Cell s (vs ++ [ made xid row ]) × Held s xid (vs ++ [ made xid row ])
+      put_is = makes_it s xid now.0 w.story.running.first row vs ready
+
+      put_undoes : Close s (back_op xid (Put table id row) table id (vs ++ [ made xid row ])) (cell db.tables table id)
+      put_undoes = rw (itself table, itself id) (unmade s xid now.0 w.story.running.first (cell db.tables table id) spot.1 aim.version
+          aim.there aim.free (w.story.holds.cells table id) tidy row)
+
+      pub update_turn : Turned s xid (Put table id row) table id (cell db.tables) (cell (changed table (with_new_version xid id row spot) db.tables))
+      update_turn = row_turn xid table at db w (with_new_version xid id row spot) (Put table id row) id (vs ++ [ made xid row ])
+          (rows_after (λ vs. changed_at spot.1 (ended xid) vs ++ [ made xid row ])) (λ i j isnt ws. rw isnt refl) put_is.1 put_undoes
+
+    gone_undoes : Close s (back_op xid (Gone table id) table id vs) (cell db.tables table id)
+    gone_undoes = rw (itself table, itself id) (reopens s xid now.0 w.story.running.first (cell db.tables table id) spot.1 aim.version aim.there
+        aim.free (w.story.holds.cells table id) tidy)
+
+    pub delete_turn : Turned s xid (Gone table id) table id (cell db.tables) (cell (changed table (end_version xid spot) db.tables))
+    delete_turn = row_turn xid table at db w (end_version xid spot) (Gone table id) id vs (rows_after (changed_at spot.1 (ended xid)))
+        (λ i j isnt ws. rw isnt refl) ready.held gone_undoes
+
     pub update_there : (row : List Value) → AreValues row → table < 2 ^ 64 → eqb (length row) it.columns ≡ true
         → Story (did at table (with_new_version xid id row spot) (Put table id row) db)
     update_there row values fits same_width =
         let was = w.story.holds.numbers table in
         let zeroth = w.story.running.first in
-        let rows = λ (j : ℕ). versions_changed id spot.0 j (λ vs. changed_at spot.1 (ended xid) vs ++ [ made xid row ]) it.records aim.place in
+        let rows = rows_after (λ vs. changed_at spot.1 (ended xid) vs ++ [ made xid row ]) in
         let small : id < LAST = omega only (low_id, was.1) in
         row_story xid table at db w (with_new_version xid id row spot) (Put table id row) id (vs ++ [ made xid row ])
+          rows (λ i j isnt ws. rw isnt refl) (put_is row).1 (put_undoes row)
           (λ _. refl) omega
           (was.0, was.1, rows 0 ∙ (let isnt : eqb id 0 ≡ false = grind only real_id in rw isnt was.2))
-          rows (λ i j isnt old. rw isnt refl)
-          (makes_it s xid now.0 zeroth row vs ready)
+          (λ i j isnt old. rw isnt refl) (put_is row).0
+          (tidy_made s xid row vs now.0 zeroth ready.gone still)
           (made_known s xid now.0 (length db.status) row vs now.1 (omega only now.1) known)
           (λ old. rw (itself table, itself id) (sym (made_last s xid now.0 zeroth row vs)))
           (made_unseen s xid now.0 row vs ∙ unseen)
@@ -405,12 +490,12 @@ mod _ (old : List ℕ) where
     pub delete_there : table < 2 ^ 64 → Story (did at table (end_version xid spot) (Gone table id) db)
     delete_there fits =
         let was = w.story.holds.numbers table in
-        let rows = λ (j : ℕ). versions_changed id spot.0 j (changed_at spot.1 (ended xid)) it.records aim.place in
+        let rows = rows_after (changed_at spot.1 (ended xid)) in
         row_story xid table at db w (end_version xid spot) (Gone table id) id vs
+          rows (λ i j isnt ws. rw isnt refl) ready.held gone_undoes
           (λ _. refl) omega
           (was.0, was.1, rows 0 ∙ (let isnt : eqb id 0 ≡ false = grind only real_id in rw isnt was.2))
-          rows (λ i j isnt old. rw isnt refl)
-          (ready.cell, ready.held) known
+          (λ i j isnt old. rw isnt refl) ready.cell still known
           (λ old. rw (itself table, itself id) (sym (last_none (stands s xid) vs ready.gone)))
           unseen low_id nobody
           (rw (width_low db.tables table w.low) refl)

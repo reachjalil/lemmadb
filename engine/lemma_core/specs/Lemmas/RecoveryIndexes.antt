@@ -53,7 +53,7 @@ fill_versions_has columns key id j (v ∷ rest) tree =
     fill_versions_has columns key id j rest (put (key_of columns v.row, id) tree)
     ∙ grind only (put_has (key_of columns v.row, id) (key, j) tree, same_entry key (key_of columns v.row) j id)
 
-fill_has : (columns key : List ℕ) (j : ℕ) (records : List Record) (tree : Tree) → Ascending (ids records)
+pub fill_has : (columns key : List ℕ) (j : ℕ) (records : List Record) (tree : Tree) → Ascending (ids records)
     → has (key, j) (fill records columns tree) ≡ (has (key, j) tree || any_with_key columns key (versions_of j records))
 fill_has columns key j [] tree _ = grind only
 fill_has columns key j (it ∷ rest) tree rises =

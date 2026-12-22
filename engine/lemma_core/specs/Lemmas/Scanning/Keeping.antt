@@ -5,28 +5,31 @@ from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Spot, change_versions, changed_at, end_version, ended, made, with_new_row, with_new_version
+    Spot, before, change_versions, changed_at, end_version, ended, ended_in, last_made, made, popped, reopened,
+    taken_at, taken_back, unindex_made, with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use
-    RowIn, RowsIn, cleaned_here, cleaned_other, cleaned_sorted, covered_of_rows, row_join, row_new,
-    row_put, rows_of_covered, sorted_gone, sorted_put
+    RowIn, RowsIn, cleaned_here, cleaned_other, cleaned_sorted, covered_of_rows, row_cut_left, row_cut_other,
+    row_join, row_new, row_put, rows_of_covered, sorted_cut, sorted_gone, sorted_put
 from Rattle.lemma_core.specs.Lemmas.Scanning.Rising use
     below_end, below_more, ids_changed, ids_insert, ids_remove, insert_below, insert_rises,
-    remove_absent, remove_below, remove_rises, rises_end, rows_changed, rows_insert, rows_join,
+    remove_absent, remove_below, remove_rises, rises_end, row_changed, rows_changed, rows_insert, rows_join,
     rows_kept, rows_remove
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
     Covered, RecordsIn, Tree, VersionsIn, add_row, alone, drop_at, drop_row, index_row, insert_at,
-    new_table, no_record, put_row, raised, remove_at, unindex_all, vacuum_record, vacuum_records,
+    new_table, no_record, put_row, raised, remove_at, unindex_all, unindex_row, vacuum_record, vacuum_records,
     with_index, with_rows
 from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_elem?, get_or, length
-from std.Bool use Bool
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], map-append, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use Option, none, some
-from std.Path use refl, subst, sym, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
 
 -- ---- Changes that keep a table sound
 
@@ -137,6 +140,90 @@ index_sound columns unique tree table sound sorted covered = record {
         → Covered table.records (indexes ++ [ new ])
     also [] _ = (covered, tt)
     also (_ ∷ rest) all = (all.0, also rest all.1)
+
+-- ---- `undo_to` takes a change back
+
+mod _ (xid id : ℕ) where
+  popped_row : (versions : List Version) (indexes : List Keyed) → RowIn id versions indexes
+      → RowIn id (popped xid versions) indexes
+  popped_row _ [] _ = tt
+  popped_row versions (keyed ∷ rest) covered = (one versions covered.0, popped_row versions rest covered.1)
+    where
+      one : (versions : List Version) → VersionsIn keyed.columns keyed.tree id versions
+          → VersionsIn keyed.columns keyed.tree id (popped xid versions)
+      one [] _ = tt
+      one (v ∷ []) covered = by_bool (eqb v.xmin xid) (λ is. rw is tt) λ isnt. rw isnt covered
+      one (_ ∷ (next ∷ rest)) covered = (covered.0, one (next ∷ rest) covered.1)
+
+  -- An open version has the row that it had.
+  reopened_row : (versions : List Version) (indexes : List Keyed) → RowIn id versions indexes
+      → RowIn id (reopened xid versions) indexes
+  reopened_row _ [] _ = tt
+  reopened_row versions (keyed ∷ rest) covered = (one versions covered.0, reopened_row versions rest covered.1)
+    where
+      one : (versions : List Version) → VersionsIn keyed.columns keyed.tree id versions
+          → VersionsIn keyed.columns keyed.tree id (reopened xid versions)
+      one [] _ = tt
+      one (v ∷ rest) covered = by_bool (ended_in xid rest)
+          (λ is. rw is (covered.0, one rest covered.1))
+          λ isnt. rw isnt (by_bool (eqb v.xmax xid) (λ is. rw is covered) λ other. rw other covered)
+
+  -- The entries of the version that goes, if one goes
+  abbrev left_in : Bool → List Version → List Keyed → List Keyed
+  left_in added versions =
+      unindex_made id (cond added (last_made xid versions) none) (popped xid versions)
+
+  taken_row : (added : Bool) (versions : List Version) (indexes : List Keyed) → RowIn id versions indexes
+      → RowIn id (before xid added versions) (left_in added versions indexes)
+  taken_row false versions indexes covered = reopened_row versions indexes covered
+  taken_row true versions indexes covered = go (last_made xid versions)
+    where
+      left : RowIn id (popped xid versions) indexes
+      left = popped_row versions indexes covered
+
+      go : (gone : Option Version) → RowIn id (before xid true versions)
+          (unindex_made id gone (popped xid versions) indexes)
+      go none = reopened_row (popped xid versions) indexes left
+      go (some gone) = reopened_row (popped xid versions) (unindex_row id gone.row (popped xid versions) indexes)
+          (row_cut_left id (popped xid versions) gone.row indexes left)
+
+  left_sorted : (gone : Option Version) (left : List Version) (indexes : List Keyed) → AllSorted indexes
+      → AllSorted (unindex_made id gone left indexes)
+  left_sorted none _ _ sorted = sorted
+  left_sorted (some gone) left indexes sorted = sorted_cut id gone.row left indexes sorted
+
+  others_left : (gone : Option Version) (left : List Version) (indexes : List Keyed) (other : ℕ)
+      (its : List Version) → other ≢ id → RowIn other its indexes → RowIn other its (unindex_made id gone left indexes)
+  others_left none _ _ _ _ _ covered = covered
+  others_left (some gone) left indexes other its differs covered =
+      row_cut_other other id its left gone.row indexes differs covered
+
+  pub taken_sound : (added : Bool) (table : Table) → Sound table → Sound (taken_back xid id added table)
+  taken_sound added table sound = go (find id (ids table.records)) refl
+    where
+      go : (at : Option ℕ) → find id (ids table.records) ≡ at → Sound (taken_at xid id added at table)
+      go none _ = sound
+      go (some place) is =
+          let there = find_gives id (ids table.records) place is in
+          let versions = (get_or table.records place no_record).versions in
+          let gone = cond added (last_made xid versions) none in
+          let after = left_in added versions table.indexes in
+          let names = ids_changed place (before xid added) table.records in
+          let records = (change_versions place (before xid added) table).records in
+          record {
+            ascending = subst Ascending (sym names) sound.ascending;
+            fresh = subst (AllBelow table.next_id) (sym names) sound.fresh;
+            sorted = left_sorted gone (popped xid versions) table.indexes sound.sorted;
+            covered = covered_of_rows records after (
+                row_changed table.indexes after id
+                  (others_left gone (popped xid versions) table.indexes)
+                  place (before xid added) table.records sound.ascending there
+                  (λ it here covered.
+                    subst (λ its. RowIn id (before xid added it.versions) (left_in added its table.indexes))
+                      (ap (λ (it : Record). it.versions) (sym (at_or table.records place no_record here)))
+                      (taken_row added it.versions table.indexes covered))
+                  (rows_of_covered table.records table.indexes sound.covered));
+          }
 
 -- ---- Recovery
 

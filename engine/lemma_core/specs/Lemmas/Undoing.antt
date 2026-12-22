@@ -1,0 +1,575 @@
+-- What `undo_to` does to the rows that anyone sees, and to the log.
+--
+-- 1. Nobody else notices it: `others_unmoved`, `gets_unmoved`.
+-- 2. COMMIT then logs the changes before the mark and no others: `commits_first`.
+-- 3. After one more INSERT, UPDATE or DELETE it gives everyone, the transaction too, the rows at the mark:
+--    `insert_undone`, `update_undone`, `delete_undone`.
+--
+-- 1 and 2 are for any number of changes, in every database. 3 is about one change, in a database that calls can
+-- reach. `undo_to` is one of those calls (`Reach`), so what is proved of isolation, recovery and indexes holds after
+-- it too.
+pub mod Steps
+pub mod Versions
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use seen, state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+use Rattle.lemma_core.specs.Engine
+from Rattle.lemma_core.specs.Engine use
+    LAST, Spot, active_at, append_ops, apart_from, back_to, changed_at, commit, commit_logged, delete, delete_at_place,
+    did, end_version, ended_in, fail, get, insert, insert_at_place, is_failed, logged, marking, noted, opened, ops_at,
+    replace, resumed, row_with, running, scan, seen_rows, snapshot_for, snapshot_of, stays, stop, stopped, store,
+    table_at, taken_back, undo_op, undo_ops, undo_to, undo_with, update, with_active, update_at_place, with_new_row,
+    with_new_version, without_waiter
+from Rattle.lemma_core.specs.Heap use find, ids, may_end
+from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_by
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use get_or_is, scan_is, set_changes, view, who, who_at, who_changed
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use reach_holds
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Holds, IsRow, IsTable, free_means
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use fail_stops
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_set
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, active_there, all_at, running_set, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use taken_sound
+from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound, table_changes
+from Rattle.lemma_core.specs.Lemmas.Undoing.Steps use If_done, if_free_then, locked, target_then, writer_then
+from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use
+    delete_gone, insert_gone, length_changed, length_undone, lone, opened_same, rows_twice, rows_undone, update_gone
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use AllSound, Fits, Mark, Reach, Sound, called
+from Rattle.lemma_core.specs.Table use changed, new_table, unique_allows
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, Free, Gone, NoTransaction, Outcome, Put, Row, Table,
+    heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop_left, drop_of_length-le, get_elem?, get_or, length, length-append, length-take_of_le, set, set-set,
+    take, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Nobody else notices.
+
+-- A snapshot of another transaction, while this one hasn't committed
+unseen_by : (status : List ℕ) (snap : Snapshot) (xid : ℕ) → state status xid ≢ 1 → xid ≢ snap.own
+    → seen status snap xid ≡ false
+unseen_by status snap xid open_ other = grind only (open_, other)
+
+own_of : (mine : Active) (db : Db) → (snapshot_for (some mine) db).own ≡ mine.xid
+own_of mine db = by_bool (stays mine) (λ is. rw is refl) λ isnt. rw isnt refl
+
+-- Two databases give a transaction the same rows, if they agree on what it looks at.
+pub same_view : (its again : Active) (table : ℕ) (db after : Db)
+    → again.failed || again.stopped ≡ its.failed || its.stopped
+    → snapshot_for (some again) after ≡ snapshot_for (some its) db
+    → length after.tables ≡ length db.tables
+    → (its.failed || its.stopped ≡ false
+      → seen_rows after.status (snapshot_for (some its) db) (table_at table after).records
+        ≡ seen_rows db.status (snapshot_for (some its) db) (table_at table db).records)
+    → view (some again) table after ≡ view (some its) table db
+same_view its again table db after flags snaps long rows =
+    by_bool (its.failed || its.stopped) (λ off. rw (flags, off) refl)
+      λ on. rw (flags, on, long) (ap (cond (leb (length db.tables) table) none)
+        (ap some (ap (λ snap. seen_rows after.status snap (table_at table after).records) snaps ∙ rows on)))
+
+pub others_unmoved : (xid mark other table : ℕ) (db : Db) → other ≢ xid → state db.status xid ≢ 1
+    → scan other table (undo_to xid mark db).0 ≡ scan other table db
+others_unmoved xid mark other table db apart open_ =
+    undo_cases (λ after. scan other table after ≡ scan other table db) xid mark db refl λ at mine here own _.
+      let after : Db = back_to at mark mine db in
+      let others : who other after.active ≡ who other db.active =
+            ap (who other) (set_changes db.active at mine (resumed mark) here)
+            ∙ who_changed other db.active at mine (resumed mark) (λ _. refl) here λ e. apart (sym (sym own ∙ e)) in
+      scan_is other table after ∙ ap (λ found. view found table after) others
+      ∙ found at mine here own (who other db.active) refl ∙ sym (scan_is other table db)
+  where
+    found : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.xid ≡ xid
+        → (its : Option Active) → who other db.active ≡ its
+        → view its table (back_to at mark mine db) ≡ view its table db
+    found _ _ _ _ none _ = refl
+    found at mine here own (some its) is =
+        let (_, _, named) = who_at other db.active its is in
+        let after : Db = back_to at mark mine db in
+        let snaps : snapshot_for (some its) after ≡ snapshot_for (some its) db =
+              ap (λ xids. cond (stays its)
+                  (record { own = its.xid; next = its.snapshot.next; running = its.snapshot.running })
+                  (record { own = its.xid; next = length db.status; running = xids }))
+                (running_set db.active at mine (resumed mark mine) here refl refl) in
+        same_view its its table db after refl snaps (length_undone mine.xid (drop mark mine.ops) db.tables) λ _.
+          rows_undone db.status (snapshot_for (some its) db) mine.xid
+            (unseen_by db.status (snapshot_for (some its) db) mine.xid (rw own open_)
+              λ e. apart (sym (sym own ∙ e ∙ own_of its db ∙ named)))
+            (drop mark mine.ops) table db.tables
+
+pub gets_unmoved : (xid mark other table id : ℕ) (db : Db) → other ≢ xid → state db.status xid ≢ 1
+    → get other table id (undo_to xid mark db).0 ≡ get other table id db
+gets_unmoved xid mark other table id db apart open_ =
+    ap (λ rows. elim rows [ none ↦ none | some rows ↦ row_with id rows ])
+      (others_unmoved xid mark other table db apart open_)
+
+-- ---- What it gives, if there is something to go back to
+
+active_set : (other at : ℕ) (active : List Active) (mine its : Active) → get_elem? active at ≡ some mine
+    → its.xid ≡ mine.xid → active_at other (set active at its) ≡ active_at other active
+active_set _ _ [] _ _ is _ = absurd cc
+active_set other zero (first ∷ rest) mine its is same =
+    let here : first ≡ mine = cc only is in
+    ap (λ n. cond (eqb n other) (some 0) (elim (active_at other rest) [ none ↦ none | some i ↦ some (suc i) ]))
+      (same ∙ ap (λ (it : Active). it.xid) (sym here))
+active_set other (suc at) (first ∷ rest) mine its is same =
+    ap (λ found. cond (eqb first.xid other) (some 0) (elim found [ none ↦ none | some i ↦ some (suc i) ]))
+      (active_set other at rest mine its is same)
+
+-- `mine` is running, or it stopped after a mark, and `mark` is a place in what it did.
+pub record Marked (xid mark at : ℕ) (mine : Active) (db : Db) : Type 0 where
+  pub place : active_at xid db.active ≡ some at
+  pub here : get_elem? db.active at ≡ some mine
+  pub runs : mine.failed ≡ false
+  pub marked : mine.marked ≡ true
+  pub fits : mark ≤ length mine.ops
+
+pub undone : (xid mark at : ℕ) (mine : Active) (db : Db) → Marked xid mark at mine db
+    → undo_to xid mark db ≡ (back_to at mark mine db, Done)
+undone xid mark at mine db is =
+    let goes : Db × Outcome = (back_to at mark mine db, Done) in
+    let allowed : not mine.marked || ltb (length mine.ops) mark ≡ false = grind only (is.marked, is.fits) in
+    rw is.place (ap (λ it. undo_with at mark it db) is.here
+      ∙ ap (λ b. cond b (db, NoTransaction)
+          (cond (not mine.marked || ltb (length mine.ops) mark) (db, BadInput) goes)) is.runs
+      ∙ ap (λ b. cond b (db, BadInput) goes) allowed)
+
+mod _ (xid mark at : ℕ) (mine : Active) (db : Db) (is : Marked xid mark at mine db) where
+  low : at < length db.active
+  low = at_fits db.active at is.here
+
+  again : Marked xid mark at (resumed mark mine) (back_to at mark mine db)
+  again = record {
+    place = active_set xid at db.active mine (resumed mark mine) is.here refl ∙ is.place;
+    here = at_set db.active at (resumed mark mine) low;
+    runs = is.runs;
+    marked = is.marked;
+    fits = omega (length-take_of_le mark mine.ops is.fits);
+  }
+
+  -- The mark can be used again, and that changes nothing more.
+  pub undone_twice : undo_to xid mark (undo_to xid mark db).0 ≡ undo_to xid mark db
+  undone_twice =
+      let after : Db = back_to at mark mine db in
+      let short : length (take mark mine.ops) ≤ mark = omega (length-take_of_le mark mine.ops is.fits) in
+      let nothing : drop mark (take mark mine.ops) ≡ [] = drop_of_length-le (take mark mine.ops) short in
+      let same : take mark (take mark mine.ops) ≡ take mark mine.ops = take_of_length-le (take mark mine.ops) short in
+      ap (λ (it : Db × Outcome). undo_to xid mark it.0) (undone xid mark at mine db is)
+      ∙ undone xid mark at (resumed mark mine) after again
+      ∙ (λ j. (record {
+          tables = undo_ops mine.xid (nothing j) after.tables; status = db.status;
+          active = set after.active at (record {
+            xid = mine.xid; repeatable = mine.repeatable; held = false; failed = mine.failed; marked = mine.marked;
+            stopped = false; snapshot = mine.snapshot; ops = same j
+          });
+          locks = db.locks; waits = apart_twice mine.xid db.waits j; log = db.log; frames = db.frames
+        }, Done))
+      ∙ ap (λ active. (record {
+          tables = after.tables; status = db.status; active = active; locks = db.locks; waits = after.waits;
+          log = db.log; frames = db.frames
+        }, Done)) (set-set db.active at (resumed mark mine) (resumed mark mine))
+      ∙ sym (undone xid mark at mine db is)
+    where
+      apart_twice : (xid : ℕ) (waits : List (ℕ × ℕ)) → apart_from xid (apart_from xid waits) ≡ apart_from xid waits
+      apart_twice _ [] = refl
+      apart_twice xid (wait ∷ rest) = by_bool (eqb wait.0 xid || eqb wait.1 xid)
+          (λ gone. rw gone (apart_twice xid rest))
+          λ kept. rw kept (rw kept (ap (λ l. wait ∷ l) (apart_twice xid rest)))
+
+  -- If a call failed in between, `undo_to` gives the same as if there had been no such call.
+  pub failure_undone : undo_to xid mark (fail at db) ≡ undo_to xid mark db
+  failure_undone =
+      ap (undo_to xid mark) (sym (fail_stops at db is.here is.marked))
+      ∙ undone xid mark at (stopped mine) (stop at mine db) (record {
+          place = active_set xid at db.active mine (stopped mine) is.here refl ∙ is.place;
+          here = at_set db.active at (stopped mine) low;
+          runs = is.runs;
+          marked = is.marked;
+          fits = is.fits;
+        })
+      ∙ (λ j. (record {
+          tables = undo_ops mine.xid (drop mark mine.ops) db.tables; status = db.status;
+          active = set-set db.active at (stopped mine) (resumed mark mine) j; locks = db.locks;
+          waits = its_own mine.xid db.waits j; log = db.log; frames = db.frames
+        }, Done))
+      ∙ sym (undone xid mark at mine db is)
+    where
+      its_own : (xid : ℕ) (waits : List (ℕ × ℕ)) → apart_from xid (without_waiter xid waits) ≡ apart_from xid waits
+      its_own _ [] = refl
+      its_own xid (wait ∷ rest) = by_bool (eqb wait.0 xid)
+          (λ gone. rw gone (its_own xid rest))
+          λ kept. rw (kept, kept) (by_bool (eqb wait.1 xid) (λ e. rw e (its_own xid rest))
+            λ e. rw e (ap (λ l. wait ∷ l) (its_own xid rest)))
+
+-- ---- 2. COMMIT after `undo_to` logs the first `mark` changes, and nothing else.
+
+-- The log after a COMMIT of these changes
+abbrev pub log_with : List Op → (log : List ℕ) → (frames : ℕ) → List ℕ
+log_with ops log frames = cond (eqb (length ops) 0) log (elim (ops_bytes ops) [
+  | none ↦ log
+  | some payload ↦
+      cond (not (eqb frames LAST) && leb (length payload) MAX_PAYLOAD) (log ++ frame (suc frames) payload) log
+])
+
+-- Every COMMIT of a transaction that hasn't failed
+pub commit_logs : (xid at : ℕ) (db : Db) → active_at xid db.active ≡ some at → is_failed at db ≡ false
+    → (commit xid db).0.log ≡ log_with (ops_at at db.active) db.log db.frames
+commit_logs xid at db place runs = rw (place, runs) (ends (logged at db)
+    ∙ by_bool (eqb (length (ops_at at db.active)) 0) (λ nothing. rw nothing refl)
+        λ some_. rw some_ (written (ops_bytes (ops_at at db.active))))
+  where
+    ends : (it : Db × Bool) → (commit_logged at xid it).0.log ≡ it.0.log
+    ends (_, true) = refl
+    ends (_, false) = refl
+
+    written : (bytes : Option (List ℕ)) → (append_ops bytes db).0.log ≡ elim bytes [
+        | none ↦ db.log
+        | some payload ↦ cond (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+            (db.log ++ frame (suc db.frames) payload) db.log
+      ]
+    written none = refl
+    written (some payload) = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+        (λ is. rw is refl) λ isnt. rw isnt refl
+
+pub commits_first : (xid mark at : ℕ) (mine : Active) (db : Db) → Marked xid mark at mine db
+    → (commit xid (undo_to xid mark db).0).0.log ≡ log_with (take mark mine.ops) db.log db.frames
+commits_first xid mark at mine db is =
+    let after : Db = back_to at mark mine db in
+    let found : get_elem? after.active at ≡ some (resumed mark mine) =
+          at_set db.active at (resumed mark mine) (at_fits db.active at is.here) in
+    let left : ops_at at after.active ≡ take mark mine.ops = rw found refl in
+    ap (λ (it : Db × Outcome). (commit xid it.0).0.log) (undone xid mark at mine db is)
+    ∙ commit_logs xid at after (active_set xid at db.active mine (resumed mark mine) is.here refl ∙ is.place)
+        (rw found (rw is.runs refl))
+    ∙ ap (λ ops. log_with ops db.log db.frames) left
+
+-- ---- 3. One change is taken back: what everyone sees is what they saw at the mark.
+
+-- The same transactions, statuses and log. Every table shows the same rows to every snapshot of a transaction that
+-- hasn't rolled back.
+pub record Unchanged (db after : Db) : Type 0 where
+  pub same_active : after.active ≡ db.active
+  pub same_status : after.status ≡ db.status
+  pub same_log : after.log ≡ db.log
+  pub same_frames : after.frames ≡ db.frames
+  pub as_many : length after.tables ≡ length db.tables
+  pub same_rows : (snap : Snapshot) (t : ℕ) → state db.status snap.own ≢ 2
+      → seen_rows db.status snap (table_at t after).records ≡ seen_rows db.status snap (table_at t db).records
+
+set_twice : (at : ℕ) (one two : Active → Active) (mine : Active) (active : List Active)
+    → get_elem? active at ≡ some mine → two (one mine) ≡ mine
+    → set (changed_at at one active) at (two (one mine)) ≡ active
+set_twice _ _ _ _ [] is _ = absurd cc
+set_twice zero one two mine (first ∷ rest) is back = ap (λ it. it ∷ rest) (back ∙ sym (cc only is))
+set_twice (suc at) one two mine (first ∷ rest) is back = ap (λ l. first ∷ l) (set_twice at one two mine rest is back)
+
+noted_there : (at : ℕ) (one : Active → Active) (mine : Active) (active : List Active)
+    → get_elem? active at ≡ some mine → get_elem? (changed_at at one active) at ≡ some (one mine)
+noted_there _ _ _ [] is = absurd cc
+noted_there zero one mine (first ∷ rest) is = ap (λ it. some (one it)) (cc only is)
+noted_there (suc at) one mine (first ∷ rest) is = noted_there at one mine rest is
+
+mod _ (xid table at : ℕ) (mine : Active) (db : Db) (is : Marked xid (length mine.ops) at mine db)
+    (own : mine.xid ≡ xid) (going : mine.stopped ≡ false) (writes : mine.held ≡ false) where
+  abbrev pub n : ℕ
+  n = length mine.ops
+
+  back_again : (op : Op) → resumed n (noted op mine) ≡ mine
+  back_again op = λ j. record {
+    xid = mine.xid; repeatable = mine.repeatable; held = sym writes j; failed = mine.failed; marked = mine.marked;
+    stopped = sym going j; snapshot = mine.snapshot; ops = take_left mine.ops [ op ] j
+  }
+
+  mod _ (change : Table → Table) (op : Op) where
+    abbrev pub changed_db : Db
+    changed_db = did at table change op (locked xid table db)
+
+    there : Marked xid n at (noted op mine) changed_db
+    there = record {
+      place = ap (active_at xid) (sym (set_changes db.active at mine (noted op) is.here))
+        ∙ active_set xid at db.active mine (noted op mine) is.here refl ∙ is.place;
+      here = noted_there at (noted op) mine db.active is.here;
+      runs = is.runs;
+      marked = is.marked;
+      fits = omega (length-append mine.ops [ op ]);
+    }
+
+    -- The change is taken back if its rows are.
+    pub change_back : (back : Table → Table)
+        → ((tables : List Table) → undo_op xid op tables ≡ changed table back tables)
+        → ((snap : Snapshot) (it : Table) → state db.status snap.own ≢ 2 → get_elem? db.tables table ≡ some it
+          → seen_rows db.status snap (back (change it)).records ≡ seen_rows db.status snap it.records)
+        → Unchanged db (undo_to xid n changed_db).0
+    change_back back undoes rows =
+        let goes = undone xid n at (noted op mine) changed_db there in
+        subst (λ (it : Db × Outcome). Unchanged db it.0) (sym goes) (record {
+          same_active = set_twice at (noted op) (resumed n) mine db.active is.here (back_again op);
+          same_status = refl;
+          same_log = refl;
+          same_frames = refl;
+          as_many = ap length tables_are ∙ length_changed table back (changed table change db.tables)
+            ∙ length_changed table change db.tables;
+          same_rows = λ snap t lives.
+            ap (λ tables. seen_rows db.status snap (get_or tables t (new_table 0)).records) tables_are
+            ∙ rows_twice db.status snap table t change back db.tables λ it found. rows snap it lives found;
+        })
+      where
+        tables_are : undo_ops mine.xid (drop n (mine.ops ++ [ op ])) (changed table change db.tables)
+            ≡ changed table back (changed table change db.tables)
+        tables_are = ap (λ ops. undo_ops mine.xid ops (changed table change db.tables)) (drop_left mine.ops [ op ])
+            ∙ ap (λ xid. undo_op xid op (changed table change db.tables)) own
+            ∙ undoes (changed table change db.tables)
+
+-- ---- INSERT, UPDATE and DELETE right after a mark
+
+-- What `mark` leaves
+abbrev Counts : (xid mark : ℕ) → Db × Option ℕ → Type 0
+Counts xid mark it = it.1 ≡ some mark
+    → (at : ℕ) (mine : Active) → active_at xid it.0.active ≡ some at → get_elem? it.0.active at ≡ some mine
+    → (mine.marked ≡ true) × (mark ≡ length mine.ops)
+
+is_marked : (xid mark : ℕ) (db : Db) → (Engine.mark xid db).1 ≡ some mark
+    → (at : ℕ) (mine : Active) → active_at xid (Engine.mark xid db).0.active ≡ some at
+    → get_elem? (Engine.mark xid db).0.active at ≡ some mine
+    → (mine.marked ≡ true) × (mark ≡ length mine.ops)
+is_marked xid mark db = go (active_at xid db.active) refl
+  where
+    go : (at : Option ℕ) → active_at xid db.active ≡ at → Counts xid mark (Engine.mark xid db)
+    go none is = rw is λ no. absurd cc
+    go (some at) is =
+        let (mine, here, _) = active_there xid db.active at is in
+        rw (is, here) (by_bool (mine.failed || mine.stopped) (λ off. rw off λ no. absurd cc)
+          λ on. rw on λ counted other its place there.
+            let same_place : other ≡ at =
+                  cc only (sym place ∙ active_set xid at db.active mine (marking mine) here refl ∙ is) in
+            let it_is : its ≡ marking mine =
+                  cc only (sym there ∙ ap (get_elem? (set db.active at (marking mine))) same_place
+                    ∙ at_set db.active at (marking mine) (at_fits db.active at here)) in
+            (ap (λ (it : Active). it.marked) it_is,
+              cc only (sym counted ∙ sym (ap (λ (it : Active). some (length it.ops)) it_is))))
+
+mod _ (xid mark : ℕ) (before : Db) (fits : Fits xid) (reach : Reach before)
+    (marks_it : (Engine.mark xid before).1 ≡ some mark) where
+  abbrev db : Db
+  db = (Engine.mark xid before).0
+
+  reached : Reach db
+  reached = called reach (Mark xid fits)
+
+  abbrev Back : Db → Type 0
+  Back after = Unchanged db (undo_to xid mark after).0
+
+  abbrev Same_rows : (Table → Table) → Table → Type 0
+  Same_rows change it = (snap : Snapshot) → state db.status snap.own ≢ 2
+      → seen_rows db.status snap (change it).records ≡ seen_rows db.status snap it.records
+
+  -- What is left to show about the table
+  one_change : (table at : ℕ) (mine : Active) → active_at xid db.active ≡ some at
+      → get_elem? db.active at ≡ some mine → mine.xid ≡ xid → mine.failed || mine.stopped ≡ false
+      → mine.held ≡ false → (change back : Table → Table) (op : Op)
+      → ((tables : List Table) → undo_op xid op tables ≡ changed table back tables)
+      → (get_elem? db.tables table ≡ some (table_at table db) → Same_rows (λ it. back (change it)) (table_at table db))
+      → Back (did at table change op (locked xid table db))
+  one_change table at mine place here own on writes change back op undoes rows =
+      let known = is_marked xid mark before marks_it at mine place here in
+      let is : Marked xid (length mine.ops) at mine db = record {
+            place = place; here = here; runs = grind only on; marked = known.0; fits = omega
+          } in
+      subst (λ mark. Unchanged db (undo_to xid mark (did at table change op (locked xid table db))).0) (sym known.1)
+        (change_back xid table at mine db is own (grind only on) writes change op back undoes
+          λ snap it lives found.
+            let same : table_at table db ≡ it = get_or_is db.tables table (new_table 0) it found in
+            subst (λ it. seen_rows db.status snap (back (change it)).records ≡ seen_rows db.status snap it.records) same
+              (rows (found ∙ ap some (sym same)) snap lives))
+
+  pub insert_back : (table : ℕ) (row : List Value) → If_done Back (insert xid table row db)
+  insert_back table row = writer_then Back xid table db (insert_at_place xid table row)
+      λ at mine place here own on writes near.
+        by_bool (not (eqb (length row) (table_at table db).columns) || eqb (table_at table db).next_id LAST)
+          (λ bad. rw bad tt)
+          λ good. rw good (if_free_then Back at xid (unique_allows db.status xid (table_at table db) none row)
+            (store at xid table row) (locked xid table db)
+            (one_change table at mine place here own on writes (with_new_row xid row)
+              (taken_back xid (table_at table db).next_id true) (Put table (table_at table db).next_id row) (λ _. refl)
+              λ found snap _. insert_gone db.status snap xid (table_at table db) row
+                (all_sound db.tables table (table_at table db) (reach_sound db reached) found).fresh))
+    where
+      all_sound : (tables : List Table) (i : ℕ) (it : Table) → AllSound tables → get_elem? tables i ≡ some it → Sound it
+      all_sound [] _ _ _ is = absurd cc
+      all_sound (_ ∷ _) zero _ sound is = subst Sound (cc only is) sound.0
+      all_sound (_ ∷ rest) (suc i) it sound is = all_sound rest i it sound.1 is
+
+  -- The row that the transaction saw, and what is known of it
+  mod _ (table id at : ℕ) (mine : Active) (here : get_elem? db.active at ≡ some mine) (own : mine.xid ≡ xid)
+      (on : mine.failed || mine.stopped ≡ false) (spot : Spot) (it : Record) (last : Version)
+      (there : find id (ids (table_at table db).records) ≡ some spot.0)
+      (found : get_elem? (table_at table db).records spot.0 ≡ some it)
+      (is_last : get_elem? it.versions spot.1 ≡ some last)
+      (sees : visible db.status (snapshot_of at db) last.xmin last.xmax ≡ true)
+      (free : may_end db.status xid last.xmax ≡ Free)
+      (in_db : get_elem? db.tables table ≡ some (table_at table db)) where
+    holds_now : Holds db
+    holds_now = reach_holds db reached
+
+    is_active : IsActive db.status mine
+    is_active = all_at (IsActive db.status) db.active at mine here holds_now.transactions.each
+
+    real : xid ≢ 0
+    real = λ e. is_active.real (own ∙ e)
+
+    now : state db.status xid ≡ 0
+    now =
+        let lives : mine.failed ≡ false = grind only on in
+        ap (state db.status) (sym own) ∙ is_active.now ∙ ap (λ b. cond b 2 0) lives
+
+    its_own : (snapshot_of at db).own ≡ xid
+    its_own = ap (λ its. (snapshot_for its db).own) here ∙ own_of mine db ∙ own
+
+    stands : state db.status last.xmin ≢ 2
+    stands = grind only (sees, its_own, now)
+
+    row_fine : IsRow db.status db.active it
+    row_fine = all_at (IsRow db.status db.active) (table_at table db).records spot.0 it found
+        (all_at (IsTable db.status db.active) db.tables table (table_at table db) in_db holds_now.rows)
+
+    alone : ended_in xid (drop (suc spot.1) it.versions) ≡ false
+    alone = lone db.status db.active xid (snapshot_of at db) real its_own last sees
+        (free_means db.status xid last.xmax free) now stands it.versions spot.1 is_last row_fine.1.0 row_fine.1.1
+
+    looks_same : (snap : Snapshot) → state db.status snap.own ≢ 2
+        → seen_by db.status snap (opened last) ≡ seen_by db.status snap last
+    looks_same = opened_same db.status db.active xid (snapshot_of at db) real its_own last sees
+        (free_means db.status xid last.xmax free) now stands
+
+    delete_same : Same_rows (λ it. taken_back xid id false (end_version xid spot it)) (table_at table db)
+    delete_same snap lives =
+        delete_gone db.status snap xid (table_at table db) id spot there found is_last alone (looks_same snap lives)
+
+    update_same : (row : List Value)
+        → Same_rows (λ it. taken_back xid id true (with_new_version xid id row spot it)) (table_at table db)
+    update_same row snap lives =
+        update_gone db.status snap xid (table_at table db) id spot there found is_last alone (looks_same snap lives) row
+
+  -- The lock changes nothing of what it sees.
+  as_seen : (table at : ℕ) (mine : Active) (last : Version) → get_elem? db.active at ≡ some mine
+      → visible db.status (snapshot_of at (locked xid table db)) last.xmin last.xmax ≡ true
+      → visible db.status (snapshot_of at db) last.xmin last.xmax ≡ true
+  as_seen table at mine last here sees =
+      let same : snapshot_of at (locked xid table db) ≡ snapshot_of at db = rw here refl in
+      subst (λ (snap : Snapshot). visible db.status snap last.xmin last.xmax ≡ true) same sees
+
+  pub update_back : (table id : ℕ) (row : List Value) → If_done Back (update xid table id row db)
+  update_back table id row = writer_then Back xid table db (update_at_place xid table id row)
+      λ at mine place here own on writes near.
+        by_bool (eqb (length row) (table_at table db).columns)
+          (λ good. rw good (target_then Back at xid table id (locked xid table db) (replace at xid table id row)
+            λ spot it last there found is_last sees free.
+              if_free_then Back at xid (unique_allows db.status xid (table_at table db) (some id) row)
+                (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done))
+                (locked xid table db)
+                (one_change table at mine place here own on writes (with_new_version xid id row spot)
+                  (taken_back xid id true) (Put table id row) (λ _. refl)
+                  λ in_db. update_same table id at mine here own on spot it last there found is_last
+                    (as_seen table at mine last here sees) free in_db row)))
+          λ bad. rw bad tt
+
+  pub delete_back : (table id : ℕ) → If_done Back (delete xid table id db)
+  delete_back table id = writer_then Back xid table db (delete_at_place xid table id)
+      λ at mine place here own on writes near.
+        target_then Back at xid table id (locked xid table db)
+          (λ spot db. (did at table (end_version xid spot) (Gone table id) db, Done))
+          λ spot it last there found is_last sees free.
+            one_change table at mine place here own on writes (end_version xid spot) (taken_back xid id false)
+              (Gone table id) (λ _. refl)
+              λ in_db. delete_same table id at mine here own on spot it last there found is_last
+                (as_seen table at mine last here sees) free in_db
+
+-- ---- So every transaction reads the same rows again, and COMMIT logs what it would have logged at the mark.
+
+pub same_scan : (db after : Db) → Holds db → Unchanged db after → (other table : ℕ)
+    → scan other table after ≡ scan other table db
+same_scan db after fine same other table =
+    scan_is other table after ∙ ap (λ active. view (who other active) table after) same.same_active
+    ∙ go (who other db.active) refl ∙ sym (scan_is other table db)
+  where
+    go : (its : Option Active) → who other db.active ≡ its → view its table after ≡ view its table db
+    go none _ = refl
+    go (some its) is =
+        let (at, there, _) = who_at other db.active its is in
+        let snaps : snapshot_for (some its) after ≡ snapshot_for (some its) db =
+              λ j. cond (stays its)
+                (record { own = its.xid; next = its.snapshot.next; running = its.snapshot.running })
+                (record {
+                  own = its.xid; next = length (same.same_status j); running = running (same.same_active j)
+                }) in
+        same_view its its table db after refl snaps same.as_many λ on.
+          let lives : its.failed ≡ false = grind only on in
+          let known : state db.status its.xid ≡ 0 =
+                (all_at (IsActive db.status) db.active at its there fine.transactions.each).now
+                ∙ ap (λ b. cond b 2 0) lives in
+          let open_ : state db.status (snapshot_for (some its) db).own ≡ 0 =
+                ap (state db.status) (own_of its db) ∙ known in
+          ap (λ status. seen_rows status (snapshot_for (some its) db) (table_at table after).records) same.same_status
+          ∙ same.same_rows (snapshot_for (some its) db) table (λ e. omega only (e, open_))
+
+pub same_commit : (xid : ℕ) (db after : Db) → Unchanged db after → (commit xid after).0.log ≡ (commit xid db).0.log
+same_commit xid db after same = go (active_at xid db.active) refl
+  where
+    moved : (at : Option ℕ) → active_at xid db.active ≡ at → active_at xid after.active ≡ at
+    moved _ is = ap (active_at xid) same.same_active ∙ is
+
+    go : (at : Option ℕ) → active_at xid db.active ≡ at → (commit xid after).0.log ≡ (commit xid db).0.log
+    go none is = rw (is, moved none is) same.same_log
+    go (some at) is =
+        let alike : is_failed at after ≡ is_failed at db =
+              ap (λ active. is_failed at (with_active active db)) same.same_active in
+        by_bool (is_failed at db)
+          (λ off. rw (is, moved (some at) is, alike, off) same.same_log)
+          λ on.
+            commit_logs xid at after (moved (some at) is) (alike ∙ on)
+            ∙ (λ j. log_with (ops_at at (same.same_active j)) (same.same_log j) (same.same_frames j))
+            ∙ sym (commit_logs xid at db is on)
+
+mod _ (xid mark : ℕ) (before : Db) (fits : Fits xid) (reach : Reach before)
+    (marks_it : (Engine.mark xid before).1 ≡ some mark) where
+  -- What holds of a database `after` one more change, if `undo_to` then goes back to the mark
+  abbrev pub As_marked : Db → Type 0
+  As_marked after =
+      ((other table : ℕ) → scan other table (undo_to xid mark after).0
+        ≡ scan other table (Engine.mark xid before).0)
+      × ((commit xid (undo_to xid mark after).0).0.log ≡ (commit xid (Engine.mark xid before).0).0.log)
+
+  as_marked : (after : Db) → Unchanged (Engine.mark xid before).0 (undo_to xid mark after).0 → As_marked after
+  as_marked after same =
+      let db : Db = (Engine.mark xid before).0 in
+      (same_scan db (undo_to xid mark after).0 (reach_holds db (called reach (Mark xid fits))) same,
+        same_commit xid db (undo_to xid mark after).0 same)
+
+  so : (it : Db × Outcome)
+      → If_done (λ after. Unchanged (Engine.mark xid before).0 (undo_to xid mark after).0) it → If_done As_marked it
+  so (after, Done) same = as_marked after same
+  so (after, Row _) same = as_marked after same
+  so (_, _) _ = tt
+
+  pub insert_undone : (table : ℕ) (row : List Value)
+      → If_done As_marked (insert xid table row (Engine.mark xid before).0)
+  insert_undone table row = so (insert xid table row (Engine.mark xid before).0)
+      (insert_back xid mark before fits reach marks_it table row)
+
+  pub update_undone : (table id : ℕ) (row : List Value)
+      → If_done As_marked (update xid table id row (Engine.mark xid before).0)
+  update_undone table id row = so (update xid table id row (Engine.mark xid before).0)
+      (update_back xid mark before fits reach marks_it table id row)
+
+  pub delete_undone : (table id : ℕ) → If_done As_marked (delete xid table id (Engine.mark xid before).0)
+  delete_undone table id = so (delete xid table id (Engine.mark xid before).0)
+      (delete_back xid mark before fits reach marks_it table id)

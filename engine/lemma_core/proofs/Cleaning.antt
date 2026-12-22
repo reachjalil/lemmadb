@@ -5,21 +5,21 @@ mod Cleaning ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
-from Rattle.lemma_core.specs use has_null, ids_with, key_bytes, append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows
+from Rattle.lemma_core.specs use append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows, with_tables
 from Rattle.lemma_mvcc.specs use horizon
-from Rattle.lemma_core.specs.Lemmas.Loops.Calls use index_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use count_next, count_start, live_end
-from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_vacuum, sound_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_vacuum
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
-from Rattle.lemma_core.specs.Lemmas.Loops.Logging use recover_is, replay_bad, replay_cannot, replay_end, replay_refused, vacuum_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use recover_is, vacuum_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
+    Gathered, gathering_bad, gathering_cannot, gathering_end, gathering_refused
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Sweeping, swept_end, swept_next, sweep_end
 from Rattle.lemma_core.types use Table
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from native.List use get_elem?, length, set
-from std.Bool use false
 from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Option use none, some
+from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ids_with-returns {𝓁} : needs.ids_with-returns-goal {𝓁}
@@ -100,13 +100,14 @@ impl-Db-recover-returns known =
     let payloads = known.recover-payloads.result.0 in
     let i = known.frames.i in
     let db = known.frames.db in
+    let rows = known.frames.rows in
     let so_far = known.frames.invariant in
-    let all : known.after-frames.db ≡ replay payloads fresh = elim known.after-frames.branch [
+    let (all, _) : Gathered payloads known.after-frames.db rows = elim known.after-frames.branch [
           | inl way ↦
               let read : get_elem? payloads i ≡ some way.element-value.value =
                     grind only (way.element-value.is, way.deref.ensures.value) in
-              way.db-is ∙ replay_bad payloads i db read so_far
-                (sym way.in-None.is ∙ way.decode_ops-ops.ensures.value ∙ ap ops_of way.deref-2.ensures.value)
+              rw way.db-is (gathering_bad payloads i db rows so_far read
+                (sym way.in-None.is ∙ way.decode_ops-ops.ensures.value ∙ ap ops_of way.deref-2.ensures.value))
           | inr (inl way) ↦
               let payload = way.element-value.value in
               let ops = way.in-Some.field-0 in
@@ -116,19 +117,24 @@ impl-Db-recover-returns known =
                     sym way.in-Some.is ∙ way.decode_ops-ops.ensures.value ∙ ap ops_of way.deref-2.ensures.value in
               let can : way.can_apply_all.result ≡ can_apply_all db.tables ops =
                     grind only (way.can_apply_all.ensures.value, way.deref-3.ensures.value, way.deref-4.ensures.value) in
-              way.db-is ∙ elim way.after-if-not-can_apply_all-2.branch [
-                | inl cannot ↦ cannot.db-is ∙ replay_cannot payloads i db read so_far is (sym cannot.if-not-can_apply_all.is ∙ can)
+              rw way.db-is (elim way.after-if-not-can_apply_all-2.branch [
+                | inl cannot ↦ rw cannot.db-is
+                    (gathering_cannot payloads i db rows so_far read is (sym cannot.if-not-can_apply_all.is ∙ can))
                 | inr full ↦
                     let bytes : full.deref-else-not-can_apply_all-2.result.now ≡ payload =
                           grind only (full.deref-else-not-can_apply_all-2.ensures.value, full.element-value-2.is,
                             full.deref-else-not-can_apply_all.ensures.value, read) in
-                    full.db-is ∙ replay_refused payloads i db read so_far is (sym full.if-not-can_apply_all.is ∙ can)
+                    rw full.db-is (gathering_refused payloads i db rows so_far read is (sym full.if-not-can_apply_all.is ∙ can)
                       full.borrow-append.new
                       ((λ j. (full.borrow-append.new, sym full.if-not-append.is j)) ∙ full.append.ensures.value
-                        ∙ ap (λ bytes. append bytes db) bytes)
-              ]
+                        ∙ ap (λ bytes. append bytes db) bytes))
+              ])
           | inr (inr way) ↦
-              way.db-is ∙ replay_end payloads i db (omega only (way.frames-test.is, known.len.ensures.value)) so_far
+              rw way.db-is
+                (gathering_end payloads i db rows so_far (omega only (way.frames-test.is, known.len.ensures.value)))
         ] in
-    ap (λ n. (known.after-frames.db, n)) known.len-good.ensures.value
-    ∙ recover_is log payloads known.recover-payloads.result.1 known.after-frames.db known.recover-payloads.ensures.value all
+    let filled : with_tables known.borrow-finish_all.new known.after-frames.db ≡ replay payloads fresh =
+          ap (λ tables. with_tables tables known.after-frames.db) known.finish_all.ensures.value ∙ all in
+    ap (λ n. (with_tables known.borrow-finish_all.new known.after-frames.db, n)) known.len-good.ensures.value
+    ∙ recover_is log payloads known.recover-payloads.result.1 (with_tables known.borrow-finish_all.new known.after-frames.db)
+        known.recover-payloads.ensures.value filled

@@ -8,8 +8,8 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Spot, changed_at, end_version, ended, made, no_version, row_at, seen_rows, snapshot_of, table_at, with_id,
-    with_new_row, with_new_version
+    Spot, before, changed_at, end_version, ended, ended_in, made, no_version, popped, reopened, row_at, seen_rows,
+    snapshot_of, table_at, taken_at, taken_back, with_id, with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
 from Rattle.lemma_core.specs.Lemmas.Ordering use query_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
@@ -22,7 +22,7 @@ from Rattle.lemma_core.specs.Table use
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use Bool
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -39,6 +39,19 @@ pub versions_ended : (xid i : ℕ) (versions : List Version) → VersionsValued 
 versions_ended _ _ [] _ = tt
 versions_ended _ zero (_ ∷ _) ok = ok
 versions_ended xid (suc i) (_ ∷ versions) ok = (ok.0, versions_ended xid i versions ok.1)
+
+versions_popped : (xid : ℕ) (versions : List Version) → VersionsValued versions
+    → VersionsValued (popped xid versions)
+versions_popped _ [] _ = tt
+versions_popped xid (v ∷ []) ok = by_bool (eqb v.xmin xid) (λ is. rw is tt) λ isnt. rw isnt ok
+versions_popped xid (_ ∷ (next ∷ rest)) ok = (ok.0, versions_popped xid (next ∷ rest) ok.1)
+
+versions_reopened : (xid : ℕ) (versions : List Version) → VersionsValued versions
+    → VersionsValued (reopened xid versions)
+versions_reopened _ [] _ = tt
+versions_reopened xid (v ∷ rest) ok = by_bool (ended_in xid rest)
+    (λ is. rw is (ok.0, versions_reopened xid rest ok.1))
+    λ isnt. rw isnt (by_bool (eqb v.xmax xid) (λ is. rw is ok) λ other. rw other ok)
 
 pub versions_left : (status : List ℕ) (horizon id : ℕ) (kept versions : List Version) (indexes : List Keyed)
     → VersionsValued kept → VersionsValued versions
@@ -112,6 +125,19 @@ valued_update xid id row spot table good ok =
     valued_changed spot.0 (λ versions. changed_at spot.1 (ended xid) versions ++ [ made xid row ]) table.records
       (λ versions fine. versions_join (changed_at spot.1 (ended xid) versions) [ made xid row ]
         (versions_ended xid spot.1 versions fine) (good, tt)) ok
+
+pub valued_taken : (xid id : ℕ) (added : Bool) (table : Table) → Valued table.records
+    → Valued (taken_back xid id added table).records
+valued_taken xid id added table ok = go (find id (ids table.records))
+  where
+    keeps : (added : Bool) (versions : List Version) → VersionsValued versions
+        → VersionsValued (before xid added versions)
+    keeps true versions fine = versions_reopened xid (popped xid versions) (versions_popped xid versions fine)
+    keeps false versions fine = versions_reopened xid versions fine
+
+    go : (at : Option ℕ) → Valued (taken_at xid id added at table).records
+    go none = ok
+    go (some place) = valued_changed place (before xid added) table.records (keeps added) ok
 
 -- ---- What a scan sees of them
 

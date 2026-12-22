@@ -7,17 +7,16 @@ use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.specs use first_words, word_bytes
 from Rattle.lemma_core.specs.Lemmas.Finding use row_here, row_missing, row_other
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use
-    Wrote, byte_end, encode_next, index_end, index_next, word_fits, word_next, wrote_gone, wrote_row, wrote_table
+    Wrote, byte_end, index_end, word_fits, word_next, wrote_gone, wrote_row, wrote_table
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use
-    ReadAt, columns_next, decode_stop, read_gone, read_gone_not, read_index, read_index_not, read_index_short,
-    read_other, read_put_not, read_row, read_row_short, read_short, read_size_not, read_table
-from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+    ReadAt, decode_stop, read_gone, read_gone_not, read_index, read_index_not, read_index_short, read_other,
+    read_put_not, read_row, read_row_short, read_short, read_size_not, read_table
 from Rattle.lemma_row.specs use decode_row, encode_row
 from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from native.List use drop, drop-take, get_elem?, length, take
-from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Bool use true
 from std.Logic use inl, inr
 from std.Option use none, some

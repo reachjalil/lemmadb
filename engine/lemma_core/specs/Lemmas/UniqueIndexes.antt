@@ -5,9 +5,10 @@ from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_core.specs.Engine use recover
 from Rattle.lemma_core.specs.Lemmas.Recovery use mirror, recover_is_copy
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use by_call
 from Rattle.lemma_core.specs.Lemmas.Replay use Applies, more, recover_again, recover_log, with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use alike_back, alike_grown, can_all_grow
-from Rattle.lemma_core.specs.Lemmas.UniqueReach use Told, by_step, promising, promising_all, reach_quiet, silent, step_told, told
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use Told, promising, promising_all, reach_quiet, silent, step_told, told
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use changed_shapes, drop_shapes, index_shapes, put_shapes, same_shapes
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shapes
 from Rattle.lemma_core.specs.Sound use Reach
@@ -46,7 +47,7 @@ recover_more db reach payload ops (read, can, room) =
     ∙ ap (λ (it : Db × ℕ). apply_all ops it.0.tables) (sym (recover_is_copy db reach))
 
 pub same_indexes : (db : Db) → Reach db → indexes (recover db.log).0 ≡ indexes db
-same_indexes = by_step Same refl (λ bytes. ap (λ (it : Db × ℕ). map shapes it.0.tables) (recover_again bytes))
+same_indexes = by_call Same refl (λ bytes. ap (λ (it : Db × ℕ). map shapes it.0.tables) (recover_again bytes))
     λ db after reach step was. go db after reach was (step_told db after reach step (reach_quiet db reach))
   where
     Same : Db → Type 0

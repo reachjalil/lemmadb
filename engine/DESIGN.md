@@ -100,6 +100,35 @@ may be faster, as long as nobody can tell from the answer:
 `Lemmas/Reading.antt` bounds what a plan reads, counted in index entries and rows: with `i` indexes,
 an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 
+## How a transaction goes back to a savepoint
+
+A transaction keeps the list of its changes until COMMIT writes them to the log. So a savepoint is a number:
+how many changes there were. `mark` gives it, and `undo_to` takes back what came after it, the newest first:
+
+- A version that the transaction made goes away, and with it the index entries that no other version needs.
+- A version that it replaced or deleted is the row's last one again.
+- The change leaves the list, so COMMIT never writes it.
+
+An error rolls a transaction back at once, unless it has a savepoint. Then the error only stops it: what it did
+stays, others still wait for it, and every call is refused until `undo_to` or its end.
+
+Row ids that were given out stay given out, as in PostgreSQL. The lock on a table stays too, which PostgreSQL
+would release. The rows are free again, so whoever waits for them has to ask again. Tables and indexes don't
+belong to a transaction in the engine, so the Rust around it has to take those back.
+
+`Lemmas/Undoing.antt` proves that nobody else notices, that COMMIT then logs only what came before the savepoint,
+and that everybody reads the same rows again after one change. For several changes in a row, the last of these is
+tested and not proved.
+
+## How a start reads the log
+
+`recover` goes through the log once. It keeps the newest values of each row in a map, puts them into the tables
+when the log has ended, and then fills each index once, from sorted keys. So a row that was changed a million times
+costs a million small steps, and never a pass over its table.
+
+`specs/Replaying.antt` describes that code, and `Lemmas/Replaying.antt` proves that it gives the same database as
+applying one record after another, which is what the theorems about recovery are about. No theorem is about time.
+
 ## How a claim is checked
 
 1. **The mathematics, with AnTT.** `engine/tools/lemmas.sh` checks `specs/` and the theorems in

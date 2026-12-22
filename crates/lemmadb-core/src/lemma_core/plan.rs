@@ -295,13 +295,19 @@ fn in_order(pred: &Pred, columns: &[usize], column: usize) -> bool {
     false
 }
 
+/// Of the indexes that have the order of the column, the one on the most columns. The condition says what all the
+/// others are, and each of them leaves fewer entries to read.
 fn index_for(indexes: &[Keyed], pred: &Pred, column: usize) -> Option<usize> {
+    let mut best = None;
+    let mut width = 0;
     for i in 0..indexes.len() {
-        if in_order(pred, &indexes[i].columns, column) {
-            return Some(i);
+        let columns = &indexes[i].columns;
+        if columns.len() > width && in_order(pred, columns, column) {
+            best = Some(i);
+            width = columns.len();
         }
     }
-    None
+    best
 }
 
 /// How many of the first entries have the key of the very first.

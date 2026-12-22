@@ -1,0 +1,195 @@
+-- `undo_to` keeps the versions of every row in their order, and nobody else notices it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use seen, state
+from Rattle.lemma_core.specs.Engine use apart_from, back_to, opened, resumed, undo_to, with_active, with_waits
+from Rattle.lemma_core.specs.Heap use Ascending, ids
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use quiet_same
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use Quiet, entry_quiet, held, quiet_through, reads_by, who, who_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Ended_well, Follows, Holds, IsRow, IsTable, Linked, Stamped, Through
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use count, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, good_at, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working, all_undone, cell_then, shown_undone
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use above_none, cell, the, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use Came, From, Stage, Tidy, back, came_back, ended_by, odd
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use same_view
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
+from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, all_at, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use ops_undone, reach_sound
+from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use length_undone, rows_undone
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One row
+
+mod _ (status : List ℕ) (active : List Active) (x : ℕ) (real : x ≢ 0) (now : state status x ≡ 0) (first : state status 0 ≡ 2) where
+  follow_same : (v : Version) (ws vs : List Version) → Came x ws vs → All (Follows status active v) vs → All (Follows status active v) ws
+  follow_same _ [] _ _ _ = tt
+  follow_same _ (_ ∷ _) [] came _ = absurd came
+  follow_same v (w ∷ ws) (u ∷ vs) came all = (one came.0, follow_same v ws vs came.1 all.1)
+    where
+      one : From x w u → Follows status active v w
+      one (inl same) = subst (Follows status active v) same all.0
+      one (inr (_, same)) = subst (Follows status active v) same all.0
+
+  -- `x` had ended `v`, and `v` is open again. So nothing that stands comes after it.
+  none_follow : (v : Version) (ws vs : List Version) → v.xmax ≡ x → Came x ws vs → All (Follows status active v) vs
+      → count (stands (state status) x) ws ≡ 0 → count (ended_by x) ws ≡ 0 → count (odd (state status) x) ws ≡ 0
+      → All (Follows status active (opened v)) ws
+  none_follow _ [] _ _ _ _ _ _ _ = tt
+  none_follow _ (_ ∷ _) [] _ came _ _ _ _ = absurd came
+  none_follow v (w ∷ ws) (u ∷ vs) mine came all none_stand none_ended none_odd =
+      (λ one two. absurd (never ((follow_same v (w ∷ ws) (u ∷ vs) came all).0 one two).1),
+        none_follow v ws vs mine came.1 all.1 (omega only none_stand) (omega only none_ended) (omega only none_odd))
+    where
+      falls : stands (state status) x w ≡ false
+      falls = grind only none_stand
+      stays_open : ended_by x w ≡ false
+      stays_open = grind only none_ended
+      usual : odd (state status) x w ≡ false
+      usual = grind only none_odd
+      never : (v.xmax ≡ w.xmin) ⊎ ((state status v.xmax ≡ 1) × All (Through v.xmax w.xmin) active) → ⊥
+      never (inl next) = let made : w.xmin ≡ x = sym next ∙ mine in grind only (made, falls, stays_open, usual)
+      never (inr settled) = omega only (settled.0, ap (state status) mine, now)
+
+  linked_back : (ws vs : List Version) → Came x ws vs → count (stands (state status) x) ws ≤ 1 → Tidy (state status) x ws
+      → All (Ended_well status) vs → Linked status active vs → Linked status active ws
+  linked_back [] _ _ _ _ _ _ = tt
+  linked_back (_ ∷ _) [] came _ _ _ _ = absurd came
+  linked_back (w ∷ ws) (v ∷ vs) came single tidy well linked =
+      (here came.0, linked_back ws vs came.1 (omega only single)
+        (record { order = tidy.order.2; usual = omega only tidy.usual }) well.1 linked.1)
+    where
+      open_stands : v.xmax ≡ x → stands (state status) x (opened v) ≡ true
+      open_stands mine =
+          let zero_now : state status v.xmax ≡ 0 = ap (state status) mine ∙ now in
+          elim (well.0 (λ e. omega only (e, zero_now)) (λ e. omega only (e, zero_now)) (λ e. real (sym mine ∙ e))) [
+            | inl own ↦ let made : v.xmin ≡ x = own ∙ mine in grind only (made, first, real)
+            | inr done ↦ grind only (done, first, real)
+          ]
+      here : From x w v → All (Follows status active w) ws
+      here (inl same) = subst (λ v. All (Follows status active v) ws) same (follow_same v ws vs came.1 linked.0)
+      here (inr (mine, same)) =
+          let it_stands : stands (state status) x w ≡ true = subst (λ w. stands (state status) x w ≡ true) same (open_stands mine) in
+          let alone : count (stands (state status) x) ws ≡ 0 = grind only (it_stands, single) in
+          subst (λ v. All (Follows status active v) ws) same
+            (none_follow v ws vs mine came.1 linked.0 alone (tidy.order.1 it_stands) (omega only tidy.usual))
+
+  -- What holds of the versions of a row
+  abbrev pub Fine_row : List Version → Type 0
+  Fine_row vs = All (Stamped (length status)) vs × (Linked status active vs × All (Ended_well status) vs)
+
+  no_row : Fine_row []
+  no_row = (tt, (tt, tt))
+
+  each_back : (P : Version → Type 0) → ((v : Version) → P v → P (opened v)) → (ws vs : List Version) → Came x ws vs → All P vs → All P ws
+  each_back _ _ [] _ _ _ = tt
+  each_back _ _ (_ ∷ _) [] came _ = absurd came
+  each_back P opens (w ∷ ws) (v ∷ vs) came all = (one came.0, each_back P opens ws vs came.1 all.1)
+    where
+      one : From x w v → P w
+      one (inl same) = subst P same all.0
+      one (inr (_, same)) = subst P same (opens v all.0)
+
+  fine_back : (ws vs : List Version) → Came x ws vs → count (stands (state status) x) ws ≤ 1 → Tidy (state status) x ws → Fine_row vs → Fine_row ws
+  fine_back ws vs came single tidy was =
+      (each_back (Stamped (length status)) (λ v it. record { made = it.made; low = it.low; ended = omega only it.low }) ws vs came was.0,
+        (linked_back ws vs came single tidy was.1.1 was.1.0,
+          each_back (Ended_well status) (λ _ _ _ _ no. absurd (no refl)) ws vs came was.1.1))
+
+  -- ---- And of all rows
+
+  fine_of : (records : List Record) → All (IsRow status active) records → (id : ℕ) → Fine_row (versions_of id records)
+  fine_of [] _ _ = no_row
+  fine_of (it ∷ rest) all id = by_bool (eqb it.id id) (λ is. rw is all.0) (λ isnt. rw isnt (fine_of rest all.1 id))
+
+  fine_cells : (tables : List Table) → All (IsTable status active) tables → (t id : ℕ) → Fine_row (cell tables t id)
+  fine_cells [] _ _ _ = no_row
+  fine_cells (table ∷ _) all zero id = fine_of table.records all.0 id
+  fine_cells (_ ∷ rest) all (suc t) id = fine_cells rest all.1 t id
+
+  rows_fine : (records : List Record) → Ascending (ids records) → ((id : ℕ) → Fine_row (versions_of id records)) → All (IsRow status active) records
+  rows_fine [] _ _ = tt
+  rows_fine (it ∷ rest) rises each = (here, rows_fine rest rises.1 more)
+    where
+      here : IsRow status active it
+      here = let is : eqb it.id it.id ≡ true = grind in rw is at (each it.id)
+      more : (id : ℕ) → Fine_row (versions_of id rest)
+      more id = by_bool (eqb it.id id)
+          (λ is.
+            let gone : versions_of id rest ≡ [] = ap (λ id. versions_of id rest) {x = id} {y = it.id} (grind only is)
+                  ∙ above_none it.id rest rises.0 in
+            rw gone no_row)
+          (λ isnt. rw isnt at (each id))
+
+  cells_fine : (tables : List Table) → Good tables → ((t id : ℕ) → Fine_row (cell tables t id)) → All (IsTable status active) tables
+  cells_fine [] _ _ = tt
+  cells_fine (table ∷ rest) good each =
+      (rows_fine table.records (good 0).ascending (each 0), cells_fine rest (λ t. good (suc t)) λ t. each (suc t))
+
+-- ---- The whole database
+
+pub undo_quiet : (xid to : ℕ) (db : Db) → Reach db → Holds db → Quiet xid db (undo_to xid to db).0
+undo_quiet xid to db reach fine = undo_cases (Quiet xid db) xid to db (quiet_same xid db fine)
+    λ at mine here own on. subst (λ xid. Quiet xid db (back_to at to mine db)) own (goes at mine here on)
+  where
+    goes : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.failed ≡ false → Quiet mine.xid db (back_to at to mine db)
+    goes at mine here on = quiet_through mine.xid db between after start (record {
+      kept = record {
+        fine = record { transactions = start.kept.fine.transactions; rows = rows };
+        others = λ _ _. refl;
+        reads = λ other its apart is again.
+            reads_by between after other its is refl again λ table _ low.
+              (omega only (low, length_undone mine.xid (drop to mine.ops) db.tables),
+                rows_undone db.status (held its) mine.xid (unseen other its apart is) (drop to mine.ops) table db.tables);
+      };
+      commits_nothing = same_view after between start.kept.fine.transactions start.kept.fine.transactions good_after good
+          (all_undone mine.xid (drop to mine.ops) db.tables).0
+          (shown_undone db.tables db.status db.active at mine fine.transactions here on truth.holds to);
+    })
+      where
+        between : Db
+        between = with_active (set db.active at (resumed to mine)) (with_waits (apart_from mine.xid db.waits) db)
+        after : Db
+        after = back_to at to mine db
+
+        start : Quiet mine.xid db between
+        start = entry_quiet at mine (resumed to) (apart_from mine.xid db.waits) db fine here (λ _. refl) refl refl
+            λ _ _ old stay. old (grind only stay)
+
+        truth : Truth db
+        truth = reach_truth db reach
+        good : Good db.tables
+        good = reach_good db reach
+        good_after : Good after.tables
+        good_after = good_at after.tables (ops_undone mine.xid (drop to mine.ops) db.tables (reach_sound db reach))
+
+        it : IsActive db.status mine
+        it = all_at (IsActive db.status) db.active at mine here fine.transactions.each
+        now : state db.status mine.xid ≡ 0
+        now = it.now ∙ rw on refl
+
+        unseen : (other : ℕ) (its : Active) → other ≢ mine.xid → who other between.active ≡ some its → seen db.status (held its) mine.xid ≡ false
+        unseen other its apart is =
+            let (_, _, named) = who_at other between.active its is in
+            let differs : mine.xid ≢ its.xid = λ e. apart (sym (e ∙ named)) in
+            grind only (now, differs)
+
+        rows : All (IsTable db.status between.active) after.tables
+        rows = cells_fine db.status between.active mine.xid it.real now fine.transactions.first after.tables good_after λ t id.
+            let stage : Stage (state db.status) mine.xid (take to mine.ops) t id (the db.tables t).next_id
+                  (back mine.xid (drop to mine.ops) t id (cell db.tables t id)) =
+              all_at (Working db.tables (state db.status)) db.active at mine here truth.holds.working on t id to in
+            rw (cell_then db.tables db.status db.active at mine fine.transactions here on truth.holds to t id)
+              (fine_back db.status between.active mine.xid it.real now fine.transactions.first
+                (back mine.xid (drop to mine.ops) t id (cell db.tables t id)) (cell db.tables t id)
+                (came_back mine.xid (drop to mine.ops) t id (cell db.tables t id)) (stage.cell.single mine.xid now) stage.tidy
+                (fine_cells db.status between.active mine.xid it.real now fine.transactions.first db.tables start.kept.fine.rows t id))

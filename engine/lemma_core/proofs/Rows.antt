@@ -4,11 +4,9 @@ mod Rows ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ◌+◌
 use Rattle.lemma_core.crate.needs as needs
-from Rattle.lemma_core.specs use find, has_null, ids, is_own, key_of, project, same_bytes, unindex_row
-from Rattle.lemma_core.specs.Lemmas.Loops use project_null, project_there, running_next, running_skip, same_is
+from Rattle.lemma_core.specs use find, has_null, ids, is_own, project, unindex_row
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
-    any_next, hold_next, hold_other, id_next, id_none, id_own, id_stop, place_fits, unique_next, unique_skip,
-    unique_stop
+    id_next, id_none, id_own, id_stop, unique_next, unique_skip, unique_stop
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use clean_cut, clean_keep, clean_row, index_done, unindex_done
 from Rattle.lemma_core.types use heap-Record as Record
@@ -17,7 +15,7 @@ from std.Bool use false, not, true, ◌&&◌
 from std.List use ◌++◌
 from std.Logic use inl, inr
 from std.Option use some
-from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Path use sym, ◌∙◌, ◌≡◌
 
 -- ---- Unique checks
 

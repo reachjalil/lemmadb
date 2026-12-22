@@ -1,0 +1,82 @@
+-- How the code replays a log: the rows wait in a map for each table, and go into it once the log has ended.
+-- `Lemmas/Replaying.antt` has the proof that this gives the tables of `apply_all`.
+
+pub from Rattle.lemma_index.specs use Sorted
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs use Pair, put
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, changed_at
+from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
+from Rattle.lemma_core.specs.Table use
+    Tree, Valued, alone, changed, fill, key_of, new_table, raised, with_index, with_rows, with_tree
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- A map from ids to rows, as the list of what is in it. This is what `insert` and `remove` do to a `BTreeMap`.
+
+abbrev pub put_in : ℕ → List Value → Rows → Rows
+put_in id row [] = [ (id, row) ]
+put_in id row (it ∷ rest) =
+    cond (ltb id it.0) ((id, row) ∷ it ∷ rest) (cond (ltb it.0 id) (it ∷ put_in id row rest) ((it.0, row) ∷ rest))
+
+abbrev pub cut_out : ℕ → Rows → Rows
+cut_out _ [] = []
+cut_out id (it ∷ rest) = cond (ltb id it.0) (it ∷ rest) (cond (ltb it.0 id) (it ∷ cut_out id rest) rest)
+
+-- ---- One operation. An index has no entries yet.
+
+abbrev pub with_next : ℕ → Table → Table
+with_next id table = with_rows table (raised table.next_id id) table.records table.indexes
+
+abbrev pub gathered : Op → List Table → List Rows → List Table × List Rows
+gathered (AddTable columns) tables rows = (tables ++ [ new_table columns ], rows ++ [ [] ])
+gathered (AddIndex at unique columns) tables rows = (changed at (with_index columns unique []) tables, rows)
+gathered (Put at id row) tables rows = (changed at (with_next id) tables, changed_at at (put_in id row) rows)
+gathered (Gone at id) tables rows = (tables, changed_at at (cut_out id) rows)
+
+-- ---- The end: the maps become the rows, and each index is filled once.
+
+abbrev pub records_of : Rows → List Record
+records_of rows = map (λ (it : ℕ × List Value). alone it.0 it.1) rows
+
+abbrev pub filled : List Record → Keyed → Keyed
+filled records keyed = with_tree keyed (fill records keyed.columns [])
+
+abbrev pub finish : Table → Rows → Table
+finish table rows =
+    with_rows table table.next_id (records_of rows) (map (filled (records_of rows)) table.indexes)
+
+abbrev pub finish_all : List Table → List Rows → List Table
+finish_all [] _ = []
+finish_all tables [] = tables
+finish_all (table ∷ tables) (rows ∷ others) = finish table rows ∷ finish_all tables others
+
+-- What the maps keep true for that: a table has no rows yet, and can take these.
+pub record Ready (table : Table) (rows : Rows) : Type 0 where
+  pub empty : table.records ≡ []
+  pub ascending : Ascending (ids (records_of rows))
+  pub fresh : AllBelow table.next_id (ids (records_of rows))
+  pub valued : Valued (records_of rows)
+
+abbrev pub AllReady : List Table → List Rows → Type 0
+AllReady [] [] = Unit {0}
+AllReady (table ∷ tables) (rows ∷ others) = Ready table rows × AllReady tables others
+AllReady _ _ = ⊥
+
+-- ---- The entries of an index, as a list. `fill` puts them in one by one, and any order gives the same tree.
+
+abbrev pub version_entries : (columns : List ℕ) (id : ℕ) → List Version → List Pair
+version_entries _ _ [] = []
+version_entries columns id (version ∷ rest) = (key_of columns version.row, id) ∷ version_entries columns id rest
+
+abbrev pub index_entries : List Record → (columns : List ℕ) → List Pair
+index_entries [] _ = []
+index_entries (it ∷ rest) columns = version_entries columns it.id it.versions ++ index_entries rest columns
+
+abbrev pub put_all : List Pair → Tree → Tree
+put_all [] tree = tree
+put_all (x ∷ rest) tree = put_all rest (put x tree)

@@ -11,6 +11,7 @@ from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use Rows, reader, seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Loops.Pages use index_for_is
 from Rattle.lemma_core.specs.Lemmas.Ordering.Pages use page_is
 from Rattle.lemma_core.specs.Lemmas.Planning use Enough, by_ids, fewest_enough, kept_is, rows_met_is
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
@@ -45,28 +46,6 @@ sound_at : (i : ℕ) (tables : List Table) → AllSound tables → Sound (get_or
 sound_at _ [] _ = new_sound 0
 sound_at zero (_ ∷ _) sound = sound.0
 sound_at (suc i) (_ ∷ tables) sound = sound_at i tables sound.1
-
--- The index that has the order is there.
-pub index_for_is : (pred : Pred) (column : ℕ) (indexes : List Keyed) (i : ℕ) → index_for pred column indexes ≡ some i
-    → (keyed : Keyed) × (get_elem? indexes i ≡ some keyed) × (in_order pred column keyed.columns ≡ true)
-index_for_is _ _ [] _ found = absurd cc
-index_for_is pred column (keyed ∷ indexes) i found =
-    by_bool (in_order pred column keyed.columns)
-      (λ is.
-        let here : i ≡ 0 = cc only (rw is at found) in
-        (keyed, rw here refl, is))
-      λ isnt. past (index_for pred column indexes) (index_for_is pred column indexes) (rw isnt at found)
-  where
-    past : (later : Option ℕ)
-        → ((j : ℕ) → later ≡ some j
-          → (its : Keyed) × (get_elem? indexes j ≡ some its) × (in_order pred column its.columns ≡ true))
-        → elim later [ none ↦ none | some j ↦ some (suc j) ] ≡ some i
-        → (its : Keyed) × (get_elem? (keyed ∷ indexes) i ≡ some its) × (in_order pred column its.columns ≡ true)
-    past none _ is = absurd cc
-    past (some j) rest is =
-        let place : i ≡ suc j = cc only is in
-        let its = rest j refl in
-        (its.0, rw place its.1, its.2)
 
 -- ---- One transaction, and one table
 

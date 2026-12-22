@@ -10,11 +10,12 @@ from Rattle.lemma_core.specs.Engine use
     Rows, active_at, committed_of, delete, fresh_snapshot, hold, hold_with, holding, insert,
     live_snapshots, oldest, scan, seen_rows, snapshot_for, stays, table_at, update,
     waited_for, with_active, writer
-from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, caller, stays_same
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, stays_same
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     at_place, scan_is, snapshot_new, view, view_of, who, who_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
 from Rattle.lemma_core.specs.Lemmas.Running use active_there, running_set
-from Rattle.lemma_core.specs.Sound use Fits, Reach, holds
+from Rattle.lemma_core.specs.Sound use Fits, Hold, Reach, called
 from Rattle.lemma_core.types use Active, BadInput, Db, Done, NoTransaction, Outcome
 from RattleGenerated.Prelude use Err
 from native.Bool use eqb, leb
@@ -94,7 +95,7 @@ hold_sees xid table db = place (active_at xid db.active) refl
         after on = with_active (set db.active at (holding on db mine)) db
 
         look : Snapshot → Option Rows
-        look snap = cond (mine.failed || leb (length db.tables) table) none
+        look snap = cond ((mine.failed || mine.stopped) || leb (length db.tables) table) none
             (some (seen_rows db.status snap (table_at table db).records))
 
         shows : (on : Bool)
@@ -117,7 +118,7 @@ hold_sees xid table db = place (active_at xid db.active) refl
     place (some at) is =
         let (mine, here, _) = active_there xid db.active at is in
         rw (is, here) (
-          by_bool mine.failed (λ off. rw off refl)
+          by_bool (mine.failed || mine.stopped) (λ off. rw off refl)
             λ lives.
               by_bool mine.repeatable (λ again. rw (lives, again) refl)
                 λ looks.
@@ -125,7 +126,7 @@ hold_sees xid table db = place (active_at xid db.active) refl
                     λ on. (with_active (set db.active at (holding on db mine)) db, Done) in
                   let done : (on : Bool) → hold_with at (some mine) on db ≡ new on =
                     λ on.
-                      past_both mine.failed mine.repeatable (db, NoTransaction) (db, Done) (new on)
+                      past_both (mine.failed || mine.stopped) mine.repeatable (db, NoTransaction) (db, Done) (new on)
                         lives looks in
                   ap (λ (it : Db × Outcome). scan xid table it.0) (done true)
                   ∙ changes at mine is here looks
@@ -134,21 +135,21 @@ hold_sees xid table db = place (active_at xid db.active) refl
 -- A read gives rows only to a transaction that is there and has not failed.
 reads_live : (xid table : ℕ) (rows : Rows) (db : Db)
     → scan xid table db ≡ some rows
-    → (mine : Active) × (who xid db.active ≡ some mine) × (mine.failed ≡ false)
+    → (mine : Active) × (who xid db.active ≡ some mine) × ((mine.failed || mine.stopped) ≡ false)
 reads_live xid table rows db is =
     go (who xid db.active) refl (sym (scan_is xid table db) ∙ is)
   where
     go : (found : Option Active)
         → who xid db.active ≡ found
         → view found table db ≡ some rows
-        → (mine : Active) × (who xid db.active ≡ some mine) × (mine.failed ≡ false)
+        → (mine : Active) × (who xid db.active ≡ some mine) × ((mine.failed || mine.stopped) ≡ false)
     go none _ never = absurd cc
     go (some mine) here shown = (mine, here, (view_of mine table db rows shown).0)
 
 -- After `hold` with `on`, a transaction that is there has one snapshot.
 hold_stays : (xid : ℕ) (mine : Active) (db : Db)
     → who xid (hold xid true db).0.active ≡ some mine
-    → mine.failed ≡ false
+    → (mine.failed || mine.stopped) ≡ false
     → stays mine ≡ true
 hold_stays xid mine db is lives = place (active_at xid db.active) refl
   where
@@ -164,10 +165,10 @@ hold_stays xid mine db is lives = place (active_at xid db.active) refl
         let known : who xid db.active ≡ some old =
           who_is xid db.active ∙ ap (at_place db.active) there ∙ here in
         let took : Has (hold_with at (some old) true db) = rw (there, here) at is in
-        by_bool old.failed
+        by_bool (old.failed || old.stopped)
           (λ off.
             let same : old ≡ mine = cc only (sym known ∙ rw off at took) in
-            absurd (cc only (sym off ∙ ap (λ (it : Active). it.failed) same ∙ lives)))
+            absurd (cc only (sym off ∙ ap (λ (it : Active). it.failed || it.stopped) same ∙ lives)))
           λ on.
             by_bool old.repeatable
               (λ again.
@@ -176,7 +177,7 @@ hold_stays xid mine db is lives = place (active_at xid db.active) refl
               λ looks.
                 let changed =
                   subst Has
-                    (past_both old.failed old.repeatable (db, NoTransaction) (db, Done)
+                    (past_both (old.failed || old.stopped) old.repeatable (db, NoTransaction) (db, Done)
                       (with_active (set db.active at (holding true db old)) db, Done) on looks)
                     took in
                 let same : holding true db old ≡ mine =
@@ -196,12 +197,12 @@ pub held : (xid : ℕ) (db after : Db)
 held xid db after fits reach calls table rows here =
     let at_once = hold_sees xid table db ∙ here in
     let (mine, there, lives) = reads_live xid table rows (hold xid true db).0 at_once in
-    stays_same xid mine (hold xid true db).0 after (holds xid true fits reach) there
+    stays_same xid mine (hold xid true db).0 after (called reach (Hold xid true fits)) there
       (hold_stays xid mine db there lives) calls table rows at_once
 
 -- Its own writes are refused as long as it holds, and change nothing.
 mod _ (xid table : ℕ) (mine : Active) (db : Db) (there : who xid db.active ≡ some mine)
-    (lives : mine.failed ≡ false) (holds_one : mine.held ≡ true) where
+    (lives : (mine.failed || mine.stopped) ≡ false) (holds_one : mine.held ≡ true) where
   refuses : writer xid table db ≡ (db, Err BadInput)
   refuses = go (active_at xid db.active) refl
     where

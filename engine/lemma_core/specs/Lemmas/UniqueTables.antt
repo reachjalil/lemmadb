@@ -6,21 +6,24 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use In, blocker, entry, released
 from Rattle.lemma_lock.specs.Lemmas.Table use blocker_none, released_keeps
 from Rattle.lemma_lock.types use Held as Lock
-from Rattle.lemma_mvcc.specs use Later, removable, state
+from Rattle.lemma_mvcc.specs use removable, state
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use BUILDING, Spot, WRITING, changed_at, end_version, ended, made, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, Spot, WRITING, changed_at, end_version, ended, last_made, made, popped, taken_at, taken_back, undo_op, undo_ops, unindex_made,
+    with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use find, ids
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, last, live
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_changed, versions_append, versions_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Plain, REPLAYED, shown
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use
-    Among, Apart, Clash, Dead, Shape, allowed_apart, among_append, among_at, among_changed, apart_back, apart_ended, apart_later, apart_live,
-    clash_back, dead_or_counts, fill_apart, last_among, shape, shapes
+    Among, Apart, Clash, Dead, Shape, allowed_apart, among_append, among_at, among_changed, apart_back, apart_ended,
+    apart_live, clash_back, dead_or_counts, fill_apart, last_among, shape, shapes
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use
     Tree, any_with_key, changed, counts, drop_at, drop_row, fill_unique, has_null, index_row, is_own, key_of, no_record, project, put_row,
     unindex_all, unindex_row, unique_allows, vacuum_records, vacuum_tables, vacuum_versions, with_index
-from Rattle.lemma_core.types use Free, Keyed, Table, heap-Record as Record, heap-Version as Version
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Free, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb
 from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, true
@@ -71,6 +74,18 @@ drop_shapes id table = go (find id (ids table.records))
 pub put_shapes : (id : ℕ) (row : List Value) (table : Table) → shapes (put_row id row table) ≡ shapes table
 put_shapes id row table = index_row_shapes id row (drop_row id table).indexes ∙ drop_shapes id table
 
+taken_shapes : (x id : ℕ) (added : Bool) (table : Table) → shapes (taken_back x id added table) ≡ shapes table
+taken_shapes x id added table = go (find id (ids table.records))
+  where
+    made_shapes : (gone : Option Version) (left : List Version) → map shape (unindex_made id gone left table.indexes) ≡ shapes table
+    made_shapes none _ = refl
+    made_shapes (some gone) left = unindex_row_shapes id gone.row left table.indexes
+    go : (at : Option ℕ) → shapes (taken_at x id added at table) ≡ shapes table
+    go none = refl
+    go (some place) =
+        let versions = (get_or table.records place no_record).versions in
+        made_shapes (cond added (last_made x versions) none) (popped x versions)
+
 pub index_shapes : (columns : List ℕ) (unique : Bool) (tree : Tree) (table : Table)
     → shapes (with_index columns unique tree table) ≡ shapes table ++ [ (columns, unique) ]
 index_shapes columns unique tree table = map-append shape table.indexes [ record { columns = columns; unique = unique; tree = tree } ]
@@ -90,10 +105,23 @@ pub same_shapes : (at : ℕ) (change : Table → Table) (tables : List Table) �
     → map shapes (changed at change tables) ≡ map shapes tables
 same_shapes at change tables same = changed_shapes change (λ s. s) same at tables ∙ unchanged at (map shapes tables)
 
+pub undone_shapes : (x : ℕ) (ops : List Op) (tables : List Table) → map shapes (undo_ops x ops tables) ≡ map shapes tables
+undone_shapes _ [] _ = refl
+undone_shapes x (op ∷ later) tables = one op (undo_ops x later tables) ∙ undone_shapes x later tables
+  where
+    one : (op : Op) (tables : List Table) → map shapes (undo_op x op tables) ≡ map shapes tables
+    one (Put table id _) tables = same_shapes table (taken_back x id true) tables (taken_shapes x id true)
+    one (Gone table id) tables = same_shapes table (taken_back x id false) tables (taken_shapes x id false)
+    one (AddTable _) _ = refl
+    one (AddIndex _ _ _) _ = refl
+
 pub shapes_at : (tables : List Table) (t : ℕ) → shapes (the tables t) ≡ get_or (map shapes tables) t []
 shapes_at [] _ = refl
 shapes_at (_ ∷ _) zero = refl
 shapes_at (_ ∷ rest) (suc t) = shapes_at rest t
+
+pub same_promises : (tables tables' : List Table) → map shapes tables' ≡ map shapes tables → (t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t)
+same_promises tables tables' same t = shapes_at tables' t ∙ ap (λ l. get_or l t []) same ∙ sym (shapes_at tables t)
 
 pub swept_shapes : (status : List ℕ) (horizon : ℕ) (tables : List Table)
     → map shapes (vacuum_tables status horizon tables).0 ≡ map shapes tables
@@ -108,9 +136,13 @@ abbrev pub Locked : List Table → (status : List ℕ) → List Lock → Type 0
 Locked tables status locks = (t id : ℕ) (v : Version) → Among v (cell tables t id) → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x)
     → state status x ≡ 0 → In (entry x t WRITING) locks
 
+-- `cells` are the rows: those that the tables hold, or what they were before some changes.
+abbrev pub Parted : List Table → State → (cells : (t id : ℕ) → List Version) → Type 0
+Parted tables s cells = (t : ℕ) (columns : List ℕ) → Among (columns, true) (shapes (the tables t)) → (a b : ℕ) → a ≢ b
+    → (v w : Version) → Among v (cells t a) → Among w (cells t b) → Clash columns v.row w.row → Apart s v w
+
 abbrev pub Unique : List Table → (status : List ℕ) → Type 0
-Unique tables status = (t : ℕ) (columns : List ℕ) → Among (columns, true) (shapes (the tables t)) → (a b : ℕ) → a ≢ b
-    → (v w : Version) → Among v (cell tables t a) → Among w (cell tables t b) → Clash columns v.row w.row → Apart (state status) v w
+Unique tables status = Parted tables (state status) (cell tables)
 
 -- ---- A transaction ends.
 
@@ -118,10 +150,6 @@ pub locked_ends : (tables : List Table) (status status' : List ℕ) (locks : Lis
     → ((y : ℕ) → state status' y ≡ 0 → (y ≢ x) × (state status y ≡ 0)) → Locked tables status locks → Locked tables status' (released x locks)
 locked_ends tables status status' locks x still was t id v among y at_it running =
     released_keeps x locks (entry y t WRITING) (was t id v among y at_it (still y running).1) (still y running).0
-
-pub unique_later : (tables : List Table) (status status' : List ℕ) → Later status status' → Unique tables status → Unique tables status'
-unique_later tables status status' later was t columns there a b differ v w in_a in_b clash =
-    apart_later status status' later v w (was t columns there a b differ v w in_a in_b clash)
 
 -- ---- The versions are the same, or fewer.
 
@@ -131,13 +159,6 @@ pub locked_fewer : (tables tables' : List Table) (status : List ℕ) (locks lock
     → Locked tables status locks → Locked tables' status locks'
 locked_fewer tables tables' status locks locks' fewer more was t id v among x at_it running =
     more x t running (was t id v (fewer t id v among) x at_it running)
-
-pub unique_fewer : (tables tables' : List Table) (status : List ℕ)
-    → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
-    → ((t id : ℕ) (v : Version) → Among v (cell tables' t id) → Among v (cell tables t id))
-    → Unique tables status → Unique tables' status
-unique_fewer tables tables' status same fewer was t columns there a b differ v w in_a in_b =
-    was t columns (subst (Among (columns, true)) (same t) there) a b differ v w (fewer t a v in_a) (fewer t b w in_b)
 
 -- ---- One row changes.
 
@@ -312,6 +333,14 @@ mod _ (tables : List Table) (status : List ℕ) (table : ℕ) (x : ℕ) (low : t
 
 -- It waits until nobody is at work on the table. So every version is to stay or is dead, and the
 -- index is refused if two with one key are to stay.
+-- Whoever may build an index is alone with the table.
+pub nobody_there : (tables : List Table) (status : List ℕ) (locks : List Lock) (table : ℕ) → state status 0 ≡ 2 → Locked tables status locks
+    → blocker 0 table BUILDING locks ≡ none
+    → (id : ℕ) (v : Version) → Among v (cell tables table id) → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x) → state status x ≢ 0
+nobody_there tables status locks table zeroth locked free id v among x at_it running =
+    absurd (cc only (blocker_none 0 table BUILDING locks free (entry x table WRITING) (locked table id v among x at_it running)
+      (λ e. omega only (running, zeroth, ap (state status) e)) refl))
+
 pub filled_apart : (tables : List Table) (status : List ℕ) (locks : List Lock) (table : ℕ) (columns : List ℕ)
     → state status 0 ≡ 2 → ((x : ℕ) → state status x ≤ 2) → Locked tables status locks → blocker 0 table BUILDING locks ≡ none
     → (fill_unique status (the tables table).records columns []).1 ≡ true
@@ -327,9 +356,7 @@ filled_apart tables status locks table columns zeroth known locked free goes a b
     ]
   where
     idle : (id : ℕ) (v : Version) → Among v (cell tables table id) → (x : ℕ) → (v.xmin ≡ x) ⊎ (v.xmax ≡ x) → state status x ≢ 0
-    idle id v among x at_it running =
-        absurd (cc only (blocker_none 0 table BUILDING locks free (entry x table WRITING) (locked table id v among x at_it running)
-          (λ e. omega only (running, zeroth, ap (state status) e)) refl))
+    idle = nobody_there tables status locks table zeroth locked free
     stays : (id : ℕ) (v : Version) → Among v (cell tables table id) → has_null (project v.row columns) ≡ false
         → Dead (state status) v ⊎ (counts status columns v ≡ true)
     stays id v among real = dead_or_counts status columns v zeroth known (idle id v among v.xmin (inl refl)) (idle id v among v.xmax (inr refl)) real

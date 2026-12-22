@@ -1,0 +1,469 @@
+-- `mark` and `undo_to`: one turn and the end of each loop, and how the parts make up the contracts.
+-- In each lemma `now` is the database after the part before, as that part's contract has it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    active_at, apart_from, back_to, before, changed_at, ended_in, is_failed, last_made, mark, mark_with, marking,
+    opened, popped, reopened, taken_at, taken_back, undo_op, undo_ops, undo_to, undo_with, unindex_made,
+    with_active, with_tables, with_waits
+from Rattle.lemma_core.specs.Heap use find, ids
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use failed_here
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
+    at_fits, at_or, at_set, changed_set, cut_back, cut_front, table_past, table_set, take_turn, turn
+from Rattle.lemma_core.specs.Lemmas.Running use active_there
+from Rattle.lemma_core.specs.Table use no_record, unindex_row, with_rows, with_versions
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Keyed, NoTransaction, Put, Table, heap-Record as Record,
+    heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop_of_length-le, get_elem?, length, length-append, length-take_of_le, set, set-get_or, set-set,
+    take, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `mark`
+
+mod _ (xid : ℕ) (db : Db) where
+  pub mark_none : none ≡ active_at xid db.active → (db, none) ≡ mark xid db
+  mark_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    marks : mark_with at (some mine) db ≡ mark xid db
+    marks = ap (λ it. mark_with at it db) (sym found) ∙ rw (sym place) refl
+
+    pub mark_failed : true ≡ is_failed at db → (db, none) ≡ mark xid db
+    mark_failed gone = rw (failed_here at db found ∙ sym gone) refl ∙ marks
+
+    -- The answer is read after the change.
+    pub mark_is : {after : Active} → false ≡ is_failed at db
+        → get_elem? (set db.active at (marking mine)) at ≡ some after
+        → (with_active (set db.active at (marking mine)) db, some (length after.ops)) ≡ mark xid db
+    mark_is {after} runs there =
+        let same : after ≡ marking mine =
+              cc only (sym there ∙ at_set db.active at (marking mine) (at_fits db.active at found)) in
+        ap (λ (it : Active). (with_active (set db.active at (marking mine)) db, some (length it.ops))) same
+        ∙ rw (failed_here at db found ∙ sym runs) refl ∙ marks
+
+-- ---- `forget_both`: the waits before `i` stay, and those from it on are still to be read
+
+abbrev its_wait : ℕ → ℕ × ℕ → Bool
+its_wait xid wait = eqb wait.0 xid || eqb wait.1 xid
+
+mod _ (xid : ℕ) (old : List (ℕ × ℕ)) where
+  abbrev pub Leaving : List (ℕ × ℕ) → ℕ → Type 0
+  Leaving waits i = (i ≤ length waits) × (take i waits ++ apart_from xid (drop i waits) ≡ apart_from xid old)
+
+  mod _ (waits : List (ℕ × ℕ)) (i : ℕ) where
+    pub apart_one : {wait : ℕ × ℕ} → get_elem? waits i ≡ some wait → (wait.0 ≡ xid) ⊎ (wait.1 ≡ xid)
+        → Leaving waits i → Leaving (take i waits ++ drop (i + 1) waits) i
+    apart_one {wait} found its (fits, is) =
+        let yes : its_wait xid wait ≡ true = grind only its in
+        let rest = drop (i + 1) waits in
+        ( omega (length-append (take i waits) rest, length-take_of_le i waits fits)
+        , (λ j. cut_front waits rest i fits j ++ apart_from xid (cut_back waits rest i fits j))
+          ∙ ap (λ l. take i waits ++ l) (sym (ap (apart_from xid) (turn waits i found) ∙ rw yes refl)) ∙ is)
+
+    pub apart_next : {wait : ℕ × ℕ} → get_elem? waits i ≡ some wait → wait.0 ≢ xid → wait.1 ≢ xid
+        → Leaving waits i → Leaving waits (i + 1)
+    apart_next {wait} found from_other for_other (_, is) =
+        let isnt : its_wait xid wait ≡ false = grind only (from_other, for_other) in
+        ( omega (at_fits waits i found)
+        , ap (λ l. l ++ apart_from xid (drop (i + 1) waits)) (take_turn waits i found)
+          ∙ append_assoc (take i waits) [ wait ] (apart_from xid (drop (i + 1) waits))
+          ∙ ap (λ l. take i waits ++ l) (sym (ap (apart_from xid) (turn waits i found) ∙ rw isnt refl)) ∙ is)
+
+    pub apart_end : length waits ≤ i → Leaving waits i → waits ≡ apart_from xid old
+    apart_end past (_, is) =
+        sym (append-nil waits)
+        ∙ sym (λ j. take_of_length-le waits past j ++ apart_from xid (drop_of_length-le waits past j)) ∙ is
+
+-- ---- `reopen` runs backward. It changes one version and stops there.
+
+mod _ (xid : ℕ) where
+  abbrev pub Behind : (versions : List Version) (left : ℕ) → Type 0
+  Behind versions left = (left ≤ length versions) × (ended_in xid (drop left versions) ≡ false)
+
+  opened_at : (versions : List Version) (i : ℕ) {v : Version} → get_elem? versions i ≡ some v
+      → eqb v.xmax xid ≡ true → ended_in xid (drop (suc i) versions) ≡ false
+      → (ended_in xid versions ≡ true) × (set versions i (opened v) ≡ reopened xid versions)
+  opened_at [] _ found _ _ = absurd cc
+  opened_at (first ∷ rest) zero {v} found is after =
+      let same : first ≡ v = cc only found in rw (same, is, after) (refl, refl)
+  opened_at (first ∷ rest) (suc i) found is after =
+      let (ends, next) = opened_at rest i found is after in
+      (rw ends grind, ap (λ l. first ∷ l) next ∙ sym (rw ends refl))
+
+  pub kept_open : (versions : List Version) → ended_in xid versions ≡ false → versions ≡ reopened xid versions
+  kept_open [] _ = refl
+  kept_open (v ∷ rest) isnt =
+      let here : eqb v.xmax xid ≡ false = grind only isnt in
+      let after : ended_in xid rest ≡ false = grind only isnt in
+      sym (rw (after, here) refl)
+
+  mod _ (versions : List Version) where
+    pub back_start : Behind versions (length versions)
+    back_start = (omega, ap (ended_in xid) (drop_of_length-le versions omega))
+
+    mod _ (left : ℕ) where
+      behind : {v : Version} → 0 < left → get_elem? versions (left - 1) ≡ some v
+          → drop (left - 1) versions ≡ v ∷ drop left versions
+      behind {v} some_ found =
+          let back : left - 1 + 1 ≡ left = omega in
+          turn versions (left - 1) found ∙ ap (λ n. v ∷ drop n versions) back
+
+      pub back_next : {v : Version} → Behind versions left → 0 < left → get_elem? versions (left - 1) ≡ some v
+          → v.xmax ≢ xid → Behind versions (left - 1)
+      back_next {v} (fits, none_yet) some_ found other =
+          let isnt : eqb v.xmax xid ≡ false = grind only other in
+          (omega, ap (ended_in xid) (behind some_ found) ∙ rw (isnt, none_yet) refl)
+
+      pub back_found : {v : Version} → Behind versions left → 0 < left → get_elem? versions (left - 1) ≡ some v
+          → v.xmax ≡ xid → set versions (left - 1) (opened v) ≡ reopened xid versions
+      back_found {v} (_, none_yet) some_ found its =
+          let back : left ≡ suc (left - 1) = omega in
+          (opened_at versions (left - 1) found (grind only its)
+            (ap (λ n. ended_in xid (drop n versions)) (sym back) ∙ none_yet)).1
+
+      pub back_end : Behind versions left → ¬ (0 < left) → versions ≡ reopened xid versions
+      back_end (_, none_yet) over =
+          let start : left ≡ 0 = omega in
+          kept_open versions (ap (λ n. ended_in xid (drop n versions)) (sym start) ∙ none_yet)
+
+-- ---- `take_back`
+
+mod _ (xid : ℕ) where
+  abbrev without_last : List Version → List Version
+  without_last versions =
+      take (length versions - 1) versions ++ drop (length versions - 1 + 1) versions
+
+  pub last_there : (versions : List Version) {v : Version} → get_elem? versions (length versions - 1) ≡ some v
+      → v.xmin ≡ xid → (last_made xid versions ≡ some v) × (without_last versions ≡ popped xid versions)
+  last_there [] found _ = absurd cc
+  last_there (first ∷ []) {v} found its =
+      let same : first ≡ v = cc only found in
+      let yes : eqb v.xmin xid ≡ true = grind only its in
+      rw (same, yes) (refl, refl)
+  last_there (first ∷ (next ∷ rest)) {v} found its =
+      let more : List Version = next ∷ rest in
+      let less : length (first ∷ more) - 1 ≡ suc (length more - 1) = omega in
+      let (last, left) = last_there (next ∷ rest) (ap (get_elem? (first ∷ more)) (sym less) ∙ found) its in
+      let after : suc (length more - 1) + 1 ≡ suc (length more - 1 + 1) = omega in
+      (last,
+        ap (λ n. take n (first ∷ more) ++ drop (n + 1) (first ∷ more)) less
+        ∙ ap (λ n. first ∷ (take (length more - 1) more ++ drop n (first ∷ more))) after
+        ∙ ap (λ l. first ∷ l) left)
+
+  -- The two ways in which no version goes, if the change did add one
+  pub last_empty : (versions : List Version) → length versions ≡ 0 → last_made xid versions ≡ none
+  last_empty [] _ = refl
+  last_empty (_ ∷ _) long = absurd omega
+
+  pub last_other : (versions : List Version) {v : Version} → get_elem? versions (length versions - 1) ≡ some v
+      → v.xmin ≢ xid → last_made xid versions ≡ none
+  last_other [] _ _ = refl
+  last_other (first ∷ []) {v} found other =
+      let same : first ≡ v = cc only found in
+      let isnt : eqb v.xmin xid ≡ false = grind only other in
+      rw (same, isnt) refl
+  last_other (first ∷ (next ∷ rest)) found other =
+      let less : length (first ∷ (next ∷ rest)) - 1 ≡ suc (length (next ∷ rest) - 1) = omega in
+      last_other (next ∷ rest) (ap (get_elem? (first ∷ (next ∷ rest))) (sym less) ∙ found) other
+
+  pub popped_none : (versions : List Version) → last_made xid versions ≡ none → popped xid versions ≡ versions
+  popped_none [] _ = refl
+  popped_none (v ∷ []) is = by_bool (eqb v.xmin xid) (λ yes. absurd (cc only (rw yes at is))) λ isnt. rw isnt refl
+  popped_none (first ∷ (next ∷ rest)) is = ap (λ l. first ∷ l) (popped_none (next ∷ rest) is)
+
+  mod _ (id : ℕ) (added : Bool) (table : Table) where
+    pub back_none : none ≡ find id (ids table.records) → table ≡ taken_back xid id added table
+    back_none is = ap (λ at. taken_at xid id added at table) is
+
+    mod _ {at : ℕ} {it : Record} (place : some at ≡ find id (ids table.records))
+        (there : get_elem? table.records at ≡ some it) where
+      abbrev changing : List Version → Table
+      changing versions = with_rows table table.next_id
+          (changed_at at (λ it. with_versions it (before xid added it.versions)) table.records)
+          (unindex_made id (cond added (last_made xid versions) none) (popped xid versions) table.indexes)
+
+      changes : changing it.versions ≡ taken_back xid id added table
+      changes = ap (λ (it : Record). changing it.versions) (sym (at_or table.records at no_record there))
+          ∙ ap (λ at. taken_at xid id added at table) place
+
+      put_in : (first : Record) (versions : List Version) → versions ≡ before xid added it.versions
+          → set (set table.records at first) at (with_versions it versions)
+            ≡ changed_at at (λ it. with_versions it (before xid added it.versions)) table.records
+      put_in first versions is =
+          set-set table.records at first (with_versions it versions)
+          ∙ ap (λ versions. set table.records at (with_versions it versions)) is
+          ∙ changed_set table.records at (λ it. with_versions it (before xid added it.versions)) there
+
+      -- No version goes. `first` is what `reopen` finds there.
+      pub back_kept : (first : Record) (versions : List Version)
+          → (added ≡ false) ⊎ (last_made xid it.versions ≡ none) → versions ≡ reopened xid it.versions
+          → with_rows table table.next_id
+              (set (set table.records at first) at (with_versions it versions)) table.indexes
+            ≡ taken_back xid id added table
+      back_kept first versions none_goes is =
+          (λ j. with_rows table table.next_id
+            (put_in first versions (is ∙ ap (reopened xid) (sym (split added none_goes).1)) j)
+            (unindex_made id (sym (split added none_goes).0 j) (popped xid it.versions) table.indexes))
+          ∙ changes
+        where
+          split : (added : Bool) → (added ≡ false) ⊎ (last_made xid it.versions ≡ none)
+              → (cond added (last_made xid it.versions) none ≡ none)
+                × (cond added (popped xid it.versions) it.versions ≡ it.versions)
+          split false _ = (refl, refl)
+          split true (inl never) = absurd cc
+          split true (inr none_made) = (none_made, popped_none it.versions none_made)
+
+      -- `gone` goes, and `left` are the versions without it.
+      pub back_popped : {gone : Version} (first : Record) (left versions : List Version) (indexes : List Keyed)
+          → added ≡ true → get_elem? it.versions (length it.versions - 1) ≡ some gone → gone.xmin ≡ xid
+          → left ≡ without_last it.versions → indexes ≡ unindex_row id gone.row left table.indexes
+          → versions ≡ reopened xid left
+          → with_rows table table.next_id (set (set table.records at first) at (with_versions it versions)) indexes
+            ≡ taken_back xid id added table
+      back_popped {gone} first left versions indexes adds found its left_is out is =
+          let (last, all) = last_there it.versions found its in
+          let which : left ≡ popped xid it.versions = left_is ∙ all in
+          let same : reopened xid left ≡ before xid added it.versions =
+                rw adds (ap (reopened xid) which) in
+          let entry : some gone ≡ cond added (last_made xid it.versions) none = rw adds (sym last) in
+          (λ j. with_rows table table.next_id (put_in first versions (is ∙ same) j) (out j))
+          ∙ (λ j. with_rows table table.next_id
+              (changed_at at (λ it. with_versions it (before xid added it.versions)) table.records)
+              (unindex_made id (entry j) (which j) table.indexes))
+          ∙ changes
+
+-- ---- `undo_op`
+
+mod _ (xid : ℕ) (db : Db) where
+  mod _ (table id : ℕ) (row : List Value) where
+    pub op_past : length db.tables ≤ table
+        → (db ≡ with_tables (undo_op xid (Put table id row) db.tables) db)
+          × (db ≡ with_tables (undo_op xid (Gone table id) db.tables) db)
+    op_past past =
+        ( ap (λ tables. with_tables tables db) (sym (table_past db.tables table (taken_back xid id true) past))
+        , ap (λ tables. with_tables tables db) (sym (table_past db.tables table (taken_back xid id false) past)))
+
+    mod _ {its : Table} (there : get_elem? db.tables table ≡ some its) (now : Table) where
+      pub op_put : now ≡ taken_back xid id true its
+          → with_tables (set db.tables table now) db ≡ with_tables (undo_op xid (Put table id row) db.tables) db
+      op_put is = ap (λ tables. with_tables tables db)
+          (ap (set db.tables table) is ∙ table_set db.tables table (taken_back xid id true) there)
+
+      pub op_gone : now ≡ taken_back xid id false its
+          → with_tables (set db.tables table now) db ≡ with_tables (undo_op xid (Gone table id) db.tables) db
+      op_gone is = ap (λ tables. with_tables tables db)
+          (ap (set db.tables table) is ∙ table_set db.tables table (taken_back xid id false) there)
+
+  pub op_table : (columns : ℕ) → db ≡ with_tables (undo_op xid (AddTable columns) db.tables) db
+  op_table _ = refl
+
+  pub op_index : (table : ℕ) (unique : Bool) (columns : List ℕ)
+      → db ≡ with_tables (undo_op xid (AddIndex table unique columns) db.tables) db
+  op_index _ _ _ = refl
+
+-- ---- `undo_to`
+
+-- The transaction with only its first `n` changes
+abbrev pub cut_to : ℕ → Active → Active
+cut_to n mine = record {
+  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed; marked = mine.marked;
+  stopped = mine.stopped; snapshot = mine.snapshot; ops = take n mine.ops
+}
+
+abbrev pub back_at : (at n : ℕ) → Active → Db → Db
+back_at at n mine db =
+    with_active (set db.active at (cut_to n mine)) (with_tables (undo_ops mine.xid (drop n mine.ops) db.tables) db)
+
+-- All the changes from `n` on are taken back.
+pub record Taking (db : Db) (at xid mark : ℕ) (now : Db) : Type 0 where
+  pub mine : Active
+  pub n : ℕ
+  pub found : get_elem? db.active at ≡ some mine
+  pub own : mine.xid ≡ xid
+  pub above : mark ≤ n
+  pub fits : n ≤ length mine.ops
+  pub is : now ≡ back_at at n mine db
+
+same_there : {A : Type 0} (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → set l i x ≡ l
+same_there l i {x} found = ap (set l i) (sym (at_or l i x found)) ∙ set-get_or l i x
+
+pub take_start : (db : Db) (at xid mark : ℕ) {mine : Active} → some at ≡ active_at xid db.active
+    → get_elem? db.active at ≡ some mine → mark ≤ length mine.ops → Taking db at xid mark db
+take_start db at xid mark {mine} place found fits = record {
+  mine = mine; n = length mine.ops; found = found; above = fits; fits = omega;
+  own =
+    let (it, there, own) = active_there xid db.active at (sym place) in
+    let same : mine ≡ it = cc only (sym found ∙ there) in ap (λ (it : Active). it.xid) same ∙ own;
+  is =
+    let whole : cut_to (length mine.ops) mine ≡ mine =
+          ap (λ ops. record {
+            xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed;
+            marked = mine.marked; stopped = mine.stopped; snapshot = mine.snapshot; ops = ops
+          }) (take_of_length-le mine.ops omega) in
+    let nothing : drop (length mine.ops) mine.ops ≡ [] = drop_of_length-le mine.ops omega in
+    sym ((λ j. with_active (set db.active at (whole j)) (with_tables (undo_ops mine.xid (nothing j) db.tables) db))
+      ∙ ap (λ active. with_active active db) (same_there db.active at found));
+}
+
+at_front : {A : Type 0} (l : List A) (n : ℕ) → get_elem? (take (suc n) l) n ≡ get_elem? l n
+at_front [] _ = refl
+at_front (_ ∷ _) zero = refl
+at_front (_ ∷ l) (suc n) = at_front l n
+
+one_less : {A : Type 0} (l : List A) (n : ℕ) → take n (take (suc n) l) ++ drop (n + 1) (take (suc n) l) ≡ take n l
+one_less l n =
+    (λ j. front l n j ++ drop_of_length-le (take (suc n) l) (short l n) j) ∙ append-nil (take n l)
+  where
+    front : {A : Type 0} (l : List A) (n : ℕ) → take n (take (suc n) l) ≡ take n l
+    front _ zero = refl
+    front [] (suc _) = refl
+    front (x ∷ l) (suc n) = ap (λ l. x ∷ l) (front l n)
+
+    short : {A : Type 0} (l : List A) (n : ℕ) → length (take (suc n) l) ≤ n + 1
+    short [] _ = omega
+    short (_ ∷ _) zero = omega
+    short (_ ∷ l) (suc n) = omega (short l n)
+
+mod _ (db : Db) (at xid mark : ℕ) (now : Db) (so_far : Taking db at xid mark now) where
+  -- What the code finds in the list
+  held_is : {it : Active} → get_elem? now.active at ≡ some it → it ≡ cut_to so_far.n so_far.mine
+  held_is found =
+      let here = at_set db.active at (cut_to so_far.n so_far.mine) (at_fits db.active at so_far.found) in
+      cc only (sym found ∙ ap (λ (db : Db). get_elem? db.active at) so_far.is ∙ here)
+
+  long_is : {it : Active} → get_elem? now.active at ≡ some it → length it.ops ≡ so_far.n
+  long_is found = ap (λ (it : Active). length it.ops) (held_is found)
+      ∙ length-take_of_le so_far.n so_far.mine.ops so_far.fits
+
+  -- What is left of the transaction without its last change
+  abbrev pub without_change : ℕ → Active → Active
+  without_change last it = record {
+    xid = it.xid; repeatable = it.repeatable; held = it.held; failed = it.failed; marked = it.marked;
+    stopped = it.stopped; snapshot = it.snapshot; ops = take last it.ops ++ drop (last + 1) it.ops
+  }
+
+  -- `op` is the last change in the list. It goes from there, and then out of the tables.
+  pub take_next : {it : Active} {op : Op} (after : Db) → get_elem? now.active at ≡ some it → mark < length it.ops
+      → get_elem? it.ops (length it.ops - 1) ≡ some op
+      → after ≡ with_tables (undo_op xid op now.tables)
+          (with_active (set now.active at (without_change (length it.ops - 1) it)) now)
+      → Taking db at xid mark after
+  take_next {it} {op} after found more that is = one so_far.n refl
+    where
+      mine : Active
+      mine = so_far.mine
+
+      one : (n : ℕ) → so_far.n ≡ n → Taking db at xid mark after
+      one zero none_left = absurd (omega (none_left, long_is found, more))
+      one (suc n) next = record {
+        mine = mine; n = n; found = so_far.found; own = so_far.own;
+        above = omega (next, long_is found, more);
+        fits = omega (next, so_far.fits);
+        is =
+          is
+          ∙ (λ j. with_tables (undo_op (sym so_far.own j) op now.tables)
+              (with_active (set now.active at (without_change (last j) (it_is j))) now))
+          ∙ ap (λ it. with_tables (undo_op mine.xid op now.tables) (with_active (set now.active at it) now)) short
+          ∙ ap (λ (db : Db). with_tables (undo_op mine.xid op db.tables)
+              (with_active (set db.active at (cut_to n mine)) db)) (so_far.is ∙ ap (λ n. back_at at n mine db) next)
+          ∙ (λ j. with_active (set-set db.active at (cut_to (suc n) mine) (cut_to n mine) j)
+              (with_tables (undo_ops mine.xid (sym rest j) db.tables) db));
+      }
+        where
+          last : length it.ops - 1 ≡ n
+          last = omega (long_is found, next)
+
+          it_is : it ≡ cut_to (suc n) mine
+          it_is = held_is found ∙ ap (λ n. cut_to n mine) next
+
+          short : without_change n (cut_to (suc n) mine) ≡ cut_to n mine
+          short = ap (λ ops. record {
+              xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed;
+              marked = mine.marked; stopped = mine.stopped; snapshot = mine.snapshot; ops = ops
+            }) (one_less mine.ops n)
+
+          op_is : get_elem? mine.ops n ≡ some op
+          op_is = sym (at_front mine.ops n) ∙ (λ j. get_elem? (sym it_is j).ops (sym last j)) ∙ that
+
+          rest : drop n mine.ops ≡ op ∷ drop (suc n) mine.ops
+          rest = let next : n + 1 ≡ suc n = omega in turn mine.ops n op_is ∙ ap (λ n. op ∷ drop n mine.ops) next
+
+-- `now` is the database after the loop, which stops with `mark` changes left.
+abbrev pub resumed_from : Active → Active
+resumed_from it = record {
+  xid = it.xid; repeatable = it.repeatable; held = false; failed = it.failed; marked = it.marked;
+  stopped = false; snapshot = it.snapshot; ops = it.ops
+}
+
+mod _ (xid mark : ℕ) (db : Db) where
+  pub undo_none : none ≡ active_at xid db.active → (db, NoTransaction) ≡ undo_to xid mark db
+  undo_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    undoes : undo_with at mark (some mine) db ≡ undo_to xid mark db
+    undoes = ap (λ it. undo_with at mark it db) (sym found) ∙ rw (sym place) refl
+
+    pub undo_failed : mine.failed ≡ true → (db, NoTransaction) ≡ undo_to xid mark db
+    undo_failed gone =
+        sym (ap (λ b. cond b (db, NoTransaction)
+          (cond (not mine.marked || ltb (length mine.ops) mark) (db, BadInput) (back_to at mark mine db, Done))) gone)
+        ∙ undoes
+
+    mod _ (runs : mine.failed ≡ false) where
+      goes_on : cond (not mine.marked || ltb (length mine.ops) mark) (db, BadInput) (back_to at mark mine db, Done)
+          ≡ undo_to xid mark db
+      goes_on =
+          sym (ap (λ b. cond b (db, NoTransaction)
+            (cond (not mine.marked || ltb (length mine.ops) mark) (db, BadInput) (back_to at mark mine db, Done))) runs)
+          ∙ undoes
+
+      pub undo_not : (mine.marked ≡ false) ⊎ (length mine.ops < mark) → (db, BadInput) ≡ undo_to xid mark db
+      undo_not out =
+          let holds : not mine.marked || ltb (length mine.ops) mark ≡ true = grind only out in
+          sym (ap (λ b. cond b (db, BadInput) (back_to at mark mine db, Done)) holds) ∙ goes_on
+
+      -- The code writes `stopped` and `held` one after the other.
+      pub undo_is : {it : Active} (now : Db) (first : Active) (waits : List (ℕ × ℕ)) → mine.marked ≡ true
+          → mark ≤ length mine.ops → Taking db at xid mark now → get_elem? now.active at ≡ some it
+          → ¬ (mark < length it.ops) → waits ≡ apart_from xid now.waits
+          → (with_waits waits (with_active (set (set now.active at first) at (resumed_from it)) now), Done)
+            ≡ undo_to xid mark db
+      undo_is {it} now first waits marked fits so_far here over left =
+          ap (λ now. (now, Done))
+            ((λ j. with_waits (left j)
+                (with_active (set-set now.active at first (resumed_from it) j) now))
+              ∙ (λ j. with_waits (apart_from (sym so_far.own j) now.waits)
+                  (with_active (set now.active at (resumed_from (it_is j))) now))
+              ∙ ap (λ (now : Db). with_waits (apart_from so_far.mine.xid now.waits)
+                  (with_active (set now.active at (resumed_from (cut_to mark so_far.mine))) now)) now_is
+              ∙ ap (λ active. with_waits (apart_from so_far.mine.xid db.waits) (with_active active
+                    (with_tables (undo_ops so_far.mine.xid (drop mark so_far.mine.ops) db.tables) db)))
+                  (set-set db.active at (cut_to mark so_far.mine) (resumed_from (cut_to mark so_far.mine)))
+              ∙ ap (λ mine. back_to at mark mine db) same)
+          ∙ sym (ap (λ b. cond b (db, BadInput) (back_to at mark mine db, Done)) allowed) ∙ goes_on
+        where
+          stops : so_far.n ≡ mark
+          stops = omega (so_far.above, long_is db at xid mark now so_far here, over)
+
+          it_is : it ≡ cut_to mark so_far.mine
+          it_is = held_is db at xid mark now so_far here ∙ ap (λ n. cut_to n so_far.mine) stops
+
+          now_is : now ≡ back_at at mark so_far.mine db
+          now_is = so_far.is ∙ ap (λ n. back_at at n so_far.mine db) stops
+
+          same : so_far.mine ≡ mine
+          same = cc only (sym so_far.found ∙ found)
+
+          allowed : not mine.marked || ltb (length mine.ops) mark ≡ false
+          allowed = grind only (marked, fits)

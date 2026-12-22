@@ -114,15 +114,15 @@
   {
     "name": "a failed transaction can still commit",
     "file": "src/lib.rt",
-    "old": "            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;\n        }\n        if self.active[at].ops",
-    "new": "            let xid = self.active[at].xid;\n            self.status[xid as usize] = COMMITTED;\n            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;\n        }\n        if self.active[at].ops",
+    "old": "            self.undo(xid);\n            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;",
+    "new": "            self.undo(xid);\n            self.status[xid as usize] = COMMITTED;\n            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;",
     "breaks": "commit"
   },
   {
     "name": "a commit skips the log",
     "file": "src/lib.rt",
-    "old": "if self.active[at].ops.len() > 0 && !self.write_log(at) {",
-    "new": "if self.active[at].ops.len() > 1 && !self.write_log(at) {",
+    "old": "        if self.is_failed(at) || (self.active[at].ops.len() > 0 && !self.write_log(at)) {\n",
+    "new": "        if self.is_failed(at) || (self.active[at].ops.len() > 1 && !self.write_log(at)) {\n",
     "breaks": "commit"
   },
   {
@@ -135,8 +135,8 @@
   {
     "name": "a failed transaction keeps its locks",
     "file": "src/lib.rt",
-    "old": "        release_all(&mut self.locks, xid);\n        forget_waits(&mut self.waits, xid);\n    }\n\n    fn fail",
-    "new": "        forget_waits(&mut self.waits, xid);\n    }\n\n    fn fail",
+    "old": "        release_all(&mut self.locks, xid);\n        forget_waits(&mut self.waits, xid);\n    }\n\n    /// Rolls back. With",
+    "new": "        forget_waits(&mut self.waits, xid);\n    }\n\n    /// Rolls back. With",
     "breaks": "undo"
   },
   {
@@ -175,25 +175,74 @@
     "breaks": "append"
   },
   {
-    "name": "recovery keeps the old version too",
+    "name": "recovery keeps the first version of a row",
     "file": "src/lib.rt",
-    "old": "    drop_row(table, id);\n    index_row",
-    "new": "    index_row",
-    "breaks": "put_row"
+    "old": "                let _before = rows[table].insert(id, row);",
+    "new": "                if rows[table].get(&id).is_none() {\n                    let _before = rows[table].insert(id, row);\n                }",
+    "breaks": "note"
   },
   {
     "name": "recovery hands out used row ids",
     "file": "src/lib.rt",
-    "old": "        table.next_id = id + 1;",
-    "new": "        table.next_id = id;",
-    "breaks": "put_row"
+    "old": "                    tables[table].next_id = id + 1;",
+    "new": "                    tables[table].next_id = id;",
+    "breaks": "note"
+  },
+  {
+    "name": "recovery hands out the last row id again",
+    "file": "src/lib.rt",
+    "old": "                if tables[table].next_id <= id && id < u64::MAX {",
+    "new": "                if tables[table].next_id < id && id < u64::MAX {",
+    "breaks": "note"
+  },
+  {
+    "name": "recovery brings deleted rows back",
+    "file": "src/lib.rt",
+    "old": "                let _before = rows[table].remove(&id);",
+    "new": "                let _before = rows[table].get(&id);",
+    "breaks": "note"
+  },
+  {
+    "name": "a unique index isn't unique after recovery",
+    "file": "src/lib.rt",
+    "old": "indexes.push(Keyed { columns, unique, tree: Index::new() });",
+    "new": "indexes.push(Keyed { columns, unique: false, tree: Index::new() });",
+    "breaks": "note"
+  },
+  {
+    "name": "recovery puts every row into the first table",
+    "file": "src/lib.rt",
+    "old": "        finish(&mut tables[t], found);\n        t += 1;",
+    "new": "        finish(&mut tables[t], found);",
+    "breaks": "finish_all"
+  },
+  {
+    "name": "recovery leaves the first index empty",
+    "file": "src/lib.rt",
+    "old": "    for i in 0..table.indexes.len() {\n        let mut tree = Index::new();",
+    "new": "    for i in 1..table.indexes.len() {\n        let mut tree = Index::new();",
+    "breaks": "finish"
   },
   {
     "name": "recovery puts rows out of order",
     "file": "src/lib.rt",
-    "old": "    let at = position(&table.records, id);\n    let mut versions",
-    "new": "    let at = table.records.len();\n    let mut versions",
-    "breaks": "put_row"
+    "old": "        records.push(Record { id, versions });",
+    "new": "        records.insert(0, Record { id, versions });",
+    "breaks": "records_of"
+  },
+  {
+    "name": "a new index misses its last entry",
+    "file": "src/lib.rt",
+    "old": "    entries.sort_unstable_by(|a, b| compare_entries(a, b));",
+    "new": "    entries.sort_unstable_by(|a, b| compare_entries(a, b));\n    let _last = entries.pop();",
+    "breaks": "fill"
+  },
+  {
+    "name": "a new index covers live versions only",
+    "file": "src/lib.rt",
+    "old": "        for j in 0..records[i].versions.len() {\n            entries.push(",
+    "new": "        for j in records[i].versions.len().saturating_sub(1)..records[i].versions.len() {\n            entries.push(",
+    "breaks": "index_entries"
   },
   {
     "name": "a new unique index ignores duplicates",
@@ -201,13 +250,6 @@
     "old": "                    if others.len() > 0 {",
     "new": "                    if others.len() > 9 {",
     "breaks": "fill_unique"
-  },
-  {
-    "name": "a new index covers live versions only",
-    "file": "src/lib.rt",
-    "old": "        for j in 0..records[i].versions.len() {\n            let _is_new",
-    "new": "        for j in records[i].versions.len().saturating_sub(1)..records[i].versions.len() {\n            let _is_new",
-    "breaks": "fill"
   },
   {
     "name": "an OR pins a column",
@@ -406,6 +448,20 @@
     "breaks": "in_order"
   },
   {
+    "name": "an early stop takes the first index that fits",
+    "file": "src/plan.rt",
+    "old": "        if columns.len() > width && in_order(pred, columns, column) {",
+    "new": "        if width == 0 && in_order(pred, columns, column) {",
+    "breaks": "index_for"
+  },
+  {
+    "name": "an early stop takes the last index that fits",
+    "file": "src/plan.rt",
+    "old": "        if columns.len() > width && in_order(pred, columns, column) {",
+    "new": "        if in_order(pred, columns, column) {",
+    "breaks": "index_for"
+  },
+  {
     "name": "an early stop trusts an entry that an old version left",
     "file": "src/plan.rt",
     "old": "if same_bytes(&key_bytes(&project(row, columns)), &entries[i].0) && eval(pred, row) == 1 {",
@@ -460,13 +516,6 @@
     "old": "most *= 4;",
     "new": "most *= 8;",
     "breaks": "tries"
-  },
-  {
-    "name": "a unique index isn't unique after recovery",
-    "file": "src/lib.rt",
-    "old": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique, tree });",
-    "new": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique: false, tree });",
-    "breaks": "apply"
   },
   {
     "name": "get gives a row that the transaction can't see",
@@ -571,6 +620,118 @@
     "file": "src/lib.rt",
     "old": "'tables: for t in 0..self.tables.len() {\n            let more",
     "new": "'tables: for t in 1..self.tables.len() {\n            let more",
+    "breaks": "vacuum"
+  },
+  {
+    "name": "a failure after a mark rolls everything back",
+    "file": "src/lib.rt",
+    "old": "            if self.active[at].marked {\n",
+    "new": "            if self.active[at].marked && xid == 0 {\n",
+    "breaks": "fail"
+  },
+  {
+    "name": "a stopped transaction goes on",
+    "file": "src/lib.rt",
+    "old": "self.active[at].failed || self.active[at].stopped\n",
+    "new": "self.active[at].failed\n",
+    "breaks": "is_failed"
+  },
+  {
+    "name": "a commit after a stop keeps what was done",
+    "file": "src/lib.rt",
+    "old": "        if self.is_failed(at) || (self.active[at].ops.len() > 0 && !self.write_log(at)) {\n",
+    "new": "        if self.active[at].failed || (self.active[at].ops.len() > 0 && !self.write_log(at)) {\n",
+    "breaks": "commit"
+  },
+  {
+    "name": "a commit of a stopped transaction leaves its rows locked",
+    "file": "src/lib.rt",
+    "old": "            self.undo(xid);\n            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;",
+    "new": "            let _ended = self.active.remove(at);\n            return Outcome::RolledBack;",
+    "breaks": "commit"
+  },
+  {
+    "name": "undo stops one change too early",
+    "file": "src/lib.rt",
+    "old": "self.active[at].ops.len() as u64 > mark {\n            let last",
+    "new": "self.active[at].ops.len() as u64 > mark + 1 {\n            let last",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "undo leaves the row ended",
+    "file": "src/lib.rt",
+    "old": "    reopen(&mut table.records[at].versions, xid);\n",
+    "new": "",
+    "breaks": "take_back"
+  },
+  {
+    "name": "undo opens every version that the transaction ended",
+    "file": "src/lib.rt",
+    "old": "            versions[left].xmax = 0;\n            return;\n",
+    "new": "            versions[left].xmax = 0;\n",
+    "breaks": "reopen"
+  },
+  {
+    "name": "undo leaves the new version",
+    "file": "src/lib.rt",
+    "old": "    if added && count > 0 && table",
+    "new": "    if !added && count > 0 && table",
+    "breaks": "take_back"
+  },
+  {
+    "name": "undo drops an index entry that another version needs",
+    "file": "src/lib.rt",
+    "old": "&version.row, &table.records[at].versions);",
+    "new": "&version.row, &Vec::new());",
+    "breaks": "take_back"
+  },
+  {
+    "name": "undo works without a mark",
+    "file": "src/lib.rt",
+    "old": "        if !self.active[at].marked || mark > self",
+    "new": "        if mark > self",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "undo takes a mark that is gone",
+    "file": "src/lib.rt",
+    "old": "        if !self.active[at].marked || mark > self.active[at].ops.len() as u64 {",
+    "new": "        if !self.active[at].marked {",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "undo leaves the transaction stopped",
+    "file": "src/lib.rt",
+    "old": "        self.active[at].stopped = false;\n",
+    "new": "",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "undo keeps the held snapshot",
+    "file": "src/lib.rt",
+    "old": "        self.active[at].stopped = false;\n        self.active[at].held = false;\n",
+    "new": "        self.active[at].stopped = false;\n",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "undo keeps the waits for it",
+    "file": "src/lib.rt",
+    "old": "        forget_both(&mut self.waits, xid);\n        Outcome::Done",
+    "new": "        forget_waits(&mut self.waits, xid);\n        Outcome::Done",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "a stopped transaction doesn't count as running",
+    "file": "src/lib.rt",
+    "old": "        if !active[i].failed {\n            xids",
+    "new": "        if !active[i].failed && !active[i].stopped {\n            xids",
+    "breaks": "running"
+  },
+  {
+    "name": "vacuum forgets the snapshot of a stopped transaction",
+    "file": "src/lib.rt",
+    "old": "if !mine.failed && (mine.repeatable || mine.held) {",
+    "new": "if !mine.failed && !mine.stopped && (mine.repeatable || mine.held) {",
     "breaks": "vacuum"
   }
 ]

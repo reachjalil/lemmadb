@@ -10,8 +10,8 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, hold, hold_with,
     index_scan, is_failed, is_held,
-    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, stays, table_at,
-    target, target_at, target_seen, undo, wait, waiting, with_active, with_locks, with_waits, without_waiter,
+    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, stays, stop, stopped,
+    table_at, target, target_at, target_seen, undo, wait, waiting, with_active, with_locks, with_waits, without_waiter,
     writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
@@ -62,13 +62,29 @@ mod _ (at : ℕ) (db : Db) {mine : Active} (found : get_elem? db.active at ≡ s
       → copied mine ≡ snapshot_of at db
   snapshot_old kept = rw (found, kept) refl
 
+  -- ---- `is_failed`
+
+  pub failed_here : (mine.failed || mine.stopped) ≡ is_failed at db
+  failed_here = rw found refl
+
   -- ---- `fail`
 
   -- The code writes the two fields one after the other, and `undo` reads the list after that.
-  pub fail_is : (now : Db) (first : Active)
+  pub fail_is : mine.marked ≡ false → (now : Db) (first : Active)
       → now ≡ undo mine.xid (with_active (set (set db.active at first) at (failed mine)) db) → now ≡ fail at db
-  fail_is now first is =
-      is ∙ ap (λ l. undo mine.xid (with_active l db)) (set-set db.active at first (failed mine)) ∙ rw found refl
+  fail_is unmarked now first is =
+      is ∙ ap (λ l. undo mine.xid (with_active l db)) (set-set db.active at first (failed mine))
+      ∙ sym (ap (λ b. cond b (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))) unmarked)
+      ∙ ap (λ it. fail_with at it db) (sym found)
+
+  -- With a mark it only stops, and waits for nobody.
+  pub fail_stops : mine.marked ≡ true → stop at mine db ≡ fail at db
+  fail_stops marked =
+      sym (ap (λ b. cond b (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))) marked)
+      ∙ ap (λ it. fail_with at it db) (sym found)
+
+pub failed_past : (at : ℕ) (db : Db) → length db.active ≤ at → true ≡ is_failed at db
+failed_past at db past = rw (at_past db.active at past) refl
 
 pub fail_none : (at : ℕ) (db : Db) → length db.active ≤ at → db ≡ fail at db
 fail_none at db past = rw (at_past db.active at past) refl
@@ -82,7 +98,13 @@ fail_long at db = go (get_elem? db.active at)
   where
     go : (it : Option Active) → length (fail_with at it db).active ≡ length db.active
     go none = refl
-    go (some mine) = length-set db.active at (failed mine)
+    go (some mine) = split mine.marked
+      where
+        split : (marked : Bool)
+            → length (cond marked (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))).active
+              ≡ length db.active
+        split true = length-set db.active at (stopped mine)
+        split false = length-set db.active at (failed mine)
 
 -- ---- `wait`
 
@@ -103,18 +125,21 @@ mod _ (xid : ℕ) (on : Bool) (db : Db) where
 
   mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
       (found : get_elem? db.active at ≡ some mine) where
-    pub hold_failed : mine.failed ≡ true → (db, NoTransaction) ≡ hold xid on db
-    hold_failed gone = rw (sym place, found, gone) refl
+    pub hold_failed : true ≡ is_failed at db → (db, NoTransaction) ≡ hold xid on db
+    hold_failed gone = rw (sym place, found, failed_here at db found ∙ sym gone) refl
 
-    mod _ (runs : mine.failed ≡ false) where
+    mod _ (runs : false ≡ is_failed at db) where
+      goes : (mine.failed || mine.stopped) ≡ false
+      goes = failed_here at db found ∙ sym runs
+
       pub hold_same : mine.repeatable ≡ true → (db, Done) ≡ hold xid on db
-      hold_same again = rw (sym place, found, runs, again) refl
+      hold_same again = rw (sym place, found, goes, again) refl
 
       mod _ (looks : mine.repeatable ≡ false) where
         abbrev held_with : Snapshot → Active
         held_with snap = record {
-          xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed;
-          snapshot = snap; ops = mine.ops
+          xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed; marked = mine.marked;
+          stopped = mine.stopped; snapshot = snap; ops = mine.ops
         }
 
         abbrev holds_with : Snapshot → Db × Outcome
@@ -128,7 +153,7 @@ mod _ (xid : ℕ) (on : Bool) (db : Db) where
                 ]) (sym place)
               ∙ ap (λ found. hold_with at found on db) found
               ∙ ap (λ b. cond b (db, NoTransaction) (cond mine.repeatable (db, Done)
-                  (holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot)))) runs
+                  (holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot)))) goes
               ∙ ap (λ b. cond b (db, Done)
                   (holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot))) looks)
 
@@ -157,21 +182,24 @@ mod _ (xid table : ℕ) (db : Db) where
 
   mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
       (found : get_elem? db.active at ≡ some mine) where
-    pub writer_failed : mine.failed ≡ true → (db, Err NoTransaction) ≡ writer xid table db
-    writer_failed gone = rw (sym place, found, gone) refl
+    pub writer_failed : true ≡ is_failed at db → (db, Err NoTransaction) ≡ writer xid table db
+    writer_failed gone = rw (sym place, found, failed_here at db found ∙ sym gone) refl
 
-    mod _ (runs : mine.failed ≡ false) where
+    mod _ (runs : false ≡ is_failed at db) where
+      going : (mine.failed || mine.stopped) ≡ false
+      going = failed_here at db found ∙ sym runs
+
       -- It holds a snapshot, or there is no such table.
       pub writer_past : (mine.held ≡ true) ⊎ (length db.tables ≤ table) → (db, Err BadInput) ≡ writer xid table db
       writer_past out =
           let holds : mine.held || leb (length db.tables) table ≡ true = grind only out in
-          rw (sym place, found, runs, holds) refl
+          rw (sym place, found, going, holds) refl
 
       mod _ (free : mine.held ≡ false) (inside : table < length db.tables) where
         locking : writer xid table db ≡ lock_table at xid table (with_waits (without_waiter xid db.waits) db)
         locking =
             let fits : leb (length db.tables) table ≡ false = grind only inside in
-            rw (sym place, found, runs, free, fits) refl
+            rw (sym place, found, going, free, fits) refl
 
         pub writer_locks : none ≡ blocker xid table WRITING db.locks
             → (with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db), Ok at)
@@ -331,17 +359,16 @@ mod _ (xid table : ℕ) (db : Db) where
   pub reader_none : none ≡ active_at xid db.active → none ≡ reader xid table db
   reader_none is = rw (sym is) refl
 
-  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
-      (found : get_elem? db.active at ≡ some mine) where
-    pub reader_not : (mine.failed ≡ true) ⊎ (length db.tables ≤ table) → none ≡ reader xid table db
+  mod _ {at : ℕ} (place : some at ≡ active_at xid db.active) where
+    pub reader_not : (true ≡ is_failed at db) ⊎ (length db.tables ≤ table) → none ≡ reader xid table db
     reader_not out =
-        let holds : mine.failed || leb (length db.tables) table ≡ true = grind only out in
-        rw (sym place, found, holds) refl
+        let holds : is_failed at db || leb (length db.tables) table ≡ true = grind only out in
+        rw (sym place, holds) refl
 
-    pub reader_is : mine.failed ≡ false → table < length db.tables → some at ≡ reader xid table db
+    pub reader_is : false ≡ is_failed at db → table < length db.tables → some at ≡ reader xid table db
     reader_is runs inside =
-        let fails : mine.failed || leb (length db.tables) table ≡ false = grind only (runs, inside) in
-        rw (sym place, found, fails) refl
+        let fails : is_failed at db || leb (length db.tables) table ≡ false = grind only (runs, inside) in
+        rw (sym place, fails) refl
 
   -- What a caller of `reader` knows once it gives a place
   pub reader_ok : (at : ℕ) → some at ≡ reader xid table db → (at < length db.active) × (table < length db.tables)

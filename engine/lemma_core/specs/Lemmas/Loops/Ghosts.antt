@@ -1,21 +1,20 @@
 -- What each table keeps true of itself, after each change that the code makes to one.
 -- `Keeping.antt` and `Valuing.antt` have the facts, about the spec's tables. These take the code's table, `now`.
 
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Spot, end_version, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Engine use Spot, end_version, taken_back, with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
-    delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, update_sound, vacuum_sound
+    delete_sound, index_sound, insert_sound, new_sound, taken_sound, update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Lemmas.Valuing use
-    valued_delete, valued_drop, valued_insert, valued_put, valued_update, valued_vacuum
+    valued_delete, valued_insert, valued_taken, valued_update, valued_vacuum
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
-    Covered, Tree, Valued, drop_row, fill, fill_unique, new_table, put_row, vacuum_records, with_index,
-    with_rows
+    Covered, Tree, Valued, fill, fill_unique, new_table, vacuum_records, with_index, with_rows
 from Rattle.lemma_core.types use Table, heap-Record as Record
 from native.List use get_elem?
 from std.Bool use Bool, true
@@ -62,13 +61,10 @@ mod _ (table now : Table) (keeps : Keeps table) where
   keeps_delete xid id spot there is =
       keeps_of now is (delete_sound xid id spot table (sound_of keeps) there) (valued_delete xid spot table keeps.valued)
 
-  pub keeps_drop : (id : ℕ) → now ≡ drop_row id table → Keeps now
-  keeps_drop id is = keeps_of now is (drop_sound id table (sound_of keeps)) (valued_drop id table keeps.valued)
-
-  pub keeps_put : (id : ℕ) (row : List Value) → AreValues row → id < 18446744073709551615
-      → now ≡ put_row id row table → Keeps now
-  keeps_put id row good small is =
-      keeps_of now is (put_sound id row table (sound_of keeps) small) (valued_put id row table good keeps.valued)
+  -- `take_back`
+  pub keeps_taken : (xid id : ℕ) (added : Bool) → now ≡ taken_back xid id added table → Keeps now
+  keeps_taken xid id added is =
+      keeps_of now is (taken_sound xid id added table (sound_of keeps)) (valued_taken xid id added table keeps.valued)
 
   pub keeps_vacuum : (status : List ℕ) (horizon : ℕ)
       → now ≡ (let left = vacuum_records status horizon table.records table.indexes in
@@ -78,7 +74,7 @@ mod _ (table now : Table) (keeps : Keeps table) where
       keeps_of now is (vacuum_sound status horizon table (sound_of keeps))
         (valued_vacuum status horizon table.records table.indexes keeps.valued)
 
-  -- The tree that `create_index` and `apply` build
+  -- The tree that `create_index` builds
   pub keeps_index : (columns : List ℕ) (unique : Bool) (first : Tree) → Sorted first
       → now ≡ with_index columns unique (fill table.records columns first) table → Keeps now
   keeps_index columns unique first sorted is =

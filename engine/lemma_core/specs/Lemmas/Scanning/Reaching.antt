@@ -9,21 +9,21 @@ from Rattle.lemma_wal.specs use MAX_PAYLOAD, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
     BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index,
     commit, commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail,
-    fail_with, fresh, hold, if_free, insert, insert_at_place, is_failed, is_held, lock_table, logged, may_target,
-    no_version, oldest, ops_at, replace, replay, snapshot_of, store, table_at, target, target_at,
-    target_seen, update, update_at_place, vacuum, wait, waiting, with_locks, with_new_row,
-    with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
+    fail_with, failed, fresh, hold, if_free, insert, insert_at_place, is_failed, is_held, lock_table, logged,
+    mark, may_target, no_version, oldest, ops_at, replace, replay, snapshot_of, stop, store, table_at, target,
+    taken_back, target_at, target_seen, undo, undo_op, undo_ops, undo_to, update, update_at_place, vacuum, wait, waiting, with_active, with_locks,
+    with_new_row, with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
-from Rattle.lemma_core.specs.Lemmas.Running use hold_cases
+from Rattle.lemma_core.specs.Lemmas.Running use hold_cases, mark_cases, undo_cases
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
-    delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, update_sound,
-    vacuum_sound
+    delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, taken_sound,
+    update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.Sound use
-    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds,
-    inserts, recovers, start, updates
+    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, Sound, UndoTo, Update, Vacuum,
+    called, recovers, start
 from Rattle.lemma_core.specs.Table use
     RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill,
     fill_unique, fits_width, new_table, no_record, put_row, unique_allows, vacuum_tables, width,
@@ -33,7 +33,7 @@ from Rattle.lemma_core.types use
     heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
-from native.List use get_elem?, get_or, length
+from native.List use drop, get_elem?, get_or, length, set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -42,7 +42,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 abbrev Good : Db → Type 0
 Good db = AllSound db.tables
 
-table_changes : (i : ℕ) (change : Table → Table) (tables : List Table)
+pub table_changes : (i : ℕ) (change : Table → Table) (tables : List Table)
     → AllSound tables
     → ((table : Table) → get_or tables i (new_table 0) ≡ table → Sound table → Sound (change table))
     → AllSound (changed i change tables)
@@ -64,7 +64,13 @@ fail_good at db good = go (get_elem? db.active at)
   where
     go : (mine : _) → Good (fail_with at mine db)
     go none = good
-    go (some _) = good
+    go (some mine) = by_cond mine.marked
+      where
+        by_cond : (marked : Bool)
+            → Good (cond marked (stop at mine db)
+                (undo mine.xid (with_active (set db.active at (failed mine)) db)))
+        by_cond true = good
+        by_cond false = good
 
 wait_good : (at xid holder : ℕ) (db : Db) → Good db → Good (wait at xid holder db).0
 wait_good at xid holder db good =
@@ -254,7 +260,7 @@ commit_good xid db good =
 
     last : (at : ℕ) (step : Db × Bool) → Good step.0 → Good (commit_logged at xid step).0
     last _ (_, true) good = good
-    last at (db, false) good = fail_good at db good
+    last _ (_, false) good = good
 
 abort_good : (xid : ℕ) (db : Db) → Good db → Good (abort xid db).0
 abort_good xid db good =
@@ -373,21 +379,40 @@ replay_good (payload ∷ rest) db good = by_option Good _ _ (ops_of payload) goo
 hold_good : (xid : ℕ) (on : Bool) (db : Db) → Good db → Good (hold xid on db).0
 hold_good xid on db good = hold_cases Good xid on db good λ _ _ _ _ _ _. good
 
+mark_good : (xid : ℕ) (db : Db) → Good db → Good (mark xid db).0
+mark_good xid db good = mark_cases Good xid db good λ _ _ _ _. good
+
+pub ops_undone : (xid : ℕ) (ops : List Op) (tables : List Table) → AllSound tables → AllSound (undo_ops xid ops tables)
+ops_undone _ [] _ sound = sound
+ops_undone xid (op ∷ later) tables sound = one op (undo_ops xid later tables) (ops_undone xid later tables sound)
+  where
+    one : (op : Op) (tables : List Table) → AllSound tables → AllSound (undo_op xid op tables)
+    one (Put table id _) tables sound =
+        table_changes table (taken_back xid id true) tables sound λ it _. taken_sound xid id true it
+    one (Gone table id) tables sound =
+        table_changes table (taken_back xid id false) tables sound λ it _. taken_sound xid id false it
+    one (AddTable _) _ sound = sound
+    one (AddIndex _ _ _) _ sound = sound
+
+-- So after `undo_to`, too, an index gives what a full scan gives.
+undo_good : (xid to : ℕ) (db : Db) → Good db → Good (undo_to xid to db).0
+undo_good xid to db good = undo_cases Good xid to db good λ _ mine _ _ _. ops_undone mine.xid (drop to mine.ops) db.tables good
+
+call_good : (db after : Db) → Call db after → Good db → Good after
+call_good db _ (Begin _) good = good
+call_good db _ (Hold xid on _) good = hold_good xid on db good
+call_good db _ (Mark xid _) good = mark_good xid db good
+call_good db _ (UndoTo xid to _ _) good = undo_good xid to db good
+call_good db _ (Insert xid table row _ _ _) good = insert_good xid table row db good
+call_good db _ (Update xid table id row _ _ _ _) good = update_good xid table id row db good
+call_good db _ (Delete xid table id _ _ _) good = delete_good xid table id db good
+call_good db _ (Commit xid _) good = commit_good xid db good
+call_good db _ (Abort xid _) good = abort_good xid db good
+call_good db _ Vacuum good = vacuum_good db good
+call_good db _ (CreateTable columns _) good = create_table_good columns db good
+call_good db _ (CreateIndex table columns unique _ _ _) good = create_index_good table columns unique db good
+
 pub reach_sound : (db : Db) → Reach db → AllSound db.tables
 reach_sound _ start = tt
-reach_sound _ (begins _ {db} before) = reach_sound db before
-reach_sound _ (holds xid on {db} _ before) = hold_good xid on db (reach_sound db before)
-reach_sound _ (inserts xid table row {db} _ _ _ before) =
-    insert_good xid table row db (reach_sound db before)
-reach_sound _ (updates xid table id row {db} _ _ _ _ before) =
-    update_good xid table id row db (reach_sound db before)
-reach_sound _ (deletes xid table id {db} _ _ _ before) =
-    delete_good xid table id db (reach_sound db before)
-reach_sound _ (commits xid {db} _ before) = commit_good xid db (reach_sound db before)
-reach_sound _ (aborts xid {db} _ before) = abort_good xid db (reach_sound db before)
-reach_sound _ (cleans {db} before) = vacuum_good db (reach_sound db before)
-reach_sound _ (adds_table columns {db} _ before) =
-    create_table_good columns db (reach_sound db before)
-reach_sound _ (adds_index table columns unique {db} _ _ _ before) =
-    create_index_good table columns unique db (reach_sound db before)
 reach_sound _ (recovers bytes) = replay_good (recovered_frames bytes).0 fresh tt
+reach_sound _ (called {db} {after} before call) = call_good db after call (reach_sound db before)

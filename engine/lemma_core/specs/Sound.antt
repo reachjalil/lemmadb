@@ -6,7 +6,7 @@ from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, hold, insert,
-    recover, seen_rows, update, vacuum
+    mark, recover, seen_rows, undo_to, update, vacuum
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use Words
 from Rattle.lemma_core.specs.Table use Covered
@@ -36,23 +36,26 @@ AllSound (table ∷ rest) = Sound table × AllSound rest
 abbrev pub Fits : ℕ → Type 0
 Fits n = n < 2 ^ 64
 
+pub data Call (db : Db) : Db → Type 0 where
+  Begin : (repeatable : Bool) → Call db (begin repeatable db)
+  Hold : (xid : ℕ) (on : Bool) → Fits xid → Call db (hold xid on db).0
+  Mark : (xid : ℕ) → Fits xid → Call db (mark xid db).0
+  UndoTo : (xid mark : ℕ) → Fits xid → Fits mark → Call db (undo_to xid mark db).0
+  Insert : (xid table : ℕ) (row : List Value) → Fits xid → Fits table → AreValues row → Call db (insert xid table row db).0
+  Update : (xid table id : ℕ) (row : List Value) → Fits xid → Fits table → Fits id → AreValues row
+      → Call db (update xid table id row db).0
+  Delete : (xid table id : ℕ) → Fits xid → Fits table → Fits id → Call db (delete xid table id db).0
+  Commit : (xid : ℕ) → Fits xid → Call db (commit xid db).0
+  Abort : (xid : ℕ) → Fits xid → Call db (abort xid db).0
+  Vacuum : Call db (vacuum db).0
+  CreateTable : (columns : ℕ) → Fits columns → Call db (create_table columns db).0
+  CreateIndex : (table : ℕ) (columns : List ℕ) (unique : Bool) → Fits table → Fits (length columns) → Words columns
+      → Call db (create_index table columns unique db).0
+
 pub data Reach : Db → Type 0 where
   start : Reach empty
-  begins : (repeatable : Bool) {db : Db} → Reach db → Reach (begin repeatable db)
-  holds : (xid : ℕ) (on : Bool) {db : Db} → Fits xid → Reach db → Reach (hold xid on db).0
-  inserts : (xid table : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → AreValues row
-      → Reach db → Reach (insert xid table row db).0
-  updates : (xid table id : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → Fits id
-      → AreValues row → Reach db → Reach (update xid table id row db).0
-  deletes : (xid table id : ℕ) {db : Db} → Fits xid → Fits table → Fits id
-      → Reach db → Reach (delete xid table id db).0
-  commits : (xid : ℕ) {db : Db} → Fits xid → Reach db → Reach (commit xid db).0
-  aborts : (xid : ℕ) {db : Db} → Fits xid → Reach db → Reach (abort xid db).0
-  cleans : {db : Db} → Reach db → Reach (vacuum db).0
-  adds_table : (columns : ℕ) {db : Db} → Fits columns → Reach db → Reach (create_table columns db).0
-  adds_index : (table : ℕ) (columns : List ℕ) (unique : Bool) {db : Db} → Fits table
-      → Fits (length columns) → Words columns → Reach db → Reach (create_index table columns unique db).0
   recovers : (bytes : List ℕ) → Reach (recover bytes).0
+  called : {db after : Db} → Reach db → Call db after → Reach after
 
 -- ---- What a new transaction sees of the whole database
 

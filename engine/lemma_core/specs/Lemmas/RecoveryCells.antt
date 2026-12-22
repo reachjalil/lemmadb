@@ -26,7 +26,7 @@ at_most_one : (b : Bool) → one b ≤ 1
 at_most_one true = omega
 at_most_one false = omega
 
-implied : (a b : Bool) → (a ≡ true → b ≡ true) → one a ≤ one b
+pub implied : (a b : Bool) → (a ≡ true → b ≡ true) → one a ≤ one b
 implied true b so = rw (so refl) omega
 implied false b _ = omega
 
@@ -287,7 +287,7 @@ mod _ (s : State) (x : ℕ) (running : s x ≡ 0) where
   }
 
   mod _ (vs : List Version) (i : ℕ) (v : Version) (at : get_elem? vs i ≡ some v) (target : Target s x v) (cell : Cell s vs) where
-    v_stands : stands s x v ≡ true
+    pub v_stands : stands s x v ≡ true
     v_stands = elim target.0 [
       | inl mine ↦ grind only (mine, target.1, running, ap s {x = v.xmax} {y = x})
       | inr there ↦ grind only (there, target.1, running, ap s {x = v.xmax} {y = x})
