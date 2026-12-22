@@ -204,6 +204,10 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
 
 /// Aligned columns under their names. The flag puts a column to the right.
 fn table(title: &str, heads: &[(&str, bool)], rows: &[Vec<String>]) -> String {
+    if heads.is_empty() {
+        // `SELECT FROM t` gives rows without columns.
+        return "--\n".to_string();
+    }
     let heads: Vec<(String, bool)> = heads.iter().map(|(head, right)| (lines(head).join(" "), *right)).collect();
     let rows: Vec<Vec<Vec<String>>> = rows.iter().map(|row| row.iter().map(|cell| lines(cell)).collect()).collect();
     let mut widths: Vec<usize> = heads.iter().map(|(head, _)| width(head)).collect();

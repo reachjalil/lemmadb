@@ -72,6 +72,11 @@ fn a_change_shows_what_it_did() {
     assert_eq!(show(&inserted), "INSERT 0 1\n");
 }
 
+#[test]
+fn rows_can_have_no_columns() {
+    assert_eq!(show(&answer(&[], &[&[], &[]])), "--\n(2 rows)\n\n");
+}
+
 /// Points at the word `nothing`, or at the end if there is none.
 fn pointed(text: &str) -> String {
     let error = Error::new("42703", "wrong").at(text.find("nothing").unwrap_or(text.len()));
