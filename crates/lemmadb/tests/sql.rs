@@ -770,6 +770,22 @@ fn an_index_waits_for_those_who_write() {
 }
 
 /// Money moves between accounts from four threads at once. In between and at the end, none is made or lost.
+/// An index can't be made for a table that is just being dropped, or the catalog would name it without a table.
+#[test]
+fn an_index_waits_for_a_drop_of_its_table() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (a int)");
+    run(&mut me, "BEGIN; DROP TABLE t");
+    let gone = Err("42P01 relation \"t\" does not exist".to_string());
+    assert_eq!(waits(&mut other, "CREATE INDEX ON t (a)", || drop(run(&mut me, "COMMIT"))), gone);
+    run(&mut me, "CREATE TABLE t (a int)");
+    run(&mut me, "BEGIN; DROP TABLE t");
+    let made = Ok("CREATE INDEX".to_string());
+    assert_eq!(waits(&mut other, "CREATE INDEX ON t (a)", || drop(run(&mut me, "ROLLBACK"))), made);
+    assert_eq!(rows(&mut me, "SELECT kind, name FROM lemma_schema"), "table|t\nindex|t_a_idx");
+}
+
 #[test]
 fn many_sessions_move_money_around() {
     let db = fresh();

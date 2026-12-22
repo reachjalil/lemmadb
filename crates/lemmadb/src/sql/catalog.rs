@@ -422,6 +422,9 @@ impl Work<'_> {
                 Ok(checked) => checked,
                 Err(answer) => return Ok(answer),
             };
+            if !self.hold(&table.name)? {
+                continue;
+            }
             let named = CreateIndex { name: Some(name.clone()), if_not_exists: false, ..create.clone() };
             let definition = Statement::CreateIndex(named).to_string();
             let number = table.indexes.len();
@@ -443,6 +446,19 @@ impl Work<'_> {
                 other => return Err(failure(other)),
             }
         }
+    }
+
+    /// Keeps a table from being dropped until this transaction ends, by writing its row in the catalog again. If
+    /// another one is dropping it already, this waits and gives `false`, since the table may be gone now.
+    fn hold(&mut self, name: &str) -> Result<bool, Error> {
+        let (db, xid) = (self.turn.db(), self.transaction.xid);
+        let Some((id, row)) = row_named(db, xid, name) else { return Ok(false) };
+        match db.update(xid, SCHEMA, id, row) {
+            Outcome::Done => self.transaction.written += 1,
+            Outcome::Blocked(_) => return self.wait().map(|_| false),
+            other => return Err(failure(other)),
+        }
+        Ok(true)
     }
 
     /// The name and the columns of a new index, or the answer if there is nothing to do.
