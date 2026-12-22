@@ -6,7 +6,7 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,532 lines of Rattle**.
-Beside them stand **28,161 lines of statements and proofs**.
+Beside them stand **28,189 lines of statements and proofs**.
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
