@@ -125,7 +125,7 @@ answers to the compiler's own questions, aren't counted here: only the Rattle co
 |---|---|---|
 | ■ **Proved code** | The Rattle compiler accepted a function against its contract. | Nothing yet |
 | □ **Proved design** | The proof checker accepted a theorem about the definitions. The code isn't covered. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
-| **Tested** | Random tests, planted bugs, and scripts that compare answers with PostgreSQL. | The engine's code |
+| **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The engine's code, and the SQL, the files and the protocol around it |
 | **Trusted** | Taken as given. | Rattle and its checker, the Rust around the engine, the operating system, the processor, the disk |
 
 [proofs/README.md](proofs/README.md) has every claim, with its exact condition and the theorems and tests behind it.
@@ -137,7 +137,8 @@ so write skew is possible. There is no SERIALIZABLE.
 
 - **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
   that a change touches. So can you.
-- **The agent doesn't get to judge its own work.** The proof checker does, in seconds, and it can't be talked round.
+- **The agent doesn't get to judge its own work.** The proof checker does, in a minute or two, and it can't
+  be talked round.
 - **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
