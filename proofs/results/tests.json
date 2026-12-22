@@ -1,0 +1,20 @@
+{
+  "check": "tests",
+  "asks": "Does the Rust around the engine pass its tests?",
+  "command": "cargo test --workspace",
+  "commit": "e28866ae2128e6385819866a5b7170eb37991dc0",
+  "date": "2026-12-22T19:51:48Z",
+  "machine": "Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64",
+  "versions": {
+    "rustc": "1.98.0"
+  },
+  "counts": {
+    "tests": 135
+  },
+  "seconds": 24.3,
+  "outcome": "passed",
+  "reads": {
+    "files": 54,
+    "sha256": "b5477fb31301b406545a34cf3f6c03ac3df263f162ccd7efd194187de85fb123"
+  }
+}

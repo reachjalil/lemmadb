@@ -27,14 +27,14 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 166 files | passed, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 62 tests, 5 left out as slow | passed, 2026-12-22 |
-| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22, **about older sources** |
+| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
 | [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,410 calls, 20 functions | passed, 2026-12-22, **about older sources** |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 25 functions | passed, 2026-12-22, **about older sources** |
-| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22, **about older sources** |
+| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
-| tests | Does the Rust around the engine pass its tests? | | **no result** |
+| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 135 tests | passed, 2026-12-22 |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed, 2026-12-22 |
@@ -202,7 +202,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
-recorded checks took 15 minutes in total. They need Rust, Python, the
+recorded checks took 17 minutes in total. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 
