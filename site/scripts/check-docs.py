@@ -5,7 +5,8 @@ usage: check-docs.py PROGRAM [PAGE...] [--write]
 
 PROGRAM is the `lemmadb` to ask, such as target/release/lemmadb. A PAGE is a file of
 site/src/content/docs without its ending, and without one all pages are checked. With --write
-the pages get what came out, for a person to read before it is committed.
+what came out replaces what a block shows, for a person to read before it is committed.
+`./check` runs this too.
 
 Each page has a new folder. In it, from top to bottom, this is checked:
 
@@ -26,6 +27,7 @@ In what should come out, `…` stands for anything, and alone on a line for any 
 import argparse
 import codecs
 import fcntl
+import multiprocessing
 import os
 import pty
 import re
@@ -255,8 +257,8 @@ class Page:
 
     def console(self, body, words, wrong):
         name = next((word for word in words if word.startswith("terminal=")), "terminal=1")
-        if "psql " in body and not shutil.which("psql"):
-            raise Skipped("there is no psql here")
+        if why := missing(body):
+            raise Skipped(why)
         terminal = self.terminal(name)
         shown = []
         # What comes before the first prompt is the rest of a line that was typed in an earlier block.
@@ -346,6 +348,17 @@ class Page:
                 wrong.append(f"  {sql}\n    the page says {result}, but it gives {given or 'NULL'}")
 
 
+def missing(body):
+    """What this machine lacks for these commands"""
+    for name in ("psql", "hexdump"):
+        if f"{name} " in body and not shutil.which(name):
+            return f"there is no {name} here"
+    if "psql " in body:
+        version = subprocess.run(["psql", "--version"], capture_output=True, text=True).stdout
+        if int(re.search(r"\d+", version)[0]) < 18:
+            return "psql is older than 18 here and warns of that"
+
+
 def steps(body):
     """The lines that are typed, each with what has to come out before the next one, and which is the last."""
     typed, wanted = None, ""
@@ -385,6 +398,26 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def check(path, program, write):
+    """Checks one page. Gives how many examples were right, why it was skipped, and what is wrong with it."""
+    start = time.monotonic()
+    why, wrong = "", ""
+    # The system may keep its folder for temporary files behind a link, and then a program shows both names.
+    with tempfile.TemporaryDirectory(prefix="lemmadb-docs.", dir=Path(tempfile.gettempdir()).resolve()) as folder:
+        page = Page(path, program, folder)
+        try:
+            page.check(write)
+        except Skipped as skipped:
+            why = str(skipped)
+        except Wrong as error:
+            wrong = str(error)
+        finally:
+            page.close()
+    said = f"WRONG\n{wrong}" if wrong else f"skipped, since {why}" if why else f"{page.checked} right" if page.checked else "nothing to check"
+    print(f"{path.stem:14} {time.monotonic() - start:4.1f} s  {said}", flush=True)
+    return 0 if wrong or why else page.checked, why, wrong
+
+
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("\n\n")[1].removeprefix("usage: "))
     parser.add_argument("program", type=Path)
@@ -395,24 +428,14 @@ def main():
     if not program.is_file():
         sys.exit(f"check-docs.py: there is no {program}. Build it with cargo build --release")
     paths = [DOCS / f"{name}.md" for name in args.pages] or sorted(DOCS.glob("*.md"))
-    failed = 0
-    for path in paths:
-        start = time.monotonic()
-        # The system may keep its folder for temporary files behind a link, and then a program shows both names.
-        with tempfile.TemporaryDirectory(prefix="lemmadb-docs.", dir=Path(tempfile.gettempdir()).resolve()) as folder:
-            page = Page(path, program, folder)
-            try:
-                page.check(args.write)
-                said = f"{page.checked} right" if page.checked else "nothing to check"
-            except Skipped as why:
-                said = f"SKIPPED: {why}"
-            except Wrong as why:
-                failed += 1
-                said = f"WRONG\n{why}"
-            finally:
-                page.close()
-        print(f"{path.stem:14} {time.monotonic() - start:4.1f} s  {said}", flush=True)
-    sys.exit(1 if failed else 0)
+    # A page waits for its terminals most of the time, so some of them go side by side.
+    with multiprocessing.get_context("spawn").Pool(min(4, len(paths))) as pool:
+        pages = pool.starmap(check, [(path, program, args.write) for path in paths], chunksize=1)
+    if any(wrong for _, _, wrong in pages):
+        sys.exit("If a block is out of date, --write puts there what came out. Read that before you commit it.")
+    skipped = {why for _, why, _ in pages if why}
+    print(f"{sum(right for right, _, _ in pages)} examples are right" +
+          (f", and some pages were skipped, since {' and '.join(sorted(skipped))}" if skipped else ""))
 
 
 if __name__ == "__main__":

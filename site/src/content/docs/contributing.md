@@ -32,7 +32,7 @@ It says what is missing, what failed and why. Some changes need more than that:
 
 | Command | What it asks | When |
 |---|---|---|
-| `./check` | Is it formatted and free of warnings, and do the tests pass? | Always |
+| `./check` | Is it formatted and free of warnings, do the tests pass, and do the examples on these pages still work? | Always |
 | `./check postgres` | Does PostgreSQL 18 give the same answers? | What SQL does has changed |
 | `./check engine` | Do the engine's own tests pass? | Something in `engine/` has changed |
 | `./check bugs` | Do the tests catch each bug that we plant in the engine? | The same |

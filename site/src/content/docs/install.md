@@ -41,8 +41,9 @@ This is a new database. LemmaDB is a research preview, so don't keep data in it 
 --------
      42
 (1 row)
-$ ls first
-lock	log
+$ ls -1 first
+lock
+log
 ```
 
 The folder `first` is the database, and `log` in it has the data. To get rid of a database, delete its folder.

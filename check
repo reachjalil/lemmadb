@@ -64,8 +64,7 @@ run_tests() {
 # What the pages of the web site show is typed into the program, and has to come out.
 documentation() {
   cargo build --quiet --package lemmadb &&
-    python3 site/scripts/check-docs.py "${CARGO_TARGET_DIR:-target}/debug/lemmadb" |
-    awk '{ print } / right$/ { count += $(NF - 1) } END { print count " things are as the web site shows them" }'
+    python3 site/scripts/check-docs.py "${CARGO_TARGET_DIR:-target}/debug/lemmadb"
 }
 
 # proofs/README.md says of each result whether it is about the sources as they are. So an older one is no
