@@ -22,7 +22,7 @@ passed=0 failed="" missing=""
 # step NAME COMMAND...   Runs it quietly. What it printed is shown if it fails, and its last line if it
 # passes, so a command here ends with a line that sums it up or prints nothing.
 step() {
-  local name=$1 log=$logs/${1// /-}.log start=$SECONDS
+  local name=$1 log=$logs/${1//[^A-Za-z0-9]/-}.log start=$SECONDS
   shift
   printf '%-30s ' "$name"
   if "$@" >"$log" 2>&1; then
@@ -45,7 +45,8 @@ needs() {
 
 needs_rust() {
   needs "rustc and cargo, version 1.89 or later" "Get them from https://rustup.rs" cargo --version
-  needs "python3" "Get it from https://python.org or your system's packages" python3 --version
+  needs "python3, version 3.10 or later" "Get it from https://python.org or your system's packages" \
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'
 }
 
 # What is missing is said at once, before anything runs.

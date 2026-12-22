@@ -15,7 +15,7 @@ way, and a person answers for it. You don't have to know how to write proofs.
 
 ## Get going
 
-For `./check` you need Rust 1.89 or later with rustfmt and Clippy, plus Python 3. If you use rustup, run
+For `./check` you need Rust 1.89 or later with rustfmt and Clippy, plus Python 3.10 or later. If you use rustup, run
 `rustup component add rustfmt clippy` to install both tools. Only `./check postgres` needs PostgreSQL 18.
 
 ```sh
@@ -37,7 +37,7 @@ isn't.
 |---|---|
 | Does it build, without a warning, and do the tests pass? | `./check` |
 | Does it answer as PostgreSQL does? | `./check postgres`, with PostgreSQL 18 beside it |
-| Do the tests notice when the engine is wrong? | `./check bugs` plants each bug in `faults.json`, and all have to be caught |
+| Do the tests notice when the engine is wrong? | `./check bugs` plants over 200 bugs, and all have to be caught |
 | Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
 | Is it worth having, and can the next reader follow it? | A person who reads it |
 
