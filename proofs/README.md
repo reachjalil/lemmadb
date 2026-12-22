@@ -13,7 +13,7 @@ sentence, the exact condition for it, and what it rests on.
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 38 |
 | tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 12 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
-| missing | Not supported yet. | 8 |
+| missing | Not supported yet. | 9 |
 
 Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
 x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
@@ -34,6 +34,10 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
+| tests | Does the Rust around the engine pass its tests? | | **no result** |
+| sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
+| sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
+| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 18 tests | passed, 2026-12-22 |
 
 The machine was Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
@@ -155,6 +159,7 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 | **There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.**<br>Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; a table keeps the columns that it was made with until it is dropped. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.**<br>Each of them is refused by its name with SQLSTATE 0A000; an inner, cross or LEFT join, GROUP BY, HAVING and DISTINCT are read. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There is no pg_catalog and no information_schema, so tools that read them don't work.**<br>That includes \d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There is no numeric, so 0.1 is refused until it is written as 0.1::float8.**<br>The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 
 ## Storage
 
@@ -193,7 +198,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
-checks took 13 minutes on this machine, which had other work to do. They need Rust, Python, the
+checks took 14 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 

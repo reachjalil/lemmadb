@@ -652,6 +652,15 @@
       "means": "A database is one folder on one machine, and what happens to that disk happens to it.",
       "theorems": [],
       "tests": []
+    },
+    {
+      "id": "sql-numeric",
+      "area": "sql",
+      "label": "missing",
+      "says": "There is no numeric, so 0.1 is refused until it is written as 0.1::float8.",
+      "means": "The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
     }
   ],
   "gaps": [
