@@ -12,13 +12,13 @@ The first version. `proofs/README.md` says for each claim what it rests on.
   its design, and the Rattle compiler has accepted its code, each function against its contract.
 - **SQL**: tables with keys, checks, defaults and identity columns, indexes, INSERT with ON CONFLICT, UPDATE,
   DELETE, RETURNING, joins, grouping, ORDER BY and LIMIT, in PostgreSQL's words and with its errors. What is
-  missing is refused by its name. SQL, files and the network are plain Rust, tested and not proved.
+  missing is refused with an error that names it. SQL, files and the network are plain Rust, tested and not proved.
 - **Types**: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp
   and timestamptz.
 - **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together.
-- **The program `lemmadb`**: a shell, a server for `psql` and ordinary drivers, and a look into the log. A client can
-  cancel a statement or give it a time limit. There are no passwords and no TLS, so the server keeps to its own
-  machine.
+- **The program `lemmadb`**: a shell, a server for `psql` and for drivers such as `psycopg`, `node-postgres`, `pgx` and
+  `tokio-postgres`, and a look into the log. A client can cancel a statement or give it a time limit. There are no
+  passwords and no TLS, so the server keeps to its own machine.
 - **A Rust library** without dependencies.
 
 All rows are held in memory, and a start reads the whole log.
