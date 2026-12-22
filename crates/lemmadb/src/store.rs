@@ -846,6 +846,9 @@ mod tests {
         };
         for at in 0..bytes.len() {
             check(&bytes[..at], at);
+            // A crash can also leave the first bytes of a commit with zeros behind them, which were there before it.
+            let same = bytes[at..].iter().take_while(|byte| **byte == 0).count();
+            check(&[&bytes[..at], &[0; 1000]].concat(), at + same);
             for other in (0..=255).filter(|other| *other != bytes[at]) {
                 let mut damaged = bytes.clone();
                 damaged[at] = other;
