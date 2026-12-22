@@ -1,6 +1,6 @@
 ---
 // Every claim that we make, with what stands behind it. All of it comes from proofs/ in the repository.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import Standing from '../components/charts/Standing.astro';
 import Page from '../layouts/Page.astro';
 import { code, count } from '../lib/facts';
@@ -201,9 +201,15 @@ const title = 'What is proved, and what is only tested';
 
       <h2 id="run">Check it yourself</h2>
       <p>
-        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command runs all of these checks{existsSync('../check') ? '.' : ' and writes this list again.'}
+        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command runs every check that it has: on
+        the proofs, on the engine, on the Rust around it, and on LemmaDB’s answers beside those of PostgreSQL 18. Where the
+        inputs are random, it tries fewer than the list above.
       </p>
-      <pre><code>{existsSync('../check') ? './check all' : 'python3 proofs/record.py && python3 proofs/table.py'}</code></pre>
+      <pre><code>./check all</code></pre>
+      <p>
+        These two repeat the list above exactly and write it again. They use the proof checker that the first command builds.
+      </p>
+      <pre><code>{'python3 proofs/record.py\npython3 proofs/table.py'}</code></pre>
     </div>
   </div>
 </Page>
