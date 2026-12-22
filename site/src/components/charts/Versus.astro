@@ -89,13 +89,13 @@ const place = (it: Pair) => 50 + (Math.log2(it.ratio) / reach) * 50;
   .plot i { position: absolute; top: 50%; }
   .line { border-top: 1.5px solid var(--ink); transform: translateY(-50%); }
   .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--ink); transform: translate(-50%, -50%); }
-  .value { text-align: right; }
+  .value { text-align: right; white-space: nowrap; }
   @media (width < 48rem) {
     tr { grid-template-columns: 4.6rem repeat(var(--others), minmax(0, 1fr)); font-size: 0.94rem; }
     thead td { grid-column: auto; }
     thead th, tbody td { margin-left: 0.7rem; }
-    .ways, tbody td { grid-template-columns: 1fr 1fr 2.5rem; }
-    tbody td { grid-template-columns: 1fr 2.5rem; }
+    .ways { grid-template-columns: 1fr 1fr 3rem; }
+    tbody td { grid-template-columns: 1fr 3rem; }
     .ways { font-size: 0.78rem; }
     .ways > :first-child { padding-right: 0.3rem; }
     .ways > :last-child { padding-left: 0.3rem; }
