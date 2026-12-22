@@ -75,7 +75,7 @@ WHERE name = 'Ada';`,
     session: 0,
     sql: [look],
     shows:
-      'Ada has 70 again. The commit that was being written is gone as a whole, and every commit before it is there. The theorem “crash” says so for every byte at which a program can stop.',
+      'Ada has 70 again. The commit that was being written is gone as a whole, and every commit before it is there. The theorem “crash” says so for every byte at which the log can end.',
   },
 ];
 

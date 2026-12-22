@@ -221,13 +221,28 @@ frames in it. They were written by transactions that may have read what is now g
 
 <Theorem id="crash">
 
-The power fails while COMMIT is writing its frame. If the end of the frame is missing, be it one byte or all of them,
-recovery gives what was committed before, and nothing of this commit. If the frame is whole, it gives what is committed after. A frame
-that has its end and a hole in the middle is another matter, left to the checksum.
+The power fails while COMMIT is writing its frame, and the log ends there. If the end of the frame is missing, be it one byte or
+all of them, recovery gives what was committed before, and nothing of this commit. If the frame is whole, it gives what is committed
+after.
 
 <M slot="math" block t="\begin{gathered} R_p = \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} p) \\ \mathrm{committed}(R_p) = \begin{cases} \mathrm{committed}(D) & p \ne w \\ \mathrm{committed}(D') & p = w \end{cases} \end{gathered}" />
 
 <span slot="where"><M t="D" /> is reachable, <M t="D'" /> is <M t="D" /> after a COMMIT, and <M t="w" /> is what this COMMIT added to the log, one byte or more. The sign <M t="⧺" /> puts one list of bytes after another. <M t="p" /> is a first part of <M t="w" />: none of its bytes, some of them or all.</span>
+
+</Theorem>
+
+This needs no checksum. But a file needn't end where the log does. LemmaDB keeps some room behind it, filled with zeros, and
+writes most commits over these. So what a crash leaves of a frame has zeros where the rest should be. And since a disk may store the
+pieces of a frame in any order, the zeros can also be in the middle.
+
+<Theorem id="behind">
+
+Whatever stands behind the log, recovery gives the same as without it, unless a good frame with the next number begins there. Zeros
+are never a good frame, since each one begins with its mark. For a frame with a part missing, it's the checksum that has to show it.
+
+<M slot="math" block t="\begin{gathered} \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} z) = \mathrm{recover}(\mathrm{log}(D)) \\ \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} 0 \cdots 0) = \mathrm{recover}(\mathrm{log}(D)) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is reachable, and <M t="z" /> is any list of bytes that doesn't begin with a good frame with the number after the last one in <M t="\mathrm{log}(D)" />. In the second line there can be any number of zeros.</span>
 
 </Theorem>
 
@@ -292,9 +307,8 @@ long as the length still reads the same.
 
 </Theorem>
 
-That's all that is proved about noticing damage, and it's less than one might hope for. A disk may store the pieces of a frame in any
-order, so a crash can leave a frame with its end there and a hole in the middle. Then only the checksum stands in the way, and
-several wrong bytes can leave it right. For random damage the chance is about one in four billion. If the length has changed, the
+That's all that is proved about noticing damage, and it's less than one might hope for. After a crash many bytes of the last frame can
+be zeros. Then only the checksum stands in the way, and several wrong bytes can leave it right. For random damage the chance is about one in four billion. If the length has changed, the
 checksum is worked out over other bytes; it will nearly always fail, and no theorem says that it must.
 
 A checksum is no signature either. Whoever can write to the file can write good frames. And a log that has lost its last frames

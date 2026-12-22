@@ -34,17 +34,18 @@ A commit is one frame at the end of the log. LemmaDB writes the frame, and then 
 
 ## What is proved about it, and what isn't
 
-Three theorems say what recovery gives, for any database that calls of the engine can make:
+Four theorems say what recovery gives, for any database that calls of the engine can make:
 
 - `durable`: from its whole log, you get exactly the committed rows.
 - `crash`: if the log stops inside the frame of a commit, at whatever byte, you get what was committed before it. With the last byte of the frame, you get what is committed after it.
 - `cut`: if the log is cut at any byte at all, you get the rows that were committed at some moment before, and never a mixture.
+- `behind`: bytes behind the log change nothing, unless they begin with a frame that is whole and valid. Zeros never do.
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
 
-They are about the design of the engine. {{proved code}} Among the tests are a log that stops at each of its bytes, and programs that are killed while they write.
+They are about the design of the engine. {{proved code}} Among the tests are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
 
-The theorems speak of a log that ends too early. A power cut can also leave a gap in the last write, with later bytes on the disk and earlier ones not. Then it is the checksum that has to notice.
+`crash` and `cut` need no checksum, since they speak of a log that ends too early. In the file, zeros can stand where the rest of a commit is missing. A power cut can also leave a gap in the last write, with later bytes on the disk and earlier ones not. In both cases it is the checksum that has to notice.
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help. Nobody has tested LemmaDB by cutting the power yet.
 

@@ -87,8 +87,9 @@ durable : committed (recover db.log).0 ≡ committed db
 Take any database `db` that calls to the engine can reach. Recover from its log alone. The
 committed rows are the same ones. A test tries some databases. This covers all of them.
 
-Two more theorems there, `crash` and `cut`, are about a log that has lost its end. What comes back is what was
-committed at some moment before, and never half a commit. None of the three says anything about the disk.
+Two more theorems there, `crash` and `cut`, are about a log that ends too early. What comes back is what was
+committed at some moment before, and never half a commit. In a file zeros can stand where the end is missing, and
+then a checksum has to show it. None of the three says anything about the disk.
 
 The code is Rust with a contract on each function. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:

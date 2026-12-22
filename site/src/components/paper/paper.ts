@@ -28,7 +28,8 @@ export const section = (id: string) => numbered(sections, id, 'section');
 /** `names` are theorems in proofs/statements.json, and `says` is the line in the table of all theorems. */
 export const theorems = [
   { id: 'durable', section: 'recovery', title: 'Restart', names: ['durable', 'same_log'], says: 'A restart from the whole log gives back every committed row and no other.' },
-  { id: 'crash', section: 'recovery', title: 'A crash during a commit', names: ['crash'], says: 'A commit whose record was cut short by a crash is gone as a whole. One whose record is whole is there as a whole.' },
+  { id: 'crash', section: 'recovery', title: 'A crash during a commit', names: ['crash'], says: 'If the log ends inside the record of a commit, that commit is gone as a whole. If its record is whole, it is there as a whole.' },
+  { id: 'behind', section: 'recovery', title: 'What stands behind the log', names: ['behind', 'zeros_behind'], says: 'Bytes behind the log change nothing, unless they begin with a good record. Zeros never do.' },
   { id: 'cut', section: 'recovery', title: 'A log that ends anywhere', names: ['cut', 'cut_keeps'], says: 'Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.' },
   { id: 'again', section: 'recovery', title: 'Recovering twice', names: ['recover_again'], says: 'Recovering from the log that a recovery kept gives the very same database.' },
   { id: 'rebuilt', section: 'recovery', title: 'Indexes after a recovery', names: ['indexes_rebuilt'], says: 'After a recovery each index has one entry for each row that a new transaction sees, and no others.' },
