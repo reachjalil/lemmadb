@@ -192,11 +192,11 @@ CHECKS = {
         [*CODE, "engine/*/tests/host.rs", "engine/*/faults.json"], ("rustc", "python")),
     "agree": Check(
         "Do the contracts say what the engine does, on random histories?",
-        ["python3 engine/tools/agree.py --rounds 24 --steps 40"], agree,
+        ["python3 engine/tools/agree.py --rounds 16 --steps 120"], agree,
         [*CODE, *SPECS, "engine/lemma_core/tests/agree.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
     "agree-parts": Check(
         "Do the contracts of the smaller crates say what their code does, on random calls?",
-        ["python3 engine/tools/agree.py --parts --rounds 24 --steps 60"], agree,
+        ["python3 engine/tools/agree.py --parts --rounds 12 --steps 250"], agree,
         [*CODE, *SPECS, "engine/tools/agree_parts.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
     "postgres": Check(
         "Does the engine answer as PostgreSQL does, with several transactions at once and after crashes?",

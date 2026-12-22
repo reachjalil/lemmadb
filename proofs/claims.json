@@ -61,7 +61,7 @@
         {"name": "sees_nothing_else", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"},
         {"name": "never_changes", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"}
       ],
-      "tests": ["host", "faults", "agree", "postgres"]
+      "tests": ["host", "faults", "agree", "agree-parts", "postgres"]
     },
     {
       "id": "table-locks",
@@ -73,7 +73,7 @@
         {"name": "tried_compatible", "file": "engine/lemma_lock/specs/Lemmas/Table.antt"},
         {"name": "released_compatible", "file": "engine/lemma_lock/specs/Lemmas/Table.antt"}
       ],
-      "tests": ["host", "faults"]
+      "tests": ["host", "faults", "agree-parts"]
     },
     {
       "id": "lock-conflicts",
@@ -82,7 +82,7 @@
       "says": "The same table locks conflict as in PostgreSQL.",
       "means": "All 64 pairs of the eight modes were tried on a PostgreSQL 18 server; the engine itself asks for only two of the modes, and there is no LOCK TABLE.",
       "theorems": [],
-      "tests": ["postgres-locks", "host"]
+      "tests": ["host", "agree-parts", "postgres-locks"]
     },
     {
       "id": "deadlock",
@@ -93,7 +93,7 @@
       "theorems": [
         {"name": "deadlock_exact", "file": "engine/lemma_lock/specs/Lemmas/Deadlock.antt"}
       ],
-      "tests": ["host", "faults", "agree"]
+      "tests": ["host", "faults", "agree", "agree-parts"]
     },
     {
       "id": "index-pages",
@@ -105,7 +105,7 @@
         {"name": "paged_put_is", "file": "engine/lemma_index/specs/Lemmas/Paging.antt"},
         {"name": "paged_cut_is", "file": "engine/lemma_index/specs/Lemmas/Paging.antt"}
       ],
-      "tests": ["host", "faults", "agree"]
+      "tests": ["host", "faults", "agree", "agree-parts"]
     },
     {
       "id": "index-range",
@@ -116,7 +116,7 @@
       "theorems": [
         {"name": "range_is_walk", "file": "engine/lemma_index/specs/Lemmas/Ranging.antt"}
       ],
-      "tests": ["host", "faults"]
+      "tests": ["host", "faults", "agree-parts"]
     },
     {
       "id": "index-complete",
@@ -483,7 +483,7 @@
         {"name": "safe_now", "file": "engine/lemma_mvcc/specs/Lemmas/Vacuum.antt"},
         {"name": "safe_later", "file": "engine/lemma_mvcc/specs/Lemmas/Vacuum.antt"}
       ],
-      "tests": ["host", "faults"]
+      "tests": ["host", "faults", "agree-parts"]
     },
     {
       "id": "vacuum",
@@ -541,9 +541,9 @@
       "area": "storage",
       "label": "tested",
       "says": "If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.",
-      "means": "On a simulated disk that is full after any number of bytes, for one session and for four that move money at once; the commits that were being written are there or not, and their sessions are told that this is unknown.",
+      "means": "On a simulated disk that is full after any number of bytes, for one session and for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/store.rs"]
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/crash.rs"]
     },
     {
       "id": "storage-damage",
@@ -558,8 +558,8 @@
       "id": "storage-shorter-log",
       "area": "storage",
       "label": "tested",
-      "says": "When a shorter log takes the place of the old one, a crash leaves one or the other, with the same rows.",
-      "means": "On a simulated disk that is full after any number of bytes; in a real folder it rests on the file system, which has to rename a file as a whole.",
+      "says": "A shorter log takes the place of the old one as a whole or not at all, and has the same rows.",
+      "means": "On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },

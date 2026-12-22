@@ -2,6 +2,9 @@
 //
 // Each line is the contract's left side with $1, $2 .. for the inputs, then the inputs, then the answer.
 use lemma_exec::{Pred, count_sum, eval, filter, join_eq, min_max, sort_by, top_k};
+use lemma_index::Index;
+use lemma_lock::{Held, conflicts, deadlock, release_all, try_lock};
+use lemma_mvcc::{Snapshot, horizon, removable, visible};
 use lemma_row::{Value, copy_row, compare, compare_rows, decode_row, encode_row};
 
 struct Random(u64);
@@ -48,6 +51,18 @@ impl Random {
         }
     }
 
+    fn held(&mut self) -> Held {
+        Held { owner: self.below(4), object: self.below(2), mode: self.below(10) as u8 }
+    }
+
+    fn snapshot(&mut self) -> Snapshot {
+        Snapshot { own: self.below(8), next: self.below(9), running: (0..self.below(4)).map(|_| self.below(8)).collect() }
+    }
+
+    fn pair(&mut self) -> (Vec<u8>, u64) {
+        ((0..self.below(3)).map(|_| [0, 1, 97, 255][self.below(4) as usize]).collect(), self.below(9))
+    }
+
     /// Changes, drops or adds some bytes, or none.
     fn damage(&mut self, bytes: &mut Vec<u8>) {
         match self.below(4) {
@@ -66,12 +81,81 @@ fn copy(rows: &[Vec<Value>]) -> Vec<Vec<Value>> {
     rows.iter().map(|row| copy_row(row)).collect()
 }
 
+fn locks(r: &mut Random) {
+    let mut table: Vec<Held> = (0..r.below(6)).map(|_| r.held()).collect();
+    let (before, new) = (format!("{table:?}"), r.held());
+    match r.below(5) {
+        0 => {
+            let held = r.held().mode;
+            println!("conflicts $1 $2\t{held}\t{}\t{}", new.mode, conflicts(held, new.mode));
+        }
+        1 => {
+            release_all(&mut table, new.owner);
+            println!("released $1 $2\t{}\t{before}\t{table:?}", new.owner);
+        }
+        2 => {
+            let waits: Vec<(u64, u64)> = (0..r.below(9)).map(|_| (r.below(6), r.below(6))).collect();
+            println!("deadlock $1 $2\t{waits:?}\t{}\t{}", new.owner, deadlock(&waits, new.owner));
+        }
+        _ => {
+            let other = try_lock(&mut table, new.owner, new.object, new.mode);
+            println!("try_lock $1 $2\t{new:?}\t{before}\t{:?}", (other, table));
+        }
+    }
+}
+
+fn snapshots(r: &mut Random) {
+    let status: Vec<u8> = (0..r.below(9)).map(|_| [0, 1, 1, 2][r.below(4) as usize]).collect();
+    let (xmin, xmax) = (r.below(9), if r.below(3) == 0 { 0 } else { r.below(9) });
+    match r.below(4) {
+        0 => {
+            let (all, next): (Vec<Snapshot>, u64) = ((0..r.below(4)).map(|_| r.snapshot()).collect(), r.below(10));
+            println!("horizon $1 $2\t{all:?}\t{next}\t{}", horizon(&all, next));
+        }
+        1 => {
+            let old = r.below(10);
+            println!("removable $1 $2 $3 $4\t{status:?}\t{old}\t{xmin}\t{xmax}\t{}", removable(&status, old, xmin, xmax));
+        }
+        _ => {
+            let snap = r.snapshot();
+            println!("visible $1 $2 $3 $4\t{status:?}\t{snap:?}\t{xmin}\t{xmax}\t{}", visible(&status, &snap, xmin, xmax));
+        }
+    }
+}
+
+/// One in four has enough pairs for several pages.
+fn index(r: &mut Random) {
+    let mut index = Index::new();
+    for _ in 0..if r.below(4) == 0 { 400 } else { r.below(12) } {
+        let (key, id) = r.pair();
+        index.insert(key, id);
+    }
+    let (before, mut there) = (format!("{index:?}"), index.first(1000));
+    let (key, id) = if there.is_empty() || r.below(2) == 0 { r.pair() } else { there.swap_remove(r.below(there.len() as u64) as usize) };
+    let limit = r.below(20) as usize;
+    match r.below(4) {
+        0 => {
+            let is_new = index.insert(key.clone(), id);
+            println!("index_insert $1 $2\t{:?}\t{before}\t{:?}", (key, id), (is_new, index));
+        }
+        1 => {
+            let was_there = index.remove(&key, id);
+            println!("index_remove $1 $2\t{:?}\t{before}\t{:?}", (key, id), (was_there, index));
+        }
+        2 => println!("index_first $1 $2\t{limit}\t{before}\t{:?}", index.first(limit)),
+        _ => {
+            let high = (r.below(3) > 0).then(|| r.pair().0);
+            println!("index_range $1 $2 $3 $4\t{key:?}\t{high:?}\t{limit}\t{before}\t{:?}", index.range(&key, high.as_deref(), limit));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<u64> = std::env::args().skip(1).map(|x| x.parse().unwrap()).collect();
     let mut r = Random(args[0].wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..args[1] {
         let (column, other, desc) = (r.below(3) as usize, r.below(3) as usize, r.below(2) == 1);
-        match r.below(14) {
+        match r.below(24) {
             0 => {
                 let (a, b) = (r.value(), r.value());
                 println!("compare $1 $2\t{a:?}\t{b:?}\t{:?}", compare(&a, &b));
@@ -128,7 +212,7 @@ fn main() {
                 let rows = r.rows(12);
                 println!("min_max $1 $2\t{column}\t{rows:?}\t{:?}", min_max(&rows, column));
             }
-            _ => {
+            13 => {
                 let mut log = Vec::new();
                 for lsn in 1..1 + r.below(4) {
                     let payload: Vec<u8> = (0..r.below(6)).map(|_| r.below(256) as u8).collect();
@@ -137,6 +221,9 @@ fn main() {
                 r.damage(&mut log);
                 println!("wal_recover $1\t{log:?}\t{:?}", lemma_wal::recover(&log));
             }
+            14..=17 => locks(&mut r),
+            18..=20 => snapshots(&mut r),
+            _ => index(&mut r),
         }
     }
 }

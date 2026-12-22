@@ -8,8 +8,8 @@ after it become a statement in AnTT, `insert 3 0 [..] BEFORE ≡ (AFTER, Row 1)`
 AnTT computes the left side from specs/. So a contract that is wrong, or code that
 breaks it, is found here before the Rattle compiler has seen either.
 
-With --parts the calls go to lemma_row, lemma_key, lemma_wal and lemma_exec instead: comparison,
-row and key bytes, WHERE, ORDER BY, LIMIT, joins, aggregates and damaged logs.
+With --parts the calls go to the seven smaller crates instead: comparison, row and key bytes,
+WHERE, ORDER BY, LIMIT, joins, aggregates, damaged logs, locks, snapshots and the index.
 
 These are examples. They prove nothing about other calls.
 ANTT, RATTLE and RUSTC name the checker, Rattle's checkout and the Rust compiler.
@@ -210,7 +210,11 @@ PARTS_HEAD = """-- Written by engine/tools/agree.py from calls that the code mad
 from Rattle.lemma_exec.specs use
     ahead, count_of, fits_i64, joined, largest, smallest, sort, sum_of, total_of, truth, where_true
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
+from Rattle.lemma_index.specs use Pair, cut, has, put, range
 from Rattle.lemma_key.specs use encode_key
+from Rattle.lemma_lock.specs use blocker, conflicts, deadlock, released, tried
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_mvcc.specs use horizon, removable, visible
 from Rattle.lemma_row.specs use compare, compare_rows, decode_row, encode_row
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
 from Rattle.lemma_wal.specs use recover as wal_recover
@@ -229,6 +233,21 @@ count_sum column rows = (count_of column rows, sum_of column rows, not (fits_i64
 abbrev min_max : ℕ → List (List Value) → Value × Value
 min_max column rows = (smallest column rows, largest column rows)
 
+abbrev try_lock : Held → List Held → Option ℕ × List Held
+try_lock it table = (blocker it.owner it.object it.mode table, tried it.owner it.object it.mode table)
+
+abbrev index_insert : Pair → List Pair → Bool × List Pair
+index_insert it pairs = (not (has it pairs), put it pairs)
+
+abbrev index_remove : Pair → List Pair → Bool × List Pair
+index_remove it pairs = (has it pairs, cut it pairs)
+
+abbrev index_first : ℕ → List Pair → List Pair
+index_first limit pairs = take limit pairs
+
+abbrev index_range : List ℕ → Option (List ℕ) → ℕ → List Pair → List ℕ
+index_range = range
+
 """
 
 
@@ -242,7 +261,7 @@ def parts_statements(lines):
             left = left.replace(f"${j}", argument(Reader(text).value()))
         tried[(name, "")] = tried.get((name, ""), 0) + 1
         out.append(f"c{i} : {left} ≡ {term(Reader(answer).value())}\n"
-                   f"unfolding Rattle.lemma_wal.specs.frame_crc\nc{i} = refl\n\n")
+                   f"unfolding Rattle.lemma_index.specs.cmp Rattle.lemma_wal.specs.frame_crc\nc{i} = refl\n\n")
     return "".join(out), len(lines), tried
 
 
