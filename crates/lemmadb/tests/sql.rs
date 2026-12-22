@@ -1,0 +1,825 @@
+//! What statements do, and what sessions see of each other.
+//!
+//! Each test has a database of its own. At the end of each, the log is read again, as after a crash, and
+//! then written anew by VACUUM. Both have to give the same rows.
+
+use lemmadb::log::Memory;
+use lemmadb::{Answer, Connection, Database, Error, Status, Type, Value};
+use std::ops::Deref;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
+
+struct Fresh(Database);
+
+/// An empty database
+fn fresh() -> Fresh {
+    Fresh(Database::memory())
+}
+
+impl Deref for Fresh {
+    type Target = Database;
+
+    fn deref(&self) -> &Database {
+        &self.0
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            let before = content(&self.0);
+            assert_eq!(content(&reopened(&self.0)), before, "after a crash");
+            run(&mut self.connect(), "VACUUM");
+            assert_eq!(content(&self.0), before, "after VACUUM");
+            assert_eq!(content(&reopened(&self.0)), before, "after VACUUM and a crash");
+        }
+    }
+}
+
+/// Another database from the log of this one
+fn reopened(db: &Database) -> Database {
+    Database::on(Memory(db.log_bytes().unwrap())).unwrap()
+}
+
+/// The definition of each table and index, and all rows
+fn content(db: &Database) -> Vec<String> {
+    let mut me = db.connect();
+    let mut all = Vec::new();
+    for (table, indexes) in me.tables().unwrap() {
+        all.push(table.to_string());
+        all.extend(indexes.iter().map(|index| index.to_string()));
+        all.push(rows(&mut me, &format!("SELECT * FROM {}", table.name)));
+    }
+    all
+}
+
+/// The tag of the last statement in the text
+#[track_caller]
+fn run(me: &mut Connection, sql: &str) -> String {
+    let answers = me.run(sql).unwrap_or_else(|error| panic!("{sql} gives {}", shown(&error)));
+    answers.last().map_or(String::new(), |answer| answer.tag.clone())
+}
+
+/// The rows of the last statement in the text, as `psql --tuples-only --no-align` prints them
+#[track_caller]
+fn rows(me: &mut Connection, sql: &str) -> String {
+    let answers = me.run(sql).unwrap_or_else(|error| panic!("{sql} gives {}", shown(&error)));
+    table(answers.last().expect("a statement"))
+}
+
+fn table(answer: &Answer) -> String {
+    let columns = answer.columns.as_ref().map_or(0, Vec::len);
+    let row = |row| (0..columns).map(|at| answer.text(row, at).unwrap_or_default()).collect::<Vec<_>>().join("|");
+    (0..answer.rows.len()).map(row).collect::<Vec<_>>().join("\n")
+}
+
+/// The error that the text gives: its code, its message and its detail
+#[track_caller]
+fn error(me: &mut Connection, sql: &str) -> String {
+    match me.run(sql) {
+        Err(error) => shown(&error),
+        Ok(answers) => panic!("{sql} gives {}", answers.last().map_or("nothing", |answer| &answer.tag)),
+    }
+}
+
+fn shown(error: &Error) -> String {
+    let detail = error.detail.as_ref().map_or(String::new(), |detail| format!(" {detail}"));
+    format!("{} {}{detail}", error.code, error.message)
+}
+
+/// Runs a statement that has to wait for what `then` ends. A machine that is too slow could hide that it
+/// didn't wait, and never says so by mistake.
+#[track_caller]
+fn waits(me: &mut Connection, sql: &str, then: impl FnOnce()) -> Result<String, String> {
+    let (done, answer) = channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let result = me.run(sql).map(|answers| answers.last().unwrap().tag.clone());
+            done.send(result.map_err(|error| shown(&error))).unwrap();
+        });
+        assert_eq!(answer.recv_timeout(Duration::from_millis(30)).ok(), None, "{sql} should wait");
+        then();
+        answer.recv_timeout(Duration::from_secs(10)).expect("nobody is in the way any more")
+    })
+}
+
+// ---- Tables and indexes
+
+#[test]
+fn a_table_comes_and_goes() {
+    let db = fresh();
+    let mut me = db.connect();
+    assert_eq!(run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, name text)"), "CREATE TABLE");
+    assert_eq!(error(&mut me, "CREATE TABLE t (id int)"), "42P07 relation \"t\" already exists");
+    let answers = me.run("CREATE TABLE IF NOT EXISTS t (id int)").unwrap();
+    assert_eq!(answers[0].notices[0].message, "relation \"t\" already exists, skipping");
+    assert_eq!(run(&mut me, "DROP TABLE t"), "DROP TABLE");
+    assert_eq!(error(&mut me, "SELECT * FROM t"), "42P01 relation \"t\" does not exist");
+    assert_eq!(error(&mut me, "DROP TABLE t"), "42P01 table \"t\" does not exist");
+    assert_eq!(me.run("DROP TABLE IF EXISTS t").unwrap()[0].notices.len(), 1);
+    assert_eq!(run(&mut me, "CREATE TABLE t (other int); INSERT INTO t VALUES (1)"), "INSERT 0 1");
+}
+
+#[test]
+fn the_catalog_is_a_table_with_the_text_of_each_statement() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "create table t (id INT primary key, name VARCHAR(5) default 'x')");
+    run(&mut me, "create index on t (name)");
+    assert_eq!(
+        rows(&mut me, "SELECT kind, name, parent, sql FROM lemma_schema"),
+        "table|t|t|CREATE TABLE t (id integer NOT NULL, name character varying(5) DEFAULT 'x', \
+         CONSTRAINT t_pkey PRIMARY KEY (id))\n\
+         index|t_pkey|t|\n\
+         index|t_name_idx|t|CREATE INDEX t_name_idx ON t (name)"
+    );
+    let refused = "42501 permission denied: \"lemma_schema\" is a system catalog";
+    assert_eq!(error(&mut me, "DELETE FROM lemma_schema"), refused);
+    assert_eq!(error(&mut me, "DROP TABLE lemma_schema"), refused);
+}
+
+#[test]
+fn definitions_roll_back_like_rows() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE old (a int); INSERT INTO old VALUES (7)");
+    run(&mut me, "BEGIN; CREATE TABLE new (a int UNIQUE); INSERT INTO new VALUES (1); DROP TABLE old");
+    assert_eq!(error(&mut db.connect(), "SELECT * FROM new"), "42P01 relation \"new\" does not exist");
+    assert_eq!(rows(&mut db.connect(), "SELECT * FROM old"), "7");
+    run(&mut me, "ROLLBACK");
+    assert_eq!(error(&mut me, "SELECT * FROM new"), "42P01 relation \"new\" does not exist");
+    assert_eq!(rows(&mut me, "SELECT * FROM old"), "7");
+}
+
+#[test]
+fn an_index_is_built_from_the_rows_that_are_there() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int, b int); INSERT INTO t VALUES (1, 1), (1, 2), (NULL, 3), (NULL, 4)");
+    assert_eq!(
+        error(&mut me, "CREATE UNIQUE INDEX i ON t (a)"),
+        "23505 could not create unique index \"i\" Key (a)=(1) is duplicated."
+    );
+    run(&mut me, "DELETE FROM t WHERE b = 2; INSERT INTO t VALUES (2, 5)");
+    // NULLs are never the same, so there can be many of them.
+    assert_eq!(run(&mut me, "CREATE UNIQUE INDEX i ON t (a)"), "CREATE INDEX");
+    assert_eq!(
+        error(&mut me, "INSERT INTO t VALUES (2, 6)"),
+        "23505 duplicate key value violates unique constraint \"i\" Key (a)=(2) already exists."
+    );
+    assert_eq!(run(&mut me, "DROP INDEX i"), "DROP INDEX");
+    assert_eq!(run(&mut me, "INSERT INTO t VALUES (2, 6)"), "INSERT 0 1");
+    assert_eq!(error(&mut me, "DROP INDEX i"), "42704 index \"i\" does not exist");
+}
+
+/// The engine makes an index at once and for everybody. So in a block that is only possible for a table
+/// that nobody else can see.
+#[test]
+fn a_block_can_only_index_its_own_tables() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE old (a int)");
+    let refused = "25001 CREATE INDEX cannot run inside a transaction block";
+    assert_eq!(error(&mut me, "BEGIN; CREATE INDEX ON old (a)"), refused);
+    run(&mut me, "ROLLBACK; BEGIN; CREATE TABLE new (id bigserial, a int); INSERT INTO new (a) VALUES (5), (6)");
+    run(&mut me, "CREATE UNIQUE INDEX ON new (a); INSERT INTO new (a) VALUES (7)");
+    assert_eq!(rows(&mut me, "SELECT * FROM new WHERE a > 5"), "2|6\n3|7");
+    run(&mut me, "COMMIT");
+    assert_eq!(rows(&mut me, "INSERT INTO new (a) VALUES (8) RETURNING id"), "4");
+    assert!(error(&mut me, "INSERT INTO new (a) VALUES (6)").starts_with("23505"));
+    assert_eq!(error(&mut me, "BEGIN; DROP INDEX new_a_idx"), "25001 DROP INDEX cannot run inside a transaction block");
+}
+
+// ---- Rows
+
+#[test]
+fn a_column_without_a_value_gets_its_default() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id serial PRIMARY KEY, name text DEFAULT upper('none'), n int)");
+    let insert = "INSERT INTO t (n, name) VALUES (1, 'a'), (2, DEFAULT) RETURNING *";
+    assert_eq!(rows(&mut me, insert), "1|a|1\n2|NONE|2");
+    assert_eq!(rows(&mut me, "INSERT INTO t DEFAULT VALUES RETURNING id, name, n IS NULL"), "3|NONE|t");
+    assert_eq!(run(&mut me, "INSERT INTO t (n) SELECT n * 10 FROM t WHERE n IS NOT NULL"), "INSERT 0 2");
+    assert_eq!(rows(&mut me, "SELECT id, n FROM t WHERE id > 3"), "4|10\n5|20");
+    // What an error has used is used up, as with PostgreSQL's sequences.
+    assert!(error(&mut me, "INSERT INTO t (n) VALUES (1 / 0)").starts_with("22012"));
+    run(&mut me, "BEGIN; INSERT INTO t (n) VALUES (0); ROLLBACK");
+    assert_eq!(rows(&mut me, "INSERT INTO t (n) VALUES (0) RETURNING id"), "8");
+    // Another start of the database goes on where this one is.
+    let mut again = reopened(&db).connect();
+    assert_eq!(rows(&mut again, "INSERT INTO t (n) VALUES (0) RETURNING id"), "9");
+}
+
+#[test]
+fn a_row_has_to_follow_the_rules_of_its_table() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, name varchar(3) UNIQUE, n int NOT NULL CHECK (n > 0))");
+    run(&mut me, "INSERT INTO t VALUES (1, 'a', 1), (2, NULL, 2), (3, NULL, 3)");
+    for (sql, wanted) in [
+        (
+            "INSERT INTO t VALUES (4, 'b', NULL)",
+            "23502 null value in column \"n\" of relation \"t\" violates not-null constraint \
+             Failing row contains (4, b, null).",
+        ),
+        (
+            "UPDATE t SET n = n - 2",
+            "23514 new row for relation \"t\" violates check constraint \"t_n_check\" Failing row contains (1, a, -1).",
+        ),
+        (
+            "INSERT INTO t VALUES (4, 'c', 1), (1, 'b', 1)",
+            "23505 duplicate key value violates unique constraint \"t_pkey\" Key (id)=(1) already exists.",
+        ),
+        (
+            "UPDATE t SET name = 'a' WHERE id = 2",
+            "23505 duplicate key value violates unique constraint \"t_name_key\" Key (name)=(a) already exists.",
+        ),
+        ("INSERT INTO t VALUES (4, 'long', 1)", "22001 value too long for type character varying(3)"),
+        (
+            "INSERT INTO t VALUES (4, 'b', '1'::text)",
+            "42804 column \"n\" is of type integer but expression is of type text",
+        ),
+        ("INSERT INTO t VALUES (4, 'b', 'one')", "22P02 invalid input syntax for type integer: \"one\""),
+    ] {
+        assert_eq!(error(&mut me, sql), wanted);
+    }
+    assert_eq!(rows(&mut me, "SELECT * FROM t ORDER BY id"), "1|a|1\n2||2\n3||3");
+}
+
+#[test]
+fn a_statement_does_not_see_what_it_writes() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int, b int); INSERT INTO t VALUES (1, 2), (3, 4)");
+    assert_eq!(run(&mut me, "UPDATE t SET a = b, b = a"), "UPDATE 2");
+    assert_eq!(rows(&mut me, "SELECT * FROM t ORDER BY a"), "2|1\n4|3");
+    assert_eq!(run(&mut me, "INSERT INTO t SELECT a + 10, b FROM t"), "INSERT 0 2");
+    assert_eq!(rows(&mut me, "UPDATE t AS x SET a = x.a + 1 WHERE x.a > 10 RETURNING a, x.b"), "13|1\n15|3");
+    assert_eq!(rows(&mut me, "DELETE FROM t WHERE b = 3 RETURNING *"), "4|3\n15|3");
+    assert_eq!(rows(&mut me, "SELECT * FROM t"), "2|1\n13|1");
+}
+
+#[test]
+fn an_insert_can_turn_into_an_update() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE word (text text PRIMARY KEY, count int NOT NULL DEFAULT 1, place int UNIQUE)");
+    let count = "INSERT INTO word (text) VALUES ('a'), ('b') ON CONFLICT (text) DO UPDATE \
+                 SET count = word.count + excluded.count WHERE word.text <> 'b' RETURNING text, count";
+    assert_eq!(rows(&mut me, count), "a|1\nb|1");
+    assert_eq!(rows(&mut me, count), "a|2");
+    assert_eq!(run(&mut me, "INSERT INTO word VALUES ('a', 9), ('c', 9) ON CONFLICT DO NOTHING"), "INSERT 0 1");
+    assert_eq!(
+        error(&mut me, "INSERT INTO word VALUES ('d'), ('d') ON CONFLICT (text) DO UPDATE SET count = 0"),
+        "21000 ON CONFLICT DO UPDATE command cannot affect row a second time"
+    );
+    run(&mut me, "UPDATE word SET place = 1 WHERE text = 'a'");
+    // Only the key that is named may be there already.
+    assert_eq!(
+        error(&mut me, "INSERT INTO word VALUES ('e', 1, 1) ON CONFLICT (text) DO NOTHING"),
+        "23505 duplicate key value violates unique constraint \"word_place_key\" Key (place)=(1) already exists."
+    );
+    assert_eq!(
+        error(&mut me, "INSERT INTO word VALUES ('e') ON CONFLICT (count) DO NOTHING"),
+        "42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification"
+    );
+}
+
+// ---- Queries
+
+/// People and the pets that some of them have
+fn pets(db: &Database) -> Connection {
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE person (id int PRIMARY KEY, name text NOT NULL, age int)");
+    run(&mut me, "CREATE TABLE pet (name text, owner int, kind text); CREATE INDEX ON pet (owner)");
+    run(&mut me, "INSERT INTO person VALUES (1, 'Ada', 36), (2, 'Ben', 7), (3, 'Cleo', NULL), (4, 'Dan', 36)");
+    run(
+        &mut me,
+        "INSERT INTO pet VALUES ('Rex', 1, 'dog'), ('Tom', 1, 'cat'), ('Kit', 3, 'cat'), ('Stray', NULL, 'dog')",
+    );
+    me
+}
+
+#[test]
+fn a_query_chooses_orders_and_limits_rows() {
+    let db = fresh();
+    let mut me = pets(&db);
+    let mut names = |rest: &str| rows(&mut me, &format!("SELECT name FROM person {rest}")).replace('\n', " ");
+    assert_eq!(names("WHERE age > 10 AND name <> 'Ada'"), "Dan");
+    assert_eq!(names("WHERE age IS NULL OR age < 10"), "Ben Cleo");
+    assert_eq!(names("WHERE id IN (1, 3, 9)"), "Ada Cleo");
+    assert_eq!(names("WHERE name LIKE '%n' AND id * 2 > 4"), "Dan");
+    // NULL comes last, and first if the order is descending.
+    assert_eq!(names("ORDER BY age, name DESC"), "Ben Dan Ada Cleo");
+    assert_eq!(names("ORDER BY age DESC, name"), "Cleo Ada Dan Ben");
+    assert_eq!(names("ORDER BY age DESC NULLS LAST, id DESC"), "Dan Ada Ben Cleo");
+    assert_eq!(names("ORDER BY id DESC LIMIT 2"), "Dan Cleo");
+    assert_eq!(names("ORDER BY id LIMIT 2 OFFSET 1"), "Ben Cleo");
+    assert_eq!(names("ORDER BY length(name) DESC, 1 LIMIT 1"), "Cleo");
+    assert_eq!(rows(&mut me, "SELECT DISTINCT age FROM person ORDER BY age"), "7\n36\n");
+    assert_eq!(rows(&mut me, "SELECT 1 + 2 AS three WHERE true"), "3");
+}
+
+#[test]
+fn a_query_joins_tables() {
+    let db = fresh();
+    let mut me = pets(&db);
+    let mut pairs = |from: &str| {
+        let all = rows(&mut me, &format!("SELECT p.name, q.name FROM {from}"));
+        let mut lines: Vec<&str> = all.lines().collect();
+        lines.sort();
+        lines.join(" ")
+    };
+    assert_eq!(pairs("person p JOIN pet q ON q.owner = p.id"), "Ada|Rex Ada|Tom Cleo|Kit");
+    assert_eq!(pairs("pet p JOIN pet q ON q.kind = p.kind AND q.name > p.name"), "Kit|Tom Rex|Stray");
+    assert_eq!(pairs("person p LEFT JOIN pet q ON p.id = q.owner AND kind = 'cat'"), "Ada|Tom Ben| Cleo|Kit Dan|");
+    assert_eq!(pairs("person p LEFT JOIN pet q ON p.id = q.owner WHERE q.owner IS NULL"), "Ben| Dan|");
+    assert_eq!(pairs("person p, pet q WHERE p.age = 7"), "Ben|Kit Ben|Rex Ben|Stray Ben|Tom");
+    assert_eq!(
+        rows(
+            &mut me,
+            "SELECT a.name, count(q.name) FROM person a JOIN person b ON a.age = b.age \
+                       LEFT JOIN pet q ON q.owner = b.id GROUP BY a.id ORDER BY 1"
+        ),
+        "Ada|2\nBen|0\nDan|2"
+    );
+}
+
+#[test]
+fn a_query_puts_rows_into_groups() {
+    let db = fresh();
+    let mut me = pets(&db);
+    assert_eq!(
+        rows(&mut me, "SELECT kind, count(*), min(name), string_agg(name, '+') FROM pet GROUP BY kind ORDER BY kind"),
+        "cat|2|Kit|Tom+Kit\ndog|2|Rex|Rex+Stray"
+    );
+    assert_eq!(
+        rows(&mut me, "SELECT count(*), count(age), sum(age), avg(age::float8) FROM person"),
+        "4|3|79|26.333333333333332"
+    );
+    assert_eq!(rows(&mut me, "SELECT count(*), max(age) FROM person WHERE false"), "0|");
+    assert_eq!(rows(&mut me, "SELECT age FROM person GROUP BY age HAVING count(*) > 1"), "36");
+    assert_eq!(rows(&mut me, "SELECT count(DISTINCT kind), bool_and(owner > 0) FROM pet"), "2|t");
+    assert_eq!(
+        error(&mut me, "SELECT name, count(*) FROM pet"),
+        "42803 column \"pet.name\" must appear in the GROUP BY clause or be used in an aggregate function"
+    );
+}
+
+#[test]
+fn generate_series_makes_rows() {
+    let db = fresh();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "SELECT * FROM generate_series(1, 7, 3)"), "1\n4\n7");
+    assert_eq!(rows(&mut me, "SELECT n * n FROM generate_series(3, 1, -1) AS n WHERE n <> 2"), "9\n1");
+    run(&mut me, "CREATE TABLE t (n int PRIMARY KEY); INSERT INTO t SELECT * FROM generate_series(1, 5000)");
+    assert_eq!(rows(&mut me, "SELECT count(*), sum(a.n) FROM t a JOIN t b ON a.n = b.n + 1"), "4999|12502499");
+}
+
+/// NULL is unknown. What it could turn into decides whether an answer is known all the same.
+#[test]
+fn null_is_neither_true_nor_false() {
+    let mut me = Database::memory().connect();
+    for (sql, wanted) in [
+        ("NULL AND false", "f"),
+        ("NULL OR true", "t"),
+        ("NULL AND true", ""),
+        ("NOT NULL::boolean", ""),
+        ("NULL = NULL", ""),
+        ("1 IN (1, NULL)", "t"),
+        ("1 IN (2, NULL)", ""),
+        ("1 NOT IN (2, NULL)", ""),
+        ("NULL IS NULL", "t"),
+        ("NULL IS NOT DISTINCT FROM NULL", "t"),
+        ("(NULL > 1) IS TRUE", "f"),
+        ("coalesce(NULL, 2, 1 / 0)", "2"),
+        ("CASE WHEN NULL THEN 1 ELSE 2 END", "2"),
+        ("'a' || NULL", ""),
+        ("concat('a', NULL, 1)", "a1"),
+        ("greatest(1, NULL, 3)", "3"),
+    ] {
+        assert_eq!(rows(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+}
+
+#[test]
+fn numbers_stay_in_their_type_or_are_refused() {
+    let mut me = Database::memory().connect();
+    for (sql, wanted) in [
+        ("2147483647 + 1::bigint", "2147483648"),
+        ("-7 / 2", "-3"),
+        ("-7 % 3", "-1"),
+        ("pg_typeof(1::smallint + 1)", "integer"),
+        ("pg_typeof(3000000000)", "bigint"),
+        ("1 / 4::float8", "0.25"),
+        ("2.5::float8::int", "2"),
+        ("3.5::float8::int", "4"),
+        ("round(2.5::float8) * 1.5", "3"),
+        ("'12'::int + '30'", "42"),
+        ("'2024-02-28'::date + 2", "2024-03-01"),
+    ] {
+        assert_eq!(rows(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+    for (sql, wanted) in [
+        ("2147483647 + 1", "22003 integer out of range"),
+        ("32767::smallint + 1::smallint", "22003 smallint out of range"),
+        ("9223372036854775807 + 1", "22003 bigint out of range"),
+        ("abs((-2147483648)::int)", "22003 integer out of range"),
+        ("(-9223372036854775808) / (-1)", "22003 bigint out of range"),
+        ("1 / 0", "22012 division by zero"),
+        ("1 % 0", "22012 division by zero"),
+        ("70000::smallint", "22003 smallint out of range"),
+        ("1e300::float8 * 1e300::float8", "22003 value out of range: overflow"),
+        ("1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
+        ("1 + 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
+    ] {
+        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+}
+
+/// The code and the text of each are PostgreSQL's.
+#[test]
+fn what_makes_no_sense_is_refused_by_name() {
+    let db = fresh();
+    let mut me = pets(&db);
+    for (sql, wanted) in [
+        ("SELECT nosuch FROM person", "42703 column \"nosuch\" does not exist"),
+        ("SELECT p.nosuch FROM person p", "42703 column p.nosuch does not exist"),
+        ("SELECT person.id FROM person p", "42P01 invalid reference to FROM-clause entry for table \"person\""),
+        ("SELECT x.id FROM person", "42P01 missing FROM-clause entry for table \"x\""),
+        ("SELECT name FROM person, pet", "42702 column reference \"name\" is ambiguous"),
+        ("SELECT 1 FROM pet, pet", "42712 table name \"pet\" specified more than once"),
+        ("SELECT id = name FROM person", "42883 operator does not exist: integer = text"),
+        ("SELECT lower(id) FROM person", "42883 function lower(integer) does not exist"),
+        ("SELECT nosuch(1)", "42883 function nosuch(integer) does not exist"),
+        ("SELECT 1 FROM person WHERE id", "42804 argument of WHERE must be type boolean, not type integer"),
+        ("SELECT 1 FROM person WHERE count(*) > 1", "42803 aggregate functions are not allowed in WHERE"),
+        ("SELECT CASE WHEN true THEN 1 ELSE true END", "42804 CASE types boolean and integer cannot be matched"),
+        ("SELECT 1::uuid", "42846 cannot cast type integer to uuid"),
+        ("SELECT name FROM person ORDER BY 2", "42P10 ORDER BY position 2 is not in select list"),
+        ("SELECT 1 LIMIT -1", "2201W LIMIT must not be negative"),
+        (
+            "INSERT INTO person VALUES (9)",
+            "23502 null value in column \"name\" of relation \"person\" violates \
+                                           not-null constraint Failing row contains (9, null, null).",
+        ),
+        ("INSERT INTO person (id) VALUES (9, 9)", "42601 INSERT has more expressions than target columns"),
+        ("INSERT INTO person (nosuch) VALUES (9)", "42703 column \"nosuch\" of relation \"person\" does not exist"),
+        ("UPDATE person SET id = 1, id = 2", "42601 multiple assignments to same column \"id\""),
+        ("SELECT $1", "42P02 there is no parameter $1"),
+    ] {
+        assert_eq!(error(&mut me, sql), wanted, "{sql}");
+    }
+}
+
+/// EXPLAIN says what is done, since each step writes its own line while it runs.
+#[test]
+fn explain_tells_which_index_is_used() {
+    let db = fresh();
+    let mut me = pets(&db);
+    for (sql, wanted) in [
+        ("SELECT * FROM person WHERE id = 1", "Index Scan using person_pkey on person\n  Index Cond: (id = 1)"),
+        ("SELECT * FROM person WHERE age = 1", "Seq Scan on person\n  Filter: (age = 1)"),
+        (
+            "SELECT * FROM person ORDER BY age LIMIT 1",
+            "Limit\n  ->  Sort\n        Sort Key: age\n        ->  Seq Scan on person",
+        ),
+        ("SELECT * FROM person ORDER BY id LIMIT 1", "Limit\n  ->  Index Scan using person_pkey on person"),
+        (
+            "SELECT 1 FROM person p JOIN pet q ON q.owner = p.id",
+            "Nested Loop\n  ->  Seq Scan on person p\n  ->  Index Scan using pet_owner_idx on pet q\n        \
+             Index Cond: (q.owner = p.id)",
+        ),
+        (
+            "DELETE FROM person WHERE id = 1 AND age > 3",
+            "Delete on person\n  ->  Index Scan using person_pkey on person\n        Index Cond: (id = 1)\n        \
+             Filter: (age > 3)",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), wanted, "{sql}");
+    }
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM person"), "4");
+}
+
+// ---- One transaction
+
+#[test]
+fn a_transaction_happens_as_a_whole_or_not_at_all() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int PRIMARY KEY)");
+    // Without a BEGIN, the statements of one text are one transaction.
+    assert!(error(&mut me, "INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)").starts_with("23505"));
+    assert_eq!(rows(&mut me, "SELECT * FROM t"), "");
+    run(&mut me, "INSERT INTO t VALUES (1); COMMIT; INSERT INTO t VALUES (2)");
+    assert!(error(&mut me, "INSERT INTO t VALUES (3); BEGIN; INSERT INTO t VALUES (1)").starts_with("23505"));
+    assert_eq!(me.status(), Status::Failed);
+    let ended = "25P02 current transaction is aborted, commands ignored until end of transaction block";
+    assert_eq!(error(&mut me, "SELECT 1"), ended);
+    // COMMIT says what really happened.
+    assert_eq!(run(&mut me, "COMMIT"), "ROLLBACK");
+    assert_eq!(rows(&mut me, "SELECT * FROM t"), "1\n2");
+    run(&mut me, "BEGIN; DELETE FROM t");
+    drop(me);
+    assert_eq!(rows(&mut db.connect(), "SELECT * FROM t"), "1\n2");
+}
+
+#[test]
+fn a_misplaced_begin_or_commit_only_warns() {
+    let mut me = Database::memory().connect();
+    let mut warning = |sql: &str| {
+        let answer = me.run(sql).unwrap().pop().unwrap();
+        (answer.tag, answer.notices.first().map(|notice| (notice.severity(), shown(notice))))
+    };
+    let none = Some(("WARNING", "25P01 there is no transaction in progress".to_string()));
+    assert_eq!(warning("COMMIT"), ("COMMIT".to_string(), none.clone()));
+    assert_eq!(warning("ROLLBACK"), ("ROLLBACK".to_string(), none));
+    assert_eq!(warning("BEGIN"), ("BEGIN".to_string(), None));
+    let twice = "25001 there is already a transaction in progress".to_string();
+    assert_eq!(warning("BEGIN"), ("BEGIN".to_string(), Some(("WARNING", twice))));
+}
+
+// ---- Several transactions
+
+/// Two accounts with 100 each
+fn accounts(db: &Database) -> (Connection, Connection) {
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL)");
+    run(&mut me, "INSERT INTO account VALUES (1, 100), (2, 100)");
+    (me, db.connect())
+}
+
+const BALANCES: &str = "SELECT balance FROM account ORDER BY id";
+
+#[test]
+fn an_isolation_level_decides_what_a_transaction_sees() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    for (level, after) in [("READ COMMITTED", "50\n100"), ("REPEATABLE READ", "100\n100")] {
+        run(&mut me, "UPDATE account SET balance = 100");
+        run(&mut me, &format!("BEGIN ISOLATION LEVEL {level}"));
+        assert_eq!(rows(&mut me, BALANCES), "100\n100");
+        run(&mut other, "BEGIN; UPDATE account SET balance = 50 WHERE id = 1");
+        assert_eq!(rows(&mut me, BALANCES), "100\n100", "{level} never shows what isn't committed");
+        run(&mut other, "COMMIT");
+        assert_eq!(rows(&mut me, BALANCES), after, "{level}");
+        run(&mut me, "COMMIT");
+        assert_eq!(rows(&mut me, BALANCES), "50\n100");
+    }
+}
+
+/// Under READ COMMITTED the second UPDATE waits, and then works with the new balance. Nothing is lost.
+#[test]
+fn two_payments_from_one_account_both_count() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; UPDATE account SET balance = balance - 30 WHERE id = 1");
+    let pay = "UPDATE account SET balance = balance - 80 WHERE id = 1 AND balance >= 80";
+    // After the wait only 70 are left, so the condition doesn't hold any more.
+    assert_eq!(waits(&mut other, pay, || drop(run(&mut me, "COMMIT"))), Ok("UPDATE 0".to_string()));
+    run(&mut me, "BEGIN; UPDATE account SET balance = balance - 30 WHERE id = 1");
+    let pay = "UPDATE account SET balance = balance - 40 WHERE id = 1 AND balance >= 40";
+    assert_eq!(waits(&mut other, pay, || drop(run(&mut me, "COMMIT"))), Ok("UPDATE 1".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "0\n100");
+    run(&mut me, "BEGIN; DELETE FROM account WHERE id = 1");
+    let pay = "UPDATE account SET balance = 1";
+    assert_eq!(waits(&mut other, pay, || drop(run(&mut me, "COMMIT"))), Ok("UPDATE 1".to_string()));
+}
+
+/// Under REPEATABLE READ the second one can't have seen the first, so it has to begin again.
+#[test]
+fn a_lost_update_is_refused_under_repeatable_read() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut other, BALANCES), "100\n100");
+    run(&mut me, "BEGIN; UPDATE account SET balance = 70 WHERE id = 1");
+    let update = "UPDATE account SET balance = 60 WHERE id = 1";
+    let conflict = Err("40001 could not serialize access due to concurrent update".to_string());
+    assert_eq!(waits(&mut other, update, || drop(run(&mut me, "COMMIT"))), conflict);
+    assert_eq!(run(&mut other, "ROLLBACK"), "ROLLBACK");
+    // If the first one gives up, the second one can go on.
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    run(&mut me, "BEGIN; UPDATE account SET balance = 0 WHERE id = 1");
+    assert_eq!(waits(&mut other, update, || drop(run(&mut me, "ROLLBACK"))), Ok("UPDATE 1".to_string()));
+    run(&mut other, "COMMIT");
+    assert_eq!(rows(&mut me, BALANCES), "60\n100");
+}
+
+/// Each checks that both accounts together have enough, and takes from another one. REPEATABLE READ allows
+/// that in PostgreSQL too. Only SERIALIZABLE wouldn't, and that is refused here.
+#[test]
+fn write_skew_is_possible_under_repeatable_read() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    for (session, id) in [(&mut me, 1), (&mut other, 2)] {
+        run(session, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+        assert_eq!(rows(session, "SELECT sum(balance) FROM account"), "200");
+        run(session, &format!("UPDATE account SET balance = balance - 150 WHERE id = {id}"));
+    }
+    run(&mut me, "COMMIT");
+    run(&mut other, "COMMIT");
+    assert_eq!(rows(&mut me, BALANCES), "-50\n-50");
+    assert!(error(&mut me, "BEGIN ISOLATION LEVEL SERIALIZABLE").starts_with("0A000 SERIALIZABLE is not supported"));
+}
+
+#[test]
+fn of_two_that_wait_for_each_other_one_is_turned_away() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; UPDATE account SET balance = 1 WHERE id = 1");
+    run(&mut other, "BEGIN; UPDATE account SET balance = 2 WHERE id = 2");
+    let crossing = "UPDATE account SET balance = 2 WHERE id = 1";
+    let done = waits(&mut other, crossing, || {
+        assert_eq!(error(&mut me, "UPDATE account SET balance = 1 WHERE id = 2"), "40P01 deadlock detected");
+        assert_eq!(me.status(), Status::Failed);
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    run(&mut other, "COMMIT");
+    assert_eq!(rows(&mut other, BALANCES), "2\n2");
+}
+
+#[test]
+fn a_key_waits_for_whoever_may_have_it() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let insert = "INSERT INTO account VALUES (3, 1)";
+    run(&mut me, "BEGIN; INSERT INTO account VALUES (3, 0)");
+    let taken = "23505 duplicate key value violates unique constraint \"account_pkey\" Key (id)=(3) already exists.";
+    assert_eq!(waits(&mut other, insert, || drop(run(&mut me, "COMMIT"))), Err(taken.to_string()));
+    run(&mut me, "BEGIN; DELETE FROM account WHERE id = 3");
+    assert_eq!(waits(&mut other, insert, || drop(run(&mut me, "COMMIT"))), Ok("INSERT 0 1".to_string()));
+    run(&mut me, "BEGIN; UPDATE account SET balance = 50 WHERE id = 3");
+    let add =
+        "INSERT INTO account VALUES (3, 5) ON CONFLICT (id) DO UPDATE SET balance = account.balance + excluded.balance";
+    assert_eq!(waits(&mut other, add, || drop(run(&mut me, "COMMIT"))), Ok("INSERT 0 1".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "100\n100\n55");
+}
+
+#[test]
+fn an_index_waits_for_those_who_write() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; INSERT INTO account VALUES (3, 100)");
+    let index = "CREATE INDEX i ON account (balance)";
+    assert_eq!(waits(&mut other, index, || drop(run(&mut me, "COMMIT"))), Ok("CREATE INDEX".to_string()));
+    assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100"), "1\n2\n3");
+    // DROP INDEX writes the log anew, and so it waits for everybody.
+    run(&mut me, "BEGIN; SELECT 1");
+    let drop_index = "DROP INDEX i";
+    assert_eq!(waits(&mut other, drop_index, || drop(run(&mut me, "COMMIT"))), Ok("DROP INDEX".to_string()));
+}
+
+/// Money moves between accounts from four threads at once. In between and at the end, none is made or lost.
+#[test]
+fn many_sessions_move_money_around() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0))");
+    run(&mut me, "INSERT INTO account SELECT n, 100 FROM generate_series(0, 4) AS n");
+    thread::scope(|scope| {
+        for number in 0..4 {
+            let mut session = db.connect();
+            scope.spawn(move || {
+                for round in 0..50 {
+                    let (from, to, sum) = ((number + round) % 5, (number * 2 + round * 3) % 5, round % 7);
+                    let transfer = format!(
+                        "BEGIN; UPDATE account SET balance = balance - {sum} WHERE id = {from}; \
+                         UPDATE account SET balance = balance + {sum} WHERE id = {to}; COMMIT"
+                    );
+                    if let Err(error) = session.run(&transfer) {
+                        assert!(["40P01", "23514"].contains(&error.code), "{error}");
+                        run(&mut session, "ROLLBACK");
+                    }
+                    assert_eq!(rows(&mut session, "SELECT sum(balance) FROM account"), "500");
+                }
+            });
+        }
+    });
+}
+
+// ---- The log
+
+/// Wherever a crash cuts the log, a transfer has happened as a whole or not at all.
+#[test]
+fn the_money_is_there_after_a_crash_at_any_byte() {
+    let db = fresh();
+    let (mut me, _) = accounts(&db);
+    let start = db.log_bytes().unwrap().len();
+    for _ in 0..3 {
+        run(&mut me, "BEGIN; UPDATE account SET balance = balance - 10 WHERE id = 1");
+        run(&mut me, "UPDATE account SET balance = balance + 10 WHERE id = 2; COMMIT");
+    }
+    let log = db.log_bytes().unwrap();
+    let mut seen = Vec::new();
+    for end in start..=log.len() {
+        let cut = Database::on(Memory(log[..end].to_vec())).unwrap();
+        let balances = rows(&mut cut.connect(), BALANCES);
+        if seen.last() != Some(&balances) {
+            seen.push(balances);
+        }
+    }
+    assert_eq!(seen, ["100\n100", "90\n110", "80\n120", "70\n130"]);
+}
+
+#[test]
+fn vacuum_makes_the_log_short_again() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE gone (a text); INSERT INTO gone VALUES ('x')");
+    run(
+        &mut me,
+        "CREATE TABLE t (id serial PRIMARY KEY, n int UNIQUE); CREATE INDEX ON t (n); INSERT INTO t (n) VALUES (0)",
+    );
+    for _ in 0..200 {
+        run(&mut me, "UPDATE t SET n = n + 1");
+    }
+    run(&mut me, "DROP TABLE gone");
+    let before = db.log_bytes().unwrap().len();
+    assert_eq!(run(&mut me, "VACUUM"), "VACUUM");
+    let after = db.log_bytes().unwrap().len();
+    assert!(after * 10 < before, "{before} bytes became {after}");
+    assert_eq!(rows(&mut me, "INSERT INTO t (n) VALUES (0) RETURNING *"), "2|0");
+    assert!(error(&mut me, "INSERT INTO t (n) VALUES (200)").starts_with("23505"));
+    // The log can't get shorter under a transaction that is open.
+    run(&mut db.connect(), "SELECT 1");
+    let mut other = db.connect();
+    run(&mut other, "BEGIN; SELECT * FROM t");
+    assert_eq!(me.run("VACUUM").unwrap()[0].notices.len(), 1);
+    assert_eq!(error(&mut other, "VACUUM"), "25001 VACUUM cannot run inside a transaction block");
+}
+
+/// A crash between the engine's index and its row in the catalog leaves an index that nobody can name. If it
+/// went on refusing rows, nobody could drop it.
+#[test]
+fn an_index_without_a_name_is_gone_after_the_next_start() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int); INSERT INTO t VALUES (1)");
+    let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name = 't'").parse().unwrap();
+    let (mut engine, _) = lemmadb_core::lemma_core::Db::recover(&db.log_bytes().unwrap());
+    engine.create_index(number, vec![0], true);
+    let again = Database::on(Memory(engine.log().to_vec())).unwrap();
+    assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+}
+
+// ---- Prepared statements and settings
+
+#[test]
+fn a_parameter_gets_its_type_from_where_it_stands() {
+    let db = fresh();
+    let mut me = pets(&db);
+    let find = me.prepare("SELECT name FROM person WHERE id = $1 AND age > $2 + 1", &[]).unwrap();
+    assert_eq!(find.params, [Type::Int4, Type::Int4]);
+    assert_eq!(find.columns.as_ref().unwrap()[0].kind, Type::Text);
+    for (id, wanted) in [(1, "Ada"), (2, "")] {
+        let answer = me.execute(&find, &[Value::Int(id), Value::Int(9)]).unwrap();
+        me.sync().unwrap();
+        assert_eq!(table(&answer), wanted);
+    }
+    assert!(me.execute(&find, &[Value::Text(b"1".to_vec()), Value::Null]).is_err_and(|error| error.code == "42804"));
+    assert!(me.prepare("SELECT $1 IS NULL", &[]).is_err_and(|error| error.code == "42P18"));
+    assert!(me.prepare("SELECT 1; SELECT 2", &[]).is_err_and(|error| error.code == "42601"));
+}
+
+/// Drivers send statements one by one and then a Sync, which commits them together.
+#[test]
+fn prepared_statements_are_one_transaction_until_the_next_sync() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let pay = me.prepare("UPDATE account SET balance = balance + $1 WHERE id = $2", &[]).unwrap();
+    me.execute(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
+    me.execute(&pay, &[Value::Int(10), Value::Int(2)]).unwrap();
+    assert_eq!((me.status(), rows(&mut other, BALANCES)), (Status::Idle, "100\n100".to_string()));
+    me.sync().unwrap();
+    assert_eq!(rows(&mut other, BALANCES), "90\n110");
+    me.execute(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
+    // The protocol calls this for an error of its own.
+    me.fail();
+    me.sync().unwrap();
+    assert_eq!(rows(&mut other, BALANCES), "90\n110");
+    let all = me.prepare("SELECT * FROM account", &[]).unwrap();
+    run(&mut me, "DROP TABLE account; CREATE TABLE account (id text)");
+    assert!(me.execute(&all, &[]).is_err_and(|error| error.message == "cached plan must not change result type"));
+}
+
+#[test]
+fn a_setting_belongs_to_its_session() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "SET application_name = 'mine'");
+    assert_eq!(rows(&mut me, "SHOW application_name"), "mine");
+    assert_eq!(rows(&mut other, "SHOW application_name"), "");
+    run(&mut me, "BEGIN; SET application_name = 'other'; ROLLBACK");
+    assert_eq!(rows(&mut me, "SHOW application_name"), "mine");
+    run(&mut me, "SET default_transaction_isolation = 'repeatable read'");
+    assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "repeatable read");
+    assert_eq!(
+        error(&mut me, "SET timezone = 'Mars/Base'"),
+        "22023 invalid value for parameter \"TimeZone\": \"Mars/Base\""
+    );
+    assert_eq!(error(&mut me, "SHOW nosuch"), "42704 unrecognized configuration parameter \"nosuch\"");
+    assert_eq!(error(&mut me, "SET server_version = '1'"), "55P02 parameter \"server_version\" cannot be changed");
+}

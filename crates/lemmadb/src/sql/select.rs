@@ -100,6 +100,11 @@ fn is_before(exp: &Exp, first: usize) -> bool {
     !exp.has(&|part| matches!(part, Exp::Column(at) if *at >= first))
 }
 
+/// Whether it uses only this one and those behind it
+fn is_behind(exp: &Exp, first: usize) -> bool {
+    !exp.has(&|part| matches!(part, Exp::Column(at) if *at < first))
+}
+
 // ---- Names and types
 
 /// The query, and what each column of its rows is for an INSERT that takes them
@@ -549,8 +554,7 @@ impl Work<'_> {
         let first = source.first;
         let here = query.conditions.iter().filter(|condition| condition.level == at);
         let (tests, after): (Vec<_>, Vec<_>) = here.partition(|it| it.is_match || !input.is_left);
-        let is_alone = |exp: &Exp| !exp.has(&|part| matches!(part, Exp::Column(column) if *column < first));
-        let (alone, both): (Vec<&Condition>, Vec<&Condition>) = tests.iter().partition(|it| is_alone(&it.exp));
+        let (alone, both): (Vec<&Condition>, Vec<&Condition>) = tests.iter().partition(|it| is_behind(&it.exp, first));
         if at == 0 {
             return self.read(query, at, &alone);
         }
@@ -607,24 +611,29 @@ impl Work<'_> {
             });
             return Ok(Way::Lookup(table, index, key));
         }
-        let right = self.read(query, at, alone)?;
+        let mut right = self.read(query, at, alone)?;
         let equal = both.iter().find_map(|condition| match &condition.exp {
             Exp::Call(Op::Compare(Binary::Equal), args) => match &args[..] {
-                [Exp::Column(at), value] | [value, Exp::Column(at)] if *at >= first && is_before(value, first) => {
-                    Some((at - first, value, condition))
-                }
+                [one, other] if is_before(one, first) && is_behind(other, first) => Some((one, other, condition)),
+                [other, one] if is_before(one, first) && is_behind(other, first) => Some((one, other, condition)),
                 _ => None,
             },
             _ => None,
         });
-        let Some((column, value, condition)) = equal else { return Ok(Way::All(right)) };
-        // The rows on the left stay where they are, and only their numbers and values take part.
+        let Some((left_key, right_key, condition)) = equal else { return Ok(Way::All(right)) };
+        // The rows on the left stay where they are, and only their numbers and keys take part.
         let mut probe = Vec::new();
         for (number, row) in left.iter().enumerate() {
-            probe.push(vec![Value::Int(number as i64), value.eval(row)?]);
+            probe.push(vec![Value::Int(number as i64), left_key.eval(row)?]);
+        }
+        // Those on the right have their key behind them.
+        let right_key = shifted(right_key, first);
+        for row in &mut right {
+            row.push(right_key.eval(row)?);
         }
         let mut found: Vec<Vec<Row>> = left.iter().map(|_| Vec::new()).collect();
-        for mut pair in join_eq(&probe, &right, 1, column) {
+        for mut pair in join_eq(&probe, &right, 1, query.sources[at].columns.len()) {
+            pair.pop();
             let row = pair.split_off(2);
             if let Value::Int(number) = pair[0] {
                 found[number as usize].push(row);

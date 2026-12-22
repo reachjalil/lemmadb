@@ -550,17 +550,12 @@ impl<'a> Work<'a> {
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
         loop {
-            if let Some(conflict) = &insert.conflict {
-                let decides = |index: &&Index| conflict.index.is_none_or(|number| number == index.number);
-                let mut indexes = table.indexes.iter().filter(decides);
-                if let Some((id, old)) = indexes.find_map(|it| holder(self.turn.db(), xid, table, it, &row, None)) {
-                    if self.is_busy(table, id, &old)? {
-                        continue;
-                    }
-                    match self.insert_or_update(insert, conflict, &row, (id, old), touched)? {
-                        Some(done) => return Ok(done),
-                        None => continue,
-                    }
+            if let Some(conflict) = &insert.conflict
+                && let Some((id, old)) = self.rival(table, conflict, &row)?
+            {
+                match self.insert_or_update(insert, conflict, &row, (id, old), touched)? {
+                    Some(done) => return Ok(done),
+                    None => continue,
                 }
             }
             let taken = self.taken(table, &row, None);
@@ -579,23 +574,42 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Whether another transaction is changing the row that has the key, or was until this one has waited for it.
-    /// The engine only tells at a write. So a transaction that comes to nothing tries one.
-    fn is_busy(&mut self, table: &Table, id: u64, old: &Row) -> Result<bool, Error> {
-        let (xid, db) = (self.transaction.xid, self.turn.db());
-        let probe = db.begin(false);
-        let is_same = db.get(probe, table.number, id).is_some_and(|now| compare_rows(&now, old) == 1);
-        let tried = db.delete(probe, table.number, id);
-        db.abort(probe);
-        match tried {
-            // This transaction has to ask for itself, so that the engine knows who waits for whom.
-            Outcome::Blocked(holder) if holder != xid => {
-                let blocked = self.turn.db().delete(xid, table.number, id);
-                self.wait_or_fail(blocked, table, old, Some(id), None).map(|_| true)
+    /// The row that has the key of a new one, for ON CONFLICT. If another transaction is changing it, this waits
+    /// and looks again.
+    ///
+    /// The engine only says at a write who has a key. So a transaction that comes to nothing tries one. It also
+    /// sees what has become of the row since a REPEATABLE READ transaction took its snapshot.
+    fn rival(&mut self, table: &Table, conflict: &Conflict, row: &Row) -> Result<Option<(u64, Row)>, Error> {
+        let (xid, number) = (self.transaction.xid, table.number);
+        let mut indexes = table.indexes.iter().filter(|it| conflict.index.is_none_or(|number| number == it.number));
+        let all = indexes.clone();
+        while let Some(index) = indexes.next() {
+            let db = self.turn.db();
+            let Some((id, seen)) = holder(db, xid, table, index, row, None) else { continue };
+            // A NULL is never in the way, so only this key counts.
+            let key = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
+            let key = || (0..row.len()).map(key).collect::<Row>();
+            let probe = db.begin(false);
+            let now = holder(db, probe, table, index, row, None);
+            let tried = db.insert(probe, number, key());
+            db.abort(probe);
+            match (tried, now) {
+                (Outcome::Blocked(other), _) if other != xid => {
+                    // This transaction has to ask for itself, so that the engine knows who waits for whom.
+                    let blocked = db.insert(xid, number, key());
+                    self.wait_or_fail(blocked, table, row, None, Some(index))?;
+                    indexes = all.clone();
+                }
+                (Outcome::Blocked(_), _) => return Ok(Some((id, seen))),
+                (Outcome::Duplicate, Some((same, now))) if same == id && compare_rows(&now, &seen) == 1 => {
+                    return Ok(Some((id, seen)));
+                }
+                (Outcome::Duplicate, Some(_)) => return Err(failure(Outcome::Conflict)),
+                // The row is gone by now, or has another key.
+                _ => {}
             }
-            Outcome::Done if self.transaction.repeatable && !is_same => Err(failure(Outcome::Conflict)),
-            _ => Ok(false),
         }
+        Ok(None)
     }
 
     /// ON CONFLICT, for a new row and the one that has its key. `None` if it has to look again, and otherwise
