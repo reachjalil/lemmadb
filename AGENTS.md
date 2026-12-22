@@ -76,7 +76,7 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
   don't have, and a test that reads an older file.
 - Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
 - What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
-- Functions have 5 to 40 lines and plain names. A comment says why, in one sentence, for a stranger.
+- Most functions have 5 to 40 lines, and all have plain names. A comment says why, in one sentence, for a stranger.
 - A commit does one thing, and its message says what changed and why. Rebase before you push, and never rewrite
   `main`.
 - Everything here is public, commit messages too: no secrets, no paths of your machine, no names of customers.
