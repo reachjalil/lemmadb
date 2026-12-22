@@ -1,10 +1,12 @@
 // Prints the paper: public/lemmadb-paper.pdf, on A4, with the print style of src/components/paper/paper.css.
 //
 // usage: npm run build && node scripts/pdf.mjs        and build again, so that dist/ has the new file
+//        node scripts/pdf.mjs --check                 says so if the PDF has an older text than dist/
 //
 // It serves dist/ on a port of its own and lets a local Chrome print the page. CHROME names another one.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -15,6 +17,19 @@ const site = fileURLToPath(new URL('..', import.meta.url));
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const file = 'public/lemmadb-paper.pdf';
 const most = 1_500_000;
+
+// The numbers in the paper come from the repository, so its text can change without anybody touching it.
+// printed.sha256 is about the text that was printed.
+const page = readFileSync(join(site, 'dist/paper.html'), 'utf8');
+const text = page.slice(page.indexOf('<article'), page.indexOf('</article>'))
+  .replace(/<script\b.*?<\/script>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const now = `${createHash('sha256').update(text).digest('hex')}\n`;
+const printed = join(site, 'scripts/print/printed.sha256');
+if (process.argv[2] === '--check') {
+  const same = existsSync(printed) && readFileSync(printed, 'utf8') === now;
+  if (!same) console.log(`${file} has an older text than the page. To print it again: node scripts/pdf.mjs`);
+  process.exit(same ? 0 : 1);
+}
 
 // scripts/print/fonts.py says why the PDF has files of its own for two of the fonts.
 const fonts = [['Text', 'text', 400], ['Text', 'text', 500], ['Text', 'text', 600], ['Text', 'italic', 400], ['Math', 'math', 400]]
@@ -63,6 +78,7 @@ try {
   const { size } = statSync(out);
   if (size > most) throw new Error(`The file has ${size} bytes, and more than ${most} is too much`);
   await copyFile(out, join(site, file));
+  writeFileSync(printed, now);
   console.log(file, size);
 } finally {
   server.close();
