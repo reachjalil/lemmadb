@@ -113,7 +113,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 | Errors | With code, message, detail, hint and place. The names of the table, the column and the constraint are only in the message, and not in fields of their own |
 | Encoding | UTF-8 only |
 | Protocol version | 3.0 to 3.2 |
-| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once |
+| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |
