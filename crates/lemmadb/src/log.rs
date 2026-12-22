@@ -139,7 +139,7 @@ impl Log for Folder {
     fn read(&mut self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.file.seek(SeekFrom::Start(0))?;
-        self.file.read_to_end(&mut bytes)?;
+        self.file.read_to_end(&mut bytes).map_err(about(&self.path.join("log")))?;
         Ok(bytes)
     }
 
@@ -151,7 +151,7 @@ impl Log for Folder {
             self.file.set_len(good)?;
         }
         self.file.seek(SeekFrom::Start(good))?;
-        self.file.sync_all()?;
+        self.file.sync_all().map_err(about(&self.path.join("log")))?;
         self.len = good;
         Ok(())
     }
@@ -163,7 +163,7 @@ impl Log for Folder {
             // The system can go on showing bytes that the disk never got, and say nothing at the next
             // flush. So they go, before a new start takes them for stored. If this fails too, it changes nothing.
             let _ = self.file.set_len(self.len);
-            return done;
+            return done.map_err(about(&self.path.join("log")));
         }
         self.len += bytes.len() as u64;
         Ok(())
@@ -172,7 +172,10 @@ impl Log for Folder {
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         let draft = self.path.join("log.new");
         let file = create(&draft, bytes)?;
-        fs::rename(&draft, self.path.join("log")).map_err(about(&draft))?;
+        if let Err(error) = fs::rename(&draft, self.path.join("log")) {
+            let _ = fs::remove_file(&draft);
+            return Err(about(&draft)(error));
+        }
         self.file = file;
         self.len = bytes.len() as u64;
         // Until this is done, a power cut can bring the old log back.
@@ -272,13 +275,18 @@ mod tests {
         folder.replace(b"short").unwrap();
         assert_eq!(place.has("log").unwrap(), b"short");
         folder.append(b"er").unwrap();
-        // Something is in the way, so the old log stays and goes on.
-        fs::create_dir(place.0.join("log.new")).unwrap();
-        folder.replace(b"new").unwrap_err();
+        // A folder is in the way, first of the new file and then of its last name. The old log goes on.
+        fs::rename(place.0.join("log"), place.0.join("old")).unwrap();
+        for name in ["log.new", "log"] {
+            fs::create_dir(place.0.join(name)).unwrap();
+            assert!(folder.replace(b"new").unwrap_err().to_string().contains("/log.new: "));
+            fs::remove_dir(place.0.join(name)).unwrap();
+        }
+        assert_eq!(place.has("log.new"), None);
+        fs::rename(place.0.join("old"), place.0.join("log")).unwrap();
         assert_eq!(folder.read().unwrap(), b"shorter");
         folder.append(b" and longer").unwrap();
         assert_eq!(place.has("log").unwrap(), b"shorter and longer");
-        fs::remove_dir(place.0.join("log.new")).unwrap();
         folder.replace(b"LMW1 new").unwrap();
         folder.append(b"er").unwrap();
         drop(folder);
