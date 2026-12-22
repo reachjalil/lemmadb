@@ -1,9 +1,9 @@
 {
   "check": "agree-parts",
   "asks": "Do the contracts of the smaller crates say what their code does, on random calls?",
-  "command": "python3 engine/tools/agree.py --parts --rounds 24 --steps 60",
-  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
-  "date": "2026-12-22T18:35:03Z",
+  "command": "python3 engine/tools/agree.py --parts --rounds 12 --steps 250",
+  "commit": "e9997b9861837eb59456845472396b4d8170b39e",
+  "date": "2026-12-22T18:59:16Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "rustc": "1.94.1",
@@ -12,13 +12,13 @@
     "python": "3.15.2"
   },
   "counts": {
-    "calls": 1440,
-    "functions": 14
+    "calls": 3000,
+    "functions": 25
   },
-  "seconds": 61.5,
+  "seconds": 32.1,
   "outcome": "passed",
   "reads": {
-    "files": 134,
-    "sha256": "c1d01d1a237200013fc764f5b00b7f4b5508d46aac718d1d980105f10491159f"
+    "files": 135,
+    "sha256": "48e7ae95daf4789e463c10bb64d8db534e34ab5f95933bf8c6f0b161d5ecac51"
   }
 }

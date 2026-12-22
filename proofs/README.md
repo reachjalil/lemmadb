@@ -29,8 +29,8 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22 |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
 | [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22 |
-| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22, **about older sources** |
-| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22, **about older sources** |
+| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,410 calls, 20 functions | passed, 2026-12-22 |
+| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 25 functions | passed, 2026-12-22 |
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
@@ -193,7 +193,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
-checks took 15 minutes on this machine, which had other work to do. They need Rust, Python, the
+checks took 13 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 

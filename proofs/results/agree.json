@@ -1,9 +1,9 @@
 {
   "check": "agree",
   "asks": "Do the contracts say what the engine does, on random histories?",
-  "command": "python3 engine/tools/agree.py --rounds 24 --steps 40",
-  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
-  "date": "2026-12-22T18:33:32Z",
+  "command": "python3 engine/tools/agree.py --rounds 16 --steps 120",
+  "commit": "e9997b9861837eb59456845472396b4d8170b39e",
+  "date": "2026-12-22T18:58:37Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "rustc": "1.94.1",
@@ -12,13 +12,13 @@
     "python": "3.15.2"
   },
   "counts": {
-    "calls": 1148,
-    "functions": 19
+    "calls": 2410,
+    "functions": 20
   },
-  "seconds": 90.9,
+  "seconds": 35.7,
   "outcome": "passed",
   "reads": {
-    "files": 134,
-    "sha256": "73dca8d42089e175cd5c573c1126aa67de38609f3b7ffa67d538511138af32a2"
+    "files": 135,
+    "sha256": "9386b8bda4158cfa26940fb45527fb402bf43e5f4028842c54031aa328df63e6"
   }
 }
