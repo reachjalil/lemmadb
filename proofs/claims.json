@@ -681,7 +681,7 @@
       "says": "CREATE TABLE and DROP TABLE are undone with the transaction that did them.",
       "means": "For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql"]
+      "tests": ["tests/sql/definitions.sql", "sql-scripts"]
     },
     {
       "id": "protocol-messages",
