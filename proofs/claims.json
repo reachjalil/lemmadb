@@ -436,7 +436,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "A log that ends inside a commit gives back everything that was committed before it, and nothing of it.",
-      "means": "After any first part of the commit's bytes, with nothing behind them, and this needs no checksum. With all of its bytes there, the commit is there too, as a whole.",
+      "means": "In any state that calls can reach, after any first part of the commit's bytes with nothing behind them, and this needs no checksum. With all of its bytes there, the commit is there too, as a whole.",
       "theorems": [
         {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
@@ -447,7 +447,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Bytes behind the log change nothing, unless they begin with what looks like a whole record.",
-      "means": "Zeros never do, and LemmaDB keeps them there as room for later commits. So a crash in the middle of a commit leaves a part of it among zeros, and a power cut can leave its bytes in another order. Then the checksum has to show that this isn't a whole record, and it can fit by chance.",
+      "means": "Zeros never do, and LemmaDB keeps them there as room for later commits. So a crash in the middle of a commit leaves a part of it among zeros, and a power cut can leave its bytes in another order. Then the checksum has to show that this isn't a whole record, and it can fit by chance. The log is that of any state that calls can reach.",
       "theorems": [
         {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "zeros_behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -459,7 +459,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.",
-      "means": "For a log that was cut after any number of bytes, with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not.",
+      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not.",
       "theorems": [
         {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
