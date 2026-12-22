@@ -424,26 +424,23 @@ fn is_like(text: &str, pattern: &str) -> Result<bool, Error> {
     let mut last = None;
     loop {
         let before = text.clone();
-        let fits = match pattern.next() {
-            Some('%') => {
-                last = Some((before, pattern.clone()));
-                continue;
+        let mut wanted = pattern.next();
+        if wanted == Some('%') {
+            last = Some((before, pattern.clone()));
+            continue;
+        }
+        // Once the text has run out, a longer `%` would only leave less of it.
+        let Some(found) = text.next() else { return Ok(wanted.is_none()) };
+        let is_any = wanted == Some('_');
+        if wanted == Some('\\') {
+            wanted = pattern.next();
+            if wanted.is_none() {
+                return Err(Error::new("22025", "LIKE pattern must not end with escape character"));
             }
-            Some('_') => text.next().is_some(),
-            Some('\\') => match (text.next(), pattern.next()) {
-                (None, _) => false,
-                (_, None) => return Err(Error::new("22025", "LIKE pattern must not end with escape character")),
-                (found, wanted) => found == wanted,
-            },
-            Some(wanted) => text.next() == Some(wanted),
-            None if text.next().is_none() => return Ok(true),
-            None => false,
-        };
-        if !fits {
+        }
+        if !is_any && wanted != Some(found) {
             let Some((from, after)) = &mut last else { return Ok(false) };
-            if from.next().is_none() {
-                return Ok(false);
-            }
+            from.next();
             (text, pattern) = (from.clone(), after.clone());
         }
     }
@@ -456,4 +453,53 @@ fn random_uuid() -> Result<Value, Error> {
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     Ok(Value::Text(bytes.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_like;
+    use std::time::{Duration, Instant};
+
+    /// What LIKE means, without a thought for the time it takes
+    fn means(text: &[u8], pattern: &[u8]) -> bool {
+        match (pattern, text) {
+            ([], _) => text.is_empty(),
+            ([b'%', rest @ ..], _) => (0..=text.len()).any(|at| means(&text[at..], rest)),
+            ([b'_', rest @ ..], [_, after @ ..]) => means(after, rest),
+            ([b'\\', wanted, rest @ ..] | [wanted, rest @ ..], [found, after @ ..]) => {
+                wanted == found && means(after, rest)
+            }
+            (_, []) => false,
+        }
+    }
+
+    /// Every text of these letters that is no longer than `longest`
+    fn texts(letters: &str, longest: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        for _ in 0..longest {
+            let longer = all.iter().flat_map(|text| letters.chars().map(move |letter| format!("{text}{letter}")));
+            all = longer.chain([String::new()]).collect();
+        }
+        all
+    }
+
+    #[test]
+    fn like_finds_what_it_means() {
+        for pattern in texts("ab%_\\", 5) {
+            for text in texts("ab", 4) {
+                // A `\` at the end is an error, if the text gets that far.
+                if let Ok(found) = is_like(&text, &pattern) {
+                    assert_eq!(found, means(text.as_bytes(), pattern.as_bytes()), "'{text}' LIKE '{pattern}'");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn like_gives_up_when_the_text_has_run_out() {
+        let start = Instant::now();
+        let text = "a".repeat(100_000);
+        assert_eq!(is_like(&text, &format!("%{text}b")), Ok(false));
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
 }
