@@ -83,6 +83,10 @@ export const names: Record<string, string> = {
   postgres: 'histories against PostgreSQL',
   'postgres-operators': 'queries against PostgreSQL',
   'postgres-locks': 'locks against PostgreSQL',
+  tests: 'the tests of the Rust around it',
+  'sql-scripts': 'SQL scripts against PostgreSQL',
+  'sql-random': 'random SQL against PostgreSQL',
+  protocol: 'the protocol’s tests',
 };
 const place = ({ check }: Result) => (check in names ? Object.keys(names).indexOf(check) : Infinity);
 export const results = folder('proofs/results')

@@ -64,6 +64,10 @@ const sentences: Record<string, string> = {
   postgres: '{answers} answers were the same. {after a crash} of them came after a crash, and {blocked or refused} were a wait or an error.',
   'postgres-operators': '{queries} queries gave the same {rows} rows.',
   'postgres-locks': 'All {pairs of modes} pairs of modes do.',
+  tests: '{tests} tests passed.',
+  'sql-scripts': 'All {scripts} scripts showed the same.',
+  'sql-random': 'All {answers} answers were the same. {errors} of them were errors and {waits} were waits, and LemmaDB was killed {crashes} times in between.',
+  protocol: 'It passed {tests} tests. Those that only LemmaDB has to pass were left out.',
 };
 const counted = ({ check, counts }: Result) => {
   const n = (key: string) => (typeof counts[key] === 'number' ? count(counts[key]) : undefined);
@@ -72,7 +76,14 @@ const counted = ({ check, counts }: Result) => {
     ? sentences[check].replace(/(\. )?{([^}]+)}/g, (_, stop, key) => (stop ?? '') + (n(key) === '0' ? (stop ? 'None' : 'none') : n(key)))
     : Object.keys(counts).filter(n).map((key) => `${n(key)} ${key}`).join(', ');
 };
-const machines = [...new Set(results.map((it) => it.machine))];
+
+/** The machines, by the names of their processors if that tells them apart */
+const machines = [...new Set(results.map((it) => it.machine))].map((all) => {
+  const [name, ...more] = all.split(', ');
+  return { all, name, more: more.join(', ') };
+});
+const apart = new Set(machines.map((it) => it.name)).size === machines.length;
+const on = (machine: string) => (apart ? machine.split(', ')[0] : machine);
 const time = (seconds: number) => {
   const [n, unit] = seconds < 120 ? [Math.ceil(seconds), 'second'] : [Math.round(seconds / 60), 'minute'];
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
@@ -81,7 +92,7 @@ const used = ({ versions: { rustc, postgresql, rattle }, machine }: Result) => [
   rustc && `rustc ${rustc}`,
   postgresql && `PostgreSQL ${postgresql}`,
   rattle && `the checker of Rattle ${rattle.replace(/^(\w{7})\w+/, '$1')}`,
-  machines.length > 1 && machine,
+  machines.length > 1 && on(machine),
 ].filter(Boolean).map((it) => `, ${it}`).join('');
 const proof = results.find((it) => it.check === 'theorems');
 const title = 'What is proved, and what is only tested';
@@ -173,10 +184,12 @@ const title = 'What is proved, and what is only tested';
       <h2 id="checks">What the checks said</h2>
       <p>
         Each check is a command{isOpen && ' that anyone can run'}, and this is what it said last.
-        {machines.length === 1 && <>All of them ran on one machine, which had other work to do: {machines[0]}.</>}
+        {machines.length === 1
+          ? `All of them ran on one machine, ${machines[0].all}.`
+          : `They ran on these machines: ${machines.map(({ name, more }, i) => `${between(i, machines.length)}${name} (${more})`).join('')}.`}
       </p>
       {proof && !/Linux x86_64/.test(proof.machine) && (
-        <p>The proof checker’s authors stand by its answers on x86-64 Linux only, and here it ran on another machine.</p>
+        <p>The proof checker’s authors stand by its answers on x86-64 Linux only, and here it ran on another kind of machine.</p>
       )}
     </div>
     <ul class="checks">
