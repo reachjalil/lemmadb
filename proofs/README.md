@@ -26,7 +26,7 @@ with AVX2, where `engine/tools/verify.py` would ask it.
 | [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 148 files | passed, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22 |
-| histories | Does a unique index hold in every short history of two transactions? | | **no result** |
+| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
 | faults | Do the tests notice each bug that was planted in the code? | | **no result** |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22 |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22 |
@@ -96,8 +96,8 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 | **Reading a range of an index gives every entry between its bounds, in order, up to the limit.**<br>For a sorted list, where walking on from the lower bound, which is included, to the upper one, which isn't, gives what looking at every entry would; it is about entries, and not about which rows a transaction sees through them. | proved-design | Theorems: [range_is_walk](../engine/lemma_index/specs/Lemmas/Ranging.antt#L54)<br>Tests: [host](results/host.json), faults (**no result**) |
 | **An index finds exactly the rows with a key that reading the whole table finds.**<br>For the same transaction, in any state that calls can reach, and for a key with a NULL in it that is no row, as with = in SQL; it doesn't say when the engine uses an index. | proved-design | Theorems: [index_scan_complete](../engine/lemma_core/specs/Lemmas/Scanning.antt#L299), [index_scan_answers](../engine/lemma_core/specs/Lemmas/Scanning.antt#L258), [answers_equal](../engine/lemma_core/specs/Lemmas/Scanning.antt#L308)<br>Tests: [host](results/host.json), faults (**no result**), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **Every stored version of a row has its entry in each index of its table.**<br>In any state that calls can reach; the same theorem says that row ids rise and that indexes are sorted, and nothing else about the database. | proved-design | Theorems: [reach_sound](../engine/lemma_core/specs/Lemmas/Scanning/Reaching.antt#L376)<br>Tests: [host](results/host.json), faults (**no result**), [agree](results/agree.json) |
-| **A new transaction never reads two rows with the same key in a unique index.**<br>Unless the key has a NULL in it, and for a database that only calls have made, restarts from its own log at any byte included; it isn't said of what a transaction reads with an older snapshot and changes of its own. | proved-design | Theorems: [unique_holds](../engine/lemma_core/specs/Lemmas/Unique.antt#L259), [ran_reach](../engine/lemma_core/specs/Lemmas/Unique.antt#L52)<br>Tests: [host](results/host.json), faults (**no result**), histories (**no result**), [postgres](results/postgres.json) |
-| **A unique index held in every short history of two transactions, and after recovering each of them.**<br>Every sequence of moves on one small table up to the length in the result, where a move is an insert, update or delete with one of two keys, a commit, a rollback, CREATE INDEX, VACUUM or a restart; longer histories are only sampled. | tested | Tests: histories (**no result**) |
+| **A new transaction never reads two rows with the same key in a unique index.**<br>Unless the key has a NULL in it, and for a database that only calls have made, restarts from its own log at any byte included; it isn't said of what a transaction reads with an older snapshot and changes of its own. | proved-design | Theorems: [unique_holds](../engine/lemma_core/specs/Lemmas/Unique.antt#L259), [ran_reach](../engine/lemma_core/specs/Lemmas/Unique.antt#L52)<br>Tests: [host](results/host.json), faults (**no result**), [histories](results/histories.json), [postgres](results/postgres.json) |
+| **A unique index held in every short history of two transactions, and after recovering each of them.**<br>Every sequence of moves on one small table up to the length in the result, where a move is an insert, update or delete with one of two keys, a commit, a rollback, CREATE INDEX, VACUUM or a restart; longer histories are only sampled. | tested | Tests: [histories](results/histories.json) |
 
 ## Operators
 
@@ -185,7 +185,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above and writes `results/`, and `table.py` writes this page from them. The
-checks took 5 minutes on this machine, which had other work to do. They need Rust, Python, the
+checks took 7 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 
