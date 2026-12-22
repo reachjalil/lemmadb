@@ -84,6 +84,13 @@ impl Connection {
         todo!()
     }
 
+    /// Ends the transaction as an error in a statement does, for an error that this session can't know of,
+    /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
+    /// only ROLLBACK is taken. Without a transaction this does nothing.
+    pub fn fail(&mut self) {
+        todo!()
+    }
+
     pub fn status(&self) -> Status {
         todo!()
     }

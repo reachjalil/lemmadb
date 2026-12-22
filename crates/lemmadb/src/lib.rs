@@ -133,6 +133,11 @@ impl Error {
         self
     }
 
+    /// PostgreSQL's word for this as a notice. It warns about transactions, and the rest is for information.
+    pub fn severity(&self) -> &'static str {
+        if self.code.starts_with("25") || self.code.starts_with("01") { "WARNING" } else { "NOTICE" }
+    }
+
     /// Keeps the first place that was set, which is the most exact one.
     pub fn at(mut self, at: usize) -> Error {
         self.at = self.at.or(Some(at));

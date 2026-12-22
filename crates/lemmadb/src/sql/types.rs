@@ -232,15 +232,15 @@ fn parse_bool(text: &str) -> Option<bool> {
 }
 
 /// Text is UTF-8 without a zero byte, as in PostgreSQL, which ends its strings with one.
-fn check_text(bytes: &[u8]) -> Result<(), Error> {
-    let good = match str::from_utf8(bytes) {
-        Ok(_) => bytes.len(),
-        Err(error) => error.valid_up_to(),
+pub(crate) fn check_text(bytes: &[u8]) -> Result<&str, Error> {
+    let (text, good) = match str::from_utf8(bytes) {
+        Ok(text) => (text, bytes.len()),
+        Err(error) => ("", error.valid_up_to()),
     };
     let at = bytes[..good].iter().position(|byte| *byte == 0).unwrap_or(good);
     // How long the character says that it is
     let size = match bytes.get(at) {
-        None => return Ok(()),
+        None => return Ok(text),
         Some(0xc0..=0xdf) => 2,
         Some(0xe0..=0xef) => 3,
         Some(0xf0..=0xf7) => 4,
