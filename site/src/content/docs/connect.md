@@ -59,7 +59,9 @@ The address is the one that you would use for PostgreSQL:
 postgresql://you@127.0.0.1:5432/shop
 ```
 
-Our test programs pass with two drivers, `pgx` 5 for Go and `tokio-postgres` for Rust. They make a table, send values of most types as parameters, prepare statements, and cause errors to see what comes back. The folder [`tests/drivers`](https://github.com/reachjalil/lemmadb/tree/main/tests/drivers) has them, and also one for `node-postgres` and one for `psycopg` 3, for which there is no result yet.
+Our test programs pass with four drivers: `node-postgres` for JavaScript, `psycopg` 3 for Python, `pgx` 5 for Go and `tokio-postgres` for Rust. They make a table, send values of most types as parameters, prepare statements, and cause errors to see what comes back. The folder [`tests/drivers`](https://github.com/reachjalil/lemmadb/tree/main/tests/drivers) has them.
+
+`psycopg` can send `DEALLOCATE ALL` behind a rollback, which LemmaDB doesn't have yet. Then it logs the error and goes on.
 
 In Go, reading the table from above looks like this:
 

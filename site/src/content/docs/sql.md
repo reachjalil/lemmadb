@@ -261,6 +261,7 @@ Each of these is refused by name:
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | Look up the keys first |
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
+| `PREPARE one AS SELECT 1` | Prepare it with your driver, which works |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `TRUNCATE city` | `DELETE FROM city` |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
