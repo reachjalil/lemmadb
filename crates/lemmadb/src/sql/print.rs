@@ -195,7 +195,7 @@ impl Display for Select {
 impl Display for Item {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match self {
-            Item::All => out.write_str("*"),
+            Item::All(_) => out.write_str("*"),
             Item::AllOf(table) => write!(out, "{table}.*"),
             Item::Expr(expr, label) => write!(out, "{expr}{}", clause("AS", label)),
         }

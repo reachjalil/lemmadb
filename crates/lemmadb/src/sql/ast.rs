@@ -176,8 +176,8 @@ pub struct Select {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    /// `*`
-    All,
+    /// `*`, whose name is only there for its place
+    All(Name),
     /// `t.*`
     AllOf(Name),
     /// With `AS name`, or without one

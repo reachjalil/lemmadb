@@ -1,0 +1,535 @@
+//! What tables and indexes there are, as rows of the engine like any others.
+//!
+//! The text of a definition is the catalog, as in SQLite. The engine's table 0 has a row for each table and
+//! each index. A transaction reads it under its own snapshot and writes to it like to any table, so that
+//! CREATE TABLE and DROP TABLE are undone with the transaction that did them.
+//!
+//! The engine makes tables and indexes at once and can't drop them. So a name that is gone leaves a table
+//! that nobody can find, and the next compaction leaves it out.
+
+use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Drop, Name, Statement};
+use super::eval::{internal, is_null};
+use super::parse::{free_name, parse};
+use super::run::{Row, Transaction, Work, failure, key_text};
+use super::types::Type;
+use crate::{Answer, Error, Value};
+use lemmadb_core::lemma_core::{Db, Outcome};
+use lemmadb_core::lemma_row::{Value::Int, Value::Null, copy_row, copy_value, encode_row};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// The engine's table with the definitions, and the name that a query can read it by
+pub const SCHEMA: usize = 0;
+pub const SCHEMA_NAME: &str = "lemma_schema";
+const SCHEMA_SQL: &str = "CREATE TABLE lemma_schema (kind text NOT NULL, name text NOT NULL, \
+    parent text NOT NULL, number bigint NOT NULL, sql text)";
+/// The indexes of that table: on the name, which is unique, and on the table that a row belongs to
+const BY_NAME: usize = 0;
+const BY_PARENT: usize = 1;
+
+/// The engine's table with the counters of identity columns: a table, a column, and the first value that
+/// was never reserved
+pub const COUNTERS: usize = 1;
+
+/// PostgreSQL's limits
+pub const MOST_COLUMNS: usize = 1600;
+pub const MOST_KEYS: usize = 32;
+
+/// What the sessions of a database share besides the engine. All of it can be read again from the engine.
+#[derive(Default)]
+pub struct Kept {
+    /// Tables by the rows of the catalog that define them, so that no text is read twice
+    pub tables: HashMap<Vec<u8>, Arc<Table>>,
+    /// The next value of an identity column, and where the reserved ones end
+    pub counters: HashMap<(usize, usize), (i64, i64)>,
+    /// The length of the log after the last compaction
+    pub compacted: usize,
+}
+
+#[derive(Debug)]
+pub struct Table {
+    pub name: String,
+    /// The engine's number for it
+    pub number: usize,
+    pub columns: Vec<ColumnDef>,
+    /// By name, which is the order in which PostgreSQL checks them
+    pub checks: Vec<Check>,
+    /// In the engine's order
+    pub indexes: Vec<Index>,
+}
+
+#[derive(Debug)]
+pub struct Index {
+    pub name: String,
+    /// The engine's number for it, among those of its table
+    pub number: usize,
+    pub columns: Vec<usize>,
+    pub unique: bool,
+    pub primary: bool,
+}
+
+/// One row of the catalog
+pub fn entry(kind: &str, name: &str, parent: &str, number: usize, sql: Option<String>) -> Vec<Value> {
+    let text = |text: &str| Value::Text(text.into());
+    vec![text(kind), text(name), text(parent), Int(number as i64), sql.map_or(Null, |sql| text(&sql))]
+}
+
+/// The text in a column of a row of the catalog, or nothing for a NULL
+pub fn text_at(row: &[Value], column: usize) -> &str {
+    match &row[column] {
+        Value::Text(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+        _ => "",
+    }
+}
+
+pub fn number_at(row: &[Value], column: usize) -> usize {
+    if let Int(number) = &row[column] { *number as usize } else { usize::MAX }
+}
+
+/// The rows of a table and of its indexes, the table first
+pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Vec<Value>)> {
+    let mut rows = db.index_scan(xid, SCHEMA, BY_PARENT, &[Value::Text(table.into())]).unwrap_or_default();
+    rows.sort_by_key(|(_, row)| (text_at(row, 0) != "table", number_at(row, 3)));
+    rows
+}
+
+/// The row of a table or an index, whichever has this name
+pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
+    db.index_scan(xid, SCHEMA, BY_NAME, &[Value::Text(name.into())])?.pop()
+}
+
+impl Kept {
+    /// The table with this name, if this transaction sees one
+    pub fn table(&mut self, db: &Db, xid: u64, name: &str) -> Result<Option<Arc<Table>>, Error> {
+        let mut rows: Vec<Vec<Value>> = rows_of(db, xid, name).into_iter().map(|(_, row)| row).collect();
+        if name == SCHEMA_NAME {
+            rows.push(entry("table", name, name, SCHEMA, Some(SCHEMA_SQL.into())));
+            rows.push(entry("index", "lemma_schema_name", name, BY_NAME, Some(index_on("name", "UNIQUE "))));
+            rows.push(entry("index", "lemma_schema_parent", name, BY_PARENT, Some(index_on("parent", ""))));
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let key: Vec<u8> = rows.iter().filter_map(|row| encode_row(row)).flatten().collect();
+        if let Some(table) = self.tables.get(&key) {
+            return Ok(Some(table.clone()));
+        }
+        // Old definitions stay until there are many, and then all go.
+        if self.tables.len() >= 1000 {
+            self.tables.clear();
+        }
+        let table = Arc::new(Table::read(&rows)?);
+        self.tables.insert(key, table.clone());
+        Ok(Some(table))
+    }
+}
+
+fn index_on(column: &str, unique: &str) -> String {
+    format!("CREATE {unique}INDEX lemma_schema_{column} ON lemma_schema ({column})")
+}
+
+impl Table {
+    /// Reads the definition from the rows of the catalog, the table's own first.
+    fn read(rows: &[Vec<Value>]) -> Result<Table, Error> {
+        let broken = || internal("the catalog has a definition that can't be read");
+        let Some(Statement::CreateTable(create)) = statement(&rows[0])? else {
+            return Err(broken());
+        };
+        let place = |name: &str| create.columns.iter().position(|column| column.name.text == name);
+        let mut indexes = Vec::new();
+        for row in &rows[1..] {
+            let name = text_at(row, 1).to_string();
+            let key = create.keys.iter().find(|key| key.name.text == name);
+            let (columns, unique) = match (key, statement(row)?) {
+                (Some(key), None) => (&key.columns, true),
+                (_, Some(Statement::CreateIndex(index))) => (&index.columns.clone(), index.unique),
+                _ => return Err(broken()),
+            };
+            let columns = columns.iter().map(|name| place(&name.text)).collect::<Option<_>>().ok_or_else(broken)?;
+            let primary = key.is_some_and(|key| key.primary);
+            indexes.push(Index { name, number: number_at(row, 3), columns, unique, primary });
+        }
+        let mut checks = create.checks;
+        checks.sort_by(|one, other| one.name.text.cmp(&other.name.text));
+        let (name, number) = (text_at(&rows[0], 1).to_string(), number_at(&rows[0], 3));
+        Ok(Table { name, number, columns: create.columns, checks, indexes })
+    }
+
+    pub fn column(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|column| column.name.text == name)
+    }
+
+    /// The columns of the primary key, or none
+    pub fn key(&self) -> &[usize] {
+        self.indexes.iter().find(|index| index.primary).map_or(&[], |index| &index.columns)
+    }
+}
+
+/// The statement in a row of the catalog. The index of a key has none, since its table's text has the key.
+fn statement(row: &[Value]) -> Result<Option<Statement>, Error> {
+    Ok(parse(text_at(row, 4))?.pop().map(|(_, statement)| statement))
+}
+
+/// Whether the engine has an index with this number. It only answers to a key of the right length.
+pub fn has_index(db: &Db, xid: u64, table: usize, index: usize) -> bool {
+    let nulls: Vec<Value> = (0..MOST_KEYS).map(|_| Null).collect();
+    (1..=MOST_KEYS).any(|columns| db.index_scan(xid, table, index, &nulls[..columns]).is_some())
+}
+
+/// Makes the two tables of the catalog, or what a crash has left out of them.
+pub fn prepare(db: &mut Db) -> Result<(), Error> {
+    for (table, columns, indexes) in
+        [(SCHEMA, 5, &[(vec![1], true), (vec![2], false)][..]), (COUNTERS, 3, &[(vec![0, 1], true)][..])]
+    {
+        let xid = db.begin(false);
+        let is_there = db.scan(xid, table).is_some();
+        let missing: Vec<_> = (0..indexes.len()).filter(|index| !has_index(db, xid, table, *index)).collect();
+        db.abort(xid);
+        if !is_there && db.create_table(columns) != Some(table) {
+            return Err(internal("the catalog can't be made"));
+        }
+        for index in missing {
+            let (columns, unique) = &indexes[index];
+            if db.create_index(table, columns.clone(), *unique) != Outcome::Done {
+                return Err(internal("the catalog can't be made"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many values of an identity column are reserved at a time
+const AHEAD: i64 = 32;
+
+/// The first value of an identity column that was never reserved, if any was
+pub fn reserved(db: &mut Db, table: usize, column: usize) -> Option<i64> {
+    let xid = db.begin(false);
+    let found = db.index_scan(xid, COUNTERS, 0, &[Int(table as i64), Int(column as i64)]);
+    db.abort(xid);
+    found?.pop().map(|(_, row)| number_at(&row, 2) as i64)
+}
+
+/// Writes how far the values are reserved. This is a transaction of its own, so that no value is given twice,
+/// whatever becomes of the caller.
+fn reserve(db: &mut Db, table: usize, column: usize, end: i64) -> Result<(), Error> {
+    let key = || vec![Int(table as i64), Int(column as i64)];
+    let xid = db.begin(false);
+    let row = db.index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop());
+    let mut new = key();
+    new.push(Int(end));
+    let written = match row {
+        Some((id, _)) => db.update(xid, COUNTERS, id, new),
+        None => db.insert(xid, COUNTERS, new),
+    };
+    match (written, db.commit(xid)) {
+        (Outcome::Done | Outcome::Row(_), Outcome::Done) => Ok(()),
+        _ => Err(internal("a counter can't be written")),
+    }
+}
+
+/// The next value for an identity column. Those that a crash or an error leaves over are lost, as in PostgreSQL.
+pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) -> Result<i64, Error> {
+    let (next, end) = kept.counters.entry((table.number, column)).or_insert((0, 0));
+    if next == end {
+        let start = reserved(db, table.number, column).unwrap_or(1);
+        reserve(db, table.number, column, start.saturating_add(AHEAD))?;
+        (*next, *end) = (start, start.saturating_add(AHEAD));
+    }
+    let most = match table.columns[column].kind {
+        Type::Int2 => i16::MAX.into(),
+        Type::Int4 => i32::MAX.into(),
+        _ => i64::MAX - AHEAD,
+    };
+    if *next > most {
+        let name = format!("{}_{}_seq", table.name, table.columns[column].name.text);
+        let message = format!("nextval: reached maximum value of sequence \"{name}\" ({most})");
+        return Err(Error::new("2200H", message));
+    }
+    *next += 1;
+    Ok(*next - 1)
+}
+
+/// Lets a table that takes the place of another one go on with its counters.
+fn move_counters(db: &mut Db, kept: &mut Kept, from: &Table, to: usize) -> Result<(), Error> {
+    for column in 0..from.columns.len() {
+        if let Some((next, end)) = kept.counters.remove(&(from.number, column)) {
+            reserve(db, to, column, end)?;
+            kept.counters.insert((to, column), (next, end));
+        }
+    }
+    Ok(())
+}
+
+// ---- CREATE and DROP
+
+fn exists(name: &str) -> Error {
+    Error::new("42P07", format!("relation \"{name}\" already exists"))
+}
+
+/// Finds a name that is there twice, and says so with these words.
+fn check_twice(names: &[Name], what: &str) -> Result<(), Error> {
+    match names.iter().enumerate().find(|(at, name)| names[..*at].contains(name)) {
+        Some((_, name)) => Err(Error::new("42701", format!("column \"{}\" {what}", name.text))),
+        None => Ok(()),
+    }
+}
+
+/// A key that two of the rows have, if there is one. NULLs are never the same.
+fn twice(rows: &[(u64, Row)], columns: &[usize]) -> Option<Row> {
+    let mut seen = HashSet::new();
+    let mut keys = rows.iter().filter(|(_, row)| columns.iter().all(|column| !is_null(&row[*column])));
+    let is_known = |(_, row): &&(u64, Row)| {
+        let key: Row = columns.iter().map(|column| copy_value(&row[*column])).collect();
+        !encode_row(&key).is_some_and(|key| seen.insert(key))
+    };
+    keys.find(is_known).map(|(_, row)| copy_row(row))
+}
+
+impl Work<'_> {
+    fn is_taken(&mut self, name: &str) -> bool {
+        name == SCHEMA_NAME || row_named(self.turn.db(), self.transaction.xid, name).is_some()
+    }
+
+    fn skip(&mut self, tag: &str, error: Error) -> Answer {
+        self.notices.push(Error { message: format!("{}, skipping", error.message), ..error });
+        self.answer(tag.to_string(), None, Vec::new())
+    }
+
+    /// Adds a row to the catalog. Two transactions that take the same name wait for each other here.
+    fn add_entry(&mut self, row: Row) -> Result<(), Error> {
+        loop {
+            match self.turn.db().insert(self.transaction.xid, SCHEMA, copy_row(&row)) {
+                Outcome::Row(_) => {
+                    self.transaction.written += 1;
+                    return Ok(());
+                }
+                Outcome::Blocked(_) => self.wait()?,
+                Outcome::Duplicate => return Err(exists(text_at(&row, 1))),
+                other => return Err(failure(other)),
+            }
+        }
+    }
+
+    pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
+        let name = &create.name.text;
+        if self.is_taken(name) {
+            return if create.if_not_exists { Ok(self.skip("CREATE TABLE", exists(name))) } else { Err(exists(name)) };
+        }
+        let keys = self.check_table(create)?;
+        let number = self.turn.db().create_table(create.columns.len());
+        let number = number.ok_or_else(|| internal("the engine can't make a table"))?;
+        let definition = Statement::CreateTable(CreateTable { if_not_exists: false, ..create.clone() });
+        self.add_entry(entry("table", name, name, number, Some(definition.to_string())))?;
+        for (at, (key, columns)) in create.keys.iter().zip(keys).enumerate() {
+            if self.is_taken(&key.name.text) {
+                return Err(exists(&key.name.text));
+            }
+            if self.turn.db().create_index(number, columns, true) != Outcome::Done {
+                return Err(internal("the engine can't make an index"));
+            }
+            self.add_entry(entry("index", &key.name.text, name, at, None))?;
+        }
+        self.transaction.made.push(number);
+        Ok(self.answer("CREATE TABLE".to_string(), None, Vec::new()))
+    }
+
+    /// Finds what is wrong with a definition, and gives the columns of each key.
+    fn check_table(&mut self, create: &CreateTable) -> Result<Vec<Vec<usize>>, Error> {
+        let names: Vec<Name> = create.columns.iter().map(|column| column.name.clone()).collect();
+        if names.len() > MOST_COLUMNS {
+            return Err(Error::new("54011", format!("tables can have at most {MOST_COLUMNS} columns")));
+        }
+        check_twice(&names, "specified more than once")?;
+        let constraints: Vec<&Name> =
+            create.keys.iter().map(|key| &key.name).chain(create.checks.iter().map(|check| &check.name)).collect();
+        for (at, name) in constraints.iter().enumerate() {
+            if constraints[..at].iter().any(|other| other.text == name.text) {
+                let what = format!("constraint \"{}\" for relation \"{}\"", name.text, create.name.text);
+                return Err(Error::new("42710", format!("{what} already exists")));
+            }
+        }
+        let table = Table {
+            name: create.name.text.clone(),
+            number: SCHEMA,
+            columns: create.columns.clone(),
+            checks: create.checks.clone(),
+            indexes: Vec::new(),
+        };
+        self.bind_defaults(&table)?;
+        self.bind_checks(&table)?;
+        let mut keys = Vec::new();
+        for key in &create.keys {
+            let what = if key.primary { "primary key" } else { "unique" };
+            let twice = check_twice(&key.columns, &format!("appears twice in {what} constraint"));
+            twice.map_err(|error| error.at(key.name.at))?;
+            check_width(&key.columns)?;
+            let mut columns = Vec::new();
+            for name in &key.columns {
+                let none = || Error::new("42703", format!("column \"{}\" named in key does not exist", name.text));
+                columns.push(table.column(&name.text).ok_or_else(|| none().at(key.name.at))?);
+            }
+            keys.push(columns);
+        }
+        Ok(keys)
+    }
+
+    pub fn drop_table(&mut self, drop: &Drop) -> Result<Answer, Error> {
+        let xid = self.transaction.xid;
+        for (at, name) in drop.names.iter().enumerate() {
+            let name = &name.text;
+            if drop.names[..at].iter().any(|other| other.text == *name) {
+                continue;
+            }
+            if name == SCHEMA_NAME {
+                return Err(Error::new("42501", format!("permission denied: \"{name}\" is a system catalog")));
+            }
+            let mut rows = rows_of(self.turn.db(), xid, name);
+            if rows.is_empty() {
+                self.no_table(name, drop.if_exists)?;
+            }
+            while let Some((id, row)) = rows.pop() {
+                match self.turn.db().delete(xid, SCHEMA, id) {
+                    Outcome::Done => self.transaction.written += 1,
+                    Outcome::Missing => {}
+                    Outcome::Blocked(_) => {
+                        // Whoever is in the way may drop the table, or add an index to it.
+                        self.wait()?;
+                        rows = rows_of(self.turn.db(), xid, name);
+                        if rows.is_empty() && text_at(&row, 0) == "table" {
+                            self.no_table(name, drop.if_exists)?;
+                        }
+                    }
+                    other => return Err(failure(other)),
+                }
+            }
+        }
+        Ok(self.answer("DROP TABLE".to_string(), None, Vec::new()))
+    }
+
+    fn no_table(&mut self, name: &str, if_exists: bool) -> Result<(), Error> {
+        if row_named(self.turn.db(), self.transaction.xid, name).is_some() {
+            let error = Error::new("42809", format!("\"{name}\" is not a table"));
+            return Err(error.hint("Use DROP INDEX to remove an index."));
+        }
+        if !if_exists {
+            return Err(Error::new("42P01", format!("table \"{name}\" does not exist")));
+        }
+        self.notices.push(Error::new("00000", format!("table \"{name}\" does not exist, skipping")));
+        Ok(())
+    }
+
+    /// CREATE INDEX. The engine makes an index at once and for everybody, so this has to be the only statement
+    /// of its transaction, or its table one that nobody else can see yet.
+    pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
+        loop {
+            // PostgreSQL gives no place for this one.
+            let table = self.table(&create.table).map_err(|error| Error { at: None, ..error })?;
+            if !self.is_alone && !self.transaction.made.contains(&table.number) {
+                let error = Error::new("25001", "CREATE INDEX cannot run inside a transaction block");
+                return Err(error.hint("LemmaDB only does that for a table that the same transaction has made."));
+            }
+            if table.number == SCHEMA {
+                return Err(Error::new("42501", "permission denied: \"lemma_schema\" is a system catalog"));
+            }
+            let (name, columns) = match self.check_index(create, &table)? {
+                Ok(checked) => checked,
+                Err(answer) => return Ok(answer),
+            };
+            let named = CreateIndex { name: Some(name.clone()), if_not_exists: false, ..create.clone() };
+            let definition = Statement::CreateIndex(named).to_string();
+            let number = table.indexes.len();
+            self.add_entry(entry("index", &name.text, &table.name, number, Some(definition)))?;
+            match self.turn.db().create_index(table.number, columns.clone(), create.unique) {
+                Outcome::Done => return Ok(self.answer("CREATE INDEX".to_string(), None, Vec::new())),
+                Outcome::Duplicate => return Err(self.not_unique(&table, &name.text, &columns)),
+                Outcome::Blocked(holder) if holder == self.transaction.xid => {
+                    self.remake(&table, &name.text, columns, create.unique)?;
+                    return Ok(self.answer("CREATE INDEX".to_string(), None, Vec::new()));
+                }
+                // The engine can't see that this waits. So it lets go of all that it holds, and starts again.
+                Outcome::Blocked(_) => {
+                    self.turn.abort(self.transaction.xid, 0);
+                    let waited = self.wait();
+                    self.transaction = Transaction::new(self.turn.begin(false), false);
+                    waited?;
+                }
+                other => return Err(failure(other)),
+            }
+        }
+    }
+
+    /// The name and the columns of a new index, or the answer if there is nothing to do.
+    fn check_index(
+        &mut self,
+        create: &CreateIndex,
+        table: &Table,
+    ) -> Result<Result<(Name, Vec<usize>), Answer>, Error> {
+        let mut columns = Vec::new();
+        for name in &create.columns {
+            let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text));
+            columns.push(table.column(&name.text).ok_or_else(none)?);
+        }
+        check_width(&create.columns)?;
+        if let Some(name) = &create.name {
+            return match self.is_taken(&name.text) {
+                true if create.if_not_exists => Ok(Err(self.skip("CREATE INDEX", exists(&name.text)))),
+                true => Err(exists(&name.text)),
+                false => Ok(Ok((name.clone(), columns))),
+            };
+        }
+        let of: Vec<&str> = create.columns.iter().map(|name| &name.text[..]).collect();
+        let (db, xid) = (self.turn.db(), self.transaction.xid);
+        let taken = |name: &str| row_named(db, xid, name).is_some();
+        let text = free_name(&table.name, &of.join("_"), "idx", taken);
+        Ok(Ok((Name { text, at: 0 }, columns)))
+    }
+
+    fn not_unique(&mut self, table: &Table, index: &str, columns: &[usize]) -> Error {
+        let rows = self.turn.db().scan(self.transaction.xid, table.number).unwrap_or_default();
+        let error = Error::new("23505", format!("could not create unique index \"{index}\""));
+        match twice(&rows, columns) {
+            Some(row) => error.detail(format!("Key {} is duplicated.", key_text(table, columns, &row))),
+            None => error,
+        }
+    }
+
+    /// Gives an index to a table that this transaction has made and written to. The engine can't do that while
+    /// the rows aren't committed, so they go into a new table, which takes the name.
+    fn remake(&mut self, table: &Table, name: &str, columns: Vec<usize>, unique: bool) -> Result<(), Error> {
+        let xid = self.transaction.xid;
+        let rows = self.turn.db().scan(xid, table.number).unwrap_or_default();
+        if unique && twice(&rows, &columns).is_some() {
+            return Err(self.not_unique(table, name, &columns));
+        }
+        let refused = || internal("the engine can't make a table");
+        let number = self.turn.db().create_table(table.columns.len()).ok_or_else(refused)?;
+        let indexes = table.indexes.iter().map(|index| (index.columns.clone(), index.unique));
+        for (columns, unique) in indexes.chain([(columns, unique)]) {
+            if self.turn.db().create_index(number, columns, unique) != Outcome::Done {
+                return Err(refused());
+            }
+        }
+        for (_, row) in rows {
+            match self.turn.db().insert(xid, number, row) {
+                Outcome::Row(_) => self.transaction.written += 1,
+                other => return Err(failure(other)),
+            }
+        }
+        let (id, row) = row_named(self.turn.db(), xid, &table.name).ok_or_else(refused)?;
+        let new = entry("table", &table.name, &table.name, number, Some(text_at(&row, 4).to_string()));
+        if self.turn.db().update(xid, SCHEMA, id, new) != Outcome::Done {
+            return Err(refused());
+        }
+        let mut kept = self.kept();
+        move_counters(self.turn.db(), &mut kept, table, number)?;
+        self.transaction.made.push(number);
+        Ok(())
+    }
+}
+
+fn check_width(columns: &[Name]) -> Result<(), Error> {
+    if columns.len() <= MOST_KEYS {
+        return Ok(());
+    }
+    Err(Error::new("54011", format!("cannot use more than {MOST_KEYS} columns in an index")))
+}

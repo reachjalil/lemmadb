@@ -1,0 +1,889 @@
+//! Names and types: from what the parser gives to expressions that can run.
+//!
+//! The rules are PostgreSQL's. A quoted literal, a NULL and a parameter have no type by themselves and take
+//! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
+
+use super::ast::{Binary, Call, Expr, Name, Node};
+use super::eval::{Const, Exp, Op};
+use super::types::{Type, check_text, day_of, from_float, to_float};
+use crate::{Column, Error, Value};
+use Type::{Bool, Bytea, Date, Float8, Int2, Int4, Int8, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar};
+use lemmadb_core::lemma_row::copy_value;
+use std::{mem, slice};
+
+pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
+
+/// The name that `current_database()` and `current_user` give, since any name opens a database
+const OWN_NAME: &str = "lemmadb";
+
+/// What an expression can ask for besides the row.
+pub struct Context {
+    /// When the transaction began, in microseconds since 2000
+    pub now: i64,
+    /// The types of the parameters. `Unknown` until a place settles one
+    pub params: Vec<Type>,
+    /// The values of the parameters, once the statement runs
+    pub values: Option<Vec<Value>>,
+}
+
+/// A table or a function in FROM, as expressions see it.
+pub struct Source {
+    /// The alias, or the table's own name
+    pub name: String,
+    /// The table's own name, where an alias hides it
+    pub hidden: Option<String>,
+    pub columns: Vec<Column>,
+    /// Where its columns begin in a row of all sources
+    pub first: usize,
+}
+
+/// An expression with its type.
+#[derive(Clone)]
+pub struct Typed {
+    pub exp: Exp,
+    pub kind: Type,
+    /// Where it begins in the text
+    pub at: usize,
+    /// A literal with a point or an exponent. PostgreSQL makes a `numeric` of it, which LemmaDB doesn't have.
+    /// So it is only good beside a `double precision`, where PostgreSQL makes one of it too.
+    pub is_decimal: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Aggregate {
+    pub what: Total,
+    pub args: Vec<Exp>,
+    pub distinct: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Total {
+    /// `count(*)`
+    Rows,
+    Count,
+    Sum(Type),
+    /// The mean of `double precision` numbers
+    Average,
+    /// Also `bool_and`, since false comes before true
+    Least,
+    /// Also `bool_or`
+    Greatest,
+    /// `string_agg`
+    Join,
+}
+
+type Function = (&'static str, &'static [Type], Type, Op);
+
+/// The functions that give one value for one row: name, types of the arguments, type of the result
+const FUNCTIONS: &[Function] = &[
+    ("abs", &[Int2], Int2, Op::Abs(Int2)),
+    ("abs", &[Int4], Int4, Op::Abs(Int4)),
+    ("abs", &[Int8], Int8, Op::Abs(Int8)),
+    ("abs", &[Float8], Float8, Op::Abs(Float8)),
+    ("btrim", &[Text], Text, Op::Trim(true, true)),
+    ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
+    ("ceil", &[Float8], Float8, Op::Ceil),
+    ("ceiling", &[Float8], Float8, Op::Ceil),
+    ("char_length", &[Text], Int4, Op::Length),
+    ("character_length", &[Text], Int4, Op::Length),
+    ("floor", &[Float8], Float8, Op::Floor),
+    ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
+    ("left", &[Text, Int4], Text, Op::Left),
+    ("length", &[Text], Int4, Op::Length),
+    ("length", &[Bytea], Int4, Op::Size),
+    ("lower", &[Text], Text, Op::Lower),
+    ("ltrim", &[Text], Text, Op::Trim(true, false)),
+    ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
+    ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
+    ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
+    ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
+    ("octet_length", &[Text], Int4, Op::Size),
+    ("octet_length", &[Bytea], Int4, Op::Size),
+    ("pow", &[Float8, Float8], Float8, Op::Power),
+    ("power", &[Float8, Float8], Float8, Op::Power),
+    ("replace", &[Text, Text, Text], Text, Op::Replace),
+    ("right", &[Text, Int4], Text, Op::Right),
+    ("round", &[Float8], Float8, Op::Round),
+    ("rtrim", &[Text], Text, Op::Trim(false, true)),
+    ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
+    ("sqrt", &[Float8], Float8, Op::Sqrt),
+    ("strpos", &[Text, Text], Int4, Op::Find),
+    ("substr", &[Text, Int4], Text, Op::Substring),
+    ("substr", &[Text, Int4, Int4], Text, Op::Substring),
+    ("substring", &[Text, Int4], Text, Op::Substring),
+    ("substring", &[Text, Int4, Int4], Text, Op::Substring),
+    ("upper", &[Text], Text, Op::Upper),
+];
+
+/// The only function that can stand in FROM. What it does there is in `run`, and not in the operation here.
+pub const SERIES: &[Function] = &[
+    ("generate_series", &[Int4, Int4], Int4, Op::Coalesce),
+    ("generate_series", &[Int4, Int4, Int4], Int4, Op::Coalesce),
+    ("generate_series", &[Int8, Int8], Int8, Op::Coalesce),
+    ("generate_series", &[Int8, Int8, Int8], Int8, Op::Coalesce),
+];
+
+fn is_number(kind: Type) -> bool {
+    matches!(kind, Int2 | Int4 | Int8 | Float8)
+}
+
+fn is_text(kind: Type) -> bool {
+    matches!(kind, Text | Varchar(_))
+}
+
+fn is_time(kind: Type) -> bool {
+    matches!(kind, Date | Timestamp | Timestamptz)
+}
+
+/// Whether PostgreSQL makes the second type of the first one without being asked
+fn widens(from: Type, to: Type) -> bool {
+    let goes = |order: &[Type]| {
+        let place = |kind| order.iter().position(|it| *it == kind);
+        place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
+    };
+    let is_same = from == to || is_text(from) && is_text(to);
+    is_same || goes(&[Int2, Int4, Int8, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+}
+
+/// Whether PostgreSQL makes one type of another to store it in a column
+fn can_store(from: Type, to: Type) -> bool {
+    widens(from, to) || is_text(to) || is_number(from) && is_number(to) || is_time(from) && is_time(to)
+}
+
+/// Whether an explicit cast is possible
+fn can_cast(from: Type, to: Type) -> bool {
+    can_store(from, to) || is_text(from) || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+}
+
+impl Typed {
+    fn new(exp: Exp, kind: Type, at: usize) -> Typed {
+        Typed { exp, kind, at, is_decimal: false }
+    }
+
+    fn call(op: Op, args: Vec<Exp>, kind: Type, at: usize) -> Typed {
+        Typed::new(Exp::Call(op, args), kind, at)
+    }
+
+    /// The same as this column of a query's rows. What has no type yet stays as it is, and gets one from the
+    /// column that it goes into.
+    pub fn of_query(self, column: usize) -> Typed {
+        let is_open = self.kind == Unknown || self.is_decimal;
+        if is_open { self } else { Typed { exp: Exp::Column(column), ..self } }
+    }
+
+    /// The name of the type in a message
+    fn type_name(&self) -> &'static str {
+        if self.is_decimal { "numeric" } else { self.kind.name() }
+    }
+
+    /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
+    fn cast(self, to: Type, asked: bool) -> Typed {
+        let is_wider_integer = is_number(self.kind) && to != Float8 && widens(self.kind, to);
+        let is_kept = self.kind == to || is_wider_integer || is_text(self.kind) && matches!(to, Text | Varchar(None));
+        // The length of a varchar(n) is always checked, since not every operation sees to it.
+        let has_length = matches!(to, Varchar(Some(_))) && !matches!(self.exp, Exp::Column(_) if self.kind == to);
+        let exp =
+            if is_kept && !has_length { self.exp } else { Exp::Call(Op::Cast(self.kind, to, asked), vec![self.exp]) };
+        Typed { exp, kind: to, ..self }
+    }
+}
+
+/// An error for each literal with a point that has no `double precision` beside it
+fn settle_decimals(args: &mut [Typed]) -> Result<(), Error> {
+    let has_float = args.iter().any(|arg| arg.kind == Float8 && !arg.is_decimal);
+    for arg in args.iter_mut().filter(|arg| arg.is_decimal) {
+        if !has_float {
+            return Err(no_numeric(arg.at));
+        }
+        arg.is_decimal = false;
+    }
+    Ok(())
+}
+
+fn no_numeric(at: usize) -> Error {
+    let hint = "A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.";
+    Error::unsupported("the type numeric").hint(hint).at(at)
+}
+
+fn names(args: &[Typed]) -> String {
+    args.iter().map(Typed::type_name).collect::<Vec<_>>().join(", ")
+}
+
+/// PostgreSQL has no such operator, or it has several and nothing says which.
+fn no_operator(before: Option<&Typed>, operator: &str, after: &Typed, at: usize) -> Error {
+    let left = before.map_or(String::new(), |before| format!("{} ", before.type_name()));
+    let what = format!("{left}{operator} {}", after.type_name());
+    let types = if before.is_some() { "types" } else { "type" };
+    let casts = if before.is_some() { "explicit type casts" } else { "an explicit type cast" };
+    let hint = format!("No operator matches the given name and argument {types}. You might need to add {casts}.");
+    Error::new("42883", format!("operator does not exist: {what}")).hint(hint).at(at)
+}
+
+fn unclear_operator(left: &str, operator: &str, right: &str, at: usize) -> Error {
+    Error::new("42725", format!("operator is not unique: {left}{operator} {right}"))
+        .hint("Could not choose a best candidate operator. You might need to add explicit type casts.")
+        .at(at)
+}
+
+fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
+    Error::new("42883", format!("function {name}({}) does not exist", names(args)))
+        .hint("No function matches the given name and argument types. You might need to add explicit type casts.")
+        .at(at)
+}
+
+fn unclear_function(name: &str, args: &[Typed], at: usize) -> Error {
+    Error::new("42725", format!("function {name}({}) is not unique", names(args)))
+        .hint("Could not choose a best candidate function. You might need to add explicit type casts.")
+        .at(at)
+}
+
+/// The sign of an operator in a message
+fn sign(operator: Binary) -> &'static str {
+    match operator {
+        Binary::Or => "OR",
+        Binary::And => "AND",
+        Binary::Equal => "=",
+        Binary::NotEqual => "<>",
+        Binary::Less => "<",
+        Binary::LessEqual => "<=",
+        Binary::Greater => ">",
+        Binary::GreaterEqual => ">=",
+        Binary::Concat => "||",
+        Binary::Plus => "+",
+        Binary::Minus => "-",
+        Binary::Times => "*",
+        Binary::Divide => "/",
+        Binary::Modulo => "%",
+    }
+}
+
+/// Settles the names and types in expressions over the rows of some sources.
+pub struct Binder<'a> {
+    pub sources: &'a [Source],
+    pub context: &'a mut Context,
+    /// Those found so far
+    pub aggregates: Vec<Aggregate>,
+    /// Which columns stand where outside of an aggregate, for the error of one that isn't grouped
+    pub places: Vec<(usize, usize)>,
+    /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
+    pub place: &'static str,
+}
+
+/// The place inside of an aggregate
+const INSIDE: &str = "aggregate functions";
+
+/// The place where no column can be either
+pub const DEFAULTS: &str = "DEFAULT expressions";
+
+impl<'a> Binder<'a> {
+    pub fn new(sources: &'a [Source], context: &'a mut Context, place: &'static str) -> Binder<'a> {
+        Binder { sources, context, aggregates: Vec::new(), places: Vec::new(), place }
+    }
+
+    /// An expression whose type is settled, for a place that takes any type
+    pub fn value(&mut self, expr: &Expr) -> Result<Typed, Error> {
+        let it = self.expr(expr)?;
+        self.settled(it)
+    }
+
+    /// A literal that nothing gives a type is a text.
+    pub fn settled(&mut self, mut it: Typed) -> Result<Typed, Error> {
+        settle_decimals(slice::from_mut(&mut it))?;
+        self.settle(it, Text)
+    }
+
+    /// A condition, for the place that this word names in a message
+    pub fn condition(&mut self, expr: &Expr, what: &str) -> Result<Exp, Error> {
+        let it = self.expr(expr)?;
+        if it.kind != Unknown && it.kind != Bool {
+            let message = format!("argument of {what} must be type boolean, not type {}", it.type_name());
+            return Err(Error::new("42804", message).at(it.at));
+        }
+        Ok(self.settle(it, Bool)?.exp)
+    }
+
+    /// Gives a type to what has none. A text is read at any length here, and a cast sees to that later.
+    fn settle(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
+        if it.kind != Unknown {
+            return Ok(it);
+        }
+        let kind = if let Varchar(_) = kind { Varchar(None) } else { kind };
+        let exp = match it.exp {
+            Exp::Const(Const(Value::Text(text))) => {
+                Exp::value(kind.parse(check_text(&text)?).map_err(|error| error.at(it.at))?)
+            }
+            Exp::Param(number) => {
+                let known = self.context.params[number];
+                if known != Unknown && known != kind {
+                    let message = format!("inconsistent types deduced for parameter ${}", number + 1);
+                    let detail = format!("{} versus {}", known.name(), kind.name());
+                    return Err(Error::new("42P08", message).detail(detail).at(it.at));
+                }
+                self.context.params[number] = kind;
+                it.exp
+            }
+            other => other,
+        };
+        Ok(Typed::new(exp, kind, it.at))
+    }
+
+    fn convert(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
+        Ok(self.settle(it, kind)?.cast(kind, false))
+    }
+
+    /// A value on its way into a column. `what` is "expression", or "default expression" for its definition.
+    pub fn assign(&mut self, mut it: Typed, column: &str, kind: Type, what: &str) -> Result<Exp, Error> {
+        if it.is_decimal {
+            match &it.exp {
+                _ if kind == Float8 => it.is_decimal = false,
+                // PostgreSQL's numeric would hold it, and then not fit into the column.
+                Exp::Const(Const(Value::Int(number))) if is_number(kind) && to_float(*number).abs() >= 9.3e18 => {
+                    return Err(kind.out_of_range());
+                }
+                _ => return Err(no_numeric(it.at)),
+            }
+        }
+        if it.kind != Unknown && !can_store(it.kind, kind) {
+            let types = format!("{} but {what} is of type {}", kind.name(), it.kind.name());
+            let error = Error::new("42804", format!("column \"{column}\" is of type {types}"))
+                .hint("You will need to rewrite or cast the expression.");
+            return Err(if what == "expression" { error.at(it.at) } else { error });
+        }
+        Ok(self.convert(it, kind)?.exp)
+    }
+
+    /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
+    pub fn count(&mut self, expr: &Expr, what: &str) -> Result<Exp, Error> {
+        let mut it = self.expr(expr)?;
+        if it.exp.has(&|part| matches!(part, Exp::Column(_))) {
+            let at = self.places.last().map_or(it.at, |(_, at)| *at);
+            return Err(Error::new("42P10", format!("argument of {what} must not contain variables")).at(at));
+        }
+        settle_decimals(slice::from_mut(&mut it))?;
+        if it.kind != Unknown && !can_store(it.kind, Int8) {
+            let message = format!("argument of {what} must be type bigint, not type {}", it.kind.name());
+            return Err(Error::new("42804", message).at(it.at));
+        }
+        Ok(self.convert(it, Int8)?.exp)
+    }
+
+    /// Every expression, with whatever type it has by itself
+    pub fn expr(&mut self, expr: &Expr) -> Result<Typed, Error> {
+        Ok(Typed { at: start(expr), ..self.typed(expr)? })
+    }
+
+    fn typed(&mut self, expr: &Expr) -> Result<Typed, Error> {
+        let at = expr.at;
+        let truth = |exp| Ok(Typed::new(exp, Bool, at));
+        // The word NOT belongs to some operations, and always turns their answer round.
+        let unless = |not: bool, exp| truth(if not { Exp::Call(Op::Not, vec![exp]) } else { exp });
+        match &expr.node {
+            Node::Null => Ok(Typed::new(Exp::value(Value::Null), Unknown, at)),
+            Node::Bool(yes) => truth(Exp::value(Value::Flag(*yes))),
+            Node::Int(number) => {
+                let kind = if i32::try_from(*number).is_ok() { Int4 } else { Int8 };
+                Ok(Typed::new(Exp::value(Value::Int(*number)), kind, at))
+            }
+            Node::Decimal(text) => {
+                let value = Float8.parse(text).map_err(|error| error.at(at))?;
+                Ok(Typed { is_decimal: true, ..Typed::new(Exp::value(value), Float8, at) })
+            }
+            Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
+            Node::Param(number) => self.param(*number, at),
+            Node::Column(table, name) => self.column(table.as_ref(), name),
+            Node::Not(inner) => unless(true, self.condition(inner, "NOT")?),
+            Node::Minus(inner) => self.minus(inner, at),
+            Node::Binary(how @ (Binary::And | Binary::Or), left, right) => {
+                let (op, what) = if *how == Binary::And { (Op::And, "AND") } else { (Op::Or, "OR") };
+                let args = vec![self.condition(left, what)?, self.condition(right, what)?];
+                truth(Exp::Call(op, args))
+            }
+            Node::Binary(how, left, right) => {
+                let (left, right) = (self.expr(left)?, self.expr(right)?);
+                self.binary(*how, left, right, at)
+            }
+            Node::IsNull(inner, not) => {
+                let mut inner = self.expr(inner)?;
+                settle_decimals(slice::from_mut(&mut inner))?;
+                unless(*not, Exp::Call(Op::IsNull, vec![inner.exp]))
+            }
+            Node::IsBool(inner, wanted, not) => {
+                let what = match (not, wanted) {
+                    (false, true) => "IS TRUE",
+                    (false, false) => "IS FALSE",
+                    (true, true) => "IS NOT TRUE",
+                    (true, false) => "IS NOT FALSE",
+                };
+                unless(*not, Exp::Call(Op::Is(*wanted), vec![self.condition(inner, what)?]))
+            }
+            Node::IsDistinct(left, right, not) => {
+                let args = vec![self.expr(left)?, self.expr(right)?];
+                unless(*not, Exp::Call(Op::Distinct, self.alike(args, "=", at)?.0))
+            }
+            Node::In(inner, list, not) => {
+                let mut args = vec![self.expr(inner)?];
+                for item in list {
+                    args.push(self.expr(item)?);
+                }
+                unless(*not, Exp::Call(Op::In, self.alike(args, "=", at)?.0))
+            }
+            Node::Between(inner, low, high, not) => {
+                let (inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
+                let (op, first, second) = match not {
+                    false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
+                    true => (Op::Or, Binary::Less, Binary::Greater),
+                };
+                let first = self.binary(first, inner.clone(), low, at)?;
+                let second = self.binary(second, inner, high, at)?;
+                truth(Exp::Call(op, vec![first.exp, second.exp]))
+            }
+            Node::Like(inner, pattern, not, any_case) => {
+                let args = [self.expr(inner)?, self.expr(pattern)?];
+                let operator = [["~~", "~~*"], ["!~~", "!~~*"]][*not as usize][*any_case as usize];
+                if args.iter().any(|arg| arg.is_decimal || arg.kind != Unknown && !is_text(arg.kind)) {
+                    return Err(no_operator(Some(&args[0]), operator, &args[1], at));
+                }
+                let [text, pattern] = args;
+                let args = vec![self.convert(text, Text)?.exp, self.convert(pattern, Text)?.exp];
+                unless(*not, Exp::Call(Op::Like(*any_case), args))
+            }
+            Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
+            Node::Cast(inner, kind) => self.cast(inner, *kind, at),
+            Node::Call(call) => self.call(call, at),
+        }
+    }
+
+    fn param(&mut self, number: usize, at: usize) -> Result<Typed, Error> {
+        let params = &mut self.context.params;
+        if number == 0 || number > u16::MAX.into() || self.context.values.is_some() && number > params.len() {
+            return Err(Error::new("42P02", format!("there is no parameter ${number}")).at(at));
+        }
+        if number > params.len() {
+            params.resize(number, Unknown);
+        }
+        let value = self.context.values.as_ref().and_then(|values| values.get(number - 1));
+        let exp = value.map_or(Exp::Param(number - 1), |value| Exp::value(copy_value(value)));
+        Ok(Typed::new(exp, params[number - 1], at))
+    }
+
+    fn column(&mut self, table: Option<&Name>, name: &Name) -> Result<Typed, Error> {
+        let at = table.unwrap_or(name).at;
+        if self.place == DEFAULTS {
+            return Err(Error::new("0A000", "cannot use column reference in DEFAULT expression").at(at));
+        }
+        let mut found = None;
+        for source in self.sources.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
+            for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
+                let twice = || Error::new("42702", format!("column reference \"{}\" is ambiguous", name.text)).at(at);
+                if found.replace((source.first + place, column.kind)).is_some() {
+                    return Err(twice());
+                }
+            }
+        }
+        match found {
+            Some((place, kind)) => {
+                self.places.push((place, at));
+                Ok(Typed::new(Exp::Column(place), kind, at))
+            }
+            None => Err(self.no_column(table, name).at(at)),
+        }
+    }
+
+    pub fn no_column(&self, table: Option<&Name>, name: &Name) -> Error {
+        let has = |name: &str| self.sources.iter().any(|source| source.name == name);
+        let Some(table) = table else {
+            // PostgreSQL gives the whole row for the name of a table.
+            return match has(&name.text) {
+                true => Error::unsupported("a row as a value"),
+                false => Error::new("42703", format!("column \"{}\" does not exist", name.text)),
+            };
+        };
+        if has(&table.text) {
+            return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
+        }
+        match self.sources.iter().find(|source| source.hidden.as_ref() == Some(&table.text)) {
+            Some(source) => {
+                let message = format!("invalid reference to FROM-clause entry for table \"{}\"", table.text);
+                let hint = format!("Perhaps you meant to reference the table alias \"{}\".", source.name);
+                Error::new("42P01", message).hint(hint)
+            }
+            None => Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text)),
+        }
+    }
+
+    fn minus(&mut self, inner: &Expr, at: usize) -> Result<Typed, Error> {
+        let inner = self.expr(inner)?;
+        if inner.kind == Unknown {
+            return Err(unclear_operator("", "-", "unknown", at));
+        }
+        if !is_number(inner.kind) {
+            return Err(no_operator(None, "-", &inner, at));
+        }
+        let (kind, is_decimal) = (inner.kind, inner.is_decimal);
+        Ok(Typed { is_decimal, ..Typed::call(Op::Negate(kind), vec![inner.exp], kind, at) })
+    }
+
+    /// Values that are compared with each other, all as one type
+    fn alike(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
+        let mut kind = Unknown;
+        for arg in &args {
+            kind = match (kind, arg.kind) {
+                (_, Unknown) => kind,
+                (Unknown, other) => other,
+                (one, other) if is_text(one) && is_text(other) => Text,
+                (one, other) if widens(one, other) => other,
+                (one, other) if widens(other, one) => one,
+                _ => {
+                    let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
+                    return Err(no_operator(Some(first), operator, arg, at));
+                }
+            };
+        }
+        settle_decimals(&mut args)?;
+        let kind = if kind == Unknown || is_text(kind) { Text } else { kind };
+        Ok((self.convert_all(args, kind)?, kind))
+    }
+
+    fn convert_all(&mut self, args: impl IntoIterator<Item = Typed>, kind: Type) -> Result<Vec<Exp>, Error> {
+        args.into_iter().map(|arg| Ok(self.convert(arg, kind)?.exp)).collect()
+    }
+
+    fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        match how {
+            Binary::Concat => self.join(left, right, at),
+            Binary::Plus | Binary::Minus | Binary::Times | Binary::Divide | Binary::Modulo => {
+                self.math(how, left, right, at)
+            }
+            _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign(how), at)?.0, Bool, at)),
+        }
+    }
+
+    /// `||` takes any type on one side if there is a text on the other.
+    fn join(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let is_open = |it: &Typed| it.kind == Unknown || is_text(it.kind);
+        let kind = match (left.kind, right.kind) {
+            (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
+            _ if is_open(&left) || is_open(&right) => Text,
+            _ => return Err(no_operator(Some(&left), "||", &right, at)),
+        };
+        let mut args = [left, right];
+        settle_decimals(&mut args)?;
+        Ok(Typed::call(Op::Join, self.convert_all(args, kind)?, kind, at))
+    }
+
+    fn math(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let missing = || no_operator(Some(&left), sign(how), &right, at);
+        // What has no type takes the other's, except that a date has no sum with another date.
+        let is_sum = how == Binary::Plus && (is_time(left.kind) || is_time(right.kind));
+        let kinds = match (left.kind, right.kind) {
+            (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign(how), "unknown", at)),
+            (Unknown, _) | (_, Unknown) if is_sum => {
+                return Err(unclear_operator(&format!("{} ", left.kind.name()), sign(how), right.kind.name(), at));
+            }
+            (Unknown, kind) | (kind, Unknown) => (kind, kind),
+            kinds => kinds,
+        };
+        let (op, kind, wanted) = match (how, kinds.0, kinds.1) {
+            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => return Err(missing()),
+            (_, one, other) if is_number(one) && is_number(other) => {
+                let kind = if widens(one, other) { other } else { one };
+                (Op::Math(how, kind), kind, kind)
+            }
+            (Binary::Plus | Binary::Minus, Date, Int2 | Int4) => (Op::Math(how, Date), Date, Unknown),
+            (Binary::Plus, Int2 | Int4, Date) => {
+                return Ok(Typed::call(Op::Math(how, Date), vec![right.exp, left.exp], Date, at));
+            }
+            (Binary::Minus, Date, Date) => (Op::Days, Int4, Date),
+            (Binary::Minus, one, other) if is_time(one) && is_time(other) => {
+                return Err(Error::unsupported("the type interval").at(at));
+            }
+            _ => return Err(missing()),
+        };
+        let mut args = [left, right];
+        settle_decimals(&mut args)?;
+        let mut exps = Vec::new();
+        for arg in args {
+            exps.push(if wanted == Unknown { arg.exp } else { self.convert(arg, wanted)?.exp });
+        }
+        Ok(Typed::call(op, exps, kind, at))
+    }
+
+    /// Values of which one is the answer, all as one type. PostgreSQL stays with the first type if it can.
+    fn same_type(&mut self, mut args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
+        let mut kind = Unknown;
+        for arg in &args {
+            kind = match (kind, arg.kind) {
+                (_, Unknown) => kind,
+                (Unknown, other) => other,
+                // The length of a varchar(n) is only kept if all have the same.
+                (Varchar(one), Varchar(other)) if one != other => Varchar(None),
+                (one, other) if widens(other, one) => one,
+                (one, other) if widens(one, other) => other,
+                (one, other) => {
+                    let types = format!("{} and {}", one.name(), other.name());
+                    return Err(Error::new("42804", format!("{what} types {types} cannot be matched")).at(arg.at));
+                }
+            };
+        }
+        settle_decimals(&mut args)?;
+        let kind = if kind == Unknown { Text } else { kind };
+        Ok((self.convert_all(args, kind)?, kind))
+    }
+
+    fn case(
+        &mut self,
+        operand: Option<&Expr>,
+        arms: &[(Expr, Expr)],
+        otherwise: Option<&Expr>,
+        at: usize,
+    ) -> Result<Typed, Error> {
+        let operand = operand.map(|operand| self.expr(operand)).transpose()?;
+        let mut tests = Vec::new();
+        // PostgreSQL looks at the type of ELSE first.
+        let none = Expr { node: Node::Null, at };
+        let mut values = vec![self.expr(otherwise.unwrap_or(&none))?];
+        for (test, value) in arms {
+            tests.push(match &operand {
+                None => self.condition(test, "CASE/WHEN")?,
+                Some(operand) => {
+                    let test = self.expr(test)?;
+                    self.binary(Binary::Equal, operand.clone(), test, at)?.exp
+                }
+            });
+            values.push(self.expr(value)?);
+        }
+        let (mut values, kind) = self.same_type(values, "CASE")?;
+        let last = values.remove(0);
+        let mut args: Vec<Exp> = tests.into_iter().zip(values).flat_map(|(test, value)| [test, value]).collect();
+        args.push(last);
+        Ok(Typed::call(Op::Case, args, kind, at))
+    }
+
+    fn cast(&mut self, inner: &Expr, kind: Type, at: usize) -> Result<Typed, Error> {
+        let mut inner = self.expr(inner)?;
+        if inner.is_decimal && kind == Float8 {
+            inner.is_decimal = false;
+        }
+        settle_decimals(slice::from_mut(&mut inner))?;
+        let inner = self.settle(inner, kind)?;
+        if !can_cast(inner.kind, kind) {
+            let message = format!("cannot cast type {} to {}", inner.kind.name(), kind.name());
+            return Err(Error::new("42846", message).at(at));
+        }
+        Ok(Typed { at, ..inner.cast(kind, true) })
+    }
+
+    // ---- Functions
+
+    fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        let name = &call.name.text[..];
+        if ["count", "sum", "avg", "min", "max", "bool_and", "bool_or", "every", "string_agg"].contains(&name) {
+            return self.aggregate(call, at);
+        }
+        if call.star || call.distinct {
+            let what = if call.star { format!("{name}(*)") } else { "DISTINCT".to_string() };
+            let message = format!("{what} specified, but {name} is not an aggregate function");
+            return Err(Error::new("42809", message).at(at));
+        }
+        let mut args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
+        match (name, args.len()) {
+            ("coalesce" | "greatest" | "least", 1..) => {
+                let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest") };
+                let (args, kind) = self.same_type(args, &name.to_uppercase())?;
+                return Ok(Typed::call(op, args, kind, at));
+            }
+            ("nullif", 2) => {
+                let first = args[0].clone();
+                let (args, kind) = self.alike(args, "=", at)?;
+                // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
+                let stays = !matches!(first.kind, Unknown | Varchar(_)) && kind != Float8;
+                let (value, kind) = if stays { (first.exp, first.kind) } else { (args[0].clone(), kind) };
+                let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value];
+                return Ok(Typed::call(Op::Case, args, kind, at));
+            }
+            ("concat", 1..) => {
+                let mut texts = Vec::new();
+                for arg in args {
+                    let arg = self.settled(arg)?;
+                    texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
+                }
+                return Ok(Typed::call(Op::Concat, texts, Text, at));
+            }
+            ("generate_series", _) => {
+                return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
+            }
+            _ => {}
+        }
+        settle_decimals(&mut args)?;
+        if let Some((value, kind)) = self.known(name, &args) {
+            return Ok(Typed::new(Exp::value(value), kind, at));
+        }
+        let (args, (_, _, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
+        Ok(Typed::call(op, args, kind, at))
+    }
+
+    /// What is the same for the whole statement
+    fn known(&self, name: &str, args: &[Typed]) -> Option<(Value, Type)> {
+        let text = |text: &str| Some((Value::Text(text.into()), Text));
+        match (name, args) {
+            ("now" | "transaction_timestamp" | "current_timestamp", []) => {
+                Some((Value::Int(self.context.now), Timestamptz))
+            }
+            ("current_date", []) => Some((Value::Int(day_of(self.context.now)), Date)),
+            ("version", []) => text(&format!("PostgreSQL {SERVER_VERSION}")),
+            ("current_database" | "current_catalog" | "current_user" | "session_user", []) => text(OWN_NAME),
+            ("current_schema", []) => text("public"),
+            ("pg_typeof", [it]) => text(it.kind.name()),
+            _ => None,
+        }
+    }
+
+    /// Finds the function for these arguments as PostgreSQL does: the most types that are right already, and
+    /// then text and double precision before others of their kind.
+    pub fn choose(
+        &mut self,
+        functions: &[Function],
+        name: &str,
+        args: Vec<Typed>,
+        at: usize,
+    ) -> Result<(Vec<Exp>, Function), Error> {
+        let fits = |wanted: &[Type]| {
+            let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
+            wanted.len() == args.len() && args.iter().zip(wanted).all(fits)
+        };
+        let score = |wanted: &[Type]| {
+            let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind == **kind).count();
+            (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8)).count())
+        };
+        let found = functions.iter().filter(|(other, wanted, ..)| *other == name && fits(wanted));
+        let mut found: Vec<_> = found.map(|function| (score(function.1), *function)).collect();
+        found.sort_by_key(|(score, _)| *score);
+        match found[..] {
+            [] => Err(no_function(name, &args, at)),
+            [.., (one, _), (other, _)] if one == other => Err(unclear_function(name, &args, at)),
+            [.., (_, function)] => {
+                let pairs = args.into_iter().zip(function.1);
+                let args = pairs.map(|(arg, kind)| Ok(self.convert(arg, *kind)?.exp));
+                Ok((args.collect::<Result<_, Error>>()?, function))
+            }
+        }
+    }
+
+    fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        let message = match self.place {
+            "" => None,
+            INSIDE => Some("aggregate function calls cannot be nested".to_string()),
+            place => Some(format!("aggregate functions are not allowed in {place}")),
+        };
+        if let Some(message) = message {
+            return Err(Error::new("42803", message).at(at));
+        }
+        let outside = (mem::replace(&mut self.place, INSIDE), self.places.len());
+        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>();
+        self.place = outside.0;
+        self.places.truncate(outside.1);
+        let (what, args, kind) = self.total(call, args?, at)?;
+        let aggregate = Aggregate { what, args, distinct: call.distinct };
+        // One that is there twice is only worked out once.
+        let place = self.aggregates.iter().position(|other| *other == aggregate).unwrap_or_else(|| {
+            self.aggregates.push(aggregate);
+            self.aggregates.len() - 1
+        });
+        Ok(Typed::new(Exp::Aggregate(place), kind, at))
+    }
+
+    fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type), Error> {
+        let name = &call.name.text[..];
+        if call.star && name == "count" {
+            return Ok((Total::Rows, Vec::new(), Int8));
+        }
+        settle_decimals(&mut args)?;
+        let kinds: Vec<Type> = args.iter().map(|arg| if is_text(arg.kind) { Text } else { arg.kind }).collect();
+        let (what, wanted, kind) = match (name, &kinds[..]) {
+            ("count", [kind]) => (Total::Count, *kind, Int8),
+            ("sum", [Int2 | Int4 | Int8]) => (Total::Sum(Int8), Int8, Int8),
+            ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),
+            ("avg", [Float8]) => (Total::Average, Float8, Float8),
+            ("avg", [kind @ (Int2 | Int4 | Int8)]) => {
+                let what = format!("avg({}), which is a numeric in PostgreSQL,", kind.name());
+                return Err(Error::unsupported(what).hint("Write avg(x::float8) for a double precision.").at(at));
+            }
+            ("sum" | "avg", [Unknown]) => return Err(unclear_function(name, &args, at)),
+            ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid) => {
+                let kind = if *kind == Unknown { Text } else { *kind };
+                (if name == "min" { Total::Least } else { Total::Greatest }, kind, kind)
+            }
+            ("bool_and" | "every", [Bool | Unknown]) => (Total::Least, Bool, Bool),
+            ("bool_or", [Bool | Unknown]) => (Total::Greatest, Bool, Bool),
+            ("string_agg", [Text | Unknown, Text | Unknown]) => (Total::Join, Text, Text),
+            ("string_agg", [Bytea, _]) => return Err(Error::unsupported("string_agg of bytea").at(at)),
+            _ => return Err(no_function(name, &args, at)),
+        };
+        let wanted = if wanted == Unknown { Text } else { wanted };
+        Ok((what, self.convert_all(args, wanted)?, kind))
+    }
+}
+
+/// Where an expression begins. Its own `at` is where its operator is.
+fn start(expr: &Expr) -> usize {
+    match &expr.node {
+        Node::Binary(_, left, _)
+        | Node::IsNull(left, _)
+        | Node::IsBool(left, ..)
+        | Node::IsDistinct(left, ..)
+        | Node::In(left, ..)
+        | Node::Between(left, ..)
+        | Node::Like(left, ..)
+        | Node::Cast(left, _) => expr.at.min(start(left)),
+        _ => expr.at,
+    }
+}
+
+/// The name that PostgreSQL gives to a column of an answer
+pub fn label(expr: &Expr) -> &str {
+    name_of(expr).map_or("?column?", |(name, _)| name)
+}
+
+/// A name for an expression, and whether it is a good one. A cast and a CASE only have one if nothing in them
+/// has a better one.
+fn name_of(expr: &Expr) -> Option<(&str, bool)> {
+    let inside = |inner: &'_ Expr, name| match name_of(inner) {
+        Some((_, true)) => None,
+        _ => Some((name, false)),
+    };
+    match &expr.node {
+        Node::Column(_, name) => Some((&name.text, true)),
+        Node::Call(call) => Some((&call.name.text, true)),
+        Node::Cast(inner, kind) => inside(inner, short_name(*kind)).or_else(|| name_of(inner)),
+        Node::Case(_, _, Some(last)) => inside(last, "case").or_else(|| name_of(last)),
+        Node::Case(..) => Some(("case", false)),
+        _ => None,
+    }
+}
+
+/// PostgreSQL's own name for a type, where its messages have SQL's
+fn short_name(kind: Type) -> &'static str {
+    match kind {
+        Bool => "bool",
+        Int2 => "int2",
+        Int4 => "int4",
+        Int8 => "int8",
+        Float8 => "float8",
+        Varchar(_) => "varchar",
+        Timestamp => "timestamp",
+        Timestamptz => "timestamptz",
+        _ => kind.name(),
+    }
+}
+
+/// The current time, in microseconds since 2000
+pub fn now() -> i64 {
+    use super::types::{DAY, EPOCH};
+    let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_micros() as i64);
+    EPOCH * DAY + since
+}
+
+/// A number of type `double precision` as the engine keeps it
+pub fn float(number: f64) -> Value {
+    Value::Int(from_float(number))
+}

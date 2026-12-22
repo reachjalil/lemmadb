@@ -8,9 +8,11 @@
 //! still on its way to the disk, so a read waits for that flush too.
 //!
 //! There is one mutex. Nobody keeps it while they sleep or flush, except to put a shorter log in place.
+//! A second one has what `sql` remembers, and whoever wants both takes the engine first.
 
 use crate::Error;
 use crate::log::Log;
+use crate::sql::Kept;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -31,6 +33,8 @@ pub struct Store {
     ended: Condvar,
     /// Told each time that a flush is over, however it went
     flushed: Condvar,
+    /// What `sql` remembers about the content, so that it reads no definition twice
+    pub kept: Mutex<Kept>,
 }
 
 struct Engine {
@@ -85,7 +89,8 @@ impl Store {
         let left = db.stored();
         let engine =
             Engine { db, log: Some(log), base: 0, durable: good, open: 0, ends: 0, written: 0, left, broken: None };
-        let store = Store { engine: Mutex::new(engine), ended: Condvar::new(), flushed: Condvar::new() };
+        let (engine, kept) = (Mutex::new(engine), Mutex::default());
+        let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), kept };
         Ok((store, Recovered { good, cut: rest.len() as u64 }))
     }
 

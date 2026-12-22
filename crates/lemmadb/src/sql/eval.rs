@@ -1,0 +1,424 @@
+//! Expressions whose names and types are settled, and what they give for a row.
+//!
+//! `bind` makes them, and sees to it that each operation gets values of the types that it takes. So what is
+//! left for here is the work itself, the range of each type, and what NULL does.
+
+use super::ast::Binary;
+use super::types::{Type, check_text, day_of, from_float, midnight, to_float};
+use crate::{Error, Value};
+use lemmadb_core::lemma_row::{compare, copy_value};
+use std::fs::File;
+use std::io::Read;
+
+/// An expression over the columns of a row.
+#[derive(Clone, PartialEq)]
+pub enum Exp {
+    Const(Const),
+    Column(usize),
+    /// A parameter, while the statement is only prepared. When it runs, the value is here as a `Const`.
+    Param(usize),
+    /// What an aggregate gave, by its place among those of the query
+    Aggregate(usize),
+    Call(Op, Vec<Exp>),
+}
+
+/// A value that can be copied and compared, which the engine's own type leaves to functions.
+pub struct Const(pub Value);
+
+impl Clone for Const {
+    fn clone(&self) -> Const {
+        Const(copy_value(&self.0))
+    }
+}
+
+impl PartialEq for Const {
+    fn eq(&self, other: &Const) -> bool {
+        compare(&self.0, &other.0) == 1
+    }
+}
+
+/// What a call does with its arguments. Those up to `Concat` have their own idea of NULL. All others give NULL
+/// if an argument is NULL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    And,
+    Or,
+    /// Whether the first argument equals one of the others
+    In,
+    /// A condition and its value, as often as there are some, and then the value of ELSE
+    Case,
+    Coalesce,
+    IsNull,
+    /// `IS TRUE` or `IS FALSE`
+    Is(bool),
+    Distinct,
+    /// The greatest argument, or the least if the flag isn't set
+    Most(bool),
+    Concat,
+    Not,
+    Compare(Binary),
+    /// `LIKE`, or `ILIKE` if the flag is set
+    Like(bool),
+    /// From one type to another. If the text asks for it, the flag is set, and then a `varchar(n)` is cut.
+    Cast(Type, Type, bool),
+    /// The value as PostgreSQL prints it
+    Show(Type),
+    /// On numbers of this type, or on a date and a number of days
+    Math(Binary, Type),
+    /// The days between two dates
+    Days,
+    Negate(Type),
+    Abs(Type),
+    Join,
+    Lower,
+    Upper,
+    Length,
+    /// How many bytes a text or a `bytea` has
+    Size,
+    Substring,
+    Left,
+    Right,
+    /// Takes characters away at the start, at the end, or at both
+    Trim(bool, bool),
+    Replace,
+    Find,
+    Floor,
+    Ceil,
+    Round,
+    Sqrt,
+    Power,
+    RandomUuid,
+}
+
+/// For a state that no statement should lead to
+pub fn internal(what: &str) -> Error {
+    Error::new("XX000", format!("{what}. This is a bug in LemmaDB."))
+}
+
+pub fn is_null(value: &Value) -> bool {
+    matches!(value, Value::Null)
+}
+
+pub fn is_true(value: &Value) -> bool {
+    matches!(value, Value::Flag(true))
+}
+
+impl Exp {
+    pub fn value(value: Value) -> Exp {
+        Exp::Const(Const(value))
+    }
+
+    /// Whether this or a part of it passes the test
+    pub fn has(&self, test: &impl Fn(&Exp) -> bool) -> bool {
+        test(self) || matches!(self, Exp::Call(_, args) if args.iter().any(|arg| arg.has(test)))
+    }
+
+    /// Whether it gives the same for each row of a statement
+    pub fn is_fixed(&self) -> bool {
+        !self
+            .has(&|part| !matches!(part, Exp::Const(_) | Exp::Call(..)) || matches!(part, Exp::Call(Op::RandomUuid, _)))
+    }
+
+    /// The same with other parts in it. `change` is asked about a part before those inside of it.
+    pub fn replace(&self, change: &mut impl FnMut(&Exp) -> Option<Exp>) -> Exp {
+        match (change(self), self) {
+            (Some(other), _) => other,
+            (None, Exp::Call(op, args)) => Exp::Call(*op, args.iter().map(|arg| arg.replace(change)).collect()),
+            (None, _) => self.clone(),
+        }
+    }
+
+    pub fn eval(&self, row: &[Value]) -> Result<Value, Error> {
+        match self {
+            Exp::Const(value) => Ok(copy_value(&value.0)),
+            Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
+            Exp::Param(_) | Exp::Aggregate(_) => Err(internal("an expression isn't ready to run")),
+            Exp::Call(op, args) => op.call(args, row),
+        }
+    }
+}
+
+impl Op {
+    /// Some operations stop at the first argument that decides, so a CASE can guard a division.
+    fn call(self, args: &[Exp], row: &[Value]) -> Result<Value, Error> {
+        match self {
+            Op::And | Op::Or => {
+                let decides = self == Op::Or;
+                let mut result = Value::Flag(!decides);
+                for arg in args {
+                    match arg.eval(row)? {
+                        Value::Null => result = Value::Null,
+                        Value::Flag(it) if it == decides => return Ok(Value::Flag(decides)),
+                        _ => {}
+                    }
+                }
+                Ok(result)
+            }
+            Op::In => {
+                let wanted = args[0].eval(row)?;
+                let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
+                for arg in &args[1..] {
+                    match arg.eval(row)? {
+                        Value::Null => result = Value::Null,
+                        it if compare(&wanted, &it) == 1 => return Ok(Value::Flag(true)),
+                        _ => {}
+                    }
+                }
+                Ok(result)
+            }
+            Op::Case => {
+                let mut rest = args;
+                while let [condition, value, more @ ..] = rest {
+                    if is_true(&condition.eval(row)?) {
+                        return value.eval(row);
+                    }
+                    rest = more;
+                }
+                rest.first().map_or(Ok(Value::Null), |last| last.eval(row))
+            }
+            Op::Coalesce => {
+                for arg in args {
+                    let value = arg.eval(row)?;
+                    if !is_null(&value) {
+                        return Ok(value);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            _ => self.apply(&args.iter().map(|arg| arg.eval(row)).collect::<Result<Vec<_>, _>>()?),
+        }
+    }
+
+    fn apply(self, args: &[Value]) -> Result<Value, Error> {
+        use Value::{Flag, Int, Null, Text};
+        Ok(match (self, args) {
+            (Op::IsNull, [it]) => Flag(is_null(it)),
+            (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
+            (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
+            (Op::Most(greatest), _) => most(greatest, args),
+            (Op::Concat, _) => {
+                Text(args.iter().flat_map(|arg| if let Text(text) = arg { &text[..] } else { &[] }).copied().collect())
+            }
+            _ if args.iter().any(is_null) => Null,
+            (Op::Not, [Flag(it)]) => Flag(!it),
+            (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
+            (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked)?,
+            (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
+            (Op::Negate(_) | Op::Abs(_), [Int(a)]) => self.on_numbers(*a, 0)?,
+            (Op::Math(..) | Op::Days, [Int(a), Int(b)]) => self.on_numbers(*a, *b)?,
+            (Op::Floor | Op::Ceil | Op::Round | Op::Sqrt, [Int(a)]) => self.on_floats(to_float(*a), 0.0)?,
+            (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
+            (Op::RandomUuid, []) => random_uuid()?,
+            (Op::Size, [Text(it)]) => Int(it.len() as i64),
+            (Op::Join, [Text(a), Text(b)]) => Text([&a[..], b].concat()),
+            (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..])?,
+            _ => return Err(internal("an operation got values that it doesn't take")),
+        })
+    }
+
+    fn on_numbers(self, a: i64, b: i64) -> Result<Value, Error> {
+        let (kind, result) = match self {
+            Op::Math(how, Type::Float8) => return float_math(how, to_float(a), to_float(b)),
+            Op::Negate(Type::Float8) => return Ok(Value::Int(from_float(-to_float(a)))),
+            Op::Abs(Type::Float8) => return Ok(Value::Int(from_float(to_float(a).abs()))),
+            // An infinite date stays as it is, and there is no number of days between it and another one.
+            Op::Math(_, Type::Date) if is_endless(a) => return Ok(Value::Int(a)),
+            Op::Days if is_endless(a) || is_endless(b) => {
+                return Err(Error::new("22008", "cannot subtract infinite dates"));
+            }
+            Op::Days => (Type::Int4, a.checked_sub(b)),
+            Op::Math(Binary::Plus, kind) => (kind, a.checked_add(b)),
+            Op::Math(Binary::Minus, kind) => (kind, a.checked_sub(b)),
+            Op::Math(Binary::Times, kind) => (kind, a.checked_mul(b)),
+            Op::Math(..) if b == 0 => return Err(Error::new("22012", "division by zero")),
+            Op::Math(Binary::Divide, kind) => (kind, a.checked_div(b)),
+            Op::Math(_, kind) => (kind, Some(a.wrapping_rem(b))),
+            Op::Negate(kind) => (kind, a.checked_neg()),
+            Op::Abs(kind) => (kind, a.checked_abs()),
+            _ => return Err(internal("an operation got numbers")),
+        };
+        kind.fits(Value::Int(result.ok_or_else(|| kind.out_of_range())?))
+    }
+
+    fn on_floats(self, a: f64, b: f64) -> Result<Value, Error> {
+        let result = match self {
+            Op::Floor => a.floor(),
+            Op::Ceil => a.ceil(),
+            Op::Round => a.round_ties_even(),
+            Op::Sqrt if a < 0.0 => return Err(Error::new("2201F", "cannot take square root of a negative number")),
+            Op::Sqrt => a.sqrt(),
+            _ if a == 0.0 && b < 0.0 => {
+                return Err(Error::new("2201F", "zero raised to a negative power is undefined"));
+            }
+            _ if a < 0.0 && b.is_finite() && b.fract() != 0.0 => {
+                let message = "a negative number raised to a non-integer power yields a complex result";
+                return Err(Error::new("2201F", message));
+            }
+            _ => return in_range(a.powf(b), a.is_finite() && b.is_finite(), a != 0.0),
+        };
+        Ok(Value::Int(from_float(result)))
+    }
+
+    fn on_text(self, text: &str, more: &[Value]) -> Result<Value, Error> {
+        use Value::{Flag, Int, Text};
+        let size = text.chars().count() as i64;
+        Ok(match (self, more) {
+            (Op::Lower, []) => Text(text.to_ascii_lowercase().into()),
+            (Op::Upper, []) => Text(text.to_ascii_uppercase().into()),
+            (Op::Length, []) => Int(size),
+            (Op::Like(any_case), [Text(pattern)]) => {
+                let pattern = check_text(pattern)?;
+                Flag(if any_case {
+                    is_like(&text.to_ascii_lowercase(), &pattern.to_ascii_lowercase())?
+                } else {
+                    is_like(text, pattern)?
+                })
+            }
+            (Op::Substring, [Int(start)]) => Text(cut(text, *start, i64::MAX)),
+            (Op::Substring, [Int(_), Int(..0)]) => {
+                return Err(Error::new("22011", "negative substring length not allowed"));
+            }
+            (Op::Substring, [Int(start), Int(count)]) => Text(cut(text, *start, start.saturating_add(*count))),
+            // A negative number says how many characters to leave out at the other end.
+            (Op::Left, [Int(count @ 0..)]) => Text(cut(text, 1, 1 + count)),
+            (Op::Left, [Int(count)]) => Text(cut(text, 1, 1 + size + count)),
+            (Op::Right, [Int(count @ 0..)]) => Text(cut(text, 1 + size - count, i64::MAX)),
+            (Op::Right, [Int(count)]) => Text(cut(text, 1 - count, i64::MAX)),
+            (Op::Trim(start, end), _) => {
+                let away = if let [Text(away)] = more { check_text(away)? } else { " " };
+                let text = if start { text.trim_start_matches(|it| away.contains(it)) } else { text };
+                Text(if end { text.trim_end_matches(|it| away.contains(it)) } else { text }.into())
+            }
+            (Op::Replace, [Text(old), Text(new)]) => {
+                let (old, new) = (check_text(old)?, check_text(new)?);
+                Text(if old.is_empty() { text.into() } else { text.replace(old, new).into() })
+            }
+            (Op::Find, [Text(part)]) => {
+                Int(text.find(check_text(part)?).map_or(0, |at| text[..at].chars().count() as i64 + 1))
+            }
+            _ => return Err(internal("an operation got a text")),
+        })
+    }
+}
+
+/// NULLs don't count here, unless there is nothing else.
+fn most(greatest: bool, args: &[Value]) -> Value {
+    let wins = if greatest { 2 } else { 0 };
+    let known = args.iter().filter(|arg| !is_null(arg));
+    known.reduce(|best, arg| if compare(arg, best) == wins { arg } else { best }).map_or(Value::Null, copy_value)
+}
+
+/// Whether the engine's answer to a comparison, which is 0 for less, 1 for equal and 2 for greater, is what was asked
+fn holds(how: Binary, order: u8) -> bool {
+    match how {
+        Binary::Equal => order == 1,
+        Binary::NotEqual => order != 1,
+        Binary::Less => order == 0,
+        Binary::LessEqual => order != 2,
+        Binary::Greater => order == 2,
+        _ => order != 0,
+    }
+}
+
+fn is_endless(days: i64) -> bool {
+    matches!(midnight(days), Ok(i64::MIN | i64::MAX))
+}
+
+fn float_math(how: Binary, a: f64, b: f64) -> Result<Value, Error> {
+    let finite = a.is_finite() && b.is_finite();
+    match how {
+        Binary::Plus => in_range(a + b, finite, false),
+        Binary::Minus => in_range(a - b, finite, false),
+        Binary::Times => in_range(a * b, finite, a != 0.0 && b != 0.0),
+        _ if b == 0.0 && !a.is_nan() => Err(Error::new("22012", "division by zero")),
+        _ => in_range(a / b, finite, a != 0.0),
+    }
+}
+
+/// PostgreSQL refuses a result that is infinite or 0 only because it has no room for the right one.
+fn in_range(result: f64, finite: bool, not_zero: bool) -> Result<Value, Error> {
+    if finite && result.is_infinite() {
+        return Err(Error::new("22003", "value out of range: overflow"));
+    }
+    if finite && not_zero && result == 0.0 {
+        return Err(Error::new("22003", "value out of range: underflow"));
+    }
+    Ok(Value::Int(from_float(result)))
+}
+
+/// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
+fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
+    use Type::{Bool, Date, Float8, Timestamp, Timestamptz, Varchar};
+    // Without the request for a cast, a text that is too long is an error.
+    let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
+    match (value, from, to) {
+        (Value::Flag(it), _, Type::Text | Varchar(_)) => text(it.to_string().into()),
+        (Value::Text(it), Type::Text | Varchar(_), Type::Text | Varchar(_)) => text(it.clone()),
+        (_, _, Type::Text | Varchar(_)) => text(from.print(value).unwrap_or_default().into()),
+        (Value::Text(it), Type::Text | Varchar(_), _) => to.parse(check_text(it)?),
+        (Value::Flag(it), ..) => Ok(Value::Int((*it).into())),
+        (Value::Int(it), _, Bool) => Ok(Value::Flag(*it != 0)),
+        (Value::Int(it), Float8, _) => to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?)),
+        (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
+        (Value::Int(it), Date, Timestamp | Timestamptz) => Ok(Value::Int(midnight(*it)?)),
+        (Value::Int(it), _, Date) => Ok(Value::Int(day_of(*it))),
+        (Value::Int(it), ..) => to.fits(Value::Int(*it)),
+        _ => Err(internal("a value can't be cast")),
+    }
+}
+
+/// The nearest integer, and the even one if two are as near. `None` if 64 bits have no room for it.
+fn whole(number: f64) -> Option<i64> {
+    let number = number.round_ties_even();
+    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&number).then_some(number as i64)
+}
+
+/// The characters from `start` up to `end`, where the first one has the number 1
+fn cut(text: &str, start: i64, end: i64) -> Vec<u8> {
+    let start = start.max(1);
+    let count = end.saturating_sub(start).max(0);
+    text.chars().skip(start as usize - 1).take(count as usize).collect::<String>().into()
+}
+
+/// LIKE: `%` stands for any text, `_` for any character, and `\` takes the next one as it is.
+///
+/// Where a character doesn't fit, only the last `%` can still help by standing for one more. So this takes at
+/// most as many steps as the text and the pattern have characters, multiplied.
+fn is_like(text: &str, pattern: &str) -> Result<bool, Error> {
+    let (mut text, mut pattern) = (text.chars(), pattern.chars());
+    let mut last = None;
+    loop {
+        let before = text.clone();
+        let fits = match pattern.next() {
+            Some('%') => {
+                last = Some((before, pattern.clone()));
+                continue;
+            }
+            Some('_') => text.next().is_some(),
+            Some('\\') => {
+                let message = "LIKE pattern must not end with escape character";
+                let wanted = pattern.next().ok_or_else(|| Error::new("22025", message))?;
+                text.next() == Some(wanted)
+            }
+            Some(wanted) => text.next() == Some(wanted),
+            None if text.next().is_none() => return Ok(true),
+            None => false,
+        };
+        if !fits {
+            let Some((from, after)) = &mut last else { return Ok(false) };
+            if from.next().is_none() {
+                return Ok(false);
+            }
+            (text, pattern) = (from.clone(), after.clone());
+        }
+    }
+}
+
+/// A random uuid of version 4, from the system's source for secrets
+fn random_uuid() -> Result<Value, Error> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut bytes))?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    Ok(Value::Text(bytes.to_vec()))
+}

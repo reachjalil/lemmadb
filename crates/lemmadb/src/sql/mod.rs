@@ -7,17 +7,37 @@
 //! | [`ast`] | What a statement says |
 //! | `print` | A statement as SQL again |
 //! | [`types`] | SQL types, and how the engine keeps them |
+//! | `bind` | Names and types: which column is meant, and which operation of which type |
+//! | `eval` | What an expression gives for a row |
+//! | `select` | Queries: joins, groups, order, and which index helps |
+//! | `run` | Changes of rows, and what happens if another transaction is in the way |
+//! | `catalog` | What tables and indexes there are |
+//! | `compact` | A shorter log, with only what is still there |
+//! | `settings` | SET and SHOW |
 
 pub mod ast;
+mod bind;
+mod catalog;
+mod compact;
+mod eval;
 mod lex;
 pub mod parse;
 mod print;
+mod run;
+mod select;
+mod settings;
 pub mod types;
 
-use crate::store::Store;
+use crate::store::{Store, Turn};
 use crate::{Answer, Column, Error, Type, Value};
-use ast::{CreateIndex, CreateTable};
-use std::sync::Arc;
+use ast::{CreateIndex, CreateTable, Isolation, Statement};
+use bind::{Context, now};
+pub(crate) use catalog::Kept;
+use lemmadb_core::lemma_core::Outcome;
+use lemmadb_core::lemma_row::copy_value;
+use run::{Transaction, Work};
+use settings::Settings;
+use std::sync::{Arc, PoisonError};
 
 /// Where a session is, as the protocol's `ReadyForQuery` says it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,13 +50,33 @@ pub enum Status {
     Failed,
 }
 
+/// The transaction of a session. The engine's own begins with the first statement that needs one, since that
+/// is when PostgreSQL takes its snapshot too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Idle,
+    /// Statements that came together, or before a `sync`, are one transaction without a BEGIN.
+    Implicit,
+    Open,
+    Failed,
+}
+
 /// A session with its own transactions.
 pub struct Connection {
     store: Arc<Store>,
+    state: State,
+    isolation: Isolation,
+    /// When the transaction began, which is what `now()` gives
+    now: i64,
+    transaction: Option<Transaction>,
+    settings: Settings,
+    /// The settings before the transaction, which come back if it fails
+    before: Settings,
 }
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
+    statement: Statement,
     pub params: Vec<Type>,
     /// `None` if it gives no rows
     pub columns: Option<Vec<Column>>,
@@ -44,13 +84,41 @@ pub struct Prepared {
 
 /// Makes the catalog of a new database, and finishes what a crash left half done in an old one.
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
-    let _ = store;
-    todo!()
+    let mut turn = store.enter()?;
+    catalog::prepare(turn.db())?;
+    let is_left_over = compact::has_nameless(turn.db());
+    let compacted = catalog::reserved(turn.db(), catalog::SCHEMA, 0).unwrap_or(0);
+    store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = compacted as usize;
+    turn.finish()?;
+    if is_left_over {
+        compact::compact(store)?;
+    }
+    Ok(())
+}
+
+/// What a statement comes with: the values of its parameters, and where it stands among others.
+struct Call<'a> {
+    params: &'a [Type],
+    values: &'a [Value],
+    /// What a prepared statement said about its answer
+    columns: Option<&'a Option<Vec<Column>>>,
+    /// Whether it is the only one of its transaction
+    is_alone: bool,
+    /// Whether a transaction without a BEGIN ends with it
+    is_last: bool,
 }
 
 impl Connection {
     pub(crate) fn new(store: Arc<Store>) -> Connection {
-        Connection { store }
+        Connection {
+            store,
+            state: State::Idle,
+            isolation: Isolation::ReadCommitted,
+            now: 0,
+            transaction: None,
+            settings: Settings::default(),
+            before: Settings::default(),
+        }
     }
 
     /// Runs every statement in the text and gives an answer for each. Without a BEGIN, they are one
@@ -64,40 +132,319 @@ impl Connection {
     /// Like `run`, but hands out each answer as it comes, so those before an error aren't lost. The last
     /// one comes after the commit is durable.
     pub fn run_each(&mut self, sql: &str, each: &mut dyn FnMut(Answer)) -> Result<(), Error> {
-        let _ = (sql, each, &self.store);
-        todo!()
+        let result = parse::parse(sql).and_then(|statements| {
+            let count = statements.len();
+            for (at, (_, statement)) in statements.iter().enumerate() {
+                let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
+                each(self.step(statement, Call { params: &[], values: &[], columns: None, is_alone, is_last })?);
+            }
+            Ok(())
+        });
+        result.inspect_err(|_| self.fail())
     }
 
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
     pub fn prepare(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
-        let _ = (sql, params);
-        todo!()
+        self.describe(sql, params).inspect_err(|_| self.fail())
+    }
+
+    fn describe(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
+        let mut statements = parse::parse(sql)?;
+        if statements.len() > 1 {
+            return Err(Error::new("42601", "cannot insert multiple commands into a prepared statement"));
+        }
+        let Some((_, statement)) = statements.pop() else {
+            return Err(Error::new("42601", "there is no statement in the text"));
+        };
+        self.check_state(&statement)?;
+        let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
+        if let Some(columns) = settings::columns(&statement) {
+            return Ok(Prepared { statement, params, columns: Some(columns?) });
+        }
+        let store = self.store.clone();
+        let mut turn = store.enter()?;
+        // Outside of a transaction this takes one only to look things up.
+        let is_own = self.transaction.is_none();
+        let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
+        let context = Context { now: self.now, params, values: None };
+        let mut work = Work::new(&store, turn, transaction, context, false);
+        let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
+        let Work { mut turn, context, transaction, .. } = work;
+        if is_own {
+            turn.abort(transaction.xid, 0);
+        } else {
+            self.transaction = Some(transaction);
+        }
+        turn.finish()?;
+        let columns = columns?;
+        if let Some(at) = context.params.iter().position(|kind| *kind == Type::Unknown) {
+            return Err(Error::new("42P18", format!("could not determine data type of parameter ${}", at + 1)));
+        }
+        Ok(Prepared { statement, params: context.params, columns })
     }
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
     pub fn execute(&mut self, prepared: &Prepared, params: &[Value]) -> Result<Answer, Error> {
-        let _ = (prepared, params);
-        todo!()
+        let result = check_values(&prepared.params, params).and_then(|_| {
+            let is_alone = self.state == State::Idle;
+            let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
+            let call = Call { params: types, values: params, columns, is_alone, is_last: false };
+            self.step(&prepared.statement, call)
+        });
+        result.inspect_err(|_| self.fail())
     }
 
     /// Commits what `execute` started without a BEGIN, and returns once that is durable.
     pub fn sync(&mut self) -> Result<(), Error> {
-        todo!()
+        if self.state == State::Implicit { self.commit() } else { Ok(()) }
     }
 
     /// Ends the transaction as an error in a statement does, for an error that this session can't know of,
     /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
     /// only ROLLBACK is taken. Without a transaction this does nothing.
     pub fn fail(&mut self) {
-        todo!()
+        let is_open = matches!(self.state, State::Open | State::Failed);
+        self.rollback();
+        if is_open {
+            self.state = State::Failed;
+        }
     }
 
     /// Every table by its name, each with its indexes, as the statements that make them.
     pub fn tables(&mut self) -> Result<Vec<(CreateTable, Vec<CreateIndex>)>, Error> {
-        todo!()
+        let answers =
+            self.run("SELECT parent, sql FROM lemma_schema WHERE sql IS NOT NULL ORDER BY parent, kind DESC, name")?;
+        let mut tables: Vec<(CreateTable, Vec<CreateIndex>)> = Vec::new();
+        for row in 0..answers[0].rows.len() {
+            let sql = answers[0].text(row, 1).unwrap_or_default();
+            match (parse::parse(&sql)?.pop(), tables.last_mut()) {
+                (Some((_, Statement::CreateTable(table))), _) => tables.push((table, Vec::new())),
+                (Some((_, Statement::CreateIndex(index))), Some((_, indexes))) => indexes.push(index),
+                _ => {}
+            }
+        }
+        Ok(tables)
     }
 
     pub fn status(&self) -> Status {
-        todo!()
+        match self.state {
+            State::Idle | State::Implicit => Status::Idle,
+            State::Open => Status::Open,
+            State::Failed => Status::Failed,
+        }
     }
+
+    /// A setting that the client asks for as it connects. RESET goes back to this one.
+    pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
+        self.settings.set(name, Some(value))?;
+        self.settings.keep();
+        Ok(())
+    }
+
+    fn check_state(&self, statement: &Statement) -> Result<(), Error> {
+        if self.state != State::Failed || matches!(statement, Statement::Commit | Statement::Rollback) {
+            return Ok(());
+        }
+        let message = "current transaction is aborted, commands ignored until end of transaction block";
+        Err(Error::new("25P02", message))
+    }
+
+    /// Does one statement. After an error the caller ends the transaction.
+    fn step(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
+        self.check_state(statement)?;
+        let (is_alone, is_last) = (call.is_alone, call.is_last);
+        if self.state == State::Idle && !matches!(statement, Statement::Commit | Statement::Rollback) {
+            self.start();
+        }
+        let mut answer = match statement {
+            Statement::Begin(isolation) => self.begin(*isolation)?,
+            Statement::Commit | Statement::Rollback => self.end(*statement == Statement::Commit)?,
+            Statement::SetIsolation(isolation) => {
+                let notice = Error::new("25P01", "SET TRANSACTION can only be used in transaction blocks");
+                self.set_isolation(*isolation)?;
+                tagged("SET", is_alone.then_some(notice))
+            }
+            Statement::Set(name, value) => match settings::isolation(&name.text, value.as_deref())? {
+                Some(isolation) => {
+                    self.set_isolation(isolation)?;
+                    tagged("SET", None)
+                }
+                None => {
+                    self.settings.set(&name.text, value.as_deref())?;
+                    tagged(if value.is_some() { "SET" } else { "RESET" }, None)
+                }
+            },
+            Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
+            Statement::Vacuum | Statement::DropIndex(_) if !is_alone => {
+                let what = if *statement == Statement::Vacuum { "VACUUM" } else { "DROP INDEX" };
+                return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
+            }
+            Statement::Vacuum => vacuum(&self.store)?,
+            Statement::DropIndex(drop) => {
+                Answer { notices: compact::drop_index(&self.store, drop)?, ..tagged("DROP INDEX", None) }
+            }
+            // The engine has the index at once, so its name may not wait for a later commit.
+            Statement::CreateIndex(_) if is_alone => self.work(statement, Call { is_last: true, ..call })?,
+            _ => self.work(statement, call)?,
+        };
+        if is_last && self.state == State::Implicit {
+            self.commit()?;
+        }
+        self.settings.filter(&mut answer.notices);
+        Ok(answer)
+    }
+
+    // ---- Transactions
+
+    fn start(&mut self) {
+        self.state = State::Implicit;
+        self.now = now();
+        self.isolation = self.settings.isolation();
+        self.before = self.settings.clone();
+    }
+
+    fn begin(&mut self, isolation: Option<Isolation>) -> Result<Answer, Error> {
+        let twice = Error::new("25001", "there is already a transaction in progress");
+        let notice = (self.state == State::Open).then_some(twice);
+        self.state = State::Open;
+        if let Some(isolation) = isolation {
+            self.set_isolation(isolation)?;
+        }
+        Ok(tagged("BEGIN", notice))
+    }
+
+    fn set_isolation(&mut self, isolation: Isolation) -> Result<(), Error> {
+        if self.transaction.is_some() && isolation != self.isolation {
+            return Err(Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query"));
+        }
+        self.isolation = isolation;
+        Ok(())
+    }
+
+    /// COMMIT and ROLLBACK
+    fn end(&mut self, is_commit: bool) -> Result<Answer, Error> {
+        let none = Error::new("25P01", "there is no transaction in progress");
+        let notice = matches!(self.state, State::Idle | State::Implicit).then_some(none);
+        let is_commit = is_commit && self.state != State::Failed;
+        if is_commit {
+            self.commit()?;
+        } else {
+            self.rollback();
+        }
+        Ok(tagged(if is_commit { "COMMIT" } else { "ROLLBACK" }, notice))
+    }
+
+    fn commit(&mut self) -> Result<(), Error> {
+        self.state = State::Idle;
+        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let store = self.store.clone();
+        let turn = store.enter()?;
+        self.close(&store, turn, transaction)
+    }
+
+    /// Commits, and lets go of the engine once that is durable.
+    fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
+        let outcome = turn.commit(transaction.xid, transaction.written);
+        let is_due = compact::is_due(store, &turn);
+        turn.finish()?;
+        if outcome != Outcome::Done {
+            self.settings = self.before.clone();
+            let message = "a transaction can't write more than 64 MB in LemmaDB";
+            return Err(Error::new("54000", message).hint("Use several transactions."));
+        }
+        if is_due {
+            // The commit stands, whatever becomes of this. If it fails, the next commit tries again.
+            let _ = compact::compact(store);
+        }
+        Ok(())
+    }
+
+    fn rollback(&mut self) {
+        if self.state != State::Idle {
+            self.settings = self.before.clone();
+        }
+        self.state = State::Idle;
+        if let Some(transaction) = self.transaction.take()
+            && let Ok(mut turn) = self.store.enter()
+        {
+            turn.abort(transaction.xid, transaction.written);
+        }
+    }
+
+    /// Runs a statement in the engine. It has the engine from here to the end, except while it waits, and
+    /// nothing is said before all that it rests on is durable, not even an error.
+    fn work(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
+        let store = self.store.clone();
+        let mut turn = store.enter()?;
+        let repeatable = self.isolation == Isolation::RepeatableRead;
+        let transaction = match self.transaction.take() {
+            Some(transaction) => transaction,
+            None => Transaction::new(turn.begin(repeatable), repeatable),
+        };
+        let values = Some(call.values.iter().map(copy_value).collect());
+        let context = Context { now: self.now, params: call.params.to_vec(), values };
+        let mut work = Work::new(&store, turn, transaction, context, call.is_alone);
+        let answer = work.bind(statement).and_then(|ready| {
+            if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
+                return Err(Error::new("0A000", "cached plan must not change result type"));
+            }
+            work.run(&ready)
+        });
+        let Work { mut turn, transaction, .. } = work;
+        if answer.is_err() {
+            turn.abort(transaction.xid, transaction.written);
+            turn.finish()?;
+        } else if call.is_last && self.state == State::Implicit {
+            self.state = State::Idle;
+            self.close(&store, turn, transaction)?;
+        } else {
+            self.transaction = Some(transaction);
+            turn.finish()?;
+        }
+        answer
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.rollback();
+    }
+}
+
+/// An answer that is only a tag, and perhaps a notice
+fn tagged(tag: &str, notice: Option<Error>) -> Answer {
+    Answer { tag: tag.to_string(), columns: None, rows: Vec::new(), notices: notice.into_iter().collect() }
+}
+
+fn vacuum(store: &Store) -> Result<Answer, Error> {
+    if compact::compact(store)? {
+        return Ok(tagged("VACUUM", None));
+    }
+    let mut turn = store.enter()?;
+    turn.vacuum();
+    turn.finish()?;
+    let notice = Error::new("00000", "the log stays as long as it is, since other transactions are open");
+    Ok(tagged("VACUUM", Some(notice)))
+}
+
+/// A caller of the library can pass any value, so this sees to it that each is one of its type.
+fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
+    if types.len() != values.len() {
+        let counts = format!("{} parameters were given, but the statement has {}", values.len(), types.len());
+        return Err(Error::new("08P01", counts));
+    }
+    for (at, (kind, value)) in types.iter().zip(values).enumerate() {
+        let is_right = match value {
+            Value::Null => true,
+            Value::Flag(_) => *kind == Type::Bool,
+            Value::Text(bytes) if matches!(kind, Type::Text | Type::Varchar(_)) => types::check_text(bytes).is_ok(),
+            Value::Text(_) => matches!(kind, Type::Bytea | Type::Uuid),
+            Value::Int(_) => !matches!(kind, Type::Bool | Type::Text | Type::Varchar(_) | Type::Bytea | Type::Uuid),
+        };
+        if !is_right {
+            return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, kind.name())));
+        }
+        kind.fits(copy_value(value))?;
+    }
+    Ok(())
 }

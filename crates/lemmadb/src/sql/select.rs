@@ -1,0 +1,925 @@
+//! Queries: which table is read in which way, and what becomes of the rows.
+//!
+//! The engine has an operation for most steps, and its choice of an index can't change an answer. What it
+//! can't say, such as `a + b > 3`, is worked out here. Every step works on whole lists of rows in memory.
+
+use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Order, Select};
+use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label};
+use super::catalog::{Index, Table};
+use super::eval::{Exp, Op, is_null, is_true};
+use super::run::{Row, Work};
+use super::types::{Type, to_float};
+use crate::{Column, Error, Value};
+use lemmadb_core::lemma_core::plan;
+use lemmadb_core::lemma_exec::{Pred, count_sum, join_eq, min_max, sort_by, top_k};
+use lemmadb_core::lemma_row::{copy_row, encode_row};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
+use std::mem;
+use std::sync::Arc;
+
+/// All rows are kept in memory, so a query that makes more than this many at once is refused.
+const MOST_ROWS: usize = 10_000_000;
+
+/// Up to this many rows on the left, a join looks each of them up in an index.
+const LOOKUPS: usize = 1000;
+
+/// A query whose names and types are settled.
+pub struct Query<'q> {
+    select: &'q Select,
+    pub columns: Vec<Column>,
+    sources: Vec<Source>,
+    inputs: Vec<Input>,
+    conditions: Vec<Condition<'q>>,
+    /// The keys of GROUP BY and the aggregates, if there is any of the two
+    groups: Option<(Vec<Exp>, Vec<Aggregate>)>,
+    having: Option<Exp>,
+    /// The columns of the answer, and behind them what only ORDER BY needs
+    items: Vec<Exp>,
+    /// Which items decide the order, the first one first, and whether each is descending
+    order: Vec<(usize, bool)>,
+    limit: Option<Exp>,
+    offset: Option<Exp>,
+}
+
+struct Input {
+    from: Reads,
+    /// Whether it is the right side of a LEFT JOIN
+    is_left: bool,
+}
+
+enum Reads {
+    Table(Arc<Table>),
+    /// `generate_series` with its arguments
+    Series(Vec<Exp>),
+}
+
+/// One of the conditions that AND puts together.
+pub struct Condition<'q> {
+    exp: Exp,
+    text: &'q Expr,
+    /// The last source that it needs. It is tested as soon as that one is read.
+    level: usize,
+    /// Whether it says what matches in a LEFT JOIN, and doesn't take rows away
+    is_match: bool,
+}
+
+/// The parts of a condition that all have to be true
+fn parts(expr: &Expr) -> Vec<&Expr> {
+    match &expr.node {
+        Node::Binary(Binary::And, left, right) => [parts(left), parts(right)].concat(),
+        _ => vec![expr],
+    }
+}
+
+/// The conditions in WHERE or ON
+pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result<Vec<Condition<'q>>, Error> {
+    let all = parts(expr);
+    let what = if all.len() > 1 { "AND" } else { what };
+    let mut found = Vec::new();
+    for text in all {
+        let exp = binder.condition(text, what)?;
+        let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
+        let level = binder.sources.iter().rposition(needs).unwrap_or(0);
+        found.push(Condition { exp, text, level, is_match: false });
+    }
+    Ok(found)
+}
+
+pub fn passes(conditions: &[&Condition], row: &[Value]) -> Result<bool, Error> {
+    for condition in conditions {
+        if !is_true(&condition.exp.eval(row)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether an expression uses only the columns before this one
+fn is_before(exp: &Exp, first: usize) -> bool {
+    !exp.has(&|part| matches!(part, Exp::Column(at) if *at >= first))
+}
+
+// ---- Names and types
+
+/// The query, and what each column of its rows is for an INSERT that takes them
+pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
+    let (mut sources, mut inputs, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, join) in select.from.iter().enumerate() {
+        let (source, input) = open(work, join, &sources)?;
+        if sources.iter().any(|other: &Source| other.name == source.name) {
+            return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
+        }
+        sources.push(source);
+        inputs.push(input);
+        if let Some(on) = &join.on {
+            let mut binder = Binder::new(&sources, &mut work.context, "JOIN conditions");
+            let mut found = conditions(&mut binder, on, "JOIN/ON")?;
+            if join.kind == JoinKind::Left {
+                found.iter_mut().for_each(|condition| (condition.level, condition.is_match) = (at, true));
+            }
+            all.extend(found);
+        }
+    }
+    let mut binder = Binder::new(&sources, &mut work.context, "");
+    let mut outputs = outputs(&mut binder, &select.items, is_inserted)?;
+    if let Some(filter) = &select.filter {
+        binder.place = "WHERE";
+        all.extend(conditions(&mut binder, filter, "WHERE")?);
+        binder.place = "";
+    }
+    let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
+    let columns: Vec<Column> = outputs.iter().map(|(name, it)| column(name, it.kind)).collect();
+    let values = outputs.iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    let order = order(&mut binder, &select.order, &mut outputs, select.distinct)?;
+    binder.place = "GROUP BY";
+    let mut keys = keys(&mut binder, &select.group, &outputs[..columns.len()])?;
+    let mut counts = [None, None];
+    for (count, expr, what) in [(0, &select.limit, "LIMIT"), (1, &select.offset, "OFFSET")] {
+        binder.place = what;
+        counts[count] = expr.as_ref().map(|expr| binder.count(expr, what)).transpose()?;
+    }
+    let mut query = Query {
+        select,
+        columns,
+        items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
+        conditions: all,
+        groups: None,
+        having,
+        order,
+        limit: counts[0].take(),
+        offset: counts[1].take(),
+        sources: Vec::new(),
+        inputs,
+    };
+    let (aggregates, places) = (binder.aggregates, binder.places);
+    if !keys.is_empty() || !aggregates.is_empty() || query.having.is_some() {
+        add_dependent(&query.inputs, &sources, &mut keys);
+        for exp in query.items.iter_mut().chain(&mut query.having) {
+            *exp = over_groups(exp, &keys, &sources, &places)?;
+        }
+        query.groups = Some((keys, aggregates));
+    }
+    query.sources = sources;
+    Ok((query, values))
+}
+
+fn column(name: &str, kind: Type) -> Column {
+    Column { name: name.to_string(), kind }
+}
+
+/// Looks up what an entry of FROM reads, and gives it its place behind the ones before it.
+fn open(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, Input), Error> {
+    let first = before.last().map_or(0, |last| last.first + last.columns.len());
+    let (name, from, columns) = match &join.source.from {
+        From::Table(name) => {
+            let table = work.table(name)?;
+            let columns = columns_of(&table);
+            (name, Reads::Table(table), columns)
+        }
+        From::Call(name, args) => {
+            let mut binder = Binder::new(before, &mut work.context, "functions in FROM");
+            let args = args.iter().map(|arg| binder.expr(arg)).collect::<Result<Vec<Typed>, _>>()?;
+            if args.iter().any(|arg| !arg.exp.is_fixed() && !matches!(arg.exp, Exp::Param(_))) {
+                return Err(Error::unsupported("a function in FROM that reads another table").at(name.at));
+            }
+            let (args, (_, _, kind, _)) = binder.choose(SERIES, &name.text, args, name.at)?;
+            let label = join.source.alias.as_ref().unwrap_or(name);
+            (name, Reads::Series(args), vec![column(&label.text, kind)])
+        }
+    };
+    let alias = join.source.alias.as_ref();
+    let source =
+        Source { name: alias.unwrap_or(name).text.clone(), hidden: alias.map(|_| name.text.clone()), columns, first };
+    Ok((source, Input { from, is_left: join.kind == JoinKind::Left }))
+}
+
+pub fn columns_of(table: &Table) -> Vec<Column> {
+    table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
+}
+
+/// The entries of a select list or of RETURNING, each with its name
+pub fn outputs(binder: &mut Binder, items: &[Item], is_inserted: bool) -> Result<Vec<(String, Typed)>, Error> {
+    let mut all = Vec::new();
+    for item in items {
+        match item {
+            Item::Expr(expr, name) => {
+                let mut it = binder.expr(expr)?;
+                // INSERT gives a literal the type of its column, and otherwise it is a text.
+                if !is_inserted {
+                    it = binder.settled(it)?;
+                }
+                all.push((name.as_ref().map_or(label(expr), |name| &name.text).to_string(), it));
+            }
+            Item::All(star) if binder.sources.is_empty() => {
+                return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
+            }
+            Item::All(star) => binder.sources.iter().for_each(|source| all.extend(all_of(source, star.at))),
+            Item::AllOf(name) => match binder.sources.iter().find(|source| source.name == name.text) {
+                Some(source) => all.extend(all_of(source, name.at)),
+                None => return Err(binder.no_column(Some(name), name).at(name.at)),
+            },
+        }
+    }
+    Ok(all)
+}
+
+/// All columns of a source, for a `*` at this place
+fn all_of(source: &Source, at: usize) -> impl Iterator<Item = (String, Typed)> {
+    let place = move |(column, it): (usize, &Column)| {
+        let exp = Exp::Column(source.first + column);
+        (it.name.clone(), Typed { exp, kind: it.kind, at, is_decimal: false })
+    };
+    source.columns.iter().enumerate().map(place)
+}
+
+/// The item that an entry of ORDER BY or GROUP BY means by a number or by a name, if it means one so
+fn item_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result<Option<usize>, Error> {
+    match &expr.node {
+        Node::Int(number) => match usize::try_from(*number) {
+            Ok(place @ 1..) if place <= outputs.len() => Ok(Some(place - 1)),
+            _ => {
+                let message = format!("{clause} position {number} is not in select list");
+                Err(Error::new("42P10", message).at(expr.at))
+            }
+        },
+        Node::Text(_) | Node::Decimal(_) | Node::Null | Node::Bool(_) => {
+            Err(Error::new("42601", format!("non-integer constant in {clause}")).at(expr.at))
+        }
+        Node::Column(None, name) => {
+            let mut found = (0..outputs.len()).filter(|place| outputs[*place].0 == name.text);
+            let first = found.next();
+            if first.is_some_and(|first| found.any(|other| outputs[other].1.exp != outputs[first].1.exp)) {
+                return Err(Error::new("42702", format!("{clause} \"{}\" is ambiguous", name.text)).at(expr.at));
+            }
+            Ok(first)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Which items decide the order. An expression that isn't an item becomes one that the answer doesn't show.
+fn order(
+    binder: &mut Binder,
+    order: &[Order],
+    outputs: &mut Vec<(String, Typed)>,
+    distinct: bool,
+) -> Result<Vec<(usize, bool)>, Error> {
+    let shown = outputs.len();
+    let mut keys = Vec::new();
+    for entry in order {
+        let place = match item_named(&outputs[..shown], &entry.expr, "ORDER BY")? {
+            Some(place) => place,
+            None => {
+                let it = binder.value(&entry.expr)?;
+                let known = outputs[..shown].iter().position(|(_, other)| other.exp == it.exp);
+                if known.is_none() && distinct {
+                    let message = "for SELECT DISTINCT, ORDER BY expressions must appear in select list";
+                    return Err(Error::new("42P10", message).at(entry.expr.at));
+                }
+                known.unwrap_or_else(|| {
+                    outputs.push((String::new(), it));
+                    outputs.len() - 1
+                })
+            }
+        };
+        // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
+        if let Some(first) = entry.nulls_first.filter(|first| *first != entry.descending) {
+            let it = outputs[place].1.clone();
+            let is_null = Exp::Call(Op::IsNull, vec![it.exp.clone()]);
+            outputs.push((String::new(), Typed { exp: is_null, kind: Type::Bool, ..it }));
+            keys.push((outputs.len() - 1, first));
+        }
+        keys.push((place, entry.descending));
+    }
+    Ok(keys)
+}
+
+/// The keys of GROUP BY. A name means a column of a table first, and then an item.
+fn keys(binder: &mut Binder, group: &[Expr], outputs: &[(String, Typed)]) -> Result<Vec<Exp>, Error> {
+    let mut keys: Vec<Exp> = Vec::new();
+    for expr in group {
+        let is_column = |name: &Name| binder.sources.iter().any(|it| it.columns.iter().any(|at| at.name == name.text));
+        let place = match &expr.node {
+            Node::Column(None, name) if is_column(name) => None,
+            _ => item_named(outputs, expr, "GROUP BY")?,
+        };
+        let key = match place {
+            Some(place) => outputs[place].1.exp.clone(),
+            None => binder.value(expr)?.exp,
+        };
+        if key.has(&|part| matches!(part, Exp::Aggregate(_))) {
+            return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(expr.at));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+/// A primary key among the keys decides about the other columns of its table, so these can be used too.
+fn add_dependent(inputs: &[Input], sources: &[Source], keys: &mut Vec<Exp>) {
+    for (input, source) in inputs.iter().zip(sources) {
+        let Reads::Table(table) = &input.from else { continue };
+        let place = |column: &usize| Exp::Column(source.first + column);
+        if !table.key().is_empty() && table.key().iter().all(|column| keys.contains(&place(column))) {
+            let others: Vec<Exp> = (0..table.columns.len()).map(|column| place(&column)).collect();
+            keys.extend(others.into_iter().filter(|other| !keys.contains(other)).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// The same expression over the rows that grouping gives, which have the keys first and then the aggregates
+fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, usize)]) -> Result<Exp, Error> {
+    let mut alone = None;
+    let over = exp.replace(&mut |part| match part {
+        _ if keys.contains(part) => keys.iter().position(|key| key == part).map(Exp::Column),
+        Exp::Aggregate(at) => Some(Exp::Column(keys.len() + at)),
+        Exp::Column(at) => {
+            alone.get_or_insert(*at);
+            None
+        }
+        _ => None,
+    });
+    let Some(at) = alone else { return Ok(over) };
+    let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| &source.name);
+    let name = sources.iter().flat_map(|source| &source.columns).nth(at).map_or("", |column| &column.name);
+    let text = "must appear in the GROUP BY clause or be used in an aggregate function";
+    let error = Error::new("42803", format!("column \"{source}.{name}\" {text}"));
+    let place = places.iter().find(|(column, _)| *column == at);
+    Err(place.map_or(error.clone(), |(_, place)| error.at(*place)))
+}
+
+// ---- Reading
+
+/// The condition in the engine's words, if it has them
+fn pred(exp: &Exp) -> Option<Pred> {
+    let compare = |column: &usize, how: u8, value: &Exp| {
+        let value = Some(value).filter(|value| value.is_fixed())?.eval(&[]).ok()?;
+        Some(Pred::Compare(*column, how, value))
+    };
+    let Exp::Call(op, args) = exp else {
+        return if let Exp::Column(column) = exp { compare(column, 0, &Exp::value(Value::Flag(true))) } else { None };
+    };
+    match (op, &args[..]) {
+        (Op::And | Op::Or, _) => all_preds(args.iter().map(pred).collect::<Option<_>>()?, *op == Op::And),
+        (Op::Not, [inner]) => Some(Pred::Not(Box::new(pred(inner)?))),
+        (Op::IsNull, [Exp::Column(column)]) => Some(Pred::IsNull(*column)),
+        (Op::Compare(how), [Exp::Column(column), value]) => compare(column, number(*how), value),
+        (Op::Compare(how), [value, Exp::Column(column)]) => {
+            let turned = match how {
+                Binary::Less => Binary::Greater,
+                Binary::LessEqual => Binary::GreaterEqual,
+                Binary::Greater => Binary::Less,
+                Binary::GreaterEqual => Binary::LessEqual,
+                same => *same,
+            };
+            compare(column, number(turned), value)
+        }
+        (Op::In, [Exp::Column(column), values @ ..]) => {
+            all_preds(values.iter().map(|value| compare(column, 0, value)).collect::<Option<_>>()?, false)
+        }
+        _ => None,
+    }
+}
+
+/// The engine's number of a comparison
+fn number(how: Binary) -> u8 {
+    match how {
+        Binary::Equal => 0,
+        Binary::NotEqual => 1,
+        Binary::Less => 2,
+        Binary::LessEqual => 3,
+        Binary::Greater => 4,
+        _ => 5,
+    }
+}
+
+/// Puts conditions together as a tree that is no deeper than it has to be.
+fn all_preds(mut all: Vec<Pred>, and: bool) -> Option<Pred> {
+    if all.len() < 2 {
+        return all.pop();
+    }
+    let right = all_preds(all.split_off(all.len() / 2), and)?;
+    let left = all_preds(all, and)?;
+    let both = if and { Pred::And } else { Pred::Or };
+    Some(both(Box::new(left), Box::new(right)))
+}
+
+/// The index whose columns all have to equal something that is known from the columns before `first`, and
+/// those values. A unique one is best, and then the one with the most columns.
+fn index_for<'t>(table: &'t Table, conditions: &[&Condition], first: usize) -> Option<(&'t Index, Vec<Exp>)> {
+    let value_of = |column: usize| {
+        conditions.iter().find_map(|condition| match &condition.exp {
+            Exp::Call(Op::Compare(Binary::Equal), args) => match &args[..] {
+                [Exp::Column(at), value] if *at == column && is_before(value, first) => Some(value.clone()),
+                [value, Exp::Column(at)] if *at == column && is_before(value, first) => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    let fits = |index: &'t Index| {
+        let key = index.columns.iter().map(|column| value_of(first + column)).collect::<Option<Vec<_>>>()?;
+        Some((index, key))
+    };
+    table.indexes.iter().filter_map(fits).max_by_key(|(index, _)| (index.unique, index.columns.len()))
+}
+
+/// `(a = 1)`, or `((a = 1) AND (b = 2))`
+fn text_of(conditions: &[&Condition]) -> String {
+    let all: Vec<String> = conditions.iter().map(|condition| format!("({})", condition.text)).collect();
+    if all.len() > 1 { format!("({})", all.join(" AND ")) } else { all.concat() }
+}
+
+/// A line of EXPLAIN about conditions, if there are any
+fn line(what: &str, conditions: &[&Condition]) -> Vec<String> {
+    if conditions.is_empty() { Vec::new() } else { vec![format!("  {what}: {}", text_of(conditions))] }
+}
+
+/// What EXPLAIN says about reading a table, with the conditions that the index sees to and the others
+fn scan_lines(
+    table: &Table,
+    name: &str,
+    index: Option<&Index>,
+    key: &[&Condition],
+    rest: &[&Condition],
+) -> Vec<String> {
+    let label = if name == table.name { name.to_string() } else { format!("{} {name}", table.name) };
+    let mut lines = vec![match index {
+        Some(index) => format!("Index Scan using {} on {label}", index.name),
+        None => format!("Seq Scan on {label}"),
+    }];
+    lines.extend(line("Index Cond", key));
+    lines.extend(line("Filter", rest));
+    lines
+}
+
+fn list<T: Display>(all: &[T]) -> String {
+    all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether the index already sees to this condition
+fn is_in_key(condition: &Condition, index: &Index, first: usize, before: usize) -> bool {
+    matches!(&condition.exp, Exp::Call(Op::Compare(Binary::Equal), args) if match &args[..] {
+        [Exp::Column(at), value] | [value, Exp::Column(at)] => {
+            *at >= first && index.columns.contains(&(at - first)) && is_before(value, before)
+        }
+        _ => false,
+    })
+}
+
+fn too_many() -> Error {
+    Error::new("54000", format!("a query can't make more than {MOST_ROWS} rows at once in LemmaDB"))
+}
+
+impl Work<'_> {
+    /// The rows of one table that meet conditions about it alone, through an index if one fits.
+    pub fn fetch(
+        &mut self,
+        table: &Table,
+        name: &str,
+        conditions: &[&Condition],
+        first: usize,
+    ) -> Result<Vec<(u64, Row)>, Error> {
+        let xid = self.transaction.xid;
+        let index = index_for(table, conditions, first).filter(|(_, key)| key.iter().all(Exp::is_fixed));
+        let rows = match &index {
+            Some((index, key)) => {
+                let key = key.iter().map(|exp| exp.eval(&[])).collect::<Result<Vec<_>, _>>()?;
+                self.turn.db().index_scan(xid, table.number, index.number, &key)
+            }
+            None => self.turn.db().scan(xid, table.number),
+        };
+        self.step(|| {
+            let is_key = |it: &&&Condition| index.as_ref().is_some_and(|(at, _)| is_in_key(it, at, first, 0));
+            let (key, rest): (Vec<_>, Vec<_>) = conditions.iter().partition(is_key);
+            scan_lines(table, name, index.as_ref().map(|(index, _)| *index), &key, &rest)
+        });
+        let mut kept = rows.unwrap_or_default();
+        if !conditions.is_empty() {
+            let alone: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+            kept = kept_rows(kept, &alone)?;
+        }
+        Ok(kept)
+    }
+
+    /// The rows of a query, before anything is grouped
+    fn rows_of(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+        if query.inputs.is_empty() {
+            self.step(|| vec!["Result".to_string()]);
+            let all: Vec<&Condition> = query.conditions.iter().collect();
+            return Ok(if passes(&all, &[])? { vec![Vec::new()] } else { Vec::new() });
+        }
+        let mut rows = Vec::new();
+        for at in 0..query.inputs.len() {
+            rows = self.join(query, at, rows)?;
+        }
+        Ok(rows)
+    }
+
+    /// Reads one source by itself.
+    fn read(&mut self, query: &Query, at: usize, conditions: &[&Condition]) -> Result<Vec<Row>, Error> {
+        let source = &query.sources[at];
+        match &query.inputs[at].from {
+            Reads::Table(table) => {
+                let rows = self.fetch(table, &source.name, conditions, source.first)?;
+                Ok(rows.into_iter().map(|(_, row)| row).collect())
+            }
+            Reads::Series(args) => {
+                let name = if source.hidden.is_some() { format!(" {}", source.name) } else { String::new() };
+                self.step(|| {
+                    let mut lines = vec![format!("Function Scan on generate_series{name}")];
+                    lines.extend(line("Filter", conditions));
+                    lines
+                });
+                let alone: Vec<Exp> = conditions.iter().map(|it| shifted(&it.exp, source.first)).collect();
+                let rows = series(args)?.into_iter().map(|number| (0, vec![Value::Int(number)])).collect();
+                Ok(kept_rows(rows, &alone)?.into_iter().map(|(_, row)| row).collect())
+            }
+        }
+    }
+
+    /// Joins the rows so far with the next source.
+    fn join(&mut self, query: &Query, at: usize, left: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let (input, source) = (&query.inputs[at], &query.sources[at]);
+        let first = source.first;
+        let here = query.conditions.iter().filter(|condition| condition.level == at);
+        let (tests, after): (Vec<_>, Vec<_>) = here.partition(|it| it.is_match || !input.is_left);
+        let is_alone = |exp: &Exp| !exp.has(&|part| matches!(part, Exp::Column(column) if *column < first));
+        let (alone, both): (Vec<&Condition>, Vec<&Condition>) = tests.iter().partition(|it| is_alone(&it.exp));
+        if at == 0 {
+            return self.read(query, at, &alone);
+        }
+        let plan = self.plan.as_mut().map(mem::take);
+        let mut way = self.way(query, at, &left, &tests, &alone, &both)?;
+        let mut rows = Vec::new();
+        for (number, mut row) in left.into_iter().enumerate() {
+            let mut is_found = false;
+            for other in way.matches(self, number, &row)? {
+                let mut joined = copy_row(&row);
+                joined.extend(other);
+                if passes(if way.is_lookup() { &tests } else { &both }, &joined)? {
+                    is_found = true;
+                    if passes(&after, &joined)? {
+                        rows.push(joined);
+                    }
+                }
+            }
+            if input.is_left && !is_found {
+                row.extend(source.columns.iter().map(|_| Value::Null));
+                if passes(&after, &row)? {
+                    rows.push(row);
+                }
+            }
+            if rows.len() > MOST_ROWS {
+                return Err(too_many());
+            }
+        }
+        if let Some(left) = plan {
+            self.join_step(left, &way, input.is_left, &both, &after);
+        }
+        Ok(rows)
+    }
+
+    /// Chooses how to find the rows that match one on the left.
+    fn way<'t>(
+        &mut self,
+        query: &'t Query,
+        at: usize,
+        left: &[Row],
+        tests: &[&Condition],
+        alone: &[&Condition],
+        both: &[&Condition],
+    ) -> Result<Way<'t>, Error> {
+        let first = query.sources[at].first;
+        if let Reads::Table(table) = &query.inputs[at].from
+            && left.len() <= LOOKUPS
+            && let Some((index, key)) = index_for(table, tests, first)
+            && !key.iter().all(Exp::is_fixed)
+        {
+            self.step(|| {
+                let (key, rest): (Vec<_>, Vec<_>) = tests.iter().partition(|it| is_in_key(it, index, first, first));
+                scan_lines(table, &query.sources[at].name, Some(index), &key, &rest)
+            });
+            return Ok(Way::Lookup(table, index, key));
+        }
+        let right = self.read(query, at, alone)?;
+        let equal = both.iter().find_map(|condition| match &condition.exp {
+            Exp::Call(Op::Compare(Binary::Equal), args) => match &args[..] {
+                [Exp::Column(at), value] | [value, Exp::Column(at)] if *at >= first && is_before(value, first) => {
+                    Some((at - first, value, condition))
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some((column, value, condition)) = equal else { return Ok(Way::All(right)) };
+        // The rows on the left stay where they are, and only their numbers and values take part.
+        let mut probe = Vec::new();
+        for (number, row) in left.iter().enumerate() {
+            probe.push(vec![Value::Int(number as i64), value.eval(row)?]);
+        }
+        let mut found: Vec<Vec<Row>> = left.iter().map(|_| Vec::new()).collect();
+        for mut pair in join_eq(&probe, &right, 1, column) {
+            let row = pair.split_off(2);
+            if let Value::Int(number) = pair[0] {
+                found[number as usize].push(row);
+            }
+        }
+        Ok(Way::Equal(found, condition.text.to_string()))
+    }
+
+    /// Puts the step for a join on top of what EXPLAIN has for its two sides.
+    fn join_step(&mut self, left: Vec<String>, way: &Way, is_left: bool, both: &[&Condition], after: &[&Condition]) {
+        let right = self.plan.take().unwrap_or_default();
+        let kind = if is_left { " Left Join" } else { "" };
+        let mut lines = match way {
+            Way::Equal(_, text) if is_left => vec![format!("Merge Left Join"), format!("  Merge Cond: ({text})")],
+            Way::Equal(_, text) => vec!["Merge Join".to_string(), format!("  Merge Cond: ({text})")],
+            _ => vec![format!("Nested Loop{kind}")],
+        };
+        if let Way::Equal(_, text) = way {
+            let rest: Vec<&Condition> = both.iter().copied().filter(|it| it.text.to_string() != *text).collect();
+            lines.extend(line("Join Filter", &rest));
+        } else if !way.is_lookup() {
+            lines.extend(line("Join Filter", both));
+        }
+        lines.extend(line("Filter", after));
+        lines.extend(under(left));
+        lines.extend(under(right));
+        self.plan = Some(lines);
+    }
+}
+
+/// How a join finds the rows that match one on the left.
+enum Way<'t> {
+    /// An index has them, for the key that these expressions give.
+    Lookup(&'t Table, &'t Index, Vec<Exp>),
+    /// The engine has joined by one condition, whose text this is. The list has the matches of each row.
+    Equal(Vec<Vec<Row>>, String),
+    /// Any row could match.
+    All(Vec<Row>),
+}
+
+impl Way<'_> {
+    fn is_lookup(&self) -> bool {
+        matches!(self, Way::Lookup(..))
+    }
+
+    fn matches(&mut self, work: &mut Work, number: usize, row: &Row) -> Result<Vec<Row>, Error> {
+        Ok(match self {
+            Way::Lookup(table, index, key) => {
+                let key = key.iter().map(|exp| exp.eval(row)).collect::<Result<Vec<_>, _>>()?;
+                let xid = work.transaction.xid;
+                let rows = work.turn.db().index_scan(xid, table.number, index.number, &key);
+                rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect()
+            }
+            Way::Equal(found, _) => mem::take(&mut found[number]),
+            Way::All(rows) => rows.iter().map(|row| copy_row(row)).collect(),
+        })
+    }
+}
+
+/// The same expression for rows that begin with this column
+fn shifted(exp: &Exp, first: usize) -> Exp {
+    exp.replace(&mut |part| if let Exp::Column(at) = part { Some(Exp::Column(at - first)) } else { None })
+}
+
+fn kept_rows(rows: Vec<(u64, Row)>, conditions: &[Exp]) -> Result<Vec<(u64, Row)>, Error> {
+    let mut kept = Vec::new();
+    'rows: for (id, row) in rows {
+        for condition in conditions {
+            if !is_true(&condition.eval(&row)?) {
+                continue 'rows;
+            }
+        }
+        kept.push((id, row));
+    }
+    Ok(kept)
+}
+
+/// What `generate_series` gives. Nothing if an argument is NULL
+fn series(args: &[Exp]) -> Result<Vec<i64>, Error> {
+    let mut numbers = Vec::new();
+    for arg in args {
+        match arg.eval(&[])? {
+            Value::Int(number) => numbers.push(number),
+            _ => return Ok(Vec::new()),
+        }
+    }
+    let (start, stop, step) = (numbers[0], numbers[1], numbers.get(2).copied().unwrap_or(1));
+    if step == 0 {
+        return Err(Error::new("22023", "step size cannot equal zero"));
+    }
+    let count = (i128::from(stop) - i128::from(start)) / i128::from(step) + 1;
+    if (stop < start) == (step > 0) && start != stop {
+        return Ok(Vec::new());
+    }
+    if count > MOST_ROWS as i128 {
+        return Err(too_many());
+    }
+    Ok((0..count as i64).map(|at| start + at * step).collect())
+}
+
+/// The lines of a step that is a part of another one, as EXPLAIN shows it
+pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| if at == 0 { format!("  ->  {line}") } else { format!("      {line}") })
+}
+
+// ---- Grouping, order and limits
+
+/// The values of an aggregate for one group, whose rows have its arguments from this column on
+fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Error> {
+    if aggregate.distinct {
+        let mut seen = HashSet::new();
+        let new = |row: &&Row| encode_row(&row[first..first + 1]).is_some_and(|value| seen.insert(value));
+        let rows: Vec<Row> = rows.iter().filter(new).map(|row| copy_row(&row[first..])).collect();
+        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &rows, 0);
+    }
+    let known = || rows.iter().filter(|row| !is_null(&row[first]));
+    Ok(match aggregate.what {
+        Total::Rows => Value::Int(rows.len() as i64),
+        Total::Count => Value::Int(count_sum(rows, first).0 as i64),
+        Total::Least => min_max(rows, first).0,
+        Total::Greatest => min_max(rows, first).1,
+        Total::Sum(Type::Float8) | Total::Average => {
+            let numbers: Vec<f64> = known().filter_map(|row| as_float(&row[first])).collect();
+            // The first number begins the sum, so that -0 stays what it is.
+            let Some(sum) = numbers.iter().copied().reduce(|sum, next| sum + next) else { return Ok(Value::Null) };
+            if sum.is_infinite() && numbers.iter().all(|number| number.is_finite()) {
+                return Err(Error::new("22003", "value out of range: overflow"));
+            }
+            float(if aggregate.what == Total::Average { sum / numbers.len() as f64 } else { sum })
+        }
+        Total::Sum(kind) => match count_sum(rows, first) {
+            (_, _, true) => return Err(kind.out_of_range()),
+            (_, sum, _) => sum.map_or(Value::Null, Value::Int),
+        },
+        Total::Join => {
+            let mut text: Option<Vec<u8>> = None;
+            for row in known() {
+                if let (Value::Text(next), between) = (&row[first], &row[first + 1]) {
+                    match (&mut text, between) {
+                        (None, _) => text = Some(next.clone()),
+                        (Some(text), Value::Text(between)) => text.extend([between, &next[..]].concat()),
+                        (Some(text), _) => text.extend(next),
+                    }
+                }
+            }
+            text.map_or(Value::Null, Value::Text)
+        }
+    })
+}
+
+fn as_float(value: &Value) -> Option<f64> {
+    if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
+}
+
+/// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
+fn group(rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
+    let mut places = HashMap::new();
+    let mut groups: Vec<(Row, Vec<Row>)> = Vec::new();
+    // Without GROUP BY there is one group, also if there are no rows.
+    if keys.is_empty() {
+        groups.push((Vec::new(), Vec::new()));
+        places.insert(encode_row(&[]), 0);
+    }
+    for row in rows {
+        let key = keys.iter().map(|key| key.eval(&row)).collect::<Result<Row, _>>()?;
+        let place = *places.entry(encode_row(&key)).or_insert(groups.len());
+        if place == groups.len() {
+            groups.push((key, Vec::new()));
+        }
+        let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
+        groups[place].1.push(args.map(|arg| arg.eval(&row)).collect::<Result<_, _>>()?);
+    }
+    let mut out = Vec::new();
+    for (mut row, members) in groups {
+        let mut first = 0;
+        for aggregate in aggregates {
+            row.push(total(aggregate, &members, first)?);
+            first += aggregate.args.len();
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// A number of rows, or `None` for all of them
+fn count(exp: &Option<Exp>, code: &'static str, what: &str) -> Result<Option<usize>, Error> {
+    match exp.as_ref().map(|exp| exp.eval(&[])).transpose()? {
+        Some(Value::Int(number)) if number < 0 => Err(Error::new(code, format!("{what} must not be negative"))),
+        Some(Value::Int(number)) => Ok(Some(number as usize)),
+        _ => Ok(None),
+    }
+}
+
+impl Work<'_> {
+    /// Runs a query, and gives the rows of its answer.
+    pub fn query(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+        let offset = count(&query.offset, "2201X", "OFFSET")?.unwrap_or(0);
+        let limit = count(&query.limit, "2201W", "LIMIT")?;
+        let end = limit.map_or(usize::MAX, |limit| limit.saturating_add(offset));
+        let mut rows = match self.by_plan(query, end) {
+            Some(rows) => project(rows, &query.items)?,
+            None => self.by_steps(query, end)?,
+        };
+        if limit.is_some() || offset > 0 {
+            self.step(|| vec!["Limit".to_string()]);
+            rows.truncate(end);
+            rows.drain(..offset.min(rows.len()));
+        }
+        rows.iter_mut().for_each(|row| row.truncate(query.columns.len()));
+        Ok(rows)
+    }
+
+    /// The first rows of one table in the order of one column, which the engine finds by itself.
+    fn by_plan(&mut self, query: &Query, end: usize) -> Option<Vec<Row>> {
+        let ([Input { from: Reads::Table(table), .. }], [(item, descending)]) = (&query.inputs[..], &query.order[..])
+        else {
+            return None;
+        };
+        let Exp::Column(column) = query.items[*item] else { return None };
+        if end == usize::MAX || query.groups.is_some() || query.select.distinct {
+            return None;
+        }
+        // Without a condition, one that is always true: a value is NULL or it isn't.
+        let mut all = query.conditions.iter().map(|it| pred(&it.exp)).collect::<Option<Vec<_>>>()?;
+        if all.is_empty() {
+            let always = Pred::Or(Box::new(Pred::IsNull(0)), Box::new(Pred::Not(Box::new(Pred::IsNull(0)))));
+            all.push(always);
+        }
+        let pred = all_preds(all, true)?;
+        let (xid, number, down) = (self.transaction.xid, table.number, *descending);
+        let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
+        if self.plan.is_some() {
+            let index = plan::uses_index(self.turn.db(), number, &pred);
+            let is_early = plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
+            self.plan_step(query, table, index, is_early, column);
+        }
+        Some(rows)
+    }
+
+    /// What EXPLAIN shows for `by_plan`
+    fn plan_step(&mut self, query: &Query, table: &Table, index: Option<usize>, is_early: bool, column: usize) {
+        let index = if is_early {
+            table.indexes.iter().find(|index| index.columns == [column])
+        } else {
+            index.and_then(|number| table.indexes.iter().find(|index| index.number == number))
+        };
+        let is_key = |it: &&Condition| !is_early && index.is_some_and(|index| is_in_key(it, index, 0, 0));
+        let (key, rest): (Vec<_>, Vec<_>) = query.conditions.iter().partition(is_key);
+        self.step(|| scan_lines(table, &query.sources[0].name, index, &key, &rest));
+        if !is_early {
+            self.sort_step(query);
+        }
+    }
+
+    fn sort_step(&mut self, query: &Query) {
+        self.step(|| vec!["Sort".to_string(), format!("  Sort Key: {}", list(&query.select.order))]);
+    }
+
+    fn by_steps(&mut self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
+        let mut rows = self.rows_of(query)?;
+        if let Some((keys, aggregates)) = &query.groups {
+            rows = group(rows, keys, aggregates)?;
+            self.step(|| {
+                let select = query.select;
+                let mut lines = vec![if select.group.is_empty() { "Aggregate" } else { "HashAggregate" }.to_string()];
+                if !select.group.is_empty() {
+                    lines.push(format!("  Group Key: {}", list(&select.group)));
+                }
+                lines.extend(select.having.iter().map(|having| format!("  Filter: ({having})")));
+                lines
+            });
+        }
+        if let Some(having) = &query.having {
+            let kept = rows.into_iter().map(|row| (0, row)).collect();
+            rows = kept_rows(kept, std::slice::from_ref(having))?.into_iter().map(|(_, row)| row).collect();
+        }
+        rows = project(rows, &query.items)?;
+        if query.select.distinct {
+            let mut seen = HashSet::new();
+            rows.retain(|row| encode_row(&row[..query.columns.len()]).is_none_or(|key| seen.insert(key)));
+            self.step(|| vec!["Unique".to_string()]);
+        }
+        // Sorting keeps the order of rows that tie, so the last key goes first.
+        for (at, (item, descending)) in query.order.iter().enumerate().rev() {
+            rows = match at {
+                0 => top_k(rows, *item, *descending, end),
+                _ => sort_by(rows, *item, *descending),
+            };
+        }
+        if !query.order.is_empty() {
+            self.sort_step(query);
+        }
+        Ok(rows)
+    }
+}
+
+pub fn project(rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
+    rows.iter().map(|row| items.iter().map(|item| item.eval(row)).collect()).collect()
+}

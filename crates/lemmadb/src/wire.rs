@@ -343,10 +343,7 @@ impl Hello {
                 "database" => {}
                 "client_encoding" => check_encoding(value)?,
                 "options" | "replication" => return Err(Error::unsupported(format!("the startup option \"{name}\""))),
-                _ => {
-                    let (name, value) = (name.replace('"', "\"\""), value.replace('\'', "''"));
-                    sql.run(&format!("SET \"{name}\" = '{value}'"))?;
-                }
+                _ => sql.configure(name, value)?,
             }
         }
         Ok(sql)

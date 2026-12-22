@@ -1,0 +1,754 @@
+//! What a statement does, once it has the engine and a transaction in it.
+//!
+//! First its names and types are settled, which is all that `prepare` needs. Then it reads all that it has
+//! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
+//! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
+
+use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
+use super::bind::{Binder, Context, DEFAULTS, Source};
+use super::catalog::{Index, Kept, SCHEMA, Table, next_value};
+use super::eval::{Exp, internal, is_null, is_true};
+use super::select::{self, Condition, Query, columns_of, outputs, passes, project, under};
+use super::types::Type;
+use crate::store::{Store, Turn};
+use crate::{Answer, Column, Error, Value};
+use lemmadb_core::lemma_core::{Db, Outcome};
+use lemmadb_core::lemma_row::{copy_row, copy_value};
+use std::collections::HashSet;
+use std::sync::{Arc, MutexGuard, PoisonError};
+
+pub type Row = Vec<Value>;
+
+/// A transaction of the engine, and what its session has to know about it.
+pub struct Transaction {
+    pub xid: u64,
+    pub repeatable: bool,
+    /// How many rows it has written, so that the store knows when to clean up
+    pub written: usize,
+    /// The engine's numbers of the tables that it has made
+    pub made: Vec<usize>,
+}
+
+impl Transaction {
+    pub fn new(xid: u64, repeatable: bool) -> Transaction {
+        Transaction { xid, repeatable, written: 0, made: Vec::new() }
+    }
+}
+
+/// A statement at work.
+pub struct Work<'a> {
+    pub turn: Turn<'a>,
+    pub store: &'a Store,
+    pub transaction: Transaction,
+    pub context: Context,
+    /// Whether this is the only statement of its transaction
+    pub is_alone: bool,
+    /// Whether it has waited, so that rows may have changed since it read them
+    waited: bool,
+    pub notices: Vec<Error>,
+    /// What EXPLAIN shows, if this is for one
+    pub plan: Option<Vec<String>>,
+}
+
+/// A statement whose names and types are settled.
+pub enum Ready<'q> {
+    Query(Query<'q>),
+    Insert(Insert<'q>),
+    Change(Change<'q>),
+    Explain(Box<Ready<'q>>, Vec<Column>),
+    /// One that has no expressions to settle
+    Other(&'q Statement),
+}
+
+/// What every row of a table has to meet
+struct Rules {
+    table: Arc<Table>,
+    checks: Vec<Exp>,
+}
+
+/// Where the value of a column comes from
+#[derive(Clone)]
+enum Fill {
+    Value(Exp),
+    /// The counter of the column
+    Next,
+}
+
+/// The columns that SET names, and what they get
+type Set = Vec<(usize, Fill)>;
+
+/// The columns of the answer, and what they show of each row
+type Returning = Option<(Vec<Column>, Vec<Exp>)>;
+
+pub struct Insert<'q> {
+    rules: Rules,
+    rows: Supply<'q>,
+    conflict: Option<Conflict>,
+    returning: Returning,
+}
+
+/// The new rows, with one `Fill` for each column of the table
+enum Supply<'q> {
+    Values(Vec<Vec<Fill>>),
+    /// The same for each row that a query gives
+    Query(Box<Query<'q>>, Vec<Fill>),
+}
+
+struct Conflict {
+    /// The engine's number of the index that decides, or `None` for all that are unique
+    index: Option<usize>,
+    /// DO UPDATE with its condition, over the row that is there and the new one behind it
+    update: Option<(Set, Option<Exp>)>,
+}
+
+/// UPDATE or DELETE
+pub struct Change<'q> {
+    rules: Rules,
+    /// The alias, or the name of the table
+    name: String,
+    conditions: Vec<Condition<'q>>,
+    /// `None` for DELETE
+    set: Option<Set>,
+    returning: Returning,
+}
+
+impl Ready<'_> {
+    /// The columns of the answer, or `None` if there are no rows in it
+    pub fn columns(&self) -> Option<&[Column]> {
+        match self {
+            Ready::Query(query) => Some(&query.columns),
+            Ready::Explain(_, columns) => Some(columns),
+            Ready::Insert(Insert { returning, .. }) | Ready::Change(Change { returning, .. }) => {
+                returning.as_ref().map(|(columns, _)| &columns[..])
+            }
+            Ready::Other(_) => None,
+        }
+    }
+}
+
+/// PostgreSQL's error for what the engine refuses. The transaction is over by then.
+pub fn failure(outcome: Outcome) -> Error {
+    match outcome {
+        Outcome::Deadlock => Error::new("40P01", "deadlock detected"),
+        Outcome::Conflict => Error::new("40001", "could not serialize access due to concurrent update"),
+        other => internal(&format!("the engine refused a call with {other:?}")),
+    }
+}
+
+/// The rows of a unique index that have the key of this row, other than the row itself
+fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: Option<u64>) -> Option<(u64, Row)> {
+    let key: Row = index.columns.iter().map(|column| copy_value(&row[*column])).collect();
+    let rows = db.index_scan(xid, table.number, index.number, &key).filter(|_| index.unique)?;
+    rows.into_iter().find(|(id, _)| Some(*id) != own)
+}
+
+/// `(a, b)=(1, x)`, for the detail of an error about a key
+pub fn key_text(table: &Table, columns: &[usize], row: &[Value]) -> String {
+    let names: Vec<&str> = columns.iter().map(|column| &table.columns[*column].name.text[..]).collect();
+    let show = |column: &usize| table.columns[*column].kind.print(&row[*column]).unwrap_or("null".into());
+    let values: Vec<String> = columns.iter().map(show).collect();
+    format!("({})=({})", names.join(", "), values.join(", "))
+}
+
+fn duplicate(table: &Table, index: &Index, row: &[Value]) -> Error {
+    Error::new("23505", format!("duplicate key value violates unique constraint \"{}\"", index.name))
+        .detail(format!("Key {} already exists.", key_text(table, &index.columns, row)))
+}
+
+impl Rules {
+    /// Checks a row before it goes into the table.
+    fn check(&self, row: &[Value]) -> Result<(), Error> {
+        let table = &self.table;
+        let refuse = |code, message: String| {
+            let show = |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print(value));
+            let values: Vec<String> = table.columns.iter().zip(row).map(show).collect();
+            Err(Error::new(code, message).detail(format!("Failing row contains ({}).", values.join(", "))))
+        };
+        for (column, value) in table.columns.iter().zip(row) {
+            if column.not_null && is_null(value) {
+                let what = format!("null value in column \"{}\" of relation \"{}\"", column.name.text, table.name);
+                return refuse("23502", format!("{what} violates not-null constraint"));
+            }
+        }
+        for (check, exp) in table.checks.iter().zip(&self.checks) {
+            // NULL is fine, and only a plain no isn't.
+            if let Value::Flag(false) = exp.eval(row)? {
+                let what = format!("new row for relation \"{}\"", table.name);
+                return refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A value in the detail of an error, with at most 64 bytes of it, as in PostgreSQL
+fn clipped(text: Option<String>) -> String {
+    let Some(mut text) = text else { return "null".to_string() };
+    if text.len() > 64 {
+        text.truncate((0..=64).rev().find(|end| text.is_char_boundary(*end)).unwrap_or(0));
+        text.push_str("...");
+    }
+    text
+}
+
+impl<'a> Work<'a> {
+    pub fn new(
+        store: &'a Store,
+        turn: Turn<'a>,
+        transaction: Transaction,
+        context: Context,
+        is_alone: bool,
+    ) -> Work<'a> {
+        Work { turn, store, transaction, context, is_alone, waited: false, notices: Vec::new(), plan: None }
+    }
+
+    /// What the sessions share. Nobody may keep this while it waits, since the others need it too.
+    pub fn kept(&self) -> MutexGuard<'a, Kept> {
+        self.store.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+        let found = self.kept().table(self.turn.db(), self.transaction.xid, &name.text)?;
+        found.ok_or_else(|| Error::new("42P01", format!("relation \"{}\" does not exist", name.text)).at(name.at))
+    }
+
+    /// Puts a step on top of what EXPLAIN shows so far. The lines are only made if this is for one.
+    pub fn step(&mut self, lines: impl FnOnce() -> Vec<String>) {
+        if let Some(plan) = &mut self.plan {
+            let mut all = lines();
+            if !plan.is_empty() {
+                all.extend(under(std::mem::take(plan)));
+            }
+            *plan = all;
+        }
+    }
+
+    /// Lets others work until a transaction has ended.
+    pub fn wait(&mut self) -> Result<(), Error> {
+        self.waited = true;
+        self.turn.wait()
+    }
+
+    // ---- Names and types
+
+    pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
+        Ok(match statement {
+            Statement::Select(select) => Ready::Query(select::bind(self, select, false)?.0),
+            Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert)?),
+            Statement::Update(update) => {
+                let (alias, filter) = (&update.alias, &update.filter);
+                Ready::Change(self.bind_change(&update.table, alias, Some(&update.set), filter, &update.returning)?)
+            }
+            Statement::Delete(delete) => Ready::Change(self.bind_change(
+                &delete.table,
+                &delete.alias,
+                None,
+                &delete.filter,
+                &delete.returning,
+            )?),
+            Statement::Explain(inner) => {
+                let columns = vec![Column { name: "QUERY PLAN".to_string(), kind: Type::Text }];
+                Ready::Explain(Box::new(self.bind(inner)?), columns)
+            }
+            other => Ready::Other(other),
+        })
+    }
+
+    /// The table that a statement writes to
+    fn target(&mut self, name: &Name) -> Result<Rules, Error> {
+        let table = self.table(name)?;
+        if table.number == SCHEMA {
+            return Err(Error::new("42501", format!("permission denied: \"{}\" is a system catalog", table.name)));
+        }
+        let checks = self.bind_checks(&table)?;
+        Ok(Rules { table, checks })
+    }
+
+    pub fn bind_checks(&mut self, table: &Table) -> Result<Vec<Exp>, Error> {
+        let sources = [source(table, None, 0)];
+        let mut binder = Binder::new(&sources, &mut self.context, "check constraints");
+        table.checks.iter().map(|check| binder.condition(&check.expr, "CHECK")).collect()
+    }
+
+    /// What a column gets if nobody gives it a value
+    fn default(&mut self, table: &Table, column: usize) -> Result<Fill, Error> {
+        let definition = &table.columns[column];
+        if definition.identity.is_some() {
+            return Ok(Fill::Next);
+        }
+        let Some(default) = &definition.default else { return Ok(Fill::Value(Exp::value(Value::Null))) };
+        let mut binder = Binder::new(&[], &mut self.context, DEFAULTS);
+        let it = binder.expr(default)?;
+        Ok(Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "default expression")?))
+    }
+
+    pub fn bind_defaults(&mut self, table: &Table) -> Result<(), Error> {
+        (0..table.columns.len()).try_for_each(|column| self.default(table, column).map(|_| ()))
+    }
+
+    fn bind_insert<'q>(&mut self, insert: &'q ast::Insert) -> Result<Insert<'q>, Error> {
+        let rules = self.target(&insert.table)?;
+        let table = &rules.table;
+        let mut targets = Vec::new();
+        for name in &insert.columns {
+            let column = column_of(table, name)?;
+            if targets.contains(&column) {
+                let message = format!("column \"{}\" specified more than once", name.text);
+                return Err(Error::new("42701", message).at(name.at));
+            }
+            targets.push(column);
+        }
+        if insert.columns.is_empty() {
+            targets.extend(0..table.columns.len());
+        }
+        let defaults = (0..table.columns.len()).map(|column| self.default(table, column));
+        let defaults: Vec<Fill> = defaults.collect::<Result<_, _>>()?;
+        let rows = match &insert.rows {
+            Rows::Defaults => Supply::Values(vec![defaults]),
+            Rows::Values(rows) => {
+                let mut filled = Vec::new();
+                for row in rows {
+                    if row.len() != rows[0].len() {
+                        let place = row.iter().flatten().next().map_or(insert.table.at, |expr| expr.at);
+                        return Err(Error::new("42601", "VALUES lists must all be the same length").at(place));
+                    }
+                    let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
+                    check_count(insert, targets.len(), &places)?;
+                    filled.push(self.bind_row(table, &targets, row, defaults.clone())?);
+                }
+                Supply::Values(filled)
+            }
+            Rows::Select(select) => {
+                let (query, values) = select::bind(self, select, true)?;
+                let places: Vec<Option<usize>> = values.iter().map(|it| Some(it.at)).collect();
+                check_count(insert, targets.len(), &places)?;
+                let mut fills = defaults;
+                let mut binder = Binder::new(&[], &mut self.context, "");
+                for (column, it) in targets.iter().zip(values) {
+                    check_identity(table, *column)?;
+                    let definition = &table.columns[*column];
+                    let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
+                    fills[*column] = Fill::Value(value);
+                }
+                Supply::Query(Box::new(query), fills)
+            }
+        };
+        let conflict = insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, conflict)).transpose()?;
+        let returning = self.bind_returning(table, None, &insert.returning)?;
+        Ok(Insert { rows, conflict, returning, rules })
+    }
+
+    fn bind_row(
+        &mut self,
+        table: &Table,
+        targets: &[usize],
+        row: &[Option<Expr>],
+        mut fills: Vec<Fill>,
+    ) -> Result<Vec<Fill>, Error> {
+        for (column, expr) in targets.iter().zip(row) {
+            if let Some(expr) = expr {
+                check_identity(table, *column)?;
+                let definition = &table.columns[*column];
+                let mut binder = Binder::new(&[], &mut self.context, "VALUES");
+                let it = binder.expr(expr)?;
+                fills[*column] =
+                    Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "expression")?);
+            }
+        }
+        Ok(fills)
+    }
+
+    fn bind_conflict(&mut self, table: &Table, conflict: &ast::Conflict) -> Result<Conflict, Error> {
+        let mut columns = Vec::new();
+        for name in &conflict.columns {
+            let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
+            columns.push(table.column(&name.text).ok_or_else(none)?);
+        }
+        let same = |index: &&Index| {
+            index.unique
+                && index.columns.iter().all(|column| columns.contains(column))
+                && columns.iter().all(|column| index.columns.contains(column))
+        };
+        let index = table.indexes.iter().find(same).map(|index| index.number);
+        if index.is_none() && !columns.is_empty() {
+            let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
+            return Err(Error::new("42P10", message));
+        }
+        let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, update: None }) };
+        let excluded = Source { name: "excluded".to_string(), ..source(table, None, table.columns.len()) };
+        let sources = [source(table, None, 0), excluded];
+        let set = self.bind_set(table, &sources, set)?;
+        let mut binder = Binder::new(&sources, &mut self.context, "WHERE");
+        let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
+        Ok(Conflict { index, update: Some((set, filter)) })
+    }
+
+    fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
+        let mut all = Set::new();
+        for Assign { column: name, value } in set {
+            let column = column_of(table, name)?;
+            if all.iter().any(|(other, _)| *other == column) {
+                return Err(Error::new("42601", format!("multiple assignments to same column \"{}\"", name.text)));
+            }
+            let definition = &table.columns[column];
+            let fill = match value {
+                None => self.default(table, column)?,
+                Some(_) if definition.identity == Some(Identity::Always) => {
+                    let message = format!("column \"{}\" can only be updated to DEFAULT", name.text);
+                    return Err(Error::new("428C9", message).detail(is_always(&name.text)));
+                }
+                Some(value) => {
+                    let mut binder = Binder::new(sources, &mut self.context, "UPDATE");
+                    let it = binder.expr(value)?;
+                    Fill::Value(binder.assign(it, &name.text, definition.kind, "expression")?)
+                }
+            };
+            all.push((column, fill));
+        }
+        Ok(all)
+    }
+
+    fn bind_change<'q>(
+        &mut self,
+        name: &Name,
+        alias: &Option<Name>,
+        set: Option<&[Assign]>,
+        filter: &'q Option<Expr>,
+        returning: &[Item],
+    ) -> Result<Change<'q>, Error> {
+        let rules = self.target(name)?;
+        let table = &rules.table;
+        let sources = [source(table, alias.as_ref(), 0)];
+        let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
+        let mut binder = Binder::new(&sources, &mut self.context, "WHERE");
+        let conditions = match filter {
+            Some(filter) => select::conditions(&mut binder, filter, "WHERE")?,
+            None => Vec::new(),
+        };
+        let returning = self.bind_returning(table, alias.as_ref(), returning)?;
+        let [Source { name, .. }] = sources;
+        Ok(Change { rules, name, conditions, set, returning })
+    }
+
+    fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let sources = [source(table, alias, 0)];
+        let mut binder = Binder::new(&sources, &mut self.context, "RETURNING");
+        let outputs = outputs(&mut binder, items, false)?;
+        Ok(Some(outputs.into_iter().map(|(name, it)| (Column { name, kind: it.kind }, it.exp)).unzip()))
+    }
+
+    // ---- Work
+
+    pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+        match ready {
+            Ready::Query(query) => {
+                let rows = self.query(query)?;
+                Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
+            }
+            Ready::Insert(insert) => self.insert(insert),
+            Ready::Change(change) => self.change(change),
+            Ready::Explain(inner, columns) => {
+                self.plan = Some(Vec::new());
+                self.explain(inner)?;
+                let lines = self.plan.take().unwrap_or_default();
+                let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
+                Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
+            }
+            Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
+            Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
+            Ready::Other(Statement::DropTable(drop)) => self.drop_table(drop),
+            Ready::Other(_) => Err(internal("a statement came to the wrong place")),
+        }
+    }
+
+    pub fn answer(&mut self, tag: String, columns: Option<Vec<Column>>, rows: Vec<Row>) -> Answer {
+        Answer { tag, columns, rows, notices: std::mem::take(&mut self.notices) }
+    }
+
+    /// Does what a statement reads, which says how it is done, and none of what it writes.
+    fn explain(&mut self, ready: &Ready) -> Result<(), Error> {
+        match ready {
+            Ready::Query(query) => self.query(query).map(|_| ()),
+            Ready::Change(change) => {
+                let conditions: Vec<&Condition> = change.conditions.iter().collect();
+                self.fetch(&change.rules.table, &change.name, &conditions, 0)?;
+                let (what, table) = (if change.set.is_some() { "Update" } else { "Delete" }, &change.rules.table.name);
+                let alias = if change.name == *table { String::new() } else { format!(" {}", change.name) };
+                self.step(|| vec![format!("{what} on {table}{alias}")]);
+                Ok(())
+            }
+            Ready::Insert(insert) => {
+                match &insert.rows {
+                    Supply::Values(rows) if rows.len() > 1 => {
+                        self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
+                    }
+                    Supply::Values(_) => self.step(|| vec!["Result".to_string()]),
+                    Supply::Query(query, _) => self.query(query).map(|_| ())?,
+                }
+                self.step(|| insert.lines());
+                Ok(())
+            }
+            _ => Err(Error::unsupported("EXPLAIN of this statement")),
+        }
+    }
+
+    /// The value that a column gets, from a row with what the expression needs
+    fn filled(&mut self, table: &Table, column: usize, fill: &Fill, row: &[Value]) -> Result<Value, Error> {
+        match fill {
+            Fill::Value(exp) => exp.eval(row),
+            Fill::Next => {
+                let mut kept = self.kept();
+                Ok(Value::Int(next_value(self.turn.db(), &mut kept, table, column)?))
+            }
+        }
+    }
+
+    fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
+        let table = &insert.rules.table;
+        let sources: Vec<(&[Fill], Row)> = match &insert.rows {
+            Supply::Values(rows) => rows.iter().map(|fills| (&fills[..], Vec::new())).collect(),
+            Supply::Query(query, fills) => self.query(query)?.into_iter().map(|row| (&fills[..], row)).collect(),
+        };
+        let mut touched = HashSet::new();
+        let mut done = Vec::new();
+        for (fills, source) in sources {
+            let mut row = Vec::with_capacity(fills.len());
+            for (column, fill) in fills.iter().enumerate() {
+                row.push(self.filled(table, column, fill, &source)?);
+            }
+            insert.rules.check(&row)?;
+            done.extend(self.insert_row(insert, row, &mut touched)?);
+        }
+        self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
+    }
+
+    /// The answer of a statement that has written rows. RETURNING gives them as they are now.
+    fn done(&mut self, tag: String, returning: &Returning, rows: Vec<Row>) -> Result<Answer, Error> {
+        Ok(match returning {
+            Some((columns, items)) => {
+                let rows = project(rows, items)?;
+                self.answer(tag, Some(columns.clone()), rows)
+            }
+            None => self.answer(tag, None, Vec::new()),
+        })
+    }
+
+    /// Inserts a row, or does what ON CONFLICT says, and gives the row that is there after it. `touched` has the
+    /// rows that this statement has written, since it may not write one twice.
+    fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
+        let table = &insert.rules.table;
+        let (xid, number) = (self.transaction.xid, table.number);
+        loop {
+            if let Some(conflict) = &insert.conflict {
+                let decides = |index: &&Index| conflict.index.is_none_or(|number| number == index.number);
+                let mut indexes = table.indexes.iter().filter(decides);
+                if let Some((id, old)) = indexes.find_map(|it| holder(self.turn.db(), xid, table, it, &row, None)) {
+                    match self.insert_or_update(insert, conflict, &row, (id, old), touched)? {
+                        Some(done) => return Ok(done),
+                        None => continue,
+                    }
+                }
+            }
+            self.look(table, &row, None)?;
+            match self.turn.db().insert(xid, number, copy_row(&row)) {
+                Outcome::Row(id) => {
+                    self.transaction.written += 1;
+                    touched.insert(id);
+                    return Ok(Some(row));
+                }
+                // A row that this transaction can't see has the key, so there is nothing that it could update.
+                Outcome::Duplicate if insert.conflict.is_some() && self.transaction.repeatable => {
+                    return Err(failure(Outcome::Conflict));
+                }
+                other => self.wait_or_fail(other, table, &row, None)?,
+            }
+        }
+    }
+
+    /// ON CONFLICT, for a new row and the one that has its key. `None` if it has to look again, and otherwise
+    /// what became of the new row, which is nothing if it was left out.
+    fn insert_or_update(
+        &mut self,
+        insert: &Insert,
+        conflict: &Conflict,
+        row: &Row,
+        (id, old): (u64, Row),
+        touched: &mut HashSet<u64>,
+    ) -> Result<Option<Option<Row>>, Error> {
+        let table = &insert.rules.table;
+        let Some((set, filter)) = &conflict.update else { return Ok(Some(None)) };
+        if touched.contains(&id) {
+            let message = "ON CONFLICT DO UPDATE command cannot affect row a second time";
+            let hint = "Ensure that no rows proposed for insertion within the same command have duplicate \
+                        constrained values.";
+            return Err(Error::new("21000", message).hint(hint));
+        }
+        let mut both = copy_row(&old);
+        both.extend(copy_row(row));
+        if let Some(filter) = filter
+            && !is_true(&filter.eval(&both)?)
+        {
+            return Ok(Some(None));
+        }
+        let new = self.changed(table, set, &old, &both)?;
+        insert.rules.check(&new)?;
+        self.look(table, &new, Some(id))?;
+        match self.turn.db().update(self.transaction.xid, table.number, id, copy_row(&new)) {
+            Outcome::Done => {
+                self.transaction.written += 1;
+                touched.insert(id);
+                Ok(Some(Some(new)))
+            }
+            Outcome::Missing => Ok(None),
+            other => self.wait_or_fail(other, table, &new, Some(id)).map(|_| None),
+        }
+    }
+
+    /// The row with new values. They are worked out from `from`, which has the row and perhaps more.
+    fn changed(&mut self, table: &Table, set: &[(usize, Fill)], row: &Row, from: &Row) -> Result<Row, Error> {
+        let mut new = copy_row(row);
+        for (column, fill) in set {
+            new[*column] = self.filled(table, *column, fill, from)?;
+        }
+        Ok(new)
+    }
+
+    fn change(&mut self, change: &Change) -> Result<Answer, Error> {
+        let conditions: Vec<&Condition> = change.conditions.iter().collect();
+        let mut done = Vec::new();
+        for (id, row) in self.fetch(&change.rules.table, &change.name, &conditions, 0)? {
+            done.extend(self.change_row(change, &conditions, id, row)?);
+        }
+        let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
+        self.done(format!("{what} {}", done.len()), &change.returning, done)
+    }
+
+    /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the
+    /// row again. If that is gone or doesn't meet the condition any more, nothing happens to it.
+    fn change_row(
+        &mut self,
+        change: &Change,
+        conditions: &[&Condition],
+        id: u64,
+        mut row: Row,
+    ) -> Result<Option<Row>, Error> {
+        let table = &change.rules.table;
+        let (xid, number) = (self.transaction.xid, table.number);
+        loop {
+            if self.waited {
+                match self.turn.db().get(xid, number, id) {
+                    Some(now) if passes(conditions, &now)? => row = now,
+                    _ => return Ok(None),
+                }
+            }
+            let new = match &change.set {
+                Some(set) => self.changed(table, set, &row, &row)?,
+                None => copy_row(&row),
+            };
+            let outcome = if change.set.is_some() {
+                change.rules.check(&new)?;
+                self.look(table, &new, Some(id))?;
+                self.turn.db().update(xid, number, id, copy_row(&new))
+            } else {
+                self.turn.db().delete(xid, number, id)
+            };
+            match outcome {
+                Outcome::Done => {
+                    self.transaction.written += 1;
+                    return Ok(Some(new));
+                }
+                Outcome::Missing => return Ok(None),
+                other => self.wait_or_fail(other, table, &new, Some(id))?,
+            }
+        }
+    }
+
+    /// Looks for the row's keys before the engine does, since it can't say which of several indexes has one.
+    fn look(&mut self, table: &Table, row: &Row, own: Option<u64>) -> Result<(), Error> {
+        if table.indexes.iter().filter(|index| index.unique).count() < 2 {
+            return Ok(());
+        }
+        let xid = self.transaction.xid;
+        let taken = |index: &&Index| holder(self.turn.db(), xid, table, index, row, own).is_some();
+        match table.indexes.iter().find(taken) {
+            Some(index) => Err(duplicate(table, index, row)),
+            None => Ok(()),
+        }
+    }
+
+    /// Waits for the transaction that is in the way of a write, or says why the write can't be.
+    fn wait_or_fail(&mut self, outcome: Outcome, table: &Table, row: &Row, own: Option<u64>) -> Result<(), Error> {
+        match outcome {
+            Outcome::Blocked(_) => self.wait(),
+            Outcome::Duplicate => {
+                // This transaction is over, and it might not have seen the row that has the key.
+                let db = self.turn.db();
+                let xid = db.begin(false);
+                let unique = || table.indexes.iter().filter(|index| index.unique);
+                let index = unique().find(|index| holder(db, xid, table, index, row, own).is_some());
+                db.abort(xid);
+                let index = index.or(unique().next()).ok_or_else(|| internal("a key of no index is taken"))?;
+                Err(duplicate(table, index, row))
+            }
+            other => Err(failure(other)),
+        }
+    }
+}
+
+impl Insert<'_> {
+    /// What EXPLAIN shows for the step that writes
+    fn lines(&self) -> Vec<String> {
+        let table = &self.rules.table;
+        let mut lines = vec![format!("Insert on {}", table.name)];
+        if let Some(conflict) = &self.conflict {
+            let what = if conflict.update.is_some() { "UPDATE" } else { "NOTHING" };
+            lines.push(format!("  Conflict Resolution: {what}"));
+            let index = table.indexes.iter().find(|index| Some(index.number) == conflict.index);
+            lines.extend(index.map(|index| format!("  Conflict Arbiter Indexes: {}", index.name)));
+        }
+        lines
+    }
+}
+
+fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
+    let name = alias.map_or(&table.name, |alias| &alias.text).clone();
+    Source { name, hidden: alias.map(|_| table.name.clone()), columns: columns_of(table), first }
+}
+
+/// The place of a column that a statement writes to
+fn column_of(table: &Table, name: &Name) -> Result<usize, Error> {
+    table.column(&name.text).ok_or_else(|| {
+        let message = format!("column \"{}\" of relation \"{}\" does not exist", name.text, table.name);
+        Error::new("42703", message).at(name.at)
+    })
+}
+
+/// Whether as many values are there as columns. `places` is where the values are in the text.
+fn check_count(insert: &ast::Insert, columns: usize, places: &[Option<usize>]) -> Result<(), Error> {
+    if let Some(first) = places.get(columns) {
+        return Err(Error { at: *first, ..Error::new("42601", "INSERT has more expressions than target columns") });
+    }
+    match insert.columns.get(places.len()) {
+        Some(name) => Err(Error::new("42601", "INSERT has more target columns than expressions").at(name.at)),
+        None => Ok(()),
+    }
+}
+
+fn is_always(column: &str) -> String {
+    format!("Column \"{column}\" is an identity column defined as GENERATED ALWAYS.")
+}
+
+/// GENERATED ALWAYS takes no value from a statement.
+fn check_identity(table: &Table, column: usize) -> Result<(), Error> {
+    let column = &table.columns[column];
+    if column.identity != Some(Identity::Always) {
+        return Ok(());
+    }
+    let name = &column.name.text;
+    Err(Error::new("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""))
+        .detail(is_always(name))
+        .hint("Use OVERRIDING SYSTEM VALUE to override."))
+}

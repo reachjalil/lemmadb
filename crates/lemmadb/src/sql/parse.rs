@@ -748,8 +748,9 @@ impl Parser<'_> {
     }
 
     fn item(&mut self) -> Parsed<Item> {
+        let at = self.at();
         if self.eat("*") {
-            return Ok(Item::All);
+            return Ok(Item::All(Name { text: "*".to_string(), at }));
         }
         if self.word(1).text == "." && self.word(2).text == "*" {
             let table = self.name()?;
@@ -876,7 +877,10 @@ impl Parser<'_> {
     fn conflict(&mut self) -> Parsed<Conflict> {
         let at = self.at();
         self.expect("on conflict")?;
-        let columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        let list = self.at();
+        let mut columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        // PostgreSQL points at the list for a name in it that it doesn't know.
+        columns.iter_mut().for_each(|name| name.at = list);
         self.without("where")?;
         self.expect("do")?;
         if self.eat("nothing") {
