@@ -84,7 +84,7 @@ pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
         let _ = thread.spawn(move || {
             let _seat = seat;
             // An error here means that the client went away.
-            let _ = talk(&db, stream, number, clients > CLIENTS, PATIENCE);
+            let _ = stream.set_nodelay(true).and_then(|()| talk(&db, stream, number, clients > CLIENTS, PATIENCE));
         });
     }
 }
@@ -97,7 +97,6 @@ fn can_go_on(error: &io::Error) -> bool {
 
 /// Everything from a client's first byte to its last.
 fn talk(db: &Database, stream: TcpStream, number: u32, full: bool, patience: Duration) -> io::Result<()> {
-    stream.set_nodelay(true)?;
     let socket = Socket { stream, deadline: Some(Instant::now() + patience) };
     let mut client = Client { input: BufReader::new(socket), out: Vec::new() };
     let end = match client.start(db, number, full) {
@@ -858,26 +857,5 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, place
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_client_that_says_nothing_has_to_go() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (stream, _) = listener.accept().unwrap();
-        // One byte at a time wins no time.
-        let slow = thread::spawn(move || {
-            while client.write_all(&[0]).is_ok() {
-                thread::sleep(Duration::from_millis(20));
-            }
-        });
-        let error = talk(&Database::memory(), stream, 1, false, Duration::from_millis(100)).unwrap_err();
-        assert!(
-            matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::InvalidData),
-            "{error}"
-        );
-        slow.join().unwrap();
-    }
-}
+#[cfg(all(test, unix))]
+mod tests;

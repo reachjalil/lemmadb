@@ -5,11 +5,10 @@
 //! to check that they expect the right thing: `POSTGRES=.. cargo test --test wire -- --skip lemmadb`.
 
 use lemmadb::Database;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
-use std::{env, panic, thread};
+use std::{env, thread};
 
 const INT4: u32 = 23;
 const TEXT: u32 = 25;
@@ -643,117 +642,7 @@ fn wrong_messages_are_named() {
     }
 }
 
-// ---- Broken and hostile clients
-
-/// Panics on the server's threads, which a client would only see as a closed connection
-static PANICS: AtomicUsize = AtomicUsize::new(0);
-
-fn count_panics() {
-    let print = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        if thread::current().name() == Some("lemmadb client") {
-            PANICS.fetch_add(1, Ordering::SeqCst);
-        }
-        print(info);
-    }));
-}
-
-/// Numbers that look random and are the same in every run
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % limit as u64) as usize
-    }
-}
-
-/// Sends the bytes, hangs up and waits until the server does too.
-fn send_all(address: SocketAddr, bytes: &[u8]) {
-    let mut client = Client::dial(address);
-    // The server may close the connection before it has read everything.
-    let _ = client.0.write_all(bytes).and_then(|()| client.0.shutdown(Shutdown::Write));
-    let mut sink = [0; 4096];
-    loop {
-        match client.0.read(&mut sink) {
-            Ok(0) => return,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => panic!("the server hangs after {bytes:?}"),
-            Err(_) => return,
-            Ok(_) => {}
-        }
-    }
-}
-
-fn check_service(address: SocketAddr) {
-    let mut client = Client::connect(address);
-    assert_eq!(client.query("SELECT id FROM kept WHERE id = 1"), ["T id:23", "D 1", "C SELECT 1", "Z I"]);
-    assert_eq!(PANICS.load(Ordering::SeqCst), 0);
-}
-
-/// Messages as a driver sends them, some of them with errors in their SQL
-fn usual_messages() -> Vec<Vec<u8>> {
-    vec![
-        query("SELECT 1; SELECT 'a', NULL"),
-        query("BEGIN; INSERT INTO kept VALUES (2); SELECT * FROM kept"),
-        query("SELECT nothing"),
-        parse("s", "SELECT id, $1 FROM kept WHERE id <> $2", &[TEXT, INT4]),
-        bind("p", "s", &[0, 1], &[Some(b"one"), Some(&7i32.to_be_bytes())], &[1, 0]),
-        describe(b'S', "s"),
-        describe(b'P', "p"),
-        execute("p", 1),
-        execute("p", 0),
-        run("INSERT INTO kept VALUES ($1)", &["3"]),
-        run("SELECT count(*) FROM kept", &[]),
-        close(b'S', "s"),
-        close(b'P', "p"),
-        message(b'H', &[]),
-        message(b'd', &[b"1\n"]),
-        message(b'F', &[&codes(&[1])]),
-        sync(),
-        message(b'X', &[]),
-    ]
-}
-
-#[test]
-fn lemmadb_survives_broken_clients() {
-    count_panics();
-    let address = server();
-    Client::connect(address).query("CREATE TABLE kept (id int PRIMARY KEY); INSERT INTO kept VALUES (1)");
-    let hello = startup(3 << 16, &["user", "postgres"]);
-    let usual = usual_messages();
-    let all = [hello.clone(), usual.concat()].concat();
-    for end in 0..all.len() {
-        send_all(address, &all[..end]);
-    }
-    check_service(address);
-    // SEED=number sends others.
-    let mut random = Random(env::var("SEED").map_or(0x1e55a, |seed| seed.parse().unwrap()));
-    for round in 0..4000 {
-        let mut bytes: Vec<u8> = (0..random.below(8)).flat_map(|_| usual[random.below(usual.len())].clone()).collect();
-        for _ in 0..random.below(4) {
-            let at = random.below(bytes.len() + 1);
-            match random.below(4) {
-                0 => bytes.truncate(at),
-                1 => bytes.insert(at, random.below(256) as u8),
-                2 if at < bytes.len() => bytes[at] = random.below(256) as u8,
-                // Something that a length may be
-                3 if at + 4 <= bytes.len() => {
-                    let wrong = [0, 3, 4, 5, 1 << 20, 64 << 20, i32::MAX as u32, u32::MAX][random.below(8)];
-                    bytes[at..at + 4].copy_from_slice(&wrong.to_be_bytes());
-                }
-                _ => {}
-            }
-        }
-        let start = if random.below(8) == 0 { &hello[..random.below(hello.len())] } else { &hello };
-        send_all(address, &[start, &bytes].concat());
-        if round % 500 == 0 {
-            check_service(address);
-        }
-    }
-    check_service(address);
-}
+// ---- Too much of everything
 
 #[test]
 fn lemmadb_survives_huge_statements() {
