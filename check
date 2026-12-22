@@ -198,7 +198,7 @@ case $mode in quick | all)
 esac
 case $mode in postgres | all)
   PG_BIN=$(postgres_folder)
-  export PG_BIN
+  export PG_BIN PATH="$PG_BIN:$PATH"
   needs "PostgreSQL 18 with psql" "On a Mac: brew install postgresql@18. On Debian or Ubuntu: postgresql-18 from
     https://apt.postgresql.org. If it is somewhere unusual, name the folder of its programs in PG_BIN" "$PG_BIN/psql" --version ;;
 esac
@@ -212,7 +212,10 @@ case $mode in
     step "a ninth of the planted bugs" python3 engine/tools/faults.py --part 1/9 "${crates[@]}" ;;
   bugs) step "planted bugs" python3 engine/tools/faults.py --part "$part" "${crates[@]}" ;;
   proofs) proofs ;;
-  postgres) postgres ;;
+  postgres)
+    postgres
+    # ./check leaves out the pages that use psql if it finds none of version 18.
+    step "documentation" documentation ;;
   all)
     quick
     engine "${crates[@]}"
