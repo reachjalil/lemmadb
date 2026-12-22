@@ -51,6 +51,8 @@ fn one_statement_has_many_spellings() {
         ("INSERT INTO t (SELECT a FROM u)", "INSERT INTO t SELECT ALL a FROM u"),
         ("DELETE FROM t x", "DELETE FROM t AS x"),
         ("SELECT 1 one, 2 \"Two\"", "SELECT 1 AS one, 2 AS \"Two\""),
+        ("SELECT t.\"*\"", "SELECT (t.\"*\")"),
+        ("SELECT a \"(\" FROM t \"(\"", "SELECT a AS \"(\" FROM t AS \"(\""),
         ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t CROSS JOIN u JOIN v ON true"),
         ("SELECT * FROM t LEFT OUTER JOIN u ON true", "SELECT * FROM t LEFT JOIN u ON true"),
         ("SELECT 1 FETCH FIRST ROW ONLY", "SELECT 1 LIMIT 1"),
@@ -445,39 +447,9 @@ impl Random {
     }
 
     fn name(&mut self) -> Name {
-        let names = [
-            "a",
-            "b1",
-            "_c",
-            "id",
-            "date",
-            "value",
-            "year",
-            "text",
-            "public",
-            "set",
-            "select",
-            "left",
-            "user",
-            "all",
-            "not",
-            "is",
-            "array",
-            "extract",
-            "current_date",
-            "trim",
-            "interval",
-            "A",
-            "a b",
-            "a\"b",
-            "1a",
-            "a$",
-            "\u{e4}",
-            "--",
-            "/*",
-            "'",
-            ".",
-        ];
+        let names = "a|b1|_c|id|date|value|year|text|public|set|select|left|user|all|not|is|array|extract|current_date|\
+            trim|interval|A|a b|a\"b|1a|a$|\u{e4}|--|/*|'|.|*|(|)|,|;|::|=|-|[";
+        let names: Vec<&str> = names.split('|').collect();
         Name { text: self.one_of(&names).to_string(), at: 0 }
     }
 

@@ -183,6 +183,11 @@ impl<'a> Parser<'a> {
         self.phrase(phrases).is_some()
     }
 
+    /// Whether this sign stands that far ahead. A quoted name can have the same text.
+    fn is_sign(&self, ahead: usize, sign: &str) -> bool {
+        self.word(ahead).kind == Kind::Sign && self.word(ahead).text == sign
+    }
+
     /// Takes one of these phrases if all of it comes next.
     fn eat(&mut self, phrases: &str) -> bool {
         let found = self.phrase(phrases);
@@ -520,7 +525,7 @@ impl Parser<'_> {
             return self.refuse("an index method other than btree");
         }
         let columns = self.tuple(|parser| {
-            if parser.is("(") || parser.word(1).text == "(" {
+            if parser.is("(") || parser.is_sign(1, "(") {
                 return parser.refuse("an index on an expression");
             }
             let name = parser.name()?;
@@ -760,7 +765,7 @@ impl Parser<'_> {
         if self.eat("*") {
             return Ok(Item::All(Name { text: "*".to_string(), at }));
         }
-        if self.word(1).text == "." && self.word(2).text == "*" {
+        if self.is_sign(1, ".") && self.is_sign(2, "*") {
             let table = self.name()?;
             self.next += 2;
             return Ok(Item::AllOf(table));
@@ -801,7 +806,7 @@ impl Parser<'_> {
             return self.refuse(if self.is(QUERY) { "a subquery" } else { "a join in parentheses" });
         }
         self.without("lateral|rows from")?;
-        let from = if self.word(1).text == "(" {
+        let from = if self.is_sign(1, "(") {
             let name = self.take_name(Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
@@ -1223,10 +1228,10 @@ impl Parser<'_> {
             }
             return self.node(at, Node::Call(Call { name, args: Vec::new(), star: false, distinct: false }));
         }
-        if self.word(3).text == "(" {
+        if self.is_sign(3, "(") {
             self.eat("pg_catalog .");
         }
-        if self.word(1).text == "(" {
+        if self.is_sign(1, "(") {
             let name = self.take_name(Class::Function)?;
             return self.call(name);
         }
