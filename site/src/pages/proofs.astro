@@ -44,7 +44,8 @@ const between = (i: number, length: number) => (i === 0 ? '' : i === length - 1 
 const known = (test: string) => test.includes('/') || results.some((it) => it.check === test);
 const waiting = [...new Set(claims.flatMap((it) => it.tests))].filter((it) => !known(it));
 const file = (path: string) => {
-  const [href, name] = [web(path), `<code>${path.split('/').slice(-2).join('/')}</code>`];
+  const parts = path.split('/');
+  const [href, name] = [web(path), `<code>${parts.slice(parts.at(-2) === 'src' ? -3 : -2).join('/')}</code>`];
   return href ? `<a href="${href}">${name}</a>` : name;
 };
 const tests = (claim: Claim) =>
