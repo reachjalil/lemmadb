@@ -82,7 +82,7 @@ money came or went, there is no result.
 | `code_lines` | Lines of source without comments, empty lines and tests. PostgreSQL's source doesn't come with it, so it isn't counted. |
 | `flush_us` | How long the disk takes to add 100 bytes to a file and flush them, with no database at all. LemmaDB's log did this when the first result was measured. |
 | `flush_within_us` | The same inside a file that has its full length already, so that the file system has no new length to store. PostgreSQL's log does this, and LemmaDB's does it now too, unless it needs more room. The first published result doesn't have this field yet. |
-| `load` | How many programs wanted to run, before and after. With more than a few, a run is only a rehearsal. |
+| `load` | How many programs wanted to run, on average over the last 1, 5 and 15 minutes, before and after. If the first number is more than a quarter of the cores before it begins, the run is only a rehearsal. |
 
 ## Where LemmaDB loses
 
