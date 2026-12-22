@@ -770,10 +770,8 @@ impl<'a> Work<'a> {
                     return Err(duplicate(table, index, row));
                 }
             }
-            (Outcome::Conflict, Some(id)) => {
-                if self.look(|db, xid| db.get(xid, table.number, id).is_none()) {
-                    return Err(Error::new("40001", "could not serialize access due to concurrent delete"));
-                }
+            (Outcome::Conflict, Some(id)) if self.look(|db, xid| db.get(xid, table.number, id).is_none()) => {
+                return Err(Error::new("40001", "could not serialize access due to concurrent delete"));
             }
             _ => {}
         }

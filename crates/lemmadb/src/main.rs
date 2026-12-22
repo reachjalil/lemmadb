@@ -69,7 +69,8 @@ fn main() -> ExitCode {
         [folder] if !folder.starts_with('-') => start_shell(folder, None),
         [folder, "-c", sql] => start_shell(folder, Some(sql)),
         _ => {
-            eprint!("lemmadb: can't make sense of these arguments\n\n{HELP}");
+            let help = if words[0] == "serve" { SERVE_HELP } else { HELP };
+            eprint!("lemmadb: can't make sense of these arguments\n\n{help}");
             return ExitCode::from(2);
         }
     };

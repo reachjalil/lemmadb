@@ -147,6 +147,8 @@ fn wrong_arguments_are_refused() {
     assert!(run(&[], "").0.contains("lemmadb FOLDER -c SQL"));
     assert!(run(&["serve", "--help"], "").0.contains("There is no shutdown procedure."));
     assert_eq!(run(&["--nothing"], "").2, 2);
+    let (_, complaint, status) = run(&["serve", "folder", "--port", "5433"], "");
+    assert!(status == 2 && complaint.contains("[--listen 127.0.0.1:5432"), "{complaint}");
     let nowhere = folder("nowhere");
     let (_, complaint, status) = run(&["inspect", nowhere.to_str().unwrap()], "");
     assert!(status == 1 && complaint.contains("No such file or directory"), "{complaint}");
@@ -164,6 +166,17 @@ fn a_server_is_for_this_machine_only() {
     assert!(!path.exists());
 }
 
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a Mac may ask its user whether that is fine")]
+fn a_server_in_a_container_is_for_anyone() {
+    let path = folder("anyone");
+    let (mut server, address) =
+        listening(program(&["serve", path.to_str().unwrap(), "--listen", "0.0.0.0:0", "--anyone"]));
+    query(&address, "CREATE TABLE t (id int)");
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
 /// A server for this folder, and the address where it listens
 fn serve(folder: &str) -> (Child, String) {
     listening(program(&["serve", folder, "--listen", "127.0.0.1:0"]))
@@ -173,8 +186,8 @@ fn listening(mut server: Command) -> (Child, String) {
     let mut child = server.spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
-    let address = line.split_whitespace().find(|word| word.starts_with("127.0.0.1:")).unwrap();
-    (child, address.trim_end_matches('.').to_string())
+    let port = line.split_whitespace().find_map(|word| word.trim_end_matches('.').rsplit_once(':')).unwrap().1;
+    (child, format!("127.0.0.1:{port}"))
 }
 
 /// Says hello, and runs one query that has to work.

@@ -10,10 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A newer push makes the run before it pointless.
+# On main a run goes on to its end, and only the newest push waits behind it. Otherwise none would end on a busy day.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
