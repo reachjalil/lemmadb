@@ -1,14 +1,109 @@
-# For agents working on LemmaDB
+# LemmaDB, for whoever changes it
 
-LemmaDB is a small PostgreSQL-style database engine in Rattle, with theorems about its design. Read
-[README.md](README.md), then [engine/DESIGN.md](engine/DESIGN.md). [CONTRIBUTING.md](CONTRIBUTING.md) has the commands.
+LemmaDB is a very small database that speaks a part of PostgreSQL's SQL and its protocol, and a research preview.
+Its engine is written in Rattle, which is Rust with contracts that a proof checker reads, and theorems about the
+engine's design have been checked by machine. Around the engine is ordinary Rust for SQL, the log on disk and the
+protocol, with no dependencies at all.
 
-- `engine/**/*.rt` is the engine and `engine/**/*.antt` its statements and proofs. `crates/lemmadb-core` is written by
-  `engine/tools/generate.py`: change the Rattle and run that.
-- Run the tests of each part you changed, and its planted bugs if you changed its code or its tests.
-- Never weaken a statement, a test or a planted bug to make a check pass. If a statement is wrong, say so first.
-- "Proved code" needs the Rattle compiler's verdict in `proofs/results/rattle.json`. A theorem that the proof checker
-  accepted is "proved design". Everything else is tested, trusted or missing.
-- Take numbers from `proofs/results/` or measure them. `proofs/README.md` is written by `proofs/table.py`.
-- Everything here is public, commit messages too: no secrets, personal paths, private addresses or names of customers.
-- Pull and rebase before you push, keep commits small, and don't rewrite `main`.
+This page is for people and for coding agents. Machines judge a change in the same way, whoever wrote it.
+
+## Where things are
+
+| Folder | What it holds |
+|---|---|
+| `engine/` | The engine in Rattle: `src/*.rt`, what the contracts mean in `specs/`, tests and planted bugs |
+| `crates/lemmadb-core/` | The same code as plain Rust. **Generated: never edit it** |
+| `crates/lemmadb/` | The database: SQL, sessions, the log on disk, the protocol and the program |
+| `crates/lemmadb-web/`, `crates/lemmadb-play/` | The engine, and the whole database, in a web page |
+| `site/`, `docs/` | lemmadb.com, and how to run everything |
+| `tests/`, `benchmarks/` | Comparison with PostgreSQL 18: the answers, and the speed |
+| `proofs/` | Every claim, its exact condition, and the results that it rests on |
+| `skills/` | How to make the usual changes, step by step |
+
+| To change | Start in |
+|---|---|
+| What a statement can say | `crates/lemmadb/src/sql/parse.rs`, `ast.rs` and `print.rs` |
+| What a statement does, or a function | `crates/lemmadb/src/sql/`, where `mod.rs` says what each file is for |
+| A type | `crates/lemmadb/src/sql/types.rs` |
+| Who waits for whom, and when a commit is durable | `crates/lemmadb/src/store.rs` |
+| The files of a database | `crates/lemmadb/src/log.rs` |
+| What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
+| Visibility, locks, indexes, recovery, query plans | `engine/`, and first [engine/DESIGN.md](engine/DESIGN.md) |
+
+## How to work
+
+1. Read the files that you will change, whole. They are short.
+2. Write the test first, and see it fail.
+3. Make the change, as small as it can be.
+4. Run the checks:
+
+```sh
+./check             # always: formatting, lints, tests, generated code, documents. Under a minute
+./check postgres    # after a change to what SQL does. Needs PostgreSQL 18
+./check engine      # after a change in engine/: its own tests, and some planted bugs
+./check bugs CRATE  # every planted bug of that crate
+./check proofs      # every theorem. The first run builds the proof checker
+```
+
+| If this fails | Then |
+|---|---|
+| formatting | Run `cargo fmt --all`. |
+| lints | Fix what it says. Don't silence it with `allow`. |
+| generated Rust | Make the change in `engine/`, then run `python3 engine/tools/generate.py`. |
+| documents | A document names something that is gone. Correct the document. |
+| claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
+| PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
+| a planted bug survives | No test notices that mistake. Write the test, and keep the bug. |
+| a theorem is refused | Read its goal with `engine/tools/lemmas.sh --goals CRATE`. The design may really be wrong. |
+
+The results in `proofs/results/` are about certain sources, and `./check` counts those that are about older ones.
+`python3 proofs/record.py` renews them, which takes twenty minutes and isn't needed for each change.
+
+A check that fails is telling you something. Never make it pass by weakening a test, a contract or a theorem,
+or by taking out a planted bug. If one of these is wrong itself, change it and say why in the commit.
+
+## Rules
+
+- `engine/` is the source and `crates/lemmadb-core` is generated from it. Commit both together.
+- A function in the engine that you change keeps its contract or gets a stronger one.
+- A new behavior comes with a test that fails without it. In the engine it also comes with a planted bug,
+  which is an entry in the crate's `faults.json` that a test has to catch.
+- No dependencies, only Rust's `std`. No `unsafe`.
+- Bytes on disk outlive the program. A change to what is written there needs a version that older files
+  don't have, and a test that reads an older file.
+- Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
+- What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
+- Functions have 5 to 40 lines and plain names. A comment says why, in one sentence, for a stranger.
+- A commit does one thing, and its message says what changed and why. Rebase before you push, and never rewrite
+  `main`.
+- Everything here is public, commit messages too: no secrets, no paths of your machine, no names of customers.
+
+## What may be claimed
+
+Never claim more than was checked. These are the words of [proofs/README.md](proofs/README.md):
+
+- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open.
+- **proved-design**: Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts
+  name. It says that the design is right, and not that the code follows it.
+- **tested**: Compared with PostgreSQL, random tests, planted bugs or crash tests.
+- **trusted**: Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system,
+  the processor and the disk.
+- **missing**: Not supported yet.
+
+Nothing here is proved-code yet. So don't write that the code or the database is proved, in a comment or
+anywhere else. A new claim goes into `proofs/claims.json`, with its condition and what it rests on. Numbers come
+from `proofs/results/`, or from a measurement that the text names.
+
+## Skills
+
+| To do this | Read |
+|---|---|
+| Add an SQL function | [skills/add-a-function](skills/add-a-function/SKILL.md) |
+| Add a type | [skills/add-a-type](skills/add-a-type/SKILL.md) |
+| Add a statement | [skills/add-a-statement](skills/add-a-statement/SKILL.md) |
+| Change the engine | [skills/change-the-engine](skills/change-the-engine/SKILL.md) |
+| State a theorem and check it | [skills/state-a-theorem](skills/state-a-theorem/SKILL.md) |
+| Find a difference from PostgreSQL | [skills/find-a-difference](skills/find-a-difference/SKILL.md) |
+
+[PROMPTS.md](PROMPTS.md) has ten pieces of work that are ready to begin, and [ROADMAP.md](ROADMAP.md) says
+what isn't planned.

@@ -1,38 +1,61 @@
-# Help with LemmaDB
+# Contributing
 
-You don't have to know how to write proofs. The most useful thing you can do is show that we are wrong.
+Changes are welcome, whether you write them or a coding agent does. Machines judge every change in the same
+way, and a person answers for it. You don't have to know how to write proofs.
 
 ## Good ways to start
 
-- **Break it.** Make the engine lose a committed row, show a row that nobody committed, or stop on a statement that
-  it should take. Open an issue with the shortest `./lemma` session that shows it.
-- **Plant a bug that the tests miss.** Each part of the engine has a `faults.json` with small mistakes, each with a
-  name. A mistake that no test notices is a hole in our tests, and we want it.
-- **Question a claim.** [proofs/README.md](proofs/README.md) has all of them. Tell us if one says more than its theorem does.
-- **Tell us where you got stuck**, in the docs, the install or the site. That is a bug too.
+- **Break it.** Make LemmaDB lose a committed row, show a row that nobody committed, or answer unlike
+  PostgreSQL. Open an issue with the shortest SQL that shows it.
+- **Plant a bug that the tests miss.** Each part of the engine has a `faults.json` with small mistakes, each with
+  a name. A mistake that no test notices is a hole in our tests, and we want it.
+- **Question a claim.** [proofs/README.md](proofs/README.md) has all of them. Does one say more than its theorem?
+- **Add something.** [PROMPTS.md](PROMPTS.md) has ten pieces of useful size, ready to give to an agent.
+- **Tell us where you got stuck**, in the documents, the install or the site. That is a bug too.
 
-## Change the engine
+## Get going
 
-The engine is the Rattle in `engine/`. Never edit `crates/lemmadb-core`: a script writes it.
+You need Rust 1.89 or later and Python 3, and PostgreSQL 18 for one of the checks.
 
 ```sh
-engine/tools/host.sh lemma_wal             # the tests of one part
-python3 engine/tools/faults.py lemma_wal   # do they notice each planted bug? takes minutes
-python3 engine/tools/generate.py           # write crates/lemmadb-core again
-./lemma demo                               # does it still run?
+git clone https://github.com/reachjalil/lemmadb
+cd lemmadb
+./check
 ```
 
-If you change a definition or a theorem in an `.antt` file, [check the theorems](docs/run.md#check-the-theorems) too.
-If you can't run the checker, say so in your pull request, and we will.
+`./check` says what is missing, what failed and why. [AGENTS.md](AGENTS.md) has the map of the source and the
+rules, for people as much as for agents. [skills/](skills) shows the usual changes step by step.
 
-Then open a pull request. Say what was wrong, how you know that it is right now, and what you didn't check. Keep it to
-one thing. Work made with an agent is welcome, as long as you have read it and can answer for it.
+A small fix needs no question first. For a new statement, a new type or anything in `engine/`, please open an
+issue, so that two people don't write the same thing. [ROADMAP.md](ROADMAP.md) says what is planned and what
+isn't.
 
-## Words we are careful with
+## How a change is judged
 
-"Proved" always says what: the *design*, if the proof checker accepted a theorem about it, or the *code*, if the Rattle
-compiler accepted the function. Passing tests are "tested". Numbers in the docs come from a recorded run in
-[`proofs/results`](proofs/results).
+| Question | Who answers it |
+|---|---|
+| Does it build, without a warning, and do the tests pass? | `./check` |
+| Does it answer as PostgreSQL does? | `./check postgres`, with PostgreSQL 18 beside it |
+| Do the tests notice when the engine is wrong? | `./check bugs` plants each bug in `faults.json`, and all have to be caught |
+| Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
+| Is it worth having, and can the next reader follow it? | A person who reads it |
 
-By contributing you agree that your work is under the [Apache License 2.0](LICENSE). Questions go to
-hello@lemmadb.com.
+CI runs the same commands, so if you can't run one of them, say so and send the change anyway. A check that fails
+is never made to pass by weakening it: a test, a contract or a planted bug changes only if it was wrong itself,
+and the change says why.
+
+## What makes a change easy to take
+
+- It does one thing, and a test fails without it.
+- It is short. LemmaDB is small on purpose, so a feature has to be worth its lines.
+- What is hard to do right is refused with a clear error. An answer that is nearly right is worse than none.
+- Its message says what changed and why, in plain words.
+
+## If an agent wrote it
+
+Say so if you like. It makes no difference to the checks. But you send it, so you have read all of it, you can
+say why it is right, and you will answer questions about it. If there is a part that you couldn't judge
+yourself, name it in the pull request, and somebody will look there first.
+
+By sending a change you agree that it is under the [Apache License 2.0](LICENSE), like the rest. Everyone here
+follows the [code of conduct](CODE_OF_CONDUCT.md). A security problem goes [another way](SECURITY.md).
