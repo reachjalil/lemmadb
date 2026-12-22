@@ -122,8 +122,7 @@ def checks(results):
     for name, check in CHECKS.items():
         if it := results.get(name):
             counted = ", ".join(f"{n:,} {what}" for what, n in it["counts"].items() if isinstance(n, int))
-            old = "" if fresh(name, results) else ", **about older sources**"
-            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {it['outcome']}, {it['date'][:10]}{old} |"
+            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {it['outcome']} at `{it['commit'][:7]}`, {it['date'][:10]} |"
         else:
             yield f"| {name} | {check.asks} | | **no result** |"
 
@@ -169,7 +168,8 @@ def page(said, lines, results):
         *(f"| {label} | {meaning} | {count[label]} |" for label, meaning in LABELS.items()),
         "", compiler(results),
         "", "## What was run", "", *checks(results),
-        "", f"Checks ran on {machines}. A declaration is a definition or a theorem.",
+        "", "Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed",
+        f"since then. The checks ran on {machines}. A declaration is a definition or a theorem.",
     ]
     if proof := results.get("theorems"):
         text += [

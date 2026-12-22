@@ -23,24 +23,25 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
 | rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |
-| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,213 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22 |
-| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 166 files | passed, 2026-12-22 |
-| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
-| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 62 tests, 5 left out as slow | passed, 2026-12-22 |
-| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
-| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
-| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,410 calls, 20 functions | passed, 2026-12-22, **about older sources** |
-| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | passed, 2026-12-22 |
-| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
-| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
-| [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
-| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 138 tests | passed, 2026-12-22 |
-| [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed, 2026-12-22 |
+| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,213 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `3866b2b`, 2026-12-22 |
+| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 166 files | passed at `3866b2b`, 2026-12-22 |
+| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed at `3866b2b`, 2026-12-22 |
+| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 62 tests, 5 left out as slow | passed at `759126c`, 2026-12-22 |
+| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed at `759126c`, 2026-12-22 |
+| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed at `8c6ad17`, 2026-12-22 |
+| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,410 calls, 20 functions | passed at `e9997b9`, 2026-12-22 |
+| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | passed at `7a8179c`, 2026-12-22 |
+| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed at `7a8179c`, 2026-12-22 |
+| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed at `759126c`, 2026-12-22 |
+| [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed at `c61715c`, 2026-12-22 |
+| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 138 tests | passed at `1baad64`, 2026-12-22 |
+| [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `1baad64`, 2026-12-22 |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
-| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed, 2026-12-22 |
+| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed at `759126c`, 2026-12-22 |
 
-Checks ran on Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
+Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
+since then. The checks ran on Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
