@@ -18,12 +18,14 @@
 //! | [`lemmadb_core`] | The engine: rows, snapshots, locks, indexes, log and recovery. Its design is checked by machine. |
 //! | [`log`] | Puts the engine's log on disk |
 //! | `store` | Lets several sessions share one engine, and answers nobody before the log is durable |
+//! | `tables` | Who writes to which table, who has closed one, and who waits for whom |
 //! | [`sql`] | Turns SQL text into calls of the engine |
 //! | [`wire`] | Speaks PostgreSQL's protocol, for `psql` and ordinary drivers |
 
 pub mod log;
 pub mod sql;
 mod store;
+mod tables;
 pub mod wire;
 
 use std::fmt;

@@ -187,6 +187,7 @@ impl Connection {
     /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
     /// open transaction: drivers send such a text at any time, to see if the server is there.
     pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
+        self.limits.forget();
         let statements = self.read(sql)?;
         self.describe(statements, params).inspect_err(|_| self.fail())
     }
@@ -201,6 +202,7 @@ impl Connection {
         }
         let Some((_, statement)) = statements.pop() else { return Ok(None) };
         self.check_state(&statement)?;
+        self.start_clock();
         let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
         if let Some(columns) = settings::columns(&statement) {
             return Ok(Some(Prepared { statement, params, columns: Some(columns?) }));
@@ -209,13 +211,13 @@ impl Connection {
         let mut turn = store.enter()?;
         // Outside of a transaction this takes one only to look things up.
         let is_own = self.transaction.is_none();
-        let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
+        let transaction = self.take(&mut turn)?;
         let context = Context::new(self.login.clone(), self.now, params, None);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
-        if is_own {
-            turn.abort(transaction.xid, 0);
+        if is_own || columns.is_err() {
+            turn.abort(transaction.xid, transaction.written);
         } else {
             self.transaction = Some(transaction);
         }
@@ -313,10 +315,15 @@ impl Connection {
         Err(Error::new("25P02", message))
     }
 
+    /// Gives the next statement the time that the settings allow.
+    fn start_clock(&mut self) {
+        self.limits.start(self.settings.time("statement_timeout"), self.settings.time("lock_timeout"));
+    }
+
     /// Does one statement. After an error the caller ends the transaction.
     fn step(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
         self.check_state(statement)?;
-        self.limits.start(self.settings.time("statement_timeout"), self.settings.time("lock_timeout"));
+        self.start_clock();
         let (is_alone, is_last) = (call.is_alone, call.is_last);
         if self.state == State::Idle && !matches!(statement, Statement::Commit | Statement::Rollback) {
             self.start();
@@ -447,19 +454,22 @@ impl Connection {
         }
     }
 
+    /// The transaction that is open, or a new one. That one can stay open while the statement waits for others.
+    fn take(&mut self, turn: &mut Turn) -> Result<Transaction, Error> {
+        if let Some(transaction) = self.transaction.take() {
+            return Ok(transaction);
+        }
+        turn.pass(&self.limits, &mut None)?;
+        let repeatable = self.isolation == Isolation::RepeatableRead;
+        Ok(Transaction::new(turn.begin(repeatable), repeatable))
+    }
+
     /// Runs a statement in the engine. It has the engine from here to the end, except while it waits, and
     /// nothing is said before all that it rests on is durable, not even an error.
     fn work(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
         let store = self.store.clone();
         let mut turn = store.enter()?;
-        let repeatable = self.isolation == Isolation::RepeatableRead;
-        let transaction = match self.transaction.take() {
-            Some(transaction) => transaction,
-            None => {
-                turn.pass(&self.limits, &mut None)?;
-                Transaction::new(turn.begin(repeatable), repeatable)
-            }
-        };
+        let transaction = self.take(&mut turn)?;
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);

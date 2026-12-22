@@ -129,7 +129,7 @@
       "area": "waiting",
       "label": "proved-design",
       "says": "A wait is reported as a deadlock exactly when it leads back to the transaction that would wait.",
-      "means": "For the waits that the engine knows at that moment, which are those between its own transactions; it can't know that a client is itself waiting for something else.",
+      "means": "For the waits that the engine knows at that moment, which are those of its own transactions for rows and keys. The Rust around it adds the waits for a whole table and asks the same function about all of them, which is tested and not proved. Nobody can know that a client is itself waiting for something else.",
       "theorems": [
         {"name": "deadlock_exact", "file": "engine/lemma_lock/specs/Lemmas/Deadlock.antt"}
       ],
@@ -955,9 +955,18 @@
       "area": "waiting",
       "label": "tested",
       "says": "In random tests, sessions that got in each other's way waited, went on or failed at the same statements as in PostgreSQL 18.",
-      "means": "For two or three sessions that read and change the rows of one small table, under READ COMMITTED and REPEATABLE READ, with deadlocks, for which PostgreSQL looked after 10 milliseconds instead of a second. Each test counts only up to the first point where both can be right and differ, such as two sessions that wait for the same one, or where one of three cases comes up in which LemmaDB is known to do otherwise. The documentation has these among its differences.",
+      "means": "For two or three sessions that read and change the rows of one small table, under READ COMMITTED and REPEATABLE READ, or that change them while the table is dropped and made anew, under READ COMMITTED; with deadlocks, for which PostgreSQL looked after 10 milliseconds instead of a second. Each test counts only up to the first point where both can be right and differ, such as two sessions that wait for the same one, or where one of four cases comes up in which LemmaDB is known to do otherwise. The documentation has these among its differences.",
       "theorems": [],
       "tests": ["sql-random", "tests/random_schedules.py"]
+    },
+    {
+      "id": "definitions-wait",
+      "area": "waiting",
+      "label": "tested",
+      "says": "DROP TABLE and CREATE INDEX wait until nobody else is writing to the table, and whoever wants to begin waits for them.",
+      "means": "From a transaction's first statement that writes to the table until its end, as in PostgreSQL 18, also with a rollback, a deadlock, a cancel or a time limit in between. A transaction that only reads the table waits for no DROP TABLE and holds none up, which PostgreSQL does otherwise.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/tables.rs", "crates/lemmadb/tests/sql.rs", "sql-random"]
     }
   ],
   "gaps": [

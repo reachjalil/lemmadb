@@ -6,7 +6,7 @@
 
 use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{Binder, Context, DEFAULTS, Source};
-use super::catalog::{Index, Kept, SCHEMA, SCHEMA_HINT, Table, next_value, write_counters};
+use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
 use super::types::Type;
@@ -176,6 +176,22 @@ pub fn failure(outcome: Outcome) -> Error {
     }
 }
 
+/// The error for a table that isn't there
+fn no_relation(name: &Name) -> Error {
+    let error = if name.text.starts_with("pg_") {
+        // PostgreSQL finds its catalog without the schema, and all names in it begin like this.
+        Error::unsupported(format!("the catalog table {}", name.text)).hint(SCHEMA_HINT)
+    } else {
+        Error::new("42P01", format!("relation \"{}\" does not exist", name.text))
+    };
+    error.at(name.at)
+}
+
+/// The error for a statement that would change the catalog itself
+pub fn is_catalog() -> Error {
+    Error::new("42501", format!("permission denied: \"{SCHEMA_NAME}\" is a system catalog"))
+}
+
 /// The rows of a unique index that have the key of this row, other than the row itself
 fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: Option<u64>) -> Option<(u64, Row)> {
     let key: Row = index.columns.iter().map(|column| copy_value(&row[*column])).collect();
@@ -253,17 +269,39 @@ impl<'a> Work<'a> {
         self.store.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         let found = self.kept().table(self.turn.db(), self.transaction.xid, &name.text)?;
-        found.ok_or_else(|| {
-            let error = if name.text.starts_with("pg_") {
-                // PostgreSQL finds its catalog without the schema, and all names in it begin like this.
-                Error::unsupported(format!("the catalog table {}", name.text)).hint(SCHEMA_HINT)
-            } else {
-                Error::new("42P01", format!("relation \"{}\" does not exist", name.text))
-            };
-            error.at(name.at)
-        })
+        found.ok_or_else(|| no_relation(name))
+    }
+
+    /// The rows of the catalog for the table with this name, once this transaction may write to it, or if it
+    /// `closes` the table, once nobody else does. That holds until it ends. There are none without such a table.
+    pub fn claim(&mut self, name: &str, closes: bool) -> Result<Vec<(u64, Row)>, Error> {
+        loop {
+            let rows = self.defined(name);
+            let Some((_, first)) = rows.first() else { return Ok(rows) };
+            let (xid, number) = (self.transaction.xid, number_at(first, 3));
+            let has_waited = self.turn.claim(xid, number, closes, &self.limits, &mut self.since)?;
+            self.since = None;
+            // After a wait, the name can belong to another table or to none.
+            if !has_waited {
+                return Ok(rows);
+            }
+        }
+    }
+
+    /// The rows of the catalog for a table as it is now. A REPEATABLE READ transaction may still see one that was
+    /// dropped since its snapshot, or not see an index that was made since.
+    pub fn defined(&mut self, name: &str) -> Vec<(u64, Row)> {
+        let number_of = |rows: &[(u64, Row)]| rows.first().map(|(_, row)| number_at(row, 3));
+        let rows = rows_of(self.turn.db(), self.transaction.xid, name);
+        let number = number_of(&rows);
+        if !self.transaction.repeatable || number.is_none_or(|number| self.transaction.made.contains(&number)) {
+            return rows;
+        }
+        let now = self.look(|db, xid| rows_of(db, xid, name));
+        if number_of(&now) == number { now } else { Vec::new() }
     }
 
     /// Puts a step on top of what EXPLAIN shows so far. The lines are only made if this is for one.
@@ -277,10 +315,10 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Lets others work until a transaction has ended.
-    pub fn wait(&mut self) -> Result<(), Error> {
+    /// Lets others work until this transaction has ended, which has a row or a key that is wanted.
+    pub fn wait(&mut self, holder: u64) -> Result<(), Error> {
         self.waited = true;
-        self.turn.wait(&self.limits, &mut self.since)
+        self.turn.wait_for(self.transaction.xid, holder, &self.limits, &mut self.since)
     }
 
     /// Counts a row that is written, and its bytes in the log. The engine refuses a transaction that is too large only
@@ -325,10 +363,14 @@ impl<'a> Work<'a> {
 
     /// The table that a statement writes to
     fn target(&mut self, name: &Name) -> Result<Rules, Error> {
-        let table = self.table(name)?;
-        if table.number == SCHEMA {
-            return Err(Error::new("42501", format!("permission denied: \"{}\" is a system catalog", table.name)));
+        if name.text == SCHEMA_NAME {
+            return Err(is_catalog());
         }
+        let rows = self.claim(&name.text, false)?;
+        if rows.is_empty() {
+            return Err(no_relation(name));
+        }
+        let table = self.kept().read(&rows)?;
         let checks = self.bind_checks(&table)?;
         Ok(Rules { table, checks })
     }
@@ -509,9 +551,13 @@ impl<'a> Work<'a> {
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
         let answer = self.answer_to(ready);
         // After an error too, since the numbers that it has used are gone.
-        let mut kept = self.kept();
-        write_counters(&mut self.turn, &mut kept)?;
+        self.write_counters()?;
         answer
+    }
+
+    pub fn write_counters(&mut self) -> Result<(), Error> {
+        let mut kept = self.kept();
+        write_counters(&mut self.turn, &mut kept)
     }
 
     fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {
@@ -811,7 +857,7 @@ impl<'a> Work<'a> {
         taken: Option<&Index>,
     ) -> Result<(), Error> {
         match (outcome, id) {
-            (Outcome::Blocked(_), _) => return self.wait(),
+            (Outcome::Blocked(holder), _) => return self.wait(holder),
             (Outcome::Duplicate, _) => {
                 if let Some(index) = self.refused_by(table, row, taken) {
                     return Err(duplicate(table, index, row));

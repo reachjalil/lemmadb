@@ -4,7 +4,7 @@
 //! then written anew by VACUUM. Both have to give the same rows.
 
 use lemmadb::log::Memory;
-use lemmadb::{Answer, Connection, Database, Error, Status, Type, Value};
+use lemmadb::{Answer, CancelToken, Connection, Database, Error, Status, Type, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use std::ops::Deref;
 use std::sync::mpsc::channel;
@@ -93,13 +93,33 @@ fn shown(error: &Error) -> String {
 /// didn't wait, and never says so by mistake.
 #[track_caller]
 fn waits(me: &mut Connection, sql: &str, then: impl FnOnce()) -> Result<String, String> {
+    let stop = me.cancel_token();
+    work_waits(stop, || me.run(sql).map(|answers| answers.last().unwrap().tag.clone()), then)
+}
+
+/// If a test fails, whoever still waits has to end too. Otherwise the test never would.
+struct StopAtPanic(CancelToken);
+
+impl Drop for StopAtPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.cancel();
+        }
+    }
+}
+
+/// The same for anything else that a session does, which has this token
+#[track_caller]
+fn work_waits(
+    stop: CancelToken,
+    work: impl FnOnce() -> Result<String, Error> + Send,
+    then: impl FnOnce(),
+) -> Result<String, String> {
     let (done, answer) = channel();
     thread::scope(|scope| {
-        scope.spawn(move || {
-            let result = me.run(sql).map(|answers| answers.last().unwrap().tag.clone());
-            done.send(result.map_err(|error| shown(&error))).unwrap();
-        });
-        assert_eq!(answer.recv_timeout(Duration::from_millis(30)).ok(), None, "{sql} should wait");
+        let _stop = StopAtPanic(stop);
+        scope.spawn(move || done.send(work().map_err(|error| shown(&error))).unwrap());
+        assert_eq!(answer.recv_timeout(Duration::from_millis(30)).ok(), None, "this should wait");
         then();
         answer.recv_timeout(Duration::from_secs(10)).expect("nobody is in the way any more")
     })
@@ -976,6 +996,198 @@ fn an_index_waits_for_a_drop_of_its_table() {
     let made = Ok("CREATE INDEX".to_string());
     assert_eq!(waits(&mut other, "CREATE INDEX ON t (a)", || drop(run(&mut me, "ROLLBACK"))), made);
     assert_eq!(rows(&mut me, "SELECT kind, name FROM lemma_schema"), "table|t\nindex|t_a_idx");
+}
+
+/// Otherwise the DROP would take along what the other one has written, and half of a transfer could stay.
+#[test]
+fn a_drop_waits_for_those_who_write() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; UPDATE account SET balance = balance - 5 WHERE id = 1");
+    let anew = "CREATE TABLE new (id int PRIMARY KEY, balance int NOT NULL); DROP TABLE account; COMMIT";
+    let done = waits(&mut other, &format!("BEGIN; {anew}"), || {
+        // It was there before the DROP, so it goes on.
+        run(&mut me, "UPDATE account SET balance = balance + 5 WHERE id = 2");
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(done, Ok("COMMIT".to_string()));
+    assert_eq!(error(&mut me, BALANCES), "42P01 relation \"account\" does not exist");
+    // Reading holds nobody up.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM new");
+    assert_eq!(run(&mut other, "DROP TABLE new"), "DROP TABLE");
+}
+
+/// It looks for the table by its name again, since the name can belong to a new one by then, or to none.
+#[test]
+fn a_writer_waits_for_a_drop() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let make = "CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL)";
+    let insert = "INSERT INTO account VALUES (3, 7)";
+    let none = |what: &str| Err(format!("42P01 {what} \"account\" does not exist"));
+    for (sql, back, gone) in [
+        (insert, "INSERT 0 1", none("relation")),
+        ("UPDATE account SET balance = 1 WHERE id = 1", "UPDATE 1", none("relation")),
+        ("DELETE FROM account", "DELETE 2", none("relation")),
+        ("EXPLAIN DELETE FROM account", "EXPLAIN", none("relation")),
+        ("DROP TABLE account", "DROP TABLE", none("table")),
+        ("DROP TABLE IF EXISTS account", "DROP TABLE", Ok("DROP TABLE".to_string())),
+    ] {
+        run(&mut me, "BEGIN; DROP TABLE account");
+        run(&mut other, "BEGIN");
+        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "ROLLBACK"))), Ok(back.to_string()), "{sql}");
+        run(&mut other, "ROLLBACK");
+        run(&mut me, "BEGIN; DROP TABLE account");
+        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "COMMIT"))), gone, "{sql}");
+        run(&mut me, &format!("{make}; INSERT INTO account VALUES (1, 100), (2, 100)"));
+    }
+    run(&mut me, &format!("BEGIN; DROP TABLE account; {make}"));
+    assert_eq!(waits(&mut other, insert, || drop(run(&mut me, "COMMIT"))), Ok("INSERT 0 1".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "7");
+    // A statement is prepared for the table that is there afterwards.
+    run(&mut me, "BEGIN; DROP TABLE account; CREATE TABLE account (id text)");
+    let kind = work_waits(
+        other.cancel_token(),
+        || other.prepare("INSERT INTO account VALUES ($1)", &[]).map(|it| it.params[0].name().to_string()),
+        || drop(run(&mut me, "COMMIT")),
+    );
+    assert_eq!(kind, Ok("text".to_string()));
+}
+
+/// The old rows are still there for a snapshot, but what it writes would be in no table.
+#[test]
+fn a_snapshot_cannot_write_to_a_table_that_is_gone() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    for (since, sql, wanted) in [
+        ("DROP TABLE account", "INSERT INTO account VALUES (3, 1)", "42P01 relation \"account\" does not exist"),
+        ("DROP TABLE account", "DELETE FROM account", "42P01 relation \"account\" does not exist"),
+        ("DROP TABLE account", "DROP TABLE account", "42P01 table \"account\" does not exist"),
+        // The snapshot doesn't have the index, so this transaction can't drop it.
+        (
+            "CREATE INDEX ON account (balance)",
+            "DROP TABLE account",
+            "40001 could not serialize access due to concurrent update",
+        ),
+    ] {
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+        run(&mut other, since);
+        assert_eq!(rows(&mut me, BALANCES), "100\n100");
+        assert_eq!(error(&mut me, sql), wanted, "{sql}");
+        run(&mut me, "ROLLBACK; DROP TABLE IF EXISTS account");
+        run(
+            &mut me,
+            "CREATE TABLE account (id int PRIMARY KEY, balance int); INSERT INTO account VALUES (1, 100), (2, 100)",
+        );
+    }
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; CREATE TABLE mine (a int); INSERT INTO mine VALUES (1)");
+    assert_eq!(run(&mut me, "DROP TABLE mine; COMMIT"), "COMMIT");
+}
+
+#[test]
+fn a_circle_of_waits_can_go_through_a_table() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let stuck = "40P01 deadlock detected";
+    run(&mut me, "CREATE TABLE t (a int)");
+    run(&mut me, "BEGIN; DROP TABLE t");
+    run(&mut other, "BEGIN; UPDATE account SET balance = 2 WHERE id = 1");
+    let done = waits(&mut other, "INSERT INTO t VALUES (1)", || {
+        assert_eq!(error(&mut me, "UPDATE account SET balance = 1 WHERE id = 1"), stuck);
+    });
+    assert_eq!(done, Ok("INSERT 0 1".to_string()));
+    run(&mut me, "ROLLBACK");
+    run(&mut me, "BEGIN; INSERT INTO t VALUES (2)");
+    let done = waits(&mut other, "DROP TABLE t", || assert_eq!(error(&mut me, "DROP TABLE t"), stuck));
+    assert_eq!(done, Ok("DROP TABLE".to_string()));
+}
+
+/// New writers wait behind a DROP that waits itself. Here that would leave all three waiting, so one goes first.
+#[test]
+fn a_writer_goes_before_a_drop_that_would_wait_for_it() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "CREATE TABLE t (a int)");
+    run(&mut me, "BEGIN; INSERT INTO t VALUES (1)");
+    run(&mut third, "BEGIN; UPDATE account SET balance = 3 WHERE id = 1");
+    let done = waits(&mut other, "DROP TABLE t", || {
+        let done = waits(&mut third, "INSERT INTO t VALUES (3); COMMIT", || {
+            assert_eq!(run(&mut me, "UPDATE account SET balance = balance + 1 WHERE id = 1"), "UPDATE 1");
+        });
+        assert_eq!(done, Ok("COMMIT".to_string()));
+        assert_eq!(rows(&mut me, "SELECT * FROM t"), "1\n3");
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(done, Ok("DROP TABLE".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "4\n100");
+}
+
+#[test]
+fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "BEGIN; INSERT INTO account VALUES (3, 1)");
+    let stop = other.cancel_token();
+    let done = waits(&mut other, "DROP TABLE account", || {
+        // This one waits behind the DROP, and not for the one that writes.
+        let done = waits(&mut third, "INSERT INTO account VALUES (4, 1)", || stop.cancel());
+        assert_eq!(done, Ok("INSERT 0 1".to_string()));
+    });
+    assert_eq!(done, Err("57014 canceling statement due to user request".to_string()));
+    for (setting, wanted) in [
+        ("lock_timeout", "55P03 canceling statement due to lock timeout"),
+        ("statement_timeout", "57014 canceling statement due to statement timeout"),
+    ] {
+        run(&mut other, &format!("SET {setting} = '20ms'"));
+        for sql in ["DROP TABLE account", "CREATE INDEX ON account (balance)"] {
+            assert_eq!(error(&mut other, sql), wanted);
+        }
+        run(&mut other, "RESET ALL");
+    }
+    run(&mut third, "INSERT INTO account VALUES (5, 1)");
+}
+
+/// On a busy table somebody always writes. So new writers wait behind an index that waits for those who are there.
+#[test]
+fn an_index_gets_its_turn() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "BEGIN; INSERT INTO account VALUES (3, 100)");
+    let done = waits(&mut other, "CREATE INDEX i ON account (balance)", || {
+        let done = waits(&mut third, "INSERT INTO account VALUES (4, 100)", || drop(run(&mut me, "COMMIT")));
+        assert_eq!(done, Ok("INSERT 0 1".to_string()));
+    });
+    assert_eq!(done, Ok("CREATE INDEX".to_string()));
+    assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100 ORDER BY id"), "1\n2\n3\n4");
+}
+
+/// Each statement writes the counters that have moved, also those of a session that waits. If that came between an
+/// index and its name, a crash there would leave an index that nobody can name.
+#[test]
+fn nothing_comes_between_an_index_and_its_name() {
+    let db = fresh();
+    let (mut me, mut other, mut third) = (db.connect(), db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (a int); CREATE TABLE note (id serial, n int UNIQUE)");
+    run(&mut me, "BEGIN; INSERT INTO note (n) VALUES (1)");
+    let done = waits(&mut other, "INSERT INTO note (n) VALUES (1)", || {
+        run(&mut third, "CREATE UNIQUE INDEX one ON t (a)");
+        run(&mut me, "ROLLBACK");
+    });
+    assert_eq!(done, Ok("INSERT 0 1".to_string()));
+    let log = db.log_bytes().unwrap();
+    for end in 0..log.len() {
+        let mut me = Database::on(Memory(log[..end].to_vec())).unwrap().connect();
+        let wanted = match rows(&mut me, "SELECT name FROM lemma_schema WHERE parent = 't' ORDER BY name").as_str() {
+            "" => Some("42P01"),
+            "t" => None,
+            _ => Some("23505"),
+        };
+        let twice = me.run("INSERT INTO t VALUES (1), (1)").map_err(|error| error.code).err();
+        assert_eq!(twice, wanted, "with the first {end} bytes of the log");
+    }
 }
 
 /// Money moves between accounts from four threads at once. In between and at the end, none is made or lost.

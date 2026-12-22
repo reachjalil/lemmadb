@@ -3,8 +3,9 @@
 PostgreSQL goes first and says for each step whether the session waits. So LemmaDB is only asked whether it does
 the same, and no guess about time decides: a slow machine can hide a difference, and can't invent one.
 
-One thing is not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
-first. So while a statement waits for a key, PostgreSQL makes others wait for its row too, and LemmaDB doesn't.
+Two things are not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
+first. So while a statement waits for a key, PostgreSQL makes others wait for its row too, and LemmaDB doesn't. And in
+LemmaDB nobody who only reads waits for a DROP TABLE, or it for them. So nobody reads where tables come and go.
 """
 import random
 import time
@@ -68,6 +69,12 @@ def taking(rng, k):
                        f"DELETE FROM t WHERE id = {k}", f"INSERT INTO t VALUES ({k + 4}, 1, NULL)"])
 
 
+def defining(rng, is_open):
+    """Takes the table away, makes it anew, or gives it an index, which LemmaDB doesn't do in a transaction block."""
+    index = [] if is_open else ["CREATE INDEX ON t (u)"]
+    return rng.choice(["DROP TABLE t", "DROP TABLE IF EXISTS t", START[0], START[0], *index])
+
+
 def takes_early(sql):
     """Whether this can wait for one key when PostgreSQL has already taken a row or another key for it."""
     return "SET u" in sql or (sql.startswith("INSERT") and "CONFLICT" not in sql and "NULL" not in sql)
@@ -79,19 +86,23 @@ class Schedule:
         self.count = rng.choice([2, 2, 3])
         hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
         crossing = rng.random() < 0.3  # Each takes one row after the other, so that a deadlock is likely
+        moving = rng.random() < 0.3  # The table comes and goes. Only READ COMMITTED always finds a new one
         self.steps, is_open = [], [False] * self.count
         for _ in range(rng.randint(8, 32)):
             session = rng.randrange(self.count)
             if rng.random() < (0.15 if is_open[session] else 0.85):
-                level = rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
+                level = "" if moving else rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
                 word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
                 self.steps.append(Turn(session, word))
                 is_open[session] = not is_open[session]
+            elif moving and rng.random() < 0.3:
+                self.steps.append(Turn(session, defining(rng, is_open[session])))
             elif crossing:
                 self.steps.append(Turn(session, taking(rng, rng.randint(1, 3))))
             else:
                 k = hot if rng.random() < 0.7 else rng.randint(1, 3)
-                self.steps.append(Turn(session, reading(rng, k) if rng.random() < 0.25 else writing(rng, k)))
+                reads = not moving and rng.random() < 0.25
+                self.steps.append(Turn(session, reading(rng, k) if reads else writing(rng, k)))
         self.bound = [rng.random() < 0.5 for _ in range(self.count)]  # Who sends its statements as drivers do
 
     def send(self, sessions, turn):
@@ -210,6 +221,9 @@ class Schedule:
             if not same(turn, theirs, ours):
                 # If a session has put a row where it still sees an old one, only PostgreSQL knows which is its own.
                 if "REPEATABLE" in sent[0] and "DO UPDATE" in sent[-1] and ours[-1].outcome == "40001":
+                    raise Undetermined
+                # When two make the same table, PostgreSQL's catalog has a duplicate key.
+                if sent[-1] == START[0] and (wanted, ours[-1].outcome) == ("23505", "42P07"):
                     raise Undetermined
                 said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
                 return Difference(number, wanted, ours[-1].outcome, where + said)

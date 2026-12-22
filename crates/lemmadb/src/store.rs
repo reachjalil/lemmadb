@@ -16,6 +16,7 @@
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
+use crate::tables::Tables;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
@@ -42,6 +43,8 @@ pub struct Store {
     engine: Mutex<Engine>,
     /// Told each time that a transaction ends or the gate opens, and when nobody can go on
     ended: Condvar,
+    /// Told when somebody can go on who has waited for certain others, and when nobody can
+    freed: Condvar,
     /// Told each time that a flush is over, however it went
     flushed: Condvar,
     /// Told when nobody can go on
@@ -68,6 +71,8 @@ struct Engine {
     rest: Option<Instant>,
     /// How long it is shut at most, which only tests change
     patience: Duration,
+    /// Who writes to which table, and who waits for whom
+    tables: Tables,
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
@@ -211,6 +216,7 @@ impl Store {
             shut: None,
             rest: None,
             patience: PATIENCE,
+            tables: Tables::default(),
             written: 0,
             left,
             updated: HashMap::new(),
@@ -218,7 +224,8 @@ impl Store {
             broken: None,
         };
         let (engine, kept) = (Mutex::new(engine), Mutex::default());
-        let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), failed: Condvar::new(), kept };
+        let (ended, freed, flushed, failed) = Default::default();
+        let store = Store { engine, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 
@@ -227,6 +234,12 @@ impl Store {
         let turn = Turn { store: self, engine: Some(checked(self.engine.lock())) };
         turn.engine().sound()?;
         Ok(turn)
+    }
+
+    /// Wakes everybody who waits for a transaction, since there is something new besides its end.
+    fn wake_all(&self) {
+        self.ended.notify_all();
+        self.freed.notify_all();
     }
 
     /// Waits until nobody can go on, and says why.
@@ -262,7 +275,7 @@ impl CancelToken {
         self.asked.store(true, Ordering::Relaxed);
         // Whoever has the engine now either sees that, or sleeps by the time that this has the engine.
         drop(self.store.engine.lock());
-        self.store.ended.notify_all();
+        self.store.wake_all();
     }
 }
 
@@ -359,7 +372,7 @@ impl Turn<'_> {
     /// Commits, and `finish` then makes it durable. `written` is how many rows the transaction wrote.
     pub fn commit(&mut self, xid: u64, written: usize) -> Outcome {
         let outcome = self.engine_mut().db.commit(xid);
-        self.ended(outcome, written);
+        self.ended(xid, outcome, written);
         outcome
     }
 
@@ -367,10 +380,10 @@ impl Turn<'_> {
     /// wait for it, so it is better done at the error than at the ROLLBACK that follows.
     pub fn abort(&mut self, xid: u64, written: usize) {
         let outcome = self.engine_mut().db.abort(xid);
-        self.ended(outcome, written);
+        self.ended(xid, outcome, written);
     }
 
-    fn ended(&mut self, outcome: Outcome, written: usize) {
+    fn ended(&mut self, xid: u64, outcome: Outcome, written: usize) {
         // It had ended before.
         if outcome == Outcome::NoTransaction {
             return;
@@ -379,6 +392,9 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
+        if engine.tables.end(xid) {
+            self.store.freed.notify_all();
+        }
         self.tidy();
         self.store.ended.notify_all();
     }
@@ -398,14 +414,56 @@ impl Turn<'_> {
         gone
     }
 
-    /// Lets the others work until a transaction has ended. The engine finds deadlocks before anyone waits.
+    /// Says that a transaction writes to a table, or closes it for all others that write. Either holds until it ends.
+    /// This waits as long as others are in the way, and gives whether it had to.
+    ///
     /// `since` is when the first wait for the same thing began, and this sets it if that is this one.
+    pub fn claim(
+        &mut self,
+        xid: u64,
+        table: usize,
+        closes: bool,
+        limits: &Limits,
+        since: &mut Option<Instant>,
+    ) -> Result<bool, Error> {
+        self.engine_mut().tables.claim(xid, table, closes);
+        let is_late = self.engine().tables.waits(xid);
+        if is_late {
+            self.give_way(xid, limits, since)?;
+        }
+        Ok(is_late)
+    }
+
+    /// Waits until this other transaction has ended, which has a row or a key that is wanted.
+    pub fn wait_for(
+        &mut self,
+        xid: u64,
+        holder: u64,
+        limits: &Limits,
+        since: &mut Option<Instant>,
+    ) -> Result<(), Error> {
+        self.engine_mut().tables.wait_for(xid, holder);
+        self.give_way(xid, limits, since)
+    }
+
+    /// Lets the others work until this transaction waits for nobody any more.
+    fn give_way(&mut self, xid: u64, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
+        while self.engine().tables.is_stuck(xid) {
+            if !self.engine_mut().tables.let_pass() {
+                return Err(Error::new("40P01", "deadlock detected"));
+            }
+            self.store.freed.notify_all();
+        }
+        let store = self.store;
+        while self.engine().tables.waits(xid) {
+            self.doze(&store.freed, None, limits, since)?;
+        }
+        Ok(())
+    }
+
+    /// Lets the others work until any transaction has ended.
     pub fn wait(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
         let store = self.store;
-        if !HAS_THREADS {
-            return Err(Error::new("55P03", "canceling statement due to lock timeout")
-                .detail("There are no threads here, so the other transaction can't end while this one waits."));
-        }
         let before = self.engine().ends;
         while self.engine().ends == before {
             self.doze(&store.ended, None, limits, since)?;
@@ -479,6 +537,10 @@ impl Turn<'_> {
         limits: &Limits,
         since: &mut Option<Instant>,
     ) -> Result<(), Error> {
+        if !HAS_THREADS {
+            return Err(Error::new("55P03", "canceling statement due to lock timeout")
+                .detail("There are no threads here, so the other transaction can't end while this one waits."));
+        }
         match [end, limits.wait(since)?].into_iter().flatten().min() {
             Some(end) => self.sleep_until(until, end),
             None => self.sleep(until),
@@ -570,7 +632,7 @@ impl Turn<'_> {
         let error = Error::from(error);
         let error = Error { message: format!("could not write the log: {}", error.message), ..error }
             .hint("Open the database again to see what is stored.");
-        self.store.ended.notify_all();
+        self.store.wake_all();
         self.store.failed.notify_all();
         self.engine_mut().broken.get_or_insert(error).clone()
     }
@@ -581,7 +643,7 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.engine = None;
         if self.store.engine.is_poisoned() {
-            self.store.ended.notify_all();
+            self.store.wake_all();
             self.store.failed.notify_all();
         }
     }
@@ -869,9 +931,8 @@ mod tests {
         let waiter = session(move || {
             let mut turn = one.enter()?;
             let xid = turn.begin(false);
-            // Any end of a transaction wakes it, and then it has to ask again.
             while turn.db().delete(xid, 0, 1) == Outcome::Blocked(holder) {
-                turn.wait(&Limits::default(), &mut None)?;
+                turn.wait_for(xid, holder, &Limits::default(), &mut None)?;
             }
             Ok(())
         });
@@ -1337,7 +1398,7 @@ mod tests {
                     let balance = number(&turn.db().get(xid, 0, id).unwrap());
                     match turn.update(xid, 0, id, vec![Value::Int(balance + change)]) {
                         Outcome::Done => break,
-                        Outcome::Blocked(_) => turn.wait(&Limits::default(), &mut None)?,
+                        Outcome::Blocked(holder) => turn.wait_for(xid, holder, &Limits::default(), &mut None)?,
                         Outcome::Deadlock => {
                             turn.abort(xid, 1);
                             continue 'again;

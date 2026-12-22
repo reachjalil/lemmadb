@@ -10,7 +10,7 @@
 use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Drop, Name, Statement};
 use super::eval::{internal, is_null};
 use super::parse::{free_name, key_name, parse};
-use super::run::{Row, Transaction, Work, failure, key_text};
+use super::run::{Row, Work, failure, is_catalog, key_text};
 use super::types::Type;
 use crate::store::Turn;
 use crate::{Answer, Error, Value};
@@ -91,7 +91,7 @@ pub fn number_at(row: &[Value], column: usize) -> usize {
 }
 
 /// The rows of a table and of its indexes, the table first
-pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Vec<Value>)> {
+pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
     let mut rows = db.index_scan(xid, SCHEMA, BY_PARENT, &[Value::Text(table.into())]).unwrap_or_default();
     rows.sort_by_key(|(_, row)| (text_at(row, 0) != "table", number_at(row, 3)));
     rows
@@ -105,26 +105,28 @@ pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
 impl Kept {
     /// The table with this name, if this transaction sees one
     pub fn table(&mut self, db: &Db, xid: u64, name: &str) -> Result<Option<Arc<Table>>, Error> {
-        let mut rows: Vec<Vec<Value>> = rows_of(db, xid, name).into_iter().map(|(_, row)| row).collect();
+        let mut rows = rows_of(db, xid, name);
         if name == SCHEMA_NAME {
-            rows.push(entry("table", name, name, SCHEMA, Some(SCHEMA_SQL.into())));
-            rows.push(entry("index", "lemma_schema_name", name, BY_NAME, Some(index_on("name", "UNIQUE "))));
-            rows.push(entry("index", "lemma_schema_parent", name, BY_PARENT, Some(index_on("parent", ""))));
+            rows.push((0, entry("table", name, name, SCHEMA, Some(SCHEMA_SQL.into()))));
+            rows.push((0, entry("index", "lemma_schema_name", name, BY_NAME, Some(index_on("name", "UNIQUE ")))));
+            rows.push((0, entry("index", "lemma_schema_parent", name, BY_PARENT, Some(index_on("parent", "")))));
         }
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        let key: Vec<u8> = rows.iter().filter_map(|row| encode_row(row)).flatten().collect();
+        if rows.is_empty() { Ok(None) } else { self.read(&rows).map(Some) }
+    }
+
+    /// The table that these rows of the catalog define, its own first
+    pub fn read(&mut self, rows: &[(u64, Row)]) -> Result<Arc<Table>, Error> {
+        let key: Vec<u8> = rows.iter().filter_map(|(_, row)| encode_row(row)).flatten().collect();
         if let Some(table) = self.tables.get(&key) {
-            return Ok(Some(table.clone()));
+            return Ok(table.clone());
         }
         // Old definitions stay until there are many, and then all go.
         if self.tables.len() >= 1000 {
             self.tables.clear();
         }
-        let table = Arc::new(Table::read(&rows)?);
+        let table = Arc::new(Table::read(rows)?);
         self.tables.insert(key, table.clone());
-        Ok(Some(table))
+        Ok(table)
     }
 }
 
@@ -134,14 +136,15 @@ fn index_on(column: &str, unique: &str) -> String {
 
 impl Table {
     /// Reads the definition from the rows of the catalog, the table's own first.
-    fn read(rows: &[Vec<Value>]) -> Result<Table, Error> {
+    fn read(rows: &[(u64, Row)]) -> Result<Table, Error> {
         let broken = || internal("the catalog has a definition that can't be read");
-        let Some(Statement::CreateTable(create)) = statement(&rows[0])? else {
+        let own = &rows[0].1;
+        let Some(Statement::CreateTable(create)) = statement(own)? else {
             return Err(broken());
         };
         let place = |name: &str| create.columns.iter().position(|column| column.name.text == name);
         let mut indexes = Vec::new();
-        for row in &rows[1..] {
+        for (_, row) in &rows[1..] {
             let name = text_at(row, 1).to_string();
             let key = create.keys.iter().find(|key| key.name.text == name);
             let (columns, unique) = match (key, statement(row)?) {
@@ -155,7 +158,7 @@ impl Table {
         }
         let mut checks = create.checks;
         checks.sort_by(|one, other| one.name.text.cmp(&other.name.text));
-        let (name, number) = (text_at(&rows[0], 1).to_string(), number_at(&rows[0], 3));
+        let (name, number) = (text_at(own, 1).to_string(), number_at(own, 3));
         Ok(Table { name, number, columns: create.columns, checks, indexes })
     }
 
@@ -295,7 +298,7 @@ impl Work<'_> {
                     self.transaction.written += 1;
                     return Ok(());
                 }
-                Outcome::Blocked(_) => self.wait()?,
+                Outcome::Blocked(holder) => self.wait(holder)?,
                 Outcome::Duplicate => return Err(exists(text_at(&row, 1))),
                 other => return Err(failure(other)),
             }
@@ -381,32 +384,25 @@ impl Work<'_> {
         Ok(keys)
     }
 
+    /// DROP TABLE. It closes each table first, since what others are writing to it would be gone without a word.
     pub fn drop_table(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        let xid = self.transaction.xid;
         for (at, name) in drop.names.iter().enumerate() {
             let name = &name.text;
             if drop.names[..at].iter().any(|other| other.text == *name) {
                 continue;
             }
             if name == SCHEMA_NAME {
-                return Err(Error::new("42501", format!("permission denied: \"{name}\" is a system catalog")));
+                return Err(is_catalog());
             }
-            let mut rows = rows_of(self.turn.db(), xid, name);
+            let rows = self.claim(name, true)?;
             if rows.is_empty() {
                 self.no_table(name, drop.if_exists)?;
             }
-            while let Some((id, row)) = rows.pop() {
-                match self.turn.db().delete(xid, SCHEMA, id) {
+            for (id, _) in rows {
+                match self.turn.db().delete(self.transaction.xid, SCHEMA, id) {
                     Outcome::Done => self.transaction.written += 1,
-                    Outcome::Missing => {}
-                    Outcome::Blocked(_) => {
-                        // Whoever is in the way may drop the table, or add an index to it.
-                        self.wait()?;
-                        rows = rows_of(self.turn.db(), xid, name);
-                        if rows.is_empty() && text_at(&row, 0) == "table" {
-                            self.no_table(name, drop.if_exists)?;
-                        }
-                    }
+                    // An index that is newer than the snapshot of this transaction, which can't delete its row
+                    Outcome::Missing => return Err(failure(Outcome::Conflict)),
                     other => return Err(failure(other)),
                 }
             }
@@ -415,7 +411,8 @@ impl Work<'_> {
     }
 
     fn no_table(&mut self, name: &str, if_exists: bool) -> Result<(), Error> {
-        if row_named(self.turn.db(), self.transaction.xid, name).is_some() {
+        let named = row_named(self.turn.db(), self.transaction.xid, name);
+        if named.is_some_and(|(_, row)| text_at(&row, 0) == "index") {
             let error = Error::new("42809", format!("\"{name}\" is not a table"));
             return Err(error.hint("Use DROP INDEX to remove an index."));
         }
@@ -429,57 +426,43 @@ impl Work<'_> {
     /// CREATE INDEX. The engine makes an index at once and for everybody, so this has to be the only statement
     /// of its transaction, or its table one that nobody else can see yet.
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
-        loop {
-            // PostgreSQL gives no place for this one.
-            let table = self.table(&create.table).map_err(|error| Error { at: None, ..error })?;
-            if !self.is_alone && !self.transaction.made.contains(&table.number) {
-                let error = Error::new("25001", "CREATE INDEX cannot run inside a transaction block");
-                return Err(error.hint("LemmaDB only does that for a table that the same transaction has made."));
-            }
-            if table.number == SCHEMA {
-                return Err(Error::new("42501", "permission denied: \"lemma_schema\" is a system catalog"));
-            }
-            let (name, columns) = match self.check_index(create, &table)? {
-                Ok(checked) => checked,
-                Err(answer) => return Ok(answer),
-            };
-            if !self.hold(&table.name)? {
-                continue;
-            }
-            let named = CreateIndex { name: Some(name.clone()), if_not_exists: false, ..create.clone() };
-            let definition = Statement::CreateIndex(named).to_string();
-            let number = table.indexes.len();
-            self.add_entry(entry("index", &name.text, &table.name, number, Some(definition)))?;
-            match self.turn.db().create_index(table.number, columns.clone(), create.unique) {
-                Outcome::Done => return Ok(self.answer("CREATE INDEX".to_string(), None, Vec::new())),
-                Outcome::Duplicate => return Err(self.not_unique(&table, &name.text, &columns)),
-                Outcome::Blocked(holder) if holder == self.transaction.xid => {
-                    self.remake(&table, &name.text, columns, create.unique)?;
-                    return Ok(self.answer("CREATE INDEX".to_string(), None, Vec::new()));
-                }
-                // The engine can't see that this waits. So it lets go of all that it holds, and starts again.
-                Outcome::Blocked(_) => {
-                    self.turn.abort(self.transaction.xid, 0);
-                    let waited = self.wait();
-                    self.transaction = Transaction::new(self.turn.begin(false), false);
-                    waited?;
-                }
-                other => return Err(failure(other)),
-            }
+        let name = &create.table.text;
+        if name == SCHEMA_NAME {
+            return Err(is_catalog());
         }
-    }
-
-    /// Keeps a table from being dropped until this transaction ends, by writing its row in the catalog again. If
-    /// another one is dropping it already, this waits and gives `false`, since the table may be gone now.
-    fn hold(&mut self, name: &str) -> Result<bool, Error> {
-        let xid = self.transaction.xid;
-        let Some((id, row)) = row_named(self.turn.db(), xid, name) else { return Ok(false) };
-        match self.turn.update(xid, SCHEMA, id, row) {
-            Outcome::Done => self.transaction.written += 1,
-            Outcome::Blocked(_) => return self.wait().map(|_| false),
+        if !self.is_alone
+            && let Some((_, row)) = self.defined(name).first()
+            && !self.transaction.made.contains(&number_at(row, 3))
+        {
+            let error = Error::new("25001", "CREATE INDEX cannot run inside a transaction block");
+            return Err(error.hint("LemmaDB only does that for a table that the same transaction has made."));
+        }
+        // The engine builds an index only from rows that nobody is changing.
+        let rows = self.claim(name, true)?;
+        if rows.is_empty() {
+            // PostgreSQL gives no place for this one.
+            return Err(Error::new("42P01", format!("relation \"{name}\" does not exist")));
+        }
+        let table = self.kept().read(&rows)?;
+        let (name, columns) = match self.check_index(create, &table)? {
+            Ok(checked) => checked,
+            Err(answer) => return Ok(answer),
+        };
+        let named = CreateIndex { name: Some(name.clone()), if_not_exists: false, ..create.clone() };
+        let definition = Statement::CreateIndex(named).to_string();
+        self.add_entry(entry("index", &name.text, &table.name, table.indexes.len(), Some(definition)))?;
+        // The index and its name are two commits. After a crash between them a start only finds the first one if it is
+        // the last of the log, so the counters that others have moved may not come behind it.
+        self.write_counters()?;
+        match self.turn.db().create_index(table.number, columns.clone(), create.unique) {
+            Outcome::Done => {}
+            Outcome::Duplicate => return Err(self.not_unique(&table, &name.text, &columns)),
+            Outcome::Blocked(holder) if holder == self.transaction.xid => {
+                self.remake(&table, &name.text, columns, create.unique)?;
+            }
             other => return Err(failure(other)),
         }
-        Ok(true)
+        Ok(self.answer("CREATE INDEX".to_string(), None, Vec::new()))
     }
 
     /// The name and the columns of a new index, or the answer if there is nothing to do.
@@ -568,6 +551,8 @@ fn check_width(columns: &[Name]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use crate::Database;
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn a_long_transaction_leaves_few_versions_of_a_counter() {
@@ -579,5 +564,30 @@ mod tests {
         }
         // The rows themselves are 1000.
         assert!(db.store.enter().unwrap().db().stored() < 1300);
+    }
+
+    /// If one that waits did anything, it could wake the other one, and then the other one it, without end.
+    #[test]
+    fn two_indexes_that_wait_do_nothing() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (a int)").unwrap();
+        me.run("BEGIN; INSERT INTO t VALUES (1)").unwrap();
+        let next_transaction = || {
+            let mut turn = db.store.enter().unwrap();
+            let xid = turn.begin(false);
+            turn.abort(xid, 0);
+            xid
+        };
+        let first = next_transaction();
+        thread::scope(|scope| {
+            for name in ["one", "two"] {
+                let mut other = db.connect();
+                scope.spawn(move || other.run(&format!("CREATE INDEX {name} ON t (a)")).unwrap());
+            }
+            thread::sleep(Duration::from_millis(50));
+            assert!(next_transaction() <= first + 3, "each has begun one, and this is another");
+            me.run("COMMIT").unwrap();
+        });
     }
 }

@@ -49,7 +49,7 @@ DROP INDEX city_name;
 | `DEFAULT` | Any expression without columns |
 | `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK` |
 
-`CREATE TABLE` and `DROP TABLE` are part of the transaction they are in, so a `ROLLBACK` undoes them.
+`CREATE TABLE` and `DROP TABLE` are part of the transaction they are in, so a `ROLLBACK` undoes them. `DROP TABLE` and `CREATE INDEX` first wait until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for them in turn.
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
@@ -306,8 +306,10 @@ These run, and do something else than in PostgreSQL:
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
-| `DROP TABLE` while another transaction uses the table | Waits for it | Doesn't wait. Under `REPEATABLE READ` the other one goes on with the old rows, and under `READ COMMITTED` it gets an error if it reads the table again |
+| `DROP TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the `DROP` is committed, others read the old rows, and a `REPEATABLE READ` transaction does so until it ends |
+| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
+| Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |

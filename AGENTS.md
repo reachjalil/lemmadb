@@ -26,7 +26,8 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | What a statement can say | `crates/lemmadb/src/sql/parse.rs`, `ast.rs` and `print.rs` |
 | What a statement does, or a function | `crates/lemmadb/src/sql/`, where `mod.rs` says what each file is for |
 | A type | `crates/lemmadb/src/sql/types.rs` |
-| Who waits for whom, and when a commit is durable | `crates/lemmadb/src/store.rs` |
+| Who waits for whom | `crates/lemmadb/src/tables.rs` |
+| How sessions take turns, and when a commit is durable | `crates/lemmadb/src/store.rs` |
 | The files of a database | `crates/lemmadb/src/log.rs` |
 | What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
 | Visibility, locks, indexes, recovery, query plans | `engine/`, and first [engine/DESIGN.md](engine/DESIGN.md) |
