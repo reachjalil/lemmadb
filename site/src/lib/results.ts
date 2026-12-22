@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isOpen, repository } from './repository';
+import { isOpen, repository } from './repository.ts';
 
 const root = join(process.cwd(), '..');
 /** A folder with made-up results, for working on a page before there are real ones. The page then says so. */
