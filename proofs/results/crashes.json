@@ -2,19 +2,19 @@
   "check": "crashes",
   "asks": "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
   "command": "env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash",
-  "commit": "b224a44bf08037a91af40008b665c81a65d5e5bc",
-  "date": "2026-12-22T20:03:31Z",
-  "machine": "Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64",
+  "commit": "134b9b671140e7aefbbb3445501be0bb2b137b2d",
+  "date": "2026-12-22T21:32:07Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
-    "rustc": "1.98.0"
+    "rustc": "1.94.1"
   },
   "counts": {
     "tests": 7
   },
-  "seconds": 43.4,
+  "seconds": 176.9,
   "outcome": "passed",
   "reads": {
     "files": 41,
-    "sha256": "1c4ef49ffce24e1503a0718d6b9f78acf8ca4bae5f850c9b7354c7183ddb6548"
+    "sha256": "890b9515db77b4af5f03a2636f1121fa2fd3cc6b33d221d29b2878f092ee5275"
   }
 }
