@@ -5,8 +5,8 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,149 lines of Rattle**.
-Beside them stand **26,226 lines of statements and proofs**.
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,532 lines of Rattle**.
+Beside them stand **28,161 lines of statements and proofs**.
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
@@ -81,6 +81,9 @@ durable : committed (recover db.log).0 ≡ committed db
 Take any database `db` that calls to the engine can reach. Recover from its log alone. The
 committed rows are the same ones. A test tries some databases. This covers all of them.
 
+Two more theorems there, `crash` and `cut`, are about a log that has lost its end. What comes back is what was
+committed at some moment before, and never half a commit. None of the three says anything about the disk.
+
 The code is Rust with a contract on each function. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:
 
@@ -105,10 +108,10 @@ Having the compiler prove every such line is the work ahead.
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice.
 
-The proof checker accepts every file of statements and proofs, from an empty cache, in less than half a
-minute on a Mac. [This is the recorded run.](proofs/README.md#what-was-run) Nothing in them is assumed, apart
-from the checker's own arithmetic on numbers and strings. Another 1,256 lines, the loop invariants, aren't
-counted here: only the Rattle compiler can check those.
+The proof checker accepts every file of statements and proofs, from an empty cache.
+[This is the recorded run, with its time.](proofs/README.md#what-was-run) Nothing in them is assumed, apart
+from the checker's own arithmetic on numbers and strings. Another 2,842 lines, the loop invariants and the
+answers to the compiler's own questions, aren't counted here: only the Rattle compiler can check those.
 
 ## What is proved, and what isn't
 
