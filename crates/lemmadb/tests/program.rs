@@ -75,7 +75,9 @@ fn tables_are_listed_and_described() {
     let make = "CREATE TABLE b (id int PRIMARY KEY); CREATE TABLE \"A b\" (n text); CREATE INDEX b_i ON b (id);";
     assert_eq!(run(&[folder], make).2, 0);
     let list = "List of tables\n Name \n------\n A b\n b\n(2 rows)\n\n";
-    assert_eq!(run(&[folder], "\\d\n"), (list.into(), "".into(), 0));
+    for command in ["\\d\n", "\\dt\n"] {
+        assert_eq!(run(&[folder], command), (list.into(), "".into(), 0));
+    }
     let (b, _, _) = run(&[folder], "\\d B;\n");
     assert!(b.contains("Table \"b\"\n") && b.contains(" id     | integer | not null | \n"), "{b}");
     assert!(b.ends_with("Indexes:\n    \"b_pkey\" PRIMARY KEY, btree (id)\n    \"b_i\" btree (id)\n\n"), "{b}");

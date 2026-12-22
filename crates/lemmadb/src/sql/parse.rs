@@ -270,7 +270,11 @@ impl<'a> Parser<'a> {
             return Ok(name);
         }
         if name.text != "public" {
-            return stop(Error::unsupported("a schema other than public").at(name.at));
+            let error = Error::unsupported("a schema other than public").at(name.at);
+            // Commands of psql such as \d ask PostgreSQL's catalog, and this is what their user then sees.
+            let is_catalog = ["pg_catalog", "information_schema"].contains(&&name.text[..]);
+            let hint = "SELECT * FROM lemma_schema shows the tables and indexes.";
+            return stop(if is_catalog { error.hint(hint) } else { error });
         }
         self.take_name(Class::Reserved)
     }

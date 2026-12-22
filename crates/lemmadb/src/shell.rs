@@ -8,7 +8,7 @@ use std::time::Instant;
 
 const HELP: &str = "\
 \\q             quit
-\\d             list the tables
+\\d or \\dt      list the tables
 \\d TABLE       describe a table
 \\timing        show how long each statement takes, or stop that
 \\?             show this help
@@ -113,6 +113,7 @@ impl Shell {
         let shown = match command {
             "\\?" => Ok(HELP.to_string()),
             "\\d" => self.tables(word.trim().trim_end_matches(';')),
+            "\\dt" => self.tables(""),
             "\\timing" => {
                 self.timing = if word.is_empty() { !self.timing } else { word.trim() == "on" };
                 Ok(format!("Timing is {}.\n", if self.timing { "on" } else { "off" }))
