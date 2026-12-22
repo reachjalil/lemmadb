@@ -311,6 +311,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | What one transaction writes | 64 MB |
 | A text that an expression makes | 64 MB |
 | Rows that one query holds at once | 10 million |
+| Pairs of rows that a join compares, if no equation joins its tables | 1 billion |
 | Columns of a table | 1600, as in PostgreSQL |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |
