@@ -1,13 +1,13 @@
-# The engine's own checks: tests, planted bugs and theorems. They read nothing outside engine/, so a
-# change elsewhere doesn't run them. In a private repository a push runs nothing, as in ci.yml.
+# The engine's own checks: tests, planted bugs and theorems. A change to the database around the engine
+# can't alter their results, so it doesn't run them. In a private repository a push runs nothing, as in ci.yml.
 name: engine
 
 on:
   push:
     branches: [main]
-    paths: [engine/**, check, .github/workflows/engine.yml]
+    paths: [engine/**, proofs/record.py, check, .github/workflows/engine.yml]
   pull_request:
-    paths: [engine/**, check, .github/workflows/engine.yml]
+    paths: [engine/**, proofs/record.py, check, .github/workflows/engine.yml]
   workflow_dispatch:
 
 # On main a run goes on to its end, since a build of the proof checker that is cut short is lost.
