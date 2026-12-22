@@ -17,8 +17,9 @@ use std::{env, fs};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const HELP: &str = "\
-LemmaDB is a very small PostgreSQL-style database. It is a research preview, so don't
-keep data in it that matters.
+LemmaDB is a very small PostgreSQL-compatible database: it speaks PostgreSQL's protocol
+and a part of its SQL, which lemmadb.com/docs/sql lists. It is a research preview, so
+don't keep data in it that matters.
 
   lemmadb FOLDER               a shell for the database in this folder, which is made if
                                it isn't there

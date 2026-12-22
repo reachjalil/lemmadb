@@ -1,49 +1,77 @@
 # Run LemmaDB
 
-One script does it, from the root of the repository:
+LemmaDB is a research preview. Don't keep anything in it that you can't lose.
+
+## In a container, on a Mac or on Linux
+
+You need a container runtime and nothing else. On a Mac that is Docker Desktop, OrbStack or Colima. From the root of
+the repository:
 
 ```sh
-./lemma demo     # a transfer, a crash halfway through another, and what is left
-./lemma          # a prompt; type help
+docker compose run --rm shell
 ```
 
-It compiles the engine from its Rattle source with `rustc`, with the contracts taken out and overflow checks
-on, and keeps the result until a source file changes. Everything stays in memory.
-
-## On a Mac
-
-If you have Rust 1.85 or later, `./lemma` runs natively, on Apple silicon too. Python 3 comes with Apple's
-command line tools.
-
-If you would rather install nothing but a container runtime, start Docker Desktop, OrbStack or Colima and run:
-
-```sh
-./lemma --container demo
-```
-
-The first run downloads the official `rust:1` image and builds the engine inside it. The repository is mounted
-read-only, and the build is kept in a volume named `lemmadb-build`. Without a new enough Rust, `./lemma` picks the
-container by itself. To remove the build, run `docker volume rm lemmadb-build`.
-
-## On Linux
-
-The same two ways work.
-
-## A first session
+The first run downloads a Rust compiler and builds LemmaDB with it, which takes a few minutes. Then you have a SQL
+shell:
 
 ```text
-table 2                             table 0
-index 0 u 0                         done
-begin rr                            begin 1
-insert 1 0 i1 x416461               row 1
-insert 1 0 i2 x426f                 row 2
-commit 1                            done
-begin rr                            begin 2
-query 2 0 0 asc 10 cmp 0 4 i1       rows ,i2,x426f
+CREATE TABLE account (name text PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0));
+INSERT INTO account VALUES ('Ada', 100), ('Bo', 0);
+SELECT * FROM account ORDER BY name;
 ```
 
-On the left is what you type, and on the right the answer. The last line is
-`SELECT * FROM t WHERE c0 > 1 ORDER BY c0 LIMIT 10`. SQL text is being built.
+`\d` lists the tables, `\?` everything else that starts with a backslash, and `\q` leaves. Run the same command
+again, and the accounts are still there. They are in a volume, not in the container. The container holds one program of
+less than 2 MB, with its license and its notices.
+
+### psql and drivers
+
+```sh
+docker compose up -d
+docker compose run --rm psql
+```
+
+The first line starts a server at `127.0.0.1:5432`, and the second opens `psql` beside it. A program on your computer
+connects with `postgresql://postgres@127.0.0.1:5432/lemmadb`. There are no passwords yet, so the port is open to
+your own computer and to nobody else.
+
+If PostgreSQL already runs there, pick another port:
+
+```sh
+LEMMADB_PORT=5433 docker compose up -d
+```
+
+One program at a time can have the database open. Stop the server with `docker compose down` before you use the shell.
+
+### Kill it
+
+There is no clean way to stop LemmaDB. Stopping it is a crash, and starting it is the recovery from one. So try it in
+the middle of your work:
+
+```sh
+docker compose kill server
+docker compose up -d
+```
+
+A transaction that was open is gone, and every commit that somebody was told of is there. To throw the database away as
+well, run `docker compose down --volumes`.
+
+## From source
+
+With Rust 1.89 or later, on a Mac or on Linux:
+
+```sh
+cargo run --release -- my-data                # the shell, on a new folder
+cargo run --release -- serve my-data          # the server, at 127.0.0.1:5432
+```
+
+There are no packages to fetch. It doesn't run on Windows, except inside WSL.
+
+## The engine alone, from its Rattle source
+
+`./lemma demo` builds the engine from the `.rt` files with `rustc`, without SQL and without a disk. It commits a
+transfer, crashes in the middle of another, and recovers. `./lemma` gives you a prompt, where `help` lists the calls.
+It needs Rust 1.85 and Python 3, or picks a container by itself.
 
 ## Check the theorems
 

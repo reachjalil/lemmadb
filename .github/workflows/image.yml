@@ -1,0 +1,44 @@
+# A tag such as v0.1.0 becomes a container at ghcr.io, for x86-64 and ARM. Started by hand, this builds and
+# tests the same container and publishes nothing.
+name: image
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker's own driver builds for one processor at a time.
+      - run: docker buildx create --use
+      - run: docker buildx build --load --tag lemmadb .
+      - name: It keeps a row
+        run: |
+          docker run --rm -v bank:/data lemmadb /data -c "CREATE TABLE account (id int, balance int)"
+          docker run --rm -v bank:/data lemmadb /data -c "INSERT INTO account VALUES (1, 100)"
+          docker run --rm -v bank:/data lemmadb /data -c "SELECT balance FROM account" | grep -w 100
+      - name: Publish it
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --tag "$IMAGE:$GITHUB_REF_NAME" --tag "$IMAGE:latest" .

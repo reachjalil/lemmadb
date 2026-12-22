@@ -1,6 +1,6 @@
 # LemmaDB □
 
-**A small PostgreSQL-compatible database with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
+**A very small PostgreSQL-compatible database, with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
 It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-compatible-as-far-as-it-goes).**
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
@@ -9,17 +9,28 @@ Transactions, snapshots, locks, indexes, the log and crash recovery take **3,149
 Beside them stand **26,226 lines of statements and proofs**.
 
 ```sh
-./lemma demo
+git clone https://github.com/reachjalil/lemmadb && cd lemmadb
+docker compose run --rm shell            # or, with Rust 1.89: cargo run --release -- my-data
 ```
 
-That one command builds the engine from its Rattle source, commits a transfer, crashes in the
-middle of another, and recovers. It needs Rust 1.85 and Python 3, or only Docker.
-[It works on a Mac.](docs/run.md)
+```sql
+CREATE TABLE account (name text PRIMARY KEY, balance int CHECK (balance >= 0));
+INSERT INTO account VALUES ('Ada', 100), ('Bo', 0);
+BEGIN;
+UPDATE account SET balance = balance - 30 WHERE name = 'Ada';
+UPDATE account SET balance = balance + 30 WHERE name = 'Bo';
+COMMIT;
+```
+
+Now stop it as hard as you like, even with `kill -9`, and start it again. Ada has 70 and Bo has 30. Stop it before the
+`COMMIT`, and it is 100 and 0. It is a native program for Linux and Mac: one file of less than 2 MB, without a single
+dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
 This is the engine itself, cut off at one point of its log after another. You can
-[drag it yourself](https://lemmadb.com), in your browser.
+[drag it yourself](https://lemmadb.com), or [run SQL against the whole database](https://lemmadb.com/play), in a demo
+that needs nothing but your browser.
 
 > **Research preview.** Commits are saved to disk, but don't keep anything in it that you can't lose.
 > The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
@@ -27,11 +38,11 @@ This is the engine itself, cut off at one point of its log after another. You ca
 
 ## PostgreSQL-compatible, as far as it goes
 
-Start the server, and connect with the `psql` that you already have:
+Start the server, and connect with `psql` or with the driver that your program uses for PostgreSQL:
 
 ```sh
-cargo run --release -p lemmadb -- serve my-data
-psql -h 127.0.0.1 -p 5432 -U postgres
+docker compose up -d                     # or: cargo run --release -- serve my-data
+psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
 | | |
@@ -129,14 +140,15 @@ flowchart LR
   antt["engine/**/*.antt<br/>statements and proofs"] -- checked by AnTT --> ok["□ proved design"]
   rt -. "next: the Rattle compiler" .-> full["■ proved code"]
   antt -.-> full
-  rs --> run["./lemma, the browser, the server"]
+  rs --> rust["crates/lemmadb<br/>SQL, files and network, in plain Rust"]
+  rust --> run["lemmadb<br/>one native program"]
 ```
 
 - [`engine/`](engine) is LemmaDB. Everything in it that matters is Rattle. Start with [DESIGN.md](engine/DESIGN.md).
 - `crates/lemmadb-core` is a copy of the engine that a script writes, so that `cargo` can build it on any
   machine. The Rattle compiler makes programs for x86-64 Linux only. Nobody edits this copy.
-- `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: files, SQL text and the network. It is
-  unfinished, and kept as small as it can be.
+- `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: SQL text, files and the network. It is kept as
+  small as it can be, and tested against PostgreSQL 18.
 - `site/` is [lemmadb.com](https://lemmadb.com).
 
 ## What comes next
@@ -145,7 +157,8 @@ flowchart LR
 2. The Rattle compiler's verdict on each part, smallest first, with its log published here.
 3. Benchmarks against PostgreSQL and SQLite at the same durability, including the ones we lose.
 
-To check the theorems yourself, read [docs/run.md](docs/run.md#check-the-theorems).
+[docs/run.md](docs/run.md) has every way to run it, the engine alone too, and
+[how to check the theorems yourself](docs/run.md#check-the-theorems).
 
 ## Prove us wrong
 

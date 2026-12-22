@@ -1,4 +1,4 @@
-//! LemmaDB: a very small PostgreSQL-style database.
+//! LemmaDB: a very small PostgreSQL-compatible database.
 //!
 //! ```
 //! let db = lemmadb::Database::memory();

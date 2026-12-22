@@ -16,7 +16,6 @@ homepage = "https://lemmadb.com"
 overflow-checks = true
 lto = "thin"
 codegen-units = 1
-debug = "line-tables-only"
 
 # The engine's tests go through millions of short histories.
 [profile.dev.package.lemmadb-core]
@@ -29,4 +28,3 @@ opt-level = "z"
 lto = "fat"
 panic = "abort"
 strip = true
-debug = false

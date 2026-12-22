@@ -1,0 +1,33 @@
+# LemmaDB with nothing to install but Docker, on a Mac or on Linux:
+#
+#   docker compose run --rm shell      a SQL shell
+#   docker compose up -d               a server for psql and drivers, at 127.0.0.1:5432 or LEMMADB_PORT
+#   docker compose run --rm psql       psql, connected to that server
+#
+# The database is in the volume "data", so it survives its containers. One program at a time can
+# have it open: stop the server before you use the shell. `docker compose down --volumes` deletes it.
+# After a change to the source, `docker compose build` builds LemmaDB again.
+
+services:
+  server:
+    build: .
+    command: serve /data --listen 0.0.0.0:5432 --anyone
+    # There are no passwords yet, so only this machine may reach it.
+    ports: ["127.0.0.1:${LEMMADB_PORT:-5432}:5432"]
+    volumes: ["data:/data"]
+    init: true
+
+  shell:
+    build: .
+    volumes: ["data:/data"]
+    init: true
+    profiles: [tools]
+
+  psql:
+    image: postgres:18-alpine
+    entrypoint: psql --host server --username postgres
+    depends_on: [server]
+    profiles: [tools]
+
+volumes:
+  data:

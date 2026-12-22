@@ -1,0 +1,8 @@
+# Only what the image is built from
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!LICENSE
+!NOTICE
+**/target
