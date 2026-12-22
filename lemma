@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Build LemmaDB's engine from its Rattle source and talk to it.
+#
+#   ./lemma                 a prompt: one command a line, `help` lists them
+#   ./lemma demo            a transfer, a crash in the middle of another, and what is left
+#   ./lemma --container …   the same inside a Linux container (Docker, Colima, OrbStack, Podman)
+#
+# It needs Rust 1.85 or later and Python 3, or else only a container runtime. Without a new
+# enough Rust it uses the container by itself. The first run takes a few seconds to build.
+#
+# This runs the .rt files as Rust, with the contracts taken out and overflow checks on.
+# It proves nothing.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+native() {
+  command -v python3 >/dev/null && command -v rustc >/dev/null || return 1
+  local minor; minor=$(rustc --version 2>/dev/null | sed -nE 's/^rustc 1\.([0-9]+)\..*/\1/p')
+  [[ -n $minor && $minor -ge 85 ]]
+}
+
+if [[ ${1:-} == --container ]] || { [[ -z ${LEMMA_INSIDE:-} ]] && ! native; }; then
+  if [[ ${1:-} == --container ]]; then shift; fi
+  run=
+  for it in docker podman; do if command -v $it >/dev/null && $it info >/dev/null 2>&1; then run=$it; break; fi; done
+  if [[ -z $run ]]; then
+    echo "LemmaDB needs Rust 1.85 or later with Python 3, or a running container runtime such as Docker." >&2
+    exit 1
+  fi
+  terminal=(-i); if [[ -t 0 && -t 1 ]]; then terminal=(-it); fi
+  exec $run run --rm "${terminal[@]}" -e LEMMA_INSIDE=1 -v "$here":/lemmadb:ro -v lemmadb-build:/build \
+    -w /lemmadb rust:1 ./lemma "$@"
+fi
+
+if [[ -n ${LEMMA_INSIDE:-} ]]; then out=/build; else out=$here/target/lemma; fi
+mkdir -p "$out"
+if [[ ! -x $out/shell || -n $(find "$here/engine" \( -name '*.rt' -o -name strip.py -o -name shell.sh \) -newer "$out/shell" -print -quit) ]]; then
+  echo "Building the engine from engine/**/*.rt" >&2
+  "$here/engine/tools/shell.sh" "$out/shell"
+fi
+
+help() {
+  cat <<'TEXT'
+  table COLUMNS                      make a table; it answers with the table's number
+  index TABLE u|p COLUMN…            index columns, u for unique
+  begin rr|rc                        start a transaction: REPEATABLE READ or READ COMMITTED
+  insert XID TABLE VALUE…            answers with the row's number
+  update XID TABLE ROW VALUE…        delete XID TABLE ROW
+  scan XID TABLE                     every row that the transaction sees
+  query XID TABLE COLUMN asc|desc LIMIT CONDITION
+                                     a condition is cmp COLUMN OP VALUE, with OP 0 to 5
+                                     for = <> < <= > >=
+  commit XID                         abort XID
+  crash                              forget everything but the log, and recover from it
+  A value is i7 for 7, t, f, n for NULL, or x6162 for the text "ab".
+TEXT
+}
+
+case ${1:-} in
+  '')
+    if [[ -t 0 ]]; then
+      echo "LemmaDB, a research preview. Everything stays in memory. help lists the commands, Ctrl-D ends."
+    fi
+    while IFS= read -r line; do
+      if [[ $line == help ]]; then help >&2; else printf '%s\n' "$line"; fi
+    done | "$out/shell" ;;
+  demo)
+    say() { printf '\n%s\n' "$1"; shift; for c in "$@"; do printf '%s\n' "$c" >&3; IFS= read -r a <&4; printf '  %-34s %s\n' "$c" "$a"; done; }
+    pipes=$(mktemp -d "${TMPDIR:-/tmp}/lemma-demo.XXXXXX"); trap 'rm -rf "$pipes"' EXIT
+    mkfifo "$pipes/in" "$pipes/out"
+    "$out/shell" <"$pipes/in" >"$pipes/out" & exec 3>"$pipes/in" 4<"$pipes/out"
+    say "Two accounts, 1 with 70 and 2 with 30:" "table 2" "begin rr" "insert 1 0 i1 i70" "insert 1 0 i2 i30" "commit 1"
+    say "Move 20 from 1 to 2, and commit:" "begin rr" "update 2 0 1 i1 i50" "update 2 0 2 i2 i50" "commit 2"
+    say "Start to move 50 more, and crash halfway:" "begin rr" "update 3 0 1 i1 i0" "crash"
+    say "What the log gives back:" "begin rr" "scan 2 0"
+    exec 3>&-
+    printf '\nThe committed transfer is whole, and the other one never happened.\n' ;;
+  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

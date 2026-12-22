@@ -1,9 +1,13 @@
 ---
 import Cut from '../components/Cut.astro';
+import Parts from '../components/Parts.astro';
+import check from '../data/check.json';
 import Page from '../layouts/Page.astro';
-import { about, engineLines, wasmSent } from '../lib/facts';
+import { all, count, quoted, rattle, wasmSent } from '../lib/facts';
 
-const lines = about(engineLines);
+const lines = count(all.rattle);
+const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
+const durable = quoted('engine/lemma_core/specs/Lemmas/Recovery.antt', 'durable : committed (recover db.log).0 ≡ committed db');
 const theorems = [
   ['A crash loses at most the commit that was being written.', 'It comes back whole or not at all, and every earlier commit is there.'],
   ['The log can stop at any byte.', 'What recovery gives is a state that was once committed, never a mixture.'],
@@ -17,52 +21,91 @@ const theorems = [
 ---
 <Page
   bare
-  title="LemmaDB: a small database core, checked by machine"
-  description="A very small PostgreSQL-style database engine whose design is checked by a proof checker. Small enough to read, and made to be extended with coding agents. Research preview."
+  title="LemmaDB: a database engine written in Rattle"
+  description="A small PostgreSQL-style database engine written in Rattle, Anthropic’s new language for programs that carry proofs. Its design is checked by machine. Research preview."
 >
   <div class="wrap">
     <section class="hero">
       <div class="stack">
-        <h1>A database core small enough to read, with a design checked by machine</h1>
+        <h1>A database engine written in Rattle, with its design checked by machine</h1>
         <p class="lead">
-          LemmaDB is a very small PostgreSQL-style engine. Transactions, snapshots, locks, indexes, the log and crash
-          recovery take about {lines} lines. A proof checker has accepted the theorems behind them, for inputs of any
-          size.
+          <a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic’s new Rust-like language in which a
+          program carries a proof of what it does. LemmaDB puts it to work on the core of a PostgreSQL-style database:
+          transactions, snapshots, locks, indexes, the log and crash recovery.
         </p>
-        <p>
-          Extend it with a coding agent. The proof checker, PostgreSQL’s own answers and planted bugs judge what the
-          agent wrote, so you don’t have to take its word.
-        </p>
+        <dl class="counts">
+          <div><dt>lines of Rattle</dt><dd>{lines}</dd></div>
+          <div><dt>lines of statements and proofs</dt><dd>{count(all.proof)}</dd></div>
+          <div><dt>seconds to check them all</dt><dd>{check.seconds}</dd></div>
+        </dl>
         <p class="status">
-          <b>Research preview.</b> Version 0.1 is being built right now, and the source opens with it. Don’t keep data
-          in it that you can’t lose.
+          <b>Research preview.</b> The design is proved. The code is tested, and the Rattle compiler hasn’t accepted it
+          yet. Version 0.1 is being built, and the source opens with it.
         </p>
       </div>
       <Cut />
     </section>
 
+    <section class="section" id="theorem">
+      <h2>“Committed” as a theorem</h2>
+      <div class="pair">
+        <div class="stack">
+          <p>
+            A database promises that a crash doesn’t lose what you committed. Here that promise is a line of mathematics:
+          </p>
+          <pre><code>{durable}</code></pre>
+          <p>
+            Take any database that calls to the engine can reach, and recover from its log alone. The committed rows are
+            the same ones. A test tries some databases. This covers all of them.
+          </p>
+        </div>
+        <div class="stack">
+          <p>
+            The code is Rust with a contract on each function. This one decides whether a transaction sees a row:
+          </p>
+          <pre tabindex="0"><code>{visible}</code></pre>
+          <p>
+            The theorems are about <code>specs.visible</code>. The <code>ensures</code> line says that the code computes
+            the same thing. Having the compiler prove every such line is the work ahead.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="numbers">
+      <h2>Small code, large proof</h2>
+      <div class="prose">
+        <p>
+          For each line of Rattle there are about {Math.round(all.proof / all.rattle)} lines that say what it should do and
+          why that is right. The checker accepted all {check.modules} modules of them on 22 December 2026, from an empty
+          cache, in {check.seconds} seconds on a Mac. Nothing in them is assumed, apart from the checker’s own arithmetic on numbers and strings.
+        </p>
+      </div>
+      <div class="gap"><Parts /></div>
+    </section>
+
     <section class="section" id="case">
-      <h2>The case for a very small core</h2>
+      <h2>Why a database, and why so small</h2>
       <div class="columns">
         <div class="stack">
           <h3>An agent can read all of it</h3>
           <p>
-            {lines} lines fit in one conversation. An agent that wants to change how a snapshot works can see every
-            place that depends on it, and so can you.
+            {lines} lines fit in one conversation. A coding agent that changes how a snapshot works can see every place
+            that depends on it, and so can you.
           </p>
         </div>
         <div class="stack">
-          <h3>Every change meets a judge</h3>
+          <h3>It doesn’t judge its own work</h3>
           <p>
-            A new feature has to keep the theorems, give PostgreSQL’s answers, survive a crash at every byte, and catch
-            the bugs that were planted to test the tests. Each of these judges can say no.
+            The proof checker does, in seconds, and it can’t be talked round. PostgreSQL’s own answers and the planted
+            bugs judge the code.
           </p>
         </div>
         <div class="stack">
-          <h3>It costs almost nothing to run</h3>
+          <h3>It goes anywhere</h3>
           <p>
-            The engine is one state machine: calls go in and log bytes come out. The one in Figure 1 took your browser
-            {(wasmSent / 1000).toFixed(0)} kB to load. The same code runs in a server or inside your own program.
+            Calls go in and log bytes come out. The engine opens no file and starts no thread. The one in Figure 1 took
+            your browser {(wasmSent / 1000).toFixed(0)} kB to load.
           </p>
         </div>
       </div>
@@ -89,8 +132,8 @@ const theorems = [
       <div class="prose">
         <p>
           A proof covers only the piece it names. The theorems are about the design. That the code follows the design is
-          tested, and the compiler that could prove it has not accepted the engine yet. So the box in our name is open.
-          We will fill it when that has happened, and not before.
+          tested, and the Rattle compiler, which could prove it, has not accepted the engine yet. So the box in our name is
+          open. We will fill it when that has happened, and not before.
         </p>
       </div>
       <div class="scroll">
@@ -104,6 +147,28 @@ const theorems = [
         </table>
       </div>
     </section>
+
+    <section class="section" id="run">
+      <h2>One command to run it</h2>
+      <div class="pair">
+        <div class="stack">
+          <pre><code>./lemma demo</code></pre>
+          <p>
+            It builds the engine from its Rattle source, commits a transfer, crashes in the middle of another, and shows
+            what is left. It runs on Linux and on a Mac, with Rust or with nothing but Docker.
+          </p>
+          <p class="soft">The repository opens with version 0.1. Until then, Figure 1 runs the same engine.</p>
+        </div>
+        <pre tabindex="0" aria-label="The end of what the demo prints"><code>Start to move 50 more, and crash halfway:
+  begin rr                 begin 3
+  update 3 0 1 i1 i0       done
+  crash                    recovered 257
+
+What the log gives back:
+  begin rr                 begin 2
+  scan 2 0                 rows 1,i1,i50 2,i2,i50</code></pre>
+      </div>
+    </section>
   </div>
 </Page>
 
@@ -111,6 +176,14 @@ const theorems = [
   .hero { display: grid; gap: 2.6rem 4rem; padding-top: clamp(2rem, 5vw, 4.2rem); }
   @media (width >= 64rem) { .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 30.5rem); align-items: start; } }
   .hero h1 + p { margin-top: 1.5rem; }
+  .counts { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 0.4rem 2rem; }
+  .counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+  .counts dt { font-size: 0.86rem; line-height: 1.3; color: var(--soft); max-width: 9rem; }
+  .counts dd { margin: 0; font-size: 1.75rem; line-height: 1.2; font-weight: 600; font-variant-numeric: lining-nums; }
+  .pair { display: grid; gap: 1.6rem 3rem; }
+  .pair > * { min-width: 0; }
+  @media (width >= 60rem) { .pair { grid-template-columns: 5fr 7fr; } }
+  .gap { margin-top: 1.8rem; }
   .status { border-left: 3px solid var(--lost); padding-left: 0.9rem; font-size: 0.95rem; }
   .columns { display: grid; gap: 2rem 3rem; }
   @media (width >= 52rem) { .columns { grid-template-columns: repeat(3, 1fr); } }

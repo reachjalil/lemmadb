@@ -1,0 +1,44 @@
+---
+// How much of each part is code and how much is proof, counted from the source. It is a table, so it reads as one.
+import { all, count, parts } from '../lib/facts';
+const most = Math.max(...parts.map((it) => it.proof));
+---
+<figure>
+  <table class="parts">
+    <thead>
+      <tr><th scope="col">Part</th><th scope="col" class="number">Rattle</th><th scope="col" class="wide">Statements and proofs</th><th scope="col" class="number">Planted bugs</th></tr>
+    </thead>
+    <tbody>
+      {parts.map((it) => (
+        <tr>
+          <th scope="row"><code>{it.name}</code> <span class="soft">{it.what}</span></th>
+          <td class="number">{count(it.rattle)}</td>
+          <td class="wide"><span class="line"><i style={`width:${((it.proof / most) * 80).toFixed(2)}%`}></i>{count(it.proof)}</span></td>
+          <td class="number">{it.bugs}</td>
+        </tr>
+      ))}
+    </tbody>
+    <tfoot><tr><th scope="row">All</th><td class="number">{count(all.rattle)}</td><td class="wide">{count(all.proof)}</td><td class="number">{all.bugs}</td></tr></tfoot>
+  </table>
+  <figcaption>
+    <b>Figure 2. The engine, part by part.</b> Lines, counted from the source when this page was built. A planted bug
+    is a mistake put into a copy of the engine to find out whether the tests notice.
+  </figcaption>
+</figure>
+
+<style>
+  .parts :is(th, td) { padding-block: 0.42rem; }
+  .parts tbody th { font-weight: 400; }
+  .parts thead th { vertical-align: bottom; line-height: 1.25; }
+  .parts code { font-weight: 600; margin-right: 0.5rem; }
+  .wide { width: 46%; padding-left: 1rem; }
+  .line { white-space: nowrap; }
+  .line i { display: inline-block; margin-right: 0.5rem; height: 0.75rem; min-width: 2px; background: var(--proof); border-radius: 0 3px 3px 0; }
+  tfoot :is(th, td) { border-top: 1px solid var(--ink); border-bottom: 0; font-weight: 600; }
+  @media (width < 44rem) {
+    .parts { font-size: 0.86rem; }
+    .parts tbody .soft { display: none; }
+    .parts :is(th, td) { padding-right: 0.6rem; }
+    .wide { padding-left: 0.4rem; }
+  }
+</style>

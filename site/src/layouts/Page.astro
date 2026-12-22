@@ -13,7 +13,8 @@ const path = Astro.url.pathname.replace(/(\/index)?(\.html)?$/, '') || '/';
 const canonical = new URL(path, Astro.site).href;
 // A page is listed here once it exists.
 const nav = [
-  ['The case', '/#case'],
+  ['The theorem', '/#theorem'],
+  ['Numbers', '/#numbers'],
   ['What is checked', '/#checked'],
 ];
 const full = bare ? title : `${title} · LemmaDB`;

@@ -1,12 +1,109 @@
-# LemmaDB
+# LemmaDB □
 
-A very small PostgreSQL-style database core whose design is checked by machine.
+**A PostgreSQL-style database engine written in [Rattle](https://github.com/anthropics/rattle), with its design checked by machine.**
 
-**Research preview.** Don't keep important data in it. The first release is being built in
-this repository right now, and this page will say what works once it does.
+Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
+LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,131 lines of Rattle**.
+Beside them stand **26,157 lines of statements and proofs**.
 
-- `engine/` is the core in [Rattle](https://github.com/anthropics/rattle), with a contract
-  for every function and the theorems about them.
-- `crates/` is the same engine as Rust, so that `cargo build` works on a Mac or on Linux.
+```sh
+./lemma demo
+```
 
-LemmaDB isn't affiliated with PostgreSQL or Anthropic. Apache-2.0.
+That one command builds the engine from its Rattle source, commits a transfer, crashes in the
+middle of another, and recovers. It needs Rust 1.85 and Python 3, or only Docker.
+[It works on a Mac.](docs/run.md)
+
+> **Research preview.** Data stays in memory for now. Don't keep anything in it that you can't lose.
+> The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
+> accepted the code itself, which hasn't happened yet.
+
+## The theorem
+
+A database promises that a crash doesn't lose what you committed. Here that promise is a line of
+mathematics, from [`Recovery.antt`](engine/lemma_core/specs/Lemmas/Recovery.antt):
+
+```text
+durable : committed (recover db.log).0 ≡ committed db
+```
+
+Take any database `db` that calls to the engine can reach. Recover from its log alone. The
+committed rows are the same ones. A test tries some databases. This covers all of them.
+
+The code is Rust with a contract on each function. This one, from
+[`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:
+
+```rattle
+pub fn visible(status: &[u8], snap: &Snapshot, xmin: u64, xmax: u64) -> bool
+    ensures { result ≡ specs.visible status.now snap.now xmin xmax }
+{
+    if !seen(status, snap, xmin) {
+        return false;
+    }
+    xmax == 0 || !seen(status, snap, xmax)
+}
+```
+
+The theorems are about `specs.visible`. The `ensures` line says that the code computes the same thing.
+Having the compiler prove every such line is the work ahead.
+
+## The engine in numbers
+
+![Lines of Rattle, lines of statements and proofs, and planted bugs for each part of the engine](docs/parts.svg)
+
+A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
+the engine with that mistake in it, to find out whether they notice.
+
+On 22 December 2026 the proof checker accepted all 128 modules of statements and proofs, from an empty
+cache, in 15.5 seconds on a Mac. Nothing in them is assumed, apart from the checker's own arithmetic on numbers and
+strings. Another 1,114 lines, the loop invariants, aren't counted here: only the Rattle compiler can check those.
+
+## What is proved, and what isn't
+
+| | What it means | What it covers |
+|---|---|---|
+| ■ **Proved code** | The Rattle compiler accepted a function against its contract. | Nothing yet |
+| □ **Proved design** | The proof checker accepted a theorem about the definitions. The code isn't covered. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
+| **Tested** | Random tests, planted bugs, and scripts that compare answers with PostgreSQL. | The engine's code |
+| **Trusted** | Taken as given. | Rattle and its checker, the Rust around the engine, the operating system, the processor, the disk |
+
+Isolation is READ COMMITTED or REPEATABLE READ. The second is snapshot isolation, as in PostgreSQL,
+so write skew is possible. There is no SERIALIZABLE.
+
+## Why a database, and why so small
+
+- **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
+  that a change touches. So can you.
+- **The agent doesn't get to judge its own work.** The proof checker does, in seconds, and it can't be talked round.
+- **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
+  reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
+
+## Where things are
+
+```mermaid
+flowchart LR
+  rt["engine/**/*.rt<br/>the engine, in Rattle"] -- "today: contracts taken out" --> rs["crates/lemmadb-core<br/>generated Rust"]
+  antt["engine/**/*.antt<br/>statements and proofs"] -- checked by AnTT --> ok["□ proved design"]
+  rt -. "next: the Rattle compiler" .-> full["■ proved code"]
+  antt -.-> full
+  rs --> run["./lemma, the browser, the server"]
+```
+
+- [`engine/`](engine) is LemmaDB. Everything in it that matters is Rattle. Start with [DESIGN.md](engine/DESIGN.md).
+- `crates/lemmadb-core` is a copy of the engine that a script writes, so that `cargo` can build it on any
+  machine. The Rattle compiler makes programs for x86-64 Linux only. Nobody edits this copy.
+- `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: files, SQL text and the network. It is
+  unfinished, and kept as small as it can be.
+- `site/` is [lemmadb.com](https://lemmadb.com).
+
+## What comes next
+
+1. Disk storage, a small SQL and `psql`, so that you can use it like a database.
+2. The Rattle compiler's verdict on each part, smallest first, with its log published here.
+3. Benchmarks against PostgreSQL and SQLite at the same durability, including the ones we lose.
+
+To check the theorems yourself, read [docs/run.md](docs/run.md#check-the-theorems).
+
+Apache-2.0. Rattle is an unmaintained research preview from Anthropic. LemmaDB is an independent project and
+isn't affiliated with Anthropic or PostgreSQL. Write to hello@lemmadb.com.

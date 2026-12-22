@@ -1,0 +1,10 @@
+[
+  ["row", "Values, order, row bytes"],
+  ["key", "Index keys that sort as rows do"],
+  ["mvcc", "Snapshots and cleanup"],
+  ["lock", "Locks and deadlocks"],
+  ["index", "B+tree"],
+  ["wal", "Log and recovery scan"],
+  ["exec", "Filter, sort, join, count"],
+  ["core", "Transactions, plans, recovery"]
+]
