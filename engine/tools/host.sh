@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile a crate's statements as Rust and run its behavior tests.
 #
-#   tools/host.sh CRATE...     builds dependencies too, then runs CRATE/tests/host.rs
+#   engine/tools/host.sh CRATE...     builds dependencies too, then runs CRATE/tests/host.rs
 #
 # LEMMA_HOST_ARGS goes to the test program, as in LEMMA_HOST_ARGS="--ignored --nocapture longer".
 #

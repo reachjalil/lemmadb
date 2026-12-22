@@ -114,11 +114,11 @@ def rests_on(claim, lines, results):
 def area(name, claims, lines, results):
     yield from ("", f"## {'SQL' if name == 'sql' else name.capitalize()}", "")
     if claims:
-        yield from ("| | Claim | Exactly | Rests on |", "|---|---|---|---|")
+        yield from ("| Claim, and what exactly it means | | Rests on |", "|---|---|---|")
     else:
         yield "Nothing is claimed yet."
     for it in claims:
-        yield f"| {it['label']} | {it['says']} | {it['means']} | {rests_on(it, lines, results)} |"
+        yield f"| **{it['says']}**<br>{it['means']} | {it['label']} | {rests_on(it, lines, results)} |"
 
 
 def page(said, lines, results):

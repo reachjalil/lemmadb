@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile the engine's shell as Rust.
 #
-#   tools/shell.sh OUT [--fast]
+#   engine/tools/shell.sh OUT [--fast]
 #
 # --fast leaves the overflow checks out, as a release build does. Use it only for timing.
 set -euo pipefail

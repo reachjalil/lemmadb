@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Check crates' specs and lemmas with AnTT alone, on any machine.
 #
-#   tools/lemmas.sh [CRATE...]        all crates by default
-#   tools/lemmas.sh --goals CRATE     allow named holes and print their goals
-#   tools/lemmas.sh --report FILE     check everything once more from nothing, and write the
-#                                     checker's own report. This is the result to quote
+#   engine/tools/lemmas.sh [CRATE...]        all crates by default
+#   engine/tools/lemmas.sh --goals CRATE     allow named holes and print their goals
+#   engine/tools/lemmas.sh --report FILE     check everything once more from nothing, and write the
+#                                            checker's own report. This is the result to quote
 #
 # The checker keeps what it accepted in a cache and takes it on trust the next time, which is
 # quick while you work. --report gives it an empty cache and one session for all crates.

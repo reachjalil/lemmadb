@@ -4,7 +4,7 @@
 usage: compare.py FIRST SECOND [--commands N] [--rows N] [--seed N]
 
 FIRST is the shell that Rattle compiled and SECOND the same statements from rustc
-(tools/shell.sh). The times say how the two compilers' code compares on one machine.
+(engine/tools/shell.sh). The times say how the two compilers' code compares on one machine.
 Run it with nothing else busy, and quote the machine with the numbers.
 """
 import argparse
