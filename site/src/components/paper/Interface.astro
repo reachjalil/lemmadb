@@ -10,7 +10,7 @@ const calls: [names: string[], says: string][] = [
   [['scan', 'get', 'index_scan', 'matching', 'query'], 'Read a table, a row, the rows with a key, those that meet a condition, or the answer to a query.'],
   [['commit', 'abort'], 'End a transaction.'],
   [['hold'], 'Keeps one snapshot for as long as a READ COMMITTED statement needs it.'],
-  [['create_table', 'create_index'], 'Commit by themselves.'],
+  [['create_table', 'create_index'], 'Make a table or an index, and commit by themselves.'],
   [['vacuum'], 'Removes versions of rows that nobody can see any more.'],
   [['log'], 'Gives the bytes to store before anybody hears that a transaction has committed.'],
   [['recover'], 'Builds a database from such bytes, and says how many of them were good.'],

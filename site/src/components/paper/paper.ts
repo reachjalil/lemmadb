@@ -82,6 +82,7 @@ export const references = [
   { id: 'sel4', by: 'Gerwin Klein and others', title: 'seL4: Formal Verification of an OS Kernel', where: 'SOSP 2009', at: 'https://doi.org/10.1145/1629575.1629596' },
   { id: 'compcert', by: 'Xavier Leroy', title: 'Formal Verification of a Realistic Compiler', where: 'Communications of the ACM 52(7), 2009', at: 'https://doi.org/10.1145/1538788.1538814' },
   { id: 'verus', by: 'Andrea Lattuada and others', title: 'Verus: A Practical Foundation for Systems Verification', where: 'SOSP 2024', at: 'https://doi.org/10.1145/3694715.3695952' },
+  { id: 'cubical', by: 'Carlo Angiuli, Guillaume Brunerie, Thierry Coquand, Robert Harper, Kuen-Bang Hou (Favonia) and Daniel R. Licata', title: 'Syntax and Models of Cartesian Cubical Type Theory', where: 'Mathematical Structures in Computer Science 31(4), 2021', at: 'https://doi.org/10.1017/S0960129521000347' },
   { id: 'rattledb', by: 'The rattleDB authors', title: 'rattleDB', where: '', at: 'https://github.com/Dampish0/rattledb' },
   { id: 'qedb', by: 'The QEDB authors', title: 'QEDB', where: '', at: 'https://github.com/relationalproof/qedb' },
   { id: 'rattlesql', by: 'The RattleSQL authors', title: 'RattleSQL', where: '', at: 'https://github.com/RattleSQL/RattleSQL' },

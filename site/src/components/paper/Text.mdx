@@ -76,7 +76,7 @@ databases.
 
 <Parts />
 
-One thread calls the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
+One thread at a time calls the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
 the caller asks again once that one has ended. No call has a precondition either: one that makes no sense, such as a
 write to a table that isn't there, gets an answer that says so.
 
@@ -221,8 +221,8 @@ frames in it. They were written by transactions that may have read what is now g
 <Theorem id="crash">
 
 The power fails while COMMIT is writing its frame. If the end of the frame is missing, be it one byte or all of them,
-recovery gives what was committed before. If the frame is whole, it gives what is committed after. As long as only an
-end can be missing, there's no third case.
+recovery gives what was committed before, and nothing of this commit. If the frame is whole, it gives what is committed after. A frame
+that has its end and a hole in the middle is another matter, left to the checksum.
 
 <M slot="math" block t="\begin{gathered} R_p = \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} p) \\ \mathrm{committed}(R_p) = \begin{cases} \mathrm{committed}(D) & p \ne w \\ \mathrm{committed}(D') & p = w \end{cases} \end{gathered}" />
 
@@ -422,8 +422,8 @@ rolled back.
 
 ### Cleaning up
 
-Old versions have to go some time. VACUUM removes a version if its insert was rolled back, or if its delete was committed before
-anything that a snapshot in use could still be waiting for.
+Old versions have to go some time. VACUUM removes a version if its insert was rolled back. It also removes one whose delete
+has committed, as soon as no snapshot in use may count that delete, or anything that began before it, as unfinished.
 
 <Theorem id="vacuum">
 
@@ -583,8 +583,8 @@ much of PostgreSQL's SQL [is missing](/#postgres).
 
 **The tools are young.** [Rattle](https://github.com/anthropics/rattle) is a research preview. Its authors say that its checker
 isn't verified itself and that the step from its source to its first intermediate form is trusted. A mistake there could let a wrong
-proof pass. We ran the checker on a Mac, with a small patch that changes how it names its cache. Its authors stand by its answers on
-x86-64 Linux only.
+proof pass. We ran the checker on a Mac, with a small patch that changes how it names its cache. Its authors have
+tested it widely on x86-64 Linux only.
 
 **The surroundings are trusted.** That's the Rust compiler, the program around the engine, the operating system, the processor and the
 drive.

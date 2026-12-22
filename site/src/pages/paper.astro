@@ -27,7 +27,7 @@ const contents = [...sections, { id: 'references', title: 'References' }];
           crash recovery and the operators of simple queries, in {count(all.rattle)} lines of Rattle. Rattle is a language
           like Rust in which a function carries a contract, a statement of what it computes that a proof checker can read.
           We wrote down what a database promises as theorems about the definitions that these contracts name: a crash loses
-          no committed row, a snapshot never changes, an index never changes an answer. {checked &&
+          no committed row as long as the disk keeps the log, a snapshot never changes, an index never changes an answer. {checked &&
           <>The checker has accepted them, without an axiom or a gap in {count(checked.counts.declarations as number)} definitions and theorems.</>}
         </p>
         <p>

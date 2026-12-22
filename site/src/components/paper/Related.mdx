@@ -14,7 +14,7 @@ asks it about other things: transactions, snapshots and recovery.
 
 **Kernels, compilers and Rust.** seL4 <Cite id="sel4" /> and CompCert <Cite id="compcert" /> showed that it can be done for a kernel and for a
 compiler that people use. Verus checks Rust code against contracts with an automatic solver <Cite id="verus" />. Rattle has the same aim and
-another judge, a small language of proofs.
+another judge, AnTT, which is a proof checker for cubical type theory <Cite id="cubical" />.
 
 **Databases in Rattle.** Others have begun one too. In December 2026 their authors say this of them, and we haven't checked their proofs.
 rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB, and its whole program is proved memory safe
@@ -31,8 +31,8 @@ code. For a storage node of S3 they keep a small model beside the code and compa
 the code with its contracts (<See section="evaluation" />) is close to that, with the model being what the theorems are about.
 
 **Testing.** FoundationDB runs a whole cluster in a simulation that can repeat every failure <Cite id="foundationdb" />. SQLite's tests cover
-every branch of its core, and break its disk and its memory on purpose <Cite id="sqlite" />. Elle finds broken isolation by looking for circles in what
-clients have read and written <Cite id="elle" />. For the code as it is today, these are the standards that it has to be measured by.
+every branch of its core, and break its disk and its memory on purpose <Cite id="sqlite" />. Elle, from the Jepsen project, finds broken isolation by
+looking for circles in what clients have read and written <Cite id="elle" />. For the code as it is today, these are the standards that it has to be measured by.
 
 **Isolation.** Berenson and others described snapshot isolation and write skew <Cite id="berenson" />, and Adya gave isolation
 levels exact definitions that don't depend on locks <Cite id="adya" />. PostgreSQL gets from snapshots to SERIALIZABLE by watching for dangerous
