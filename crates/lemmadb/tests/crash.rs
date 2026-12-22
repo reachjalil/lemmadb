@@ -131,7 +131,8 @@ fn a_killed_program_has_every_row_that_it_acknowledged() {
 #[test]
 fn a_program_without_room_stops_with_an_error() {
     let (folder, _one) = place("full");
-    let insert = |n| format!("INSERT INTO t VALUES ({n}, '{}');", "x".repeat(5000));
+    // LemmaDB makes the long texts itself, since Linux takes no argument of more than 128 KiB.
+    let insert = |n| format!("INSERT INTO t SELECT {n}, string_agg('x', '') FROM generate_series(1, 5000);");
     let sql = "CREATE TABLE t (n int PRIMARY KEY, s text);".to_string() + &String::from_iter((1..=60).map(insert));
     let output = program(&folder, &sql, Some(256)).output().unwrap();
     let (said, errors) = (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap());
