@@ -2,6 +2,7 @@
 
 Each has a temporary folder and a port of its own, listens on this machine only, and is gone at the end.
 """
+import errno
 import os
 import shutil
 import signal
@@ -105,7 +106,14 @@ class Server:
         self.kill()
 
     def connect(self, **more):
-        return Client(self.port, **more)
+        while True:
+            try:
+                return Client(self.port, **more)
+            except OSError as error:
+                # A Mac with much to do can have no port left for a moment.
+                if error.errno != errno.EADDRNOTAVAIL:
+                    raise
+                time.sleep(0.1)
 
     def last_words(self):
         log = self.home / "output"

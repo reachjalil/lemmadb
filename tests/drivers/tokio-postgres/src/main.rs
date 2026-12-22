@@ -1,0 +1,54 @@
+//! What an application does with tokio-postgres, against the database that DATABASE_URL names.
+
+use std::time::{Duration, UNIX_EPOCH};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Error, NoTls};
+
+const TABLE: &str = "
+    DROP TABLE IF EXISTS item;
+    CREATE TABLE item (
+        id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, small smallint,
+        big bigint, price double precision, ok boolean, made timestamptz, raw bytea
+    )";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Error> {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL has to name a database");
+    let (mut client, connection) = tokio_postgres::connect(&url, NoTls).await?;
+    tokio::spawn(connection);
+    client.batch_execute(TABLE).await?;
+
+    // This driver asks the server for the type of each parameter, and sends and reads binary.
+    let made = UNIX_EPOCH + Duration::from_micros(1_709_210_096_789_000);
+    let insert = "INSERT INTO item (name, count, small, big, price, ok, made, raw)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *";
+    let row = client
+        .query_one(insert, &[&"lamp", &7i32, &-3i16, &(1i64 << 60), &19.5f64, &true, &made, &vec![0u8, 1, 255]])
+        .await?;
+    assert_eq!((row.get::<_, i32>("id"), row.get::<_, &str>("name")), (1, "lamp"));
+    assert_eq!((row.get::<_, i32>("count"), row.get::<_, i16>("small")), (7, -3));
+    assert_eq!((row.get::<_, i64>("big"), row.get::<_, f64>("price")), (1 << 60, 19.5));
+    assert_eq!((row.get::<_, bool>("ok"), row.get::<_, std::time::SystemTime>("made")), (true, made));
+    assert_eq!(row.get::<_, &[u8]>("raw"), [0, 1, 255]);
+
+    // NULL, and a statement that is prepared once and used twice.
+    client.execute("INSERT INTO item (name, price) VALUES ($1, $2)", &[&"it's a café", &None::<f64>]).await?;
+    let by_id = client.prepare("SELECT name, price FROM item WHERE id = $1").await?;
+    assert_eq!(client.query_one(&by_id, &[&1i32]).await?.get::<_, Option<f64>>(1), Some(19.5));
+    assert_eq!(client.query_one(&by_id, &[&2i32]).await?.get::<_, Option<f64>>(1), None);
+
+    // An error ends the transaction, and nothing of it stays.
+    let transaction = client.transaction().await?;
+    let changed = transaction.execute("UPDATE item SET count = count + $1 WHERE id = 1", &[&100i32]).await?;
+    assert_eq!(changed, 1);
+    let taken = transaction.execute("INSERT INTO item (name) VALUES ($1)", &[&"lamp"]).await.unwrap_err();
+    assert_eq!(taken.code(), Some(&SqlState::UNIQUE_VIOLATION));
+    let after = transaction.query("SELECT 1", &[]).await.unwrap_err();
+    assert_eq!(after.code(), Some(&SqlState::IN_FAILED_SQL_TRANSACTION));
+    transaction.rollback().await?;
+    assert_eq!(client.query_one("SELECT count FROM item WHERE id = 1", &[]).await?.get::<_, i32>(0), 7);
+
+    client.batch_execute("DROP TABLE item").await?;
+    println!("tokio-postgres: fine");
+    Ok(())
+}

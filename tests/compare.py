@@ -30,9 +30,13 @@ def printed(psql, server, script):
     """What psql prints for a script: each statement, and what came back."""
     words = [psql, "-X", "-a", "-q", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-p", str(server.port),
              "-U", "postgres", "-d", "postgres"]
+    server.connect().close()  # This waits until there is a free port for psql too.
     with open(script) as source:
         done = subprocess.run(words, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENVIRONMENT)
-    lines = done.stdout.decode(errors="replace").splitlines(keepends=True)
+    output = done.stdout.decode(errors="replace")
+    if output.startswith("psql: error: connection"):
+        sys.exit(output)
+    lines = output.splitlines(keepends=True)
     return "".join(line for line in lines if not line.startswith(HIDDEN))
 
 

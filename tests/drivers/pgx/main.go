@@ -1,0 +1,104 @@
+// What an application does with pgx, against the database that DATABASE_URL names.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const table = `CREATE TABLE item (
+	id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
+	price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid
+)`
+
+type item struct {
+	ID    int32
+	Name  string
+	Count int32
+	Big   *int64
+	Price *float64
+	Ok    *bool
+	Day   *time.Time
+	Made  *time.Time
+	Raw   []byte
+	Tag   *string
+}
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func expect(what string, got, want any) {
+	if got != want {
+		log.Fatalf("%s is %v and not %v", what, got, want)
+	}
+}
+
+func main() {
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	must(err)
+	for _, sql := range []string{"DROP TABLE IF EXISTS item", table} {
+		_, err = db.Exec(ctx, sql)
+		must(err)
+	}
+
+	// This driver asks the server for the types, and keeps each statement prepared.
+	made := time.Date(2024, 2, 29, 12, 34, 56, 789000000, time.UTC)
+	rows, err := db.Query(ctx, `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, "lamp", 7, int64(1)<<60, 19.5, true,
+		"2024-02-29", made, []byte{0, 1, 255}, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+	must(err)
+	lamp, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[item])
+	must(err)
+	expect("name", lamp.Name, "lamp")
+	expect("count", lamp.Count, int32(7))
+	expect("big", *lamp.Big, int64(1)<<60)
+	expect("price", *lamp.Price, 19.5)
+	expect("ok", *lamp.Ok, true)
+	expect("day", lamp.Day.Format(time.DateOnly), "2024-02-29")
+	expect("made", lamp.Made.UTC(), made)
+	expect("raw", fmt.Sprint(lamp.Raw), "[0 1 255]")
+	expect("tag", *lamp.Tag, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+
+	// NULL, and several statements that are sent before the first answer is read.
+	batch := &pgx.Batch{}
+	for n := range 20 {
+		batch.Queue("INSERT INTO item (name, price) VALUES ($1, $2)", fmt.Sprintf("it's %d €", n), nil)
+	}
+	must(db.SendBatch(ctx, batch).Close())
+	var count int64
+	must(db.QueryRow(ctx, "SELECT count(*) FROM item WHERE price IS NULL AND id > $1", 1).Scan(&count))
+	expect("rows without a price", count, int64(20))
+
+	// An error ends the transaction, and nothing of it stays.
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "UPDATE item SET count = count + $1 WHERE name = $2", 100, "lamp"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO item (name) VALUES ($1)", "lamp")
+		return err
+	})
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) {
+		log.Fatalf("the name was taken, and the answer is %v", err)
+	}
+	expect("the code", refused.Code, "23505")
+	expect("the message", refused.Message, `duplicate key value violates unique constraint "item_name_key"`)
+	must(db.QueryRow(ctx, "SELECT count FROM item WHERE id = 1").Scan(&lamp.Count))
+	expect("count", lamp.Count, int32(7))
+
+	_, err = db.Exec(ctx, "DROP TABLE item")
+	must(err)
+	must(db.Close(ctx))
+	fmt.Println("pgx: fine")
+}

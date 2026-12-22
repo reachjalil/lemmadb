@@ -1,0 +1,61 @@
+"""What an application does with psycopg 3, against the database that DATABASE_URL names."""
+import datetime
+import os
+import uuid
+
+import psycopg
+from psycopg import errors
+from psycopg.rows import dict_row
+
+URL = os.environ["DATABASE_URL"]
+ITEM = {
+    "name": "lamp", "count": 7, "big": 2**53 + 1, "price": 19.5, "ok": True, "day": datetime.date(2024, 2, 29),
+    "made": datetime.datetime(2024, 2, 29, 12, 34, 56, 789000, datetime.timezone.utc), "raw": b"\0\1\xff",
+    "tag": uuid.UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+}
+INSERT = f"INSERT INTO item ({', '.join(ITEM)}) VALUES ({', '.join(f'%({name})s' for name in ITEM)}) RETURNING *"
+
+with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
+    connection.execute("DROP TABLE IF EXISTS item")
+    connection.execute("""
+        CREATE TABLE item (
+            id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
+            price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid
+        )""")
+
+    # This driver sends the types of most values, and the smallest integer type that a number fits.
+    assert connection.execute(INSERT, ITEM).fetchone() == {"id": 1, **ITEM}
+    with connection.cursor(binary=True) as binary:
+        assert binary.execute("SELECT * FROM item WHERE id = %s", [1]).fetchone() == {"id": 1, **ITEM}
+
+    # NULL, many rows in one go, and a statement that is prepared once it has been used a few times.
+    with connection.cursor() as cursor:
+        cursor.executemany("INSERT INTO item (name, price) VALUES (%s, %s)", [(f"it's {n} €", None) for n in range(20)])
+        for n in range(20):
+            cursor.execute("SELECT name, price FROM item WHERE id = %s", [n + 2])
+            assert cursor.fetchone() == {"name": f"it's {n} €", "price": None}
+
+    # An error ends the transaction, and nothing of it stays.
+    try:
+        with connection.transaction():
+            connection.execute("UPDATE item SET count = count + %s WHERE name = %s", [100, "lamp"])
+            connection.execute("INSERT INTO item (name) VALUES (%s)", ["lamp"])
+        raise AssertionError("the name was taken")
+    except errors.UniqueViolation as error:
+        assert error.diag.message_primary == 'duplicate key value violates unique constraint "item_name_key"'
+        assert error.diag.message_detail == "Key (name)=(lamp) already exists."
+    assert connection.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 7}
+
+    # Of two transactions that change the same row from the same snapshot, the second has to try again.
+    with psycopg.connect(URL, row_factory=dict_row) as other:
+        other.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        assert other.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 7}
+        connection.execute("UPDATE item SET count = count + 1 WHERE id = 1")
+        try:
+            other.execute("UPDATE item SET count = count + 1 WHERE id = 1")
+            raise AssertionError("an update was lost")
+        except errors.SerializationFailure:
+            other.rollback()
+
+    connection.execute("DROP TABLE item")
+print("psycopg: fine")

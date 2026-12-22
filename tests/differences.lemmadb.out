@@ -1,0 +1,37 @@
+-- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
+-- There is no numeric. A literal with a point is a double, so it is only as exact as one.
+SELECT 0.1 + 0.2;
+ERROR:  0A000: the type numeric is not supported by LemmaDB yet
+LINE 1: SELECT 0.1 + 0.2;
+               ^
+HINT:  A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.
+SELECT 1.10;
+ERROR:  0A000: the type numeric is not supported by LemmaDB yet
+LINE 1: SELECT 1.10;
+               ^
+HINT:  A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.
+SELECT 1::numeric;
+ERROR:  0A000: the type numeric is not supported by LemmaDB yet
+LINE 1: SELECT 1::numeric;
+                  ^
+-- So a sum or an average that PostgreSQL gives as numeric has another type here. The sum of bigints is a bigint,
+-- which can overflow, and the average of integers is a double.
+CREATE TABLE much (small int, large bigint);
+INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
+SELECT sum(large) FROM much;
+ERROR:  22003: bigint out of range
+SELECT avg(small) FROM much;
+ERROR:  0A000: avg(integer), which is a numeric in PostgreSQL, is not supported by LemmaDB yet
+LINE 1: SELECT avg(small) FROM much;
+               ^
+HINT:  Write avg(x::float8) for a double precision.
+-- SERIALIZABLE is refused. The engine lets two transactions each read what the other one writes, so it can't
+-- keep that promise. PostgreSQL would.
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+ERROR:  0A000: SERIALIZABLE is not supported by LemmaDB yet
+LINE 1: BEGIN ISOLATION LEVEL SERIALIZABLE;
+                              ^
+DETAIL:  The engine compares what transactions write and not what they read, so it allows write skew.
+HINT:  Use REPEATABLE READ.
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress

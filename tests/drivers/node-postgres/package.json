@@ -1,0 +1,8 @@
+{
+  "name": "lemmadb-with-node-postgres",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pg": "^8.16.0"
+  }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "lemmadb-with-tokio-postgres"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+tokio-postgres = "0.7"
+
+# Not a part of LemmaDB, which has no dependencies
+[workspace]
