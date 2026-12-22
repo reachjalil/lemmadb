@@ -459,7 +459,7 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
-/// Values that one of has to be the answer get one type for all, and so do two that are compared.
+/// Where one of several values is the answer, all of them get the same type. So do two that are compared.
 #[test]
 fn values_that_belong_together_get_one_type() {
     let mut me = Database::memory().connect();
