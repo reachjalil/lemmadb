@@ -86,7 +86,7 @@ fn print(text: &str) -> io::Result<bool> {
 
 /// Opens the database, and says what there is to know about it.
 fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
-    let db = Database::open(folder).map_err(|error| io::Error::other(format!("{folder}: {}", error.message)))?;
+    let db = Database::open(folder).map_err(|error| io::Error::other(error.message))?;
     let found = db.recovered();
     if found.good + found.cut == 0 {
         eprintln!("This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.");

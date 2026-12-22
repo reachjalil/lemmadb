@@ -129,6 +129,9 @@ impl Shell {
     /// The names of all tables, or what is in the one with this name.
     fn tables(&mut self, name: &str) -> Result<String, String> {
         let tables = self.sql.tables().map_err(|error| problem("ERROR", &error, ""))?;
+        if tables.is_empty() && name.is_empty() {
+            return Err("Did not find any tables.\n".to_string());
+        }
         if name.is_empty() {
             let rows: Vec<_> = tables.iter().map(|(table, _)| vec![table.name.text.clone()]).collect();
             return Ok(table("List of tables", &[("Name", false)], &rows) + &count(rows.len()));
