@@ -76,8 +76,9 @@ const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
   /* The work and the number of clients are one heading for a reader, and two columns to the eye. */
   tbody th { display: contents; font-weight: 400; }
   tbody th :is(b, span) { align-self: center; }
-  tbody th b { font-weight: 400; visibility: hidden; }
-  .first th b { visibility: visible; }
+  /* The eye needs the name of the work once, and a screen reader in every row. */
+  tbody th b { font-weight: 400; opacity: 0; }
+  .first th b { opacity: 1; }
   tbody th span { color: var(--soft); }
   .first:not(:first-child) { border-top: 1px solid var(--line); }
   tbody td { display: grid; grid-template-columns: 1fr 3.4rem; align-items: center; }
@@ -101,7 +102,7 @@ const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
     .ways { font-size: 0.78rem; }
     .ways > :first-child { padding-right: 0.3rem; }
     .ways > :last-child { padding-left: 0.3rem; }
-    tbody th b { display: none; }
-    .first th b { display: block; grid-column: 1 / -1; font-weight: 600; padding-top: 0.45rem; }
+    tbody th b { position: absolute; clip-path: inset(50%); }
+    .first th b { position: static; clip-path: none; grid-column: 1 / -1; font-weight: 600; padding-top: 0.45rem; }
   }
 </style>
