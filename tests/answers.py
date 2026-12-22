@@ -1,7 +1,18 @@
 """When two answers are the same, and how to show one."""
+from dataclasses import dataclass
+
 
 # What can go wrong with one row, while the next one can go wrong otherwise
 ROW_ERRORS = {"21000", "22001", "22003", "22007", "22008", "22012", "22P02", "23502", "23505", "23514"}
+
+
+@dataclass
+class Difference:
+    """Where a script gave two answers, and how each side took it: an SQLSTATE, `fine` or `waits`."""
+    step: int
+    theirs: str
+    ours: str
+    text: str
 
 
 def same(step, theirs, ours):

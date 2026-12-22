@@ -7,7 +7,7 @@ import random
 import time
 from dataclasses import dataclass, field
 
-from answers import same, text
+from answers import Difference, same, text
 from client import Lost
 
 START = [
@@ -80,14 +80,14 @@ class Schedule:
         return "\n".join(f"    {line};" for line in lines)
 
     def run(self, theirs, ours, counts=None):
-        """The first difference as text, and the turn that has it, or None."""
+        """The first difference, or None."""
         ending = [Turn(session, "COMMIT") for session in range(self.count)] * self.count
         turns = self.steps + ending + [Turn(0, "SELECT * FROM t ORDER BY id")]
         events = self.ask_postgres(theirs, turns)
         if counts is not None:
             for event in events:
-                for session, answers in event.answers.items():
-                    counts["schedules", answers[-1].error["C"] if answers[-1].error else "fine"] += 1
+                for answers in event.answers.values():
+                    counts["schedules", answers[-1].outcome] += 1
                 counts["schedules", "waits"] += len(event.waiting)
         return self.ask_lemmadb(ours, turns, events)
 
@@ -159,27 +159,32 @@ class Schedule:
                 if event.skipped:
                     continue
                 sessions[turn.session].send(turn.sql)
-                wrong = self.check(sessions, turn, event)
-                if wrong:
-                    return number, f"at {'ABC'[turn.session]}: {turn.sql}\n{wrong}"
+                found = self.check(sessions, number, turn, event)
+                if found:
+                    return found
         finally:
             for session in sessions:
                 session.close()
         return None
 
-    def check(self, sessions, turn, event):
+    def check(self, sessions, number, turn, event):
         """What LemmaDB does otherwise after this turn, or None."""
+        where = f"at {'ABC'[turn.session]}: {turn.sql}\n"
         for session, theirs in event.answers.items():
-            name = "ABC"[session]
+            name, wanted = "ABC"[session], theirs[-1].outcome
             try:
                 ours = sessions[session].answers(10)
             except Lost as error:
-                return f"PostgreSQL answers {name}\n{text(theirs)}\nLemmaDB doesn't: {error}"
+                said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB lets it wait: {error}"
+                return Difference(number, wanted, "waits", where + said)
             if not same(turn, theirs, ours):
-                return f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
+                said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
+                return Difference(number, wanted, ours[-1].outcome, where + said)
         for session in sorted(event.waiting):
             if sessions[session].answered(0.02 if session == turn.session else 0):
-                return f"PostgreSQL lets {'ABC'[session]} wait\nLemmaDB says to it\n{text(sessions[session].found)}"
+                ours = sessions[session].found
+                said = f"PostgreSQL lets {'ABC'[session]} wait\nLemmaDB says to it\n{text(ours)}"
+                return Difference(number, "waits", ours[-1].outcome, where + said)
         return None
 
 

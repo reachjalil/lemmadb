@@ -37,6 +37,7 @@ COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 class Step:
     sql: str
     params: list | None = None  # Sent through the extended protocol, unless it is None
+    plain: list | None = None  # The parameters as text, however they are sent
     binary: bool = False
     keys: tuple = ()  # The columns of the answer that have an order, from the first on
     loose: bool = False  # Several rows can fail, and any of them may be the first
@@ -75,7 +76,7 @@ class Writer:
         """A value as SQL. `settled` says that its place gives a parameter or a bare literal this type."""
         value = None if self.some(null) else self.value(kind)
         if self.params is not None and self.some(0.7):
-            self.params.append(binary(kind, value) if self.some(0.5) else value)
+            self.params.append((binary(kind, value) if self.some(0.5) else value, value))
             return f"?{len(self.params) - 1}?" + ("" if settled else f"::{kind}")
         if value is None:
             return "NULL" if settled else f"NULL::{kind}"
@@ -422,10 +423,12 @@ class Writer:
 
     def number(self, step):
         """Gives numbers to the parameters that are left in the text, and drops the others."""
-        step.params = []
+        step.params, step.plain = [], []
 
         def next_number(place):
-            step.params.append(self.params[int(place[1])])
+            sent, plain = self.params[int(place[1])]
+            step.params.append(sent)
+            step.plain.append(plain)
             return f"${len(step.params)}"
 
         step.sql = re.sub(r"\?(\d+)\?", next_number, step.sql)

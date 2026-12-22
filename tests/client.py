@@ -21,6 +21,10 @@ class Answer:
     rows: list = field(default_factory=list)  # Tuples of str, or of bytes in the binary format
     error: dict | None = None  # By the protocol's letters, such as C for the SQLSTATE and M for the message
 
+    @property
+    def outcome(self):
+        return self.error["C"] if self.error else "fine"
+
 
 class Client:
     """One session. `send` doesn't wait, so that a test can look whether a statement has to."""

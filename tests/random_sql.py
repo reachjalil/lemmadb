@@ -12,12 +12,14 @@ then was a question with several right answers, and so a mistake in the generato
 """
 import argparse
 import collections
+import dataclasses
 import random
+import re
 import shutil
 import sys
 import time
 
-from answers import same, text
+from answers import Difference, same, text
 from client import Answer, Lost
 from random_schedules import Schedule
 from random_statements import Writer
@@ -75,15 +77,16 @@ class Script:
         self.steps = Writer(rng).script(rng.choice([15, 40, 80]))
 
     def run(self, theirs, ours, counts=None):
-        """The first difference as text, and the step that has it, or None."""
+        """The first difference, or None."""
         theirs.clear()
         ours.clear()
         for number, step in enumerate(self.steps):
             one, other = theirs.ask(step), ours.ask(step)
             if counts is not None:
-                counts[(step.sql.split() or ["crash"])[0], one[-1].error["C"] if one[-1].error else "fine"] += 1
+                counts[(step.sql.split() or ["crash"])[0], one[-1].outcome] += 1
             if not same(step, one, other):
-                return number, f"{theirs.server.name} says\n{text(one)}\n{ours.server.name} says\n{text(other)}"
+                said = f"{theirs.server.name} says\n{text(one)}\n{ours.server.name} says\n{text(other)}"
+                return Difference(number, one[-1].outcome, other[-1].outcome, said)
         return None
 
     def shown(self):
@@ -96,21 +99,85 @@ class Script:
         return "\n".join(lines)
 
 
-def smallest(script, differs):
-    """Takes away steps as long as some answer still differs."""
-    size = max(len(script.steps) // 2, 1)
+# ---- Making it small
+
+WORDS = re.compile(r"(?:'(?:[^']|'')*'|\w+|::|<>|<=|>=|\|\||[^\s\w])\s*")
+# A part of a statement begins and ends beside one of these.
+EDGES = {",", "(", ")", "AND", "OR", "NOT", "CASE", "WHEN", "THEN", "ELSE", "END", "FROM", "WHERE", "GROUP", "HAVING",
+         "ON", "RETURNING", "DEFAULT", "CHECK", "UNIQUE", "::", "JOIN", "LEFT"}
+
+
+def shrink(script, is_enough, seconds=60):
+    """Takes away steps, then parameters, and then words, as long as what is left is enough."""
+    until = time.monotonic() + seconds
+    size = len(script.steps) // 2
     while size:
         at = 0
-        while at < len(script.steps):
+        while at < len(script.steps) and time.monotonic() < until:
             whole = script.steps
             script.steps = whole[:at] + whole[at + size:]
-            if not differs(script):
+            if not is_enough():
                 script.steps = whole
                 at += size
         size //= 2
+    for step in script.steps if isinstance(script, Script) else ():
+        if step.params is not None:
+            before = dataclasses.replace(step)
+            step.sql, step.params = re.sub(r"\$(\d+)", lambda n: quoted(step.plain[int(n[1]) - 1]), step.sql), None
+            if not is_enough():
+                step.sql, step.params = before.sql, before.params
+                continue
+        texts = shorter(step.sql)
+        while time.monotonic() < until and (text := next(texts, None)):
+            step.sql, before = text, step.sql
+            if is_enough():
+                texts = shorter(text)
+            else:
+                step.sql = before
+
+
+def shorter(sql):
+    """The statement without one of its parts, for each part. The longest go first."""
+    # Without its ORDER BY, a LIMIT has several right answers.
+    head, order, tail = sql.partition(" ORDER BY ")
+    words = WORDS.findall(head)
+    edges = [n for n in range(len(words) + 1) if {word.strip() for word in words[max(n - 1, 0):n + 1]} & EDGES]
+    parts = [(start, end) for start in edges for end in edges if start < end and is_balanced(words[start:end])]
+    for start, end in sorted(parts, key=lambda part: part[0] - part[1]):
+        yield "".join(words[:start] + words[end:]) + order + tail
+
+
+def is_balanced(words):
+    depth = 0
+    for word in words:
+        depth += (word[0] == "(") - (word[0] == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def quoted(value):
+    return "NULL" if value is None else "'" + value.replace("'", "''") + "'"
 
 
 # ---- All of it
+
+def report(script, seed, found, run):
+    """Prints the smallest script that has the same kind of difference, and ends."""
+    def is_enough():
+        again = run()
+        return again and (again.theirs, again.ours) == (found.theirs, found.ours)
+
+    print(f"Seed {seed} gives different answers.", file=sys.stderr)
+    whole, script.steps = script.steps, script.steps[: found.step + 1]
+    if is_enough():
+        shrink(script, is_enough)
+        found = run() or found
+    else:
+        script.steps = whole
+        print("It doesn't do so each time.", file=sys.stderr)
+    sys.exit(f"The smallest script that still does:\n\n{script.shown()}\n\n{found.text}")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -131,11 +198,7 @@ def main():
             script = Schedule(seed) if seed % 2 else Script(seed)
             found = script.run(theirs, ours, counts)
             if found:
-                script.steps = script.steps[: found[0] + 1]
-                smallest(script, lambda script: script.run(theirs, ours))
-                again = script.run(theirs, ours) or found
-                sys.exit(f"Seed {seed} gives different answers. The smallest script that still does:\n\n"
-                         f"{script.shown()}\n\n{again[1]}")
+                report(script, seed, found, lambda: script.run(theirs, ours))
     for (what, outcome), count in sorted(counts.items()):
         print(f"{count:7} {what} {outcome}")
     print(f"{sum(counts.values())} answers are the same, seeds {args.seed} to {seed}")
