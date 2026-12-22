@@ -70,7 +70,6 @@ jobs:
       - name: Kill it a hundred times
         run: LEMMADB_ROUNDS=100 cargo test --release --package lemmadb --test crash
       - name: Use it through real drivers
-        if: hashFiles('tests/drivers/run.py') != ''
         run: |
           npm install --no-audit --no-fund --prefix tests/drivers/node-postgres
           python3 -m venv target/python
