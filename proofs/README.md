@@ -36,7 +36,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed at `c61715c`, 2026-12-22 |
 | [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 140 tests | passed at `b224a44`, 2026-12-22 |
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `b224a44`, 2026-12-22 |
-| sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
+| [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 20 scripts | passed at `134b9b6`, 2026-12-22 |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 22 tests | passed at `5bd50b1`, 2026-12-22 |
 
@@ -201,7 +201,7 @@ Its authors have tested it well on x86-64 Linux only, and this run used a differ
 - REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.
 - Everything lives in memory. A database has to fit there, and a restart reads the whole log.
 - No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.
-- The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more.
+- The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more. For a theorem that matters they advise a second run with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet.
 
 ## Check it all
 
@@ -210,7 +210,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 13 minutes in total.
+`rattle`, and `table.py` writes this page from the results. These checks took 15 minutes in total.
 They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.

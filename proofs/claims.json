@@ -763,6 +763,6 @@
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
     "No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.",
-    "The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more."
+    "The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more. For a theorem that matters they advise a second run with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet."
   ]
 }
