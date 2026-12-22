@@ -52,11 +52,14 @@ async function home() {
 /** Every claim as a mark, by what stands behind it. The empty row belongs to it. */
 function proofs() {
   const rows = Object.entries(labels).map(([label, [name, box]]) => ({ name, box, many: claims.filter((it) => it.label === label).length }));
+  // A row has room for 846 pixels, and a mark takes 13. All rows have the same gaps, so that one can compare their lengths.
+  const most = Math.max(...rows.map((it) => it.many));
+  const gap = Math.min(7, Math.floor((846 - 13.1 * most) / (most - 1)));
   return {
     says: `What is proved, and what is only tested. One mark for each claim: ${rows.map((it) => `${it.name.toLowerCase()} ${it.many || 'none'}`).join(', ')}.`,
     body: `
       <h1>What is proved,<br>and what is only tested</h1>
-      <dl>${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many) || 'none yet'}</dd>`).join('')}</dl>`,
+      <dl style="--gap: ${gap}px">${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many) || 'none yet'}</dd>`).join('')}</dl>`,
     foot: 'One mark for each claim that the page lists.',
   };
 }
@@ -194,7 +197,7 @@ const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
   .n0, .n1 { width: 17px; height: 17px; border: 3px solid var(--ink); border-radius: 50%; background: var(--paper); display: inline-block; }
   .n1 { background: var(--ink); }
   .versus p i { position: absolute; top: 50%; transform: translate(-50%, -50%); }
-  dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
+  dd { margin: 0; display: flex; align-items: center; gap: var(--gap); font-size: 21px; white-space: nowrap; }
 </style>
 <header><span>LemmaDB <span class="box"></span></span><small>${status}</small></header>
 ${body}
