@@ -15,6 +15,11 @@ That one command builds the engine from its Rattle source, commits a transfer, c
 middle of another, and recovers. It needs Rust 1.85 and Python 3, or only Docker.
 [It works on a Mac.](docs/run.md)
 
+[![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
+
+This is the engine itself, cut off at one point of its log after another. You can
+[drag it yourself](https://lemmadb.com), in your browser.
+
 > **Research preview.** Data stays in memory for now. Don't keep anything in it that you can't lose.
 > The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
 > accepted the code itself, which hasn't happened yet.
@@ -121,6 +126,11 @@ flowchart LR
 3. Benchmarks against PostgreSQL and SQLite at the same durability, including the ones we lose.
 
 To check the theorems yourself, read [docs/run.md](docs/run.md#check-the-theorems).
+
+## Prove us wrong
+
+Make it lose a committed row, or plant a bug that our tests miss. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and you
+don't need to know how to write proofs.
 
 Apache-2.0. Rattle is an unmaintained research preview from Anthropic. LemmaDB is an independent project and
 isn't affiliated with Anthropic or PostgreSQL. Write to hello@lemmadb.com.
