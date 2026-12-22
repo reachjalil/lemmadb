@@ -27,10 +27,11 @@ import { prompts } from '../data/prompts';
         button.textContent = 'Copied';
         says.textContent = 'Copied. Paste it into your assistant.';
       } catch {
-        // The browser said no, so the text is selected for the reader to copy.
+        // Some browsers inside other apps refuse. The older way often works there, and else the text stays selected.
         getSelection()!.selectAllChildren(text);
-        button.textContent = 'Selected';
-        says.textContent = 'The prompt is selected. Copy it with your keyboard.';
+        const copied = document.execCommand('copy');
+        button.textContent = copied ? 'Copied' : 'Selected';
+        says.textContent = copied ? 'Copied. Paste it into your assistant.' : 'The prompt is selected. Copy it with your keyboard.';
       }
       setTimeout(() => { button.textContent = 'Copy'; says.textContent = ''; }, 2500);
     });
