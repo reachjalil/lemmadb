@@ -160,8 +160,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       <p>
         In {faster.length} of {pairs.length} comparisons LemmaDB did more in a second than the other database, in {slower.length} it did
         less, and in {same} they were within {Math.round((near - 1) * 100)} percent.
-        {unsure.length > 0 && `${unsure.length} of these ${faster.length} ${unsure.length === 1 ? 'isn’t' : 'aren’t'} certain, since the rounds of the two databases overlap: ${
-          unsure.map((one) => `${which(one)} beside ${one.other.database}`).join(', ')}.`}
+        {unsure.length > 0 && `Its lead isn’t certain for ${unsure.map((one) => `${which(one)} beside ${one.other.database}`).join(', ')}, since the rounds of the two databases overlap.`}
       </p>
     </div>
     <div class="figure">
