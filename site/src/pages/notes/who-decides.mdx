@@ -1,0 +1,49 @@
+---
+layout: ../../layouts/Note.astro
+title: The agent writes it, and something else decides
+description: How we build a database with coding agents, and four times that we were wrong.
+date: 2026-12-22
+order: 1
+---
+import { all, count } from '../../lib/facts';
+import theorems from '../../../../proofs/results/theorems.json';
+import faults from '../../../../proofs/results/faults.json';
+import postgres from '../../../../proofs/results/postgres.json';
+
+Claude writes much of LemmaDB’s code and many of its proofs. A coding agent is quick, and it can sound sure of
+itself when it’s wrong. So can we. The way we work comes from that: whoever writes a change doesn’t get to say
+that it’s right.
+
+## What a change goes through
+
+1. **Say what should be true.** For a snapshot, that is which rows a transaction sees. It is written as a
+   mathematical definition, short enough for a person to read.
+2. **Prove that the definition is a good one.** For example, that a snapshot never changes while others commit. A
+   program checks every step. All {theorems.counts.files} files take it about {Math.round(theorems.seconds)} seconds.
+3. **Write the code**, in Rattle, with a contract that names the definition.
+4. **Try to break it.** The same questions go to PostgreSQL, and {count(postgres.counts.answers)} answers were the
+   same. We put {faults.counts.planted} bugs into copies of the engine, one at a time, and a test noticed each one.
+5. **Ask the Rattle compiler** to prove that the code meets its contract. LemmaDB hasn’t passed this step yet, and
+   until it does we call the code tested and not proved.
+
+## Four times that we were wrong
+
+**We counted proofs that nobody had checked.** Our first figure for lines of proof included files that only the
+Rattle compiler can check, and it hadn’t. We took them out. The figure is now {count(all.proof)}.
+
+**A sentence was wrong.** This site said that nobody reads a row that isn’t committed. But a transaction does read
+its own rows before it commits. The theorem had it right, and our sentence about it didn’t.
+
+**A test was too kind.** A `uuid` has exactly 16 bytes. We planted a bug that accepted any number of them, and every
+test passed. The test had looked at the bytes that came back and never at how many there were.
+
+**The code was right and slow.** Eight sessions were meant to share each write to the disk. They took turns
+instead, and nothing in the answers showed it. Proofs and tests of the answers say nothing about speed. A
+measurement found it, and [the other note](/notes/what-could-it-save) has the numbers.
+
+## What we take from it
+
+A proof moves the question. You no longer ask whether the steps are right. You ask whether the statement says what
+you meant, and that is still for people to read. So the statements have to stay few, short and plain.
+
+What would you want to see checked before you trusted code that an agent wrote?

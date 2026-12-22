@@ -1,0 +1,59 @@
+---
+layout: ../../layouts/Note.astro
+title: Three things a small, proved database could save
+description: What we have measured, what we only hope for, and where it wouldn’t help.
+date: 2026-12-22
+order: 2
+---
+import small from '../../data/small.json';
+import theorems from '../../../../proofs/results/theorems.json';
+import { count } from '../../lib/facts';
+
+export const mb = (n) => (n / 1e6).toFixed(1);
+export const none = small.resident_bytes['0'];
+export const row = Math.round((small.resident_bytes['100000'] - none) / 100000 / 10) * 10;
+
+Much of what a database costs is waiting, and memory held just in case. Here are three places where a small engine
+with proofs might cost less. LemmaDB is a research preview, so for each one we say how far we are.
+
+| What it could save | How far we are |
+|---|---|
+| Waiting for the disk | Works, and measured with a simulated disk |
+| Memory for idle databases | The engine alone is measured |
+| Time spent on review | We work this way every day |
+
+## 1. Waiting for the disk
+
+Before a database says “saved”, the disk has to have the data. Say that takes 5 milliseconds. If sessions take
+turns, no more than 200 can be told “saved” in a second, however fast the processor is.
+
+They can share the trip. With 64 sessions and a simulated disk that takes 5 ms, we measured 183 commits a second when
+they took turns and 5,288 when they shared. Nobody is told “saved” any earlier than is true. PostgreSQL has shared
+such trips for years. We had it wrong, and then fixed it.
+
+## 2. Databases that nobody is using
+
+Suppose each of your 1,000 customers has a small database of their own. On most days, most of them sit idle.
+
+Our engine alone, with no rows, takes {mb(none)} MB of memory. It can start, make a table and an index, commit a row,
+crash, recover and read the row back in {small.life_ms.median} ms (median; p95 {small.life_ms.p95} ms), and about{' '}
+{Math.round(small.program_that_does_nothing_ms.median)} ms of that is what this busy Mac needs to start any program. If that
+holds, an idle database could be switched off and started when somebody asks for it.
+
+There are two catches. This is the engine without SQL, a network or a disk. And it keeps every row in memory, at
+about {row} bytes for a row with one number in it, which is a lot. For large data today, it would cost you more.
+
+## 3. Review
+
+When an agent changes a database’s core, someone has to find out what else that touches. The proof checker goes through
+all {count(theorems.counts.declarations)} definitions and theorems in about {Math.round(theorems.seconds)} seconds, and it doesn’t get tired. A
+person can then spend their time on the few lines that say what should be true.
+
+It doesn’t replace the person. A proof of the wrong statement is still a proof.
+
+## Where it wouldn’t help
+
+If your database is large, or busy with one long report, or costs you mostly in storage, none of this does much for
+you. PostgreSQL is the right choice for work that matters today.
+
+Which of the three would matter most where you work? And what are we missing?

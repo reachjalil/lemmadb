@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-22",
+  "commit": "29ecb4e",
+  "machine": "Darwin arm64, busy with other work",
+  "life_ms": {
+    "median": 5.27,
+    "p95": 9.81,
+    "p99": 14.05
+  },
+  "program_that_does_nothing_ms": {
+    "median": 3.02,
+    "p95": 5.3,
+    "p99": 6.43
+  },
+  "resident_bytes": {
+    "0": 1720320,
+    "1000": 2523136,
+    "100000": 58605568
+  }
+}

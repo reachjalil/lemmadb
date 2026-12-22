@@ -4,8 +4,8 @@
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,131 lines of Rattle**.
-Beside them stand **26,157 lines of statements and proofs**.
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,149 lines of Rattle**.
+Beside them stand **26,226 lines of statements and proofs**.
 
 ```sh
 ./lemma demo
@@ -71,7 +71,7 @@ the engine with that mistake in it, to find out whether they notice.
 
 On 22 December 2026 the proof checker accepted all 119 files of statements and proofs, from an empty
 cache, in 14.6 seconds on a Mac. Nothing in them is assumed, apart from the checker's own arithmetic on numbers and
-strings. Another 1,114 lines, the loop invariants, aren't counted here: only the Rattle compiler can check those.
+strings. Another 1,256 lines, the loop invariants, aren't counted here: only the Rattle compiler can check those.
 
 ## What is proved, and what isn't
 

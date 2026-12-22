@@ -1,0 +1,29 @@
+---
+// An article. The file's own front matter gives the title, the description and the date.
+import Page from './Page.astro';
+const { title, description, date } = Astro.props.frontmatter;
+const day = new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+---
+<Page title={title} description={description}>
+  <article class="wrap note">
+    <header>
+      <p class="soft small"><a href="/notes">Notes</a> · <time datetime={date}>{day}</time></p>
+      <h1>{title}</h1>
+      <p class="lead soft">{description}</p>
+    </header>
+    <div class="prose"><slot /></div>
+    <p class="talk">
+      We would like to hear where you disagree: <a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a>.
+    </p>
+  </article>
+</Page>
+
+<style>
+  .note { max-width: 41rem; padding-top: clamp(2rem, 5vw, 3.6rem); }
+  header { margin-bottom: 2.2rem; }
+  header > * + * { margin-top: 0.8rem; }
+  .talk { margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+  .prose :global(h2) { margin-top: 2.4rem; }
+  .prose :global(td) { line-height: 1.4; }
+  .prose :global(table) { font-size: 0.94rem; }
+</style>

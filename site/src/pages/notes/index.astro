@@ -1,0 +1,22 @@
+---
+import Page from '../../layouts/Page.astro';
+const notes = Object.values(import.meta.glob('./*.mdx', { eager: true }))
+  .map((it: any) => ({ url: it.url, ...it.frontmatter }))
+  .sort((a, b) => a.order - b.order);
+---
+<Page title="Notes" description="How LemmaDB is made, and what it might be good for.">
+  <div class="wrap notes">
+    <h1>Notes</h1>
+    <p class="lead soft">How LemmaDB is made, and what it might be good for.</p>
+    <ul>
+      {notes.map((it) => <li><h2><a href={it.url}>{it.title}</a></h2><p>{it.description}</p></li>)}
+    </ul>
+  </div>
+</Page>
+
+<style>
+  .notes { max-width: 41rem; padding-top: clamp(2rem, 5vw, 3.6rem); }
+  ul { list-style: none; padding: 0; margin-top: 2rem; }
+  li { border-top: 1px solid var(--line); padding-block: 1.3rem; }
+  li p { margin-top: 0.4rem; }
+</style>
