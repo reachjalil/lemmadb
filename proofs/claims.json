@@ -1,6 +1,16 @@
 {
   "claims": [
     {
+      "id": "code-rows",
+      "area": "rows",
+      "label": "proved-code",
+      "says": "The code that compares, copies, writes and reads rows gives what its contracts say, for every row and for any bytes.",
+      "means": "So what the next two claims say of the definitions is true of this code. The contract for reading takes any bytes, and gives nothing for those that aren't a row.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_row"]
+    },
+    {
       "id": "row-bytes",
       "area": "rows",
       "label": "proved-design",
@@ -28,6 +38,16 @@
       "tests": ["host", "faults", "agree-parts", "postgres-operators"]
     },
     {
+      "id": "code-keys",
+      "area": "keys",
+      "label": "proved-code",
+      "says": "The code that turns a row into an index key makes exactly the bytes that the next two claims are about.",
+      "means": "For every row, and for any mix of ascending and descending columns.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_key"]
+    },
+    {
       "id": "key-order",
       "area": "keys",
       "label": "proved-design",
@@ -51,6 +71,16 @@
       "tests": ["host", "faults", "agree-parts"]
     },
     {
+      "id": "code-visibility",
+      "area": "visibility",
+      "label": "proved-code",
+      "says": "The code that decides whether a snapshot sees a row follows the definition that the next claim is about.",
+      "means": "For every snapshot and every list of outcomes, also for those that no engine would make.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_mvcc"]
+    },
+    {
       "id": "snapshot",
       "area": "visibility",
       "label": "proved-design",
@@ -62,6 +92,16 @@
         {"name": "never_changes", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"}
       ],
       "tests": ["host", "faults", "agree", "agree-parts", "postgres"]
+    },
+    {
+      "id": "code-locks",
+      "area": "locks",
+      "label": "proved-code",
+      "says": "The code that grants a table lock, releases a transaction's locks or looks for a deadlock does what its contracts say.",
+      "means": "For every list of locks and waits. It always comes to an end, whatever circles the waits make.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_lock"]
     },
     {
       "id": "table-locks",
@@ -94,6 +134,16 @@
         {"name": "deadlock_exact", "file": "engine/lemma_lock/specs/Lemmas/Deadlock.antt"}
       ],
       "tests": ["host", "faults", "agree", "agree-parts"]
+    },
+    {
+      "id": "code-indexes",
+      "area": "indexes",
+      "label": "proved-code",
+      "says": "The code of an index does with its pages what its contracts say of one sorted list.",
+      "means": "For adding and removing any entry, and for reading any range from either end.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_index"]
     },
     {
       "id": "index-pages",
@@ -162,6 +212,16 @@
       "means": "Every sequence of moves on one small table up to the length in the result, with at most two transactions at a time, one of each isolation level. A move is BEGIN, an insert, update or delete of a few rows with one of two keys, COMMIT, ROLLBACK, CREATE INDEX, VACUUM or a restart, and a sequence ends where a transaction has to wait. Nearly half of them end without an index, and then there is nothing to break; longer histories are only sampled.",
       "theorems": [],
       "tests": ["histories"]
+    },
+    {
+      "id": "code-log",
+      "area": "log",
+      "label": "proved-code",
+      "says": "The code that writes a record to the log, computes its checksum and reads a log back does what its contracts say, for any bytes.",
+      "means": "It is about bytes in memory. The Rust around the engine writes them to a file and flushes it, and that is tested.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_wal"]
     },
     {
       "id": "forged-log",
@@ -235,6 +295,16 @@
       "tests": ["host", "faults", "agree"]
     },
     {
+      "id": "code-operators",
+      "area": "operators",
+      "label": "proved-code",
+      "says": "The code of WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max gives the rows and numbers that its contracts say.",
+      "means": "For any rows and any condition of the engine. That a SELECT becomes the right calls is up to the Rust around it, which is tested.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_exec"]
+    },
+    {
       "id": "where",
       "area": "operators",
       "label": "proved-design",
@@ -294,6 +364,16 @@
       "tests": ["postgres-operators"]
     },
     {
+      "id": "code-queries",
+      "area": "queries",
+      "label": "proved-code",
+      "says": "The code of a query gives the answer that its contract says, whichever plan it picks.",
+      "means": "The contract speaks of a condition, an order and a limit, and of no index. It is about the engine's own query, on one table.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_core"]
+    },
+    {
       "id": "plan",
       "area": "queries",
       "label": "proved-design",
@@ -328,6 +408,16 @@
         {"name": "get_none", "file": "engine/lemma_core/specs/Lemmas/Getting.antt"}
       ],
       "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "code-transactions",
+      "area": "isolation",
+      "label": "proved-code",
+      "says": "Each call of the engine, such as BEGIN, an UPDATE or COMMIT, changes the database and answers exactly as its contract says.",
+      "means": "From any state of the engine and with any arguments, if the calls come one at a time. The contracts name the definitions that the claims about isolation, indexes and recovery are about.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_core"]
     },
     {
       "id": "repeatable-read",
@@ -413,10 +503,20 @@
       "id": "contracts-agree",
       "area": "isolation",
       "label": "tested",
-      "says": "On random calls the engine's code gave what its contracts say.",
-      "means": "The proof checker computed each answer from the contracts, for whole histories and for the smaller parts; it shows nothing about other calls, and only the Rattle compiler could show that none differs.",
+      "says": "On random calls the engine that Rust's compiler builds gave what the contracts say.",
+      "means": "This is the engine that people run, and the Rattle compiler's proofs are about its source. The proof checker computed each answer from the contracts, for whole histories and for the smaller parts; it shows nothing about other calls.",
       "theorems": [],
       "tests": ["agree", "agree-parts"]
+    },
+    {
+      "id": "code-recovery",
+      "area": "recovery",
+      "label": "proved-code",
+      "says": "The code of recovery makes from any bytes exactly the database that the next claims are about.",
+      "means": "Damaged and forged bytes are among them. It always comes to an end.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_core"]
     },
     {
       "id": "durable",
@@ -497,6 +597,16 @@
       "means": "Twice in each random history, which goes on after the first crash with the same tables and indexes; the engine lost everything but its log, which was in memory, so no disk was involved.",
       "theorems": [],
       "tests": ["postgres"]
+    },
+    {
+      "id": "code-vacuum",
+      "area": "cleaning",
+      "label": "proved-code",
+      "says": "The code of VACUUM removes exactly the versions that its contract names.",
+      "means": "The next two claims say why nobody can miss them.",
+      "theorems": [],
+      "tests": [],
+      "crates": ["lemma_core", "lemma_mvcc"]
     },
     {
       "id": "removable",
@@ -788,7 +898,9 @@
     }
   ],
   "gaps": [
-    "A proof covers only the piece that it names. The theorems are about definitions, and that the code follows them is tested, not proved.",
+    "A proof covers only the piece that it names. The Rattle compiler's proofs are about the eight crates in engine/. SQL, sessions, files and the network around them are plain Rust, which is tested.",
+    "Those proofs are about the engine's source. The program that people run comes from the same source in another way: a script takes out the contracts, and Rust's compiler builds what is left, since Rattle makes programs for x86-64 Linux only. That step is trusted, and tested.",
+    "The engine is a library. Rattle's authors say that some of their checks run only on a whole program, and advise to rely on a library's contracts only from a program that is verified itself. No such program has the engine in it yet.",
     "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. Half of a commit has zeros where its other half should be, so after a crash, too, it is the checksum that tells it from a whole one.",
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",

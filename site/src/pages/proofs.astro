@@ -53,7 +53,7 @@ const tests = (claim: Claim) =>
 
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
-  rattle: 'It accepted {crates accepted} of the engine’s crates. In the others {open goals} steps are still open.',
+  rattle: 'It accepted {crates accepted} of the engine’s eight crates, and of all goals {open goals} stayed open.',
   theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
   sources: 'None of {files} files has one. The tests weren’t searched, and neither was the small program that some of them run the engine in.',
   generated: 'All {files} files are.',
@@ -91,10 +91,10 @@ const time = (seconds: number) => {
   const [n, unit] = seconds < 120 ? [Math.max(Math.round(seconds), 1), 'second'] : [Math.round(seconds / 60), 'minute'];
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
 };
-const used = ({ versions: { rustc, postgresql, rattle }, machine }: Result) => [
+const used = ({ versions: { rustc, postgresql, rattle, compiler }, machine }: Result) => [
   rustc && `rustc ${rustc}`,
   postgresql && `PostgreSQL ${postgresql}`,
-  rattle && `the checker of Rattle ${rattle.replace(/^(\w{7})\w+/, '$1')}`,
+  rattle && `the ${compiler ? 'compiler' : 'checker'} of Rattle ${rattle.replace(/^(\w{7})\w+/, '$1')}`,
   machines.length > 1 && on(machine),
 ].filter(Boolean).map((it) => `, ${it}`).join('');
 const proof = results.find((it) => it.check === 'theorems');
@@ -123,8 +123,9 @@ const title = 'What is proved, and what is only tested';
         ))}
       </dl>
       <p>
-        The gap between the first two is the one to keep in mind. A design can be right while the code does something
-        else. Until the compiler accepts the code, only tests connect the two.
+        {code.all
+          ? 'The first two belong together. The compiler’s proofs say that the engine’s code does what its contracts say, and the theorems say what that is good for. Both are about the source of the engine. The program that you run is built from it by Rust’s compiler, and tests connect the two.'
+          : 'The gap between the first two is the one to keep in mind. A design can be right while the code does something else. Until the compiler accepts the code, only tests connect the two.'}
       </p>
 
       <h2 id="standing">Where things stand</h2>
@@ -204,6 +205,12 @@ const title = 'What is proved, and what is only tested';
         earlier run. It works out numbers, characters and strings by itself, which no proof covers.
         {results.some((it) => it.versions.rattle?.includes('artifact.rs')) && 'The change in artifact.rs is for Macs. It only names the cache in another way.'}
       </p>
+      {results.some((it) => it.check === 'rattle') && (
+        <p>
+          Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So its time below
+          can be that of a second run.{isOpen && <> <a href={web('docs/run.md')}>How to repeat it</a> is in the repository.</>}
+        </p>
+      )}
     </div>
     <ul class="checks">
       {results.map((it) => (

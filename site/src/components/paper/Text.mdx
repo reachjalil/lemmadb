@@ -23,6 +23,7 @@ import Theorems from './Theorems.astro';
 import Update from './Update.astro';
 
 export const checked = result('theorems');
+export const compiled = result('rattle');
 export const nothing = code.covers === 'Nothing yet';
 
 <Section id="problem">
@@ -53,11 +54,11 @@ Four words have an exact meaning here, and each has a mark.
 <ul class="marks">
 <li><span class="box"></span><b>Proved design.</b> The checker accepted a theorem about definitions. That holds for each theorem in this paper. The definitions are the ones that the contracts in the code name.</li>
 <li><span class="box full"></span><b>Proved code.</b> The Rattle compiler accepted a function against its contract, with nothing left open. {nothing ? 'So far that is nothing.' : code.short}</li>
-<li><span class="box test"></span><b>Tested.</b> Compared with PostgreSQL, random tests, planted bugs, crash tests. This is what we know about the code that runs.</li>
+<li><span class="box test"></span><b>Tested.</b> Compared with PostgreSQL, random tests, planted bugs, crash tests. This is what we know about the program that people run.</li>
 <li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler, the Rust around the engine, the operating system, the processor and the disk.</li>
 </ul>
 
-So the theorems are about a design, and they'd hold for any code that follows it. {nothing ? 'Whether ours does is tested, and not proved.' : code.short}
+So the theorems are about a design, and they'd hold for any code that follows it. {nothing ? 'Whether ours does is tested, and not proved.' : code.all ? 'That ours follows it is what the Rattle compiler has accepted.' : code.short}
 LemmaDB is a research preview, and it isn't ready for data that anyone would miss.
 
 </Section>
@@ -115,7 +116,7 @@ types of the code see to that.
 
 ### What isn't covered
 
-- **The code.** {nothing ? 'That it follows the definitions is tested' : code.short.slice(0, -1)} (<See section="evaluation" />).
+- {code.all ? <><b>The program that people run.</b> The proofs are about the engine's source. Rust's compiler builds the program from that source, and this step is tested</> : <><b>The code.</b> {nothing ? 'That it follows the definitions is tested' : code.short.slice(0, -1)}</>} (<See section="evaluation" />).
 - **SQL.** The theorems are about calls of the engine. What a SELECT means, and which calls it becomes, is up to the
   ordinary Rust around it.
 - **The disk.** The theorems are about the bytes of the log. That the disk keeps them is taken as given
@@ -170,15 +171,17 @@ proof, and it has no opinion on whether a theorem is worth having. {checked && <
 
 <Rests />
 
-### The step that is missing
+### From the definitions to the code
 
 {nothing ? 'Nobody has proved yet that the code keeps its contracts.' : code.short} That's the work of the Rattle
 compiler. It turns each function into goals: for `seen`, that each of its four ways out returns what the definition
 gives. For a loop it also needs an invariant, a statement that holds each time round. We've written the invariants,
-and proofs for the goals that we don't expect it to settle by itself. Only the compiler can say whether they're right. It runs on x86-64 Linux with AVX2, and
+and proofs for the goals that {nothing ? 'we don’t expect it to settle by itself. Only the compiler can say whether they’re right' : 'it doesn’t settle by itself, and AnTT has checked them all'}. It runs on x86-64 Linux with AVX2, and
 nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
 
-{nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the code and the definitions as well.'} The definitions can be computed. So a script lets the code make random calls, and
+{code.all && compiled && <>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out.</>}
+
+{nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the definitions with the program that Rust’s compiler builds.'} The definitions can be computed. So a script lets the code make random calls, and
 the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
 theorem can be true and say less than it seems to, because a definition is off. A definition that says something else than
 the code does can show up here too.
@@ -555,7 +558,7 @@ transaction back to itself. There's no false alarm, and no circle through it is 
 
 <Section id="evaluation">
 
-Everything so far is about definitions. This section is about the code that runs. Nothing in it is a proof.
+Everything so far is about {code.all ? 'the source of the engine and the definitions behind it' : 'definitions'}. This section is about the code that runs. Nothing in it is a proof.
 
 The code that runs is the Rattle source with its contracts taken out by a script, and compiled by the ordinary Rust compiler. So the
 statements that run are the ones that the contracts are written for. Only one constant is written in another way, so that it's also right
@@ -585,7 +588,12 @@ which is the reason for wanting proofs.
 
 <Section id="limits">
 
-<p><b>{nothing ? 'The code isn’t proved.' : 'The code.'}</b>{' '}{nothing ? 'This is the largest gap, and everything above should be read with it in mind. The theorems and the code meet in tests.' : code.short}</p>
+<p><b>{nothing ? 'The code isn’t proved.' : code.all ? 'What runs isn’t what was proved.' : 'The code.'}</b>{' '}{nothing ? 'This is the largest gap, and everything above should be read with it in mind. The theorems and the code meet in tests.' : code.all ? 'The compiler’s proofs are about the engine’s source. Rattle makes programs for x86-64 Linux only, so what people run is the same source without its contracts, built by Rust’s compiler. Nothing proves that the two agree. Tests compare them, and they compare the program with PostgreSQL.' : code.short}</p>
+
+{code.all && <p><b>The engine is a library.</b> Rattle’s authors say that some of their checks run only on a whole program, and they advise to rely on a library’s contracts only from a program that is verified itself. No such program has the engine in it yet.</p>}
+
+**Around the engine nothing is proved.** SQL text, sessions, files and the network are ordinary Rust with tests. When others looked for
+bugs in three verified systems, most of what they found sat at such an edge <Cite id="fonseca" />.
 
 **Everything lives in memory.** A database has to fit there, and a start reads the whole log. The log on disk is there to survive a
 crash, and not to hold more.
@@ -612,13 +620,13 @@ important theorem the authors advise a second run with a slower checker, one tha
 **The surroundings are trusted.** That's the Rust compiler, the program around the engine, the operating system, the processor and the
 drive.
 
-### What would fill the box
+### The box in our name
 
 The box beside our name, <span class="kept">LemmaDB <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span></span>, is {code.all ? 'full. For that' : 'open. Before we fill it,'} the Rattle compiler has to accept every function in every part of the engine
-against its contract, with no goal left open. The record of that run has to be in the repository, with the version that it's about. A
-part that has been accepted before the others is listed as that part, and the rest as tested.
+against its contract, with no goal left open. The record of that run has to be in the repository, with the version that it's about.
+After a change to the engine the box is open again, until the compiler has accepted that too.
 
-Even a full box would say nothing about SQL text, sessions, files or the disk. It'd say that the {count(all.rattle)} lines in the middle do
+A full box says nothing about SQL text, sessions, files or the disk. It says that the {count(all.rattle)} lines in the middle do
 what is written about them.
 
 </Section>

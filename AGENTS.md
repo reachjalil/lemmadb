@@ -83,7 +83,8 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 
 Never claim more than was checked. These are the words of [proofs/README.md](proofs/README.md):
 
-- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open.
+- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is the
+  engine's source in `engine/`, as it was in the run that `proofs/results/rattle.json` records.
 - **proved-design**: Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts
   name. It says that the design is right, and not that the code follows it.
 - **tested**: Compared with PostgreSQL, random tests, planted bugs or crash tests.
@@ -91,9 +92,16 @@ Never claim more than was checked. These are the words of [proofs/README.md](pro
   the processor and the disk.
 - **missing**: Not supported yet.
 
-Nothing here is proved-code yet. So don't write that the code or the database is proved, in a comment or
-anywhere else. A new claim goes into `proofs/claims.json`, with its condition and what it rests on. Numbers come
-from `proofs/results/`, or from a measurement that the text names.
+So don't write that the database is proved. The engine's code is. The SQL, the files and the network around it are
+tested, and so is the program that Rust's compiler makes of all this.
+
+**A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and
+`./check` says so for each claim, until the compiler has accepted it again. It runs only on x86-64 Linux, and building it takes
+hours. If you can't run it, say so in the pull request, and we run it before the change is merged. Never change a label or a
+claim to get around that.
+
+A new claim goes into `proofs/claims.json`, with its condition and what it rests on. Numbers come from `proofs/results/`,
+or from a measurement that the text names.
 
 ## Skills
 

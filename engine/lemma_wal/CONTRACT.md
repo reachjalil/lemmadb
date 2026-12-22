@@ -1,7 +1,7 @@
 # lemma_wal: the log's checksum, frames and recovery
 
-[What is known about it](../../proofs/README.md#log) says what was proved about this log, and
-what was tested. No Rattle compiler has accepted the code yet.
+[What is known about it](../../proofs/README.md#log) says what was proved about this log and its
+code, and what was tested.
 
 ## The frame
 

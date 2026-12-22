@@ -7,7 +7,8 @@ checker reads. LemmaDB is a research preview, and so is Rattle.
 
 [What is known about LemmaDB, and how](../proofs/README.md) is the one list of what was proved,
 what was tested and what is missing. Two things to know first: the theorems are about the
-definitions that the contracts name, and no Rattle compiler has accepted the code yet.
+definitions that the contracts name, and the Rattle compiler has accepted the code against those
+contracts. Any change to the code or its proofs needs that run again.
 
 ## Where things are
 
@@ -15,7 +16,7 @@ definitions that the contracts name, and no Rattle compiler has accepted the cod
 |---|---|
 | `engine/CRATE/src/` | The code and its contracts. This is the only source of the engine |
 | `engine/CRATE/specs/` | What the contracts mean, and in `Lemmas/` the theorems about that |
-| `engine/CRATE/proofs/` | Loop invariants and tactics for the Rattle compiler. Nothing has checked them yet |
+| `engine/CRATE/proofs/` | Loop invariants and tactics for the Rattle compiler, which checks them |
 | `engine/CRATE/tests/` | Tests, and beside them `faults.json`, bugs that the tests have to catch |
 | `engine/tools/` | The scripts that check all of this |
 | `crates/lemmadb-core/` | The same code without its contracts, as Rust for cargo. `engine/tools/generate.py` writes it |
@@ -112,8 +113,8 @@ an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
    the code shows up here, unless the case is a rare one.
 4. **The code against its contracts, always.** That takes the Rattle compiler, on x86-64 Linux
    with AVX2. `engine/tools/verify.py` compiles each crate, tries its proofs, lists every goal that
-   stays open, and plants the bugs again. Only this could make a claim proved-code, and there is no
-   such result yet.
+   stays open, and plants the bugs again. Only this makes a claim proved-code, and
+   `python3 proofs/record.py rattle` keeps what it said in `proofs/results/rattle.json`.
 
 `./check engine`, `./check bugs`, `./check proofs` and `./check postgres` run the first three for a
 quick answer. `proofs/record.py` runs them in full and keeps the results. Run it again after a change

@@ -6,6 +6,7 @@ import GitHub from '../components/GitHub.astro';
 import Invite from '../components/Invite.astro';
 import cards from '../data/cards.json';
 import { latest } from '../lib/benchmarks';
+import { code } from '../lib/facts';
 import { isOpen, repository } from '../lib/repository';
 
 interface Props {
@@ -84,7 +85,7 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <a class="skip" href="#main">Skip to the text</a>
     <header class="top">
       <div class="wrap">
-        <a class="brand" href="/">LemmaDB <span class="box" aria-hidden="true"></span></a>
+        <a class="brand" href="/">LemmaDB <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span></a>
         <nav aria-label="Main">
           {nav.map(([name, to]) => <a href={to} aria-current={to === path ? 'page' : undefined}>{name}</a>)}
           <GitHub />

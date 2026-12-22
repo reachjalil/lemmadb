@@ -13,12 +13,12 @@ const contents = [...sections, { id: 'references', title: 'References' }];
 ---
 <Page
   bare
-  title="LemmaDB: a small database core with a machine-checked design"
-  description="How LemmaDB’s engine works, what is proved about its design, what is only tested, and what is taken on trust. Each theorem in words, in mathematics and as the proof checker read it."
+  title="LemmaDB: a small database core with machine-checked proofs"
+  description="How LemmaDB’s engine works, what is proved about its design and its code, what is only tested, and what is taken on trust. Each theorem in words, in mathematics and as the proof checker read it."
 >
   <article class="wrap paper">
     <header>
-      <h1>LemmaDB: a small database core with a machine-checked design</h1>
+      <h1>LemmaDB: a small database core with machine-checked proofs</h1>
       <p class="byline">
         The LemmaDB contributors<br />{day(newest)}, version 0.1<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
       </p>
@@ -34,7 +34,7 @@ const contents = [...sections, { id: 'references', title: 'References' }];
           <>The checker has accepted them, without an axiom or a gap in {count(checked.counts.declarations as number)} definitions and theorems.</>}
         </p>
         <p>
-          That the code computes what its contracts say {code.all ? 'is what the Rattle compiler has accepted.' : code.covers === 'Nothing yet' ? 'isn’t proved yet.' : 'is proved only in part.'} It’s
+          That the code computes what its contracts say {code.all ? 'is proved as well: the Rattle compiler has accepted every function of the engine. The program that people run is built from the same source by Rust’s compiler. That one is' : code.covers === 'Nothing yet' ? 'isn’t proved yet. It’s' : 'is proved only in part. It’s'}{' '}
           tested: against PostgreSQL&nbsp;18, with planted bugs, and by letting the checker compute the answers to calls that the
           code made. This paper explains the design, gives each theorem in words, in mathematics and as it was checked, and
           says what none of them covers. LemmaDB is a research preview. All rows have to fit in memory, and it isn’t ready

@@ -6,7 +6,7 @@ description: Write a lemma about LemmaDB's design in AnTT and have the proof che
 # State a theorem
 
 A theorem here is about the definitions in `engine/CRATE/specs/`, which the contracts name. It says that the design
-is right. It doesn't say that the code follows it: only tests do that, until a Rattle compiler accepts the code.
+is right. That the code follows it is another proof, which only the Rattle compiler can check.
 
 `engine/tools/setup-checker.sh` makes the checker, once. AnTT's own guide is then in
 `.local/rattle-src/skills/antt/SKILL.md`, and [engine/WRITING.md](../../engine/WRITING.md) says what we learned.

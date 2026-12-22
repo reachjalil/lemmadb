@@ -6,7 +6,7 @@ order: 8
 source: true
 ---
 
-We say that theorems about LemmaDB's design are proved, and you don't have to believe it. The proofs are files in the repository, and the program that checks them runs on your machine.
+You don't have to believe what we say about the proofs. They are files in the repository, and the program that checks them runs on your machine.
 
 ## What a proof checker does
 
@@ -90,7 +90,17 @@ The first `ok` is right. A definition can say anything, and the changed one is s
 ## What a pass means
 
 - **It means** that the theorems follow from the definitions, for inputs of any size. The checker's report counts axioms, which are claims without a proof, and holes. Both counts have to be 0.
-- **It doesn't mean** that the code follows the definitions. {{proved code}} The last two steps from above are tests of that: they turn random calls into questions for the checker and compare the answers. The open box in our name stands for what is still missing.
+- **It doesn't mean** that the code follows the definitions. That is a question for the Rattle compiler. {{proved code}} The last two steps from above ask the same of the program that `cargo` builds, on some calls only: they turn random calls into questions for the checker and compare the answers.
 - **You still trust** the checker. It is a research preview too. Its authors say that it has known holes, that there may be more, and that they have tested it well on x86-64 Linux only. For a Mac, our script changes how it names its cache, and none of its rules.
+
+## Check the code too
+
+The Rattle compiler reads the code of the engine with its contracts, and refuses it if a single one can't be proved. It runs only on x86-64 Linux with AVX2, and you have to build it first. Rattle's authors say that this takes four to six hours on 12 cores with 32 GB of memory. After that, the engine takes minutes. [`docs/run.md`](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) has the commands, and [`rattle.json`](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/rattle.json) has our run, with the compiler's checksum and what it said.
+
+What it says is about the source of the engine. Three things stay open:
+
+- **SQL, files and the network** are plain Rust around the engine, with tests and no proofs.
+- **The program that you run** is built from the same source by Rust's compiler, after a script has taken out the contracts.
+- **The engine is a library.** Rattle's authors advise to rely on a library's contracts only from a program that is verified as a whole, and no such program has the engine in it yet.
 
 [What is proved](/proofs) has all claims, and says for each one by which theorem, on what condition, and what it leaves out.

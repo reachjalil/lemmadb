@@ -87,11 +87,35 @@ The first run gets AnTT, the proof checker in [Rattle's repository](https://gith
 `3237c1496bb7566637d2bacf51c67d8c984d4e56`, and builds it into `.local/`. That takes Rust, half an hour or more, and
 7 GB of memory. On a Mac it applies `engine/tools/antt-mac.patch` first, which lets the checker name its cache there and
 changes no rule of the logic. From then on it takes a minute or two. It checks every theorem from an empty cache, and
-fails if one is refused, assumed or left open. That says the theorems about the design hold. It says nothing about the
-code.
+fails if one is refused, assumed or left open. That says the theorems about the design hold. Whether the code follows the
+design is the next question.
 
 `ANTT=path/to/checker RATTLE=path/to/rattle engine/tools/lemmas.sh --report FILE` does the same with a checker that you
 have built yourself. The file should end with `"verdict": "accepted"`.
 
-The Rattle compiler, which could prove the code, runs only on x86-64 Linux with AVX2. It has not accepted the
-engine yet.
+## Check the code
+
+The Rattle compiler proves that the engine's code keeps its contracts. It runs only on x86-64 Linux with AVX2, and it has to
+be built first. Rattle's authors say that this takes four to six hours on 12 cores with 32 GB of memory:
+
+```sh
+git clone https://github.com/anthropics/rattle && cd rattle
+git checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
+(cd antt && rustup target add x86_64-unknown-linux-musl) && rattle/bootstrap.sh
+```
+
+Then, in the folder of LemmaDB, with `bazel` from [Bazelisk](https://bazel.build/install/bazelisk):
+
+```sh
+RATTLE=path/to/rattle python3 proofs/record.py rattle
+```
+
+It takes minutes. `proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what
+it said. All eight should be accepted, with no goal left open.
+
+To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
+to refuse every one:
+
+```sh
+python3 engine/tools/verify.py --rattle path/to/rattle --out new-folder --only faults
+```

@@ -6,7 +6,7 @@ import See from './See.astro';
 <Cite id="fscq" />. Perennial brings such proofs to programs that also do several things at once <Cite id="perennial" />, and GoJournal
 is a journal proved with it <Cite id="gojournal" />. VeriBetrKV proves a key-value store by treating the disk as one more machine,
 which can answer late and, in a crash, lose what it was sent <Cite id="veribetrkv" />. IronFleet proves distributed systems down to their
-code <Cite id="ironfleet" />. {code.covers === 'Nothing yet' && 'All of these have what LemmaDB lacks, a proof about the code.'}
+code <Cite id="ironfleet" />. {code.covers === 'Nothing yet' ? 'All of these have what LemmaDB lacks, a proof about the code.' : 'The first four have what LemmaDB still lacks: a disk inside the proof, and a crash that can come between any two of its steps. Our theorems stop at the bytes of the log.'}
 
 **Verified databases.** Malecha and others wrote a small relational database in Coq, with its algebra, its B+ trees and its query
 optimizations, and proved that the implementation meets the specification <Cite id="malecha" />. LemmaDB's proofs {code.covers === 'Nothing yet' && 'stop at the design so far, and '}are about other
@@ -16,14 +16,17 @@ things: transactions, snapshots and recovery.
 compiler that people use. Verus checks Rust code against contracts with an automatic solver <Cite id="verus" />. Rattle has the same aim and
 another judge, AnTT, which is a proof checker for cubical type theory <Cite id="cubical" />.
 
-**Databases in Rattle.** Others have begun one too. In December 2026 their authors say this of them, and we haven't checked their proofs.
-rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB, and its whole program is proved memory safe
-<Cite id="rattledb" />. QEDB keeps a table in a B+ tree with a log, and has proofs about its pages, its log records and its arithmetic
-<Cite id="qedb" />.
-RattleSQL reads SQLite's files, and its decoder of row numbers is proved <Cite id="rattlesql" />. JomoDB_rattle is a key-value store whose
-contracts are all proved, and they cover its system calls. It also has theorems about recovery and rollback, over a model whose tie
-to the code isn't proved <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All four have proofs about code, and LemmaDB has none yet. '}LemmaDB's
-theorems are about whole histories of calls: what a transaction sees while others run, and what is left after a crash.
+**Databases in Rattle.** Others have begun one too. We read them on 22 December 2026 and ran none of them, so this is what their
+sources and their authors say.
+Stele is a key-value store in one file, and it is ahead of LemmaDB on the way to the disk. Its proofs are about the code that changes the file:
+whenever a crash comes, the file holds the old state or the new one, on a disk that may keep any part of what wasn't flushed <Cite id="stele" />.
+rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB. Its README says that the whole program is proved memory safe,
+which says nothing about right answers <Cite id="rattledb" />. QEDB keeps one table in a tree with a log, and has contracts for 31 small
+functions about its pages, its log records and its arithmetic <Cite id="qedb" />.
+RattleSQL reads SQLite's files. Its decoder of row numbers is proved, and so are selected contracts of its storage <Cite id="rattlesql" />.
+JomoDB_rattle is a key-value store whose contracts are all proved, down to its system calls, and it publishes the log of that build. It also has
+theorems about recovery and rollback, over a model whose tie to the code isn't proved <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All five have proofs about code, and LemmaDB has none yet. '}LemmaDB's
+theorems are about whole histories of transactions: what one of them sees while others run, and what of them is left when the log is cut.
 
 **What proofs miss.** Fonseca and others looked for bugs in three verified systems and found 16, most of them where proved parts meet
 unproved ones <Cite id="fonseca" />. That's why so much of this paper is about the edges.
@@ -34,7 +37,7 @@ the code with its contracts (<See section="evaluation" />) is close to that, wit
 
 **Testing.** FoundationDB runs a whole cluster in a simulation that can repeat every failure <Cite id="foundationdb" />. SQLite's tests cover
 every branch of its core, and let its disk and its memory fail on purpose <Cite id="sqlite" />. Elle, from the Jepsen project, finds broken isolation by
-looking for circles in what clients have read and written <Cite id="elle" />. For the code as it is today, these are the standards that it has to be measured by.
+looking for circles in what clients have read and written <Cite id="elle" />. For everything around the engine, these are the standards that it has to be measured by.
 
 **Isolation.** Berenson and others described snapshot isolation and write skew <Cite id="berenson" />, and Adya gave isolation
 levels exact definitions that don't depend on locks <Cite id="adya" />. PostgreSQL gets from snapshots to SERIALIZABLE by watching for dangerous

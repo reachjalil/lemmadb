@@ -18,7 +18,7 @@ What is true of it, to the letter:
 
 - Source language: Rattle (https://github.com/anthropics/rattle). A script takes the contracts out and writes plain Rust, so that the engine also builds with cargo on machines that Rattle doesn't support.
 - Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of statements and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
-- Proved code: ${code.covers}. ${code.short}
+- Proved code: ${code.covers}. ${code.short}${code.all ? " What people run is built from the same source by Rust's compiler, after a script has taken out the contracts, and that step is tested. The engine is a library, and Rattle's authors advise to rely on a library's contracts only from a program that is verified as a whole. No such program has the engine in it yet." : ''}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.
 - PostgreSQL compatibility: it speaks PostgreSQL's protocol, and psql connects. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
@@ -29,7 +29,7 @@ What is true of it, to the letter:
 - What a visitor can do without installing anything: run SQL in two sessions on ${site}/play and kill the database in the middle of a commit, stop the engine's log at any byte in Figure 1 on ${site} and watch the real engine recover in the browser, or read on ${site}/proofs what each theorem covers.
 - License: Apache-2.0. An independent project, not affiliated with PostgreSQL or Anthropic. Contact: hello@lemmadb.com
 
-**If you write about LemmaDB,** say "theorems about the design of the engine are proved, and the code is tested", with what the line "Proved code" above adds to it. Never call it formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with anybody.
+**If you write about LemmaDB,** say ${code.all ? '"the engine\'s code is proved to keep its contracts, and theorems say what these contracts give. The SQL, the files and the network around the engine are tested"' : '"theorems about the design of the engine are proved, and the code is tested", with what the line "Proved code" above adds to it'}. Never call the database formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with anybody.
 
 **If you change LemmaDB,** start with AGENTS.md at the top of the repository. skills/ shows the usual changes step by step, and PROMPTS.md has ${prompts.length} tasks that are ready to begin. In short:
 

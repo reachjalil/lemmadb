@@ -9,20 +9,21 @@ sentence, the exact condition for it, and what it rests on.
 
 | Word | Meaning | Claims |
 |---|---|---|
-| proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
+| proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. | 11 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 40 |
 | tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 23 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
-Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
-x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
+The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_row, lemma_key, lemma_mvcc, lemma_lock, lemma_index, lemma_wal, lemma_exec, lemma_core.
+[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in
+`engine/`, and any change there makes it old. The first three [gaps](#known-gaps) say what it doesn't cover.
 
 ## What was run
 
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
-| rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |
+| [rattle](results/rattle.json) | Does the Rattle compiler accept the engine's code against its contracts? | 8 crates accepted, 0 open goals | passed at `ed112e4`, 2026-12-22 |
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,217 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `43188e7`, 2026-12-22 |
 | [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 166 files | passed at `43188e7`, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines? | 11 files | passed at `95b30ac`, 2026-12-22 |
@@ -41,17 +42,21 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | passed at `a0acf67`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. The checks ran on Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
+since then. The checks ran on AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
 Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an
 x86-64 Linux machine reads every theorem after each [change to the engine](../.github/workflows/engine.yml).
 
+Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So the
+time in the record of `rattle` can be that of a second run.
+
 ## Rows
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code that compares, copies, writes and reads rows gives what its contracts say, for every row and for any bytes.**<br>So what the next two claims say of the definitions is true of this code. The contract for reading takes any bytes, and gives nothing for those that aren't a row. | proved-code | Accepted by the compiler: [lemma_row](results/rattle.json) |
 | **A row that was written as bytes is read back unchanged.**<br>For rows of fewer than 65,536 columns with each text under 4 GiB, and the reader accepts no other bytes than those that the writer makes; it doesn't say that damaged bytes are noticed, which is the work of the log's checksum. | proved-design | Theorems: [decode_encode](../engine/lemma_row/specs/Lemmas/Format.antt#L139), [encode_decode](../engine/lemma_row/specs/Lemmas/Format.antt#L319)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **Values have one total order, and only equal values tie.**<br>For the engine's four kinds of value, which are NULL, boolean, 64-bit integer and text, with NULL last; text goes by its bytes, as with COLLATE "C" in PostgreSQL, and not by the rules of a language. | proved-design | Theorems: [compare_total](../engine/lemma_row/specs/Lemmas/Order.antt#L233), [compare_equal](../engine/lemma_row/specs/Lemmas/Order.antt#L236), [compare_back](../engine/lemma_row/specs/Lemmas/Order.antt#L240), [compare_through](../engine/lemma_row/specs/Lemmas/Order.antt#L243), [compare_less_through](../engine/lemma_row/specs/Lemmas/Order.antt#L246)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json), [postgres-operators](results/postgres-operators.json) |
 
@@ -59,6 +64,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code that turns a row into an index key makes exactly the bytes that the next two claims are about.**<br>For every row, and for any mix of ascending and descending columns. | proved-code | Accepted by the compiler: [lemma_key](results/rattle.json) |
 | **The bytes of an index key sort as the rows do, for any mix of ascending and descending columns.**<br>For two rows with one value for each column of the key, where a descending column puts NULL first; it doesn't cover an order by the rules of a language. | proved-design | Theorems: [key_order](../engine/lemma_key/specs/Lemmas/Order.antt#L181)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **Two rows have the same index key only if their values are the same, and no key is the beginning of another.**<br>For keys over the same columns in the same directions; it doesn't say that a key is short. | proved-design | Theorems: [key_equal](../engine/lemma_key/specs/Lemmas/Order.antt#L192), [key_no_prefix](../engine/lemma_key/specs/Lemmas/Order.antt#L202)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 
@@ -66,12 +72,14 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code that decides whether a snapshot sees a row follows the definition that the next claim is about.**<br>For every snapshot and every list of outcomes, also for those that no engine would make. | proved-code | Accepted by the compiler: [lemma_mvcc](results/rattle.json) |
 | **A snapshot sees what had committed when it was taken, and besides that only its own transaction's changes, however much later it is used.**<br>For a snapshot that lists exactly the transactions that had begun and not ended; it speaks of whose changes are seen, and the claims about isolation say which rows that gives. | proved-design | Theorems: [sees_committed](../engine/lemma_mvcc/specs/Lemmas/Seeing.antt#L78), [sees_nothing_else](../engine/lemma_mvcc/specs/Lemmas/Seeing.antt#L92), [never_changes](../engine/lemma_mvcc/specs/Lemmas/Seeing.antt#L60)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [agree-parts](results/agree-parts.json), [postgres](results/postgres.json) |
 
 ## Isolation
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **Each call of the engine, such as BEGIN, an UPDATE or COMMIT, changes the database and answers exactly as its contract says.**<br>From any state of the engine and with any arguments, if the calls come one at a time. The contracts name the definitions that the claims about isolation, indexes and recovery are about. | proved-code | Accepted by the compiler: [lemma_core](results/rattle.json) |
 | **A REPEATABLE READ transaction reads the same rows each time, whatever other transactions do.**<br>From any state that calls can reach, through any number of commits, deletes and VACUUMs by others, for as long as it changes nothing itself; it doesn't prevent write skew, and neither does PostgreSQL's REPEATABLE READ. | proved-design | Theorems: [repeatable](../engine/lemma_core/specs/Lemmas/Isolation.antt#L195)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **Every row that a transaction reads was written by itself or by a transaction that has committed.**<br>In any state at all, where written means inserted or given its present values; it doesn't say that these are the latest such values, nor that no row is missing because of a delete that hasn't committed, which the claim about snapshots does. | proved-design | Theorems: [no_dirty_read](../engine/lemma_core/specs/Lemmas/Isolation.antt#L289)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **No snapshot shows two versions of one row.**<br>In any state that calls can reach, for a new snapshot and for that of every open transaction that hasn't failed; it doesn't say which version is shown. | proved-design | Theorems: [one_version](../engine/lemma_core/specs/Lemmas/Isolation.antt#L639)<br>Tests: [host](results/host.json), [faults](results/faults.json), [postgres](results/postgres.json) |
@@ -79,13 +87,14 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 | **A transaction that begins right after a COMMIT reads what the committing one saw, with all its changes.**<br>In any state that calls can reach, if COMMIT succeeded and its transaction was READ COMMITTED; of REPEATABLE READ it isn't said, since that may not have seen what others had committed. | proved-design | Theorems: [begin_sees](../engine/lemma_core/specs/Lemmas/Isolation.antt#L397), [commit_shows](../engine/lemma_core/specs/Lemmas/Isolation.antt#L462)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **A READ COMMITTED statement that holds a snapshot reads one state from beginning to end.**<br>Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its transaction's writes are refused meanwhile; that a statement of SQL does hold one is up to the Rust around the engine. | proved-design | Theorems: [held](../engine/lemma_core/specs/Lemmas/Holding.antt#L190), [hold_sees](../engine/lemma_core/specs/Lemmas/Holding.antt#L77), [insert_refused](../engine/lemma_core/specs/Lemmas/Holding.antt#L215), [update_refused](../engine/lemma_core/specs/Lemmas/Holding.antt#L218), [delete_refused](../engine/lemma_core/specs/Lemmas/Holding.antt#L221)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
 | **With several transactions at once, the engine gave PostgreSQL's rows, conflicts and waits.**<br>In random histories under READ COMMITTED and REPEATABLE READ with inserts, updates, deletes, queries, unique indexes and VACUUM; deadlocks can't be compared in this way, and other histories may differ. | tested | Tests: [postgres](results/postgres.json) |
-| **On random calls the engine's code gave what its contracts say.**<br>The proof checker computed each answer from the contracts, for whole histories and for the smaller parts; it shows nothing about other calls, and only the Rattle compiler could show that none differs. | tested | Tests: [agree](results/agree.json), [agree-parts](results/agree-parts.json) |
+| **On random calls the engine that Rust's compiler builds gave what the contracts say.**<br>This is the engine that people run, and the Rattle compiler's proofs are about its source. The proof checker computed each answer from the contracts, for whole histories and for the smaller parts; it shows nothing about other calls. | tested | Tests: [agree](results/agree.json), [agree-parts](results/agree-parts.json) |
 | **The engine gets one call at a time, as the theorems assume.**<br>The Rust around it keeps the engine behind one lock, for a whole statement unless that has to wait; tests with several sessions exercise that lock, and no theorem is about it. | trusted | Tests: [store.rs](../crates/lemmadb/src/store.rs) |
 
 ## Locks
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code that grants a table lock, releases a transaction's locks or looks for a deadlock does what its contracts say.**<br>For every list of locks and waits. It always comes to an end, whatever circles the waits make. | proved-code | Accepted by the compiler: [lemma_lock](results/rattle.json) |
 | **No request for a table lock leaves two transactions with locks that conflict.**<br>If there were none before, and whether the request is granted or not, and letting locks go keeps it so; it doesn't say that a request is ever granted. | proved-design | Theorems: [tried_compatible](../engine/lemma_lock/specs/Lemmas/Table.antt#L189), [released_compatible](../engine/lemma_lock/specs/Lemmas/Table.antt#L243)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **The same table locks conflict as in PostgreSQL.**<br>All 64 pairs of the eight modes were tried on a PostgreSQL 18 server; the engine itself asks for only two of the modes, and there is no LOCK TABLE. | tested | Tests: [host](results/host.json), [agree-parts](results/agree-parts.json), [postgres-locks](results/postgres-locks.json) |
 
@@ -100,6 +109,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code of an index does with its pages what its contracts say of one sorted list.**<br>For adding and removing any entry, and for reading any range from either end. | proved-code | Accepted by the compiler: [lemma_index](results/rattle.json) |
 | **An index in pages holds the same entries as one sorted list.**<br>Adding or removing an entry does the same to the pages as to the list, and leaves the pages in order and within their size, which has to be two entries or more, if they were so before; it doesn't say how fast that is. | proved-design | Theorems: [paged_put_is](../engine/lemma_index/specs/Lemmas/Paging.antt#L395), [paged_cut_is](../engine/lemma_index/specs/Lemmas/Paging.antt#L415)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [agree-parts](results/agree-parts.json) |
 | **Reading a range of an index gives every entry between its bounds, in order, up to the limit.**<br>For a sorted list, where walking on from the lower bound, which is included, to the upper one, which isn't, gives what looking at every entry would; it is about entries, and not about which rows a transaction sees through them. | proved-design | Theorems: [range_is_walk](../engine/lemma_index/specs/Lemmas/Ranging.antt#L54)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **An index finds exactly the rows with a key that reading the whole table finds.**<br>For the same transaction, in any state that calls can reach. A key with a NULL in it finds no row, as with = in SQL; it doesn't say when the engine uses an index. | proved-design | Theorems: [index_scan_complete](../engine/lemma_core/specs/Lemmas/Scanning.antt#L300), [index_scan_answers](../engine/lemma_core/specs/Lemmas/Scanning.antt#L259), [answers_equal](../engine/lemma_core/specs/Lemmas/Scanning.antt#L309)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
@@ -111,6 +121,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code of WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max gives the rows and numbers that its contracts say.**<br>For any rows and any condition of the engine. That a SELECT becomes the right calls is up to the Rust around it, which is tested. | proved-code | Accepted by the compiler: [lemma_exec](results/rattle.json) |
 | **WHERE keeps a row only if its condition is true, so one that is unknown is dropped, under NOT too.**<br>For the engine's own conditions, which are a column compared with a value, IS NULL, AND, OR and NOT; all other expressions of SQL are worked out by the Rust around the engine. | proved-design | Theorems: [where-true](../engine/lemma_exec/specs/Lemmas/Truth.antt#L71), [where-apart](../engine/lemma_exec/specs/Lemmas/Truth.antt#L76), [where-unknown](../engine/lemma_exec/specs/Lemmas/Truth.antt#L81)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json), [postgres-operators](results/postgres-operators.json) |
 | **ORDER BY gives the same rows in order, and rows that tie stay in the order in which they came.**<br>For one column in either direction, with NULLs last if it ascends and first if it descends; it doesn't say how long sorting takes. | proved-design | Theorems: [sort-permutes](../engine/lemma_exec/specs/Lemmas/Stable.antt#L50), [sort-sorted](../engine/lemma_exec/specs/Lemmas/Stable.antt#L93), [sort-stable](../engine/lemma_exec/specs/Lemmas/Stable.antt#L112), [rows-ordered](../engine/lemma_exec/specs/Lemmas/Comparing.antt#L89)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json), [postgres-operators](results/postgres-operators.json) |
 | **ORDER BY with LIMIT k needs to keep only the best k rows so far.**<br>Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped; that the code does so is its contract, which is tested. | proved-design | Theorems: [top-batch](../engine/lemma_exec/specs/Lemmas/TopK.antt#L93), [top-late](../engine/lemma_exec/specs/Lemmas/TopK.antt#L111)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json), [postgres-operators](results/postgres-operators.json) |
@@ -121,6 +132,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code of a query gives the answer that its contract says, whichever plan it picks.**<br>The contract speaks of a condition, an order and a limit, and of no index. It is about the engine's own query, on one table. | proved-code | Accepted by the compiler: [lemma_core](results/rattle.json) |
 | **The answer to a query is the same whether it finds a key or a range in an index, stops early or reads the whole table.**<br>For the engine's own query, which is one table, one condition, one column to order by and a limit, in any state that calls can reach and for values that the code's types can hold; joins and groups are put together outside the engine. | proved-design | Theorems: [query_is](../engine/lemma_core/specs/Lemmas/Ordering.antt#L166), [query_answers](../engine/lemma_core/specs/Lemmas/Valuing.antt#L144)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **On a large table with up to three indexes, a query reads at most 1.3 times the table, and one that stops early at most 6 percent of it.**<br>For the engine's own query of one table, counted in index entries and stored rows, a row once however many versions it has, and without the halving that finds a place in an index. With n rows, also those that VACUUM hasn't removed yet, and i indexes, it reads at most n + 8/3 (i + 2) (n/128 + 64) + 2i (n/32 + 64) of them, and at most 4/3 (i + 2) (n/128 + 64) if it stops early. So large means 150,000 rows here; a count of reads is no time. | proved-design | Theorems: [early_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L233), [query_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L243)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
 | **Reading one row by its id gives what reading the whole table shows for it.**<br>For the same transaction, if the ids of the table rise, which they do in any state that calls can reach; ids belong to the engine, and SQL has no name for them. | proved-design | Theorems: [get_is](../engine/lemma_core/specs/Lemmas/Getting.antt#L98), [get_none](../engine/lemma_core/specs/Lemmas/Getting.antt#L94)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
@@ -129,6 +141,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code that writes a record to the log, computes its checksum and reads a log back does what its contracts say, for any bytes.**<br>It is about bytes in memory. The Rust around the engine writes them to a file and flushes it, and that is tested. | proved-code | Accepted by the compiler: [lemma_wal](results/rattle.json) |
 | **A log that somebody wrote by hand can bring back two rows with one unique key.**<br>Its checksums are right, so recovery accepts it, though no run of the engine writes such a log; so whoever can write to the database's folder is trusted. | proved-design | Theorems: [forged_twice](../engine/lemma_core/specs/Lemmas/UniqueForged.antt#L51), [forged_reach](../engine/lemma_core/specs/Lemmas/UniqueForged.antt#L39), [forged_not_ran](../engine/lemma_core/specs/Lemmas/UniqueForged.antt#L60) |
 | **What was appended to the log is read back, record by record, in order.**<br>For records of up to 64 MiB, as a list of bytes; it doesn't say that a file or a disk keeps those bytes. | proved-design | Theorems: [round_trip](../engine/lemma_wal/specs/Lemmas/Recovering.antt#L169)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **A log that was cut anywhere gives back every whole record before the cut, and no part of another.**<br>For a log with nothing behind the cut; it doesn't speak of zeros there, or of bytes that are missing or wrong in the middle, which only the checksum can show. | proved-design | Theorems: [torn](../engine/lemma_wal/specs/Lemmas/Recovering.antt#L228)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
@@ -140,6 +153,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code of recovery makes from any bytes exactly the database that the next claims are about.**<br>Damaged and forged bytes are among them. It always comes to an end. | proved-code | Accepted by the compiler: [lemma_core](results/rattle.json) |
 | **Restarting from the whole log gives back every committed row and no other.**<br>In any state that calls can reach, and the log that recovery keeps is the same. A file also has zeros behind the log, as room for later commits, and they change nothing. The log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk. | proved-design | Theorems: [durable](../engine/lemma_core/specs/Lemmas/Recovery.antt#L52), [same_log](../engine/lemma_core/specs/Lemmas/Recovery.antt#L56), [zeros_behind](../engine/lemma_core/specs/Lemmas/Recovery.antt#L68)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **A log that ends inside a commit gives back everything that was committed before it, and nothing of it.**<br>In any state that calls can reach, after any first part of the commit's bytes with nothing behind them, and this needs no checksum. With all of its bytes there, the commit is there too, as a whole. | proved-design | Theorems: [crash](../engine/lemma_core/specs/Lemmas/Recovery.antt#L115)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
 | **Bytes behind the log change nothing, unless they begin with what looks like a whole record.**<br>Zeros never do, and LemmaDB keeps them there as room for later commits. So a crash in the middle of a commit leaves a part of it among zeros, and a power cut can leave its bytes in another order. Then the checksum has to show that this isn't a whole record, and it can fit by chance. The log is that of any state that calls can reach. | proved-design | Theorems: [behind](../engine/lemma_core/specs/Lemmas/Recovery.antt#L61), [zeros_behind](../engine/lemma_core/specs/Lemmas/Recovery.antt#L68)<br>Tests: [host](results/host.json), [faults](results/faults.json), [store.rs](../crates/lemmadb/src/store.rs) |
@@ -152,6 +166,7 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
+| **The code of VACUUM removes exactly the versions that its contract names.**<br>The next two claims say why nobody can miss them. | proved-code | Accepted by the compiler: [lemma_core](results/rattle.json), [lemma_mvcc](results/rattle.json) |
 | **What VACUUM may remove is seen by no snapshot, whether in use now or taken later.**<br>For the rule by which it chooses, which is a version whose insert was rolled back or whose delete committed before anything that a snapshot in use may still wait for; a snapshot is in use until its transaction ends. | proved-design | Theorems: [safe_now](../engine/lemma_mvcc/specs/Lemmas/Vacuum.antt#L84), [safe_later](../engine/lemma_mvcc/specs/Lemmas/Vacuum.antt#L93)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree-parts](results/agree-parts.json) |
 | **VACUUM changes no answer: open transactions and new ones read the same rows after it as before.**<br>In any state that calls can reach; it doesn't say how much VACUUM removes. | proved-design | Theorems: [vacuum_unseen](../engine/lemma_core/specs/Lemmas/Isolation.antt#L100), [vacuum_commits_nothing](../engine/lemma_core/specs/Lemmas/Isolation.antt#L105)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
 | **An open transaction that holds no snapshot keeps no old versions, however long it stays open.**<br>If no open transaction holds one, as REPEATABLE READ does for its whole life and READ COMMITTED for a statement, then VACUUM may remove every version whose delete has committed; it doesn't say when VACUUM runs. | proved-design | Theorems: [idle_keeps_nothing](../engine/lemma_core/specs/Lemmas/Holding.antt#L299), [vacuum_reaches](../engine/lemma_core/specs/Lemmas/Holding.antt#L255)<br>Tests: [host](results/host.json), [faults](results/faults.json) |
@@ -199,7 +214,9 @@ x86-64 Linux machine reads every theorem after each [change to the engine](../.g
 
 ## Known gaps
 
-- A proof covers only the piece that it names. The theorems are about definitions, and that the code follows them is tested, not proved.
+- A proof covers only the piece that it names. The Rattle compiler's proofs are about the eight crates in engine/. SQL, sessions, files and the network around them are plain Rust, which is tested.
+- Those proofs are about the engine's source. The program that people run comes from the same source in another way: a script takes out the contracts, and Rust's compiler builds what is left, since Rattle makes programs for x86-64 Linux only. That step is trusted, and tested.
+- The engine is a library. Rattle's authors say that some of their checks run only on a whole program, and advise to rely on a library's contracts only from a program that is verified itself. No such program has the engine in it yet.
 - Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. Half of a commit has zeros where its other half should be, so after a crash, too, it is the checksum that tells it from a whole one.
 - A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.
 - REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.
@@ -215,7 +232,8 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
 `rattle`, and `table.py` writes this page from the results. These checks took 22 minutes in total.
-They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
+They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `record.py rattle` needs x86-64 Linux with AVX2, and
+in `RATTLE` a checkout of Rattle with its compiler built, which takes hours.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
 

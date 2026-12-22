@@ -10,8 +10,8 @@ license = "Apache-2.0"
 repository = "https://github.com/reachjalil/lemmadb"
 homepage = "https://lemmadb.com"
 
-# A sum that doesn't fit stops the program instead of wrapping. Until the Rattle
-# compiler has accepted the engine, nothing else rules that out.
+# A sum that doesn't fit stops the program instead of wrapping. In the engine a proof
+# rules that out, and in the code around it only this does.
 [profile.release]
 overflow-checks = true
 lto = "thin"

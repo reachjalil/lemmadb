@@ -1,6 +1,8 @@
 ---
 import Figure from './Figure.astro';
+import { code } from '../../lib/facts';
 import { old } from '../../lib/results';
+import See from './See.astro';
 import { box, section, theorems } from './paper';
 ---
 <Figure id="theorems" title="What the checker has accepted." class="claims">
@@ -18,7 +20,7 @@ import { box, section, theorems } from './paper';
     </tbody>
   </table>
   <Fragment slot="says">
-    An open box is a proof about the design. A full one would be a proof about the code.
+    An open box is a proof about the design: the definitions that the contracts in the code name. {code.all && <>That the code keeps its contracts is <See section="method" />.</>}
     {old.has('theorems') && <>Some of the files have changed since the checker last read them all, as <a href="/proofs#checks">the list of checks</a> says.</>}
   </Fragment>
 </Figure>

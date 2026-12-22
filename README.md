@@ -1,12 +1,13 @@
-# LemmaDB □
+# LemmaDB ■
 
-**A very small, open-source, PostgreSQL-compatible database, with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
+**A very small, open-source, PostgreSQL-compatible database. Its core is written in [Rattle](https://github.com/anthropics/rattle), with proofs that a machine has checked.
 It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-compatible-as-far-as-it-goes).**
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,532 lines of Rattle**.
-Beside them stand **28,189 lines of statements and proofs**.
+Beside them stand **28,189 lines of statements and proofs**. On 22 December 2026 the Rattle compiler accepted
+the code of all eight parts, each function against its contract. [What that covers, and what it doesn't](#what-is-proved-and-what-isnt).
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
@@ -38,8 +39,8 @@ This is the engine itself, cut off at one point of its log after another. You ca
 that needs nothing but your browser.
 
 > **Research preview.** Commits are saved to disk, but don't keep anything in it that you can't lose.
-> The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
-> accepted the code itself, which hasn't happened yet.
+> The box in the name is the sign that ends a proof. It's full now that the Rattle compiler has accepted the engine's code.
+> The SQL, the files and the network around the engine are tested, and not proved.
 
 ## PostgreSQL-compatible, as far as it goes
 
@@ -105,8 +106,8 @@ pub fn visible(status: &[u8], snap: &Snapshot, xmin: u64, xmax: u64) -> bool
 }
 ```
 
-The theorems are about `specs.visible`. The `ensures` line says that the code computes the same thing.
-Having the compiler prove every such line is the work ahead.
+The `ensures` line says that the code computes `specs.visible`, and the theorems are about `specs.visible`.
+The Rattle compiler has proved every such line of the engine.
 
 ## The engine in numbers
 
@@ -116,20 +117,30 @@ A planted bug is a small mistake with a name, such as `last-table-entry-left-zer
 the engine with that mistake in it, to find out whether they notice.
 
 The proof checker accepts every file of statements and proofs, from an empty cache.
-[This is the recorded run, with its time.](proofs/README.md#what-was-run) Nothing in them is assumed, apart
+[proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
 from the checker's own arithmetic on numbers and strings. Another 2,842 lines, the loop invariants and the
-answers to the compiler's own questions, aren't counted here: only the Rattle compiler can check those.
+answers to the compiler's own questions, aren't counted here. The Rattle compiler has checked those.
 
 ## What is proved, and what isn't
 
 | | What it means | What it covers |
 |---|---|---|
-| ■ **Proved code** | The Rattle compiler accepted a function against its contract. | Nothing yet |
-| □ **Proved design** | The proof checker accepted a theorem about the definitions. The code isn't covered. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
-| **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The engine's code, and the SQL, the files and the protocol around it |
-| **Trusted** | Taken as given. | Rattle and its checker, the Rust around the engine, the operating system, the processor, the disk |
+| ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | Every function of the engine: rows, keys, snapshots, locks, indexes, the log, operators, transactions, queries, recovery and cleanup |
+| □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
+| **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The program that you run: the engine as Rust's compiler builds it, and the SQL, the files and the protocol around it |
+| **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler, the Rust around the engine, the operating system, the processor, the disk |
 
-[proofs/README.md](proofs/README.md) has every claim, with its exact condition and the theorems and tests behind it.
+The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
+Three things to know before you rely on it:
+
+- **Around the engine nothing is proved.** SQL text, sessions, files and the network are plain Rust with tests.
+- **The proof is about the source in `engine/`.** Rattle makes programs for x86-64 Linux only. So the one that you run is
+  built from the same source by Rust's compiler, after a script has taken out the contracts.
+- **The engine is a library.** Rattle's authors advise to rely on a library's contracts only from a program that is verified
+  as a whole, since some of their checks need one. No such program has the engine in it yet. That's the next step.
+
+[proofs/README.md](proofs/README.md) has every claim, with its exact condition and what it rests on, and
+[the record of the compiler's run](proofs/results/rattle.json).
 
 Isolation is READ COMMITTED or REPEATABLE READ. The second is snapshot isolation, as in PostgreSQL,
 so write skew is possible. There is no SERIALIZABLE.
@@ -138,33 +149,35 @@ so write skew is possible. There is no SERIALIZABLE.
 
 - **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
   that a change touches. So can you.
-- **The agent doesn't get to judge its own work.** The proof checker does, within a minute or two, and it
-  can't be talked round.
+- **The agent doesn't get to judge its own work.** A proof checker and a compiler do, and PostgreSQL's own answers. The first
+  two are young and have known holes, but neither takes an agent's word for anything.
 - **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
-LemmaDB isn't the only database in Rattle. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol
-too and takes far more of its SQL, and its whole program is proved memory safe.
-[QEDB](https://github.com/relationalproof/qedb), [RattleSQL](https://github.com/RattleSQL/RattleSQL) and
-[JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) have proofs about the code of an SQL engine, a reader for SQLite's
-files and a key-value store. So their authors say, and we haven't checked it. LemmaDB is the small one that you can
-read, and its theorems are about what a transaction sees and what a crash leaves behind.
+LemmaDB isn't the only database in Rattle. We read the others on 22 December 2026 and ran none of them, so this is what their
+sources and their authors say. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol too and takes far
+more of its SQL, and its README says that the whole program is proved memory safe.
+[Stele](https://github.com/larsgart/stele) is a key-value store with proofs that LemmaDB still lacks, about the code that
+changes the file on the disk. [JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) is one too, with every contract proved.
+[QEDB](https://github.com/relationalproof/qedb) and [RattleSQL](https://github.com/RattleSQL/RattleSQL) have proofs about small
+parts of an SQL database and of a reader for SQLite's files. LemmaDB's theorems are about whole histories of transactions:
+what one of them sees while others run, and what is left when the log is cut.
 
 ## Where things are
 
 ```mermaid
 flowchart LR
-  rt["engine/**/*.rt<br/>the engine, in Rattle"] -- "today: contracts taken out" --> rs["crates/lemmadb-core<br/>generated Rust"]
+  rt["engine/**/*.rt<br/>the engine, in Rattle"] -- "contracts taken out" --> rs["crates/lemmadb-core<br/>generated Rust"]
   antt["engine/**/*.antt<br/>statements and proofs"] -- checked by AnTT --> ok["□ proved design"]
-  rt -. "next: the Rattle compiler" .-> full["■ proved code"]
-  antt -.-> full
+  rt -- "the Rattle compiler" --> full["■ proved code"]
+  antt --> full
   rs --> rust["crates/lemmadb<br/>SQL, files and network, in plain Rust"]
   rust --> run["lemmadb<br/>one native program"]
 ```
 
 - [`engine/`](engine) is LemmaDB. Everything in it that matters is Rattle. Start with [DESIGN.md](engine/DESIGN.md).
 - `crates/lemmadb-core` is a copy of the engine that a script writes, so that `cargo` can build it on any
-  machine. The Rattle compiler makes programs for x86-64 Linux only. Nobody edits this copy.
+  machine. Nobody edits this copy.
 - `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: SQL text, files and the network. It is kept as
   small as it can be, and tested against PostgreSQL 18.
 - `site/` is [lemmadb.com](https://lemmadb.com).
@@ -174,9 +187,9 @@ flowchart LR
 [ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
 today. First come these three:
 
-1. More of PostgreSQL's SQL, and version 0.1.
-2. The Rattle compiler's verdict on each part, smallest first, with its log published here.
-3. Benchmarks against PostgreSQL and SQLite at the same durability, including the ones we lose.
+1. Version 0.1, and more of PostgreSQL's SQL.
+2. One whole program with the engine in it that the Rattle compiler verifies, and its verdict on each change to the engine.
+3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and
 [how to check the theorems yourself](docs/run.md#check-the-theorems).

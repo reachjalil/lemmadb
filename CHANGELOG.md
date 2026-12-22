@@ -9,10 +9,10 @@ The first version. `proofs/README.md` says for each claim what it rests on.
 
 - **The engine**, in Rattle: snapshots, row versions, locks, deadlocks, unique indexes, a log with checksums,
   recovery and VACUUM, under READ COMMITTED and REPEATABLE READ. The proof checker has accepted theorems about
-  its design. No Rattle compiler has accepted its code, which is tested and not proved.
+  its design, and the Rattle compiler has accepted its code, each function against its contract.
 - **SQL**: tables with keys, checks, defaults and identity columns, indexes, INSERT with ON CONFLICT, UPDATE,
   DELETE, RETURNING, joins, grouping, ORDER BY and LIMIT, in PostgreSQL's words and with its errors. What is
-  missing is refused by its name.
+  missing is refused by its name. SQL, files and the network are plain Rust, tested and not proved.
 - **Types**: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp
   and timestamptz.
 - **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together.

@@ -27,6 +27,10 @@ python3 engine/tools/generate.py            # writes crates/lemmadb-core
 ./check && ./check engine && ./check bugs && ./check proofs
 ```
 
+`./check` now says of each proved-code claim that the Rattle compiler hasn't accepted the code as it is. That's right, since any
+change in `engine/` makes its record old. On x86-64 Linux with the compiler built, `python3 proofs/record.py rattle` asks it
+again. Without one, say so in the pull request. An open goal then comes back to you with its text.
+
 ## Example: IS NOT DISTINCT FROM
 
 `Pred::Compare` in `lemma_exec` has operators 0 to 5, and to all of them NULL is unknown. Number 6 shall take two

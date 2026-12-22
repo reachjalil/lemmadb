@@ -12,11 +12,14 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte.
 - PostgreSQL's protocol, so that `psql` and ordinary drivers can connect.
 - Theorems about the engine's design that anyone can check again with one command.
+- The engine's code, accepted by the Rattle compiler against its contracts.
 
 ## Next
 
-- **Proved code.** The Rattle compiler has to accept the engine against its contracts, one crate after the
-  other. Until then the theorems are about the design, and the code is tested.
+- **One whole program that is verified.** The engine is a library, and Rattle's authors advise to rely on a library's
+  contracts only from a program that is verified itself. It shall say in one contract what the theorems and the code say
+  together: whatever calls were made, recovery from the log gives back every committed row.
+- **The compiler's verdict on each change**, on a machine that everybody can watch, as it is with the proof checker today.
 - **Locks on rows**, for `SELECT .. FOR UPDATE`, with the theorem that a lock changes nothing that anyone sees.
 - **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.

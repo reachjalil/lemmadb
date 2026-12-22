@@ -1,5 +1,5 @@
 // Makes the pictures that others show of us: public/cards/NAME.png, 1200 by 630, for a link to a page,
-// and the icons for browsers that can't draw favicon.svg. What each picture says goes to src/data/cards.json.
+// and the icons. What each picture says goes to src/data/cards.json.
 //
 // usage: node scripts/cards.mjs [NAME ...]        after "npm run engine"
 //        node scripts/cards.mjs --check           names the pictures that show something older than the pages
@@ -20,6 +20,7 @@ import { start as open } from '../src/lib/play.ts';
 const site = fileURLToPath(new URL('..', import.meta.url));
 process.chdir(site); // What reads the results looks for them from here.
 const { claims, day, labels, sample } = await import('../src/lib/results.ts');
+const { code } = await import('../src/lib/facts.ts');
 const { faster, latest, pairs, slower, work } = await import('../src/lib/benchmarks.ts');
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const wide = 1200;
@@ -120,9 +121,9 @@ async function paper() {
   const formula = temml.renderToString(
     String.raw`\mathrm{committed}(\mathrm{recover}(\mathrm{log}(D))) = \mathrm{committed}(D)`, { displayMode: true, throwOnError: true });
   return {
-    says: 'A small database core with a machine-checked design. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.',
+    says: 'A small database core with machine-checked proofs. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.',
     body: `
-      <h1>A small database core with<br>a machine-checked design</h1>
+      <h1>A small database core with<br>machine-checked proofs</h1>
       <div class="formula">${formula}<span class="box"></span></div>`,
     foot: 'A paper: how it works, and what is proved about it.',
   };
@@ -199,7 +200,7 @@ const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
   .versus p i { position: absolute; top: 50%; transform: translate(-50%, -50%); }
   dd { margin: 0; display: flex; align-items: center; gap: var(--gap); font-size: 21px; white-space: nowrap; }
 </style>
-<header><span>LemmaDB <span class="box"></span></span><small>${status}</small></header>
+<header><span>LemmaDB <span class="${code.all ? 'box full' : 'box'}"></span></span><small>${status}</small></header>
 ${body}
 <footer><span>${foot}</span><span>lemmadb.com</span></footer>`;
 
@@ -228,14 +229,19 @@ async function print(name) {
   console.log(file, size);
 }
 
-/** Our mark, an empty tombstone, as a square picture. `edge` is the empty space around it, in parts of 32. */
+/** Our mark as a square picture: a tombstone, which is full once the Rattle compiler has accepted the whole engine.
+ *  `edge` is the empty space around it, in parts of 32. */
+const green = '#0a6b4b';
 const mark = (size, edge, background) => sharp(Buffer.from(
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 32 32">
     <rect width="32" height="32" fill="${background}"/>
-    <rect x="${edge + 2}" y="${edge + 2}" width="${28 - 2 * edge}" height="${28 - 2 * edge}" fill="none" stroke="#0a6b4b" stroke-width="4"/>
+    <rect x="${edge + 2}" y="${edge + 2}" width="${28 - 2 * edge}" height="${28 - 2 * edge}" fill="${code.all ? green : 'none'}" stroke="${green}" stroke-width="4"/>
   </svg>`)).png({ palette: true });
 
 async function icons() {
+  const drawn = (color) => (code.all ? `fill:${color};stroke:${color}` : `fill:none;stroke:${color}`);
+  writeFileSync(join(site, 'public/favicon.svg'),
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><style>rect{${drawn(green)}}@media(prefers-color-scheme:dark){rect{${drawn('#5fcfa4')}}}</style><rect x="6" y="6" width="20" height="20" stroke-width="4"/></svg>\n`);
   await mark(180, 6, '#ffffff').toFile(join(site, 'public/apple-touch-icon.png'));
   // An .ico file is a short list of pictures, and a picture in it may be a PNG.
   const png = await mark(32, 3, 'none').toBuffer();

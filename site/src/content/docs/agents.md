@@ -76,7 +76,7 @@ Then start your agent in this folder and paste one of these:
 ## What can still go wrong
 
 - **A theorem can say less than you think.** The checker makes sure that a theorem follows from its definitions. It can't know whether the theorem says what you meant. When a change brings a new theorem or touches a definition, read that part slowly.
-- **The code can differ from the design.** The theorems are about the design. {{proved code}} Tests compare the two on many calls, and a rare case can still slip through.
+- **The code can differ from the design.** The theorems are about the design. Only the Rattle compiler can say that the code follows it, and few machines can run that compiler. After a change to the engine its last answer is old. Until it has seen your change, only tests compare the two, and a rare case can slip through.
 - **Nobody may have asked the question.** A test finds a wrong answer only if somebody asked. PostgreSQL has more corners than any set of tests.
 - **Around the engine there are no theorems.** SQL, the protocol and the disk are ordinary code with tests.
 - **It can get slow, or large.** None of these judges says no to that.

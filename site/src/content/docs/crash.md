@@ -44,7 +44,7 @@ Four theorems say what recovery gives, for any database that calls of the engine
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
 
-They are about the design of the engine. {{proved code}} Among the tests are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
+They are about the design of the engine. {{proved code}} What writes the file and flushes it is plain Rust with tests. Among them are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
 
 `crash` and `cut` need no checksum, since they speak of a log that ends too early. In the file, zeros can stand where the rest of a commit is missing. A power cut can also leave a gap in the last write, with later bytes on the disk and earlier ones not. In both cases it is the checksum that has to notice.
 

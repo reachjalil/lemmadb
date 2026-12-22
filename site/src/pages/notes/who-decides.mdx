@@ -23,13 +23,14 @@ that it’s right.
 3. **Write the code**, in Rattle, with a contract that names the definition.
 4. **Try to break it.** The same questions go to PostgreSQL, and {count(postgres.counts.answers)} answers were the
    same. We put {faults.counts.planted} bugs into copies of the engine, one at a time, and a test noticed each one.
-5. **Ask the Rattle compiler** to prove that the code meets its contract. LemmaDB hasn’t passed this step yet, and
-   until it does we call the code tested and not proved.
+5. **Ask the Rattle compiler** to prove that the code meets its contract. The engine passed this step on 22 December 2026.
+   After each change to it the compiler has to say yes again, and until then we call the code tested and not proved.
 
 ## Four times that we were wrong
 
 **We counted proofs that nobody had checked.** Our first figure for lines of proof included files that only the
-Rattle compiler can check, and it hadn’t. We took them out. The figure is now {count(all.proof)}.
+Rattle compiler can check, and it hadn’t. We took them out. The figure is now {count(all.proof)}. The compiler has
+since accepted the others, and they’re still counted apart.
 
 **A sentence was wrong.** This site said that nobody reads a row that isn’t committed. But a transaction does read
 its own rows before it commits. The theorem had it right, and our sentence about it didn’t.
