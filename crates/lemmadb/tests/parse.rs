@@ -223,6 +223,7 @@ EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON 
 SELECT
 SELECT FROM t
 SELECT CASE WHEN a THEN 1 END, CASE a WHEN 1 THEN 'x' WHEN 2 THEN 'y' ELSE 'z' END, current_date, current_timestamp
+SELECT current_catalog, current_schema, current_user, session_user
 SELECT a AND b AND c AND d, a AND (b AND c), (a OR b) AND NOT c, (a AND b) IS TRUE, NOT (a = b)
 SELECT a - b - c, a - (b - c), (a + b) * c, -a, -(-a), a - -5, (-5)::smallint, -5::smallint, (a || b)::text, 1.50, 5.
 SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS NOT DISTINCT FROM (b = c), a IS NOT FALSE

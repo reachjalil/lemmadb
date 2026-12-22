@@ -69,9 +69,11 @@ const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key s
     with (|with ordinality|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|array|current_catalog|current_role|current_schema|current_time|current_user|\
-    exists (|extract (|grouping (|localtime|localtimestamp|normalize (|overlay (|position (|row (|session_user|\
-    some (|system_user|treat (|trim (|user";
+const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extract (|grouping (|localtime|\
+    localtimestamp|normalize (|overlay (|position (|row (|some (|system_user|treat (|trim (|user";
+
+/// Functions without brackets. `current_schema` takes both.
+pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "bit|bpchar|char|character|cidr|dec|decimal|float4|inet|interval|json|jsonb|macaddr|money|name|\
     national|nchar|numeric|oid|point|real|regclass|time|timetz|tsquery|tsvector|varbit|xml";
@@ -1210,10 +1212,10 @@ impl Parser<'_> {
             return self.node(at, Node::Cast(literal, kind));
         }
         self.without(VALUES)?;
-        if self.is("current_date|current_timestamp") {
+        if self.is(BARE) && !self.is("current_schema (") {
             let name = self.take_name(Class::Reserved)?;
-            if self.is("(") {
-                return self.refuse(&format!("a precision of {}", name.text));
+            if self.is("(") && name.text == "current_timestamp" {
+                return self.refuse("a precision of current_timestamp");
             }
             return self.node(at, Node::Call(Call { name, args: Vec::new(), star: false, distinct: false }));
         }

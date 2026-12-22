@@ -2,7 +2,7 @@
 
 use super::ast::*;
 use super::lex::{Class, class};
-use super::parse::{AND, CAST, COMPARE, IS, MATCH, NOT, OPERATORS, OR, OTHER, SIGN, is_special};
+use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OPERATORS, OR, OTHER, SIGN, is_special};
 use std::fmt::{Display, Formatter, Result};
 
 fn list<T: Display>(parts: &[T]) -> String {
@@ -323,7 +323,7 @@ impl Display for Call {
         let args = if self.star { "*".to_string() } else { list(&self.args) };
         match &self.name.text[..] {
             // These have no parentheses in SQL.
-            word @ ("current_date" | "current_timestamp") if args.is_empty() => out.write_str(word),
+            word if args.is_empty() && BARE.split('|').any(|bare| bare == word) => out.write_str(word),
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),
             _ => write!(out, "{}({}{args})", self.name, when(self.distinct, "DISTINCT ")),
         }
