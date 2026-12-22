@@ -1,4 +1,4 @@
-import check from '../data/check.json';
+import checked from '../../../proofs/results/theorems.json';
 import { all, code, count, rattle } from '../lib/facts';
 
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
@@ -9,7 +9,7 @@ export const GET = () =>
 > A small PostgreSQL-style database engine written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. Version 0.1 is being built now, and the source opens with it.
 
 - Source language: Rattle (github.com/anthropics/rattle). A script takes the contracts out and writes plain Rust, so that the engine also builds with cargo on machines that Rattle doesn't support.
-- Proved design: AnTT, Rattle's proof checker, accepted ${check.modules} modules of statements and proofs on ${check.date}, from an empty cache, in ${check.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
+- Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of statements and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
 - Proved code: ${code.covers}. ${code.short}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.
@@ -35,7 +35,7 @@ Design and code. Think of a building. The design is the drawing, and the code is
 
 The main theorem in words. "recover db.log" rebuilds a database from its log alone. "committed" gives the rows whose transactions were committed. So the line says: rebuild from the log, and the committed rows are the same as before. "Every database that calls can reach" means whatever state an engine can get into, starting empty, by any sequence of its own operations.
 
-Words. A snapshot is what one transaction sees: the rows that had been committed when it looked. Snapshot isolation means that this view doesn't change while the transaction runs. Write skew is what it still allows: two transactions each check a rule, each change a different row, and together break the rule. A checksum is a number computed from bytes, to notice when they are damaged. A module is one file of statements and proofs. An empty cache means that the checker checked everything again and took no earlier result on trust.
+Words. A snapshot is what one transaction sees: the rows that had been committed when it looked. Snapshot isolation means that this view doesn't change while the transaction runs. Write skew is what it still allows: two transactions each check a rule, each change a different row, and together break the rule. A checksum is a number computed from bytes, to notice when they are damaged. An empty cache means that the checker checked everything again and took no earlier result on trust.
 
 How Rattle shows it. This function decides whether a transaction sees a version of a row. xmin is the transaction that inserted the version, and xmax the one that deleted it, or 0 if none did. A snapshot is the list of what had committed when the transaction looked.
 
