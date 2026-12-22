@@ -1,4 +1,4 @@
-// Calls the smaller crates on random inputs, for tools/agree.py --parts.
+// Calls the smaller crates on random inputs, for engine/tools/agree.py --parts.
 //
 // Each line is the contract's left side with $1, $2 .. for the inputs, then the inputs, then the answer.
 use lemma_exec::{Pred, count_sum, eval, filter, join_eq, min_max, sort_by, top_k};

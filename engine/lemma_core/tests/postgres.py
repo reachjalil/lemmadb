@@ -5,7 +5,7 @@ usage: postgres.py SHELL [--steps N] [--rounds N] [--seed N] [--bin DIR]
 
 DIR, or else PG_BIN, is the folder of PostgreSQL's programs.
 
-SHELL is the built `shell` program, from Rattle or from tools/shell.sh. Several
+SHELL is the built `shell` program, from Rattle or from engine/tools/shell.sh. Several
 sessions insert, update, delete, read, commit and roll back at once. Each round
 has two crashes: PostgreSQL is stopped with `immediate`, and the engine keeps
 only its log. Both then have to give the same rows. After the first crash the

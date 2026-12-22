@@ -1,4 +1,4 @@
-// Built into a debug copy of lemma_core by tools/agree.py, so it can print private state.
+// Built into a debug copy of lemma_core by engine/tools/agree.py, so it can print private state.
 //
 // Each line is a call, its answer and the database after it, split by tabs.
 
@@ -111,6 +111,7 @@ pub fn run(seed: u64, steps: usize) {
             let early = plan::stops_early(&db, xid, table, &pred, column, desc, limit);
             println!("stops_early {xid} {table} {pred:?} {column} {desc} {limit}\t{early:?}\t");
             println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));
+            println!("matching_rows {xid} {table} {pred:?}\t{:?}\t", plan::matching(&db, xid, table, &pred));
         } else if choice == 28 {
             let on = random.below(3) > 0;
             let answer = db.hold(xid, on);

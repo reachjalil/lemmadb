@@ -1,6 +1,6 @@
 //! Behavior tests for `lemma_wal`, against references that share no code with it.
 //!
-//! The timings are ignored by default. To see them, build this file as `tools/host.sh` does and
+//! The timings are ignored by default. To see them, build this file as `engine/tools/host.sh` does and
 //! run it with `--ignored --nocapture`.
 use lemma_wal::{MAX_PAYLOAD, append_frame, crc32c, crc32c_by_bits, recover};
 use std::time::Instant;

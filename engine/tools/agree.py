@@ -148,11 +148,11 @@ def rust(work, parts):
     return work / "agree"
 
 
-HEAD = """-- Written by tools/agree.py from calls that the code made. AnTT computes every left side.
+HEAD = """-- Written by engine/tools/agree.py from calls that the code made. AnTT computes every left side.
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
-from Rattle.lemma_core.specs.Plan use index_used, query, stops_early
+from Rattle.lemma_core.specs.Plan use index_used, matching_rows, query, stops_early
 from Rattle.lemma_core.specs.Engine use
     abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, recover,
     scan, stored, update, vacuum
@@ -206,7 +206,7 @@ def statements(lines):
     return "".join(out), count, tried
 
 
-PARTS_HEAD = """-- Written by tools/agree.py from calls that the code made. AnTT computes every left side.
+PARTS_HEAD = """-- Written by engine/tools/agree.py from calls that the code made. AnTT computes every left side.
 from Rattle.lemma_exec.specs use
     ahead, count_of, fits_i64, joined, largest, smallest, sort, sum_of, total_of, truth, where_true
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
