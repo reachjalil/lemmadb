@@ -1,7 +1,7 @@
 # lemma_wal: the log's checksum, frames and recovery
 
-No Rattle compiler has checked this crate. AnTT accepts the lemmas about the
-definitions in `specs/`, and the host tests pass on the same statements compiled as Rust.
+[What is known about it](../../proofs/README.md#log) says what was proved about this log, and
+what was tested. No Rattle compiler has accepted the code yet.
 
 ## The frame
 
@@ -16,7 +16,7 @@ definitions in `specs/`, and the host tests pass on the same statements compiled
 Every number has its highest byte first. The checksum leaves out the magic number,
 because recovery compares it with a constant.
 
-## What the functions promise
+## What the contracts promise
 
 - `crc32c` and `crc32c_by_bits` equal division of the message by the Castagnoli
   polynomial, one bit at a time. The first uses a table and the second doesn't.
@@ -25,16 +25,16 @@ because recovery compares it with a constant.
 - `recover` returns the payloads of LSN 1, 2, 3 and so on, up to the first byte that
   isn't part of a whole, valid, next frame, and the length of those frames.
 
-`specs/Lemmas/Recovering.antt` shows what follows from this for every log: a written log
-comes back whole, a log cut at any byte keeps exactly its whole frames, bytes after good
-frames never lose one, and the frames of the answer are the bytes that were read.
+The theorems in `specs/Lemmas/Recovering.antt` say what follows from this for every log: a
+written log comes back whole, a log cut at any byte keeps exactly its whole frames, bytes
+after good frames never lose one, and the frames of the answer are the bytes that were read.
 
 ## What isn't promised
 
-- Damage that keeps the checksum valid isn't detected. It is proved that one changed byte
-  in the payload is always detected, and so is any change to the header that keeps the
-  length. A changed length moves the end of the frame, and the checksum could match there
-  by chance, about once in 4 billion.
+- Damage that keeps the checksum right isn't noticed. One changed byte in the payload never
+  does that, and neither does any change to the header that keeps the length: there are
+  theorems about both. A changed length moves the end of the frame, and the checksum could
+  match there by chance, about once in 4 billion.
 - CRC-32C isn't cryptographic. Anyone who can write the log can forge a frame.
 - A log that ends early at the end of a frame looks complete. Recovery can't tell
   that later frames were lost.

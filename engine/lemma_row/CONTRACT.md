@@ -2,7 +2,8 @@
 
 `encode_row` writes a row as bytes, and `decode_row` reads them back. It accepts only what
 `encode_row` writes, so each row has exactly one form: if `decode_row b = r`, then
-`encode_row r = b`.
+`encode_row r = b`. [What is known about it](../../proofs/README.md#rows) says what was proved
+about these bytes, and what was tested.
 
 | Offset | Bytes | Field |
 |---:|---:|---|
