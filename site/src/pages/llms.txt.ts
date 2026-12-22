@@ -2,7 +2,7 @@
 import checked from '../../../proofs/results/theorems.json';
 import { grouped, prompts, site } from '../lib/docs';
 import { latest } from '../lib/benchmarks';
-import { all, code, count, rattle } from '../lib/facts';
+import { all, around, code, count, rattle } from '../lib/facts';
 import { isOpen, repository } from '../lib/repository';
 
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
@@ -12,12 +12,12 @@ const parts = grouped.map(({ part, pages }) =>
 export const GET = () =>
   new Response(`# LemmaDB
 
-> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. ${isOpen ? 'The source is open under the Apache License 2.0.' : 'Version 0.1 is being built now, and the source opens with it.'}
+> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of definitions and proofs, and around that ${count(around)} lines of plain Rust that no proof covers. It is a research preview: don't keep data in it that you can't lose. ${isOpen ? 'The source is open under the Apache License 2.0.' : 'Version 0.1 is being built now, and the source opens with it.'}
 
 What is true of it, to the letter:
 
 - Source language: Rattle (https://github.com/anthropics/rattle). A script takes the contracts out and writes plain Rust, so that the engine also builds with cargo on machines that Rattle doesn't support.
-- Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of statements and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
+- Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of definitions and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
 - Proved code: ${code.covers}. ${code.short}${code.all ? " What people run is built from the same source by Rust's compiler, after a script has taken out the contracts, and that step is tested. The engine is a library, and Rattle's authors advise to rely on a library's contracts only from a program that is verified as a whole. No such program has the engine in it yet." : ''}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.

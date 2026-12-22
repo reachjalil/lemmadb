@@ -1,12 +1,12 @@
 ---
 // How much of each part is code and how much is proof, counted from the source. It is a table, so it reads as one.
-import { all, count, parts } from '../lib/facts';
+import { all, around, count, parts } from '../lib/facts';
 const most = Math.max(...parts.map((it) => it.proof));
 ---
 <figure>
   <table class="parts">
     <thead>
-      <tr><th scope="col">Part</th><th scope="col" class="number">Rattle</th><th scope="col" class="wide">Statements and proofs</th><th scope="col" class="number">Planted bugs</th></tr>
+      <tr><th scope="col">Part</th><th scope="col" class="number">Rattle</th><th scope="col" class="wide">Definitions and proofs</th><th scope="col" class="number">Planted bugs</th></tr>
     </thead>
     <tbody>
       {parts.map((it) => (
@@ -21,8 +21,9 @@ const most = Math.max(...parts.map((it) => it.proof));
     <tfoot><tr><th scope="row">All</th><td class="number">{count(all.rattle)}</td><td class="wide">{count(all.proof)}</td><td class="number">{all.bugs}</td></tr></tfoot>
   </table>
   <figcaption>
-    <b>Figure 2. The engine, part by part.</b> Lines, counted from the source when this page was built. A planted bug
-    is a mistake put into a copy of the engine to find out whether the tests notice.
+    <b>Figure 2. The engine, part by part.</b> Lines with code in them, counted when this page was built: no comments, empty lines
+    or imports. The Rust around the engine has another {count(around)}, and no proof covers those. A planted bug is a mistake put
+    into a copy of the engine to find out whether the tests notice.
   </figcaption>
 </figure>
 

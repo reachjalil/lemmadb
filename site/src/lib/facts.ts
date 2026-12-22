@@ -1,38 +1,28 @@
 /** Numbers about the source, counted while the site is built, so that no page can be out of date. */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
-import names from '../data/parts.json' with { type: 'json' };
 import { old } from './results.ts';
 
 const root = join(process.cwd(), '..');
-
-function files(folder: string, ending: string): string[] {
-  return readdirSync(join(root, folder), { recursive: true, withFileTypes: true })
-    .filter((it) => it.isFile() && it.name.endsWith(ending))
-    .map((it) => join(it.parentPath, it.name));
-}
-
-const lines = (paths: string[]) => paths.reduce((sum, path) => sum + readFileSync(path, 'utf8').split('\n').length - 1, 0);
 
 const wasm = readFileSync('src/engine.wasm');
 export const wasmBytes = wasm.length;
 export const wasmSent = brotliCompressSync(wasm).length;
 
 export const count = (n: number) => n.toLocaleString('en-US');
-/** To the nearest hundred, for a number that changes with every commit. */
-export const about = (n: number) => count(Math.round(n / 100) * 100);
 
-/** The engine part by part: lines of Rattle, lines of statements and proofs, and planted bugs.
- *  The invariants in proofs/ are left out, because only the Rattle compiler can check them. */
-export const parts = (names as [string, string][]).map(([name, what]) => ({
-  name,
-  what,
-  rattle: lines(files(`engine/lemma_${name}`, '.rt')),
-  proof: lines(files(`engine/lemma_${name}/specs`, '.antt')),
-  bugs: JSON.parse(readFileSync(join(root, `engine/lemma_${name}/faults.json`), 'utf8')).length as number,
-}));
+/** Lines with code in them, counted by the script that also counts for the README */
+const counted = JSON.parse(execFileSync('python3', ['scripts/parts.py', '--counts'], { encoding: 'utf8' })) as {
+  parts: { name: string; what: string; rattle: number; proof: number; bugs: number }[];
+  around: number;
+};
+/** The engine part by part: lines of Rattle, lines of definitions and proofs, and planted bugs */
+export const parts = counted.parts;
+/** The Rust around the engine */
+export const around = counted.around;
 const sum = (of: 'rattle' | 'proof' | 'bugs') => parts.reduce((all, it) => all + it[of], 0);
 export const all = { rattle: sum('rattle'), proof: sum('proof'), bugs: sum('bugs') };
 

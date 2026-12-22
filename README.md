@@ -5,8 +5,8 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,532 lines of Rattle**.
-Beside them stand **28,189 lines of statements and proofs**. On 22 December 2026 the Rattle compiler accepted
+Transactions, snapshots, locks, indexes, the log and crash recovery take **2,949 lines of Rattle**.
+Beside them stand **20,950 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted
 the code of all eight parts, each function against its contract. [What that covers, and what it doesn't](#what-is-proved-and-what-isnt).
 
 ```sh
@@ -116,15 +116,18 @@ The Rattle compiler has proved every such line of the engine.
 
 ## The engine in numbers
 
-![Lines of Rattle, lines of statements and proofs, and planted bugs for each part of the engine](docs/parts.svg)
+![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
+
+These are lines with code in them. Comments, empty lines, imports and tests don't count. The ordinary Rust around the
+engine has about 8,000 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice.
 
-The proof checker accepts every file of statements and proofs, from an empty cache.
+The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
-from the checker's own arithmetic on numbers and strings. Another 2,842 lines, the loop invariants and the
-answers to the compiler's own questions, aren't counted here. The Rattle compiler has checked those.
+from the checker's own arithmetic on numbers and strings. Another 2,090 lines hold loop invariants and answers to the
+compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 ## What is proved, and what isn't
 
@@ -173,7 +176,7 @@ what one of them sees while others run, and what is left when the log is cut.
 ```mermaid
 flowchart LR
   rt["engine/**/*.rt<br/>the engine, in Rattle"] -- "contracts taken out" --> rs["crates/lemmadb-core<br/>generated Rust"]
-  antt["engine/**/*.antt<br/>statements and proofs"] -- checked by AnTT --> ok["□ proved design"]
+  antt["engine/**/*.antt<br/>definitions and proofs"] -- checked by AnTT --> ok["□ proved design"]
   rt -- "the Rattle compiler" --> full["■ proved code"]
   antt --> full
   rs --> rust["crates/lemmadb<br/>SQL, files and network, in plain Rust"]
