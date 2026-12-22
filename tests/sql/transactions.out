@@ -1,0 +1,186 @@
+-- Transactions as one session sees them. tests/random_sql.py has those of several sessions at once.
+CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0));
+INSERT INTO account VALUES (1, 100), (2, 0);
+-- All of it, or nothing.
+BEGIN;
+UPDATE account SET balance = balance - 30 WHERE id = 1;
+UPDATE account SET balance = balance + 30 WHERE id = 2;
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+(2 rows)
+
+COMMIT;
+BEGIN;
+DELETE FROM account;
+SELECT count(*) FROM account;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+(2 rows)
+
+-- After an error the transaction takes nothing but its end, and COMMIT ends it as ROLLBACK does.
+BEGIN;
+UPDATE account SET balance = balance + 50 WHERE id = 2;
+UPDATE account SET balance = balance - 80 WHERE id = 1;
+ERROR:  23514: new row for relation "account" violates check constraint "account_balance_check"
+DETAIL:  Failing row contains (1, -10).
+SELECT * FROM account;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+UPDATE account SET balance = 0;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+nonsense;
+ERROR:  42601: syntax error at or near "nonsense"
+LINE 1: nonsense;
+        ^
+COMMIT;
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+(2 rows)
+
+BEGIN;
+SELECT * FROM nothing;
+ERROR:  42P01: relation "nothing" does not exist
+LINE 1: SELECT * FROM nothing;
+                      ^
+ROLLBACK;
+SELECT count(*) FROM account;
+ count 
+-------
+     2
+(1 row)
+
+-- Statements that arrive together are one transaction, unless they say otherwise.
+INSERT INTO account VALUES (3, 1) \; INSERT INTO account VALUES (4, 1) \; INSERT INTO account VALUES (3, 1);
+ERROR:  23505: duplicate key value violates unique constraint "account_pkey"
+DETAIL:  Key (id)=(3) already exists.
+SELECT count(*) FROM account;
+ count 
+-------
+     2
+(1 row)
+
+INSERT INTO account VALUES (3, 1) \; SELECT count(*) FROM account \; DELETE FROM account WHERE id = 3;
+ count 
+-------
+     3
+(1 row)
+
+INSERT INTO account VALUES (3, 1) \; COMMIT \; INSERT INTO account VALUES (4, 1) \; INSERT INTO account VALUES (3, 1);
+WARNING:  25P01: there is no transaction in progress
+ERROR:  23505: duplicate key value violates unique constraint "account_pkey"
+DETAIL:  Key (id)=(3) already exists.
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+  3 |       1
+(3 rows)
+
+-- A row that a transaction made, changed and deleted by itself.
+BEGIN;
+INSERT INTO account VALUES (5, 5);
+UPDATE account SET balance = 6 WHERE id = 5;
+UPDATE account SET id = 6 WHERE id = 5;
+INSERT INTO account VALUES (5, 7);
+DELETE FROM account WHERE id = 6;
+SELECT * FROM account WHERE id > 4 ORDER BY id;
+ id | balance 
+----+---------
+  5 |       7
+(1 row)
+
+COMMIT;
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+  3 |       1
+  5 |       7
+(4 rows)
+
+-- The isolation level.
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+SELECT count(*) FROM account;
+ count 
+-------
+     4
+(1 row)
+
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+ERROR:  25001: SET TRANSACTION ISOLATION LEVEL must be called before any query
+ROLLBACK;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+COMMIT;
+START TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+COMMIT;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+-- VACUUM needs to be alone.
+BEGIN;
+VACUUM;
+ERROR:  25001: VACUUM cannot run inside a transaction block
+ROLLBACK;
+VACUUM;
+SELECT * FROM account ORDER BY id;
+ id | balance 
+----+---------
+  1 |      70
+  2 |      30
+  3 |       1
+  5 |       7
+(4 rows)
+
+-- Words at the wrong time are only warnings.
+COMMIT;
+WARNING:  25P01: there is no transaction in progress
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+BEGIN;
+BEGIN;
+WARNING:  25001: there is already a transaction in progress
+COMMIT;

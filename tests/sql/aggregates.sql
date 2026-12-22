@@ -1,0 +1,57 @@
+-- Aggregates, GROUP BY, HAVING and DISTINCT.
+
+CREATE TABLE sale (id int PRIMARY KEY, shop text, item text, amount int, weight double precision);
+INSERT INTO sale VALUES
+  (1, 'north', 'nut', 5, 0.5), (2, 'north', 'bolt', 3, 1.5), (3, 'south', 'nut', 2, 0.25), (4, 'south', 'nut', NULL, NULL),
+  (5, NULL, 'gear', 7, 10), (6, NULL, 'nut', 1, NULL), (7, 'east', 'gear', NULL, NULL);
+
+SELECT count(*), count(amount), count(shop), sum(amount), min(amount), max(amount) FROM sale;
+SELECT min(shop), max(item), sum(weight), avg(weight), min(weight) FROM sale;
+
+-- Over no rows, count is 0 and the others are NULL. With GROUP BY there is no group, and so no row.
+SELECT count(*), count(amount), sum(amount), min(shop), avg(weight) FROM sale WHERE id > 100;
+SELECT shop, count(*) FROM sale WHERE id > 100 GROUP BY shop;
+SELECT count(*), sum(amount) FROM sale WHERE shop = 'east';
+
+-- One row for each group. The NULLs are a group too.
+SELECT shop, count(*), count(amount), sum(amount) FROM sale GROUP BY shop ORDER BY shop;
+SELECT shop, item, sum(amount) FROM sale GROUP BY shop, item ORDER BY shop, item;
+SELECT item, sum(amount) * 2 + 1 AS more, max(amount) - min(amount) AS span FROM sale GROUP BY item ORDER BY more;
+
+-- Groups by an expression, by the place in the select list, and by the name there.
+SELECT amount > 2 AS many, count(*) FROM sale GROUP BY amount > 2 ORDER BY many;
+SELECT upper(shop), count(*) FROM sale GROUP BY 1 ORDER BY 1;
+SELECT length(item) AS size, count(*) FROM sale GROUP BY size ORDER BY size;
+SELECT count(*) FROM sale GROUP BY shop ORDER BY count(*) DESC, shop;
+
+-- HAVING keeps groups as WHERE keeps rows.
+SELECT shop, sum(amount) FROM sale GROUP BY shop HAVING sum(amount) > 2 ORDER BY shop;
+SELECT shop FROM sale GROUP BY shop HAVING count(amount) = 0;
+SELECT count(*) FROM sale HAVING count(*) > 100;
+SELECT 1 AS one FROM sale HAVING count(*) > 1;
+
+-- DISTINCT inside an aggregate, and for whole rows.
+SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sale;
+SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
+SELECT DISTINCT shop FROM sale ORDER BY shop;
+SELECT DISTINCT shop, item FROM sale WHERE item = 'nut' ORDER BY shop, item;
+
+-- A sum of integers has room for more than an integer.
+CREATE TABLE much (n int);
+INSERT INTO much VALUES (2147483647), (2147483647), (2);
+SELECT sum(n), max(n) FROM much;
+
+-- Groups over a join.
+CREATE TABLE shop (name text, city text);
+INSERT INTO shop VALUES ('north', 'Oslo'), ('south', 'Rome'), ('west', 'Cork');
+SELECT s.city, count(x.id), sum(x.amount) FROM shop s LEFT JOIN sale x ON x.shop = s.name GROUP BY s.city ORDER BY s.city;
+
+-- A column has to be in GROUP BY or inside an aggregate. A primary key in GROUP BY stands for its whole row.
+SELECT shop, amount FROM sale GROUP BY shop;
+SELECT shop, count(*) FROM sale;
+SELECT id, shop FROM sale GROUP BY id ORDER BY id LIMIT 2;
+SELECT shop FROM sale WHERE count(*) > 1;
+SELECT sum(count(*)) FROM sale;
+SELECT sum(shop) FROM sale;
+SELECT shop FROM sale GROUP BY count(*);
+SELECT count(*) FROM sale GROUP BY 2;

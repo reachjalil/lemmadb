@@ -1,0 +1,159 @@
+-- INSERT: which column gets what, and what comes back.
+CREATE TABLE book (
+  id int PRIMARY KEY,
+  title text NOT NULL,
+  pages int DEFAULT 100,
+  price double precision DEFAULT 9.5,
+  note text
+);
+-- Without a list of columns the values go in from the left, and the rest get their defaults.
+INSERT INTO book VALUES (1, 'Emma', 474, 12.25, 'a novel');
+INSERT INTO book VALUES (2, 'Ulysses');
+INSERT INTO book (title, id) VALUES ('Dune', 3);
+INSERT INTO book (id, title, pages, price) VALUES (4, 'Kim', DEFAULT, NULL);
+SELECT * FROM book ORDER BY id;
+ id |  title  | pages | price |  note   
+----+---------+-------+-------+---------
+  1 | Emma    |   474 | 12.25 | a novel
+  2 | Ulysses |   100 |   9.5 | 
+  3 | Dune    |   100 |   9.5 | 
+  4 | Kim     |   100 |       | 
+(4 rows)
+
+-- RETURNING gives the rows as they were stored.
+INSERT INTO book (id, title) VALUES (5, 'She'), (6, 'It') RETURNING *;
+ id | title | pages | price | note 
+----+-------+-------+-------+------
+  5 | She   |   100 |   9.5 | 
+  6 | It    |   100 |   9.5 | 
+(2 rows)
+
+INSERT INTO book (id, title) VALUES (7, 'We') RETURNING id * 10 AS tenfold, upper(title), note IS NULL;
+ tenfold | upper | ?column? 
+---------+-------+----------
+      70 | WE    | t
+(1 row)
+
+-- Rows from a query. It reads the table as it was before, so this ends.
+CREATE TABLE number (n int);
+INSERT INTO number VALUES (1), (2), (3);
+INSERT INTO number SELECT n + 10 FROM number;
+SELECT * FROM number ORDER BY n;
+ n  
+----
+  1
+  2
+  3
+ 11
+ 12
+ 13
+(6 rows)
+
+INSERT INTO number SELECT g * g FROM generate_series(5, 7) AS g RETURNING n;
+ n  
+----
+ 25
+ 36
+ 49
+(3 rows)
+
+SELECT count(*), sum(n) FROM number;
+ count | sum 
+-------+-----
+     9 | 152
+(1 row)
+
+-- Defaults only, and defaults for some.
+CREATE TABLE preset (a int DEFAULT 7, b text DEFAULT 'x' || 'y', c boolean);
+INSERT INTO preset DEFAULT VALUES;
+INSERT INTO preset VALUES (DEFAULT, DEFAULT, true), (1, DEFAULT, false) RETURNING *;
+ a | b  | c 
+---+----+---
+ 7 | xy | t
+ 1 | xy | f
+(2 rows)
+
+SELECT * FROM preset ORDER BY a, c;
+ a | b  | c 
+---+----+---
+ 1 | xy | f
+ 7 | xy | t
+ 7 | xy | 
+(3 rows)
+
+-- A value is converted if nothing can go wrong with it, or if it only loses its fraction.
+CREATE TABLE cell (whole int, fraction double precision, word text);
+INSERT INTO cell VALUES (2.5::double precision, 3, 'x'), ('7', '1.5', 5);
+SELECT * FROM cell ORDER BY whole;
+ whole | fraction | word 
+-------+----------+------
+     2 |        3 | x
+     7 |      1.5 | 5
+(2 rows)
+
+INSERT INTO cell (whole) VALUES (3e9::double precision);
+ERROR:  22003: integer out of range
+INSERT INTO cell (whole) VALUES ('7'::text);
+ERROR:  42804: column "whole" is of type integer but expression is of type text
+LINE 1: INSERT INTO cell (whole) VALUES ('7'::text);
+                                         ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO cell (whole) VALUES (true);
+ERROR:  42804: column "whole" is of type integer but expression is of type boolean
+LINE 1: INSERT INTO cell (whole) VALUES (true);
+                                         ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO cell (whole) VALUES ('seven');
+ERROR:  22P02: invalid input syntax for type integer: "seven"
+LINE 1: INSERT INTO cell (whole) VALUES ('seven');
+                                         ^
+-- One bad row, and none of the rows go in.
+INSERT INTO number VALUES (100), (100 / 0), (101);
+ERROR:  22012: division by zero
+INSERT INTO book (id, title) VALUES (8, 'Nana'), (9, NULL);
+ERROR:  23502: null value in column "title" of relation "book" violates not-null constraint
+DETAIL:  Failing row contains (9, null, 100, 9.5, null).
+INSERT INTO book (id, title) VALUES (8, 'Nana'), (1, 'Emma again');
+ERROR:  23505: duplicate key value violates unique constraint "book_pkey"
+DETAIL:  Key (id)=(1) already exists.
+INSERT INTO number SELECT 10 / (n - 3) FROM number;
+ERROR:  22012: division by zero
+INSERT INTO number VALUES (100) RETURNING 1 / (n - 100);
+ERROR:  22012: division by zero
+SELECT count(*) FROM number WHERE n >= 100;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM book WHERE id = 8;
+ count 
+-------
+     0
+(1 row)
+
+-- Lists that don't match.
+INSERT INTO number VALUES (1, 2);
+ERROR:  42601: INSERT has more expressions than target columns
+LINE 1: INSERT INTO number VALUES (1, 2);
+                                      ^
+INSERT INTO book (id, title) VALUES (8);
+ERROR:  42601: INSERT has more target columns than expressions
+LINE 1: INSERT INTO book (id, title) VALUES (8);
+                              ^
+INSERT INTO book (id, id) VALUES (8, 8);
+ERROR:  42701: column "id" specified more than once
+LINE 1: INSERT INTO book (id, id) VALUES (8, 8);
+                              ^
+INSERT INTO book (id, author) VALUES (8, 'x');
+ERROR:  42703: column "author" of relation "book" does not exist
+LINE 1: INSERT INTO book (id, author) VALUES (8, 'x');
+                              ^
+INSERT INTO number VALUES (1), (2, 3);
+ERROR:  42601: VALUES lists must all be the same length
+LINE 1: INSERT INTO number VALUES (1), (2, 3);
+                                        ^
+INSERT INTO shelf VALUES (1);
+ERROR:  42P01: relation "shelf" does not exist
+LINE 1: INSERT INTO shelf VALUES (1);
+                    ^

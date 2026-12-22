@@ -1,0 +1,311 @@
+-- ORDER BY, LIMIT, OFFSET and DISTINCT, with and without an index to help.
+CREATE TABLE runner (id int PRIMARY KEY, team text, points int);
+INSERT INTO runner VALUES (1, 'red', 30), (2, 'blue', NULL), (3, 'red', 10), (4, NULL, 30), (5, 'blue', 20),
+  (6, 'blue', NULL);
+-- NULLs come last, and first if the order is descending. Either can be asked for.
+SELECT id, points FROM runner ORDER BY points, id;
+ id | points 
+----+--------
+  3 |     10
+  5 |     20
+  1 |     30
+  4 |     30
+  2 |       
+  6 |       
+(6 rows)
+
+SELECT id, points FROM runner ORDER BY points DESC, id;
+ id | points 
+----+--------
+  2 |       
+  6 |       
+  1 |     30
+  4 |     30
+  5 |     20
+  3 |     10
+(6 rows)
+
+SELECT id, points FROM runner ORDER BY points NULLS FIRST, id;
+ id | points 
+----+--------
+  2 |       
+  6 |       
+  3 |     10
+  5 |     20
+  1 |     30
+  4 |     30
+(6 rows)
+
+SELECT id, points FROM runner ORDER BY points DESC NULLS LAST, id DESC;
+ id | points 
+----+--------
+  4 |     30
+  1 |     30
+  5 |     20
+  3 |     10
+  6 |       
+  2 |       
+(6 rows)
+
+-- Several keys, each with a direction of its own.
+SELECT team, points, id FROM runner ORDER BY team DESC, points, id DESC;
+ team | points | id 
+------+--------+----
+      |     30 |  4
+ red  |     10 |  3
+ red  |     30 |  1
+ blue |     20 |  5
+ blue |        |  6
+ blue |        |  2
+(6 rows)
+
+-- A key can be an expression, a place in the select list, a name there, or a column that isn't shown.
+SELECT id FROM runner ORDER BY -points, id;
+ id 
+----
+  1
+  4
+  5
+  3
+  2
+  6
+(6 rows)
+
+SELECT team, id FROM runner ORDER BY 1, 2 DESC;
+ team | id 
+------+----
+ blue |  6
+ blue |  5
+ blue |  2
+ red  |  3
+ red  |  1
+      |  4
+(6 rows)
+
+SELECT id, 100 - points AS missing FROM runner ORDER BY missing, id;
+ id | missing 
+----+---------
+  1 |      70
+  4 |      70
+  5 |      80
+  3 |      90
+  2 |        
+  6 |        
+(6 rows)
+
+SELECT id FROM runner ORDER BY team IS NULL DESC, id;
+ id 
+----
+  4
+  1
+  2
+  3
+  5
+  6
+(6 rows)
+
+SELECT id AS points FROM runner ORDER BY points;
+ points 
+--------
+      1
+      2
+      3
+      4
+      5
+      6
+(6 rows)
+
+-- LIMIT and OFFSET.
+SELECT id FROM runner ORDER BY id LIMIT 2;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT 2 OFFSET 3;
+ id 
+----
+  4
+  5
+(2 rows)
+
+SELECT id FROM runner ORDER BY id OFFSET 4;
+ id 
+----
+  5
+  6
+(2 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT 0;
+ id 
+----
+(0 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT 100 OFFSET 100;
+ id 
+----
+(0 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT NULL OFFSET NULL;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+(6 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT 1 + 1;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM runner ORDER BY id LIMIT -1;
+ERROR:  2201W: LIMIT must not be negative
+SELECT id FROM runner ORDER BY id OFFSET -1;
+ERROR:  2201X: OFFSET must not be negative
+-- The first few by a key, with ties and NULLs among them. An index may change the way there and not the answer.
+SELECT points, id FROM runner ORDER BY points, id LIMIT 3;
+ points | id 
+--------+----
+     10 |  3
+     20 |  5
+     30 |  1
+(3 rows)
+
+SELECT points FROM runner ORDER BY points LIMIT 5;
+ points 
+--------
+     10
+     20
+     30
+     30
+       
+(5 rows)
+
+SELECT points FROM runner WHERE id <> 3 ORDER BY points DESC LIMIT 3;
+ points 
+--------
+       
+       
+     30
+(3 rows)
+
+SELECT points FROM runner WHERE points > 10 ORDER BY points LIMIT 2;
+ points 
+--------
+     20
+     30
+(2 rows)
+
+CREATE INDEX runner_points ON runner (points);
+SELECT points, id FROM runner ORDER BY points, id LIMIT 3;
+ points | id 
+--------+----
+     10 |  3
+     20 |  5
+     30 |  1
+(3 rows)
+
+SELECT points FROM runner ORDER BY points LIMIT 5;
+ points 
+--------
+     10
+     20
+     30
+     30
+       
+(5 rows)
+
+SELECT points FROM runner WHERE id <> 3 ORDER BY points DESC LIMIT 3;
+ points 
+--------
+       
+       
+     30
+(3 rows)
+
+SELECT points FROM runner WHERE points > 10 ORDER BY points LIMIT 2;
+ points 
+--------
+     20
+     30
+(2 rows)
+
+-- The index follows changes, and forgets what is gone.
+UPDATE runner SET points = 5 WHERE id = 1;
+DELETE FROM runner WHERE id = 3;
+SELECT points FROM runner ORDER BY points LIMIT 2;
+ points 
+--------
+      5
+     20
+(2 rows)
+
+SELECT id FROM runner WHERE points = 30;
+ id 
+----
+  4
+(1 row)
+
+SELECT id FROM runner WHERE points = 10;
+ id 
+----
+(0 rows)
+
+SELECT id FROM runner WHERE points IS NULL ORDER BY id;
+ id 
+----
+  2
+  6
+(2 rows)
+
+-- DISTINCT comes before ORDER BY and LIMIT.
+SELECT DISTINCT team FROM runner ORDER BY team DESC LIMIT 2;
+ team 
+------
+ 
+ red
+(2 rows)
+
+SELECT DISTINCT points IS NULL AS unknown FROM runner ORDER BY unknown;
+ unknown 
+---------
+ f
+ t
+(2 rows)
+
+SELECT DISTINCT team FROM runner ORDER BY points;
+ERROR:  42P10: for SELECT DISTINCT, ORDER BY expressions must appear in select list
+LINE 1: SELECT DISTINCT team FROM runner ORDER BY points;
+                                                  ^
+-- Keys that name nothing.
+SELECT id FROM runner ORDER BY 2;
+ERROR:  42P10: ORDER BY position 2 is not in select list
+LINE 1: SELECT id FROM runner ORDER BY 2;
+                                       ^
+SELECT id FROM runner ORDER BY 0;
+ERROR:  42P10: ORDER BY position 0 is not in select list
+LINE 1: SELECT id FROM runner ORDER BY 0;
+                                       ^
+SELECT id FROM runner ORDER BY colour;
+ERROR:  42703: column "colour" does not exist
+LINE 1: SELECT id FROM runner ORDER BY colour;
+                                       ^
+SELECT id AS x, points AS x FROM runner ORDER BY x;
+ERROR:  42702: ORDER BY "x" is ambiguous
+LINE 1: SELECT id AS x, points AS x FROM runner ORDER BY x;
+                                                         ^
+SELECT id FROM runner ORDER BY id LIMIT 'x';
+ERROR:  22P02: invalid input syntax for type bigint: "x"
+LINE 1: SELECT id FROM runner ORDER BY id LIMIT 'x';
+                                                ^
+SELECT id FROM runner ORDER BY id LIMIT id;
+ERROR:  42P10: argument of LIMIT must not contain variables
+LINE 1: SELECT id FROM runner ORDER BY id LIMIT id;
+                                                ^

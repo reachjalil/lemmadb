@@ -1,0 +1,83 @@
+-- SET, SHOW and RESET, as far as programs that connect need them.
+SHOW client_encoding;
+ client_encoding 
+-----------------
+ UTF8
+(1 row)
+
+SHOW standard_conforming_strings;
+ standard_conforming_strings 
+-----------------------------
+ on
+(1 row)
+
+SHOW timezone;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+SHOW datestyle;
+ DateStyle 
+-----------
+ ISO, MDY
+(1 row)
+
+SET application_name = 'a test';
+SHOW application_name;
+ application_name 
+------------------
+ a test
+(1 row)
+
+RESET application_name;
+SHOW application_name;
+ application_name 
+------------------
+ psql
+(1 row)
+
+SET application_name TO DEFAULT;
+-- A setting that nobody knows.
+SHOW nothing;
+ERROR:  42704: unrecognized configuration parameter "nothing"
+SET nothing = 1;
+ERROR:  42704: unrecognized configuration parameter "nothing"
+RESET nothing;
+ERROR:  42704: unrecognized configuration parameter "nothing"
+-- The level that new transactions start with.
+SET default_transaction_isolation = 'repeatable read';
+BEGIN;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+COMMIT;
+RESET default_transaction_isolation;
+SHOW default_transaction_isolation;
+ default_transaction_isolation 
+-------------------------------
+ read committed
+(1 row)
+
+SET default_transaction_isolation = 'high';
+ERROR:  22023: invalid value for parameter "default_transaction_isolation": "high"
+HINT:  Available values: serializable, repeatable read, read committed, read uncommitted.
+-- What a transaction set is taken back with it.
+BEGIN;
+SET application_name = 'inside';
+SHOW application_name;
+ application_name 
+------------------
+ inside
+(1 row)
+
+ROLLBACK;
+SHOW application_name;
+ application_name 
+------------------
+ psql
+(1 row)
+

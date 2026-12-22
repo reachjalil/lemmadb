@@ -1,0 +1,192 @@
+-- Arithmetic, comparisons and CASE, with the errors at their edges.
+-- Precedence and direction.
+SELECT 2 + 3 * 4, (2 + 3) * 4, 10 - 4 - 3, 100 / 10 / 2, -2 * -3, 2 - -1;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+       14 |       20 |        3 |        5 |        6 |        3
+(1 row)
+
+SELECT NOT true OR true, NOT (true OR true), 1 + 1 = 2 AND 2 < 3, NOT 1 = 2;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | f        | t        | t
+(1 row)
+
+SELECT 'a' || 'b' = 'ab', 1 + 2 || 'x', 5 - 2 > 2 OR false;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | 3x       | t
+(1 row)
+
+-- Comparisons don't chain.
+SELECT 1 < 2 = true;
+ERROR:  42601: syntax error at or near "="
+LINE 1: SELECT 1 < 2 = true;
+                     ^
+SELECT (1 < 2) = true;
+ ?column? 
+----------
+ t
+(1 row)
+
+-- Division of integers cuts towards zero, and the rest has the sign of the dividend.
+SELECT 7 / 2, -7 / 2, 7 / -2, -7 / -2;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+        3 |       -3 |       -3 |        3
+(1 row)
+
+SELECT 7 % 2, -7 % 2, 7 % -2, -7 % -2;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+        1 |       -1 |        1 |       -1
+(1 row)
+
+SELECT 7 / 2::double precision;
+ ?column? 
+----------
+      3.5
+(1 row)
+
+-- Nothing divides by zero, not even zero or infinity.
+SELECT 1 / 0;
+ERROR:  22012: division by zero
+SELECT 1 % 0;
+ERROR:  22012: division by zero
+SELECT 0::double precision / 0;
+ERROR:  22012: division by zero
+SELECT 'Infinity'::double precision / 0;
+ERROR:  22012: division by zero
+-- A result that doesn't fit its type is an error. The type is the wider one of the two sides. A literal is an
+-- integer if it fits, and the minus belongs to it.
+SELECT 2147483647 + 1;
+ERROR:  22003: integer out of range
+SELECT -2147483648 - 1;
+ERROR:  22003: integer out of range
+SELECT 65536 * 65536;
+ERROR:  22003: integer out of range
+SELECT 2147483647 + 1::bigint;
+  ?column?  
+------------
+ 2147483648
+(1 row)
+
+SELECT 9223372036854775807 + 1;
+ERROR:  22003: bigint out of range
+SELECT 3037000500 * 3037000500;
+ERROR:  22003: bigint out of range
+SELECT 32767::smallint + 1::smallint;
+ERROR:  22003: smallint out of range
+SELECT 32767::smallint + 1;
+ ?column? 
+----------
+    32768
+(1 row)
+
+SELECT 1e308::double precision * 10;
+ERROR:  22003: value out of range: overflow
+SELECT 1e-308::double precision * 1e-308::double precision;
+ERROR:  22003: value out of range: underflow
+-- The least integer has no opposite, but its rest by -1 is 0.
+SELECT -(-2147483648);
+  ?column?  
+------------
+ 2147483648
+(1 row)
+
+SELECT (-2147483648) / (-1);
+ERROR:  22003: integer out of range
+SELECT (-2147483648) % (-1), (-9223372036854775808) % (-1);
+ ?column? | ?column? 
+----------+----------
+        0 |        0
+(1 row)
+
+SELECT (-9223372036854775808) / (-1);
+ERROR:  22003: bigint out of range
+-- CASE stops at the first true branch, so it can guard a division.
+CREATE TABLE ratio (id int, up int, down int);
+INSERT INTO ratio VALUES (1, 10, 5), (2, 7, 0), (3, NULL, 2), (4, -9, 2);
+SELECT id, CASE WHEN down <> 0 THEN up / down END FROM ratio ORDER BY id;
+ id | case 
+----+------
+  1 |    2
+  2 |     
+  3 |     
+  4 |   -4
+(4 rows)
+
+SELECT id, up / down FROM ratio ORDER BY id;
+ERROR:  22012: division by zero
+SELECT id, CASE down WHEN 0 THEN 'none' WHEN 2 THEN 'two' ELSE 'other' END AS kind FROM ratio ORDER BY id;
+ id | kind  
+----+-------
+  1 | other
+  2 | none
+  3 | two
+  4 | two
+(4 rows)
+
+SELECT CASE WHEN false THEN 1 END;
+ case 
+------
+     
+(1 row)
+
+-- AND and OR stop early as well.
+SELECT id FROM ratio WHERE down <> 0 AND up / down > 1 ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+-- Comparisons.
+SELECT 1 < 2, 1 <= 1, 1 > 2, 2 >= 3, 1 <> 1, 1 != 2;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ t        | t        | f        | f        | f        | t
+(1 row)
+
+SELECT 5 BETWEEN 1 AND 5, 5 BETWEEN 5 AND 1, 5 NOT BETWEEN 1 AND 4;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | f        | t
+(1 row)
+
+SELECT 3 IN (1, 2, 3), 3 NOT IN (1, 2, 3), 'b' IN ('a', 'b');
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | f        | t
+(1 row)
+
+SELECT id FROM ratio WHERE up IN (10, -9) ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+-- The type of an expression with several branches is the one that all of them fit in.
+SELECT coalesce(NULL, 1::smallint, 2::bigint), CASE WHEN true THEN 1 ELSE 2.5::double precision END;
+ coalesce | case 
+----------+------
+        1 |    1
+(1 row)
+
+SELECT CASE WHEN true THEN 1 ELSE 'x' END;
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT CASE WHEN true THEN 1 ELSE 'x' END;
+                                          ^
+SELECT coalesce(1, true);
+ERROR:  42804: COALESCE types integer and boolean cannot be matched
+LINE 1: SELECT coalesce(1, true);
+                           ^
+-- Functions of numbers.
+SELECT abs(-5), abs(-2.5::double precision), greatest(1, 3, NULL, 2), least(1, 3, NULL, 2), greatest(NULL, NULL);
+ abs | abs | greatest | least | greatest 
+-----+-----+----------+-------+----------
+   5 | 2.5 |        3 |     1 | 
+(1 row)
+
+SELECT abs(-2147483648);
+ERROR:  22003: integer out of range

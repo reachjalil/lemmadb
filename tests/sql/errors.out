@@ -1,0 +1,235 @@
+-- What PostgreSQL says when a statement can't be understood, and where it points.
+CREATE TABLE tree (id int PRIMARY KEY, kind text, height int);
+INSERT INTO tree VALUES (1, 'oak', 20);
+-- Syntax.
+SELEC 1;
+ERROR:  42601: syntax error at or near "SELEC"
+LINE 1: SELEC 1;
+        ^
+SELECT 1 +;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT 1 +;
+                  ^
+SELECT (1;
+SELECT 1);
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT (1;
+                 ^
+SELECT FROM WHERE;
+ERROR:  42601: syntax error at or near "WHERE"
+LINE 1: SELECT FROM WHERE;
+                    ^
+SELECT 1 AS select;
+ select 
+--------
+      1
+(1 row)
+
+INSERT INTO tree (1, 2);
+ERROR:  42601: syntax error at or near "1"
+LINE 1: INSERT INTO tree (1, 2);
+                          ^
+CREATE TABLE (a int);
+ERROR:  42601: syntax error at or near "("
+LINE 1: CREATE TABLE (a int);
+                     ^
+UPDATE tree height = 1;
+ERROR:  42601: syntax error at or near "="
+LINE 1: UPDATE tree height = 1;
+                           ^
+SELECT * FROM tree WHERE;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT * FROM tree WHERE;
+                                ^
+SELECT 1 2;
+ERROR:  42601: syntax error at or near "2"
+LINE 1: SELECT 1 2;
+                 ^
+SELECT a FROM tree GROUP;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT a FROM tree GROUP;
+                                ^
+SELECT 1x;
+ERROR:  42601: trailing junk after numeric literal at or near "1x"
+LINE 1: SELECT 1x;
+               ^
+-- The place of an error counts characters, also after letters of several bytes and in a later line.
+SELECT 'äöü', nothing;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT 'äöü', nothing;
+                      ^
+SELECT id,
+  kind,
+  colour
+FROM tree;
+ERROR:  42703: column "colour" does not exist
+LINE 3:   colour
+          ^
+-- Names.
+SELECT colour FROM tree;
+ERROR:  42703: column "colour" does not exist
+LINE 1: SELECT colour FROM tree;
+               ^
+SELECT tree.colour FROM tree;
+ERROR:  42703: column tree.colour does not exist
+LINE 1: SELECT tree.colour FROM tree;
+               ^
+SELECT * FROM forest;
+ERROR:  42P01: relation "forest" does not exist
+LINE 1: SELECT * FROM forest;
+                      ^
+SELECT forest.id FROM tree;
+ERROR:  42P01: missing FROM-clause entry for table "forest"
+LINE 1: SELECT forest.id FROM tree;
+               ^
+SELECT id FROM tree WHERE colour = 'green';
+ERROR:  42703: column "colour" does not exist
+LINE 1: SELECT id FROM tree WHERE colour = 'green';
+                                  ^
+SELECT id FROM tree ORDER BY colour;
+ERROR:  42703: column "colour" does not exist
+LINE 1: SELECT id FROM tree ORDER BY colour;
+                                     ^
+SELECT prune(1);
+ERROR:  42883: function prune(integer) does not exist
+LINE 1: SELECT prune(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT length(1, 2);
+ERROR:  42883: function length(integer, integer) does not exist
+LINE 1: SELECT length(1, 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT length();
+ERROR:  42883: function length() does not exist
+LINE 1: SELECT length();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- Case folds unless there are quotes.
+SELECT ID, "id", Tree.Kind FROM TREE;
+ id | id | kind 
+----+----+------
+  1 |  1 | oak
+(1 row)
+
+SELECT "ID" FROM tree;
+ERROR:  42703: column "ID" does not exist
+LINE 1: SELECT "ID" FROM tree;
+               ^
+SELECT 1 AS Folded, 2 AS "Kept";
+ folded | Kept 
+--------+------
+      1 |    2
+(1 row)
+
+-- Types.
+SELECT kind + 1 FROM tree;
+ERROR:  42883: operator does not exist: text + integer
+LINE 1: SELECT kind + 1 FROM tree;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT kind = 1 FROM tree;
+ERROR:  42883: operator does not exist: text = integer
+LINE 1: SELECT kind = 1 FROM tree;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT height = 'tall' FROM tree;
+ERROR:  22P02: invalid input syntax for type integer: "tall"
+LINE 1: SELECT height = 'tall' FROM tree;
+                        ^
+SELECT id FROM tree WHERE height;
+ERROR:  42804: argument of WHERE must be type boolean, not type integer
+LINE 1: SELECT id FROM tree WHERE height;
+                                  ^
+SELECT id FROM tree WHERE 'yes';
+ id 
+----
+  1
+(1 row)
+
+SELECT NOT height FROM tree;
+ERROR:  42804: argument of NOT must be type boolean, not type integer
+LINE 1: SELECT NOT height FROM tree;
+                   ^
+SELECT height AND true FROM tree;
+ERROR:  42804: argument of AND must be type boolean, not type integer
+LINE 1: SELECT height AND true FROM tree;
+               ^
+SELECT -kind FROM tree;
+ERROR:  42883: operator does not exist: - text
+LINE 1: SELECT -kind FROM tree;
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+SELECT kind::int FROM tree;
+ERROR:  22P02: invalid input syntax for type integer: "oak"
+SELECT true::double precision;
+ERROR:  42846: cannot cast type boolean to double precision
+LINE 1: SELECT true::double precision;
+                   ^
+SELECT '2024-01-01'::date + '2024-01-01'::date;
+ERROR:  42883: operator does not exist: date + date
+LINE 1: SELECT '2024-01-01'::date + '2024-01-01'::date;
+                                  ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT length(5);
+ERROR:  42883: function length(integer) does not exist
+LINE 1: SELECT length(5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT kind || height, height || kind FROM tree;
+ ?column? | ?column? 
+----------+----------
+ oak20    | 20oak
+(1 row)
+
+SELECT height || height FROM tree;
+ERROR:  42883: operator does not exist: integer || integer
+LINE 1: SELECT height || height FROM tree;
+                      ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT CASE WHEN 1 THEN 2 END;
+ERROR:  42804: argument of CASE/WHEN must be type boolean, not type integer
+LINE 1: SELECT CASE WHEN 1 THEN 2 END;
+                         ^
+SELECT kind IN (1, 2) FROM tree;
+ERROR:  42883: operator does not exist: text = integer
+LINE 1: SELECT kind IN (1, 2) FROM tree;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT height BETWEEN 1 AND 'high' FROM tree;
+ERROR:  22P02: invalid input syntax for type integer: "high"
+LINE 1: SELECT height BETWEEN 1 AND 'high' FROM tree;
+                                    ^
+-- The first error of a statement is the only one, and nothing of the statement stays.
+INSERT INTO tree VALUES (2, 'elm', 10), (3, 'ash', 10 / 0), (1, 'oak', 10);
+ERROR:  22012: division by zero
+SELECT id, height / (height - 20) FROM tree;
+ERROR:  22012: division by zero
+SELECT count(*) FROM tree;
+ count 
+-------
+     1
+(1 row)
+
+-- What came before the error in the same message was already answered.
+SELECT 1 AS before \; SELECT 1 / 0 \; SELECT 2 AS after;
+ before 
+--------
+      1
+(1 row)
+
+ERROR:  22012: division by zero
+-- An empty statement is none at all.
+;
+SELECT 1;;
+ ?column? 
+----------
+        1
+(1 row)
+
+/* A comment /* in a comment */ goes on. */ SELECT 2; -- and this one ends with the line
+ ?column? 
+----------
+        2
+(1 row)
+

@@ -1,0 +1,183 @@
+-- NOT NULL, CHECK, UNIQUE and PRIMARY KEY, and the names they get.
+CREATE TABLE person (
+  id int PRIMARY KEY,
+  email text UNIQUE,
+  age int CHECK (age >= 0),
+  height int NOT NULL,
+  shoe int CONSTRAINT "small feet" CHECK (shoe < 50),
+  CHECK (age < height OR height = 0),
+  UNIQUE (age, shoe)
+);
+INSERT INTO person VALUES (1, 'a@example.com', 30, 170, 40);
+INSERT INTO person VALUES (1, 'b@example.com', 31, 170, 40);
+ERROR:  23505: duplicate key value violates unique constraint "person_pkey"
+DETAIL:  Key (id)=(1) already exists.
+INSERT INTO person VALUES (2, 'a@example.com', 31, 170, 40);
+ERROR:  23505: duplicate key value violates unique constraint "person_email_key"
+DETAIL:  Key (email)=(a@example.com) already exists.
+INSERT INTO person VALUES (2, 'b@example.com', -1, 170, 40);
+ERROR:  23514: new row for relation "person" violates check constraint "person_age_check"
+DETAIL:  Failing row contains (2, b@example.com, -1, 170, 40).
+INSERT INTO person VALUES (2, 'b@example.com', 31, NULL, 40);
+ERROR:  23502: null value in column "height" of relation "person" violates not-null constraint
+DETAIL:  Failing row contains (2, b@example.com, 31, null, 40).
+INSERT INTO person VALUES (2, 'b@example.com', 31, 170, 60);
+ERROR:  23514: new row for relation "person" violates check constraint "small feet"
+DETAIL:  Failing row contains (2, b@example.com, 31, 170, 60).
+INSERT INTO person VALUES (2, 'b@example.com', 31, 20, 40);
+ERROR:  23514: new row for relation "person" violates check constraint "person_check"
+DETAIL:  Failing row contains (2, b@example.com, 31, 20, 40).
+INSERT INTO person VALUES (2, 'b@example.com', 30, 170, 40);
+ERROR:  23505: duplicate key value violates unique constraint "person_age_shoe_key"
+DETAIL:  Key (age, shoe)=(30, 40) already exists.
+INSERT INTO person (email, height) VALUES ('b@example.com', 170);
+ERROR:  23502: null value in column "id" of relation "person" violates not-null constraint
+DETAIL:  Failing row contains (null, b@example.com, null, 170, null).
+-- A check that is unknown is met, and a unique key with a NULL in it equals no other.
+INSERT INTO person VALUES (2, NULL, NULL, 170, NULL), (3, NULL, NULL, 170, NULL);
+INSERT INTO person VALUES (4, 'd@example.com', 30, 170, NULL), (5, 'e@example.com', 30, 170, NULL);
+SELECT * FROM person ORDER BY id;
+ id |     email     | age | height | shoe 
+----+---------------+-----+--------+------
+  1 | a@example.com |  30 |    170 |   40
+  2 |               |     |    170 |     
+  3 |               |     |    170 |     
+  4 | d@example.com |  30 |    170 |     
+  5 | e@example.com |  30 |    170 |     
+(5 rows)
+
+-- With several faults in one row, NOT NULL comes first, then the checks by name, then the keys.
+INSERT INTO person VALUES (1, 'a@example.com', -1, NULL, 60);
+ERROR:  23502: null value in column "height" of relation "person" violates not-null constraint
+DETAIL:  Failing row contains (1, a@example.com, -1, null, 60).
+INSERT INTO person VALUES (1, 'a@example.com', -1, 170, 60);
+ERROR:  23514: new row for relation "person" violates check constraint "person_age_check"
+DETAIL:  Failing row contains (1, a@example.com, -1, 170, 60).
+INSERT INTO person VALUES (1, 'a@example.com', 30, 170, 40);
+ERROR:  23505: duplicate key value violates unique constraint "person_pkey"
+DETAIL:  Key (id)=(1) already exists.
+CREATE TABLE late (a int UNIQUE, b int PRIMARY KEY);
+INSERT INTO late VALUES (1, 1);
+INSERT INTO late VALUES (1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "late_pkey"
+DETAIL:  Key (b)=(1) already exists.
+-- Two rows of one statement can break a key as well.
+INSERT INTO late VALUES (2, 2), (3, 3), (4, 2);
+ERROR:  23505: duplicate key value violates unique constraint "late_pkey"
+DETAIL:  Key (b)=(2) already exists.
+SELECT * FROM late;
+ a | b 
+---+---
+ 1 | 1
+(1 row)
+
+-- A key of several columns.
+CREATE TABLE visit (person int, day int, what text, PRIMARY KEY (person, day));
+INSERT INTO visit VALUES (1, 1, 'x'), (1, 2, 'x'), (2, 1, 'x');
+INSERT INTO visit VALUES (1, 2, 'y');
+ERROR:  23505: duplicate key value violates unique constraint "visit_pkey"
+DETAIL:  Key (person, day)=(1, 2) already exists.
+INSERT INTO visit VALUES (1, NULL, 'y');
+ERROR:  23502: null value in column "day" of relation "visit" violates not-null constraint
+DETAIL:  Failing row contains (1, null, y).
+UPDATE visit SET day = 1 WHERE person = 1 AND day = 2;
+ERROR:  23505: duplicate key value violates unique constraint "visit_pkey"
+DETAIL:  Key (person, day)=(1, 1) already exists.
+-- A unique index is a constraint too, once the rows that are there allow it.
+CREATE TABLE plate (code text);
+INSERT INTO plate VALUES ('a'), ('b'), ('a');
+CREATE UNIQUE INDEX plate_code ON plate (code);
+ERROR:  23505: could not create unique index "plate_code"
+DETAIL:  Key (code)=(a) is duplicated.
+DELETE FROM plate WHERE code = 'a';
+CREATE UNIQUE INDEX plate_code ON plate (code);
+INSERT INTO plate VALUES ('b');
+ERROR:  23505: duplicate key value violates unique constraint "plate_code"
+DETAIL:  Key (code)=(b) already exists.
+DROP INDEX plate_code;
+INSERT INTO plate VALUES ('b');
+SELECT count(*) FROM plate;
+ count 
+-------
+     2
+(1 row)
+
+-- The index of a constraint stays as long as the constraint does.
+DROP INDEX late_pkey;
+ERROR:  2BP01: cannot drop index late_pkey because constraint late_pkey on table late requires it
+HINT:  You can drop constraint late_pkey on table late instead.
+-- Definitions that make no sense.
+CREATE TABLE twice (a int, a int);
+ERROR:  42701: column "a" specified more than once
+CREATE TABLE twice (a int PRIMARY KEY, b int PRIMARY KEY);
+ERROR:  42P16: multiple primary keys for table "twice" are not allowed
+LINE 1: CREATE TABLE twice (a int PRIMARY KEY, b int PRIMARY KEY);
+                                                     ^
+CREATE TABLE twice (a int, UNIQUE (b));
+ERROR:  42703: column "b" named in key does not exist
+LINE 1: CREATE TABLE twice (a int, UNIQUE (b));
+                                   ^
+CREATE TABLE twice (a int, UNIQUE (a, a));
+ERROR:  42701: column "a" appears twice in unique constraint
+LINE 1: CREATE TABLE twice (a int, UNIQUE (a, a));
+                                   ^
+CREATE TABLE twice (a int CHECK (a));
+ERROR:  42804: argument of CHECK must be type boolean, not type integer
+LINE 1: CREATE TABLE twice (a int CHECK (a));
+                                         ^
+CREATE TABLE twice (a int CHECK (b > 0));
+ERROR:  42703: column "b" does not exist
+LINE 1: CREATE TABLE twice (a int CHECK (b > 0));
+                                         ^
+CREATE TABLE twice (a int CHECK (count(*) > 0));
+ERROR:  42803: aggregate functions are not allowed in check constraints
+LINE 1: CREATE TABLE twice (a int CHECK (count(*) > 0));
+                                         ^
+CREATE TABLE twice (a int DEFAULT 'x');
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: CREATE TABLE twice (a int DEFAULT 'x');
+                                          ^
+CREATE TABLE twice (a int DEFAULT 'x'::text);
+ERROR:  42804: column "a" is of type integer but default expression is of type text
+HINT:  You will need to rewrite or cast the expression.
+CREATE TABLE twice (a int, b int DEFAULT a);
+ERROR:  0A000: cannot use column reference in DEFAULT expression
+LINE 1: CREATE TABLE twice (a int, b int DEFAULT a);
+                                                 ^
+-- Names that are taken, and names that aren't there.
+CREATE TABLE late (a int);
+ERROR:  42P07: relation "late" already exists
+CREATE TABLE IF NOT EXISTS late (a int);
+NOTICE:  42P07: relation "late" already exists, skipping
+CREATE INDEX late ON plate (code);
+ERROR:  42P07: relation "late" already exists
+CREATE INDEX plate_code ON plate (code);
+CREATE INDEX plate_code ON late (a);
+ERROR:  42P07: relation "plate_code" already exists
+CREATE INDEX IF NOT EXISTS plate_code ON plate (code);
+NOTICE:  42P07: relation "plate_code" already exists, skipping
+CREATE INDEX ON plate (colour);
+ERROR:  42703: column "colour" does not exist
+CREATE INDEX ON saucer (code);
+ERROR:  42P01: relation "saucer" does not exist
+DROP INDEX saucer;
+ERROR:  42704: index "saucer" does not exist
+DROP INDEX IF EXISTS saucer;
+NOTICE:  00000: index "saucer" does not exist, skipping
+DROP INDEX late;
+ERROR:  42809: "late" is not an index
+HINT:  Use DROP TABLE to remove a table.
+DROP TABLE late, saucer;
+ERROR:  42P01: table "saucer" does not exist
+SELECT count(*) FROM late;
+ count 
+-------
+     1
+(1 row)
+
+DROP TABLE IF EXISTS late, saucer;
+NOTICE:  00000: table "saucer" does not exist, skipping
+SELECT count(*) FROM late;
+ERROR:  42P01: relation "late" does not exist
+LINE 1: SELECT count(*) FROM late;
+                             ^

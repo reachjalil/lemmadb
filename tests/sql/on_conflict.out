@@ -1,0 +1,136 @@
+-- INSERT .. ON CONFLICT: what happens to a row whose key is taken.
+CREATE TABLE stock (sku text PRIMARY KEY, amount int NOT NULL DEFAULT 0, shelf int UNIQUE, CHECK (amount >= 0));
+INSERT INTO stock VALUES ('nut', 10, 1), ('bolt', 20, 2);
+-- DO NOTHING leaves the row out, and RETURNING gives only the rows that went in.
+INSERT INTO stock VALUES ('nut', 99, 9), ('gear', 30, 3) ON CONFLICT DO NOTHING RETURNING sku;
+ sku  
+------
+ gear
+(1 row)
+
+INSERT INTO stock VALUES ('cog', 5, 1) ON CONFLICT DO NOTHING;
+INSERT INTO stock VALUES ('cog', 5, 4), ('cog', 6, 5) ON CONFLICT (sku) DO NOTHING RETURNING *;
+ sku | amount | shelf 
+-----+--------+-------
+ cog |      5 |     4
+(1 row)
+
+SELECT * FROM stock ORDER BY sku;
+ sku  | amount | shelf 
+------+--------+-------
+ bolt |     20 |     2
+ cog  |      5 |     4
+ gear |     30 |     3
+ nut  |     10 |     1
+(4 rows)
+
+-- Only a conflict with the named key counts. Another one is still an error.
+INSERT INTO stock VALUES ('washer', 5, 1) ON CONFLICT (sku) DO NOTHING;
+ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
+DETAIL:  Key (shelf)=(1) already exists.
+INSERT INTO stock VALUES ('washer', 5, 1) ON CONFLICT (sku) DO UPDATE SET amount = 0;
+ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
+DETAIL:  Key (shelf)=(1) already exists.
+-- DO UPDATE changes the row that is there. EXCLUDED is the row that didn't go in.
+INSERT INTO stock VALUES ('nut', 5, 100) ON CONFLICT (sku)
+  DO UPDATE SET amount = stock.amount + excluded.amount RETURNING *;
+ sku | amount | shelf 
+-----+--------+-------
+ nut |     15 |     1
+(1 row)
+
+INSERT INTO stock VALUES ('pin', 1, 6), ('bolt', 1, 7) ON CONFLICT (sku)
+  DO UPDATE SET amount = stock.amount + excluded.amount RETURNING stock.sku, amount;
+ sku  | amount 
+------+--------
+ pin  |      1
+ bolt |     21
+(2 rows)
+
+INSERT INTO stock (sku) VALUES ('nut') ON CONFLICT (sku)
+  DO UPDATE SET amount = excluded.amount, shelf = DEFAULT RETURNING *;
+ sku | amount | shelf 
+-----+--------+-------
+ nut |      0 |      
+(1 row)
+
+-- With a condition that isn't true the row stays as it is, and RETURNING doesn't give it.
+INSERT INTO stock VALUES ('bolt', 500, 8) ON CONFLICT (sku)
+  DO UPDATE SET amount = excluded.amount WHERE stock.amount > excluded.amount RETURNING sku, amount;
+ sku | amount 
+-----+--------
+(0 rows)
+
+SELECT * FROM stock ORDER BY sku;
+ sku  | amount | shelf 
+------+--------+-------
+ bolt |     21 |     2
+ cog  |      5 |     4
+ gear |     30 |     3
+ nut  |      0 |      
+ pin  |      1 |     6
+(5 rows)
+
+-- One statement may not change a row twice, since the order of its rows would decide.
+INSERT INTO stock VALUES ('screw', 1, 10), ('screw', 2, 11) ON CONFLICT (sku) DO UPDATE SET amount = excluded.amount;
+ERROR:  21000: ON CONFLICT DO UPDATE command cannot affect row a second time
+HINT:  Ensure that no rows proposed for insertion within the same command have duplicate constrained values.
+SELECT count(*) FROM stock WHERE sku = 'screw';
+ count 
+-------
+     0
+(1 row)
+
+-- The changed row is checked like any other.
+INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET amount = -1;
+ERROR:  23514: new row for relation "stock" violates check constraint "stock_amount_check"
+DETAIL:  Failing row contains (bolt, -1, 2).
+INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET amount = NULL;
+ERROR:  23502: null value in column "amount" of relation "stock" violates not-null constraint
+DETAIL:  Failing row contains (bolt, null, 2).
+INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET shelf = 3;
+ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
+DETAIL:  Key (shelf)=(3) already exists.
+-- So is the new one, before anyone looks for a conflict.
+INSERT INTO stock VALUES ('bolt', -1) ON CONFLICT (sku) DO NOTHING;
+ERROR:  23514: new row for relation "stock" violates check constraint "stock_amount_check"
+DETAIL:  Failing row contains (bolt, -1, null).
+INSERT INTO stock VALUES ('bolt', NULL) ON CONFLICT (sku) DO NOTHING;
+ERROR:  23502: null value in column "amount" of relation "stock" violates not-null constraint
+DETAIL:  Failing row contains (bolt, null, null).
+-- A NULL conflicts with nothing.
+INSERT INTO stock VALUES ('oil', 1, NULL), ('wax', 1, NULL) ON CONFLICT (shelf) DO NOTHING RETURNING sku;
+ sku 
+-----
+ oil
+ wax
+(2 rows)
+
+-- A key of several columns, named in any order.
+CREATE TABLE score (player int, game int, points int, PRIMARY KEY (player, game));
+INSERT INTO score VALUES (1, 1, 10);
+INSERT INTO score VALUES (1, 1, 5), (1, 2, 5) ON CONFLICT (game, player)
+  DO UPDATE SET points = score.points + excluded.points;
+SELECT * FROM score ORDER BY player, game;
+ player | game | points 
+--------+------+--------
+      1 |    1 |     15
+      1 |    2 |      5
+(2 rows)
+
+-- What can't be meant.
+INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (player) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (nothing) DO NOTHING;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (nothing) DO ...
+                                                       ^
+INSERT INTO score VALUES (1, 1, 1) ON CONFLICT DO UPDATE SET points = 1;
+ERROR:  42601: ON CONFLICT DO UPDATE requires inference specification or constraint name
+LINE 1: INSERT INTO score VALUES (1, 1, 1) ON CONFLICT DO UPDATE SET...
+                                           ^
+HINT:  For example, ON CONFLICT (column_name).
+INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (player, game) DO UPDATE SET points = points + 1;
+ERROR:  42702: column reference "points" is ambiguous
+LINE 1: ...ON CONFLICT (player, game) DO UPDATE SET points = points + 1...
+                                                             ^

@@ -1,0 +1,213 @@
+-- Aggregates, GROUP BY, HAVING and DISTINCT.
+CREATE TABLE sale (id int PRIMARY KEY, shop text, item text, amount int, weight double precision);
+INSERT INTO sale VALUES
+  (1, 'north', 'nut', 5, 0.5), (2, 'north', 'bolt', 3, 1.5), (3, 'south', 'nut', 2, 0.25), (4, 'south', 'nut', NULL, NULL),
+  (5, NULL, 'gear', 7, 10), (6, NULL, 'nut', 1, NULL), (7, 'east', 'gear', NULL, NULL);
+SELECT count(*), count(amount), count(shop), sum(amount), min(amount), max(amount) FROM sale;
+ count | count | count | sum | min | max 
+-------+-------+-------+-----+-----+-----
+     7 |     5 |     5 |  18 |   1 |   7
+(1 row)
+
+SELECT min(shop), max(item), sum(weight), avg(weight), min(weight) FROM sale;
+ min  | max |  sum  |  avg   | min  
+------+-----+-------+--------+------
+ east | nut | 12.25 | 3.0625 | 0.25
+(1 row)
+
+-- Over no rows, count is 0 and the others are NULL. With GROUP BY there is no group, and so no row.
+SELECT count(*), count(amount), sum(amount), min(shop), avg(weight) FROM sale WHERE id > 100;
+ count | count | sum | min | avg 
+-------+-------+-----+-----+-----
+     0 |     0 |     |     |    
+(1 row)
+
+SELECT shop, count(*) FROM sale WHERE id > 100 GROUP BY shop;
+ shop | count 
+------+-------
+(0 rows)
+
+SELECT count(*), sum(amount) FROM sale WHERE shop = 'east';
+ count | sum 
+-------+-----
+     1 |    
+(1 row)
+
+-- One row for each group. The NULLs are a group too.
+SELECT shop, count(*), count(amount), sum(amount) FROM sale GROUP BY shop ORDER BY shop;
+ shop  | count | count | sum 
+-------+-------+-------+-----
+ east  |     1 |     0 |    
+ north |     2 |     2 |   8
+ south |     2 |     1 |   2
+       |     2 |     2 |   8
+(4 rows)
+
+SELECT shop, item, sum(amount) FROM sale GROUP BY shop, item ORDER BY shop, item;
+ shop  | item | sum 
+-------+------+-----
+ east  | gear |    
+ north | bolt |   3
+ north | nut  |   5
+ south | nut  |   2
+       | gear |   7
+       | nut  |   1
+(6 rows)
+
+SELECT item, sum(amount) * 2 + 1 AS more, max(amount) - min(amount) AS span FROM sale GROUP BY item ORDER BY more;
+ item | more | span 
+------+------+------
+ bolt |    7 |    0
+ gear |   15 |    0
+ nut  |   17 |    4
+(3 rows)
+
+-- Groups by an expression, by the place in the select list, and by the name there.
+SELECT amount > 2 AS many, count(*) FROM sale GROUP BY amount > 2 ORDER BY many;
+ many | count 
+------+-------
+ f    |     2
+ t    |     3
+      |     2
+(3 rows)
+
+SELECT upper(shop), count(*) FROM sale GROUP BY 1 ORDER BY 1;
+ upper | count 
+-------+-------
+ EAST  |     1
+ NORTH |     2
+ SOUTH |     2
+       |     2
+(4 rows)
+
+SELECT length(item) AS size, count(*) FROM sale GROUP BY size ORDER BY size;
+ size | count 
+------+-------
+    3 |     4
+    4 |     3
+(2 rows)
+
+SELECT count(*) FROM sale GROUP BY shop ORDER BY count(*) DESC, shop;
+ count 
+-------
+     2
+     2
+     2
+     1
+(4 rows)
+
+-- HAVING keeps groups as WHERE keeps rows.
+SELECT shop, sum(amount) FROM sale GROUP BY shop HAVING sum(amount) > 2 ORDER BY shop;
+ shop  | sum 
+-------+-----
+ north |   8
+       |   8
+(2 rows)
+
+SELECT shop FROM sale GROUP BY shop HAVING count(amount) = 0;
+ shop 
+------
+ east
+(1 row)
+
+SELECT count(*) FROM sale HAVING count(*) > 100;
+ count 
+-------
+(0 rows)
+
+SELECT 1 AS one FROM sale HAVING count(*) > 1;
+ one 
+-----
+   1
+(1 row)
+
+-- DISTINCT inside an aggregate, and for whole rows.
+SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sale;
+ count | count | sum 
+-------+-------+-----
+     3 |     3 |  18
+(1 row)
+
+SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
+ shop  | count 
+-------+-------
+ east  |     1
+ north |     2
+ south |     1
+       |     2
+(4 rows)
+
+SELECT DISTINCT shop FROM sale ORDER BY shop;
+ shop  
+-------
+ east
+ north
+ south
+ 
+(4 rows)
+
+SELECT DISTINCT shop, item FROM sale WHERE item = 'nut' ORDER BY shop, item;
+ shop  | item 
+-------+------
+ north | nut
+ south | nut
+       | nut
+(3 rows)
+
+-- A sum of integers has room for more than an integer.
+CREATE TABLE much (n int);
+INSERT INTO much VALUES (2147483647), (2147483647), (2);
+SELECT sum(n), max(n) FROM much;
+    sum     |    max     
+------------+------------
+ 4294967296 | 2147483647
+(1 row)
+
+-- Groups over a join.
+CREATE TABLE shop (name text, city text);
+INSERT INTO shop VALUES ('north', 'Oslo'), ('south', 'Rome'), ('west', 'Cork');
+SELECT s.city, count(x.id), sum(x.amount) FROM shop s LEFT JOIN sale x ON x.shop = s.name GROUP BY s.city ORDER BY s.city;
+ city | count | sum 
+------+-------+-----
+ Cork |     0 |    
+ Oslo |     2 |   8
+ Rome |     2 |   2
+(3 rows)
+
+-- A column has to be in GROUP BY or inside an aggregate. A primary key in GROUP BY stands for its whole row.
+SELECT shop, amount FROM sale GROUP BY shop;
+ERROR:  42803: column "sale.amount" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT shop, amount FROM sale GROUP BY shop;
+                     ^
+SELECT shop, count(*) FROM sale;
+ERROR:  42803: column "sale.shop" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT shop, count(*) FROM sale;
+               ^
+SELECT id, shop FROM sale GROUP BY id ORDER BY id LIMIT 2;
+ id | shop  
+----+-------
+  1 | north
+  2 | north
+(2 rows)
+
+SELECT shop FROM sale WHERE count(*) > 1;
+ERROR:  42803: aggregate functions are not allowed in WHERE
+LINE 1: SELECT shop FROM sale WHERE count(*) > 1;
+                                    ^
+SELECT sum(count(*)) FROM sale;
+ERROR:  42803: aggregate function calls cannot be nested
+LINE 1: SELECT sum(count(*)) FROM sale;
+                   ^
+SELECT sum(shop) FROM sale;
+ERROR:  42883: function sum(text) does not exist
+LINE 1: SELECT sum(shop) FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT shop FROM sale GROUP BY count(*);
+ERROR:  42803: aggregate functions are not allowed in GROUP BY
+LINE 1: SELECT shop FROM sale GROUP BY count(*);
+                                       ^
+SELECT count(*) FROM sale GROUP BY 2;
+ERROR:  42P10: GROUP BY position 2 is not in select list
+LINE 1: SELECT count(*) FROM sale GROUP BY 2;
+                                           ^
