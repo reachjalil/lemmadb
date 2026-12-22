@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
-import names from '../data/parts.json';
+import names from '../data/parts.json' with { type: 'json' };
 import { old } from './results.ts';
 
 const root = join(process.cwd(), '..');
