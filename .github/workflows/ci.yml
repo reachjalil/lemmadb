@@ -97,8 +97,7 @@ jobs:
       - run: npm ci
       - run: npm run build
 
-  # A minute on a Mac costs ten on Linux. So this is only for main, and only if the same passed on Linux. By then a
-  # newer push has often cancelled it.
+  # A minute on a Mac costs ten on Linux. So this is only for main, and only if the same passed on Linux.
   mac:
     if: github.event_name != 'pull_request'
     needs: [check, program]
