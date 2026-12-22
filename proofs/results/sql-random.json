@@ -2,8 +2,8 @@
   "check": "sql-random",
   "asks": "Do random statements get PostgreSQL's answers, with crashes and with several sessions at once?",
   "command": "python3 tests/random_sql.py --seed 1 --rounds 400 --seconds 3600",
-  "commit": "134b9b671140e7aefbbb3445501be0bb2b137b2d",
-  "date": "2026-12-22T21:23:13Z",
+  "commit": "a0acf671b9db9d55f4b7e61b8aba9a946e487824",
+  "date": "2026-12-22T22:17:03Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "rustc": "1.94.1",
@@ -11,15 +11,15 @@
     "python": "3.15.2"
   },
   "counts": {
-    "answers": 14587,
+    "answers": 13634,
     "errors": 2329,
-    "waits": 858,
+    "waits": 161,
     "crashes": 90
   },
-  "seconds": 483.1,
+  "seconds": 272.5,
   "outcome": "passed",
   "reads": {
     "files": 46,
-    "sha256": "d59386d997e24ba385ae988a11b1934ca3109a9f019a9da4bc13736755e7385c"
+    "sha256": "3c056149b70ee3ed4987352b08945e47468bde41c5540ab5b26d6095d48c5e4d"
   }
 }
