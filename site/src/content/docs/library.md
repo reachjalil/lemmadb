@@ -102,7 +102,7 @@ Some("Bo'; DROP TABLE account") has Some("7")
 Some("Ada") has Some("100")
 ```
 
-`execute` starts a transaction if none is open, and `sync` commits it. Until `sync` has returned, what `execute` did isn't safe.
+`execute` starts a transaction if none is open, and `sync` commits it. Until `sync` has returned, what `execute` did isn't safe. For a single statement, `execute_and_sync` does both, and waits for the disk only once.
 
 `prepare` settles the types. They are in `insert.params`, and `insert.columns` has the names and types of the columns that will come back. A `Value` is how the engine keeps something: `Null`, `Flag`, `Int` or `Text`. [Architecture](/docs/architecture#how-sqls-types-are-kept) has the table of what each type is kept as, and `Type::parse` and `Type::print` go from PostgreSQL's text to a value and back.
 

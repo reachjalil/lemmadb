@@ -974,6 +974,13 @@ fn prepared_statements_are_one_transaction_until_the_next_sync() {
     me.fail();
     me.sync().unwrap();
     assert_eq!(rows(&mut other, BALANCES), "90\n110");
+    me.execute(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
+    me.execute_and_sync(&pay, &[Value::Int(10), Value::Int(2)]).unwrap();
+    assert_eq!(rows(&mut other, BALANCES), "80\n120");
+    run(&mut me, "BEGIN");
+    me.execute_and_sync(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
+    assert_eq!((me.status(), run(&mut me, "ROLLBACK")), (Status::Open, "ROLLBACK".to_string()));
+    assert_eq!(rows(&mut other, BALANCES), "80\n120");
     let all = me.prepare("SELECT * FROM account", &[]).unwrap();
     run(&mut me, "DROP TABLE account; CREATE TABLE account (id text)");
     assert!(me.execute(&all, &[]).is_err_and(|error| error.message == "cached plan must not change result type"));

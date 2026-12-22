@@ -5,8 +5,11 @@
 //! to check that they expect the right thing: `POSTGRES=.. cargo test --test wire -- --skip lemmadb`.
 
 use lemmadb::Database;
-use std::io::{Read, Write};
+use lemmadb::log::Log;
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -18,9 +21,13 @@ fn server() -> SocketAddr {
     if let Ok(address) = env::var("POSTGRES") {
         return address.parse().unwrap();
     }
+    serve(Database::memory())
+}
+
+fn serve(db: Database) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    thread::spawn(move || lemmadb::wire::serve(&Database::memory(), listener));
+    thread::spawn(move || lemmadb::wire::serve(&db, listener));
     address
 }
 
@@ -576,6 +583,43 @@ fn a_statement_runs_with_parameters() {
             "Z I"
         ]
     );
+}
+
+/// A log that only counts how often it is flushed
+struct Counting(Arc<AtomicUsize>);
+
+impl Log for Counting {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+
+    fn cut(&mut self, _good: u64, _rest: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn append(&mut self, _bytes: &[u8]) -> io::Result<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn replace(&mut self, _bytes: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The number of a `serial` is stored by itself, since a rollback doesn't take it back. The row shares that flush.
+#[test]
+fn lemmadb_stores_a_number_and_its_row_with_one_flush() {
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let mut client = Client::connect(serve(Database::on(Counting(flushes.clone())).unwrap()));
+    client.query("CREATE TABLE t (id serial, s text)");
+    client.ask(&[parse("insert", "INSERT INTO t (s) VALUES ($1)", &[]), sync()]);
+    let before = flushes.load(Ordering::SeqCst);
+    let insert = [bind("", "insert", &[], &[Some(b"x")], &[]), execute("", 0), sync()];
+    for _ in 0..3 {
+        assert_eq!(client.ask(&insert), ["2", "C INSERT 0 1", "Z I"]);
+    }
+    assert_eq!(flushes.load(Ordering::SeqCst) - before, 3);
 }
 
 #[test]

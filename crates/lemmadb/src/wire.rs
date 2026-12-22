@@ -660,7 +660,11 @@ impl<'a> Session<'a> {
             return Ok(());
         };
         if portal.rest.is_none() {
-            let answer = self.sql.execute(prepared, &portal.params);
+            // Drivers send the Sync along. If it is here already, its commit shares a flush with the statement.
+            let answer = match self.client.input.buffer().first() {
+                Some(b'S') => self.sql.execute_and_sync(prepared, &portal.params),
+                _ => self.sql.execute(prepared, &portal.params),
+            };
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);
             portal.rest = Some((answer.tag, answer.rows.into_iter()));

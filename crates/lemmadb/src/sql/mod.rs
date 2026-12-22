@@ -213,11 +213,20 @@ impl Connection {
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
     pub fn execute(&mut self, prepared: &Prepared, params: &[Value]) -> Result<Answer, Error> {
+        self.call(prepared, params, false)
+    }
+
+    /// Does what `execute` and then `sync` do, and waits for one flush where those two can wait for two.
+    pub fn execute_and_sync(&mut self, prepared: &Prepared, params: &[Value]) -> Result<Answer, Error> {
+        self.call(prepared, params, true)
+    }
+
+    fn call(&mut self, prepared: &Prepared, params: &[Value], is_last: bool) -> Result<Answer, Error> {
         self.limits.forget();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
-            let call = Call { params: types, values: params, columns, is_alone, is_last: false };
+            let call = Call { params: types, values: params, columns, is_alone, is_last };
             self.step(&prepared.statement, call)
         });
         result.inspect_err(|_| self.fail())
