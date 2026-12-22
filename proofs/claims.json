@@ -435,13 +435,24 @@
       "id": "crash",
       "area": "recovery",
       "label": "proved-design",
-      "says": "A crash while a commit is being written leaves all of that commit or none of it.",
-      "means": "If the log ends after any first part of the commit's bytes, this needs no checksum. In a file zeros can follow that part, as room for later commits, and a power cut can leave the bytes in another order. What is there then changes nothing, unless it looks like a whole record. The checksum has to show that it isn't one, and it can fit by chance.",
+      "says": "A log that ends inside a commit gives back everything that was committed before it, and nothing of it.",
+      "means": "After any first part of the commit's bytes, with nothing behind them, and this needs no checksum. With all of its bytes there, the commit is there too, as a whole.",
       "theorems": [
-        {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
-        {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+        {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
       "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "behind",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "Bytes behind the log change nothing, unless they begin with what looks like a whole record.",
+      "means": "Zeros never do, and LemmaDB keeps them there as room for later commits. So a crash in the middle of a commit leaves a part of it among zeros, and a power cut can leave its bytes in another order. Then the checksum has to show that this isn't a whole record, and it can fit by chance.",
+      "theorems": [
+        {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "zeros_behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+      ],
+      "tests": ["host", "faults", "crates/lemmadb/src/store.rs"]
     },
     {
       "id": "cut",
