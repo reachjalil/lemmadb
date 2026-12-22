@@ -237,7 +237,7 @@
     {
       "name": "torn",
       "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt",
-      "line": 222,
+      "line": 228,
       "statement": "pub torn : (count : ℕ) (ps : List (List ℕ)) → Fits ps\n    → recover (take count (frames 1 ps)) ≡ (inside count ps, length (frames 1 (inside count ps)))",
       "comment": "",
       "under": []
@@ -269,7 +269,7 @@
     {
       "name": "damaged_byte",
       "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt",
-      "line": 420,
+      "line": 426,
       "statement": "pub damaged_byte : (ps : List (List ℕ)) (x y : ℕ) (front back more : List ℕ) → Fits ps\n    → x < 256 → y < 256 → x ≢ y → length (front ++ x ∷ back) ≤ MAX_PAYLOAD\n    → recover (frames 1 ps ++ (header (suc (length ps)) (front ++ x ∷ back) ++ ((front ++ y ∷ back) ++ more)))\n      ≡ (ps, length (frames 1 ps))",
       "comment": "",
       "under": []
@@ -277,7 +277,7 @@
     {
       "name": "changed_header",
       "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt",
-      "line": 352,
+      "line": 358,
       "statement": "pub changed_header : (lsn : ℕ) (start payload more : List ℕ) → length payload ≤ MAX_PAYLOAD\n    → length start ≡ HEADER → length_field start ≡ length payload → start ≢ header lsn payload\n    → Ends lsn (start ++ (payload ++ more))",
       "comment": "In the header even many changed bytes are seen, if the length is the same.",
       "under": []
@@ -558,17 +558,37 @@
       ]
     },
     {
+      "name": "zeros_behind",
+      "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
+      "line": 68,
+      "statement": "  pub zeros_behind : (n : ℕ) → recover (db.log ++ replicate n 0) ≡ recover db.log",
+      "comment": "Zeros behind the log are room for the next commits, and never one of them.",
+      "under": [
+        "mod _ (db : Db) (reach : Reach db) where"
+      ]
+    },
+    {
       "name": "crash",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 103,
+      "line": 115,
       "statement": "pub crash : (xid : ℕ) (db : Db) → Reach db → Fits xid → (written : List ℕ) → written ≢ []\n    → (commit xid db).0.log ≡ db.log ++ written\n    → ((front back : List ℕ) → written ≡ front ++ back → back ≢ [] → committed (recover (db.log ++ front)).0 ≡ committed db)\n      × (committed (recover (db.log ++ written)).0 ≡ committed (commit xid db).0)",
       "comment": "If COMMIT wrote a frame, a crash before the last byte of it leaves what was committed before, and the whole frame leaves what is committed after.",
       "under": []
     },
     {
+      "name": "behind",
+      "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
+      "line": 61,
+      "statement": "  pub behind : (rest : List ℕ) → Ends (suc db.frames) rest → recover (db.log ++ rest) ≡ recover db.log",
+      "comment": "Whatever stands behind the log, such as part of a commit or damage, changes nothing, unless it begins with a frame whose number and checksum are right.",
+      "under": [
+        "mod _ (db : Db) (reach : Reach db) where"
+      ]
+    },
+    {
       "name": "cut",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 157,
+      "line": 169,
       "statement": "pub cut : (n : ℕ) (db : Db) → Reach db → CutAt n db",
       "comment": "Whatever byte the log ends at, recovery gives what was committed at some time before.",
       "under": []
@@ -576,7 +596,7 @@
     {
       "name": "cut_keeps",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 217,
+      "line": 229,
       "statement": "pub cut_keeps : (db : Db) → Reach db\n    → (payloads : List (List ℕ)) × (db.log ≡ frames 1 payloads)\n      × ((n : ℕ) → (recover (take n db.log)).0.log ≡ frames 1 (inside n payloads))",
       "comment": "",
       "under": []

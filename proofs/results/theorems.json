@@ -2,8 +2,8 @@
   "check": "theorems",
   "asks": "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json",
-  "commit": "c103e7e7a6e44514ce98a7f05030bfa53b2f37a1",
-  "date": "2026-12-22T21:02:29Z",
+  "commit": "43188e72e7c7e1ee84c7cfba60e4428b8fe3afee",
+  "date": "2026-12-22T22:01:52Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
@@ -11,7 +11,7 @@
   },
   "counts": {
     "files": 127,
-    "declarations": 3213,
+    "declarations": 3217,
     "library files": 260,
     "library declarations": 4660,
     "axioms": 0,
@@ -24,15 +24,15 @@
       "lemma_mvcc": 48,
       "lemma_lock": 82,
       "lemma_index": 301,
-      "lemma_wal": 150,
+      "lemma_wal": 151,
       "lemma_exec": 202,
-      "lemma_core": 2203
+      "lemma_core": 2206
     }
   },
-  "seconds": 23.8,
+  "seconds": 27.6,
   "outcome": "passed",
   "reads": {
     "files": 127,
-    "sha256": "3d27e50a1da0230a16dbbe35b0eadc5256980b137fc2475d3584cb6ac8d9eb41"
+    "sha256": "ccb3de40bab8724befaa3f5c0d16522fe4b54c0a210e2d7992202344e1c119e7"
   }
 }

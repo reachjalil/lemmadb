@@ -423,10 +423,11 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Restarting from the whole log gives back every committed row and no other.",
-      "means": "In any state that calls can reach, and the log that recovery keeps is the same; the log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk. A file also has zeros behind the log, as room for later commits; they are no record, so reading stops there.",
+      "means": "In any state that calls can reach, and the log that recovery keeps is the same. A file also has zeros behind the log, as room for later commits, and they change nothing. The log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk.",
       "theorems": [
         {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
-        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "zeros_behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
       "tests": ["host", "faults", "agree", "postgres"]
     },
@@ -435,9 +436,10 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "A crash while a commit is being written leaves all of that commit or none of it.",
-      "means": "For a log that ends after any first part of the commit's bytes. In a file zeros can follow that part, as room for later commits, and a power cut can leave bytes in another order; the theorem covers neither, and there the checksum has to show it.",
+      "means": "If the log ends after any first part of the commit's bytes, this needs no checksum. In a file zeros can follow that part, as room for later commits, and a power cut can leave the bytes in another order. What is there then changes nothing unless it begins with a record that looks right, and of a part of a commit the checksum has to show that it doesn't. It can fit by chance.",
       "theorems": [
-        {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+        {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
       "tests": ["host", "faults", "agree"]
     },
@@ -776,7 +778,7 @@
   ],
   "gaps": [
     "A proof covers only the piece that it names. The theorems are about definitions, and that the code follows them is tested, not proved.",
-    "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can.",
+    "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. Half of a commit has zeros where its other half should be, so after a crash, too, it is the checksum that tells it from a whole one.",
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
