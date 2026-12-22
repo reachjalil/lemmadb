@@ -15,8 +15,15 @@
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
 
+mod float;
+mod time;
+
 use crate::{Error, Value};
+use std::ops::RangeInclusive;
 use std::{fmt, mem, str};
+
+pub use float::{from_float, to_float};
+pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -58,15 +65,15 @@ const TYPES: [(Type, u32, i16, &[&str]); 13] = [
 impl Type {
     /// The type with this name in SQL, in lower case, such as `int`, `int8` or `character varying`.
     pub fn named(name: &str) -> Option<Type> {
-        let entry = TYPES.iter().find(|entry| entry.3.contains(&name))?;
+        let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
         // Nobody may ask for `unknown`. It is only what a literal is until its place settles it.
-        Some(entry.0).filter(|kind| *kind != Type::Unknown)
+        Some(*kind).filter(|kind| *kind != Type::Unknown)
     }
 
     fn entry(self) -> &'static (Type, u32, i16, &'static [&'static str]) {
-        // Without a look at the length of a varchar
-        let same = |other: &Type| mem::discriminant(other) == mem::discriminant(&self);
-        TYPES.iter().find(|entry| same(&entry.0)).expect("every type is in the table")
+        // The length of a varchar makes no difference.
+        let kind = mem::discriminant(&self);
+        TYPES.iter().find(|(other, ..)| mem::discriminant(other) == kind).expect("every type is in the table")
     }
 
     /// The name that PostgreSQL shows in its messages, such as `character varying`.
@@ -80,7 +87,7 @@ impl Type {
     }
 
     pub fn from_oid(oid: u32) -> Option<Type> {
-        TYPES.iter().find(|entry| entry.1 == oid).map(|entry| entry.0)
+        TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
     }
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
@@ -91,12 +98,16 @@ impl Type {
     /// Reads a value from text as PostgreSQL does, or gives its error.
     pub fn parse(self, text: &str) -> Result<Value, Error> {
         check_text(text.as_bytes())?;
-        match self {
-            Type::Bool => parse_bool(text).map(Value::Flag).ok_or_else(|| self.invalid(text)),
-            Type::Int2 | Type::Int4 | Type::Int8 => self.parse_int(text).map(Value::Int),
-            Type::Text | Type::Varchar(_) | Type::Unknown => self.fits(Value::Text(text.into())),
-            _ => todo!(),
-        }
+        let invalid = || self.invalid(text);
+        Ok(match self {
+            Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
+            Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
+            Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
+            Type::Text | Type::Varchar(_) | Type::Unknown => self.fits(Value::Text(text.into()))?,
+            Type::Bytea => Value::Text(parse_bytes(text)?),
+            Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
+            Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text)?),
+        })
     }
 
     /// PostgreSQL's error for a text that isn't one of the type
@@ -137,14 +148,48 @@ impl Type {
         if number < -most || number >= most { Err(too_large()) } else { Ok(number as i64) }
     }
 
+    fn parse_float(self, text: &str) -> Result<f64, Error> {
+        let word = trim(text);
+        let number: f64 = word.parse().map_err(|_| self.invalid(text))?;
+        // Rust makes infinity of what is too large and 0 of what is too small, and PostgreSQL refuses both.
+        let digits = word.split(['e', 'E']).next().unwrap_or(word);
+        let has_digit = |least| digits.bytes().any(|byte| (least..=b'9').contains(&byte));
+        if number.is_infinite() && has_digit(b'0') || number == 0.0 && has_digit(b'1') {
+            return Err(Error::new("22003", format!("\"{word}\" is out of range for type double precision")));
+        }
+        Ok(number)
+    }
+
+    /// The numbers that a value can be kept as, without the infinities
+    fn range(self) -> RangeInclusive<i64> {
+        match self {
+            Type::Int2 => i16::MIN.into()..=i16::MAX.into(),
+            Type::Int4 => i32::MIN.into()..=i32::MAX.into(),
+            Type::Date => time::DATES,
+            Type::Timestamp | Type::Timestamptz => time::MOMENTS,
+            _ => i64::MIN..=i64::MAX,
+        }
+    }
+
+    /// PostgreSQL's error for a number that the type has no room for
+    pub fn out_of_range(self) -> Error {
+        match self {
+            Type::Date => Error::new("22008", "date out of range"),
+            Type::Timestamp | Type::Timestamptz => Error::new("22008", "timestamp out of range"),
+            _ => Error::new("22003", format!("{} out of range", self.name())),
+        }
+    }
+
     /// The text that PostgreSQL shows, or `None` for NULL.
     pub fn print(self, value: &Value) -> Option<String> {
         Some(match (self, value) {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => if *yes { "t" } else { "f" }.to_string(),
-            (Type::Float8 | Type::Date | Type::Timestamp | Type::Timestamptz, _) => todo!(),
+            (Type::Float8, Value::Int(kept)) => float::print(to_float(*kept)),
+            (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number)) => self.print_time(*number),
             (_, Value::Int(number)) => number.to_string(),
-            (Type::Bytea | Type::Uuid, _) => todo!(),
+            (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
+            (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
         })
     }
@@ -154,13 +199,12 @@ impl Type {
         self.fits(match self {
             Type::Bool => Value::Flag(exactly(bytes)? != [0]),
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
-            Type::Int4 => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
-            Type::Int8 => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
-            Type::Text | Type::Varchar(_) | Type::Unknown => {
-                check_text(bytes)?;
-                Value::Text(bytes.to_vec())
-            }
-            _ => todo!(),
+            Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
+            Type::Int8 | Type::Timestamp | Type::Timestamptz => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
+            Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
+            Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
+            Type::Bytea => Value::Text(bytes.to_vec()),
+            Type::Text | Type::Varchar(_) | Type::Unknown => Value::Text(check_text(bytes)?.into()),
         })
     }
 
@@ -171,22 +215,24 @@ impl Type {
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
-            (Type::Int4, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
-            (Type::Int8, Value::Int(number)) => number.to_be_bytes().to_vec(),
-            _ => todo!(),
+            (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
+            (Type::Float8, Value::Int(kept)) => to_float(*kept).to_be_bytes().to_vec(),
+            (_, Value::Int(number)) => number.to_be_bytes().to_vec(),
         })
     }
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
     /// it as it is kept. Spaces past the end of a `varchar(n)` are cut and anything else there is refused.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
-        let out_of_range = |code| Err(Error::new(code, format!("{} out of range", self.name())));
         match (self, &value) {
-            (Type::Int2, Value::Int(number)) if i16::try_from(*number).is_err() => out_of_range("22003"),
-            (Type::Int4, Value::Int(number)) if i32::try_from(*number).is_err() => out_of_range("22003"),
+            (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number))
+                if *number == self.infinity() || *number == !self.infinity() =>
+            {
+                Ok(value)
+            }
+            (_, Value::Int(number)) if !self.range().contains(number) => Err(self.out_of_range()),
             (Type::Varchar(Some(most)), Value::Text(bytes)) => {
-                let end = end_of(bytes, most);
-                if bytes[end..].iter().any(|byte| *byte != b' ') {
+                if bytes[end_of(bytes, most)..].iter().any(|byte| *byte != b' ') {
                     return Err(Error::new("22001", format!("value too long for type {self}")));
                 }
                 Ok(self.cut(value))
@@ -195,7 +241,8 @@ impl Type {
         }
     }
 
-    /// An explicit cast to `varchar(n)` cuts whatever is past the end, where `fits` would refuse it.
+    /// What an explicit cast to `varchar(n)` does: it cuts all that is past the end, where `fits` refuses it. So
+    /// `'abcd'::varchar(3)` is this for the text `abcd`.
     pub fn cut(self, value: Value) -> Value {
         match (self, value) {
             (Type::Varchar(Some(most)), Value::Text(mut bytes)) => {
@@ -261,15 +308,72 @@ fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
     bytes.try_into().map_err(|_| Error::new("22P03", "incorrect binary data format"))
 }
 
-/// A number whose order among integers is the order of the numbers. NaN is the greatest, as in PostgreSQL.
-pub fn from_float(number: f64) -> i64 {
-    let _ = number;
-    todo!()
+/// PostgreSQL's two ways to write bytes: `\x` and hexadecimal digits, or the bytes as they are, with `\\` and `\ooo`.
+fn parse_bytes(text: &str) -> Result<Vec<u8>, Error> {
+    let Some(digits) = text.strip_prefix("\\x") else {
+        return unescape(text.as_bytes()).ok_or_else(|| Error::new("22P02", "invalid input syntax for type bytea"));
+    };
+    let wrong = |digit: char| Error::new("22023", format!("invalid hexadecimal digit: \"{digit}\""));
+    let odd = || Error::new("22023", "invalid hexadecimal data: odd number of digits");
+    let mut bytes = Vec::with_capacity(digits.len() / 2);
+    let mut digits = digits.chars();
+    // Spaces may stand between two bytes, and not inside of one.
+    while let Some(high) = digits.find(|next| !matches!(next, ' ' | '\n' | '\t' | '\r')) {
+        let high = high.to_digit(16).ok_or_else(|| wrong(high))?;
+        let low = digits.next().ok_or_else(odd)?;
+        bytes.push((high << 4 | low.to_digit(16).ok_or_else(|| wrong(low))?) as u8);
+    }
+    Ok(bytes)
 }
 
-pub fn to_float(kept: i64) -> f64 {
-    let _ = kept;
-    todo!()
+fn unescape(mut text: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len());
+    loop {
+        let (byte, rest) = match text {
+            [] => return Some(bytes),
+            [b'\\', b'\\', rest @ ..] => (b'\\', rest),
+            [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', rest @ ..] => {
+                ((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'), rest)
+            }
+            [b'\\', ..] => return None,
+            [byte, rest @ ..] => (*byte, rest),
+        };
+        bytes.push(byte);
+        text = rest;
+    }
+}
+
+/// 32 hexadecimal digits, perhaps with a dash after any four of them, and perhaps in braces
+fn parse_uuid(text: &str) -> Option<Vec<u8>> {
+    let inner = match text.strip_prefix('{') {
+        Some(rest) => rest.strip_suffix('}')?,
+        None => text,
+    };
+    let digit = |byte: u8| (byte as char).to_digit(16);
+    let mut rest = inner.as_bytes();
+    let mut bytes = Vec::with_capacity(16);
+    while bytes.len() < 16 {
+        let [high, low, after @ ..] = rest else { return None };
+        bytes.push((digit(*high)? << 4 | digit(*low)?) as u8);
+        rest = match after {
+            [b'-', after @ ..] if bytes.len() % 2 == 0 && bytes.len() < 16 => after,
+            _ => after,
+        };
+    }
+    rest.is_empty().then_some(bytes)
+}
+
+fn print_uuid(bytes: &[u8]) -> String {
+    let mut text = hex(bytes);
+    for at in [8, 13, 18, 23] {
+        text.insert(at, '-');
+    }
+    text
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let halves = bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    halves.map(|half| b"0123456789abcdef"[half as usize] as char).collect()
 }
 
 #[cfg(test)]

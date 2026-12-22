@@ -1,12 +1,79 @@
 use super::*;
 use lemmadb_core::lemma_row::compare;
+use std::cmp::Ordering;
 
-/// The value as PostgreSQL prints it, or the error's code and message
-fn show(kind: Type, text: &str) -> String {
-    match kind.parse(text) {
-        Ok(value) => kind.print(&value).expect("a text never gives NULL"),
-        Err(error) => format!("{} {}", error.code, error.message),
+/// Random numbers that are the same each time, so that a failure happens again
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (self.0 ^ self.0 >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ mixed >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ mixed >> 31
     }
+
+    fn between(&mut self, least: i64, greatest: i64) -> i64 {
+        least + (self.next() % (greatest - least + 1) as u64) as i64
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    compare(a, b) == 1
+}
+
+/// The value as it is printed, or the error's code and message, and the value's bytes
+fn show(kind: Type, text: &str) -> (String, String) {
+    match kind.parse(text) {
+        Ok(value) => (kind.print(&value).expect("not NULL"), hex(&kind.send(&value).expect("not NULL"))),
+        Err(error) => (format!("{} {}", error.code, error.message), String::new()),
+    }
+}
+
+/// Checks that values come back from their text and from their bytes, and that they are kept in their own order.
+fn check<T: PartialOrd + std::fmt::Debug>(kind: Type, values: &[(T, Value)]) {
+    let mut dice = Dice(1);
+    for (own, kept) in values {
+        let text = kind.print(kept).expect("not NULL");
+        assert!(same(&kind.parse(&text).expect("its own text"), kept), "{kind} {own:?} as {text}");
+        let bytes = kind.send(kept).expect("not NULL");
+        assert!(same(&kind.receive(&bytes).expect("its own bytes"), kept), "{kind} {own:?} as {bytes:?}");
+        for _ in 0..20 {
+            let (other, other_kept) = &values[dice.next() as usize % values.len()];
+            let order = [Ordering::Less, Ordering::Equal, Ordering::Greater][compare(kept, other_kept) as usize];
+            assert_eq!(own.partial_cmp(other), Some(order), "{kind} {own:?} and {other:?}");
+        }
+    }
+}
+
+/// The value of a text, which has to be what the value prints as
+fn exact(kind: Type, text: &str) -> Value {
+    let value = kind.parse(text).unwrap_or_else(|error| panic!("{kind} {text}: {error}"));
+    assert_eq!(kind.print(&value).as_deref(), Some(text), "{kind}");
+    value
+}
+
+#[test]
+fn as_postgres() {
+    let plain = |text: &str| {
+        let pictures = [('␉', "\t"), ('␊', "\n"), ('␋', "\x0b"), ('␌', "\x0c"), ('␍', "\r")];
+        pictures.iter().fold(text.to_string(), |text, (picture, real)| text.replace(*picture, real))
+    };
+    let mut lines = 0;
+    for line in include_str!("postgres.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let [name, text, shown, sent] = line.split(" | ").collect::<Vec<_>>()[..] else { panic!("{line}") };
+        let kind =
+            if name == "varchar(3)" { Type::Varchar(Some(3)) } else { Type::named(name.trim_matches('!')).unwrap() };
+        let (text, shown) = (plain(text), plain(shown));
+        if name.starts_with('!') {
+            let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
+            assert!(error.code == "22007" && error.hint.is_some(), "{line}");
+        } else {
+            assert_eq!(show(kind, &text), (shown, sent.to_string()), "{line}");
+        }
+        lines += 1;
+    }
+    assert!(lines > 400);
 }
 
 #[test]
@@ -27,57 +94,72 @@ fn names_and_numbers() {
 }
 
 #[test]
-fn integers() {
-    for text in ["-32768", "32767", "0", "-1"] {
-        assert_eq!(show(Type::Int2, text), text);
+fn integers_and_booleans() {
+    let mut dice = Dice(2);
+    for (kind, bits) in [(Type::Int2, 16), (Type::Int4, 32), (Type::Int8, 64)] {
+        let least = i64::MIN >> (64 - bits);
+        let mut numbers = vec![least, least + 1, -1, 0, 1, !least - 1, !least];
+        numbers.extend((0..3000).map(|_| dice.next() as i64 >> (64 - bits + dice.next() % bits)));
+        let values: Vec<_> = numbers.iter().map(|number| (*number, exact(kind, &number.to_string()))).collect();
+        check(kind, &values);
     }
-    for (text, number) in [("  +7\n", "7"), ("1_000", "1000"), ("-0x80000000", "-2147483648"), ("0x_1f", "31")] {
-        assert_eq!(show(Type::Int4, text), number);
-    }
-    assert_eq!(show(Type::Int8, "-9223372036854775808"), "-9223372036854775808");
-    assert_eq!(show(Type::Int8, "0b11"), "3");
-    assert_eq!(show(Type::Int8, "0O17"), "15");
-    for text in ["", " ", "-", "x", "1x", "1 2", "- 1", "+-1", "_1", "1_", "1__2", "0x", "0x_", "0b2", "1.0", "1e3"] {
-        assert_eq!(show(Type::Int4, text), format!("22P02 invalid input syntax for type integer: \"{text}\""));
-    }
-    for (kind, text) in [
-        (Type::Int2, "32768"),
-        (Type::Int2, "-32769"),
-        (Type::Int4, "300000000000"),
-        (Type::Int8, "9223372036854775808"),
-        (Type::Int8, "-0x8000000000000001"),
-        (Type::Int8, "99999999999999999999999999999999999999999999"),
-    ] {
-        assert_eq!(show(kind, text), format!("22003 value \"{text}\" is out of range for type {kind}"));
-    }
+    check(Type::Bool, &[(false, exact(Type::Bool, "f")), (true, exact(Type::Bool, "t"))]);
 }
 
 #[test]
-fn booleans() {
-    for text in ["t", "TRUE", " tru ", "y", "yes", "on", "1"] {
-        assert_eq!(show(Type::Bool, text), "t");
+fn floats() {
+    let mut dice = Dice(3);
+    let mut numbers = vec![0.0, f64::MIN, f64::MAX, f64::MIN_POSITIVE, 5e-324, -5e-324, 1e23, f64::NAN];
+    numbers.extend([f64::INFINITY, f64::NEG_INFINITY]);
+    numbers.extend((-1074..1024).map(|power| 2f64.powi(power)));
+    numbers.extend((0..5000).map(|_| f64::from_bits(dice.next())));
+    // Numbers with few bits after the point, and numbers with few digits
+    numbers.extend((0..5000).map(|_| dice.between(-1 << 53, 1 << 53) as f64 / 2f64.powi(dice.between(0, 60) as i32)));
+    numbers.extend((0..5000).map(|_| dice.between(-9999, 9999) as f64 * 10f64.powi(dice.between(-30, 30) as i32)));
+    // NaN is the greatest, and equal to itself.
+    let own = |number: f64| if number.is_nan() { (true, 0.0) } else { (false, number) };
+    let values: Vec<_> = numbers.iter().map(|number| (own(*number), Value::Int(from_float(*number)))).collect();
+    check(Type::Float8, &values);
+
+    // The other zero and the other NaNs, which are equal to these
+    for (number, shown) in [(-0.0, "0"), (f64::from_bits(u64::MAX), "NaN"), (f64::from_bits((0x7ff0 << 48) + 1), "NaN")]
+    {
+        let value = Type::Float8.receive(&number.to_be_bytes()).unwrap();
+        assert_eq!(Type::Float8.print(&value).as_deref(), Some(shown));
+        assert!(same(&value, &Type::Float8.parse(shown).unwrap()));
     }
-    for text in ["f", "False", "n", "no", "of", "OFF", "0\t"] {
-        assert_eq!(show(Type::Bool, text), "f");
-    }
-    for text in ["", "o", "2", "truee", "t f", "01"] {
-        assert_eq!(show(Type::Bool, text), format!("22P02 invalid input syntax for type boolean: \"{text}\""));
-    }
+    assert_eq!(show(Type::Float8, "-0").0, "0");
 }
 
 #[test]
-fn texts() {
-    let three = Type::Varchar(Some(3));
-    let kept = |kind: Type, text: &str| kind.print(&kind.cut(Value::Text(text.into())));
-    assert_eq!(show(Type::Text, " Å\n"), " Å\n");
-    assert_eq!(show(three, "Åäö"), "Åäö");
-    assert_eq!(show(three, "ab    "), "ab ");
-    assert_eq!(show(three, "Åäö  "), "Åäö");
-    assert_eq!(show(three, "abc d"), "22001 value too long for type character varying(3)");
-    assert_eq!(show(Type::Varchar(None), "abc d"), "abc d");
-    assert_eq!(kept(three, "Åäöü"), Some("Åäö".to_string()));
-    assert_eq!(kept(Type::Varchar(None), "abcd"), Some("abcd".to_string()));
-    assert_eq!(show(Type::Text, "a\0"), "22021 invalid byte sequence for encoding \"UTF8\": 0x00");
+fn texts_and_bytes() {
+    let mut dice = Dice(4);
+    let letters = ['a', 'b', 'Z', ' ', '\\', '\'', '\n', '\u{1}', 'é', '中', '𝄞', '\u{ffff}'];
+    let mut any = |most| (0..dice.next() % most).map(|_| letters[dice.next() as usize % 12]).collect::<String>();
+    let texts: Vec<_> = (0..3000).map(|_| any(6)).map(|text| (text.clone(), exact(Type::Text, &text))).collect();
+    check(Type::Text, &texts);
+    check(Type::Varchar(Some(5)), &texts);
+
+    let mut any = |most| (0..dice.next() % most).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect::<Vec<_>>();
+    let bytes =
+        (0..3000).map(|_| any(6)).map(|bytes| (bytes.clone(), exact(Type::Bytea, &format!("\\x{}", hex(&bytes)))));
+    check(Type::Bytea, &bytes.collect::<Vec<_>>());
+
+    let mut numbers = vec![0, 1, u128::MAX, 1 << 127];
+    numbers.extend((0..3000).map(|_| ((dice.next() as u128) << 64 | dice.next() as u128) >> (dice.next() % 128)));
+    let uuid = |number: &u128| {
+        let digits = format!("{number:032x}");
+        let parts = [&digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..]];
+        (*number, exact(Type::Uuid, &parts.join("-")))
+    };
+    check(Type::Uuid, &numbers.iter().map(uuid).collect::<Vec<_>>());
+}
+
+#[test]
+fn text_is_utf8_without_zeros() {
+    for kind in [Type::Text, Type::Varchar(None), Type::Unknown, Type::Bytea, Type::Int4] {
+        assert_eq!(show(kind, "1\0").0, "22021 invalid byte sequence for encoding \"UTF8\": 0x00");
+    }
     for (bytes, shown) in [
         (&b"ab\xff"[..], "0xff"),
         (b"\xc3\x28", "0xc3 0x28"),
@@ -86,34 +168,124 @@ fn texts() {
         (b"a\0\xff", "0x00"),
         (b"\xed\xa0\x80", "0xed 0xa0 0x80"),
     ] {
-        let error = Type::Text.receive(bytes).err().expect("not UTF-8");
+        let error = Type::Text.receive(bytes).err().expect("not a text");
         assert_eq!((error.code, error.message.split(": ").nth(1)), ("22021", Some(shown)));
     }
 }
 
 #[test]
-fn ranges() {
-    assert_eq!(Type::Int2.fits(Value::Int(40000)).err(), Some(Error::new("22003", "smallint out of range")));
-    assert_eq!(Type::Int4.fits(Value::Int(1 << 31)).err(), Some(Error::new("22003", "integer out of range")));
-    assert_eq!(compare(&Type::Int4.fits(Value::Int(5)).unwrap(), &Value::Int(5)), 1);
-    assert_eq!(compare(&Type::Int2.fits(Value::Null).unwrap(), &Value::Null), 1);
+fn casts_to_varchar_cut() {
+    let cut = |kind: Type, text: &str| kind.print(&kind.cut(Value::Text(text.into()))).unwrap();
+    assert_eq!(cut(Type::Varchar(Some(3)), "Åäöü"), "Åäö");
+    assert_eq!(cut(Type::Varchar(Some(3)), "ab"), "ab");
+    assert_eq!(cut(Type::Varchar(None), "abcd"), "abcd");
+    assert_eq!(cut(Type::Text, "abcd"), "abcd");
+}
+
+/// Goes through 800 years day by day, by the rule that everyone learns.
+#[test]
+fn calendar() {
+    let (mut year, mut month, mut day) = (-400, 1, 1);
+    let first = days_of(year, month, day);
+    for days in first..first + 2 * 146_097 {
+        assert_eq!((days_of(year, month, day), date_of(days)), (days, (year, month, day)));
+        let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let length = match month {
+            2 => 28 + is_leap as i64,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        (month, day) = if day < length { (month, day + 1) } else { (month + 1, 1) };
+        (year, month) = if month < 13 { (year, month) } else { (year + 1, 1) };
+    }
+    assert_eq!((year, month, day), (400, 1, 1));
+    assert_eq!((days_of(2000, 1, 1), days_of(1970, 1, 1)), (0, EPOCH));
 }
 
 #[test]
-fn binary() {
-    for (kind, text, bytes) in [
-        (Type::Bool, "t", &[1][..]),
-        (Type::Int2, "-2", &[255, 254]),
-        (Type::Int4, "258", &[0, 0, 1, 2]),
-        (Type::Int8, "-1", &[255; 8]),
-        (Type::Text, "hé", b"h\xc3\xa9"),
-    ] {
-        let value = kind.parse(text).unwrap();
-        assert_eq!(kind.send(&value).as_deref(), Some(bytes));
-        assert_eq!(kind.print(&kind.receive(bytes).unwrap()).as_deref(), Some(text));
-        if kind.size() > 0 {
-            assert_eq!(kind.receive(&bytes[1..]).err().map(|error| error.code), Some("22P03"));
+fn dates_and_timestamps() {
+    let mut dice = Dice(5);
+    // Year 0 is 1 BC.
+    let shown = |year: i64| if year > 0 { (year, "") } else { (1 - year, " BC") };
+    let mut dates = vec![((i64::MIN, 0, 0), exact(Type::Date, "-infinity"))];
+    dates.push(((i64::MAX, 0, 0), exact(Type::Date, "infinity")));
+    let mut times = vec![(((i64::MIN, 0, 0), String::new()), exact(Type::Timestamp, "-infinity"))];
+    times.push((((i64::MAX, 0, 0), String::new()), exact(Type::Timestamp, "infinity")));
+    for turn in 0..6000 {
+        let most = [2100, 294_276, 5_874_897][turn % 3];
+        let date = (dice.between(-4712, most), dice.between(1, 12), dice.between(1, 28));
+        let (year, era) = shown(date.0);
+        let day = format!("{year:04}-{:02}-{:02}", date.1, date.2);
+        dates.push((date, exact(Type::Date, &format!("{day}{era}"))));
+        if most > 294_276 {
+            continue;
         }
+        let clock = format!("{:02}:{:02}:{:02}", dice.between(0, 23), dice.between(0, 59), dice.between(0, 59));
+        let clock = [clock.clone(), format!("{clock}.{:06}", dice.between(0, 99_999) * 10 + 1)][turn / 3 % 2].clone();
+        times.push(((date, clock.clone()), exact(Type::Timestamp, &format!("{day} {clock}{era}"))));
+        assert!(same(&exact(Type::Timestamptz, &format!("{day} {clock}+00{era}")), &times.last().unwrap().1));
     }
-    assert_eq!(Type::Int4.send(&Value::Null), None);
+    check(Type::Date, &dates);
+    check(Type::Timestamp, &times);
+    check(Type::Timestamptz, &times);
+}
+
+#[test]
+fn days_and_microseconds() {
+    let number = |kind: Type, text: &str| match exact(kind, text) {
+        Value::Int(number) => number,
+        _ => panic!("{text}"),
+    };
+    for (day, moment) in [
+        ("2024-02-29", "2024-02-29 00:00:00"),
+        ("1999-12-31", "1999-12-31 00:00:00"),
+        ("4714-11-24 BC", "4714-11-24 00:00:00 BC"),
+        ("294276-12-31", "294276-12-31 00:00:00"),
+        ("infinity", "infinity"),
+        ("-infinity", "-infinity"),
+    ] {
+        let (days, micros) = (number(Type::Date, day), number(Type::Timestamp, moment));
+        assert_eq!((midnight(days), day_of(micros)), (Ok(micros), days), "{day}");
+    }
+    assert_eq!(day_of(-1), -1);
+    let late = number(Type::Date, "294277-01-01");
+    assert_eq!(midnight(late), Err(Error::new("22008", "date out of range for timestamp")));
+}
+
+#[test]
+fn ranges() {
+    for (kind, fine, wrong, error) in [
+        (Type::Int2, -32768, 32768, Error::new("22003", "smallint out of range")),
+        (Type::Int4, 2147483647, -2147483649, Error::new("22003", "integer out of range")),
+        (Type::Date, i32::MAX.into(), 2_145_031_949, Error::new("22008", "date out of range")),
+        (Type::Date, i32::MIN.into(), -2_451_546, Error::new("22008", "date out of range")),
+        (Type::Timestamp, i64::MAX, i64::MAX - 1, Error::new("22008", "timestamp out of range")),
+        (Type::Timestamptz, i64::MIN, i64::MIN + 1, Error::new("22008", "timestamp out of range")),
+    ] {
+        assert!(same(&kind.fits(Value::Int(fine)).unwrap(), &Value::Int(fine)));
+        assert_eq!(kind.fits(Value::Int(wrong)).err(), Some(error));
+    }
+    assert!(same(&Type::Int2.fits(Value::Null).unwrap(), &Value::Null));
+    assert_eq!(Type::Int8.out_of_range(), Error::new("22003", "bigint out of range"));
+}
+
+/// No bytes from a client stop the program, and what is taken goes out as it came in.
+#[test]
+fn any_bytes() {
+    let mut dice = Dice(6);
+    for (kind, .., size, _) in TYPES {
+        for turn in 0..4000 {
+            let length = if turn % 2 == 0 && size > 0 { size as i64 } else { dice.between(0, 20) };
+            let bytes: Vec<u8> = (0..length).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect();
+            match kind.receive(&bytes) {
+                Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
+                // Two zeros become one, and all NaNs do.
+                Ok(value) if kind == Type::Float8 => check(kind, &[((), value)]),
+                Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
+                Err(error) if size > 0 && length != size as i64 => assert_eq!(error.code, "22P03"),
+                Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
+            }
+        }
+        assert_eq!((kind.send(&Value::Null), kind.print(&Value::Null)), (None, None));
+    }
 }
