@@ -25,6 +25,7 @@ if grep -rlE '(&lt;|<){7} |(&gt;|>){7} ' dist --include='*.html' --include='*.tx
   stop "these pages have the marks of a merge in them"
 fi
 node scripts/pdf.mjs --check || true # It says so if the paper's PDF has older numbers than its page.
+node scripts/cards.mjs --check || true # And which pictures for links to a page show something older.
 ${WRANGLER:-npx --yes wrangler@4} deploy
 
 # For a minute or two some of Cloudflare's machines still answer with the old pages.
