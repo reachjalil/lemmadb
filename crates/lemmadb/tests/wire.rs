@@ -753,6 +753,27 @@ fn an_empty_statement_is_fine() {
     }
 }
 
+/// Drivers send an empty statement to see if the server is there, also in the middle of their work.
+#[test]
+fn an_empty_statement_leaves_the_work_as_it_is() {
+    let address = server();
+    let mut client = Client::connect(address);
+    client.query("CREATE TABLE empty (id int)");
+    for (sql, rows) in [("", 1), (";", 3), ("-- hello", 5)] {
+        let insert = || run("INSERT INTO empty VALUES (1)", &[]);
+        let messages = [insert(), run(sql, &[]), sync()];
+        assert_eq!(client.ask(&messages), ["1", "2", "C INSERT 0 1", "1", "2", "I", "Z I"], "{sql:?}");
+        let count = format!("D {rows}");
+        assert_eq!(Client::connect(address).query("SELECT count(*) FROM empty")[1], count, "{sql:?}");
+        client.query("BEGIN");
+        assert_eq!(client.ask(&[insert(), sync()]), ["1", "2", "C INSERT 0 1", "Z T"]);
+        assert_eq!(client.ask(&[run(sql, &[]), sync()]), ["1", "2", "I", "Z T"], "{sql:?}");
+        assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
+        let count = format!("D {}", rows + 1);
+        assert_eq!(Client::connect(address).query("SELECT count(*) FROM empty")[1], count, "{sql:?}");
+    }
+}
+
 #[test]
 fn wrong_messages_are_named() {
     let mut client = Client::connect(server());

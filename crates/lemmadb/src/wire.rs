@@ -9,7 +9,7 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Prepared, Status, parse};
+use crate::sql::{Connection, Prepared, Status};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -584,12 +584,7 @@ impl<'a> Session<'a> {
             return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")).into());
         }
         check_room(self.statements.len(), "prepared statements")?;
-        let prepared = match self.sql.prepare(text, &types) {
-            Ok(prepared) => Some(prepared),
-            // A text without a statement is fine too. Drivers send one to see if the server is there.
-            Err(_) if parse::parse(text).is_ok_and(|all| all.is_empty()) => None,
-            Err(error) => return Err(Stop::within(text, error)),
-        };
+        let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
         self.statements.insert(name.to_string(), Rc::new(Statement { text: text.to_string(), prepared }));
         message(&mut self.client.out, b'1', |_| {});
         Ok(())

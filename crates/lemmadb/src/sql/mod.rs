@@ -173,21 +173,26 @@ impl Connection {
 
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
     pub fn prepare(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
+        let none = || Error::new("42601", "there is no statement in the text");
+        self.prepare_any(sql, params)?.ok_or_else(none).inspect_err(|_| self.fail())
+    }
+
+    /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
+    /// open transaction: drivers send such a text at any time, to see if the server is there.
+    pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
         self.describe(sql, params).inspect_err(|_| self.fail())
     }
 
-    fn describe(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
+    fn describe(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
         let mut statements = parse::parse(sql)?;
         if statements.len() > 1 {
             return Err(Error::new("42601", "cannot insert multiple commands into a prepared statement"));
         }
-        let Some((_, statement)) = statements.pop() else {
-            return Err(Error::new("42601", "there is no statement in the text"));
-        };
+        let Some((_, statement)) = statements.pop() else { return Ok(None) };
         self.check_state(&statement)?;
         let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
         if let Some(columns) = settings::columns(&statement) {
-            return Ok(Prepared { statement, params, columns: Some(columns?) });
+            return Ok(Some(Prepared { statement, params, columns: Some(columns?) }));
         }
         let store = self.store.clone();
         let mut turn = store.enter()?;
@@ -208,7 +213,7 @@ impl Connection {
         if let Some(at) = context.params.iter().position(|kind| *kind == Type::Unknown) {
             return Err(Error::new("42P18", format!("could not determine data type of parameter ${}", at + 1)));
         }
-        Ok(Prepared { statement, params: context.params, columns })
+        Ok(Some(Prepared { statement, params: context.params, columns }))
     }
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
