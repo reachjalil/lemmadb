@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 39 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 21 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 23 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -37,7 +37,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 140 tests | passed at `b224a44`, 2026-12-22 |
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `b224a44`, 2026-12-22 |
 | [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 20 scripts | passed at `134b9b6`, 2026-12-22 |
-| sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
+| [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 14,587 answers, 2,329 errors, 858 waits, 90 crashes | passed at `134b9b6`, 2026-12-22 |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 22 tests | passed at `5bd50b1`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
@@ -93,6 +93,7 @@ Its authors have tested it well on x86-64 Linux only, and this run used a differ
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
 | **A wait is reported as a deadlock exactly when it leads back to the transaction that would wait.**<br>For the waits that the engine knows at that moment, which are those between its own transactions; it can't know that a client is itself waiting for something else. | proved-design | Theorems: [deadlock_exact](../engine/lemma_lock/specs/Lemmas/Deadlock.antt#L274)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [agree-parts](results/agree-parts.json) |
+| **Sessions that get in each other's way wait, go on or fail at the same statements as in PostgreSQL 18.**<br>For random schedules of two or three sessions on one small table, under READ COMMITTED and REPEATABLE READ, deadlocks included. Each counts up to the first point where both can be right and differ, such as two sessions that wait for the same one. Two cases in which LemmaDB is known to do otherwise are left out, and the documentation names them among the differences. | tested | Tests: [sql-random](results/sql-random.json), [random_schedules.py](../tests/random_schedules.py) |
 
 ## Indexes
 
@@ -166,6 +167,7 @@ Its authors have tested it well on x86-64 Linux only, and this run used a differ
 | **CREATE TABLE and DROP TABLE are undone with the transaction that did them.**<br>For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are. | tested | Tests: [definitions.sql](../tests/sql/definitions.sql), [sql-scripts](results/sql-scripts.json) |
 | **A transaction that writes more than 64 MiB, a text of more than that, a query that makes more than ten million rows at once, or a join that would look at more than a billion pairs is refused, and leaves nothing behind.**<br>With PostgreSQL's code for an exceeded limit, and words of our own; a statement below these limits can still take much memory, and keep the other sessions waiting for as long as it runs. | tested | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs), [sql.rs](../crates/lemmadb/tests/sql.rs) |
 | **A deeply nested expression is answered or refused soon, and doesn't end the server.**<br>For the kinds of nesting in the tests, where more than 199 levels are refused, or more than 401 of parentheses alone, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting. | tested | Tests: [deep.rs](../crates/lemmadb/tests/deep.rs), [parse.rs](../crates/lemmadb/tests/parse.rs), [wire.rs](../crates/lemmadb/tests/wire.rs) |
+| **The SQL that LemmaDB has gives PostgreSQL 18's answers, down to the words of its errors.**<br>For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose. | tested | Tests: [sql-scripts](results/sql-scripts.json), [sql-random](results/sql-random.json), [differences.sql](../tests/differences.sql) |
 
 ## Storage
 
@@ -210,7 +212,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 15 minutes in total.
+`rattle`, and `table.py` writes this page from the results. These checks took 23 minutes in total.
 They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.

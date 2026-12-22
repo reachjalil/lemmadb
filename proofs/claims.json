@@ -754,6 +754,24 @@
       "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements and meet an error inside a transaction. A driver can do much more than that, and the rest isn't tested.",
       "theorems": [],
       "tests": ["tests/drivers/pgx/main.go", "tests/drivers/node-postgres/test.js", "tests/drivers/tokio-postgres/src/main.rs"]
+    },
+    {
+      "id": "sql-answers",
+      "area": "sql",
+      "label": "tested",
+      "says": "The SQL that LemmaDB has gives PostgreSQL 18's answers, down to the words of its errors.",
+      "means": "For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose.",
+      "theorems": [],
+      "tests": ["sql-scripts", "sql-random", "tests/differences.sql"]
+    },
+    {
+      "id": "sql-sessions",
+      "area": "waiting",
+      "label": "tested",
+      "says": "Sessions that get in each other's way wait, go on or fail at the same statements as in PostgreSQL 18.",
+      "means": "For random schedules of two or three sessions on one small table, under READ COMMITTED and REPEATABLE READ, deadlocks included. Each counts up to the first point where both can be right and differ, such as two sessions that wait for the same one. Two cases in which LemmaDB is known to do otherwise are left out, and the documentation names them among the differences.",
+      "theorems": [],
+      "tests": ["sql-random", "tests/random_schedules.py"]
     }
   ],
   "gaps": [
