@@ -590,9 +590,10 @@ passwords and no encryption, so it listens only to its own machine unless it's t
 
 **The tools are young.** [Rattle](https://github.com/anthropics/rattle) is a research preview. Its authors say that the compiler and
 the checker both have known holes, and that there may be more. The checker isn't verified itself, and the step from Rattle's source to
-its first intermediate form is trusted. A mistake there could let a wrong proof pass. We ran the checker on a Mac, with a small patch that
-changes how it names its cache, and its authors vouch for its answers on x86-64 Linux only. For an important theorem they advise a
-second run with a slower checker, one that is verified. Ours haven't had that yet.
+its first intermediate form is trusted. A mistake there could let a wrong proof pass. The authors vouch for the checker's answers on
+x86-64 Linux only. <a href={link('.github/workflows/engine.yml')}>A machine of GitHub's</a> runs it there after each change to the
+engine, and we run it on a Mac, with a small patch that changes how it names its cache. Both have accepted every theorem here. For an
+important theorem the authors advise a second run with a slower checker, one that is verified. Ours haven't had that yet.
 
 **The surroundings are trusted.** That's the Rust compiler, the program around the engine, the operating system, the processor and the
 drive.
