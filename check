@@ -119,13 +119,20 @@ theorems() {
   PYTHONPATH=proofs python3 - "$logs" <<'EOF'
 import json, pathlib, record, re, subprocess, sys
 folder = pathlib.Path(sys.argv[1])
-modules = json.loads((folder / "report.json").read_text())["modules"]
-refused = {it["name"].split(".")[1] for it in modules if it["verdict"] != "accepted"}
+report = json.loads((folder / "report.json").read_text())
+refused = {it["name"].split(".")[1] for it in report["modules"] if it["verdict"] != "accepted"}
+wrong = [it["why"] for library in report["libraries"] for it in library["files_that_are_no_modules"]]
 if refused:
     said = subprocess.run(["engine/tools/lemmas.sh", *sorted(refused)], capture_output=True, text=True).stdout
-    sys.exit("".join(re.findall(r"(?ms)^REFUSED.*?(?=^ok |\Z)", said)))
-counts = record.theorems("", folder)
-print(counts["declarations"], "definitions and theorems accepted, with no axiom and no hole")
+    wrong += re.findall(r"(?ms)^REFUSED.*?(?=^ok |\Z)", said)
+if not wrong:
+    try:
+        counts = record.theorems("", folder)
+        print(counts["declarations"], "definitions and theorems accepted, with no axiom and no hole")
+    except record.Wrong as why:
+        wrong = [str(why)]
+# The checker works on a copy of the files.
+sys.exit(re.sub(r"[^\s(]*/lemma-lemmas\.\w+/src/", "", "\n".join(wrong)) or 0)
 EOF
 }
 
