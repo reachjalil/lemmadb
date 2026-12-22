@@ -137,8 +137,8 @@ so write skew is possible. There is no SERIALIZABLE.
 
 - **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
   that a change touches. So can you.
-- **The agent doesn't get to judge its own work.** The proof checker does, in a minute or two, and it can't
-  be talked round.
+- **The agent doesn't get to judge its own work.** The proof checker does, within a minute or two, and it
+  can't be talked round.
 - **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
@@ -146,8 +146,8 @@ LemmaDB isn't the only database in Rattle. [rattleDB](https://github.com/Dampish
 too and takes far more of its SQL, and its whole program is proved memory safe.
 [QEDB](https://github.com/relationalproof/qedb), [RattleSQL](https://github.com/RattleSQL/RattleSQL) and
 [JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) have proofs about the code of an SQL engine, a reader for SQLite's
-files and a key-value store. LemmaDB is the small one that you can read, and its theorems are about what a transaction
-sees and what a crash leaves behind.
+files and a key-value store. So their authors say, and we haven't checked it. LemmaDB is the small one that you can
+read, and its theorems are about what a transaction sees and what a crash leaves behind.
 
 ## Where things are
 
