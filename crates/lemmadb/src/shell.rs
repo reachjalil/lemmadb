@@ -247,7 +247,7 @@ fn part(cell: &[String], i: usize, wide: usize, right: bool, is_last: bool) -> S
 }
 
 /// The lines of a value. Control characters are written out, so that a value can't drive the terminal.
-fn lines(text: &str) -> Vec<String> {
+pub fn lines(text: &str) -> Vec<String> {
     let mut lines = vec![];
     let (mut line, mut at) = (String::new(), 0);
     for next in text.chars() {

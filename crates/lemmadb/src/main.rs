@@ -2,7 +2,7 @@
 
 mod shell;
 
-use lemmadb::Database;
+use lemmadb::{Database, Value};
 use lemmadb_core::lemma_core::Db;
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
 use lemmadb_core::lemma_wal;
@@ -134,12 +134,17 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The bytes that the log puts before each commit
+const HEADER: usize = 20;
+
 /// Shows each commit in the log. It only reads, so a server may have the database open.
 fn inspect(folder: &str) -> io::Result<bool> {
     let path = Path::new(folder).join("log");
     let bytes = fs::read(&path).map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
     let (commits, _) = lemma_wal::recover(&bytes);
     let (_, good) = Db::recover(&bytes);
+    let mut catalog = Catalog::default();
+    commits.iter().for_each(|commit| catalog.read(commit));
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(out, "  commit      offset       bytes  what it did")?;
     let mut offset = 0;
@@ -148,7 +153,9 @@ fn inspect(folder: &str) -> io::Result<bool> {
             break;
         }
         let size = HEADER + commit.len();
-        writeln!(out, "{number:8} {offset:11} {size:11}  {}", describe(commit))?;
+        // A name can have anything in it, so nothing goes to the terminal as it is.
+        let what = shell::lines(&catalog.describe(commit)).join(" ");
+        writeln!(out, "{number:8} {offset:11} {size:11}  {what}")?;
         offset += size;
     }
     writeln!(out, "The good part of the log ends at byte {good} of {}.", bytes.len())?;
@@ -156,28 +163,68 @@ fn inspect(folder: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The bytes that the log puts before each commit
-const HEADER: usize = 20;
+/// What the log says about names. The engine's table 0 is the catalog, where each table and each index has a
+/// row with its kind, its name, its table, its number and its SQL. Table 1 counts for identity columns.
+#[derive(Default)]
+struct Catalog {
+    tables: BTreeMap<usize, String>,
+    /// For each row of the catalog what it is, such as `index a_b_idx`, and its SQL
+    rows: BTreeMap<u64, (String, String)>,
+}
 
-fn describe(commit: &[u8]) -> String {
-    let mut said = Vec::new();
-    // For each table, how many rows were put there and how many went
-    let mut rows: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
-    for op in decode_ops(commit).unwrap_or_default() {
-        match op {
-            Op::AddTable(columns) => said.push(format!("make a table of {columns} columns")),
-            Op::AddIndex(table, unique, columns) => {
-                let kind = if unique { "a unique index" } else { "an index" };
-                said.push(format!("make {kind} on columns {columns:?} of table {table}"));
+impl Catalog {
+    fn read(&mut self, commit: &[u8]) {
+        let text = |value: &Value| match value {
+            Value::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            _ => String::new(),
+        };
+        for op in decode_ops(commit).unwrap_or_default() {
+            let Op::Put(0, id, row) = op else { continue };
+            let [kind, name, _, Value::Int(number), sql] = &row[..] else { continue };
+            if text(kind) == "table" {
+                self.tables.insert(*number as usize, text(name));
             }
-            Op::Put(table, ..) => rows.entry(table).or_default()[0] += 1,
-            Op::Gone(table, _) => rows.entry(table).or_default()[1] += 1,
+            // The index of a key has no SQL of its own, since that of its table has it.
+            if !matches!(sql, Value::Null) {
+                self.rows.insert(id, (format!("{} {}", text(kind), text(name)), text(sql)));
+            }
         }
     }
-    for (table, counts) in rows {
-        for (what, count) in ["put", "remove"].into_iter().zip(counts).filter(|(_, count)| *count > 0) {
-            said.push(format!("{what} {count} row{} in table {table}", if count == 1 { "" } else { "s" }));
+
+    fn name(&self, table: usize) -> String {
+        match table {
+            0 => "the catalog".to_string(),
+            1 => "the counters".to_string(),
+            _ => self.tables.get(&table).cloned().unwrap_or_else(|| format!("table {table}")),
         }
     }
-    said.join(", ")
+
+    /// What a commit did: definitions as their SQL, and for rows how many it wrote and removed in each table.
+    fn describe(&self, commit: &[u8]) -> String {
+        let mut said = Vec::new();
+        let mut rows: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
+        for op in decode_ops(commit).unwrap_or_default() {
+            match op {
+                Op::AddTable(columns) => said.push(format!("add a table with room for {}", count(columns, "column"))),
+                Op::AddIndex(table, unique, columns) => {
+                    let kind = if unique { "a unique index" } else { "an index" };
+                    said.push(format!("add {kind} on columns {columns:?} of {}", self.name(table)));
+                }
+                Op::Put(0, id, _) => said.extend(self.rows.get(&id).map(|(_, sql)| sql.clone())),
+                Op::Gone(0, id) => said.extend(self.rows.get(&id).map(|(what, _)| format!("drop {what}"))),
+                Op::Put(table, ..) => rows.entry(table).or_default()[0] += 1,
+                Op::Gone(table, _) => rows.entry(table).or_default()[1] += 1,
+            }
+        }
+        for (table, counts) in rows {
+            for (what, rows) in ["write", "remove"].into_iter().zip(counts).filter(|(_, rows)| *rows > 0) {
+                said.push(format!("{what} {} of {}", count(rows, "row"), self.name(table)));
+            }
+        }
+        said.join("; ")
+    }
+}
+
+fn count(number: usize, what: &str) -> String {
+    format!("{number} {what}{}", if number == 1 { "" } else { "s" })
 }

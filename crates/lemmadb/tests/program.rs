@@ -111,6 +111,36 @@ fn a_damaged_log_is_reported() {
     assert_eq!(fs::read(path.join("log.cut-1")).unwrap(), b"half a commit");
 }
 
+/// What `inspect` says that each commit did.
+#[test]
+fn the_log_can_be_read() {
+    let folder = folder("inspected");
+    let folder = folder.to_str().unwrap();
+    let did = || -> Vec<String> {
+        let (out, complaint, status) = run(&["inspect", folder], "");
+        assert_eq!((complaint.as_str(), status), ("", 0));
+        // Without the line of titles and the one that says where the log ends
+        let commits = out.lines().filter(|line| line.trim_start().starts_with(|first: char| first.is_ascii_digit()));
+        commits.map(|line| line[34..].to_string()).collect()
+    };
+    run(&[folder, "-c", "SELECT 1"], "");
+    let before = did().len();
+    let sql = "CREATE TABLE t (id int PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3); DELETE FROM t WHERE id > 1;
+        BEGIN; CREATE TABLE \"\x1b[2J\" (n int); INSERT INTO t VALUES (4); COMMIT; DROP TABLE t";
+    assert_eq!(run(&[folder], sql).2, 0);
+    assert_eq!(
+        did()[before..].join("\n"),
+        "add a table with room for 1 column\n\
+         add a unique index on columns [0] of t\n\
+         CREATE TABLE t (id integer NOT NULL, CONSTRAINT t_pkey PRIMARY KEY (id))\n\
+         write 3 rows of t\n\
+         remove 2 rows of t\n\
+         add a table with room for 1 column\n\
+         CREATE TABLE \"\\x1B[2J\" (n integer); write 1 row of t\n\
+         drop table t"
+    );
+}
+
 #[test]
 fn wrong_arguments_are_refused() {
     assert_eq!(run(&["--version"], "").0, concat!("lemmadb ", env!("CARGO_PKG_VERSION"), "\n"));
