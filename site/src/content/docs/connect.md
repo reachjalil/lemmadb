@@ -113,7 +113,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 | Errors | With code, message, detail, hint and place |
 | Encoding | UTF-8 only |
 | Protocol version | 3.0 to 3.2 |
-| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops at the next row that it looks at, and at once if it waits for another transaction |
+| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |
