@@ -318,14 +318,18 @@ def digest(reads):
     return {"files": len(paths), "sha256": every.hexdigest()}
 
 
+def recorded_command(check):
+    """Use the same placeholders when writing and checking a result."""
+    return " && ".join(it.format(tmp="/tmp", rattle="$RATTLE") for it in check.commands)
+
+
 def run(name, check, env):
     """Runs one check and gives its result, whether it passed or not."""
     versions = {it: version(it, env) for it in check.uses}
-    place = {"tmp": "/tmp", "rattle": "$RATTLE"}
     result = {
         "check": name,
         "asks": check.asks,
-        "command": " && ".join(it.format(**place) for it in check.commands),
+        "command": recorded_command(check),
         "commit": commit(check.reads),
         "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": machine(),

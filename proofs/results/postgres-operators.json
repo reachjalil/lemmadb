@@ -2,22 +2,22 @@
   "check": "postgres-operators",
   "asks": "Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows?",
   "command": "python3 engine/lemma_exec/tests/postgres_ops.py --rounds 3000",
-  "commit": "8c6ad17e670211ea672779d6bb4c70d5fb9ac7f8",
-  "date": "2026-12-22T18:57:27Z",
-  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "commit": "759126c8e2b9cc2d3beab643c5475ab387b8af97",
+  "date": "2026-12-22T19:46:28Z",
+  "machine": "Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64",
   "versions": {
-    "rustc": "1.94.1",
-    "postgresql": "18.6",
-    "python": "3.15.2"
+    "rustc": "1.98.0",
+    "postgresql": "18.7",
+    "python": "3.13.18"
   },
   "counts": {
     "queries": 3000,
     "rows": 67472
   },
-  "seconds": 7.4,
+  "seconds": 8.5,
   "outcome": "passed",
   "reads": {
     "files": 15,
-    "sha256": "8411eacce7951d7edfd11d65e3d81880194e80d994dba94db436755e896b55f8"
+    "sha256": "a4b90c2cdc24af11ccf5349bd34ec9968ae86778b0c6c66900701f472d79e3eb"
   }
 }

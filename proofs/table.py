@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-from record import CHECKS, RESULTS, ROOT, digest
+from record import CHECKS, RESULTS, ROOT, digest, recorded_command
 
 PROOFS = ROOT / "proofs"
 AREAS = ["rows", "keys", "visibility", "isolation", "locks", "waiting", "indexes", "operators", "queries",
@@ -66,7 +66,16 @@ def statement(file, name):
 # ---- What has to fit
 
 def fresh(name, results):
-    return name in results and results[name]["reads"] == digest(CHECKS[name].reads)
+    return name in results and not mismatch(name, results[name])
+
+
+def mismatch(name, result):
+    if result.get("check") != name:
+        return f"{name}.json contains a result for {result.get('check')}"
+    if result.get("command") != recorded_command(CHECKS[name]):
+        return f"{name} ran a different command. Run proofs/record.py {name}"
+    if result["reads"] != digest(CHECKS[name].reads):
+        return f"{name} is about other sources than those here. Run proofs/record.py {name}"
 
 
 def accepted(results):
@@ -97,10 +106,11 @@ def problems(claims, results):
     for name, result in results.items():
         if name not in CHECKS:
             yield f"record.py has no check for the result {name}"
-        elif not fresh(name, results):
-            yield f"{name} is about other sources than those here. Run proofs/record.py {name}"
+            continue
+        if reason := mismatch(name, result):
+            yield reason
         # The compiler can accept some crates before the others. The page says which.
-        elif result["outcome"] != "passed" and not (name == "rattle" and accepted(results)):
+        if result["outcome"] != "passed" and not (name == "rattle" and accepted(results)):
             yield f"{name} {result['outcome']}"
 
 
@@ -159,7 +169,7 @@ def page(said, lines, results):
         *(f"| {label} | {meaning} | {count[label]} |" for label, meaning in LABELS.items()),
         "", compiler(results),
         "", "## What was run", "", *checks(results),
-        "", f"The machine was {machines}. A declaration is a definition or a theorem.",
+        "", f"Checks ran on {machines}. A declaration is a definition or a theorem.",
     ]
     if proof := results.get("theorems"):
         text += [
@@ -168,14 +178,14 @@ def page(said, lines, results):
             "characters and strings by itself, which no proof covers.",
         ]
         if "Linux x86_64" not in proof["machine"]:
-            text.append("Its authors stand by its answers on x86-64 Linux only, and this machine was another one.")
+            text.append("Its authors stand by its answers on x86-64 Linux only, and this run used a different machine.")
     for name in AREAS:
         text += area(name, [it for it in claims if it["area"] == name], lines, results)
     return "\n".join([
         *text, "", "## Known gaps", "", *(f"- {gap}" for gap in said["gaps"]),
         "", "## Check it all", "", "```sh", "python3 proofs/record.py && python3 proofs/table.py", "```", "",
         "`record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The",
-        f"checks took {minutes:.0f} minutes on this machine, which had other work to do. They need Rust, Python, the",
+        f"recorded checks took {minutes:.0f} minutes in total. They need Rust, Python, the",
         "programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.",
         "`record.py --list` says what there is, and `record.py CHECK` runs one.", "",
         "`table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a",
