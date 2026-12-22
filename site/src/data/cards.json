@@ -1,9 +1,9 @@
 {
   "home": "A PostgreSQL-compatible database with a machine-checked design. Under it are the bytes of a log that stopped at byte 190: 2 commits are whole, and the next one is torn.",
-  "proofs": "What is proved, and what is only tested. One box for each claim: proved code 0, proved design 42, tested 19, trusted 2, not supported yet 9.",
+  "proofs": "What is proved, and what is only tested. One mark for each claim: proved code none, proved design 42, tested 20, trusted 2, not supported yet 9.",
   "play": "The whole database, in your browser. Session A has moved 30 from Ada to Bo, and reads what is there now. Session B is in an older transaction, and still reads what was there before.",
   "paper": "A small database core with a machine-checked design. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.",
-  "what-could-it-save": "Four things a small, proved database could save. What we have measured, what we only hope for, and where it wouldn’t help.",
+  "what-could-it-save": "Four things a small database with proofs could save. What we have measured, what we only hope for, and where it wouldn’t help.",
   "who-decides": "The agent writes it, and something else decides. How we build a database with coding agents, and four times that we were wrong.",
   "docs": "Documentation. Start: Install, Ten minutes with LemmaDB. Use it: Supported SQL, Connect, Use it as a library. Understand it: Architecture, What survives a crash, Check the proofs yourself. Change it: Extend it with an agent, Contributing."
 }

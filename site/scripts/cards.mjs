@@ -46,17 +46,17 @@ async function home() {
   };
 }
 
-/** Every claim as a box, by what stands behind it. The empty row belongs to it. */
+/** Every claim as a mark, by what stands behind it. The empty row belongs to it. */
 async function proofs() {
   process.chdir(site);
   const { claims, labels } = await import('../src/lib/results.ts');
   const rows = Object.entries(labels).map(([label, [name, box]]) => ({ name, box, many: claims.filter((it) => it.label === label).length }));
   return {
-    says: `What is proved, and what is only tested. One box for each claim: ${rows.map((it) => `${it.name.toLowerCase()} ${it.many}`).join(', ')}.`,
+    says: `What is proved, and what is only tested. One mark for each claim: ${rows.map((it) => `${it.name.toLowerCase()} ${it.many || 'none'}`).join(', ')}.`,
     body: `
       <h1>What is proved,<br>and what is only tested</h1>
-      <dl>${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many)}</dd>`).join('')}</dl>`,
-    foot: 'One box for each claim that LemmaDB makes about itself.',
+      <dl>${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many) || 'none yet'}</dd>`).join('')}</dl>`,
+    foot: 'One mark for each claim that the page lists.',
   };
 }
 
