@@ -1,9 +1,27 @@
 # Security
 
-LemmaDB is a research preview. Don't put data in it that you can't lose, and don't open it to a network you don't trust.
+LemmaDB is a research preview. Nobody has audited it, no version is supported yet, and only `main` gets fixes. The
+server has no passwords and no TLS, so it listens on your own machine only, unless you ask for more with `--anyone`.
+Don't put it on a network, and don't keep data in it that you can't lose.
 
-If you find something that could hurt people who run it, write to hello@lemmadb.com first and give us time to fix it.
-Say what you did and what happened. A lost row or a wrong answer can go straight into a public issue.
+## Report a problem
 
-Only the newest version on `main` gets fixes. The proofs don't cover the Rust around the engine, the operating system
-or Rattle itself. [What is trusted](proofs/README.md) is listed with the claims.
+Please report it in private: open the **Security** tab of this repository and choose **Report a
+vulnerability**, or write to hello@lemmadb.com. Say what you did, what happened, and at which commit.
+
+## What counts
+
+- A connection can read or write what it shouldn't: memory, files, or rows of a transaction that hasn't
+  committed.
+- One statement or message stops the server for everybody.
+- A damaged or crafted log does more than be refused, such as making the program run without end.
+- A released file isn't what this source builds, or a script here can be made to run something else.
+
+What doesn't count, because it is known:
+
+- There are no passwords, roles, permissions or encryption.
+- Whoever can write to a database's folder can change what is in it. The checksums find accidents, and not
+  somebody who computes new ones.
+- A large query can use up the memory or take long.
+
+A wrong answer, lost data, or a claim that says more than was checked is no secret. Please open an issue.

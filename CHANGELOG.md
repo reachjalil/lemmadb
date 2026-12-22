@@ -1,0 +1,23 @@
+# Changelog
+
+What each version brings to somebody who uses LemmaDB. It is a research preview, so any version before 1.0 may
+change SQL behavior, the Rust interface or the files on disk, and says so here.
+
+## 0.1.0 (unreleased)
+
+The first version. [proofs/README.md](proofs/README.md) says for each claim what it rests on.
+
+- **The engine**, in Rattle: snapshots, row versions, locks, deadlocks, unique indexes, a log with checksums,
+  recovery and VACUUM, under READ COMMITTED and REPEATABLE READ. The proof checker has accepted theorems about
+  its design. No Rattle compiler has accepted its code, which is tested and not proved.
+- **SQL**: tables with keys, checks, defaults and identity columns, indexes, INSERT with ON CONFLICT, UPDATE,
+  DELETE, RETURNING, joins, grouping, ORDER BY and LIMIT, in PostgreSQL's words and with its errors. What is
+  missing is refused by its name.
+- **Types**: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp
+  and timestamptz.
+- **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together.
+- **The program `lemmadb`**: a shell, a server for `psql` and ordinary drivers, and a look into the log. There are
+  no passwords and no TLS, so the server keeps to its own machine.
+- **A Rust library** without dependencies.
+
+All rows are held in memory, and a start reads the whole log.
