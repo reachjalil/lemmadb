@@ -11,12 +11,12 @@ const said: Record<Label, string> = {
   'proved-code':
     `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short}`,
   'proved-design':
-    'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
+    'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name, or about a design that no code uses yet, and then the claim says so. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
   tested:
     'The code gave the right answers for the inputs that were tried. We compare it with PostgreSQL, run random histories, plant bugs and cause crashes. An input that nobody tried can still go wrong.',
   trusted:
     'Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. If one of them is wrong, what rests on it can be wrong too.',
-  missing: 'LemmaDB doesn’t do this.',
+  missing: 'The claim says what LemmaDB can’t do yet.',
 };
 
 // One theorem in pieces, for a reader who has never seen one. Together they are its exact text.
@@ -44,26 +44,27 @@ const between = (i: number, length: number) => (i === 0 ? '' : i === length - 1 
 const known = (test: string) => test.includes('/') || results.some((it) => it.check === test);
 const waiting = [...new Set(claims.flatMap((it) => it.tests))].filter((it) => !known(it));
 const file = (path: string) => {
-  const [href, name] = [web(path), `<code>${path.split('/').at(-1)}</code>`];
+  const [href, name] = [web(path), `<code>${path.split('/').slice(-2).join('/')}</code>`];
   return href ? `<a href="${href}">${name}</a>` : name;
 };
 const tests = (claim: Claim) =>
-  claim.tests.filter(known).map((it) => (it.includes('/') ? file(it) : `<a href="#check-${it}">${names[it] ?? it}</a>`)).join(', ') || 'no result yet';
+  claim.tests.filter(known).map((it) => (it.includes('/') ? file(it) : `<a href="#check-${it}">${names[it] ?? it}</a>${old.has(it) ? ' (what it reads has changed since)' : ''}`)).join(', ') || 'no result yet';
 
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
   rattle: 'It accepted {crates accepted} of the engine’s crates. In the others {open goals} steps are still open.',
   theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
-  sources: 'None of {files} files has one.',
+  sources: 'None of {files} files has one. The tests weren’t searched, and neither was the small program that some of them run the engine in.',
   generated: 'All {files} files are.',
-  host: '{tests} tests in {crates} crates passed.',
-  histories: 'It held in all {histories} histories of up to {moves} moves.',
+  host: '{tests} tests in {crates} crates passed. {left out as slow} slow ones were left out.',
+  histories: 'It broke in none of the {histories} histories of up to {moves} moves.',
   faults: 'They noticed {caught} of {planted}.',
   agree: '{calls} calls of {functions} functions gave what the contracts say.',
   'agree-parts': '{calls} calls of {functions} functions gave what the contracts say.',
-  postgres: '{answers} answers were the same. {after a crash} of them came after a crash, and {blocked or refused} were a wait or an error.',
+  postgres:
+    '{answers} answers were the same. {after a crash} of them came after a crash, and {blocked or refused} were a wait or an error. In a few cases the test knows PostgreSQL’s rule and doesn’t ask it: for one, that nothing more happens in a transaction that has failed.',
   'postgres-operators': '{queries} queries gave the same {rows} rows.',
-  'postgres-locks': 'All {pairs of modes} pairs of modes do.',
+  'postgres-locks': 'PostgreSQL gave the same answer for all {pairs of modes} pairs of modes.',
   tests: '{tests} tests passed.',
   crashes: 'All {tests} crash tests passed.',
   'sql-scripts': 'All {scripts} scripts showed the same.',
@@ -98,12 +99,12 @@ const used = ({ versions: { rustc, postgresql, rattle }, machine }: Result) => [
 const proof = results.find((it) => it.check === 'theorems');
 const title = 'What is proved, and what is only tested';
 ---
-<Page title={title} description="Each claim that LemmaDB makes about itself, with the exact theorem or test behind it, and what it doesn’t say.">
+<Page title={title} description="What LemmaDB claims about itself, claim by claim: the exact theorem or the test behind it, what is only trusted, and what it can’t do yet.">
   <div class="wrap">
     <div class="prose head">
       <h1>{title}</h1>
       <p class="lead">
-        Each claim that LemmaDB makes about itself is on this page, with what stands behind it and what it doesn’t say.
+        This page lists what LemmaDB claims about itself, with what stands behind each claim and what it doesn’t say.
       </p>
       <p>
         The page is made from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
@@ -132,7 +133,7 @@ const title = 'What is proved, and what is only tested';
     <div class="prose">
       <h2 id="claims">The claims</h2>
       <p>
-        Under a proved claim you can open its theorem, exactly as the checker read it. Here is how to read one.
+        Under a proved claim you can open its theorem{old.has('theorems') ? ' as it is now. The proofs have changed since the checker last read all of them.' : ', exactly as the checker read it.'} Here is how to read one.
       </p>
       <figure class="reading">
         <table>
@@ -142,7 +143,8 @@ const title = 'What is proved, and what is only tested';
         </table>
         <figcaption>
           <b>Figure 2. A theorem, piece by piece.</b> The left side is one line of
-          <a href={web(example, at)}>{example.split('/').at(-1)}</a>. The arrow says “then”. The proof follows it in the file.
+          <a href={web(example, at)}>{example.split('/').at(-1)}</a>, and its proof follows it there. In other theorems the
+          arrow also stands after a condition, where it means “then”.
         </figcaption>
       </figure>
     </div>
@@ -190,8 +192,13 @@ const title = 'What is proved, and what is only tested';
           : `They ran on these machines: ${machines.map(({ name, more }, i) => `${between(i, machines.length)}${name} (${more})`).join('')}.`}
       </p>
       {proof && !/Linux x86_64/.test(proof.machine) && (
-        <p>The proof checker’s authors stand by its answers on x86-64 Linux only, and here it ran on another kind of machine.</p>
+        <p>The proof checker’s authors have tested it well on x86-64 Linux only, and here it ran on another kind of machine.</p>
       )}
+      <p>
+        When the proof checker read all the theorems, it started with an empty cache, so it took nothing on trust from an
+        earlier run. It works out numbers, characters and strings by itself, which no proof covers.
+        {results.some((it) => it.versions.rattle?.includes('artifact.rs')) && 'The change in artifact.rs is for Macs. It only names the cache in another way.'}
+      </p>
     </div>
     <ul class="checks">
       {results.map((it) => (
@@ -199,7 +206,7 @@ const title = 'What is proved, and what is only tested';
           <h3 set:html={typeset(it.asks)} />
           <p>{counted(it)}</p>
           {it.outcome.startsWith('failed') && <p class="lost"><b>It {it.outcome}</b></p>}
-          <p class="command"><code>{it.command}</code></p>
+          <p class="command"><code>{it.command.split(' ').map((word, i) => <>{i > 0 && ' '}<span>{word}</span></>)}</code></p>
           <p class="small soft">
             {day(it.date)}, {time(it.seconds)}, commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{used(it)}.
             {old.has(it.check) && <span class="lost">What it reads has changed since.</span>}
@@ -215,13 +222,13 @@ const title = 'What is proved, and what is only tested';
 
       <h2 id="run">Check it yourself</h2>
       <p>
-        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command runs every check that it has: on
-        the proofs, on the engine, on the Rust around it, and on LemmaDB’s answers beside those of PostgreSQL 18. Where the
-        inputs are random, it tries fewer than the list above.
+        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command checks the proofs, the engine,
+        the Rust around it, and LemmaDB’s answers beside those of PostgreSQL 18. It asks nearly the same as the list above, with
+        fewer random inputs, shorter histories and fewer kills, and it doesn’t try the protocol’s tests on PostgreSQL.
       </p>
       <pre><code>./check all</code></pre>
       <p>
-        These two repeat the list above exactly and write it again. They use the proof checker that the first command builds.
+        These two run each command of the list above again, and write down the new results. They use the proof checker that the first command builds.
       </p>
       <pre><code>{'python3 proofs/record.py\npython3 proofs/table.py'}</code></pre>
     </div>
@@ -267,5 +274,7 @@ const title = 'What is proved, and what is only tested';
   .checks li > * + * { margin-top: 0.35rem; }
   .command { line-height: 1.4; }
   .command code { font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A command breaks between its words, and never after the -- of an option. */
+  .command span { display: inline-block; max-width: 100%; }
   .lost { color: var(--lost); }
 </style>
