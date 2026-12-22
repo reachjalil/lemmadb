@@ -66,6 +66,12 @@ After a crash, those bytes are what was being written, which nobody had an answe
 
 The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose.
 
+## A log from a newer version
+
+A newer LemmaDB can write commits that this one can't use. Such a commit is whole, so it is no damage, and nothing is cut off. LemmaDB refuses to open the database, says why, and leaves the log as it is. The version that wrote it can still open the folder. So you can always go back to an older version and see whether it can read your data.
+
+A type or another piece of SQL that only the newer version knows is a smaller matter. The database opens, and only a table that uses it gives an error.
+
 ## Backups
 
 The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, and with any tool that copies a file. The copy may have only a part of the last commit, and then it has all the commits before that one. To use it, put it into an empty folder under the name `log`, and open that folder.

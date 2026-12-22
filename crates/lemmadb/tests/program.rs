@@ -1,6 +1,7 @@
 //! Runs the `lemmadb` program as a person would.
 
 use lemmadb::Database;
+use lemmadb_core::lemma_wal;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,25 @@ fn a_damaged_log_is_reported() {
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
     assert!(complaint.starts_with("WARNING:  13 bytes at the end of the log"), "{complaint}");
     assert_eq!(fs::read(path.join("log.cut-1")).unwrap(), b"half a commit");
+}
+
+/// Somebody who goes back to an older version still has what the newer one has written.
+#[test]
+fn a_log_of_a_newer_version_stays_as_it_is() {
+    let path = folder("newer");
+    let folder = path.to_str().unwrap();
+    run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1)"], "");
+    let mut log = fs::read(path.join("log")).unwrap();
+    let (commits, end) = lemma_wal::recover(&log);
+    log.truncate(end);
+    // No version so far has a commit that does what 9 stands for.
+    assert!(lemma_wal::append_frame(&mut log, commits.len() as u64 + 1, &[9]));
+    fs::write(path.join("log"), log).unwrap();
+    let before = files(&path);
+    let (out, complaint, status) = run(&[folder, "-c", "SELECT id FROM t"], "");
+    assert_eq!((out.as_str(), status), ("", 1));
+    assert!(complaint.contains("this version of LemmaDB can't use") && complaint.contains("wasn't changed"));
+    assert_eq!(files(&path), before);
 }
 
 /// What `inspect` says that each commit did.

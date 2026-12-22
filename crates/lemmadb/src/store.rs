@@ -15,6 +15,7 @@ use crate::log::{Log, used};
 use crate::sql::{Kept, half_an_index};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
+use lemmadb_core::lemma_wal;
 use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -98,6 +99,15 @@ fn checked(engine: LockResult<MutexGuard<'_, Engine>>) -> MutexGuard<'_, Engine>
     })
 }
 
+/// For a commit that is whole and that the engine can't use. That is no damage, so it may not be cut off.
+fn newer(good: usize) -> Error {
+    let message = format!(
+        "the log has a whole commit that this version of LemmaDB can't use, behind {good} bytes of others. A newer \
+         version may have written it, and that one can open the database. The log wasn't changed."
+    );
+    Error::new("0A000", message)
+}
+
 /// VACUUM reads every row, so it waits until this many were written and as many as half of all.
 const FEW: usize = 1000;
 /// VACUUM can take this many steps over old versions in the time that it needs to read a row.
@@ -107,6 +117,9 @@ impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
         let (mut db, mut good) = Db::recover(&bytes);
+        if !used(&bytes[good..]).is_empty() && lemma_wal::recover(&bytes).1 > good {
+            return Err(newer(good));
+        }
         // CREATE INDEX happened as a whole or not at all, like any other statement.
         if let Some(before) = half_an_index(&mut db, &bytes[..good]) {
             // This one goes first, so that there are never two in memory.
@@ -936,6 +949,36 @@ mod tests {
         check(&bytes, bytes.len());
         // Zeros behind the last commit are room for the next ones, and no damage.
         check(&[&bytes[..], &[0; 1000]].concat(), bytes.len());
+    }
+
+    /// Whoever goes back to an older version must not lose what a newer one has written.
+    #[test]
+    fn a_commit_of_a_newer_version_is_not_cut_off() {
+        let store = open(&Shared::default());
+        insert(&store, 1).unwrap();
+        insert(&store, 2).unwrap();
+        let log = store.log_bytes().unwrap();
+        let last = lemma_wal::recover(&log).0.pop().unwrap();
+        // The last commit adds a row. Its first byte says so, byte 25 is the version of the row, and byte 29 the kind
+        // of its value. The first of these changes nothing, which shows that the rest of the commit is right.
+        for (at, byte) in [(0, last[0]), (0, 9), (25, 2), (29, 7)] {
+            let (mut bytes, mut newer) = (log.clone(), last.clone());
+            newer[at] = byte;
+            assert!(lemma_wal::append_frame(&mut bytes, 4, &newer) && lemma_wal::append_frame(&mut bytes, 5, &last));
+            let disk = Shared::default();
+            disk.disk().bytes = bytes.clone();
+            let opened = Store::open(Box::new(disk.clone())).map(|(_, found)| found.good);
+            if newer == last {
+                assert_eq!(opened, Ok(bytes.len() as u64));
+                continue;
+            }
+            let error = opened.unwrap_err();
+            assert_eq!(error.code, "0A000");
+            assert!(error.message.contains(&format!("behind {} bytes of others", log.len())), "{}", error.message);
+            // `cut` would have made something durable.
+            let disk = disk.disk();
+            assert_eq!((&disk.bytes, disk.durable), (&bytes, 0));
+        }
     }
 
     /// Any number for each call, the same ones each time

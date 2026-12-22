@@ -15,7 +15,8 @@ The first version. `proofs/README.md` says for each claim what it rests on.
   missing is refused with an error that names it. SQL, files and the network are plain Rust, tested and not proved.
 - **Types**: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp
   and timestamptz.
-- **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together.
+- **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together. A log
+  that a newer version has written is refused, and stays as it is.
 - **The program `lemmadb`**: a shell, a server for `psql` and for drivers such as `psycopg`, `node-postgres`, `pgx` and
   `tokio-postgres`, and a look into the log. A client can cancel a statement or give it a time limit. There are no
   passwords and no TLS, so the server keeps to its own machine.
