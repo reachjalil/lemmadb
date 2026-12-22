@@ -36,9 +36,13 @@ WORK = ["insert", "read", "transfer", "first-ten"]
 CLIENTS = [1, 16]
 REPEATS = 5
 DURABLE = {"fsync": "on", "synchronous_commit": "on"}
+SQLITE = {"journal_mode": "WAL", "synchronous": "FULL"}
 if machine.IS_MAC:
     DURABLE["wal_sync_method"] = "fsync_writethrough"
-SQLITE = {"journal_mode": "WAL", "synchronous": "FULL", "fullfsync": "on"}
+    SQLITE["fullfsync"] = "on"
+else:
+    # Compiled with this, SQLite calls fdatasync as the other two do. Otherwise it calls fsync, which can take longer.
+    SQLITE["HAVE_FDATASYNC"] = "1"
 
 
 def tables(rows, number="serial"):
@@ -268,7 +272,8 @@ def sqlite_source():
 def build_library():
     """Builds the two small programs, and gives the folder with them."""
     words = ["cargo", "build", "--release", "--quiet", "--manifest-path", str(HERE / "library/Cargo.toml")]
-    subprocess.run(words, check=True)
+    flags = {"LIBSQLITE3_FLAGS": "-DHAVE_FDATASYNC=1"} if "HAVE_FDATASYNC" in SQLITE else {}
+    subprocess.run(words, check=True, env={**os.environ, **flags})
     return Path(os.environ.get("CARGO_TARGET_DIR", HERE / "library/target")) / "release"
 
 

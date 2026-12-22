@@ -32,5 +32,8 @@ BEGIN;
 DROP INDEX much_small;
 ROLLBACK;
 
+-- There is one database and one user, and both have the same name whatever a client calls them.
+SELECT current_database(), current_user, session_user;
+
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 EXPLAIN SELECT * FROM much WHERE small = 1;

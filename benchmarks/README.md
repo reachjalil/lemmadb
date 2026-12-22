@@ -23,7 +23,7 @@ go to `benchmarks/results`, in one file for each run, and are printed as tables.
 |---|---|
 | LemmaDB | It has no setting. Each commit is written and flushed before it returns: `fdatasync` on Linux, `F_FULLFSYNC` on a Mac. |
 | PostgreSQL | `fsync = on`, `synchronous_commit = on`, and on a Mac `wal_sync_method = fsync_writethrough`. The rest is as `initdb` leaves it. |
-| SQLite | `journal_mode = WAL`, `synchronous = FULL`, and on a Mac `fullfsync = on`. The rest is as SQLite has it. |
+| SQLite | `journal_mode = WAL`, `synchronous = FULL`, and on a Mac `fullfsync = on`. On Linux it is compiled with `HAVE_FDATASYNC`, so that it flushes with the same call as the others. The rest is as SQLite has it. |
 
 Without those settings a Mac's `fsync` leaves the bytes in the memory of the disk, where a power cut loses
 them. That is many times faster, and it is another promise.

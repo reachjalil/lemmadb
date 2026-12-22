@@ -71,6 +71,13 @@ BEGIN;
 DROP INDEX much_small;
 ERROR:  25001: DROP INDEX cannot run inside a transaction block
 ROLLBACK;
+-- There is one database and one user, and both have the same name whatever a client calls them.
+SELECT current_database(), current_user, session_user;
+ current_database | current_user | session_user 
+------------------+--------------+--------------
+ lemmadb          | lemmadb      | lemmadb
+(1 row)
+
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 EXPLAIN SELECT * FROM much WHERE small = 1;
              QUERY PLAN              
