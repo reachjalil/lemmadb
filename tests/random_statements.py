@@ -1,0 +1,477 @@
+"""Random tables, rows and statements for random_sql.py.
+
+SQL leaves some things open: the order of rows without ORDER BY, and which row or which part of a condition is
+looked at first. So what is written here has one answer, whatever way a database takes to it:
+
+- An expression either can't fail, or it is the only one of its statement that can.
+- LIMIT comes with an ORDER BY of everything that is shown.
+- A sum of doubles adds numbers that a double holds exactly.
+"""
+import datetime
+import re
+import struct
+from dataclasses import dataclass
+
+# A few values of each type, so that they often meet. The first are the likelier ones.
+VALUES = {
+    "boolean": ["true", "false"],
+    "smallint": ["0", "1", "2", "3", "-1", "32767", "-32768"],
+    "integer": ["0", "1", "2", "3", "-1", "7", "2147483647", "-2147483648"],
+    "bigint": ["0", "1", "2", "3", "-1", "3000000000", "9223372036854775807", "-9223372036854775808"],
+    "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
+    "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
+    "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
+    "bytea": ["\\x", "\\x00", "\\x0001", "\\xff", "\\x6162"],
+    "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+             "ffffffff-ffff-ffff-ffff-ffffffffffff"],
+    "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
+    "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999"],
+    "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
+}
+WHOLE = ["smallint", "integer", "bigint"]
+KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "double precision"]
+COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
+
+
+@dataclass
+class Step:
+    sql: str
+    params: list | None = None  # Sent through the extended protocol, unless it is None
+    binary: bool = False
+    keys: tuple = ()  # The columns of the answer that have an order, from the first on
+    loose: bool = False  # Several rows can fail, and any of them may be the first
+    crash: bool = False  # Kill LemmaDB instead, and start it again
+
+
+class Table:
+    def __init__(self, name):
+        self.name = name
+        self.columns = []  # Pairs of a name and a type
+        self.keys = []  # Lists of the columns that are unique together
+        self.counted = set()  # Columns that the database numbers
+        # Whether PostgreSQL still has the rows in the order in which they were inserted.
+        self.in_order = True
+
+
+class Writer:
+    """Writes statements about its tables with one source of chance."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.tables = []
+        self.scope = []  # Columns that an expression may name, with their types
+        self.params = None
+
+    def some(self, share):
+        return self.rng.random() < share
+
+    # ---- Values
+
+    def value(self, kind):
+        values = VALUES[kind]
+        return self.rng.choice(values[:4] if self.some(0.7) else values)
+
+    def literal(self, kind, null=0.1, settled=False):
+        """A value as SQL. `settled` says that its place gives a parameter or a bare literal this type."""
+        value = None if self.some(null) else self.value(kind)
+        if self.params is not None and self.some(0.7):
+            self.params.append(binary(kind, value) if self.some(0.5) else value)
+            return f"?{len(self.params) - 1}?" + ("" if settled else f"::{kind}")
+        if value is None:
+            return "NULL" if settled else f"NULL::{kind}"
+        if kind == "integer" and self.some(0.7):
+            return value if value[0] != "-" else f"({value})"
+        quoted = "'" + value.replace("'", "''") + "'"
+        return quoted if settled and self.some(0.6) else f"{quoted}::{kind}"
+
+    def column(self, kinds):
+        names = [name for name, kind in self.scope if kind in kinds]
+        return self.rng.choice(names) if names else None
+
+    def atom(self, kind):
+        name = self.column([kind])
+        return name if name and self.some(0.8) else self.literal(kind)
+
+    # ---- Expressions that can't fail
+
+    def safe(self, kind, depth=2):
+        rng = self.rng
+        if depth == 0 or self.some(0.35):
+            return self.atom(kind)
+        some = lambda: self.safe(kind, depth - 1)
+        ways = [
+            lambda: f"coalesce({some()}, {some()})",
+            lambda: f"CASE WHEN {self.condition(depth - 1)} THEN {some()} ELSE {some()} END",
+            lambda: f"CASE WHEN {self.condition(depth - 1)} THEN {some()} END",
+            lambda: f"nullif({some()}, {some()})",
+            lambda: f"{rng.choice(['greatest', 'least'])}({some()}, {some()})",
+        ]
+        other = rng.choice(list(VALUES))
+        more = {
+            "boolean": [lambda: f"({self.condition(depth)})"],
+            "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)",
+                        lambda: f"length({self.safe('text', depth - 1)})"],
+            "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
+            "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
+                                 lambda: f"{self.safe('integer', depth - 1)}::double precision"],
+            "text": [lambda: f"({some()} || {some()})", lambda: f"{rng.choice(['upper', 'lower'])}({some()})",
+                     lambda: f"{self.safe(other, depth - 1)}::text", lambda: f"({some()} || {self.atom('integer')})"],
+            "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
+                     lambda: f"{self.atom('timestamp')}::date"],
+            "timestamp": [lambda: f"{self.atom('date')}::timestamp"],
+        }
+        return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def comparison(self, depth):
+        rng = self.rng
+        kind = rng.choice([kind for _, kind in self.scope] or list(VALUES))
+        name = self.column([kind])
+        left = name if name and self.some(0.7) else self.safe(kind, depth)
+        # A bare literal takes its type from a column beside it.
+        right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
+        if kind in WHOLE and self.some(0.2):
+            right = self.safe(rng.choice(WHOLE + ["double precision"]), depth)
+        ways = [
+            lambda: f"{left} {rng.choice(COMPARED)} {right}",
+            lambda: f"{left} IS {rng.choice(['', 'NOT '])}NULL",
+            lambda: f"{left} IS {rng.choice(['', 'NOT '])}DISTINCT FROM {right}",
+            lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({right}, {self.literal(kind)}, {self.literal(kind, 0)})",
+            lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
+        ]
+        if kind in ("text", "varchar(4)"):
+            pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%"])
+            ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
+        if kind == "boolean":
+            ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
+        return rng.choice([ways[0], *ways])()
+
+    def condition(self, depth=2):
+        """Some of these have no parentheses, so that both have to agree on what binds more tightly."""
+        rng = self.rng
+        if depth == 0 or self.some(0.4):
+            return self.comparison(max(depth - 1, 0))
+        text = ""
+        for _ in range(rng.randint(2, 4)):
+            text += f" {rng.choice(['AND', 'OR'])} " if text else ""
+            text += "NOT " if self.some(0.15) else ""
+            text += f"({self.condition(depth - 1)})" if self.some(0.3) else self.comparison(0)
+        return text
+
+    # ---- Expressions that can
+
+    def risky(self):
+        """A number that may be too large. It names a column, since PostgreSQL works out constants without any row."""
+        rng = self.rng
+        kind = rng.choice(["integer", "integer", "smallint", "bigint"])
+        name = self.column([kind])
+        if not name:
+            return self.safe("integer")
+        other = self.column([kind]) if self.some(0.4) else self.rng.choice(["0", "2", self.literal(kind, 0)])
+        flat = f"{name} {rng.choice('+-*/%')} {other} {rng.choice('+-*')} {name}"
+        ways = [f"{name} {rng.choice('+-*/%')} {other}", f"{name} {rng.choice('/%')} {other}", flat, f"-{name}",
+                f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END"]
+        text = self.column(["text", "varchar(4)"])
+        if text and self.some(0.15):
+            return f"{text}::integer"
+        double = self.column(["double precision"])
+        if double and self.some(0.15):
+            return f"{double}::bigint"
+        if self.some(0.1):
+            return f"{name}::smallint"
+        return rng.choice(ways)
+
+    # ---- Tables
+
+    def create_table(self):
+        rng = self.rng
+        table = Table(f"t{len(self.tables)}")
+        rest = ["b", "c", "d", "e"][: rng.randint(1, 4)]
+        table.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in rest]
+        first = rng.choice(["a integer PRIMARY KEY", "a integer PRIMARY KEY", "a serial PRIMARY KEY", "a integer",
+                            "a integer NOT NULL", "a integer GENERATED BY DEFAULT AS IDENTITY"])
+        if "PRIMARY" in first:
+            table.keys.append(["a"])
+        if "serial" in first or "IDENTITY" in first:
+            table.counted.add("a")
+        words = [first] + [self.column_words(table, name, kind) for name, kind in table.columns[1:]]
+        words += self.table_words(table)
+        self.tables.append(table)
+        return Step(f"CREATE TABLE {table.name} ({', '.join(words)})")
+
+    def column_words(self, table, name, kind):
+        words = f"{name} {kind}"
+        self.scope = []
+        if self.some(0.25):
+            words += f" DEFAULT {self.safe(kind, 1)}"
+        self.scope = [(name, kind)]
+        if self.some(0.15):
+            words += " NOT NULL"
+        if self.some(0.2):
+            words += f" CHECK ({self.mild(name, kind)})"
+        if self.some(0.15):
+            table.keys.append([name])
+            words += " UNIQUE"
+        return words
+
+    def table_words(self, table):
+        words, names = [], [name for name, _ in table.columns]
+        if len(names) > 2 and self.some(0.3):
+            key = self.rng.sample(names, 2)
+            table.keys.append(key)
+            words.append(f"UNIQUE ({', '.join(key)})")
+        if self.some(0.2):
+            self.scope = table.columns
+            words.append(f"{'CONSTRAINT rule ' if self.some(0.5) else ''}CHECK ({self.condition(1)} OR a > 3)")
+        return words
+
+    def mild(self, name, kind):
+        """A check that most values pass, since a table without rows shows little."""
+        return self.rng.choice([f"{name} <> {self.literal(kind, 0)}", f"{name} IS DISTINCT FROM {self.literal(kind)}",
+                                f"NOT {name} IN ({self.literal(kind, 0)}, {self.literal(kind, 0)})"])
+
+    def create_index(self):
+        table = self.rng.choice(self.tables)
+        names = [name for name, _ in table.columns]
+        key = self.rng.sample(names, self.rng.randint(1, min(2, len(names))))
+        unique = self.some(0.25)
+        # If this fails the key isn't there. Then the statements are only more careful than they need to be.
+        if unique:
+            table.keys.append(key)
+        return Step(f"CREATE {'UNIQUE ' if unique else ''}INDEX ON {table.name} ({', '.join(key)})", loose=True)
+
+    # ---- Statements
+
+    def returning(self):
+        if self.some(0.6):
+            return ""
+        if self.some(0.3):
+            return " RETURNING *"
+        return f" RETURNING {self.safe(self.rng.choice(self.scope)[1], 1)}, a"
+
+    def insert(self, table=None):
+        rng = self.rng
+        # The first rows come one by one, so that one bad row doesn't take the others with it.
+        count = 1 if table else rng.choice([1, 1, 2, 4])
+        table = table or rng.choice(self.tables)
+        columns = [c for c in table.columns if c[0] not in table.counted or self.some(0.2)]
+        if len(columns) > 1 and self.some(0.2):
+            columns = rng.sample(columns, len(columns) - 1)
+        named = f" ({', '.join(name for name, _ in columns)})" if columns != table.columns or self.some(0.3) else ""
+        self.scope = []
+        rows = ", ".join(f"({', '.join(self.cell(name, kind) for name, kind in columns)})" for _ in range(count))
+        self.scope = table.columns
+        return Step(f"INSERT INTO {table.name}{named} VALUES {rows}{self.conflict(table)}{self.returning()}")
+
+    def cell(self, name, kind):
+        if name == "a":
+            return str(self.rng.randint(1, 15))
+        if self.some(0.05):
+            return "DEFAULT"
+        return self.literal(kind, 0.15, settled=True) if self.some(0.8) else self.safe(kind, 1)
+
+    def conflict(self, table):
+        rng = self.rng
+        if not table.keys or self.some(0.7):
+            return ""
+        key = rng.choice(table.keys)
+        if self.some(0.5):
+            return " ON CONFLICT DO NOTHING" if self.some(0.5) else f" ON CONFLICT ({', '.join(key)}) DO NOTHING"
+        name, kind = rng.choice(table.columns)
+        value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
+        table.in_order = False
+        limit = f" WHERE {table.name}.a {rng.choice(COMPARED)} excluded.a" if self.some(0.3) else ""
+        return f" ON CONFLICT ({', '.join(key)}) DO UPDATE SET {name} = {value}{limit}"
+
+    def insert_select(self):
+        rng = self.rng
+        table, source = rng.choice(self.tables), rng.choice(self.tables)
+        self.scope = source.columns
+        columns = [c for c in table.columns if c[0] not in table.counted]
+        items = ", ".join(self.safe(kind, 1) for _, kind in columns)
+        order = ", ".join(str(n + 1) for n in range(len(columns)))
+        return Step(f"INSERT INTO {table.name} ({', '.join(name for name, _ in columns)}) SELECT {items}"
+                    f" FROM {source.name} WHERE {self.condition(1)} ORDER BY {order}")
+
+    def filter(self):
+        if self.some(0.35):
+            return f" WHERE a = {self.rng.randint(1, 15)}"
+        return f" WHERE {self.condition()}" if self.some(0.8) else ""
+
+    def update(self):
+        rng = self.rng
+        table = rng.choice(self.tables)
+        self.scope = table.columns
+        name, kind = rng.choice(table.columns)
+        where = self.filter()
+        unique = any(name in key for key in table.keys)
+        if unique and not table.in_order and " WHERE a = " not in where:
+            value = self.literal(kind, settled=True)  # The same for every row, so the order of the rows doesn't matter
+        elif kind in WHOLE and self.some(0.4):
+            value = self.risky()
+        else:
+            value = "DEFAULT" if self.some(0.1) and name not in table.counted else self.safe(kind, 1)
+        step = Step(f"UPDATE {table.name} SET {name} = {value}{where}{self.returning()}", loose=not table.in_order)
+        table.in_order = False
+        return step
+
+    def delete(self):
+        table = self.rng.choice(self.tables)
+        self.scope = table.columns
+        step = Step(f"DELETE FROM {table.name}{self.filter()}{self.returning()}", loose=not table.in_order)
+        table.in_order = False
+        return step
+
+    def order(self, count, everything=False):
+        """ORDER BY of columns by their place, and which places those are."""
+        places = self.rng.sample(range(count), count if everything else self.rng.randint(1, count))
+        words = [f"{n + 1}{self.rng.choice(['', '', ' DESC', ' NULLS FIRST', ' DESC NULLS LAST'])}" for n in places]
+        return f" ORDER BY {', '.join(words)}", tuple(places)
+
+    def select(self):
+        """One table, with one expression that can fail or with a LIMIT."""
+        rng = self.rng
+        table = rng.choice(self.tables)
+        self.scope = table.columns
+        items = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 2)) for _ in range(rng.randint(1, 3))]
+        where, order, keys, limit = self.filter(), "", (), ""
+        special = rng.choice(["", "limit", "limit", "item", "item", "where"])
+        if special == "item":
+            items.append(self.risky())
+        if special == "where":
+            where = f" WHERE {self.risky()} > 1"
+        if special == "limit" or self.some(0.5):
+            order, keys = self.order(len(items), everything=special == "limit")
+        if special == "limit":
+            limit = f" LIMIT {rng.randint(0, 6)}" + (f" OFFSET {rng.randint(0, 3)}" if self.some(0.3) else "")
+        distinct = "DISTINCT " if self.some(0.15) else ""
+        return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
+                    loose=not table.in_order)
+
+    def everything(self, table):
+        return Step(f"SELECT * FROM {table.name}")
+
+    def aggregate(self):
+        rng = self.rng
+        kind = rng.choice([kind for _, kind in self.scope])
+        name = self.column([kind])
+        ways = ["count(*)", f"count({name})", f"count(DISTINCT {name})"]
+        if kind not in ("boolean", "uuid"):
+            ways += [f"min({name})", f"max({name})"]
+        if kind in ("smallint", "integer", "double precision"):
+            ways += [f"sum({name})", f"sum({name})", f"sum(DISTINCT {name})"]
+        if kind == "double precision":
+            ways += [f"avg({name})"]
+        return rng.choice(ways)
+
+    def select_groups(self):
+        rng = self.rng
+        table = rng.choice(self.tables)
+        self.scope = table.columns
+        groups = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 1)) for _ in range(rng.randint(0, 2))]
+        items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
+        order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
+        by = f" GROUP BY {', '.join(str(n + 1) for n in range(len(groups)))}" if groups else ""
+        having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
+        having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
+        limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
+        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter()}{by}{having}{order}{limit}", keys=keys)
+
+    def select_join(self):
+        rng = self.rng
+        tables = [rng.choice(self.tables) for _ in range(rng.choice([2, 2, 3]))]
+        text, everything = "", []
+        for name, table in zip("xyz", tables):
+            here = [(f"{name}.{column}", kind) for column, kind in table.columns]
+            way = rng.choice([" JOIN", " LEFT JOIN", " LEFT JOIN", " CROSS JOIN", ","]) if text else ""
+            # JOIN goes before a comma, so ON sees nothing of what stands on the other side of one.
+            before = [] if way in ("", ",") else self.scope
+            self.scope = before + here
+            everything += here
+            text += f"{way} {table.name} {name}"
+            if way in (" JOIN", " LEFT JOIN"):
+                text += f" ON {self.pair(before, here)}"
+        self.scope = everything
+        items = [rng.choice(self.scope)[0] for _ in range(rng.randint(1, 4))]
+        order, keys = self.order(len(items), everything=True) if self.some(0.6) else ("", ())
+        limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
+        where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
+        return Step(f"SELECT {', '.join(items)} FROM{text}{where}{order}{limit}", keys=keys)
+
+    def pair(self, before, here):
+        """A condition between two sides of a join, most often that two columns are equal."""
+        pairs = [(left, right) for left, a in before for right, b in here if a == b or (a in WHOLE and b in WHOLE)]
+        if not pairs or self.some(0.1):
+            return self.condition(1)
+        left, right = self.rng.choice(pairs)
+        more = f" AND {self.comparison(0)}" if self.some(0.3) else ""
+        return f"{left} {'=' if self.some(0.8) else self.rng.choice(COMPARED)} {right}{more}"
+
+    # ---- A script
+
+    def statement(self):
+        ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
+        ways += [self.select_groups] * 3 + [self.select_join] * 3
+        extended = self.some(0.35)
+        self.params = [] if extended else None
+        step = self.rng.choice(ways)()
+        if extended:
+            self.number(step)
+            step.binary = self.some(0.5)
+        self.params = None
+        return step
+
+    def number(self, step):
+        """Gives numbers to the parameters that are left in the text, and drops the others."""
+        step.params = []
+
+        def next_number(place):
+            step.params.append(self.params[int(place[1])])
+            return f"${len(step.params)}"
+
+        step.sql = re.sub(r"\?(\d+)\?", next_number, step.sql)
+
+    def script(self, size):
+        steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
+        steps += [self.insert(table) for table in self.tables for _ in range(6)]
+        is_open = False
+        while len(steps) < size:
+            choice = self.rng.random()
+            if choice < (0.2 if is_open else 0.06):
+                level = self.rng.choice(["", "", " ISOLATION LEVEL REPEATABLE READ"])
+                steps.append(Step(self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open else f"BEGIN{level}"))
+                is_open = not is_open
+            elif choice < 0.12 and not is_open:
+                steps.append(self.create_index())
+            elif choice < 0.14 and not is_open:
+                steps.append(Step("VACUUM"))
+                for table in self.tables:
+                    table.in_order = False  # New rows can now take the places of dead ones
+            elif choice < 0.16:
+                steps.append(Step("", crash=True))
+                steps += [self.everything(table) for table in self.tables]
+                is_open = False
+            else:
+                steps.append(self.statement())
+        return steps + [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
+
+
+def binary(kind, value):
+    """A value in the protocol's binary format."""
+    if value is None:
+        return None
+    if kind in WHOLE:
+        return struct.pack({"smallint": "!h", "integer": "!i", "bigint": "!q"}[kind], int(value))
+    if kind == "double precision":
+        return struct.pack("!d", float(value))
+    if kind == "boolean":
+        return b"\1" if value == "true" else b"\0"
+    if kind == "bytea":
+        return bytes.fromhex(value[2:])
+    if kind == "uuid":
+        return bytes.fromhex(value.replace("-", ""))
+    if kind == "date":
+        return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
+    if kind in ("timestamp", "timestamptz"):
+        since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
+        return struct.pack("!q", since // datetime.timedelta(microseconds=1))
+    return value.encode()

@@ -149,6 +149,12 @@ class LemmaDB(Server):
     def alive(self):
         return self.process.poll() is None
 
+    def restart(self, empty=False):
+        self.stop()
+        if empty:
+            shutil.rmtree(self.home / "data", ignore_errors=True)
+        self.start()
+
     def stop(self):
         """Kills the program, which is all that a database with a log should need."""
         if self.process:

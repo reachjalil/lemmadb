@@ -1,0 +1,195 @@
+"""Two or three sessions at once, step by step: who has to wait, what each one sees, and who is turned away.
+
+PostgreSQL goes first and says for each step whether the session waits. So LemmaDB is only asked whether it does
+the same, and no guess about time decides: a slow machine can hide a difference, and can't invent one.
+"""
+import random
+import time
+from dataclasses import dataclass, field
+
+from answers import same, text
+from client import Lost
+
+START = [
+    "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE)",
+    "INSERT INTO t VALUES (1, 10, 1), (2, 20, 2), (3, 30, 3), (4, 40, NULL)",
+]
+# Rows are then changed in the order of their ids, as in LemmaDB. Else one of the two could lock them in another.
+BY_ID = "SET enable_seqscan = off; SET enable_indexscan = on"
+
+
+@dataclass
+class Turn:
+    session: int
+    sql: str
+    keys: tuple = ()
+    loose: bool = False
+
+
+@dataclass
+class Event:
+    """What a turn did in PostgreSQL."""
+    skipped: bool = False  # The session still waited
+    answers: dict = field(default_factory=dict)  # By session, since the turn can end the waiting of others
+    waiting: set = field(default_factory=set)
+
+
+class Undetermined(Exception):
+    """Two sessions wait for the same thing, and SQL doesn't say who gets it."""
+
+
+def reading(rng, k):
+    x = rng.choice([15, 25, 35])
+    return rng.choice(["SELECT * FROM t ORDER BY id", "SELECT count(*), sum(v) FROM t",
+                       f"SELECT v FROM t WHERE id = {k}", f"SELECT id FROM t WHERE v > {x} ORDER BY id"])
+
+
+def writing(rng, k):
+    n, u, x = rng.randint(1, 9), rng.randint(1, 6), rng.choice([15, 25, 35])
+    return rng.choice([
+        f"UPDATE t SET v = v + {n} WHERE id = {k} RETURNING v", f"UPDATE t SET v = v + {n} WHERE id = {k}",
+        f"UPDATE t SET v = v + {n} WHERE id >= {k}", f"UPDATE t SET v = v + {n} WHERE id > 0 AND v > {x}",
+        f"UPDATE t SET v = {n} WHERE id = {k} AND v > {x}", f"UPDATE t SET u = {u} WHERE id = {k}",
+        f"DELETE FROM t WHERE id = {k}", f"DELETE FROM t WHERE id > 0 AND v > {x} RETURNING id",
+        # A row that comes back after its id was deleted has a place at the end of the order, so new ids do too.
+        f"INSERT INTO t VALUES ({k}, {n}, NULL)", f"INSERT INTO t VALUES ({rng.randint(5, 7)}, {n}, {u})",
+        f"INSERT INTO t VALUES ({k}, {n}, NULL) ON CONFLICT (id) DO UPDATE SET v = t.v + excluded.v RETURNING v",
+        f"INSERT INTO t VALUES ({rng.choice([k, 5])}, {n}, {u}) ON CONFLICT DO NOTHING",
+    ])
+
+
+class Schedule:
+    def __init__(self, seed):
+        rng = random.Random(seed)
+        self.count = rng.choice([2, 2, 3])
+        hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
+        self.steps, is_open = [], [False] * self.count
+        for _ in range(rng.randint(8, 32)):
+            session = rng.randrange(self.count)
+            if rng.random() < (0.15 if is_open[session] else 0.85):
+                level = rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
+                word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
+                self.steps.append(Turn(session, word))
+                is_open[session] = not is_open[session]
+            else:
+                k = hot if rng.random() < 0.7 else rng.randint(1, 3)
+                self.steps.append(Turn(session, reading(rng, k) if rng.random() < 0.25 else writing(rng, k)))
+
+    def shown(self):
+        lines = START + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
+        return "\n".join(f"    {line};" for line in lines)
+
+    def run(self, theirs, ours, counts=None):
+        """The first difference as text, and the turn that has it, or None."""
+        ending = [Turn(session, "COMMIT") for session in range(self.count)] * self.count
+        turns = self.steps + ending + [Turn(0, "SELECT * FROM t ORDER BY id")]
+        events = self.ask_postgres(theirs, turns)
+        if counts is not None:
+            for event in events:
+                for session, answers in event.answers.items():
+                    counts["schedules", answers[-1].error["C"] if answers[-1].error else "fine"] += 1
+                counts["schedules", "waits"] += len(event.waiting)
+        return self.ask_lemmadb(ours, turns, events)
+
+    # ---- PostgreSQL
+
+    def ask_postgres(self, side, turns):
+        side.client.rows("DROP TABLE IF EXISTS t")
+        for sql in START:
+            side.client.rows(sql)
+        while len(side.sessions) < self.count:
+            side.sessions.append(side.server.connect())
+            side.sessions[-1].rows(BY_ID)
+        sessions, events, waiting = side.sessions[: self.count], [], set()
+        try:
+            for turn in turns:
+                if turn.session in waiting:
+                    events.append(Event(skipped=True, waiting=waiting))
+                    continue
+                sessions[turn.session].send(turn.sql)
+                answers = self.settle(side.client, sessions, waiting | {turn.session})
+                waiting = (waiting | {turn.session}) - set(answers)
+                events.append(Event(answers=answers, waiting=waiting))
+        except Undetermined:  # What came before still counts.
+            numbers = ", ".join(str(session.process) for session in sessions)
+            side.client.rows(f"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid IN ({numbers})")
+            side.sessions = []
+        return events
+
+    def settle(self, monitor, sessions, busy):
+        """The answers that came by the time when every other busy session waits for someone."""
+        answers = {}
+        while True:
+            for session in sorted(busy):
+                if sessions[session].answered():
+                    answers[session] = sessions[session].found
+                    busy = busy - {session}
+            blockers = self.blockers(monitor, sessions, busy)
+            if all(blockers.values()) and not circular(blockers):
+                break
+            time.sleep(0.001)
+        held = [holder for holders in blockers.values() for holder in holders]
+        if len(held) > len(set(held)):
+            raise Undetermined
+        if busy:
+            time.sleep(0.02)  # Who waits for longer than deadlock_timeout won't look for a deadlock again.
+        return answers
+
+    def blockers(self, monitor, sessions, busy):
+        if not busy:
+            return {}
+        numbers = ", ".join(str(sessions[session].process) for session in busy)
+        rows = monitor.rows("SELECT pid, array_to_string(pg_blocking_pids(pid), ' '), EXISTS (SELECT FROM pg_locks l"
+                            " WHERE l.pid = a.pid AND locktype = 'tuple' AND NOT granted)"
+                            f" FROM pg_stat_activity a WHERE pid IN ({numbers})")
+        if any(row[2] == "t" for row in rows):
+            raise Undetermined
+        by_number = {str(session.process): place for place, session in enumerate(sessions)}
+        return {by_number[row[0]]: [by_number[number] for number in row[1].split()] for row in rows}
+
+    # ---- LemmaDB
+
+    def ask_lemmadb(self, side, turns, events):
+        side.clear()
+        for sql in START:
+            side.client.rows(sql)
+        sessions = [side.server.connect() for _ in range(self.count)]
+        try:
+            for number, (turn, event) in enumerate(zip(turns, events)):
+                if event.skipped:
+                    continue
+                sessions[turn.session].send(turn.sql)
+                wrong = self.check(sessions, turn, event)
+                if wrong:
+                    return number, f"at {'ABC'[turn.session]}: {turn.sql}\n{wrong}"
+        finally:
+            for session in sessions:
+                session.close()
+        return None
+
+    def check(self, sessions, turn, event):
+        """What LemmaDB does otherwise after this turn, or None."""
+        for session, theirs in event.answers.items():
+            name = "ABC"[session]
+            try:
+                ours = sessions[session].answers(10)
+            except Lost as error:
+                return f"PostgreSQL answers {name}\n{text(theirs)}\nLemmaDB doesn't: {error}"
+            if not same(turn, theirs, ours):
+                return f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
+        for session in sorted(event.waiting):
+            if sessions[session].answered(0.02 if session == turn.session else 0):
+                return f"PostgreSQL lets {'ABC'[session]} wait\nLemmaDB says to it\n{text(sessions[session].found)}"
+        return None
+
+
+def circular(blockers):
+    """Whether some session waits for itself in the end."""
+    for start in blockers:
+        reached, new = set(), {start}
+        while new:
+            new = {holder for session in new for holder in blockers.get(session, [])} - reached
+            reached |= new
+        if start in reached:
+            return True
+    return False
