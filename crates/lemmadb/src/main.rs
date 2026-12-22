@@ -34,7 +34,7 @@ says more about the server.
 ";
 
 const SERVE_HELP: &str = "\
-  lemmadb serve FOLDER [--listen 127.0.0.1:5432]
+  lemmadb serve FOLDER [--listen 127.0.0.1:5432 [--anyone]]
 
 Serves the database in this folder over PostgreSQL's protocol, up to 100 clients at once:
 
@@ -42,6 +42,9 @@ Serves the database in this folder over PostgreSQL's protocol, up to 100 clients
 
 There are no passwords and no TLS yet, so it only listens on a loopback address, which
 only this machine can reach. Any user name and any database name will do.
+
+With --anyone it listens on any address, and whoever reaches that can read and change
+everything. That is for a container whose port is only open to this machine.
 
 There is no shutdown procedure. Ctrl-C, SIGTERM and even SIGKILL are safe at any moment:
 a commit is on the disk before its client hears of it, and the next start reads the log.
@@ -55,8 +58,9 @@ fn main() -> ExitCode {
         [] | ["--help" | "-h"] => print(HELP),
         ["--version" | "-V"] => print(&format!("lemmadb {VERSION}\n")),
         ["serve"] | ["serve", "--help" | "-h"] => print(SERVE_HELP),
-        ["serve", folder] => serve(folder, "127.0.0.1:5432"),
-        ["serve", folder, "--listen", address] | ["serve", "--listen", address, folder] => serve(folder, address),
+        ["serve", folder] => serve(folder, "127.0.0.1:5432", false),
+        ["serve", folder, "--listen", address] => serve(folder, address, false),
+        ["serve", folder, "--listen", address, "--anyone"] => serve(folder, address, true),
         ["inspect", folder] => inspect(folder),
         [folder] if !folder.starts_with('-') => start_shell(folder, None),
         [folder, "-c", sql] => start_shell(folder, Some(sql)),
@@ -114,13 +118,13 @@ fn start_shell(folder: &str, sql: Option<&str>) -> io::Result<bool> {
     }
 }
 
-fn serve(folder: &str, address: &str) -> io::Result<bool> {
+fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     let wrong = |error| io::Error::other(format!("{address}: {error}"));
     let addresses: Vec<SocketAddr> = address.to_socket_addrs().map_err(wrong)?.collect();
-    if addresses.iter().any(|address| !address.ip().is_loopback()) {
+    if !for_anyone && addresses.iter().any(|address| !address.ip().is_loopback()) {
         return Err(io::Error::other(format!(
             "won't listen on {address}, since other machines could reach it and there are no passwords and no TLS \
-             yet. Use 127.0.0.1 or [::1]."
+             yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container."
         )));
     }
     let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
