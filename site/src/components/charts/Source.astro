@@ -11,21 +11,33 @@ const { figure } = Astro.props;
 const areas = source.filter((it) => it.engine);
 const all = count(total(areas));
 
-const stroke = (line: string, i: number) => {
-  const text = line.trim();
-  return text && `M${line.indexOf(text)} ${2 * i + 1}h${text.length}`;
-};
-/** A column can break between two pieces, so the pieces are short. */
-const pieces = (lines: string[]) =>
-  Array.from({ length: Math.ceil(lines.length / 12) }, (_, at) => lines.slice(12 * at, 12 * at + 12)).map((piece) => {
-    const note = (line: string) => line.trim().startsWith('//');
-    return {
-      lines: piece.length,
-      code: piece.map((line, i) => (note(line) ? '' : stroke(line, i))).join(''),
-      notes: piece.map((line, i) => (note(line) ? stroke(line, i) : '')).join(''),
-    };
+/** What each line is. A contract goes on until its braces are closed. */
+function kinds(lines: string[]) {
+  let open = 0;
+  return lines.map((line) => {
+    const text = line.trim();
+    if (!text) return '';
+    if (text.startsWith('//')) return 'note';
+    if (open === 0 && !/^(requires|ensures)\b/.test(text)) return 'code';
+    open += (text.match(/\{/g)?.length ?? 0) - (text.match(/\}/g)?.length ?? 0);
+    return 'contract';
   });
-const says = `All ${all} lines of the engine’s source, drawn as thin strokes in columns. ${areas.map((it) => `${it.name}: ${count(it.lines.length)} lines`).join('. ')}.`;
+}
+/** A column can break between two pieces, so the pieces are short. */
+function pieces(lines: string[]) {
+  const kind = kinds(lines);
+  const strokes = (of: string, from: number) =>
+    lines.slice(from, from + 12).map((line, i) => {
+      const text = line.trim();
+      return kind[from + i] === of ? `M${line.indexOf(text)} ${2 * i + 1}h${text.length}` : '';
+    }).join('');
+  return Array.from({ length: Math.ceil(lines.length / 12) }, (_, at) => ({
+    lines: Math.min(12, lines.length - 12 * at),
+    paths: ['code', 'contract', 'note'].map((of) => [of, strokes(of, 12 * at)]).filter(([, d]) => d),
+  }));
+}
+const contracts = count(areas.flatMap((it) => kinds(it.lines)).filter((it) => it === 'contract').length);
+const says = `All ${all} lines of the engine’s source, drawn as thin strokes in columns. ${areas.map((it) => `${it.name}: ${count(it.lines.length)} lines`).join('. ')}. ${contracts} of the lines are contracts.`;
 ---
 <figure class="source">
   <div class="sheet" role="img" aria-label={says}>
@@ -34,16 +46,15 @@ const says = `All ${all} lines of the engine’s source, drawn as thin strokes i
         <p>{area.name} <span>{count(area.lines.length)}</span></p>
         {pieces(area.lines).map((it) => (
           <svg viewBox={`0 0 118 ${2 * it.lines}`} style={`--lines: ${it.lines}`} preserveAspectRatio="none">
-            <path d={it.code} />
-            {it.notes && <path class="note" d={it.notes} />}
+            {it.paths.map(([kind, d]) => <path class={kind} d={d} />)}
           </svg>
         ))}
       </>
     ))}
   </div>
   <figcaption>
-    <b>{figure && `Figure ${figure}. `}All of the engine.</b> Each stroke is a line of its source at its own length, and the
-    lighter ones are comments. With the blank ones there are {all} lines. The numbers say how many each part has.
+    <b>{figure && `Figure ${figure}. `}All of the engine, {all} lines.</b> Each stroke is a line of its source at its own length. The
+    thick ones are contracts, which say in mathematics what a function computes, and the faintest are comments.
   </figcaption>
 </figure>
 
@@ -53,8 +64,10 @@ const says = `All ${all} lines of the engine’s source, drawn as thin strokes i
   p:first-child { padding-top: 0; }
   span { color: var(--soft); font-variant-numeric: tabular-nums; }
   svg { display: block; width: 100%; height: calc(var(--lines) * var(--line)); break-inside: avoid; }
-  path { stroke: var(--ink); stroke-width: 1; opacity: 0.72; }
-  .note { stroke: var(--soft); opacity: 0.5; }
+  path { stroke: var(--ink); stroke-width: 1; }
+  .code { opacity: 0.42; }
+  .contract { stroke-width: 1.7; }
+  .note { stroke: var(--soft); opacity: 0.38; }
   /* On a phone the whole engine is about one screen. */
   @media (width < 40rem) { .sheet { --line: 1px; columns: 4; column-gap: 0.6rem; } }
 </style>

@@ -6,28 +6,31 @@ const root = join(process.cwd(), '..');
 
 export interface Area {
   name: string;
-  /** The engine's design has theorems about it. What is around the engine is ordinary Rust. */
+  /** The engine is in Rattle, and there are theorems about its design. What is around it is ordinary Rust. */
   engine: boolean;
-  files: string[];
   lines: string[];
 }
 
-/** Each file belongs to the first area whose pattern fits, so every line is counted once. */
-const areas: [name: string, files: RegExp][] = [
-  ['Rows', /lemma_row/],
-  ['Index keys', /lemma_key/],
-  ['Snapshots', /lemma_mvcc/],
-  ['Locks', /lemma_lock/],
-  ['Indexes', /lemma_index/],
-  ['Log', /lemma_wal|lemma_core\/ops/],
-  ['Queries', /lemma_exec|lemma_core\/plan/],
-  ['Transactions and recovery', /^crates\/lemmadb-core/],
-  ['Reading SQL', /src\/sql\/(lex|parse|ast|print)/],
-  ['Types', /src\/sql\/types/],
-  ['Running SQL', /src\/sql/],
-  ['Protocol', /src\/wire/],
-  ['Files and sessions', /src\/(log|store)/],
-  ['Program', /^crates\/lemmadb\//],
+/** The engine by its parts, each in a folder of its own */
+const engine: [name: string, folder: string][] = [
+  ['Rows', 'row'],
+  ['Index keys', 'key'],
+  ['Snapshots', 'mvcc'],
+  ['Locks', 'lock'],
+  ['Indexes', 'index'],
+  ['Log', 'wal'],
+  ['Queries', 'exec'],
+  ['Transactions and recovery', 'core'],
+];
+
+/** What is around it. Each file belongs to the first area whose pattern fits, so every line is counted once. */
+const around: [name: string, files: RegExp][] = [
+  ['Reading SQL', /^sql\/(lex|parse|ast|print)/],
+  ['Types', /^sql\/types/],
+  ['Running SQL', /^sql/],
+  ['Protocol', /^wire/],
+  ['Files and sessions', /^(log|store)/],
+  ['Program', /^/],
 ];
 
 /** The lines of a file, without the module of its tests. */
@@ -43,19 +46,19 @@ function program(text: string): string[] {
   return kept;
 }
 
-function read(folder: string) {
+/** The files of a folder with this ending, each with its lines */
+function read(folder: string, ending: string) {
   return readdirSync(join(root, folder), { recursive: true, withFileTypes: true })
-    .filter((it) => it.isFile() && it.name.endsWith('.rs') && it.name !== 'tests.rs')
-    .map((it) => relative(root, join(it.parentPath, it.name)))
-    .sort();
+    .filter((it) => it.isFile() && it.name.endsWith(ending) && it.name !== `tests${ending}`)
+    .map((it) => join(it.parentPath, it.name))
+    .sort()
+    .map((path) => ({ file: relative(join(root, folder), path), lines: program(readFileSync(path, 'utf8')) }));
 }
 
-export const source: Area[] = areas.map(([name]) => ({ name, engine: false, files: [], lines: [] }));
-for (const file of [...read('crates/lemmadb-core/src'), ...read('crates/lemmadb/src')]) {
-  const area = source[areas.findIndex(([, files]) => files.test(file))];
-  area.engine = file.startsWith('crates/lemmadb-core/');
-  area.files.push(file);
-  area.lines.push(...program(readFileSync(join(root, file), 'utf8')));
-}
+const rust = read('crates/lemmadb/src', '.rs').map((it) => ({ ...it, area: around.findIndex(([, files]) => files.test(it.file)) }));
+export const source: Area[] = [
+  ...engine.map(([name, folder]) => ({ name, engine: true, lines: read(`engine/lemma_${folder}/src`, '.rt').flatMap((it) => it.lines) })),
+  ...around.map(([name], i) => ({ name, engine: false, lines: rust.filter((it) => it.area === i).flatMap((it) => it.lines) })),
+];
 
 export const total = (list: Area[]) => list.reduce((sum, it) => sum + it.lines.length, 0);
