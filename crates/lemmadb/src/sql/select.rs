@@ -650,7 +650,7 @@ impl Work<'_> {
         let right = self.plan.take().unwrap_or_default();
         let kind = if is_left { " Left Join" } else { "" };
         let mut lines = match way {
-            Way::Equal(_, text) if is_left => vec![format!("Merge Left Join"), format!("  Merge Cond: ({text})")],
+            Way::Equal(_, text) if is_left => vec!["Merge Left Join".to_string(), format!("  Merge Cond: ({text})")],
             Way::Equal(_, text) => vec!["Merge Join".to_string(), format!("  Merge Cond: ({text})")],
             _ => vec![format!("Nested Loop{kind}")],
         };
