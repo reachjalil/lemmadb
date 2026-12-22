@@ -7,7 +7,7 @@
     "dev": "npm run -s engine && astro dev",
     "build": "npm run -s engine && astro build",
     "preview": "astro preview",
-    "ship": "npm run -s build && npx wrangler@4 deploy"
+    "ship": "scripts/ship.sh"
   },
   "dependencies": {
     "@astrojs/mdx": "^8.2.1",
