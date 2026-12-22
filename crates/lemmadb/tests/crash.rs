@@ -256,6 +256,9 @@ struct States {
     seen: Vec<Vec<u8>>,
     /// Whether there is no room for a second log beside this one
     full: bool,
+    /// Whether a write has to wait, and whether one does
+    held: bool,
+    waits: bool,
 }
 
 impl Watched {
@@ -279,6 +282,10 @@ impl Log for Watched {
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        while self.states().held {
+            self.states().waits = true;
+            thread::sleep(Duration::from_millis(1));
+        }
         let mut states = self.states();
         for byte in bytes {
             states.now.push(*byte);
@@ -383,4 +390,46 @@ fn without_room_for_a_second_log_nothing_changes() {
     log.states().full = false;
     me.run("DROP INDEX a_n").unwrap();
     me.run("INSERT INTO a VALUES (1, 3)").unwrap();
+}
+
+/// Others can see a commit that is still on its way to the disk. Whatever they learn from it, an error too,
+/// has to wait as long as the commit itself.
+#[test]
+fn nobody_hears_of_a_commit_before_it_is_durable() {
+    let log = Watched::default();
+    let db = Database::on(log.clone()).unwrap();
+    db.connect().run("CREATE TABLE t (n int PRIMARY KEY)").unwrap();
+    log.states().held = true;
+    let answers = Mutex::new(Vec::new());
+    let hear = |of: &str, answer: Result<String, Error>| {
+        answers.lock().unwrap().push(format!("{of}: {}", answer.unwrap_or_else(|error| error.code.to_string())));
+    };
+    let mut early = Vec::new();
+    thread::scope(|scope| {
+        scope.spawn(|| db.connect().run("INSERT INTO t VALUES (1)").unwrap());
+        for _ in (0..10_000).take_while(|_| !log.states().waits) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        for sql in
+            ["BEGIN; SELECT n FROM t", "DELETE FROM t WHERE n > 1", "INSERT INTO t VALUES (1)", "SELECT n FROM t"]
+        {
+            let (db, hear) = (&db, &hear);
+            scope.spawn(move || hear(sql, db.connect().run(sql).map(|done| done.last().unwrap().tag.clone())));
+        }
+        scope.spawn(|| hear("prepare", db.connect().prepare("SELECT n FROM t", &[]).map(|_| "done".to_string())));
+        thread::sleep(Duration::from_millis(50));
+        early = answers.lock().unwrap().clone();
+        log.states().held = false;
+    });
+    assert!(early.is_empty(), "{early:?}");
+    let mut answers = answers.into_inner().unwrap();
+    answers.sort();
+    let all = [
+        "BEGIN; SELECT n FROM t: SELECT 1",
+        "DELETE FROM t WHERE n > 1: DELETE 0",
+        "INSERT INTO t VALUES (1): 23505",
+        "SELECT n FROM t: SELECT 1",
+        "prepare: done",
+    ];
+    assert_eq!(answers, all);
 }
