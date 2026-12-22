@@ -1,53 +1,231 @@
 //! Programs that are killed, or run out of room, in the middle of their work.
 //!
-//! A test starts this file's own program again as a child, which runs one of the `child_` functions.
-//! `LEMMADB_ROUNDS=1000 cargo test --release --test crash` tries more crashes than usual.
+//! A test starts the real program, or this file's own program again, which then runs one of the
+//! `child_` functions. `LEMMADB_ROUNDS=1000 cargo test --release --test crash` tries more crashes than
+//! usual.
 //!
 //! What a killed program has written is still there without a flush, since the system has it. Only a
 //! power cut would lose it. The tests in `store.rs` have a disk that forgets such bytes.
 #![cfg(unix)]
 
-use lemmadb::log::{Folder, Log};
+use lemmadb::log::{Folder, Log, Memory};
+use lemmadb::{Connection, Database, Error, Value};
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::{env, fs};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use std::{env, fs, io, thread};
 
 const FOLDER: &str = "LEMMADB_TEST_FOLDER";
 
-/// An empty folder for one test
-fn place(test: &str) -> PathBuf {
+/// An empty folder for one test. The next test waits until this one lets go: a child that is just
+/// starting has all open files of its parent for a moment, and with them the lock of a database.
+fn place(test: &str) -> (PathBuf, MutexGuard<'static, ()>) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&folder);
-    folder
+    (folder, one)
 }
 
-/// This program again, to run one of its functions. It may write files of at most `blocks`, whose size
-/// is 512 or 1024 bytes, and gets an error where it would write more.
-fn child(function: &str, folder: &Path, blocks: Option<u32>) -> Command {
+/// How many times each test kills a program
+fn rounds() -> u64 {
+    env::var("LEMMADB_ROUNDS").map_or(5, |rounds| rounds.parse().expect("LEMMADB_ROUNDS is a number"))
+}
+
+/// Numbers that look random and are the same in each run
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % limit
+    }
+}
+
+/// A program that may write files of at most `blocks`, whose size is 512 or 1024 bytes, and gets an
+/// error where it would write more
+fn limited(program: impl AsRef<Path>, blocks: Option<u32>) -> Command {
     let limit = blocks.map_or("unlimited".to_string(), |blocks| blocks.to_string());
     let mut command = Command::new("sh");
-    command.args(["-c", "trap '' XFSZ; ulimit -f $0; exec \"$@\"", &limit]);
-    command.arg(env::current_exe().unwrap()).args([function, "--exact", "--ignored", "--nocapture"]);
-    command.env(FOLDER, folder);
+    command.args(["-c", "trap '' XFSZ; ulimit -f $0; exec \"$@\"", &limit]).arg(program.as_ref());
     command
 }
 
-/// What a child has written, without the words of the test program around it. On a machine with one
+/// This program again, to run one of its functions
+fn child(function: &str, folder: &Path, blocks: Option<u32>) -> Command {
+    let mut command = limited(env::current_exe().unwrap(), blocks);
+    command.args([function, "--exact", "--ignored", "--nocapture"]).env(FOLDER, folder);
+    command
+}
+
+/// What a child has said, without the words of the test program around it. On a machine with one
 /// processor those are also in front of the first line.
-fn lines(output: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(output);
-    text.lines().filter_map(|line| line.split_once("> ")).map(|(_, said)| said.to_string()).collect()
+fn lines(output: &str) -> Vec<&str> {
+    output.lines().filter_map(|line| line.split_once("> ")).map(|(_, said)| said).collect()
+}
+
+/// The `lemmadb` program. It says what each statement did once that is durable.
+fn program(folder: &Path, sql: &str, blocks: Option<u32>) -> Command {
+    let mut command = limited(env!("CARGO_BIN_EXE_lemmadb"), blocks);
+    command.arg(folder).args(["-c", sql]);
+    command
+}
+
+/// A new database with these tables
+fn make(folder: &Path, sql: &str) {
+    let output = program(folder, sql, None).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Starts a program, waits until it has said some lines, kills it at some moment after that, and gives
+/// all that it said. SIGKILL leaves it no time to do anything more.
+fn killed(mut command: Command, random: &mut Random) -> String {
+    let mut program = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut output = BufReader::new(program.stdout.take().unwrap());
+    let mut said = String::new();
+    for _ in 0..random.below(15) {
+        output.read_line(&mut said).unwrap();
+    }
+    thread::sleep(Duration::from_micros(random.below(12_000)));
+    program.kill().unwrap();
+    output.read_to_string(&mut said).unwrap();
+    let end = program.wait_with_output().unwrap();
+    assert_eq!(end.status.signal(), Some(9), "it ended by itself: {}", String::from_utf8_lossy(&end.stderr));
+    said
+}
+
+/// The numbers that a query finds
+fn numbers(db: &Database, sql: &str) -> Vec<Vec<i64>> {
+    let number = |value: &Value| if let Value::Int(number) = value { *number } else { panic!("not a number") };
+    let answers = db.connect().run(sql).unwrap();
+    answers.last().unwrap().rows.iter().map(|row| row.iter().map(number).collect()).collect()
+}
+
+/// The numbers that a query finds after a new start
+fn ask(folder: &Path, sql: &str) -> Vec<Vec<i64>> {
+    numbers(&Database::open(folder).unwrap(), sql)
+}
+
+#[test]
+fn a_killed_program_has_every_row_that_it_acknowledged() {
+    let (folder, _one) = place("kill");
+    make(&folder, "CREATE TABLE t (n int PRIMARY KEY)");
+    let mut random = Random(1);
+    let mut rows = 0;
+    for round in 0..rounds() {
+        // Now and then a shorter log takes the place of the log.
+        let insert = |n| format!("INSERT INTO t VALUES ({n});{}", if n % 7 == 0 { "VACUUM;" } else { "" });
+        let sql = String::from_iter((rows + 1..=rows + 2000).map(insert));
+        let said = killed(program(&folder, &sql, None), &mut random);
+        let acknowledged = rows + said.lines().filter(|line| *line == "INSERT 0 1").count() as i64;
+        let found = ask(&folder, "SELECT n FROM t ORDER BY n").concat();
+        rows = found.len() as i64;
+        assert!(found.iter().copied().eq(1..=rows), "round {round} left a hole");
+        assert!(rows == acknowledged || rows == acknowledged + 1, "round {round}: {rows} of {acknowledged}");
+    }
+}
+
+#[test]
+fn a_program_without_room_stops_with_an_error() {
+    let (folder, _one) = place("full");
+    let insert = |n| format!("INSERT INTO t VALUES ({n}, '{}');", "x".repeat(5000));
+    let sql = "CREATE TABLE t (n int PRIMARY KEY, s text);".to_string() + &String::from_iter((1..=20).map(insert));
+    let output = program(&folder, &sql, Some(64)).output().unwrap();
+    let (said, errors) = (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap());
+    assert!(!output.status.success());
+    assert!(errors.contains("ERROR:  could not write the log: "), "{errors}");
+    assert!(errors.contains("HINT:  Open the database again to see what is stored."), "{errors}");
+    let acknowledged = said.lines().filter(|line| *line == "INSERT 0 1").count() as i64;
+    assert!(acknowledged > 3, "{said}");
+    // What there was of the next one was cut off at once, so nothing is in doubt.
+    assert!(ask(&folder, "SELECT n FROM t ORDER BY n").concat().into_iter().eq(1..=acknowledged));
+    assert_eq!(ask(&folder, "INSERT INTO t VALUES (0, ''); SELECT count(*) FROM t"), [[acknowledged + 1]]);
+}
+
+const SESSIONS: i64 = 4;
+const ACCOUNTS: i64 = 5;
+/// From how many accounts to how many
+const WAYS: i64 = ACCOUNTS * ACCOUNTS;
+
+/// One transfer, in statements that others can come between. Its number says from where to where.
+fn transfer(me: &mut Connection, number: i64) -> Result<(), Error> {
+    let (from, to) = (number % ACCOUNTS, number / ACCOUNTS % ACCOUNTS);
+    me.run("BEGIN")?;
+    me.run(&format!("UPDATE account SET balance = balance - 1 WHERE id = {from}"))?;
+    me.run(&format!("UPDATE account SET balance = balance + 1 WHERE id = {to}"))?;
+    me.run(&format!("INSERT INTO transfer VALUES ({number})"))?;
+    me.run("COMMIT").map(drop)
+}
+
+#[test]
+#[ignore = "another test starts it"]
+fn child_moves_money() {
+    let db = Database::open(env::var(FOLDER).unwrap()).unwrap();
+    let last = numbers(&db, "SELECT coalesce(max(number), 0) FROM transfer")[0][0];
+    thread::scope(|scope| {
+        for session in 0..SESSIONS {
+            let mut me = db.connect();
+            scope.spawn(move || {
+                let mut random = Random((last + session) as u64);
+                for n in 0.. {
+                    // Nobody else has this one, and it isn't from an earlier round.
+                    let free = last / WAYS + 1 + n * SESSIONS + session;
+                    let number = free * WAYS + random.below(WAYS as u64) as i64;
+                    while let Err(error) = transfer(&mut me, number) {
+                        assert_eq!(error.code, "40P01", "only a deadlock is fine: {error}");
+                        me.run("ROLLBACK").unwrap();
+                    }
+                    println!("> {number}");
+                    if session == 0 && n % 5 == 0 {
+                        me.run("VACUUM").unwrap();
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn money_stays_the_same_when_the_program_is_killed() {
+    let (folder, _one) = place("money");
+    let accounts = Vec::from_iter((0..ACCOUNTS).map(|id| format!("({id}, 100)"))).join(", ");
+    let sql = "CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL);
+               CREATE TABLE transfer (number int PRIMARY KEY); INSERT INTO account VALUES "
+        .to_string();
+    make(&folder, &(sql + &accounts));
+    let mut random = Random(2);
+    let mut before = 0;
+    for round in 0..rounds() {
+        let said = killed(child("child_moves_money", &folder, None), &mut random);
+        let acknowledged = Vec::from_iter(lines(&said).iter().map(|number| number.parse().unwrap()));
+        let done = ask(&folder, "SELECT number FROM transfer ORDER BY number").concat();
+        assert!(acknowledged.iter().all(|number| done.contains(number)), "round {round} lost a transfer");
+        let doubt = done.len() - before - acknowledged.len();
+        assert!(doubt <= SESSIONS as usize, "round {round} has {doubt} transfers that nobody heard of");
+        before = done.len();
+        // Exactly those transfers have happened, and each of them whole.
+        let mut balances = vec![100; ACCOUNTS as usize];
+        for number in done {
+            balances[(number % ACCOUNTS) as usize] -= 1;
+            balances[(number / ACCOUNTS % ACCOUNTS) as usize] += 1;
+        }
+        assert_eq!(ask(&folder, "SELECT balance FROM account ORDER BY id").concat(), balances, "round {round}");
+    }
+    assert!(before > 0, "it was always killed before the first transfer");
 }
 
 #[test]
 #[ignore = "another test starts it"]
 fn child_fills_a_log() {
     let mut log = Folder::open(env::var(FOLDER).unwrap()).unwrap();
-    log.append(&[b'-'; 3000]).unwrap();
+    log.append(&[b'-'; 5000]).unwrap();
     log.replace(b"start").unwrap();
     let mut written = 0;
     let error = loop {
-        match log.append(&[b'+'; 700]) {
+        match log.append(&[b'+'; 1500]) {
             Ok(()) => written += 1,
             Err(error) => break error,
         }
@@ -57,12 +235,152 @@ fn child_fills_a_log() {
 
 #[test]
 fn a_write_without_room_leaves_nothing_behind() {
-    let folder = place("room");
+    let (folder, _one) = place("room");
     let output = child("child_fills_a_log", &folder, Some(16)).output().unwrap();
-    let [written, error] = &lines(&output.stdout)[..] else { panic!("{output:?}") };
+    let said = String::from_utf8(output.stdout).unwrap();
+    let [written, error] = lines(&said)[..] else { panic!("{said}") };
     let written: usize = written.parse().unwrap();
-    assert!(written > 5 && error == "FileTooLarge", "{written} {error}");
+    assert!(written > 3 && error == "FileTooLarge", "{written} {error}");
     // Not a byte of the write that failed, which would take up room and look like data to the next start
     let log = fs::read(folder.join("log")).unwrap();
-    assert_eq!(log, [&b"start"[..], &vec![b'+'; 700 * written]].concat());
+    assert_eq!(log, [&b"start"[..], &vec![b'+'; 1500 * written]].concat());
+}
+
+/// A log that keeps each state in which a crash could leave it
+#[derive(Clone, Default)]
+struct Watched(Arc<Mutex<States>>);
+
+#[derive(Default)]
+struct States {
+    now: Vec<u8>,
+    seen: Vec<Vec<u8>>,
+    /// Whether there is no room for a second log beside this one
+    full: bool,
+}
+
+impl Watched {
+    fn states(&self) -> MutexGuard<'_, States> {
+        self.0.lock().unwrap()
+    }
+
+    fn take_seen(&self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.states().seen)
+    }
+}
+
+impl Log for Watched {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.states().now.clone())
+    }
+
+    fn cut(&mut self, good: u64, _rest: &[u8]) -> io::Result<()> {
+        self.states().now.truncate(good as usize);
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut states = self.states();
+        for byte in bytes {
+            states.now.push(*byte);
+            let now = states.now.clone();
+            states.seen.push(now);
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut states = self.states();
+        if states.full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        states.now = bytes.to_vec();
+        states.seen.push(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// All that a database has: the tables and indexes as statements, the rows, and what becomes of the same
+/// rows if they come again, which tells of an index that isn't listed
+fn everything(db: &Database) -> String {
+    let mut me = db.connect();
+    let mut all = String::new();
+    for (table, indexes) in me.tables().unwrap() {
+        let name = &table.name;
+        let found = &me.run(&format!("SELECT * FROM {name}")).unwrap()[0];
+        let row = |row: usize| Vec::from_iter((0..found.rows[row].len()).map(|column| found.text(row, column)));
+        let mut rows = Vec::from_iter((0..found.rows.len()).map(|at| format!("{:?}", row(at))));
+        rows.sort();
+        me.run("BEGIN").unwrap();
+        let again = me.run(&format!("INSERT INTO {name} SELECT * FROM {name}")).map(|done| done[0].tag.clone());
+        me.run("ROLLBACK").unwrap();
+        all += &format!("{table:?} {indexes:?} {rows:?} {again:?}\n");
+    }
+    all
+}
+
+fn opened(log: impl Log + 'static) -> (Database, String) {
+    let db = Database::on(log).unwrap();
+    let all = everything(&db);
+    (db, all)
+}
+
+/// Some statements take several commits, or write the log anew.
+#[test]
+fn a_crash_leaves_a_statement_whole_or_not_at_all() {
+    let log = Watched::default();
+    let (db, mut before) = opened(log.clone());
+    for sql in [
+        "CREATE TABLE a (id serial PRIMARY KEY, s text UNIQUE)",
+        "INSERT INTO a (s) VALUES ('one'), ('two'), ('three')",
+        "CREATE TABLE b (n int CHECK (n > 0), m int DEFAULT 7)",
+        "INSERT INTO b (n) SELECT id FROM a",
+        "CREATE UNIQUE INDEX ON b (n)",
+        "CREATE INDEX ON b (m)",
+        "BEGIN; UPDATE b SET m = m + n; DELETE FROM a WHERE id = 2; COMMIT",
+        "BEGIN; CREATE TABLE c (n serial, m int); INSERT INTO c (m) VALUES (5); CREATE UNIQUE INDEX ON c (m); COMMIT",
+        "DROP INDEX b_n_idx",
+        "VACUUM",
+        "DROP TABLE b, c",
+        "INSERT INTO a (s) VALUES ('four')",
+    ] {
+        db.connect().run(sql).unwrap();
+        let after = everything(&db);
+        let states = log.take_seen();
+        for (state, left) in states.iter().zip((0..states.len()).rev()) {
+            let log = Watched::default();
+            log.states().now = state.clone();
+            let (db, now) = opened(log.clone());
+            assert!(now == after || now == before && left > 0, "{left} bytes before the end of {sql}: {now}");
+            // A start may clean up after the crash, and another crash can come then.
+            for state in log.take_seen().into_iter().filter(|_| !now.is_empty()) {
+                assert_eq!(opened(Memory(state)).1, now, "a second crash after {sql}");
+            }
+            // It goes on from there, and no number comes twice.
+            let more =
+                "CREATE TABLE IF NOT EXISTS a (id serial PRIMARY KEY, s text UNIQUE); INSERT INTO a (s) VALUES ('new')";
+            db.connect().run(more).unwrap();
+        }
+        before = after;
+    }
+}
+
+#[test]
+fn without_room_for_a_second_log_nothing_changes() {
+    let log = Watched::default();
+    let db = Database::on(log.clone()).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE TABLE a (n int, m int)").unwrap();
+    me.run("CREATE UNIQUE INDEX a_n ON a (n)").unwrap();
+    me.run("INSERT INTO a VALUES (1, 1)").unwrap();
+    let before = everything(&db);
+    log.states().full = true;
+    for sql in ["DROP INDEX a_n", "VACUUM"] {
+        assert_eq!(me.run(sql).err().unwrap().code, "53100");
+        assert_eq!(everything(&db), before);
+        assert_eq!(opened(Memory(db.log_bytes().unwrap())).1, before);
+    }
+    me.run("INSERT INTO a VALUES (2, 2)").unwrap();
+    log.states().full = false;
+    me.run("DROP INDEX a_n").unwrap();
+    me.run("INSERT INTO a VALUES (1, 3)").unwrap();
 }
