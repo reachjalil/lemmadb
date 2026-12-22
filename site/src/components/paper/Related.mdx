@@ -1,3 +1,4 @@
+import { code } from '../../lib/facts';
 import Cite from './Cite.astro';
 import See from './See.astro';
 
@@ -14,6 +15,13 @@ asks it about other things: transactions, snapshots and recovery.
 **Kernels, compilers and Rust.** seL4 <Cite id="sel4" /> and CompCert <Cite id="compcert" /> showed that it can be done for a kernel and for a
 compiler that people use. Verus checks Rust code against contracts with an automatic solver <Cite id="verus" />. Rattle has the same aim and
 another judge, a small language of proofs.
+
+**Databases in Rattle.** Others have begun one too. In December 2026 their authors say this of them, and we haven't checked their proofs.
+rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB, and its whole program is proved memory safe
+<Cite id="rattledb" />. QEDB keeps a table in a B+ tree with a log, and has proofs about its pages and its arithmetic <Cite id="qedb" />.
+RattleSQL reads SQLite's files, and its decoder of row numbers is proved <Cite id="rattlesql" />. JomoDB_rattle is a key-value store whose
+contracts are all proved, and they cover its system calls <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All four have proofs about code, and LemmaDB has none yet. '}What
+LemmaDB has are theorems about whole histories: what a transaction sees while others run, and what is left after a crash.
 
 **What proofs miss.** Fonseca and others looked for bugs in three verified systems and found 16, most of them where proved parts meet
 unproved ones <Cite id="fonseca" />. That's why so much of this paper is about the edges.

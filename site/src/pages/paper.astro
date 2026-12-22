@@ -22,7 +22,8 @@ const contents = [...sections, { id: 'references', title: 'References' }];
       <div class="abstract">
         <h2>Abstract</h2>
         <p>
-          LemmaDB is a small PostgreSQL-style database. Its core has the rows, index keys, snapshots, locks, indexes, the log,
+          LemmaDB is a small PostgreSQL-compatible database: <code>psql</code> connects to it, and it takes a part of PostgreSQL’s
+          SQL. Its core has the rows, index keys, snapshots, locks, indexes, the log,
           crash recovery and the operators of simple queries, in {count(all.rattle)} lines of Rattle. Rattle is a language
           like Rust in which a function carries a contract, a statement of what it computes that a proof checker can read.
           We wrote down what a database promises as theorems about the definitions that these contracts name: a crash loses
