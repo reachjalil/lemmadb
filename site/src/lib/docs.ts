@@ -85,6 +85,9 @@ const breakable = (name: string) =>
 /** In a table on a phone, shorter ones do so too, and a call after its bracket. */
 const breakableCell = (name: string) =>
   name.replace(/\S{13,20}/g, (word) => word.replace(/(::|[/_(]|\.(?!\d))(?=[\w'])/g, '$1<wbr class="narrow">'));
+/** A short word with a hyphen, such as --release, stays in one line. */
+const whole = (name: string) =>
+  name.replace(/(?<=^|\s)(?=[^\s<]*-)[^\s<]{1,14}(?=\s|$)/g, '<span class="whole">$&</span>');
 
 /** The HTML of a page, cut where a figure belongs. A code block in the language `figure-NAME` stands for one. */
 export function pieces(doc: Doc): (string | { figure: string })[] {
@@ -100,6 +103,7 @@ export function pieces(doc: Doc): (string | { figure: string })[] {
       `<h${level} id="${id}">${text} <a class="self" href="#${id}" aria-label="Link to this section">§</a></h${level}>`)
     .replace(/(?<!<pre[^>]*>)<code>([^<]*)<\/code>/g, (_, name) => `<code>${breakable(name)}</code>`)
     .replace(/<td>.*?<\/td>/gs, (cell) => cell.replace(/<code>([^<]*)<\/code>/g, (_, name) => `<code>${breakableCell(name)}</code>`))
+    .replace(/(?<!<pre[^>]*>)<code>(.*?)<\/code>/gs, (_, name) => `<code>${whole(name)}</code>`)
     .replaceAll('<table>', '<div class="scroll"><table>')
     .replaceAll('</table>', '</table></div>');
   return links(html, new RegExp(`<a href="${repository}[^"]*">([\\s\\S]*?)</a>`, 'g')).split('\0').map((piece, i) => (i % 2 ? { figure: piece } : piece));

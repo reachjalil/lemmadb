@@ -20,8 +20,8 @@
     <p class="who right">disk</p>
   </div>
   <figcaption>
-    <b>Figure 1. The parts.</b> A statement comes from the top, and the bytes of its commit leave at the bottom right.
-    <span class="key"><span class="box"></span> The design is proved.</span>
+    <b>Figure 1. The parts.</b> A statement comes from the top, and the bytes of its commit leave at the bottom right.{' '}
+    <span class="key"><span class="box"></span> Theorems about the design are proved.</span>{' '}
     <span class="key"><span class="box test"></span> The code is tested.</span>
   </figcaption>
 </figure>
@@ -45,5 +45,13 @@
   }
   i span { position: absolute; left: 0.8rem; top: 0; font-size: 0.8rem; color: var(--soft); }
   .long { grid-row: 2 / 5; }
-  .key { white-space: nowrap; margin-left: 0.4rem; }
+  /* Goes to the next line as a whole if there is no room beside the last one. */
+  .key { display: inline-block; margin-right: 0.5rem; }
+  .key .box { margin-right: 0.15rem; }
+  /* So that both marks of the core stand beside its name on a phone, too. */
+  @media (width < 26rem) {
+    .grid { column-gap: 0.9rem; }
+    .part { padding-inline: 0.55rem; }
+    .part b { word-spacing: -0.3em; }
+  }
 </style>
