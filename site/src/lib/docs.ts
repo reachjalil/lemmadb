@@ -81,6 +81,9 @@ const fence = /^```([\w-]+)(?:.*?terminal=(\d))?.*\n[\s\S]*?^```$/gm;
 /** A path or a long name may go on in the next line, but only after one of its parts. */
 const breakable = (name: string) =>
   name.replace(/\S{21,}/g, (word) => word.replace(/(::|[/_.])(?=\w)/g, '$1<wbr>'));
+/** In a table on a phone, shorter ones do so too, and a call after its bracket. */
+const breakableCell = (name: string) =>
+  name.replace(/\S{13,20}/g, (word) => word.replace(/(::|[/_(]|\.(?!\d))(?=[\w'])/g, '$1<wbr class="narrow">'));
 
 /** The HTML of a page, cut where a figure belongs. A code block in the language `figure-NAME` stands for one. */
 export function pieces(doc: Doc): (string | { figure: string })[] {
@@ -95,6 +98,7 @@ export function pieces(doc: Doc): (string | { figure: string })[] {
     .replace(/<h([23]) id="([^"]+)">([\s\S]*?)<\/h\1>/g, (_, level, id, text) =>
       `<h${level} id="${id}">${text} <a class="self" href="#${id}" aria-label="Link to this section">§</a></h${level}>`)
     .replace(/(?<!<pre[^>]*>)<code>([^<]*)<\/code>/g, (_, name) => `<code>${breakable(name)}</code>`)
+    .replace(/<td>.*?<\/td>/gs, (cell) => cell.replace(/<code>([^<]*)<\/code>/g, (_, name) => `<code>${breakableCell(name)}</code>`))
     .replaceAll('<table>', '<div class="scroll"><table>')
     .replaceAll('</table>', '</table></div>');
   return links(html, new RegExp(`<a href="${repository}[^"]*">([\\s\\S]*?)</a>`, 'g')).split('\0').map((piece, i) => (i % 2 ? { figure: piece } : piece));

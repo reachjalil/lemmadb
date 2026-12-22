@@ -179,7 +179,7 @@ After an error, a transaction only takes `ROLLBACK`, as in PostgreSQL.
 | `mod` | `mod(17, 5)` | `2` |
 | `floor`, `ceil`, `ceiling` | `ceil(1.2::float8)` | `2` |
 | `round` | `round(2.5::float8)` | `2` |
-| `sqrt` | `sqrt(2::float8)` | `1.4142135623730951` |
+| `sqrt` | `sqrt(9::float8)` | `3` |
 | `power`, `pow` | `power(2, 10)` | `1024` |
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
 | `coalesce` | `coalesce(NULL, 'default')` | `default` |
