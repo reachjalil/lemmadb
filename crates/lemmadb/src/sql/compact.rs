@@ -7,17 +7,21 @@
 use super::ast::Drop;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, has_index, number_at, prepare, row_named, rows_of, text_at};
 use super::eval::internal;
-use super::run::Row;
+use super::run::{Row, size_in_log};
 use crate::store::{Limits, Store, Turn};
 use crate::{Error, Value};
+use lemmadb_core::lemma_core::ops::{Op, decode_ops};
 use lemmadb_core::lemma_core::{Db, Outcome};
-use lemmadb_core::lemma_row::{compare_rows, encode_row};
+use lemmadb_core::lemma_row::compare_rows;
+use lemmadb_core::lemma_wal;
 use std::sync::{Arc, PoisonError};
 
 /// A log that is shorter than this can stay as it is.
 const LONG: usize = 64 << 20;
-/// How much a transaction of the copy writes. A frame of the log holds 64 MiB.
-const BATCH: usize = 16 << 20;
+/// The bytes that the log puts before each commit
+const HEAD: usize = 20;
+/// How much a transaction of the copy writes. A frame of the log holds 64 MiB. Tests have little to copy.
+const BATCH: usize = if cfg!(test) { 16 << 10 } else { 16 << 20 };
 
 /// The length of the log, if it is long, much of it is probably old, and nobody is in the way
 pub fn is_due(store: &Store, turn: &Turn) -> Option<usize> {
@@ -84,11 +88,16 @@ struct Copy {
 
 impl Copy {
     fn put(&mut self, table: usize, row: Row) -> Result<(), Error> {
-        self.size += encode_row(&row).map_or(0, |bytes| bytes.len());
+        let size = size_in_log(&row);
+        // A row that is larger than a batch gets a transaction of its own. It had room in one before.
+        if self.size > 0 && self.size + size > BATCH {
+            self.commit()?;
+        }
         if !matches!(self.db.insert(self.xid, table, row), Outcome::Row(_)) {
             return Err(internal("a row can't be copied"));
         }
-        if self.size > BATCH { self.commit() } else { Ok(()) }
+        self.size += size;
+        Ok(())
     }
 
     fn commit(&mut self) -> Result<(), Error> {
@@ -154,9 +163,20 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
     all
 }
 
-/// Whether the engine has an index that the catalog doesn't name. A crash in the middle of CREATE INDEX leaves
-/// one, and if it is unique it would go on refusing rows.
-pub fn has_nameless(db: &mut Db) -> bool {
+/// Where the last commit of a log begins, if a crash came in the middle of CREATE INDEX. The engine's index has a
+/// commit of its own, and the one with its name comes right behind it. An index without a name would go on refusing
+/// rows if it is unique, and nobody could drop it.
+pub fn half_an_index(db: &mut Db, log: &[u8]) -> Option<usize> {
+    if !has_nameless(db) {
+        return None;
+    }
+    let (commits, _) = lemma_wal::recover(log);
+    let last = commits.last()?;
+    matches!(decode_ops(last)?[..], [Op::AddIndex(..)]).then(|| log.len() - HEAD - last.len())
+}
+
+/// Whether the engine has an index that the catalog doesn't name.
+fn has_nameless(db: &mut Db) -> bool {
     let xid = db.begin(false);
     let is_nameless = |row: &Row| {
         let rows = rows_of(db, xid, text_at(row, 1));
@@ -231,4 +251,42 @@ fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error
         }
     }
     Ok((rows, notices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Database;
+    use lemmadb_core::lemma_core::ops::encode_ops;
+
+    #[test]
+    fn the_size_of_a_row_is_known_before_it_is_written() {
+        let text = |length| Value::Text(vec![b'x'; length]);
+        let mut rows = vec![vec![Value::Flag(true)], vec![Value::Int(-1), Value::Null, text(0)]];
+        rows.extend([0, 1, 8, 9, 16, 17].map(|columns| Row::from_iter((0..columns).map(|_| Value::Null))));
+        rows.extend([1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152].map(|length| vec![text(length)]));
+        for row in rows {
+            let size = size_in_log(&row);
+            assert_eq!(encode_ops(&[Op::Put(7, 1, row)]).unwrap().len(), size);
+        }
+    }
+
+    /// A row with one boolean takes 31 bytes in the log, and only 6 of them are its own.
+    #[test]
+    fn no_commit_of_a_copy_is_too_large() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE vote (yes bool); INSERT INTO vote SELECT true FROM generate_series(1, 3000)").unwrap();
+        me.run("CREATE TABLE note (body text)").unwrap();
+        for length in [BATCH / 2, BATCH - 100, BATCH + 1, 1, BATCH / 2] {
+            let insert = format!("INSERT INTO note SELECT string_agg('x', '') FROM generate_series(1, {length})");
+            me.run(&insert).unwrap();
+        }
+        me.run("VACUUM").unwrap();
+        let (commits, _) = lemma_wal::recover(&db.log_bytes().unwrap());
+        let large = Vec::from_iter(commits.iter().filter(|commit| commit.len() > BATCH));
+        assert_eq!(large.len(), 1);
+        assert_eq!(decode_ops(large[0]).unwrap().len(), 1, "others share a commit with a row that fills one");
+        assert_eq!(me.run("SELECT count(*) FROM vote").unwrap()[0].text(0, 0).unwrap(), "3000");
+    }
 }

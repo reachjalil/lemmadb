@@ -1,0 +1,58 @@
+# Runs the checks that this project quotes, each on a machine of its own, and keeps what each of them said. That goes into
+# proofs/results by hand, so that somebody looks at it first:
+#
+#   gh workflow run record.yml
+#   gh run download RUN --dir target/record && cp target/record/*/*.json proofs/results/ && python3 proofs/table.py
+#
+# The checks of the Rattle compiler are in rattle.yml.
+name: record
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTUP_TOOLCHAIN: 1.98.0
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [theorems, sources, generated, host, histories, faults, agree, agree-parts, postgres, postgres-operators,
+                postgres-locks, tests, crashes, sql-scripts, sql-random, protocol]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: PostgreSQL 18 from apt.postgresql.org
+        if: startsWith(matrix.check, 'postgres') || startsWith(matrix.check, 'sql') || matrix.check == 'protocol'
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+      - id: checker
+        if: matrix.check == 'theorems' || startsWith(matrix.check, 'agree')
+        run: echo "key=$(engine/tools/setup-checker.sh --key)" >> "$GITHUB_OUTPUT"
+      # engine.yml has built the proof checker and kept it. Its build asks for a Rust of its own.
+      - if: steps.checker.outputs.key
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .local
+          key: ${{ steps.checker.outputs.key }}
+      - if: steps.checker.outputs.key
+        run: env -u RUSTUP_TOOLCHAIN engine/tools/setup-checker.sh
+      - run: python3 proofs/record.py ${{ matrix.check }} --out target/record
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.check }}
+          path: target/record/*.json

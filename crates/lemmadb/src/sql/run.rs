@@ -36,6 +36,21 @@ impl Transaction {
     }
 }
 
+/// How many bytes the log needs for a row that is written, as the engine encodes it
+pub fn size_in_log(row: &[Value]) -> usize {
+    // What was done, the table, the row's number and its length. Then a version, the number of columns, and a bit for
+    // each column.
+    let head = 25 + 3 + row.len().div_ceil(8);
+    let size = |value: &Value| match value {
+        Value::Null => 0,
+        Value::Flag(_) => 2,
+        Value::Int(_) => 9,
+        // Its length is written with seven bits in each byte.
+        Value::Text(bytes) => 2 + bytes.len().max(1).ilog2() as usize / 7 + bytes.len(),
+    };
+    head + row.iter().map(size).sum::<usize>()
+}
+
 /// A statement at work.
 pub struct Work<'a> {
     pub turn: Turn<'a>,

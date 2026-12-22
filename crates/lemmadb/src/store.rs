@@ -12,7 +12,7 @@
 
 use crate::Error;
 use crate::log::{Log, used};
-use crate::sql::Kept;
+use crate::sql::{Kept, half_an_index};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use std::collections::HashMap;
@@ -106,7 +106,13 @@ const STEPS: usize = 20;
 impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
-        let (db, good) = Db::recover(&bytes);
+        let (mut db, mut good) = Db::recover(&bytes);
+        // CREATE INDEX happened as a whole or not at all, like any other statement.
+        if let Some(before) = half_an_index(&mut db, &bytes[..good]) {
+            // This one goes first, so that there are never two in memory.
+            drop(db);
+            (db, good) = Db::recover(&bytes[..before]);
+        }
         let (good, rest) = (good as u64, used(&bytes[good..]));
         log.cut(good, rest)?;
         let left = db.stored();

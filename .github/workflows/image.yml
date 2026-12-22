@@ -1,11 +1,14 @@
-# A tag such as v0.1.0 becomes a container at ghcr.io, for x86-64 and ARM. Started by hand, this builds and
-# tests the same container and publishes nothing.
+# When a release such as v0.1.0 is published, its container goes to ghcr.io, for x86-64 and ARM. Started by
+# hand, this builds and tests the same container, and publishes it only under a name that you give.
 name: image
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      name:
+        description: Publish it under this name, such as edge. Without one it publishes nothing.
 
 permissions:
   contents: read
@@ -17,9 +20,12 @@ defaults:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  NAME: ${{ github.event_name == 'release' && github.ref_name || inputs.name }}
 
 jobs:
   image:
+    # The Rattle compiler has a release here too.
+    if: github.event_name != 'release' || startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -35,10 +41,11 @@ jobs:
           docker run --rm -v bank:/data lemmadb /data -c "INSERT INTO account VALUES (1, 100)"
           docker run --rm -v bank:/data lemmadb /data -c "SELECT balance FROM account" | grep -w 100
       - name: Publish it
-        if: github.ref_type == 'tag'
+        if: env.NAME != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          names=(--tag "$IMAGE:$NAME")
+          if [[ $GITHUB_EVENT_NAME == release ]]; then names+=(--tag "$IMAGE:latest"); fi
           docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
-          docker buildx build --push --platform linux/amd64,linux/arm64 \
-            --tag "$IMAGE:$GITHUB_REF_NAME" --tag "$IMAGE:latest" .
+          docker buildx build --push --platform linux/amd64,linux/arm64 "${names[@]}" .
