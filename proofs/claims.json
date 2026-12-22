@@ -436,7 +436,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "A crash while a commit is being written leaves all of that commit or none of it.",
-      "means": "If the log ends after any first part of the commit's bytes, this needs no checksum. In a file zeros can follow that part, as room for later commits, and a power cut can leave the bytes in another order. What is there then changes nothing unless it begins with a record that looks right, and of a part of a commit the checksum has to show that it doesn't. It can fit by chance.",
+      "means": "If the log ends after any first part of the commit's bytes, this needs no checksum. In a file zeros can follow that part, as room for later commits, and a power cut can leave the bytes in another order. What is there then changes nothing, unless it looks like a whole record. The checksum has to show that it isn't one, and it can fit by chance.",
       "theorems": [
         {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
