@@ -81,7 +81,7 @@ const theorems = [
           <p>
             Run SQL in <a href="/play">two sessions on a page</a>, and kill the database in the middle of a commit. Learn how
             databases work from one small enough to read. Learn Rattle from
-            a real program. When the source opens, change it with a coding agent and let the checker judge the result.
+            a real program. {isOpen ? 'Change' : 'When the source opens, change'} it with a coding agent, and let the checker judge the result.
           </p>
         </div>
       </div>
@@ -279,11 +279,11 @@ What the log gives back:
   @media (width >= 52rem) { .columns { grid-template-columns: repeat(3, 1fr); } }
   .columns .stack > * + * { margin-top: 0.5rem; }
   .theorems { list-style: none; padding: 0; margin-top: 1.8rem; display: grid; gap: 0 3.5rem; border-top: 1px solid var(--ink); }
-  .theorems li { display: grid; grid-template-columns: 1.4rem 1fr; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
+  .theorems li { display: grid; grid-template-columns: 1.4rem 1fr; align-items: baseline; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
   .theorems b { font-weight: 600; }
   @media (width >= 60rem) { .theorems { grid-template-columns: 1fr 1fr; } }
   .more { margin-top: 1.2rem; }
   .words { margin-top: 1.6rem; min-width: 40rem; }
-  .words td:first-of-type { width: 44%; }
+  .words td:nth-last-of-type(2) { width: 44%; }
   .words th { white-space: nowrap; }
 </style>
