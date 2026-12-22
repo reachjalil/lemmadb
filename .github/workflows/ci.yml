@@ -1,5 +1,8 @@
 # What every change has to pass. Each job runs a command that does the same on your own machine.
 # The engine's own checks are in engine.yml.
+#
+# A private repository has few free minutes. So there a push runs only the first job, and the others are started by
+# hand, with `gh workflow run ci.yml`.
 name: ci
 
 on:
@@ -41,6 +44,7 @@ jobs:
           cargo "+$oldest" check --workspace
 
   postgres:
+    if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,6 +59,7 @@ jobs:
       - run: ./check postgres
 
   program:
+    if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,6 +79,7 @@ jobs:
 
   # The engine as WebAssembly, and the site that shows it. The site is deployed from elsewhere.
   site:
+    if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
