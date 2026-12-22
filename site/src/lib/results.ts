@@ -84,6 +84,7 @@ export const names: Record<string, string> = {
   'postgres-operators': 'queries against PostgreSQL',
   'postgres-locks': 'locks against PostgreSQL',
   tests: 'the tests of the Rust around it',
+  crashes: 'killing the program',
   'sql-scripts': 'SQL scripts against PostgreSQL',
   'sql-random': 'random SQL against PostgreSQL',
   protocol: 'the protocol’s tests',
