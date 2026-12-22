@@ -8,8 +8,9 @@ python3 benchmarks/run.py --bin /usr/lib/postgresql/18/bin
 ```
 
 It needs Rust, Python 3, a C compiler (for SQLite) and PostgreSQL 18 with its `pgbench`. `--bin` is the
-folder of PostgreSQL's programs, and can be left out in the usual places. The results go to
-`benchmarks/results`, in one file for each run, and are printed as tables.
+folder of PostgreSQL's programs, and can be left out in the usual places. The databases are made in the
+temporary folder, which has to be on the disk that you want to measure: `TMPDIR` names another one. The results
+go to `benchmarks/results`, in one file for each run, and are printed as tables.
 
 > **PostgreSQL does far more than LemmaDB, and so does SQLite.** They keep more data than memory holds, plan
 > any query, change tables that are in use, and have decades of work against rare failures in them. LemmaDB is a
@@ -53,8 +54,8 @@ only one of them. No two of them ever work at the same time.
 
 **What the timer includes.** For the server, from the first statement of a piece until its last answer is
 back, with TCP between two programs on one machine. A transfer is four messages there and back. For the
-library, from the call until it returns with all rows read. Statements are prepared once in both, and the
-time for that isn't in the numbers.
+library, from the call until it returns with all rows read. Each client prepares its statements once: with the
+library before the clock starts, and with `pgbench` as part of its first piece.
 
 | Field | What it means |
 |---|---|

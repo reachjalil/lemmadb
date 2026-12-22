@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 # What can go wrong with one row, while the next one can go wrong otherwise
 ROW_ERRORS = {"21000", "22001", "22003", "22007", "22008", "22012", "22P02", "23502", "23505", "23514"}
+# If a row was changed and then deleted, PostgreSQL names the first of these, and LemmaDB the second.
+GONE = tuple(f"could not serialize access due to concurrent {what}" for what in ("update", "delete"))
 
 
 @dataclass
@@ -25,6 +27,8 @@ def same_answer(step, theirs, ours):
         if not (theirs.error and ours.error):
             return False
         if step.loose and theirs.error["C"] in ROW_ERRORS and ours.error["C"] in ROW_ERRORS:
+            return True
+        if (theirs.error["M"], ours.error["M"]) == GONE:
             return True
         return said(theirs.error) == said(ours.error)
     if (theirs.tag, theirs.columns) != (ours.tag, ours.columns):

@@ -52,6 +52,12 @@ SELECT btrim('xyabcxyz', 'zyx'), ltrim('aabb', 'a'), rtrim('aabb', 'b'), btrim('
  abc   | bb    | aa    | abc   | b
 (1 row)
 
+SELECT trim('  a '), trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING 'x' FROM 'xxaxx'), trim(BOTH FROM ' a '), trim('x' FROM 'xax');
+ btrim | ltrim | rtrim | btrim | btrim 
+-------+-------+-------+-------+-------
+ a     | axx   | xxa   | a     | a
+(1 row)
+
 -- concat leaves a NULL out, and everything else gives NULL for one.
 SELECT concat('a', NULL, 1, true, '2024-02-29'::date), concat(NULL), concat(NULL) IS NULL;
     concat     | concat | ?column? 
@@ -127,10 +133,10 @@ SELECT pg_typeof(length('a')), pg_typeof('a'::varchar(3)), pg_typeof('a'::varcha
  integer   | character varying | text      | text
 (1 row)
 
-SELECT current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
- ?column? | ?column? 
-----------+----------
- f        | t
+SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
+ current_schema | current_schema | ?column? | ?column? | ?column? 
+----------------+----------------+----------+----------+----------
+ public         | public         | t        | f        | t
 (1 row)
 
 -- For these there is no such function, or more than one.

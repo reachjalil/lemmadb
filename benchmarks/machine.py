@@ -1,4 +1,5 @@
 """What is known about this machine, and what a program takes of it."""
+import contextlib
 import fcntl
 import json
 import os
@@ -58,9 +59,13 @@ def memory(pid):
         with tempfile.TemporaryDirectory() as folder:
             said("footprint", "-j", f"{folder}/out", *(word for one in pids for word in ("-p", one)))
             return json.loads(Path(folder, "out").read_text())["total footprint"]
-    # Each process has its share here of what it shares with others.
-    parts = [re.search(r"^Pss:\s+(\d+) kB", Path(f"/proc/{one}/smaps_rollup").read_text(), re.M) for one in pids]
-    return sum(int(part[1]) * 1024 for part in parts)
+    total = 0
+    for one in pids:
+        with contextlib.suppress(OSError):  # One of them can have ended by now.
+            # Each process has its share here of what it shares with others.
+            shares = re.findall(r"^Pss:\s+(\d+) kB", Path(f"/proc/{one}/smaps_rollup").read_text(), re.M)
+            total += sum(int(share) * 1024 for share in shares)
+    return total
 
 
 def program_size(path):

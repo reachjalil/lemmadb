@@ -333,6 +333,15 @@ def measure(databases, args):
     return found, [summary(runs[key]) for key in order]
 
 
+def flush_times():
+    """How long the disk takes alone. In some systems the temporary folder is in memory, where nothing is durable."""
+    folder = tempfile.gettempdir()
+    times = machine.flush_times(folder)
+    if statistics.median(times) < 5:
+        sys.exit(f"{folder} seems to be in memory, since a flush takes no time there. Name one on a disk in TMPDIR.")
+    return [round(time, 1) for time in times]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rounds", type=int, default=3)
@@ -365,7 +374,7 @@ def main():
         "versions": versions(program, args),
         "settings": {"LemmaDB": "it has none", "PostgreSQL": {**DURABLE, "the rest": "as initdb leaves it"},
                      "SQLite": {**SQLITE, "the rest": "as SQLite has it"}},
-        "flush_us": [round(time, 1) for time in machine.flush_times(tempfile.gettempdir())],
+        "flush_us": flush_times(),
     }
     report["once"], report["speed"] = measure(databases, args)
     report["sizes"] = sizes(program, library, args)

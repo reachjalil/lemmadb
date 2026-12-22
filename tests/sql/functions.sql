@@ -14,6 +14,7 @@ SELECT replace('banana', 'an', 'AN'), replace('aaa', 'aa', 'b'), replace('abc', 
 -- Without a second argument they take spaces away, and otherwise each character that is in it.
 SELECT '[' || btrim('  a b ') || ']', '[' || ltrim('  a b ') || ']', '[' || rtrim('  a b ') || ']';
 SELECT btrim('xyabcxyz', 'zyx'), ltrim('aabb', 'a'), rtrim('aabb', 'b'), btrim('abc', ''), btrim('ääbä', 'ä');
+SELECT trim('  a '), trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING 'x' FROM 'xxaxx'), trim(BOTH FROM ' a '), trim('x' FROM 'xax');
 
 -- concat leaves a NULL out, and everything else gives NULL for one.
 SELECT concat('a', NULL, 1, true, '2024-02-29'::date), concat(NULL), concat(NULL) IS NULL;
@@ -36,7 +37,7 @@ SELECT abs((-32768)::smallint);
 SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
 SELECT pg_typeof(abs(1::smallint)), pg_typeof(1::smallint + 1), pg_typeof(1 + 1::bigint), pg_typeof(2 * 1::float8);
 SELECT pg_typeof(length('a')), pg_typeof('a'::varchar(3)), pg_typeof('a'::varchar(3) || 'b'), pg_typeof(concat(1, 2));
-SELECT current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
+SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
 
 -- For these there is no such function, or more than one.
 SELECT nothing(1);
