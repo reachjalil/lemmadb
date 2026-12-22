@@ -147,6 +147,11 @@ pub bytes_of : (s : List ℕ) → ((i x : ℕ) → get_elem? s i ≡ some x → 
 bytes_of [] _ = tt
 bytes_of (b ∷ s) h = (h 0 b refl, bytes_of s λ i. h (suc i))
 
+pub read_at : (s : List ℕ) (i : ℕ) {b : ℕ} → get_elem? s i ≡ some b → get_or s i 0 ≡ b
+read_at [] _ h = absurd cc
+read_at (_ ∷ _) zero h = cc only h
+read_at (_ ∷ s) (suc i) h = read_at s i h
+
 -- ---- Reading the values
 
 -- The row so far, in front of what the rest of the input gives

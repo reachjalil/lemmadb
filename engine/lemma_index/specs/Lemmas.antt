@@ -4,3 +4,4 @@ pub mod Searching
 pub mod Paging
 pub mod Ranging
 pub mod Code
+pub mod Changed

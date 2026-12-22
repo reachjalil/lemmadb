@@ -11,7 +11,8 @@ goes on after a failure, so one run says all that is wrong:
   behavior  the shell against the same statements from rustc, and against PostgreSQL 18
   goals     try each crate's proofs, and collect every open goal in OUT/goals/CRATE.txt
   proof     build the crates that had no open goal. Only this step proves anything
-  faults    plant each fault of faults.json. The function that has it must get a new open goal
+  faults    plant each fault of faults.json. The function that has it must get a new open goal,
+            or the written answer to one of its goals must fail
 
 OUT/summary.md says what happened. --prepare-only stages the crates and plants every
 fault in a copy, without Rattle, to check this script and the fault lists.
@@ -86,6 +87,15 @@ def open_goals(log):
     return found
 
 
+def broken_answers(log, folder):
+    """The answers in proofs/ that no longer hold. Each is named FUNCTION-GOAL, after the goal it proves."""
+    found = []
+    for file, line in re.findall(rf"(?m)^ *--> {STAGED}/(\S+/proofs/\S+\.antt):(\d+):", log):
+        names = [re.match(r"pub ([^\s{]+)", text) for text in (folder / file).read_text().splitlines()[:int(line)]]
+        found += [names[-1][1]] if (names := [name for name in names if name]) else []
+    return found
+
+
 def function_of(text, fault):
     """The function that a fault is in. One in a constant names a function that uses it."""
     if "function" in fault:
@@ -97,12 +107,16 @@ def function_of(text, fault):
     return names[-1] if names else None
 
 
-def judge(status, before, after, function):
+def judge(status, before, after, function, broken=()):
     """What a trial says about a fault in `function`, given the goals that were open without it."""
-    here = lambda goals: {goal for name, goal in goals if re.split(r"::|\.", name)[-1] == function}
+    here = lambda goals: {goal for name, goal in goals if re.split(r"::|\.|-", name)[-1] == function}
     new = here(after) - here(before)
     if status and any(CONTRACT.match(goal) for goal in new):
         return "refused by its contract", new
+    # A goal with an answer isn't open. With the fault, its answer no longer holds.
+    answers = {found[1] for name in broken if (found := re.search(rf"(?:^|-){function}-(.+)", name))}
+    if status and any(CONTRACT.match(goal) for goal in answers):
+        return "refused by the proof of its contract", answers
     if status and new:
         return "refused by another goal", new
     if here(before):
@@ -127,6 +141,9 @@ def check_judge():
             (1, [], open_goals(log("put", "add-overflow, line 9 : x")), "put", "refused by another goal"),
             (1, [], open_goals(log("cut", "returns")), "put", "only another function")]:
         assert judge(status, before, after, function)[0].startswith(said), (function, said)
+    assert judge(1, [], open_goals(log("impl-Index-put", "returns")), "put")[0] == "refused by its contract"
+    for broken, said in [("put-returns-clause-paged", "refused by the proof"), ("cut-returns", "no new goal")]:
+        assert judge(1, [], [], "put", [broken])[0].startswith(said), broken
     text = "const A: u8 = 1;\nfn a()\n{\n  x\n}\npub const fn b()\n    ensures { y }\n"
     assert [function_of(text, {"old": old}) for old in ("= 1", "x\n", "{ y")] == [None, "a", "b"]
 
@@ -274,7 +291,7 @@ def faults(run, crates, found):
                 status, log, _, after = run.trial(f"fault-{crate}-{i}", crate)
             finally:
                 path.write_text(text)
-            verdict, goals = judge(status, found[crate], after, function)
+            verdict, goals = judge(status, found[crate], after, function, broken_answers(log, run.folder))
             counts[verdict] = counts.get(verdict, 0) + 1
             results[f"{crate}: {fault['name']}"] = {"function": function, "verdict": verdict, "goals": sorted(goals)}
             if not verdict.startswith("refused"):

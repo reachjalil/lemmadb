@@ -53,8 +53,9 @@ position = record {
 abbrev pub merge_rows {𝓁} : merge_rows-given {𝓁, _}
 merge_rows = record {
   both = λ now.
-      now.merged ++ merge (ahead now.args.column now.args.desc) now.lefts now.rights
-      ≡ merge (ahead now.args.column now.args.desc) now.args.left now.args.right;
+      (now.merged ++ merge (ahead now.args.column now.args.desc) now.lefts now.rights
+        ≡ merge (ahead now.args.column now.args.desc) now.args.left now.args.right)
+      × (length now.rights ≤ length now.args.right);
   both-measure = λ now. length now.lefts + length now.rights;
   loop-a = λ now.
       now.merged ++ (now.a-iterator ++ now.rights)

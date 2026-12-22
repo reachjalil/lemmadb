@@ -59,7 +59,7 @@
     "name": "merge_drops_the_rest",
     "file": "src/lib.rt",
     "old": "    for b in rights {\n        merged.push(b);\n    }\n",
-    "new": "    drop(rights);\n",
+    "new": "    for b in rights {\n        drop(b);\n    }\n",
     "breaks": "A merge has every row of both lists."
   },
   {

@@ -199,6 +199,11 @@ pub edge-before : (column : ℕ) (key : Value) (rows : Rows) (row : List Value) 
     → get_elem? rows middle ≡ some row → 1 ≤ against column key row → edge column key rows ≤ middle
 edge-before column key rows row middle = edge-high column key rows middle
 
+pub pairs-null : (lcol rcol : ℕ) (l : List Value) (right : Rows) → is_null (cell lcol l) ≡ true
+    → pairs lcol rcol l right ≡ []
+pairs-null _ _ _ [] _ = refl
+pairs-null lcol rcol l (r ∷ right) null = grind only (null, pairs-null lcol rcol l right null)
+
 mod _ (lcol rcol : ℕ) (l : List Value) (right : Rows) where
   -- What `probe` keeps true: `before` is `out` at the start.
   abbrev pub Probing : (before out : Rows) → ℕ → Type 0

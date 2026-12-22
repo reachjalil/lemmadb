@@ -383,5 +383,12 @@
     "old": "'tables: for t in 0..self.tables.len() {\n            let more",
     "new": "'tables: for t in 1..self.tables.len() {\n            let more",
     "breaks": "vacuum"
+  },
+  {
+    "name": "matching gives every candidate",
+    "file": "src/plan.rt",
+    "old": "        if eval(pred, &pair.1) == 1 {\n            kept.push(pair);",
+    "new": "        if eval(pred, &pair.1) < 3 {\n            kept.push(pair);",
+    "breaks": "matching"
   }
 ]

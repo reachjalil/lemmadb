@@ -1,0 +1,46 @@
+-- `put_at` and `cut_at`, from the page that each one reads again after its change.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Paged, contents, pair, spliced, split_at, view
+from Rattle.lemma_index.specs.Lemmas.Code use cut_empty, cut_small, put_large, put_small
+from Rattle.lemma_index.types use Entry, PAGE
+from native.List use drop, get_elem?, length, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+at_set_same : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → i < length xs → get_elem? (set xs i x) i ≡ some x
+at_set_same [] _ _ inside = grind only inside
+at_set_same (_ ∷ _) zero _ _ = refl
+at_set_same (_ ∷ xs) (suc i) x inside = at_set_same xs i x (omega only inside)
+
+mod _ (pages changed after : List (List Entry)) (p i : ℕ) (page row : List Entry)
+    (found : get_elem? pages p ≡ some page) (inside : p < length pages) (paged : Paged pages)
+    (read : get_elem? changed p ≡ some row) where
+  same_row : {new : List Entry} → changed ≡ set pages p new → row ≡ new
+  same_row {new} is = grind only (is, read, at_set_same pages p new inside)
+
+  pub put_done : (e : Entry) → changed ≡ set pages p (take i page ++ (e ∷ drop i page))
+      → ((PAGE < length row) × (view after ≡ split_at (view changed) p (PAGE / 2)))
+        ⊎ ((length row ≤ PAGE) × (after ≡ changed))
+      → (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after
+  put_done e is (inl (large, halves)) =
+      put_large pages after p i e found inside paged (subst (λ row. PAGE < length row) (same_row is) large)
+        (subst (λ pages. view after ≡ split_at (view pages) p (PAGE / 2)) is halves)
+  put_done e is (inr (small, same)) =
+      subst (λ after. (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after)
+        (sym (same ∙ is))
+        (put_small pages p i e found inside paged (subst (λ row. length row ≤ PAGE) (same_row is) small))
+
+  pub cut_done : i < length page → changed ≡ set pages p (take i page ++ drop (i + 1) page)
+      → ((length row ≡ 0) × (after ≡ take p changed ++ drop (p + 1) changed))
+        ⊎ ((0 < length row) × (after ≡ changed))
+      → (contents after ≡ spliced (view pages) p i [] (i + 1)) × Paged after
+  cut_done short is (inl (none_, rest)) =
+      subst (λ after. (contents after ≡ spliced (view pages) p i [] (i + 1)) × Paged after)
+        (sym (subst (λ changed. after ≡ take p changed ++ drop (p + 1) changed) is rest))
+        (cut_empty pages p i found inside short paged (subst (λ row. length row ≡ 0) (same_row is) none_))
+  cut_done short is (inr (some_, same)) =
+      subst (λ after. (contents after ≡ spliced (view pages) p i [] (i + 1)) × Paged after)
+        (sym (same ∙ is))
+        (cut_small pages p i found inside short paged (subst (λ row. 0 < length row) (same_row is) some_))

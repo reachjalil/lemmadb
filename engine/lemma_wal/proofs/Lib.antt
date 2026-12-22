@@ -1,37 +1,93 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, ◌+◌
 from Rattle.core.specs.Lemmas.Auto use with_lists
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.lemma_wal.crate.needs use
+    next_frame-returns-goal, next_frame-returns-then-not-eq-goal, recover-frames-preserved-goal,
+    recover-returns-in-None-goal, update-loop-byte-preserved-goal
+from Rattle.lemma_wal.specs use HEADER, header, length_field, next, payload_at
 from Rattle.lemma_wal.specs.Lemmas.Checksum use byte_by_bits, one_shift_less
 from Rattle.lemma_wal.specs.Lemmas.Code use
-    even_shift, field_is, flipped, good_header, in_two_parts, lsn_fits, no_header, no_shift, odd_shift,
-    one_turn, other_header, payload_is, room_for, table_entry, too_large, too_short, two_writes
-from Rattle.lemma_wal.specs.Lemmas.Recovering use
-    append_refuses, progress_done, progress_start, progress_step
-from std.List use append-nil, append_assoc
+    even_shift, field_is, flipped, good_header, in_two_parts, no_header, no_shift, odd_shift, one_turn, other_header,
+    payload_is, room_for, table_entry, too_large, too_short
+from Rattle.lemma_wal.specs.Lemmas.Recovering use append_refuses, progress_done, progress_start, progress_step
+from native.List use drop, length, length-append, take
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_lists, at_set_same, at_set_other, append-nil, append_assoc,
     one_shift_less, odd_shift, even_shift, no_shift, byte_by_bits, flipped, in_two_parts, append_refuses,
     no_header, too_large, too_short, payload_is, progress_start)
 
--- No Rattle compiler has read this crate, so there is no answer here for a goal whose name would
--- be a guess. These are the goals to expect, and the lemma that each one comes to. `grind` with
--- this set closed hand-written copies of those marked *, and the others need a written answer.
---
---   eight_steps     bits-preserved     one_shift_less, after odd_shift or even_shift *
---                   returns                 no_shift *
---   table           fill-preserved     at_set_same for the new entry, at_set_other for the rest
---   update          loop-byte-preserved     one_turn, whose third premise is table_entry
---                                           with `values = TABLE-value` and `refl`
---   crc32c          returns                 flipped *
---   crc32c_by_bits  loop-byte-preserved     byte_by_bits *
---                   returns                 flipped *
---   header          returns                 in_two_parts for the checksum, then big_endian 4 of it
---   append_frame    returns-clause-written  two_writes, or append_refuses for the early return
---   next_frame      the four early returns  no_header, too_large, too_short and other_header, with
---                                           field_is for the size and payload_is for the slice
---                   returns                 good_header
---   recover         frames-preserved   progress_step
---                   the overflow goals      room_for, lsn_fits
---                   returns                 progress_done
+pub update-loop-byte-preserved {𝓁} : update-loop-byte-preserved-goal {𝓁}
+update-loop-byte-preserved known =
+    let entry = table_entry _ _ known.element-value.value refl known.element-value.is in
+    grind only (one_turn known.loop-byte.crc known.in-Some.field-0.now known.element-value.value known.borrow-next.new
+        known.ranges-byte.byte entry, known.next.ensures.value, known.in-Some.is, known.crc.is,
+      known.loop-byte.invariant)
+
+pub next_frame-returns-then-not-eq {𝓁} : next_frame-returns-then-not-eq-goal {𝓁}
+next_frame-returns-then-not-eq known =
+    let log = known.args.log.now in
+    let size = known.size.result in
+    let is : size ≡ length_field log =
+          known.size.is ∙ known.from_be_bytes.ensures.value.0
+          ∙ sym (field_is log _ _ _ _ known.element-log.is known.element-log-2.is known.element-log-3.is
+              known.element-log-4.is) in
+    let part : known.index-payload.result.now ≡ payload_at size log =
+          known.index-payload.ensures.value ∙ payload_is size log in
+    sym (other_header known.args.lsn size log is λ same.
+      let equal : known.index.result.now ≡ known.as_slice.result.now =
+            known.index.ensures.value ∙ same ∙ ap (header known.args.lsn) (sym part)
+            ∙ sym known.header.ensures.value ∙ sym known.as_slice.ensures.value in
+      grind only (equal, known.eq.ensures.value, known.if-not-eq.is, list_eq_itself))
+
+pub next_frame-returns {𝓁} : next_frame-returns-goal {𝓁}
+next_frame-returns known =
+    let log = known.args.log.now in
+    let size = known.size.result in
+    let is : size ≡ length_field log =
+          known.size.is ∙ known.from_be_bytes.ensures.value.0
+          ∙ sym (field_is log _ _ _ _ known.element-log.is known.element-log-2.is known.element-log-3.is
+              known.element-log-4.is) in
+    let part : known.index-payload.result.now ≡ payload_at size log =
+          known.index-payload.ensures.value ∙ payload_is size log in
+    let equal : known.index.result.now ≡ known.as_slice.result.now =
+          grind only (known.eq.ensures.value, known.if-not-eq.is, same_if_list_eq) in
+    let start : take HEADER log ≡ header known.args.lsn (payload_at size log) =
+          sym known.index.ensures.value ∙ equal ∙ known.as_slice.ensures.value ∙ known.header.ensures.value
+          ∙ ap (header known.args.lsn) part in
+    sym (good_header known.args.lsn size log is known.if-size-gt67108864.is
+      (omega only (known.if-size-len.is, known.len-2.ensures.value, known.if-len-lt20.is, known.len.ensures.value)) start)
+
+pub recover-returns-in-None {𝓁} : recover-returns-in-None-goal {𝓁}
+recover-returns-in-None known =
+    let log = known.args.log.now in
+    let so_far = known.frames.invariant in
+    let answer : next (suc (length known.frames.found)) (drop known.frames.at log) ≡ none =
+          grind only (known.next_frame.ensures.value, known.in-None.is, known.index-rest.ensures.value, so_far.1) in
+    sym (progress_done log known.frames.found known.frames.at so_far.0 answer)
+
+pub recover-frames-preserved {𝓁} : recover-frames-preserved-goal {𝓁}
+recover-frames-preserved known =
+    let log = known.args.log.now in
+    let at = known.frames.at in
+    let size = known.in-Some.field-0 in
+    let so_far = known.frames.invariant in
+    let rest : known.index-rest.result.now ≡ drop at log = known.index-rest.ensures.value in
+    let answer : next (suc (length known.frames.found)) (drop at log) ≡ some size =
+          grind only (known.next_frame.ensures.value, known.in-Some.is, rest, so_far.1) in
+    let payload : known.to_vec.result ≡ payload_at size (drop at log) =
+          equal_clones known.index-payload.result.now known.to_vec.result known.to_vec.ensures.value
+          ∙ known.index-payload.ensures.value ∙ payload_is size known.index-rest.result.now ∙ ap (payload_at size) rest in
+    let found : known.borrow-push.new ≡ known.frames.found ++ [ payload_at size (drop at log) ] =
+          known.push.ensures.value ∙ ap (λ p. known.frames.found ++ [ p ]) payload in
+    rw (found, known.at.is, known.lsn.is)
+      (progress_step log known.frames.found at size so_far.0 answer,
+        omega only (so_far.1, length-append known.frames.found [ payload_at size (drop at log) ]),
+        (room_for log at (suc (length known.frames.found)) size so_far.2 answer).1)

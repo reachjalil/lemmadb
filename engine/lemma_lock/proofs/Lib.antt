@@ -5,12 +5,5 @@ from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.lemma_lock.specs.Lemmas.Deadlock use deadlock_exact, passes_end, passes_next
 from std.List use append-nil, append_assoc
 
--- No Rattle compiler has run on this crate yet, so nothing here answers a goal by name.
--- Copies of the goals that we expect closed by this set in AnTT alone. If the real ones
--- stay open, start with these:
---   conflicts: split on the arms of `match a`, then `grind_qf` on `b`.
---   deadlock: `deadlock_exact`, after rewriting by what `has` and `reach` ensure.
---   reach's loop: its step is `passes_next`, and its early return is `passes_end`.
---   try_lock's `change`: rewrite `tried` by what `blocker` ensures, then split on `holds`.
 pub ruleset default_tactic =
     (with_elements, append-nil, append_assoc, passes_next, passes_end, deadlock_exact)

@@ -54,15 +54,15 @@ walk_pages = record {
 abbrev pub first_of {𝓁} : first_of-given {𝓁, _}
 first_of = record {
   pages = λ now. (length now.out ≤ now.limit)
-      × (now.out ++ contents now.page-iterator ≡ contents now.pages.now);
+      × (now.out ++ contents now.pages-iterator ≡ contents now.pages.now);
   page = λ now. (length now.out ≤ now.limit)
-      × (now.out ++ (pairs now.entry-iterator ++ contents now.page-iterator) ≡ contents now.pages.now);
+      × (now.out ++ (pairs now.page-iterator ++ contents now.pages-iterator) ≡ contents now.pages.now);
 }
 
 abbrev pub sizes_of {𝓁} : sizes_of-given {𝓁, _}
 sizes_of = record {
   each = λ now.
-      (sum now.sizes + length (contents now.page-iterator) ≡ length (contents now.pages.now))
+      (sum now.sizes + length (contents now.each-iterator) ≡ length (contents now.pages.now))
       × Each (λ (n : ℕ). (0 < n) × (n ≤ PAGE)) now.sizes
-      × Paged now.page-iterator;
+      × Paged now.each-iterator;
 }

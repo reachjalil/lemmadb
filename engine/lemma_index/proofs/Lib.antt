@@ -1,32 +1,24 @@
--- The mathematics is in `specs/Lemmas`, which AnTT checks alone. `Lemmas/Code.antt` states it as the
--- goals of `src/lib.rt` should have it, so the tactic only has to match and count.
---
--- No Rattle compiler has seen this crate yet, so these names are guesses and have no answers here.
--- Goals that may stay open, with what answers them:
---   put_at        `paged` after a split         (put_large pages new p i entry found inside paged over halves).1
---   split         `halves`                      split_is pages p (PAGE / 2) found
---   cut_at        `paged` after a page goes     (cut_empty pages p i found inside place paged none).1
---   walk_page     `walk-preserved`         walk_next, at the invariant of `rest`
---   walk_pages    `pages-preserved`        `walks` at flat (drop (suc p) (view pages)), then range_page
---                                               and range_goes_on
---   first_of      `page-preserved`         first_next; the `return` is first_full, and the end is first_all
---   next_count    `overflow_add`                split on the branch: `reserve` says 2 * count < 2 ^ 64
---   Index-insert  `invariant_of-self`           insert_done, insert_longer, put_keeps
---   Index-remove  `invariant_of-self`           remove_done, remove_shorter, cut_keeps
+-- The mathematics is in `specs/Lemmas`, which AnTT checks alone. `Lemmas/Code.antt` and `Changed.antt`
+-- state it as the goals of `src/lib.rt` have it, so the tactic only has to match and count.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.lemma_index.crate.needs use
+    cut_at-returns-clause-contents-goal, cut_at-returns-clause-paged-goal, put_at-returns-clause-contents-goal,
+    put_at-returns-clause-paged-goal
+from Rattle.lemma_index.specs.Lemmas.Changed use cut_done, put_done
 from Rattle.lemma_index.specs.Lemmas.Code use
-    bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, cut_empty,
-    cut_keeps, cut_small, each_push, empty_is, entry_by_id, entry_by_key, first_all, first_full, first_next,
-    has_at_is, has_at_none, has_is,
-    in_page_high, in_page_low, in_pages_high, in_pages_low, insert_done, insert_longer, insert_same,
-    page_is, page_some, page_sorted, pages_bound, put_keeps, put_large, put_small, range_begins,
-    range_ends, range_goes_on, range_page, rank_bound, remove_done, remove_none, remove_shorter, split_is,
-    sum_push, walk_full, walk_next, walk_over, walk_past
+    bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, cut_empty, cut_keeps,
+    cut_small, each_push, empty_is, entry_by_id, entry_by_key, first_all, first_full, first_next, has_at_is,
+    has_at_none, has_is, in_page_high, in_page_low, in_pages_high, in_pages_low, insert_done, insert_longer,
+    insert_same, page_is, page_some, page_sorted, pages_bound, put_keeps, put_large, put_small, range_begins,
+    range_ends, range_goes_on, range_page, rank_bound, remove_done, remove_none, remove_shorter, split_is, sum_push,
+    walk_full, walk_next, walk_over, walk_past
 from Rattle.lemma_index.specs.Lemmas.Paging use home_bound
 from native.List use length-map
+from std.Logic use inl, inr
 
 pub ruleset default_tactic = (auto, length-map, home_bound,
     bytes_less, bytes_more, bytes_short, bytes_long, bytes_done, bytes_next, entry_by_key, entry_by_id,
@@ -36,3 +28,61 @@ pub ruleset default_tactic = (auto, length-map, home_bound,
     cut_keeps, empty_is, walk_next, walk_past, walk_full, walk_over, range_begins, range_page,
     range_goes_on, range_ends, sum_push, each_push, contents_long,
     first_full, first_all, first_next)
+
+pub put_at-returns-clause-contents {𝓁} : put_at-returns-clause-contents-goal {𝓁}
+put_at-returns-clause-contents known =
+    let args = known.args in
+    (put_done args.pages.old known.borrow-deref_mut.new args.pages.new args.p args.i
+      known.element-value.value known.element-value-2.value
+      (grind only (known.element-value.is, known.deref_mut.ensures.before)) known.requires.inside known.requires.paged
+      (grind only (known.element-value-2.is, known.deref.ensures.value)) args.entry
+      (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+        known.insert.ensures.value))
+      (elim known.if-len-gt128.branch [
+        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value), way.split.ensures.halves)
+        | inr way ↦ inr (omega only (way.if-len-gt128.is, known.len.ensures.value), way.end-pages)
+      ])).0
+
+pub put_at-returns-clause-paged {𝓁} : put_at-returns-clause-paged-goal {𝓁}
+put_at-returns-clause-paged known =
+    let args = known.args in
+    (put_done args.pages.old known.borrow-deref_mut.new args.pages.new args.p args.i
+      known.element-value.value known.element-value-2.value
+      (grind only (known.element-value.is, known.deref_mut.ensures.before)) known.requires.inside known.requires.paged
+      (grind only (known.element-value-2.is, known.deref.ensures.value)) args.entry
+      (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+        known.insert.ensures.value))
+      (elim known.if-len-gt128.branch [
+        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value), way.split.ensures.halves)
+        | inr way ↦ inr (omega only (way.if-len-gt128.is, known.len.ensures.value), way.end-pages)
+      ])).1
+
+pub cut_at-returns-clause-contents {𝓁} : cut_at-returns-clause-contents-goal {𝓁}
+cut_at-returns-clause-contents known =
+    let args = known.args in
+    (cut_done args.pages.old known.borrow-deref_mut.new args.pages.new args.p args.i
+      known.element-value.value known.element-value-2.value
+      (grind only (known.element-value.is, known.deref_mut.ensures.before)) known.requires.inside known.requires.paged
+      (grind only (known.element-value-2.is, known.deref.ensures.value))
+      (at_bound known.element-value.value args.i known.remove-_gone.ensures.value)
+      (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+        known.remove-_gone.ensures.rest))
+      (elim known.if-len-eq0.branch [
+        | inl way ↦ inl (omega only (way.if-len-eq0.is, known.len.ensures.value), way.remove-_empty.ensures.rest)
+        | inr way ↦ inr (omega only (way.if-len-eq0.is, known.len.ensures.value), way.end-pages)
+      ])).0
+
+pub cut_at-returns-clause-paged {𝓁} : cut_at-returns-clause-paged-goal {𝓁}
+cut_at-returns-clause-paged known =
+    let args = known.args in
+    (cut_done args.pages.old known.borrow-deref_mut.new args.pages.new args.p args.i
+      known.element-value.value known.element-value-2.value
+      (grind only (known.element-value.is, known.deref_mut.ensures.before)) known.requires.inside known.requires.paged
+      (grind only (known.element-value-2.is, known.deref.ensures.value))
+      (at_bound known.element-value.value args.i known.remove-_gone.ensures.value)
+      (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+        known.remove-_gone.ensures.rest))
+      (elim known.if-len-eq0.branch [
+        | inl way ↦ inl (omega only (way.if-len-eq0.is, known.len.ensures.value), way.remove-_empty.ensures.rest)
+        | inr way ↦ inr (omega only (way.if-len-eq0.is, known.len.ensures.value), way.end-pages)
+      ])).1

@@ -17,7 +17,7 @@ CRATE/specs/Lib.antt       what it means. It starts with `pub mod Lemmas`, as a 
 CRATE/specs/Lemmas.antt    lists the lemma files with `pub mod`
 CRATE/specs/Lemmas/*.antt  facts about the specs
 CRATE/proofs/Invariants.antt   one record for each function with a loop, and sizes for recursion
-CRATE/proofs/Lib.antt      the default tactic, with our lemmas in its ruleset
+CRATE/proofs/Lib.antt      the default tactic, with our lemmas in its ruleset, and written answers
 CRATE/tests/types.antt     our copy of what the compiler writes in `Rattle.CRATE.types`
 CRATE/tests/host.rs        tests of the code, run by engine/tools/host.sh
 CRATE/faults.json          bugs to plant
@@ -42,7 +42,8 @@ CRATE/faults.json          bugs to plant
 - Enums and structs come from `Rattle.CRATE.types`: a variant is a constructor and a struct is a
   record. `tests/types.antt` mirrors them.
 - Lemma files import from `native.*`, `std.*`, `RattleGenerated.Prelude`, `RattleIntegers.Integer`
-  and our own `Rattle.CRATE.specs`. The checker alone has no `Rattle.core`.
+  and our own `Rattle.CRATE.specs`. The checker alone has no `Rattle.core`, so copy a small lemma
+  from there. Only `proofs/` may import it.
 - No hole, axiom or `unproved` may stay in `specs/`. If a fact doesn't close, delete the claim and
   say so. Don't keep the name of a lemma over a weaker statement.
 - A theorem that the project quotes is in `proofs/claims.json`, with a plain sentence that says no
@@ -50,17 +51,43 @@ CRATE/faults.json          bugs to plant
 
 ## Proof files
 
-Only the Rattle compiler reads `CRATE/proofs/`, and it alone knows the names of its goals. In
-`Lib.antt`, set the default tactic, and don't write answers for names that you guess, because one
-wrong name stops the crate. In `Invariants.antt`, loop names follow the rules in the skill:
-`loop-VAR`, or the bare label. Label a loop to be sure of its name. List each goal that you expect
-to stay open in a comment, with the lemma that answers it.
+Only the Rattle compiler reads `CRATE/proofs/`, and it alone knows the names of its goals.
+`Lib.antt` sets the default tactic, and has an answer for each goal that the tactic leaves open. A
+name that isn't a goal stops the crate, so write an answer only for a goal that the compiler has
+printed. If you can't ask the compiler, list the goals that you expect to stay open in a comment,
+with the lemma that answers each. In `Invariants.antt`, loop names follow the rules in the skill:
+`loop-VAR`, or the bare label. Label a loop to be sure of its name.
+
+An answer looks like this:
+
+```
+use Rattle.CRATE.crate.needs as needs
+pub f-GOAL {𝓁} : needs.f-GOAL-goal {𝓁}
+f-GOAL known = …
+```
+
+- `known` has the facts under the names that the compiler prints: `known.STEP.ensures.value` or the
+  name of the clause, `known.loop-i.invariant`, `known.element-xs.is`. After an `if` or a `match`,
+  take `known.if-….branch` apart with `elim`. Under a `let` that needs a written type.
+- A contract with named clauses has one goal for each clause.
+- In an invariant, what a `for` over a vector has left is `now.LABEL-iterator`, or
+  `now.VARIABLE-iterator` without a label.
+- The next counter of `for i in a..b` is `(i + 1) % address_space target`. It is `i + 1` by
+  `mod-eq_of_lt`, from the loop's test and the range of the length.
+- Write `for k in 0..8usize`. Without the type the counter is an `i32`, which is an integer in a
+  proof and no ℕ.
+- A contract says `None` and `Some`. `none` and `some` are for `specs/`.
+- A definition can't have the name of its own module. AnTT alone accepts that, and the compiler
+  doesn't.
+- For a fact about an element (`known.element-xs.is`) use `grind only`, since `omega` doesn't read it.
 
 ## Planted bugs
 
 `faults.json` is a list of `{"name", "file", "old", "new", "breaks"}`. `old` occurs once in the
-file, and `breaks` is the contract that has to refuse the change. Every one must also fail a test
-in `host.rs`, which `engine/tools/faults.py` looks at.
+file, and `breaks` is the contract that has to refuse the change. With the change, the function must
+get a new open goal, or the written answer to one of its goals must fail. `engine/tools/verify.py`
+asks the compiler for that. Every one must also fail a test in `host.rs`, which
+`engine/tools/faults.py` looks at.
 
 ## Checking
 

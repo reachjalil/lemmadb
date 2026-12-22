@@ -321,6 +321,9 @@ fn check_queries(db: &Db, model: &Model, xid: u64, table: usize, rows: &Rows, rn
         want.truncate(limit);
         let got = plan::query(db, xid, table, &pred, column, desc, limit).unwrap();
         assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)), "query");
+        let want: Vec<(&u64, &Row)> = rows.iter().filter(|(_, row)| eval(&pred, row) == 1).collect();
+        let got = plan::matching(db, xid, table, &pred).unwrap();
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| a.0 == *b.0 && same(&a.1, b.1)), "matching");
         let early = plan::stops_early(db, xid, table, &pred, column, desc, limit);
         plans[if early { 2 } else { usize::from(plan::uses_index(db, table, &pred).is_some()) }] += 1;
     }

@@ -126,6 +126,22 @@ fn try_early(
     early(db, at, table, &indexes[index], pred, limit)
 }
 
+/// The rows that a transaction sees and that meet the condition, with their ids and in the order of them.
+/// `None` if it isn't running or there is no such table.
+pub fn matching(db: &Db, xid: u64, table: usize, pred: &Pred) -> Option<Vec<(u64, Vec<Value>)>> {
+    let rows = match choose(db, table, pred) {
+        Some((index, key)) => db.index_scan(xid, table, index, &key)?,
+        None => db.scan(xid, table)?,
+    };
+    let mut kept = Vec::new();
+    for pair in rows {
+        if eval(pred, &pair.1) == 1 {
+            kept.push(pair);
+        }
+    }
+    Some(kept)
+}
+
 /// The rows that a transaction sees and that meet the condition, in order, and at most `limit` of them.
 /// Rows that tie keep the order of their ids.
 pub fn query(

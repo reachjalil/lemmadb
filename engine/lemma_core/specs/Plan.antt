@@ -30,6 +30,18 @@ query xid table pred column desc limit db = elim (scan xid table db) [
   | some rows ↦ some (ordered pred column desc limit rows)
 ]
 
+abbrev pub kept_where : Pred → Rows → Rows
+kept_where _ [] = []
+kept_where pred (it ∷ rest) =
+    cond (eqb (truth pred it.1) 1) (it ∷ kept_where pred rest) (kept_where pred rest)
+
+-- Scan and filter, with the ids. This is the whole contract of `matching`.
+abbrev pub matching_rows : (xid table : ℕ) → Pred → Db → Option Rows
+matching_rows xid table pred db = elim (scan xid table db) [
+  | none ↦ none
+  | some rows ↦ some (kept_where pred rows)
+]
+
 -- ---- The choice of an index
 
 abbrev pub first_some : {A : Type 0} → Option A → Option A → Option A

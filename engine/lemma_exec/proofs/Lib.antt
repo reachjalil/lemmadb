@@ -2,55 +2,55 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.lemma_exec.specs.Lemmas.Joining use joined-sorted
+from Rattle.lemma_exec.crate.needs use
+    first_at-search-init-goal, probe-returns-then-is_null-goal, scan-returns-then-is_null-goal
+from Rattle.lemma_exec.specs use cell, is_null
+from Rattle.lemma_exec.specs.Lemmas.Joining use edge-length, joined-sorted
 from Rattle.lemma_exec.specs.Lemmas.Loops use
     against-le, all-wanted, batch-sorted, cut-sorted, edge-after, edge-before, enter-is, enter-sorted, enter-within,
-    greater-end, greater-kept, greater-taken, halves-sort, lesser-end, lesser-kept, lesser-start,
-    lesser-taken, narrow-end, narrow-full, narrow-room, narrow-skip, position-high, position-low, probe-end,
-    probe-hit, probe-miss, probe-start, probe-stop, run-end, run-step, sorted-rows, wide-end, wide-flush, wide-push,
-    wide-skip
+    greater-end, greater-kept, greater-taken, halves-sort, lesser-end, lesser-kept, lesser-start, lesser-taken,
+    narrow-end, narrow-full, narrow-room, narrow-skip, pairs-null, position-high, position-low, probe-end, probe-hit,
+    probe-miss, probe-start, probe-stop, run-end, run-step, sorted-rows, wide-end, wide-flush, wide-push, wide-skip
 from Rattle.lemma_exec.specs.Lemmas.Sorting use merge-ended
 from Rattle.lemma_exec.specs.Lemmas.TopK use place-length
 from Rattle.lemma_exec.specs.Lemmas.Totals use add_ℤ-bound, add_ℤ_assoc, no-int
-from std.List use append-nil, append_assoc
+from native.List use get_elem?-eq-get_or, get_or-eq_default
+from std.Bool use true
+from std.List use append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements, append_assoc, append-nil, merge-ended, place-length,
     joined-sorted, add_ℤ_assoc, add_ℤ-bound, no-int, against-le, all-wanted, batch-sorted, cut-sorted,
     edge-after, edge-before, enter-is, enter-sorted, enter-within, greater-end, greater-kept,
     greater-taken, halves-sort, lesser-end, lesser-kept, lesser-start, lesser-taken, narrow-end,
-    narrow-full, narrow-room, narrow-skip, position-high, position-low, probe-end, probe-hit, probe-miss,
+    narrow-full, narrow-room, narrow-skip, pairs-null, position-high, position-low, probe-end, probe-hit, probe-miss,
     probe-start, probe-stop, run-end, run-step, sorted-rows, wide-end, wide-flush, wide-push, wide-skip)
 
--- No Rattle compiler has read this crate, so there is no answer here for a goal whose name would
--- be a guess. These are the goals to expect, and the lemma that each one comes to. `grind` with
--- this set, and only two lemmas of `with_elements`, closed hand-written copies of those marked *,
--- and of a few cases of those marked +.
---
---   compared        returns               one case for each `op` and each answer of compare +
---   eval            returns               split on the predicate; and3, or3 and not3 compute +
---                   the calls' sizes      size_of of a part is below size_of of the whole
---   Pred's drop     the calls' sizes      the same
---   filter          loop-row              append_assoc *
---   position        search                position-high, position-low *
---   enter           insert's bound        enter-within
---                   returns               enter-is
---   merge_rows      both                  append_assoc and one step of merge *
---                   loop-a at the start   merge-ended *
---   sort_run        loop-row              run-step, enter-sorted *
---                   returns               run-end *
---   sort_by         the calls' sizes      half and the rest are below 16 < length
---                   returns               halves-sort *
---   top_k           k >= rows.len()       all-wanted *
---   top_narrow      loop-row              narrow-room, narrow-full, narrow-skip *
---                   returns               narrow-end *
---   top_wide        loop-row              wide-push, wide-flush, wide-skip *
---                   returns               wide-end *
---   scan, join_eq   the loops             append_assoc and one step of pairs or joined *
---   join_eq         returns               joined-sorted *
---                   probe's requires      sorted-rows *
---   first_at        search                edge-after, edge-before *
---   probe           equal                 probe-hit, probe-miss *
---                   returns               probe-stop, probe-end *
---   count_sum       total += n            add_ℤ-bound, with count < length < 2 ^ 64 *
---                   returns               fits_i64 computes, or no-int if there are no integers *
---   min_max         loop-row              lesser-taken, lesser-kept, greater-taken, greater-kept *
+pub scan-returns-then-is_null {𝓁} : scan-returns-then-is_null-goal {𝓁}
+scan-returns-then-is_null known =
+    let args = known.args in
+    let null : is_null (cell args.lcol args.l.now) ≡ true = elim known.after-if-lcol-len-2.branch [
+      | inl way ↦ ap is_null (get_or-eq_default args.l.now _ (omega only (way.if-lcol-len.is, known.len.ensures.value)))
+      | inr way ↦ grind only (way.element-l.is, way.is_null.ensures.value, way.if-is_null.is, way.if-lcol-len.is,
+          known.len.ensures.value, get_elem?-eq-get_or)
+    ] in
+    known.end-out ∙ sym (ap (λ rows. args.out.old ++ rows) (pairs-null args.lcol args.rcol args.l.now args.right.now null)
+      ∙ append-nil args.out.old)
+
+pub probe-returns-then-is_null {𝓁} : probe-returns-then-is_null-goal {𝓁}
+probe-returns-then-is_null known =
+    let args = known.args in
+    let null : is_null (cell args.lcol args.l.now) ≡ true = elim known.after-if-lcol-len-2.branch [
+      | inl way ↦ ap is_null (get_or-eq_default args.l.now _ (omega only (way.if-lcol-len.is, known.len.ensures.value)))
+      | inr way ↦ grind only (way.element-l.is, way.is_null.ensures.value, way.if-is_null.is, way.if-lcol-len.is,
+          known.len.ensures.value, get_elem?-eq-get_or)
+    ] in
+    known.end-out ∙ sym (ap (λ rows. args.out.old ++ rows) (pairs-null args.lcol args.rcol args.l.now args.right.now null)
+      ∙ append-nil args.out.old)
+
+pub first_at-search-init {𝓁} : first_at-search-init-goal {𝓁}
+first_at-search-init known =
+    let args = known.args in
+    (omega, omega only (edge-length args.column args.key.now args.right.now, known.len-high.ensures.value),
+      omega only known.len-high.ensures.value)

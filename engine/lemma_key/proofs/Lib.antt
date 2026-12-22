@@ -1,20 +1,29 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌<◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.lemma_key.crate.needs use encode_key-loop-i-preserved-goal
 from Rattle.lemma_key.specs.Lemmas.Loops use
     directed_append, directed_next, escaped_end, escaped_other, escaped_zero, parts_end, parts_next
+from RattleLanguage.Target use address_space
+from native.List use length
+from native.Nat use mod-eq_of_lt
 from std.List use append-nil, append_assoc
+from std.Path use ◌∙◌, ◌≡◌
 
--- No Rattle compiler has run on this crate yet, so nothing here answers a goal by name.
--- Every fact below is a lemma that AnTT has checked. If goals stay open, start with these,
--- all of `specs.Lemmas.Loops`:
---   encode_key: a turn is `parts_next` at the two elements, and the end is `parts_end`.
---   push_byte: split on `desc`, then `refl`.
---   push_bytes: a turn is `directed_next`, and the end splits on `desc`.
---   push_text: a turn is `escaped_zero` or `escaped_other`, and the end is `escaped_end`.
---   push_part: `directed_append` splits the tag from what follows, with `append_assoc`.
---   raised: `raised_from_least` for the subtraction, and `raised_word` for the cast.
 pub ruleset default_tactic =
     (with_elements, append-nil, append_assoc, directed_append, directed_next, escaped_end,
       escaped_other, escaped_zero, parts_end, parts_next)
+
+pub encode_key-loop-i-preserved {𝓁} : encode_key-loop-i-preserved-goal {𝓁}
+encode_key-loop-i-preserved known =
+    let row = known.args.row.now in
+    let desc = known.args.desc.now in
+    let i = known.loop-i.i in
+    let inside : i < length row = omega only (known.loop-i-test.is, known.len-3.ensures.value) in
+    let small : i + 1 < address_space known.target = omega only (known.loop-i-test.is, known.len-3.range) in
+    let next : (i + 1) % address_space known.target ≡ suc i = mod-eq_of_lt small ∙ omega in
+    let turn = parts_next row desc i known.element-row.is known.element-desc.is in
+    (omega only (next, inside), known.loop-i.invariant.1,
+      rw (next) (grind only (known.push_part.ensures.value, turn, append_assoc, known.loop-i.invariant.2)))
