@@ -63,19 +63,21 @@ function proofs() {
 
 /** LemmaDB's speed as a multiple of the others', with a mark for each number of clients, as Figure 1 of the page has it */
 function benchmarks() {
-  const far = Math.max(1, ...pairs.map((it) => Math.abs(Math.log2(it.ratio))));
+  const far = Math.ceil(Math.max(1, ...pairs.map((it) => Math.abs(Math.log2(it.ratio)))));
+  const at = (doublings) => `left: ${(50 + (doublings / far) * 48).toFixed(1)}%`;
   const others = [...new Set(pairs.map((it) => it.other.database))];
   const clients = [...new Set(pairs.map((it) => it.mine.clients))].sort((a, b) => a - b);
-  const mark = (it) => `<i class="n${clients.indexOf(it.mine.clients)}" style="left: ${(50 + (Math.log2(it.ratio) / far) * 48).toFixed(1)}%"></i>`;
+  const mark = (it) => `<i class="n${clients.indexOf(it.mine.clients)}" style="${at(Math.log2(it.ratio))}"></i>`;
+  const lines = Array.from({ length: 2 * far + 1 }, (_, i) => `<u${i === far ? ' class="middle"' : ''} style="${at(i - far)}"></u>`).join('');
   const rows = Object.entries(work).map(([kind, [name]]) =>
-    `<span>${name}</span>${others.map((other) => `<p>${pairs.filter((it) => it.mine.work === kind && it.other.database === other).map(mark).join('')}</p>`).join('')}`);
+    `<span>${name}</span>${others.map((other) => `<p>${lines}${pairs.filter((it) => it.mine.work === kind && it.other.database === other).map(mark).join('')}</p>`).join('')}`);
   return {
     says: `Speed and size, beside PostgreSQL and SQLite. On ${day(latest.started)} LemmaDB did more in a second than the other database in ${faster.length} of ` +
       `${pairs.length} comparisons, and less in ${slower.length}.`,
     body: `
       <h1>Speed and size, beside<br>PostgreSQL and SQLite</h1>
-      <div class="versus"><span></span>${others.map((it) => `<b>Beside ${it}</b>`).join('')}${rows.join('')}</div>`,
-    foot: `Left of the line LemmaDB is slower. &nbsp; ${clients.map((n, i) => `<i class="n${i}"></i> ${n} ${n === 1 ? 'client' : 'clients'}`).join(' &nbsp; ')}`,
+      <div class="versus"><small>${clients.map((n, i) => `<i class="n${i}"></i> ${n} ${n === 1 ? 'client' : 'clients'}`).join(' &nbsp;')}</small>${others.map((it) => `<b>Beside ${it}</b>`).join('')}${rows.join('')}</div>`,
+    foot: 'Left of the middle LemmaDB is slower. From line to line its speed doubles.',
   };
 }
 
@@ -185,10 +187,13 @@ const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
   .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
   .versus { display: grid; grid-template-columns: 250px 1fr 1fr; gap: 0 56px; font-size: 25px; line-height: 46px; }
   .versus b { font-weight: 500; border-bottom: 1px solid var(--ink); text-align: center; }
-  .versus p { position: relative; background: linear-gradient(var(--ink), var(--ink)) center / 1px 100% no-repeat; }
+  .versus p { position: relative; }
+  .versus u { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+  .versus u.middle { background: var(--ink); }
+  .versus small { font-size: 23px; line-height: 1; align-self: end; padding-bottom: 13px; color: var(--soft); white-space: nowrap; }
   .n0, .n1 { width: 17px; height: 17px; border: 3px solid var(--ink); border-radius: 50%; background: var(--paper); display: inline-block; }
   .n1 { background: var(--ink); }
-  .versus i { position: absolute; top: 50%; transform: translate(-50%, -50%); }
+  .versus p i { position: absolute; top: 50%; transform: translate(-50%, -50%); }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
 <header><span>LemmaDB <span class="box"></span></span><small>${status}</small></header>
