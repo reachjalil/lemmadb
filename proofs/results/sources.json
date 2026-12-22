@@ -2,8 +2,8 @@
   "check": "sources",
   "asks": "Is every source of the proofs and of the engine free of the words that let a proof leave something out?",
   "command": "python3 engine/tools/verify.py --prepare-only",
-  "commit": "f681ced9f11b87058533182f22e8e7bcf53a5056",
-  "date": "2026-12-22T21:01:58Z",
+  "commit": "c103e7e7a6e44514ce98a7f05030bfa53b2f37a1",
+  "date": "2026-12-22T21:02:52Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "python": "3.15.2"
@@ -11,7 +11,7 @@
   "counts": {
     "files": 166
   },
-  "seconds": 2.1,
+  "seconds": 2.5,
   "outcome": "passed",
   "reads": {
     "files": 182,

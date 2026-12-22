@@ -2,8 +2,8 @@
   "check": "theorems",
   "asks": "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json",
-  "commit": "f681ced9f11b87058533182f22e8e7bcf53a5056",
-  "date": "2026-12-22T21:01:34Z",
+  "commit": "c103e7e7a6e44514ce98a7f05030bfa53b2f37a1",
+  "date": "2026-12-22T21:02:29Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
@@ -29,7 +29,7 @@
       "lemma_core": 2203
     }
   },
-  "seconds": 24.1,
+  "seconds": 23.8,
   "outcome": "passed",
   "reads": {
     "files": 127,
