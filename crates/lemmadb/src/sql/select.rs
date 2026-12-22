@@ -298,6 +298,10 @@ fn order(
                 })
             }
         };
+        // Rows that tie in an item still tie if it is named again.
+        if keys.iter().any(|(known, _)| *known == place) {
+            continue;
+        }
         // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
         if let Some(first) = entry.nulls_first.filter(|first| *first != entry.descending) {
             let it = outputs[place].1.clone();
@@ -320,13 +324,15 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &[(String, Typed)]) -> Res
             _ => item_named(outputs, expr, "GROUP BY")?,
         };
         let key = match place {
-            Some(place) => outputs[place].1.exp.clone(),
-            None => binder.value(expr)?.exp,
+            Some(place) => outputs[place].1.clone(),
+            None => binder.value(expr)?,
         };
-        if key.has(&|part| matches!(part, Exp::Aggregate(_))) {
-            return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(expr.at));
+        if key.exp.has(&|part| matches!(part, Exp::Aggregate(_))) {
+            return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(key.at));
         }
-        keys.push(key);
+        if !keys.contains(&key.exp) {
+            keys.push(key.exp);
+        }
     }
     Ok(keys)
 }

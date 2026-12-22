@@ -447,7 +447,7 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if matches!(kind, Type::Text | Type::Varchar(_)) => types::check_text(bytes).is_ok(),
-            Value::Text(_) => matches!(kind, Type::Bytea | Type::Uuid),
+            Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,
             Value::Int(_) => !matches!(kind, Type::Bool | Type::Text | Type::Varchar(_) | Type::Bytea | Type::Uuid),
         };
         if !is_right {
