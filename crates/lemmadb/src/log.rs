@@ -148,7 +148,7 @@ impl Log for Folder {
             let mut names = (1u64..).map(|n| self.path.join(format!("log.cut-{n}")));
             create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), rest)?;
             flush(&self.path)?;
-            self.file.set_len(good)?;
+            self.file.set_len(good).map_err(about(&self.path.join("log")))?;
         }
         self.file.seek(SeekFrom::Start(good))?;
         self.file.sync_all().map_err(about(&self.path.join("log")))?;
