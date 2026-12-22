@@ -101,6 +101,13 @@ struct Conflict {
     update: Option<(Set, Option<Exp>)>,
 }
 
+impl Conflict {
+    /// Whether a row that has the same key in this index is what ON CONFLICT is about
+    fn is_about(&self, index: &Index) -> bool {
+        index.unique && self.index.is_none_or(|number| number == index.number)
+    }
+}
+
 /// UPDATE or DELETE
 pub struct Change<'q> {
     rules: Rules,
@@ -549,6 +556,7 @@ impl<'a> Work<'a> {
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
+        let is_about = |index: &Index| insert.conflict.as_ref().is_some_and(|conflict| conflict.is_about(index));
         loop {
             if let Some(conflict) = &insert.conflict
                 && let Some((id, old)) = self.rival(table, conflict, &row)?
@@ -565,8 +573,10 @@ impl<'a> Work<'a> {
                     touched.insert(id);
                     return Ok(Some(row));
                 }
-                // A row that this transaction can't see has the key, so there is nothing that it could update.
-                Outcome::Duplicate if insert.conflict.is_some() && self.transaction.repeatable => {
+                // The key came after the snapshot of this transaction, which has no row that it could update.
+                Outcome::Duplicate
+                    if self.transaction.repeatable && self.refused_by(table, &row, taken).is_some_and(is_about) =>
+                {
                     return Err(failure(Outcome::Conflict));
                 }
                 other => self.wait_or_fail(other, table, &row, None, taken)?,
@@ -581,14 +591,14 @@ impl<'a> Work<'a> {
     /// sees what has become of the row since a REPEATABLE READ transaction took its snapshot.
     fn rival(&mut self, table: &Table, conflict: &Conflict, row: &Row) -> Result<Option<(u64, Row)>, Error> {
         let (xid, number) = (self.transaction.xid, table.number);
-        let mut indexes = table.indexes.iter().filter(|it| conflict.index.is_none_or(|number| number == it.number));
+        let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
         let all = indexes.clone();
         while let Some(index) = indexes.next() {
             let db = self.turn.db();
             let Some((id, seen)) = holder(db, xid, table, index, row, None) else { continue };
             // A NULL is never in the way, so only this key counts.
-            let key = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
-            let key = || (0..row.len()).map(key).collect::<Row>();
+            let only = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
+            let key = || (0..row.len()).map(only).collect::<Row>();
             let probe = db.begin(false);
             let now = holder(db, probe, table, index, row, None);
             let tried = db.insert(probe, number, key());
@@ -731,23 +741,36 @@ impl<'a> Work<'a> {
         id: Option<u64>,
         taken: Option<&Index>,
     ) -> Result<(), Error> {
-        if let Outcome::Blocked(_) = outcome {
-            return self.wait();
+        match (outcome, id) {
+            (Outcome::Blocked(_), _) => return self.wait(),
+            (Outcome::Duplicate, _) => {
+                if let Some(index) = self.refused_by(table, row, taken) {
+                    return Err(duplicate(table, index, row));
+                }
+            }
+            (Outcome::Conflict, Some(id)) => {
+                if self.look(|db, xid| db.get(xid, table.number, id).is_none()) {
+                    return Err(Error::new("40001", "could not serialize access due to concurrent delete"));
+                }
+            }
+            _ => {}
         }
-        // This transaction is over, and under REPEATABLE READ it hasn't seen what is in its way. A new one does.
+        Err(failure(outcome))
+    }
+
+    /// The unique index that has refused a row
+    fn refused_by<'t>(&mut self, table: &'t Table, row: &Row, taken: Option<&'t Index>) -> Option<&'t Index> {
+        let has_key = |db: &Db, xid, index: &Index| holder(db, xid, table, index, row, None).is_some();
+        taken.or_else(|| self.look(|db, xid| table.indexes.iter().find(|index| has_key(db, xid, index))))
+    }
+
+    /// Looks at what is there now. A transaction with a snapshot from before may not see what is in its way.
+    fn look<T>(&mut self, at: impl Fn(&Db, u64) -> T) -> T {
         let db = self.turn.db();
         let xid = db.begin(false);
-        let has_key = |index: &&Index| holder(db, xid, table, index, row, None).is_some();
-        let index = taken.or_else(|| table.indexes.iter().find(has_key));
-        let is_gone = id.is_some_and(|id| db.get(xid, table.number, id).is_none());
+        let found = at(db, xid);
         db.abort(xid);
-        Err(match (outcome, index) {
-            (Outcome::Duplicate, Some(index)) => duplicate(table, index, row),
-            (Outcome::Conflict, _) if is_gone => {
-                Error::new("40001", "could not serialize access due to concurrent delete")
-            }
-            _ => failure(outcome),
-        })
+        found
     }
 }
 

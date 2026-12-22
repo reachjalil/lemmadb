@@ -683,6 +683,28 @@ fn a_lost_update_is_refused_under_repeatable_read() {
     assert_eq!(rows(&mut me, BALANCES), "60\n100");
 }
 
+/// ON CONFLICT is about the rows that are there now, and a snapshot can only update those that it has.
+#[test]
+fn on_conflict_does_not_reach_beyond_its_snapshot() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, a text UNIQUE); INSERT INTO t VALUES (1, 'x'), (2, 'y')");
+    let mut after = |change: &str, insert: &str| {
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM t");
+        run(&mut other, change);
+        let result = me.run(insert).map(|answers| answers[0].tag.clone()).map_err(|error| shown(&error));
+        run(&mut me, "ROLLBACK");
+        result
+    };
+    let conflict = Err("40001 could not serialize access due to concurrent update".to_string());
+    let gone = after("DELETE FROM t WHERE id = 2", "INSERT INTO t VALUES (2, 'z') ON CONFLICT (id) DO NOTHING");
+    assert_eq!(gone, Ok("INSERT 0 1".to_string()));
+    let new = after("INSERT INTO t VALUES (3, 'z')", "INSERT INTO t VALUES (3, 'q') ON CONFLICT (id) DO NOTHING");
+    assert_eq!(new, conflict);
+    let changed = after("UPDATE t SET a = 'w' WHERE id = 1", "INSERT INTO t VALUES (1) ON CONFLICT (id) DO NOTHING");
+    assert_eq!(changed, conflict);
+}
+
 /// Each checks that both accounts together have enough, and takes from another one. REPEATABLE READ allows
 /// that in PostgreSQL too. Only SERIALIZABLE wouldn't, and that is refused here.
 #[test]
