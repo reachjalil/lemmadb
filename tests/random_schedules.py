@@ -49,11 +49,12 @@ def reading(rng, k):
 
 
 def writing(rng, k):
+    """Each of these changes v. PostgreSQL takes a row that is written anew for another one, even if it is the same."""
     n, u, x = rng.randint(1, 9), rng.randint(1, 6), rng.choice([15, 25, 35])
     return rng.choice([
         f"UPDATE t SET v = v + {n} WHERE id = {k} RETURNING v", f"UPDATE t SET v = v + {n} WHERE id = {k}",
         f"UPDATE t SET v = v + {n} WHERE id >= {k}", f"UPDATE t SET v = v + {n} WHERE id > 0 AND v > {x}",
-        f"UPDATE t SET v = {n} WHERE id = {k} AND v > {x}", f"UPDATE t SET u = {u} WHERE id = {k}",
+        f"UPDATE t SET v = {n} WHERE id = {k} AND v > {x}", f"UPDATE t SET u = {u}, v = v + 1 WHERE id = {k}",
         f"DELETE FROM t WHERE id = {k}", f"DELETE FROM t WHERE id > 0 AND v > {x} RETURNING id",
         # A row that comes back after its id was deleted has a place at the end of the order, so new ids do too.
         f"INSERT INTO t VALUES ({k}, {n}, NULL)", f"INSERT INTO t VALUES ({rng.randint(5, 7)}, {n}, {u})",
