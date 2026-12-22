@@ -108,7 +108,8 @@ RATTLE=.local/rattle python3 proofs/record.py rattle
 The first command gets Rattle's source and its compiler into `.local/rattle`. The second takes a quarter of an hour on four
 cores. Nearly all of that goes into Rattle's own logic and library, once, and two minutes into the engine.
 `proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what it said. All
-eight should be accepted, with no goal left open.
+eight should be accepted, with no goal left open. [The README](../README.md#what-is-proved-and-what-isnt) says what such a
+verdict covers, and what it doesn't.
 
 **Whose compiler is that?** Rattle's authors publish the source and no program. So the script gets
 [a build of ours](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149), made with their own script from the commit

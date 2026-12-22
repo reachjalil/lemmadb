@@ -9,13 +9,13 @@ import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps,
 
 const said: Record<Label, string> = {
   'proved-code':
-    `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short}`,
+    `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short} This is about the engine’s source, as a library.`,
   'proved-design':
     'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name, or about a design that no code uses yet, and then the claim says so. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
   tested:
     'The code gave the right answers for the inputs that were tried. We compare it with PostgreSQL, run random histories, plant bugs and cause crashes. An input that nobody tried can still go wrong.',
   trusted:
-    'Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. If one of them is wrong, what rests on it can be wrong too.',
+    'Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. If one of them is wrong, what rests on it can be wrong too. Rattle is a young research preview, and its authors say that the compiler and the checker have known holes.',
   missing: 'The claim says what LemmaDB can’t do yet.',
 };
 
@@ -126,7 +126,7 @@ const title = 'What is proved, and what is only tested';
       </dl>
       <p>
         {code.all
-          ? 'The first two belong together. The compiler’s proofs say that the engine’s code does what its contracts say, and the theorems say what that is good for. Both are about the source of the engine. The program that you run is built from it by Rust’s compiler, and tests connect the two.'
+          ? 'The first two belong together. The compiler’s proofs say that the engine’s code does what its contracts say, and the theorems say what that is good for. Both are about the source of the engine. The program that you run is built from it by Rust’s compiler, and tests connect the two. Rattle’s authors also say to rely on contracts only from a program that is verified as a whole. Nobody has built one around the engine yet.'
           : 'The gap between the first two is the one to keep in mind. A design can be right while the code does something else. Until the compiler accepts the code, only tests connect the two.'}
       </p>
 
@@ -176,7 +176,7 @@ const title = 'What is proved, and what is only tested';
                         <p class="small"><a href={it.href}><Fragment set:html={it.file.replaceAll('/', '/<wbr>')} />, line {it.line}</a></p>
                       </div>
                     ))}
-                    {claim.tests.length > 0 && <p class="small">That the code does the same is tested: <Fragment set:html={tests(claim)} />.</p>}
+                    {claim.tests.length > 0 && <p class="small">Tests of the program that people run: <Fragment set:html={tests(claim)} />.</p>}
                   </details>
                 ) : claim.tests.length > 0 && <p class="small">Tests: <Fragment set:html={tests(claim)} /></p>}
               </div>

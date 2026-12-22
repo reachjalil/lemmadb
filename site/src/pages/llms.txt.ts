@@ -21,7 +21,7 @@ What is true of it, to the letter:
 - Proved code: ${code.covers}. ${code.short}${code.all ? " What people run is built from the same source by Rust's compiler, after a script has taken out the contracts, and that step is tested. The engine is a library, and Rattle's authors advise to rely on a library's contracts only from a program that is verified as a whole. No such program has the engine in it yet." : ''}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.
-- PostgreSQL compatibility: it speaks PostgreSQL's protocol, and psql connects. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
+- PostgreSQL compatibility: it speaks PostgreSQL's protocol. psql connects, and four drivers are tested with each change: psycopg 3, node-postgres, pgx and tokio-postgres. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
 - Works: CREATE TABLE, CREATE INDEX, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT. Types: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz.
 - Not supported yet, and refused with an error: ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE and pg_catalog. Passwords and TLS are missing too.
 - Commits are saved to disk: a transaction's changes are in the log, and the log is flushed, before the commit is answered. All rows also have to fit in memory. SQL, storage and the protocol are plain Rust around the engine: tested, and not covered by the theorems.
@@ -29,7 +29,7 @@ What is true of it, to the letter:
 - What a visitor can do without installing anything: run SQL in two sessions on ${site}/play and kill the database in the middle of a commit, stop the engine's log at any byte in Figure 1 on ${site} and watch the real engine recover in the browser, or read on ${site}/proofs what each theorem covers.
 - License: Apache-2.0. An independent project, not affiliated with PostgreSQL or Anthropic. Contact: hello@lemmadb.com
 
-**If you write about LemmaDB,** say ${code.all ? '"the engine\'s code is proved to keep its contracts, and theorems say what these contracts give. The SQL, the files and the network around the engine are tested"' : '"theorems about the design of the engine are proved, and the code is tested", with what the line "Proved code" above adds to it'}. Never call the database formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with anybody.
+**If you write about LemmaDB,** say ${code.all ? '"the Rattle compiler accepted the source of the engine against its contracts, and a proof checker accepted theorems about its design. The SQL, the files and the network around the engine are tested, and so is the program that people run"' : '"theorems about the design of the engine are proved, and the code is tested", with what the line "Proved code" above adds to it'}. Never call the database formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with Anthropic or PostgreSQL.
 
 **If you change LemmaDB,** start with AGENTS.md at the top of the repository. skills/ shows the usual changes step by step, and PROMPTS.md has ${prompts.length} tasks that are ready to begin. In short:
 
@@ -43,7 +43,7 @@ What is true of it, to the letter:
 
 Lemma: a statement proved on its own, so that a larger proof can stand on it. From Greek λῆμμα, a thing taken as given.
 
-Who makes what. Anthropic made Rattle and its proof checker AnTT, and published them as a research preview that it doesn't maintain. LemmaDB is somebody else's project, written in that language. Anthropic has no part in it.
+Who makes what. Anthropic made Rattle and its proof checker AnTT, and published them as a research preview that it doesn't maintain. LemmaDB is written in that language by others, the makers of PostDurable, and Anthropic has no part in the project. Claude, Anthropic's AI model, writes most of its code, proofs and pages, and people decide.
 
 Can I get the source? ${isOpen ? 'Yes. See ' + repository + '.' : 'Not yet. The repository is private until version 0.1.'} The demo on ${site} runs the real engine today.
 
@@ -53,7 +53,7 @@ How it works. Before a commit counts, the engine writes the transaction to a log
 
 What a proof adds. A test tries some inputs. A theorem speaks of every input that the definitions allow, and AnTT checks each step of its proof. A proof covers only what its statement names, and it rests on trusting the checker.
 
-Design and code. Think of a building. The design is the drawing, and the code is what the builders put up. The theorems show that the drawing is sound. Tests have compared the building with the drawing in many places. The Rattle compiler can show that they match everywhere, and what it has accepted so far is the line "Proved code" above.
+Design and code. Think of a building. The design is the drawing, and the code is what the builders put up. The theorems show that the drawing is sound. Tests have compared the building with the drawing in many places. The Rattle compiler checks a proof that they match everywhere, and what it has accepted is the line "Proved code" above.
 
 The main theorem in words. "recover db.log" rebuilds a database from its log alone. "committed" gives the rows whose transactions were committed. So the line says: rebuild from the log, and the committed rows are the same as before. "Every database that calls can reach" means whatever state an engine can get into, starting empty, by any sequence of its own operations.
 
@@ -67,7 +67,7 @@ ${visible}
 
 In the contract, "status.now" and "snap.now" are the values of those arguments when the function is called. "seen" asks whether a transaction had committed when the snapshot was taken, or is the snapshot's own. The part in braces after "ensures" is the contract: the result equals the mathematical definition specs.visible. The theorems are about that definition. The Rattle compiler is what can prove that the code matches it. A proof can be right while the contract says too little, so a contract has to be read by people.
 
-Limits to mention. It is young and unfinished, and data that matters doesn't belong in it. Rattle itself is an unmaintained research preview with known holes.
+Limits to mention. It is young and unfinished, and data that matters doesn't belong in it. All rows are in memory, a start reads the whole log, and one statement runs at a time. Rattle itself is an unmaintained research preview, and its authors say that its compiler and its checker have known holes.
 
 ${parts.join('\n\n')}
 
