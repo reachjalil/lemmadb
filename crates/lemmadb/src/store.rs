@@ -117,9 +117,12 @@ impl Store {
         }
         let db = build(&mut engine.db)?;
         let log = engine.log.as_mut().expect("nobody writes to the log");
-        if let Err(error) = log.replace(db.log()) {
+        let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
+        // The same bytes needn't be written again. So if the log reads as the old one below, it is that one.
+        if db.log() != old
+            && let Err(error) = log.replace(db.log())
+        {
             // A disk without room for a second log is no reason to stop, if the old one is still in place.
-            let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
             let is_old = log.read().is_ok_and(|bytes| bytes == old);
             return Err(if is_old { error.into() } else { turn.break_with(error) });
         }
@@ -647,6 +650,14 @@ mod tests {
         assert_eq!(disk.disk().flushes, flushes + 1);
         assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51, 52]);
         assert_eq!(store.log_bytes().unwrap(), disk.disk().bytes);
+
+        // The second time there is nothing to write, so it needs no room.
+        assert_eq!(store.shorten(rebuild), Ok(true));
+        disk.disk().room = Some(0);
+        assert_eq!(store.shorten(rebuild), Ok(true));
+        disk.disk().room = None;
+        insert(&store, 53).unwrap();
+        assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51, 52, 53]);
     }
 
     #[test]

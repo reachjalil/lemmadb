@@ -275,16 +275,13 @@ mod tests {
     fn missing_folders_are_made() {
         let place = Place::new("make");
         let deep = place.0.join("a/b/../c/db");
-        let folder = Folder::open(&deep).unwrap();
-        assert_eq!(folder.path, place.0.canonicalize().unwrap().join("a/c/db"));
-        drop(folder);
-        Folder::open(&deep).unwrap();
-        // One that the program was given with a path from where it is now
-        let near = PathBuf::from(format!("target/lemmadb-{}-near", std::process::id()));
-        let folder = Folder::open(&near).unwrap();
-        assert!(folder.path.is_absolute(), "it would be another folder after a change of directory");
-        drop(folder);
-        fs::remove_dir_all(near).unwrap();
+        for _ in 0..2 {
+            assert_eq!(Folder::open(&deep).unwrap().path, place.0.canonicalize().unwrap().join("a/c/db"));
+        }
+        // The same folder by a path from where the program is now, which would lead elsewhere from elsewhere
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+        let near = Path::new(&up).join(deep.strip_prefix("/").unwrap());
+        assert_eq!(Folder::open(near).unwrap().path, place.0.canonicalize().unwrap().join("a/c/db"));
     }
 
     #[test]
