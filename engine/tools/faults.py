@@ -7,17 +7,40 @@ A fault that survives means that the tests are too weak. The same list is
 planted for the Rattle compiler by verify.py, where a proof has to refuse it.
 """
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 
 
-def plant(crate, fault):
+def test(engine, crate, seconds):
+    """What the crate's host tests say about the engine in this folder."""
+    # A test that never ends is a grandchild, so the whole group has to be stopped.
+    run = subprocess.Popen([engine / "tools/host.sh", crate], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, start_new_session=True)
+    try:
+        out, err = run.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.communicate()
+        return "caught, since the tests never end"
+    if run.returncode == 0:
+        return "SURVIVED"
+    if "test result: FAILED" in out:
+        return "caught"
+    # host.sh names the crate once it has compiled. A stack overflow ends the tests without a result.
+    return "caught, since the tests crash" if f"== {crate}\n" in out else "BAD: does not compile: " + err[:300]
+
+
+def plant(crate, fault, seconds):
     with tempfile.TemporaryDirectory(prefix="lemma-fault.") as folder:
         copy = Path(folder) / "engine"
         shutil.copytree(ENGINE, copy)
@@ -26,28 +49,28 @@ def plant(crate, fault):
         if text.count(fault["old"]) != 1:
             return fault["name"], f"BAD: old text occurs {text.count(fault['old'])} times"
         target.write_text(text.replace(fault["old"], fault["new"]))
-        try:
-            run = subprocess.run([copy / "tools/host.sh", crate], capture_output=True, text=True, timeout=240)
-        except subprocess.TimeoutExpired:
-            return fault["name"], "caught (ran forever)"
-        if run.returncode == 0:
-            return fault["name"], "SURVIVED"
-        if "error[" in run.stderr or "error:" in run.stderr and "test result" not in run.stdout:
-            return fault["name"], "BAD: does not compile: " + run.stderr[:300]
-        return fault["name"], "caught"
+        return fault["name"], test(copy, crate, seconds)
 
 
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    failed = False
+    results = Counter()
     for crate in sys.argv[1:]:
+        # Without this a crate that is broken anyway would seem to catch everything.
+        start = time.monotonic()
+        clean = test(ENGINE, crate, 3600)
+        if clean != "SURVIVED":
+            raise SystemExit(f"{crate} fails its tests without a fault: {clean}")
+        # Ten times as long as without a fault, so that a busy machine isn't taken for an endless loop.
+        seconds = max(240, 10 * (time.monotonic() - start))
         faults = json.loads((ENGINE / crate / "faults.json").read_text())
         with ThreadPoolExecutor(3) as pool:
-            for name, result in pool.map(lambda fault: plant(crate, fault), faults):
-                print(f"{crate:9} {name:40} {result}")
-                failed |= not result.startswith("caught")
-    raise SystemExit(failed)
+            for name, result in pool.map(lambda fault: plant(crate, fault, seconds), faults):
+                print(f"{crate:12} {name:40} {result}", flush=True)
+                results[result.split(":")[0]] += 1
+    print(f"{results.total()} faults planted:", ", ".join(f"{n} {result}" for result, n in sorted(results.items())))
+    raise SystemExit(any(not result.startswith("caught") for result in results))
 
 
 if __name__ == "__main__":
