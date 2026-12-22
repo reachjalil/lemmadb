@@ -1,6 +1,7 @@
 // https://llmstxt.org: a title, a summary, then text without headings, and at the end lists of links under headings.
 import checked from '../../../proofs/results/theorems.json';
 import { grouped, prompts, site } from '../lib/docs';
+import { latest } from '../lib/benchmarks';
 import { all, code, count, rattle } from '../lib/facts';
 import { isOpen, repository } from '../lib/repository';
 
@@ -72,9 +73,9 @@ ${parts.join('\n\n')}
 
 ## Claims
 
-- [What is proved](${site}/proofs): every claim, in the order of how much stands behind it, with a page for each
+- [What is proved](${site}/proofs): claims about LemmaDB by subject, each with what stands behind it and what it doesn't say, and what the checks last said
 - [The paper](${site}/paper): the design of the engine, each theorem in words and in mathematics, and what none of them covers
-${isOpen ? `
+${latest ? `- [Speed and size](${site}/benchmarks): LemmaDB beside PostgreSQL and SQLite, and where it loses\n` : ''}${isOpen ? `
 ## Source
 
 - [The repository](${repository}): the engine in engine/, the database around it in crates/lemmadb, and the tests in tests/
