@@ -143,7 +143,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
     binder.place = "GROUP BY";
     let mut keys = keys(&mut binder, &select.group, &outputs[..columns.len()])?;
     let mut counts = [None, None];
-    for (count, expr, what) in [(0, &select.limit, "LIMIT"), (1, &select.offset, "OFFSET")] {
+    for (count, expr, what) in [(1, &select.offset, "OFFSET"), (0, &select.limit, "LIMIT")] {
         binder.place = what;
         counts[count] = expr.as_ref().map(|expr| binder.count(expr, what)).transpose()?;
     }
@@ -251,14 +251,14 @@ fn all_of(source: &Source, at: usize) -> impl Iterator<Item = (String, Typed)> {
 /// The item that an entry of ORDER BY or GROUP BY means by a number or by a name, if it means one so
 fn item_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result<Option<usize>, Error> {
     match &expr.node {
-        Node::Int(number) => match usize::try_from(*number) {
+        Node::Int(number) if i32::try_from(*number).is_ok() => match usize::try_from(*number) {
             Ok(place @ 1..) if place <= outputs.len() => Ok(Some(place - 1)),
             _ => {
                 let message = format!("{clause} position {number} is not in select list");
                 Err(Error::new("42P10", message).at(expr.at))
             }
         },
-        Node::Text(_) | Node::Decimal(_) | Node::Null | Node::Bool(_) => {
+        Node::Int(_) | Node::Text(_) | Node::Decimal(_) | Node::Null | Node::Bool(_) => {
             Err(Error::new("42601", format!("non-integer constant in {clause}")).at(expr.at))
         }
         Node::Column(None, name) => {
@@ -782,14 +782,16 @@ fn series(args: &[Exp]) -> Result<Vec<i64>, Error> {
     if step == 0 {
         return Err(Error::new("22023", "step size cannot equal zero"));
     }
-    let count = (i128::from(stop) - i128::from(start)) / i128::from(step) + 1;
     if (stop < start) == (step > 0) && start != stop {
         return Ok(Vec::new());
     }
+    // The distance between two bigints can be too large for a third one.
+    let (start, stop, step) = (i128::from(start), i128::from(stop), i128::from(step));
+    let count = (stop - start) / step + 1;
     if count > MOST_ROWS as i128 {
         return Err(too_many());
     }
-    Ok((0..count as i64).map(|at| start + at * step).collect())
+    Ok((0..count).map(|at| (start + at * step) as i64).collect())
 }
 
 /// The lines of a step that is a part of another one, as EXPLAIN shows it

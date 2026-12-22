@@ -390,6 +390,9 @@ fn generate_series_makes_rows() {
     let mut me = db.connect();
     assert_eq!(rows(&mut me, "SELECT * FROM generate_series(1, 7, 3)"), "1\n4\n7");
     assert_eq!(rows(&mut me, "SELECT n * n FROM generate_series(3, 1, -1) AS n WHERE n <> 2"), "9\n1");
+    // From one end of bigint to the other
+    let far = "SELECT * FROM generate_series(-9223372036854775807, 9223372036854775807, 9223372036854775807)";
+    assert_eq!(rows(&mut me, far), "-9223372036854775807\n0\n9223372036854775807");
     run(&mut me, "CREATE TABLE t (n int PRIMARY KEY); INSERT INTO t SELECT * FROM generate_series(1, 5000)");
     assert_eq!(rows(&mut me, "SELECT count(*), sum(a.n) FROM t a JOIN t b ON a.n = b.n + 1"), "4999|12502499");
 }
@@ -447,6 +450,7 @@ fn numbers_stay_in_their_type_or_are_refused() {
         ("1 / 0", "22012 division by zero"),
         ("1 % 0", "22012 division by zero"),
         ("70000::smallint", "22003 smallint out of range"),
+        ("'2000-01-01'::date + (-2147483648)", "22008 date out of range"),
         ("1e300::float8 * 1e300::float8", "22003 value out of range: overflow"),
         ("1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
         ("1 + 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
@@ -455,7 +459,22 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
-/// The code and the text of each are PostgreSQL's.
+/// Values that one of has to be the answer get one type for all, and so do two that are compared.
+#[test]
+fn values_that_belong_together_get_one_type() {
+    let mut me = Database::memory().connect();
+    for (sql, wanted) in [
+        ("pg_typeof(coalesce(1, 2::bigint))", "bigint"),
+        ("greatest(1, '03')", "3"),
+        // Only the values from this column have to be short.
+        ("coalesce(NULL::varchar(2), 'long')", "long"),
+        ("CASE '1' WHEN '01' THEN 'the same number' ELSE 'another text' END", "another text"),
+    ] {
+        assert_eq!(rows(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+    assert_eq!(error(&mut me, "SELECT CASE '1' WHEN 1 THEN 2 END"), "42883 operator does not exist: text = integer");
+}
+
 #[test]
 fn functions_work_on_texts() {
     let db = fresh();
@@ -471,6 +490,11 @@ fn functions_work_on_texts() {
     assert_eq!(rows(&mut me, "SELECT length('\u{e4}'), octet_length('\u{e4}'), strpos('abc', 'c')"), "1|2|3");
     assert_eq!(rows(&mut me, "SELECT replace('banana', 'an', 'o'), 'a%c' LIKE 'a\\%c', 'abc' LIKE '_b%'"), "booa|t|t");
     assert_eq!(rows(&mut me, "SELECT current_user, current_schema, current_database()"), "lemmadb|public|lemmadb");
+    // PostgreSQL takes the 2 for a regular expression here.
+    assert_eq!(
+        error(&mut me, "SELECT substring('abc', '2')"),
+        "0A000 the function substring(text, text) is not supported by LemmaDB yet"
+    );
 }
 
 /// All sessions share one engine, so nobody may keep it for hours or fill the memory.
@@ -497,8 +521,10 @@ fn an_expression_cannot_use_up_the_memory() {
     assert_eq!(rows(&mut me, &format!("SELECT length({million})")), "1000000");
     assert_eq!(error(&mut me, &format!("SELECT length(replace({million}, 'a', '{thousand}'))")), refused);
     assert_eq!(error(&mut me, &format!("SELECT string_agg({million}, '') FROM generate_series(1, 70)")), refused);
+    assert_eq!(error(&mut me, &format!("SELECT length({})", vec![million; 70].join(" || "))), refused);
 }
 
+/// The code and the text of each are PostgreSQL's.
 #[test]
 fn what_makes_no_sense_is_refused_by_name() {
     let db = fresh();

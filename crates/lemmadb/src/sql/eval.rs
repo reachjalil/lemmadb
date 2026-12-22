@@ -88,6 +88,8 @@ pub enum Op {
     Sqrt,
     Power,
     RandomUuid,
+    /// PostgreSQL has it and LemmaDB doesn't yet. `bind` refuses it.
+    Missing,
 }
 
 /// For a state that no statement should lead to
@@ -191,6 +193,19 @@ impl Op {
                 }
                 Ok(Value::Null)
             }
+            Op::Concat | Op::Join => {
+                let (mut all, mut has_null) = (Vec::new(), false);
+                for arg in args {
+                    match arg.eval(row)? {
+                        Value::Text(text) => {
+                            check_size(all.len() + text.len())?;
+                            all.extend(text);
+                        }
+                        _ => has_null = true,
+                    }
+                }
+                Ok(if has_null && self == Op::Join { Value::Null } else { Value::Text(all) })
+            }
             _ => self.apply(&args.iter().map(|arg| arg.eval(row)).collect::<Result<Vec<_>, _>>()?),
         }
     }
@@ -202,7 +217,6 @@ impl Op {
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
             (Op::Most(greatest), _) => most(greatest, args),
-            (Op::Concat, _) => join(args)?,
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
@@ -214,7 +228,6 @@ impl Op {
             (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
-            (Op::Join, _) => join(args)?,
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..])?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
@@ -241,6 +254,8 @@ impl Op {
             Op::Abs(kind) => (kind, a.checked_abs()),
             _ => return Err(internal("an operation got numbers")),
         };
+        // A day so far away that its number stands for `infinity` is out of range too.
+        let result = result.filter(|result| kind != Type::Date || !is_endless(*result));
         kind.fits(Value::Int(result.ok_or_else(|| kind.out_of_range())?))
     }
 
@@ -319,14 +334,6 @@ pub fn check_size(bytes: usize) -> Result<(), Error> {
         ..=LARGEST => Ok(()),
         _ => Err(Error::new("54000", "an expression can't make a text of more than 64 MB in LemmaDB")),
     }
-}
-
-/// The texts one behind the other, without the NULLs
-fn join(args: &[Value]) -> Result<Value, Error> {
-    let texts = args.iter().filter_map(|arg| if let Value::Text(text) = arg { Some(&text[..]) } else { None });
-    let texts: Vec<&[u8]> = texts.collect();
-    check_size(texts.iter().map(|text| text.len()).sum())?;
-    Ok(Value::Text(texts.concat()))
 }
 
 /// NULLs don't count here, unless there is nothing else.

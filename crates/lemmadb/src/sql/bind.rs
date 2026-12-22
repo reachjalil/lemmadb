@@ -75,6 +75,9 @@ pub enum Total {
 type Function = (&'static str, &'static [Type], Type, Op);
 
 /// The functions that give one value for one row: name, types of the arguments, type of the result
+///
+/// Those that are missing are here too, since a call like `substring(name, '2')` would mean one of them. There the
+/// text is a regular expression, and not a number.
 const FUNCTIONS: &[Function] = &[
     ("abs", &[Int2], Int2, Op::Abs(Int2)),
     ("abs", &[Int4], Int4, Op::Abs(Int4)),
@@ -82,6 +85,7 @@ const FUNCTIONS: &[Function] = &[
     ("abs", &[Float8], Float8, Op::Abs(Float8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
+    ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("ceil", &[Float8], Float8, Op::Ceil),
     ("ceiling", &[Float8], Float8, Op::Ceil),
     ("char_length", &[Text], Int4, Op::Length),
@@ -94,6 +98,7 @@ const FUNCTIONS: &[Function] = &[
     ("lower", &[Text], Text, Op::Lower),
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
+    ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
     ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
     ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
@@ -106,12 +111,19 @@ const FUNCTIONS: &[Function] = &[
     ("round", &[Float8], Float8, Op::Round),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
+    ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("sqrt", &[Float8], Float8, Op::Sqrt),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
     ("substr", &[Text, Int4, Int4], Text, Op::Substring),
+    ("substr", &[Bytea, Int4], Bytea, Op::Missing),
+    ("substr", &[Bytea, Int4, Int4], Bytea, Op::Missing),
     ("substring", &[Text, Int4], Text, Op::Substring),
     ("substring", &[Text, Int4, Int4], Text, Op::Substring),
+    ("substring", &[Text, Text], Text, Op::Missing),
+    ("substring", &[Text, Text, Text], Text, Op::Missing),
+    ("substring", &[Bytea, Int4], Bytea, Op::Missing),
+    ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
     ("upper", &[Text], Text, Op::Upper),
 ];
 
@@ -437,7 +449,7 @@ impl<'a> Binder<'a> {
                 for item in list {
                     args.push(self.expr(item)?);
                 }
-                unless(*not, Exp::Call(Op::In, self.alike(args, "=", at)?.0))
+                unless(*not, Exp::Call(Op::In, self.alike(args, if *not { "<>" } else { "=" }, at)?.0))
             }
             Node::Between(inner, low, high, not) => {
                 let (inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
@@ -627,8 +639,6 @@ impl<'a> Binder<'a> {
             kind = match (kind, arg.kind) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
-                // The length of a varchar(n) is only kept if all have the same.
-                (Varchar(one), Varchar(other)) if one != other => Varchar(None),
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
                 (one, other) => {
@@ -638,7 +648,12 @@ impl<'a> Binder<'a> {
             };
         }
         settle_decimals(&mut args)?;
-        let kind = if kind == Unknown { Text } else { kind };
+        let kind = match kind {
+            Unknown => Text,
+            // The length of a varchar(n) only stays if all of them have it.
+            Varchar(_) if args.iter().any(|arg| arg.kind != kind) => Varchar(None),
+            _ => kind,
+        };
         Ok((self.convert_all(args, kind)?, kind))
     }
 
@@ -649,11 +664,9 @@ impl<'a> Binder<'a> {
         otherwise: Option<&Expr>,
         at: usize,
     ) -> Result<Typed, Error> {
-        let operand = operand.map(|operand| self.expr(operand)).transpose()?;
-        let mut tests = Vec::new();
-        // PostgreSQL looks at the type of ELSE first.
-        let none = Expr { node: Node::Null, at };
-        let mut values = vec![self.expr(otherwise.unwrap_or(&none))?];
+        // An operand that has no type is a text, also if it is compared with something else.
+        let operand = operand.map(|operand| self.expr(operand).and_then(|it| self.settle(it, Text))).transpose()?;
+        let (mut tests, mut values) = (Vec::new(), Vec::new());
         for (test, value) in arms {
             tests.push(match &operand {
                 None => self.condition(test, "CASE/WHEN")?,
@@ -664,6 +677,9 @@ impl<'a> Binder<'a> {
             });
             values.push(self.expr(value)?);
         }
+        // PostgreSQL looks at the type of ELSE first.
+        let none = Expr { node: Node::Null, at };
+        values.insert(0, self.expr(otherwise.unwrap_or(&none))?);
         let (mut values, kind) = self.same_type(values, "CASE")?;
         let last = values.remove(0);
         let mut args: Vec<Exp> = tests.into_iter().zip(values).flat_map(|(test, value)| [test, value]).collect();
@@ -679,6 +695,9 @@ impl<'a> Binder<'a> {
         settle_decimals(slice::from_mut(&mut inner))?;
         let inner = self.settle(inner, kind)?;
         if !can_cast(inner.kind, kind) {
+            if matches!((inner.kind, kind), (Bytea, Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bytea)) {
+                return Err(Error::unsupported("a cast between bytea and an integer").at(at));
+            }
             let message = format!("cannot cast type {} to {}", inner.kind.name(), kind.name());
             return Err(Error::new("42846", message).at(at));
         }
@@ -730,7 +749,11 @@ impl<'a> Binder<'a> {
         if let Some((value, kind)) = self.known(name, &args) {
             return Ok(Typed::new(Exp::value(value), kind, at));
         }
-        let (args, (_, _, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
+        let (args, (_, kinds, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
+        if op == Op::Missing {
+            let kinds: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+            return Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at));
+        }
         Ok(Typed::call(op, args, kind, at))
     }
 

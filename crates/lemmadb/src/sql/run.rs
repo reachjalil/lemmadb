@@ -426,13 +426,14 @@ impl<'a> Work<'a> {
         let rules = self.target(name)?;
         let table = &rules.table;
         let sources = [source(table, alias.as_ref(), 0)];
-        let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let mut binder = Binder::new(&sources, &mut self.context, "WHERE");
         let conditions = match filter {
             Some(filter) => select::conditions(&mut binder, filter, "WHERE")?,
             None => Vec::new(),
         };
         let returning = self.bind_returning(table, alias.as_ref(), returning)?;
+        // PostgreSQL finds a mistake in SET last.
+        let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let [Source { name, .. }] = sources;
         Ok(Change { rules, name, conditions, set, returning })
     }
