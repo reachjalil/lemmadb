@@ -43,6 +43,7 @@ async fn main() -> Result<(), Error> {
     assert_eq!(changed, 1);
     let taken = transaction.execute("INSERT INTO item (name) VALUES ($1)", &[&"lamp"]).await.unwrap_err();
     assert_eq!(taken.code(), Some(&SqlState::UNIQUE_VIOLATION));
+    assert_eq!(taken.as_db_error().unwrap().constraint(), Some("item_name_key"));
     let after = transaction.query("SELECT 1", &[]).await.unwrap_err();
     assert_eq!(after.code(), Some(&SqlState::IN_FAILED_SQL_TRANSACTION));
     transaction.rollback().await?;

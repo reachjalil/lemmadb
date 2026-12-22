@@ -44,6 +44,7 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
     except errors.UniqueViolation as error:
         assert error.diag.message_primary == 'duplicate key value violates unique constraint "item_name_key"'
         assert error.diag.message_detail == "Key (name)=(lamp) already exists."
+        assert (error.diag.table_name, error.diag.constraint_name) == ("item", "item_name_key")
     assert connection.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 7}
 
     # Of two transactions that change the same row from the same snapshot, the second has to try again.

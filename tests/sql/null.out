@@ -142,6 +142,9 @@ INSERT INTO badge VALUES (NULL), (NULL), (7);
 INSERT INTO badge VALUES (7);
 ERROR:  23505: duplicate key value violates unique constraint "badge_code_key"
 DETAIL:  Key (code)=(7) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  badge
+CONSTRAINT NAME:  badge_code_key
 SELECT * FROM badge ORDER BY code NULLS FIRST;
  code 
 ------

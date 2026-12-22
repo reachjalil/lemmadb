@@ -34,6 +34,9 @@ SELECT * FROM note;
 INSERT INTO note VALUES (1, 11);
 ERROR:  23505: duplicate key value violates unique constraint "note_id_key"
 DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  note
+CONSTRAINT NAME:  note_id_key
 -- Another table with the same name, whose constraints are its own.
 BEGIN;
 DROP TABLE note;
@@ -43,6 +46,9 @@ COMMIT;
 INSERT INTO note VALUES (2, '');
 ERROR:  23514: new row for relation "note" violates check constraint "note_words_check"
 DETAIL:  Failing row contains (2, ).
+SCHEMA NAME:  public
+TABLE NAME:  note
+CONSTRAINT NAME:  note_words_check
 SELECT * FROM note ORDER BY words;
  id | words 
 ----+-------

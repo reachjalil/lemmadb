@@ -94,6 +94,7 @@ func main() {
 	}
 	expect("the code", refused.Code, "23505")
 	expect("the message", refused.Message, `duplicate key value violates unique constraint "item_name_key"`)
+	expect("the constraint", refused.ConstraintName, "item_name_key")
 	must(db.QueryRow(ctx, "SELECT count FROM item WHERE id = 1").Scan(&lamp.Count))
 	expect("count", lamp.Count, int32(7))
 

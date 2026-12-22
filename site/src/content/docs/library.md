@@ -121,7 +121,7 @@ Each statement gives an `Answer`:
 
 ## Errors
 
-An `Error` has the parts that PostgreSQL's errors have: `code`, `message`, `detail`, `hint`, and in `at` the byte in the text where the trouble is. Decide by the `code`, since a message can change.
+An `Error` has the parts that PostgreSQL's errors have: `code`, `message`, `detail`, `hint`, and in `at` the byte in the text where the trouble is. Decide by the `code`, since a message can change. If a constraint refused a row, `names` says which one, and of which table.
 
 Two of them mean that nothing is wrong and that the transaction should run again from its beginning:
 

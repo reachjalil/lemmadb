@@ -28,9 +28,15 @@ SELECT * FROM stock ORDER BY sku;
 INSERT INTO stock VALUES ('washer', 5, 1) ON CONFLICT (sku) DO NOTHING;
 ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
 DETAIL:  Key (shelf)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_shelf_key
 INSERT INTO stock VALUES ('washer', 5, 1) ON CONFLICT (sku) DO UPDATE SET amount = 0;
 ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
 DETAIL:  Key (shelf)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_shelf_key
 -- DO UPDATE changes the row that is there. EXCLUDED is the row that didn't go in.
 INSERT INTO stock VALUES ('nut', 5, 100) ON CONFLICT (sku)
   DO UPDATE SET amount = stock.amount + excluded.amount RETURNING *;
@@ -85,19 +91,34 @@ SELECT count(*) FROM stock WHERE sku = 'screw';
 INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET amount = -1;
 ERROR:  23514: new row for relation "stock" violates check constraint "stock_amount_check"
 DETAIL:  Failing row contains (bolt, -1, 2).
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_amount_check
 INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET amount = NULL;
 ERROR:  23502: null value in column "amount" of relation "stock" violates not-null constraint
 DETAIL:  Failing row contains (bolt, null, 2).
+SCHEMA NAME:  public
+TABLE NAME:  stock
+COLUMN NAME:  amount
 INSERT INTO stock VALUES ('bolt', 1) ON CONFLICT (sku) DO UPDATE SET shelf = 3;
 ERROR:  23505: duplicate key value violates unique constraint "stock_shelf_key"
 DETAIL:  Key (shelf)=(3) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_shelf_key
 -- So is the new one, before anyone looks for a conflict.
 INSERT INTO stock VALUES ('bolt', -1) ON CONFLICT (sku) DO NOTHING;
 ERROR:  23514: new row for relation "stock" violates check constraint "stock_amount_check"
 DETAIL:  Failing row contains (bolt, -1, null).
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_amount_check
 INSERT INTO stock VALUES ('bolt', NULL) ON CONFLICT (sku) DO NOTHING;
 ERROR:  23502: null value in column "amount" of relation "stock" violates not-null constraint
 DETAIL:  Failing row contains (bolt, null, null).
+SCHEMA NAME:  public
+TABLE NAME:  stock
+COLUMN NAME:  amount
 -- A NULL conflicts with nothing.
 INSERT INTO stock VALUES ('oil', 1, NULL), ('wax', 1, NULL) ON CONFLICT (shelf) DO NOTHING RETURNING sku;
  sku 

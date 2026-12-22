@@ -35,6 +35,9 @@ UPDATE account SET balance = balance + 50 WHERE id = 2;
 UPDATE account SET balance = balance - 80 WHERE id = 1;
 ERROR:  23514: new row for relation "account" violates check constraint "account_balance_check"
 DETAIL:  Failing row contains (1, -10).
+SCHEMA NAME:  public
+TABLE NAME:  account
+CONSTRAINT NAME:  account_balance_check
 SELECT * FROM account;
 ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
 UPDATE account SET balance = 0;
@@ -67,6 +70,9 @@ SELECT count(*) FROM account;
 INSERT INTO account VALUES (3, 1) \; INSERT INTO account VALUES (4, 1) \; INSERT INTO account VALUES (3, 1);
 ERROR:  23505: duplicate key value violates unique constraint "account_pkey"
 DETAIL:  Key (id)=(3) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  account
+CONSTRAINT NAME:  account_pkey
 SELECT count(*) FROM account;
  count 
 -------
@@ -83,6 +89,9 @@ INSERT INTO account VALUES (3, 1) \; COMMIT \; INSERT INTO account VALUES (4, 1)
 WARNING:  25P01: there is no transaction in progress
 ERROR:  23505: duplicate key value violates unique constraint "account_pkey"
 DETAIL:  Key (id)=(3) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  account
+CONSTRAINT NAME:  account_pkey
 SELECT * FROM account ORDER BY id;
  id | balance 
 ----+---------
