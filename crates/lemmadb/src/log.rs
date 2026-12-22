@@ -8,7 +8,7 @@
 //! None of this is proved. It is Rust over the operating system, and it is tested by
 //! killing the program and by cutting and damaging the files.
 
-use std::borrow::Cow;
+use lemmadb_core::lemma_wal::{crc32c, recover};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,48 +20,76 @@ use std::path::{Path, PathBuf};
 /// reads what is really there. After an error from `replace` it reads the log at once, and
 /// goes on if that is still the old one.
 pub trait Log: Send {
-    /// Everything that is stored. Called before anything else. Zeros at the end can be room for later commits.
+    /// The log, and whatever a crash has left behind it. Called before anything else.
     fn read(&mut self) -> io::Result<Vec<u8>>;
 
-    /// Keeps the first `good` bytes, and the next `append` goes on from there. The rest, as [`used`] gives it, is
-    /// what a crash left of an unfinished write, or damage. Returns once that is durable, and the good bytes too:
-    /// a program that was killed can have left commits that were written and never flushed.
+    /// Keeps the first `good` bytes, and the next `append` goes on from there. The rest is what a crash left of an
+    /// unfinished write, or damage. Returns once that is durable, and the good bytes too: a program that was killed
+    /// can have left commits that were written and never flushed.
     fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
 
     /// Adds bytes to the end, and returns once they are durable.
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
 
     /// Puts another log in place of this one. A crash at any moment leaves one or the other.
+    ///
+    /// It has one state of the database in several commits, so less than all of these bytes can have half of a
+    /// transaction. If some of them are lost later, `cut` has to give an error and change nothing.
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()>;
-}
-
-/// These bytes without the zeros at their end, which are room that nobody has used yet.
-pub fn used(bytes: &[u8]) -> &[u8] {
-    &bytes[..bytes.iter().rposition(|byte| *byte != 0).map_or(0, |last| last + 1)]
 }
 
 /// A log in a folder that one program has open at a time.
 ///
 /// | File | What it is |
 /// |---|---|
-/// | `log` | The log, and zeros as room for more. A file of this name that doesn't start like one is refused, and stays as it is. |
+/// | `log` | The log, as the next table shows it. A file of this name that doesn't start like one is refused, and stays as it is. |
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
+///
+/// | Bytes of `log` | What they are |
+/// |---|---|
+/// | 0 to 7 | `LemmaDB1`. Another digit would say that the rest has another form. |
+/// | 8 to 15 | How many bytes of the log were written in one piece when the file was made, the highest byte first |
+/// | 16 to 19 | The CRC-32C of the 16 bytes before, the highest byte first |
+/// | from 20 on | The log as the engine gives it |
+/// | the next one | The end mark, a 1. It is written together with the commit before it, and the next one is written over it. |
+/// | the rest | Zeros, as room for more |
+///
+/// The end mark tells the zeros at the end of a commit from the room. So what a killed program leaves of a commit
+/// reaches the engine without zeros in the place of the rest, and can't look whole. A power cut can also leave later
+/// bytes of a commit without those before them, and that only the checksum shows.
 pub struct Folder {
     /// From the root on, so that it stays the same folder if the program moves to another one
     path: PathBuf,
     file: File,
+    head: Head,
     /// How many bytes of the log are durable
     len: u64,
-    /// How long the file is. What is behind `len` is zero.
+    /// How long the file is
     room: u64,
     // The lock ends when this file is closed.
     _lock: File,
 }
 
-/// The engine starts each commit with these bytes, and so the log.
-const START: &[u8] = b"LMW1";
+/// What stands before the log in its file
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Head {
+    /// How many bytes that takes. It is none in a file from before version 0.1.
+    pub size: usize,
+    /// So many bytes of the log were written in one piece. Fewer of them can have half of a transaction.
+    pub whole: u64,
+}
+
+const HEAD: usize = 20;
+/// The first bytes of the file
+const FORM: &[u8] = b"LemmaDB1";
+/// What stands behind the last commit
+const MARK: u8 = 1;
+/// The engine starts each commit with these bytes. So a file from before version 0.1 does too.
+const COMMIT: &[u8] = b"LMW1";
+/// How many bytes the engine puts before what a commit does: these four, the length, the number and the checksum
+pub const BEFORE_COMMIT: usize = 20;
 
 /// The file's length is a multiple of this. If each commit made the file longer, each flush would have to store
 /// the new length too, in another place of the disk, and take about twice as long.
@@ -77,23 +105,99 @@ impl Folder {
         }
         make(path.as_ref())?;
         let path = path.as_ref().canonicalize()?;
-        let lock = open(&path.join("lock"))?;
+        let lock = path.join("lock");
+        let lock = files().create(true).truncate(false).open(&lock).map_err(about(&lock))?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {
                 io::Error::new(ErrorKind::WouldBlock, format!("the database in {} is already open", path.display()))
             }
             TryLockError::Error(error) => about(&path)(error),
         })?;
-        let file = open(&path.join("log"))?;
-        check(&file).map_err(about(&path.join("log")))?;
+        let found = find(&path.join("log"))?;
         let draft = path.join("log.new");
         match fs::remove_file(&draft) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(about(&draft)(error)),
             _ => {}
         }
+        let (head, file) = match found {
+            Some(found) => found,
+            // A new database gets its first log as a whole too, so a crash never leaves a part of a head.
+            None => (Head { size: HEAD, whole: 0 }, put(&path, &[])?),
+        };
         flush(&path)?;
-        let len = file.metadata()?.len();
-        Ok(Folder { path, len, room: len, file, _lock: lock })
+        let room = file.metadata()?.len();
+        Ok(Folder { path, file, head, len: 0, room, _lock: lock })
+    }
+
+    fn log(&self) -> PathBuf {
+        self.path.join("log")
+    }
+
+    /// Writes the end mark behind this many bytes of the log.
+    fn mark(&mut self, len: u64) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(HEAD as u64 + len))?;
+        self.file.write_all(&[MARK])
+    }
+
+    /// Takes away all that is behind this many bytes of the log.
+    fn end_at(&mut self, len: u64) -> io::Result<()> {
+        self.mark(len)?;
+        // If only the new length got to the disk, zeros at the end of the last commit would look like room.
+        self.file.sync_data()?;
+        self.file.set_len(HEAD as u64 + len + 1)
+    }
+}
+
+/// The log in the bytes of its file, and the head before it. The end mark and the room are left out, so only what a
+/// crash has left of the last write can stand behind the log, or damage.
+pub fn inside(file: &[u8]) -> io::Result<(Head, &[u8])> {
+    let head = Head::read(file)?;
+    let bytes = &file[head.size..];
+    // In an old file no mark tells the zeros of the last commit from the room, so they count if they make it whole. A
+    // copy without its head is read as an old file too, and has a mark.
+    let sure = if head.size == 0 { recover(bytes).1 } else { 0 };
+    let last = bytes[sure..].iter().rposition(|byte| *byte != 0);
+    let used = &bytes[..last.map_or(sure, |last| sure + last + 1)];
+    let is_marked = used.len() > sure && used.last() == Some(&MARK);
+    Ok((head, &used[..used.len() - usize::from(is_marked)]))
+}
+
+impl Head {
+    /// The same head as it stands in the file
+    fn bytes(self) -> Vec<u8> {
+        let mut bytes = [FORM, &self.whole.to_be_bytes()].concat();
+        bytes.extend(crc32c(&bytes).to_be_bytes());
+        bytes
+    }
+
+    /// Reads the head from a file, of which the first 20 bytes are enough. An empty file is an old one.
+    fn read(file: &[u8]) -> io::Result<Head> {
+        // One letter could be the beginning of an old log or of a head, so it isn't taken for either.
+        if file.is_empty() || file.starts_with(COMMIT) || file.len() > 1 && COMMIT.starts_with(file) {
+            return Ok(Head { size: 0, whole: 0 });
+        }
+        if let Some(whole) = file.get(8..16) {
+            let whole = u64::from_be_bytes(whole.try_into().expect("these are eight bytes"));
+            let head = Head { size: HEAD, whole };
+            if file.starts_with(&head.bytes()) {
+                return Ok(head);
+            }
+        }
+        let (kind, why) = match file.strip_prefix(b"LemmaDB") {
+            Some([b'0' | b'2'..=b'9', ..]) => (
+                ErrorKind::Unsupported,
+                "this log has a form that this version of LemmaDB doesn't know. A newer version may have written it, \
+                 and that one can open the database. The log wasn't changed.",
+            ),
+            _ if file.starts_with(FORM) || FORM.starts_with(file) => {
+                (ErrorKind::InvalidData, "the first 20 bytes of this log are damaged")
+            }
+            _ if file.iter().take(HEAD).all(|byte| *byte == 0) => {
+                (ErrorKind::InvalidData, "this file begins with zeros, so its log is lost or was never written")
+            }
+            _ => (ErrorKind::InvalidData, "this file isn't a log of LemmaDB"),
+        };
+        Err(io::Error::new(kind, why))
     }
 }
 
@@ -111,25 +215,34 @@ fn files() -> OpenOptions {
     files
 }
 
-fn open(path: &Path) -> io::Result<File> {
-    files().create(true).truncate(false).open(path).map_err(about(path))
+/// Opens the log, if there is one. A file that is somebody else's, or that a person should look at, is an error.
+fn find(log: &Path) -> io::Result<Option<(Head, File)>> {
+    let file = match files().open(log) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file.map_err(about(log))?,
+    };
+    let mut start = Vec::new();
+    let head = (&file).take(HEAD as u64).read_to_end(&mut start).and_then(|_| Head::read(&start));
+    Ok(Some((head.map_err(about(log))?, file)))
 }
 
-/// Refuses a file that is somebody else's, or so damaged that a person should look at it.
-fn check(log: &File) -> io::Result<()> {
-    let mut start = Vec::new();
-    log.take(START.len() as u64).read_to_end(&mut start)?;
-    // A crash in the first write can leave less than that.
-    if START.starts_with(&start) {
-        return Ok(());
+/// Writes a new log and puts it in place of the old one, if there is any. The folder isn't flushed yet.
+fn put(folder: &Path, log: &[u8]) -> io::Result<File> {
+    let draft = folder.join("log.new");
+    let head = Head { size: HEAD, whole: log.len() as u64 };
+    let file = create(&draft, &[&head.bytes(), log, &[MARK]])?;
+    if let Err(error) = fs::rename(&draft, folder.join("log")) {
+        let _ = fs::remove_file(&draft);
+        return Err(about(&draft)(error));
     }
-    Err(io::Error::new(ErrorKind::InvalidData, "this file isn't a log of LemmaDB"))
+    Ok(file)
 }
 
 /// Writes a file that wasn't there and flushes it, or leaves none.
-fn create(path: &Path, bytes: &[u8]) -> io::Result<File> {
+fn create(path: &Path, parts: &[&[u8]]) -> io::Result<File> {
     let mut file = files().create_new(true).open(path).map_err(about(path))?;
-    match file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let written = parts.iter().try_for_each(|part| file.write_all(part));
+    match written.and_then(|()| file.sync_all()) {
         Ok(()) => Ok(file),
         Err(error) => {
             let _ = fs::remove_file(path);
@@ -167,56 +280,73 @@ fn make(folder: &Path) -> io::Result<()> {
 
 impl Log for Folder {
     fn read(&mut self) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.read_to_end(&mut bytes).map_err(about(&self.path.join("log")))?;
-        Ok(bytes)
+        let mut file = Vec::new();
+        let done = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.read_to_end(&mut file));
+        let found = done.and_then(|_| inside(&file)).map_err(about(&self.log()))?;
+        let (start, len) = (found.0.size, found.1.len());
+        file.truncate(start + len);
+        file.drain(..start);
+        Ok(file)
     }
 
     fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
+        let whole = self.head.whole;
+        if good < whole {
+            let why = format!(
+                "{whole} bytes of this log were written in one piece, and only the first {good} are there and good. \
+                 They can have half of a transaction, so the database doesn't open. The log wasn't changed. Go back \
+                 to a backup. https://lemmadb.com/docs/crash says how to look at what is left."
+            );
+            return Err(about(&self.log())(io::Error::new(ErrorKind::InvalidData, why)));
+        }
         if !rest.is_empty() {
             let mut names = (1u64..).map(|n| self.path.join(format!("log.cut-{n}")));
-            create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), rest)?;
+            create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), &[rest])?;
             flush(&self.path)?;
-            self.file.set_len(good).map_err(about(&self.path.join("log")))?;
-            self.room = good;
         }
-        self.file.sync_all().map_err(about(&self.path.join("log")))?;
+        if self.head.size == 0 {
+            // An old log may have been written in one piece or not. Nobody can tell, so from now on it has to be whole.
+            let mut log = self.read()?;
+            log.truncate(good as usize);
+            return self.replace(&log);
+        }
+        // The last commit can be on the disk without its mark, so this writes one in any case.
+        let done = if rest.is_empty() { self.mark(good) } else { self.end_at(good) };
+        done.and_then(|()| self.file.sync_all()).map_err(about(&self.log()))?;
         self.len = good;
+        self.room = self.file.metadata()?.len();
         Ok(())
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let end = self.len + bytes.len() as u64;
-        let room = if end > self.room { end.next_multiple_of(ROOM) } else { self.room };
-        let mut all = Cow::from(bytes);
-        if room > self.room {
+        let start = HEAD as u64 + self.len;
+        let mut all = [bytes, &[MARK]].concat();
+        let end = start + all.len() as u64;
+        if end > self.room {
             // Real zeros, since the file system would note for a hole too when it gets its first bytes.
-            all.to_mut().resize((room - self.len) as usize, 0);
+            all.resize((end.next_multiple_of(ROOM) - start) as usize, 0);
         }
-        let at = self.file.seek(SeekFrom::Start(self.len));
+        let at = self.file.seek(SeekFrom::Start(start));
         // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
         let done = at.and_then(|_| self.file.write_all(&all)).and_then(|()| self.file.sync_data());
         if done.is_err() {
-            // The system can go on showing bytes that the disk never got, and say nothing at the next
-            // flush. So they go, before a new start takes them for stored. If this fails too, it changes nothing.
-            let _ = self.file.set_len(self.len);
-            return done.map_err(about(&self.path.join("log")));
+            // The system can go on showing bytes that the disk never got, and say nothing at the next flush. So
+            // they go, before a new start takes them for stored. This may fail too, and then nothing is lost: the byte
+            // behind the last commit stays in any case, as the mark or as the first of the new bytes.
+            let _ = self.mark(self.len);
+            let _ = self.file.set_len(start + 1);
+            return done.map_err(about(&self.log()));
         }
-        (self.len, self.room) = (end, room);
+        self.len += bytes.len() as u64;
+        self.room = self.room.max(start + all.len() as u64);
         Ok(())
     }
 
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let draft = self.path.join("log.new");
-        let file = create(&draft, bytes)?;
-        if let Err(error) = fs::rename(&draft, self.path.join("log")) {
-            let _ = fs::remove_file(&draft);
-            return Err(about(&draft)(error));
-        }
-        self.file = file;
+        self.file = put(&self.path, bytes)?;
         self.len = bytes.len() as u64;
-        self.room = self.len;
+        self.head = Head { size: HEAD, whole: self.len };
+        self.room = HEAD as u64 + self.len + 1;
         // Until this is done, a power cut can bring the old log back.
         flush(&self.path)
     }
@@ -247,6 +377,7 @@ impl Log for Memory {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use lemmadb_core::lemma_wal::append_frame;
     use std::os::unix::fs::PermissionsExt;
 
     /// A folder for one test, which is gone after it
@@ -263,19 +394,28 @@ mod tests {
         fn open(&self, good: usize) -> (Folder, Vec<u8>) {
             let mut folder = Folder::open(&self.0).unwrap();
             let bytes = folder.read().unwrap();
-            folder.cut(good as u64, used(&bytes[good..])).unwrap();
-            (folder, used(&bytes).to_vec())
+            folder.cut(good as u64, &bytes[good..]).unwrap();
+            (folder, bytes)
+        }
+
+        /// What is in a file
+        fn has(&self, name: &str) -> Option<Vec<u8>> {
+            fs::read(self.0.join(name)).ok()
+        }
+
+        /// The log in its file, which has this many bytes in one piece and ends as it should.
+        #[track_caller]
+        fn is(&self, whole: usize, log: &[u8]) {
+            let file = self.has("log").unwrap();
+            let end = HEAD + log.len();
+            assert_eq!(inside(&file).unwrap(), (Head { size: HEAD, whole: whole as u64 }, log));
+            assert_eq!((file[end], file[end + 1..].iter().all(|byte| *byte == 0)), (MARK, true));
         }
 
         /// The log's file has this many blocks, used or not.
         #[track_caller]
         fn is_long(&self, blocks: u64) {
             assert_eq!(fs::metadata(self.0.join("log")).unwrap().len(), blocks * ROOM);
-        }
-
-        /// What is in a file, without the room at its end
-        fn has(&self, name: &str) -> Option<Vec<u8>> {
-            fs::read(self.0.join(name)).ok().map(|bytes| used(&bytes).to_vec())
         }
     }
 
@@ -285,55 +425,107 @@ mod tests {
         }
     }
 
+    /// A file with this log, as `replace` writes it if `whole` is its length
+    fn file(whole: usize, log: &[u8]) -> Vec<u8> {
+        [&Head { size: HEAD, whole: whole as u64 }.bytes(), log, &[MARK]].concat()
+    }
+
+    /// The commits of a log that say this
+    fn commits(all: &[&[u8]]) -> Vec<u8> {
+        let mut log = Vec::new();
+        for (commit, number) in all.iter().zip(1..) {
+            assert!(append_frame(&mut log, number, commit));
+        }
+        log
+    }
+
     #[test]
     fn one_program_at_a_time_has_a_folder() {
         let place = Place::new("lock");
         let (mut first, _) = place.open(0);
-        first.append(b"LMW1 one").unwrap();
+        first.append(b"one").unwrap();
         fs::write(place.0.join("log.new"), "the first program may be writing this").unwrap();
         let error = Folder::open(&place.0).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
         assert!(place.has("log.new").is_some(), "the second one touched what isn't its own");
         first.append(b" two").unwrap();
         drop(first);
-        assert_eq!(place.open(12).1, b"LMW1 one two");
+        assert_eq!(place.open(7).1, b"one two");
         assert_eq!(place.has("log.new"), None);
+    }
+
+    /// The file has a whole head as soon as it is there, so one without it never comes from a crash.
+    #[test]
+    fn a_new_log_begins_with_a_head() {
+        let place = Place::new("new");
+        for left in [None, Some("log.new"), Some("log")] {
+            // A crash can leave a part of the draft, and one of an older version an empty log.
+            if let Some(name) = left {
+                fs::write(place.0.join(name), if name == "log" { "" } else { "Lem" }).unwrap();
+            }
+            let folder = Folder::open(&place.0).unwrap();
+            assert!(left == Some("log") || place.has("log").unwrap() == file(0, b""));
+            drop(folder);
+            assert_eq!(place.open(0).1, b"");
+            place.is(0, b"");
+            assert_eq!((place.has("log.new"), place.has("log.cut-1")), (None, None));
+            fs::remove_file(place.0.join("log")).unwrap();
+        }
     }
 
     #[test]
     fn what_is_cut_off_is_kept() {
         let place = Place::new("cut");
-        place.open(0).0.append(b"LMW1, bad").unwrap();
+        place.open(0).0.append(b"good, bad").unwrap();
         place.open(4).0.append(b" and new").unwrap();
         place.is_long(1);
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         place.open(8);
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         assert_eq!(place.has("log.cut-2").unwrap(), b" new");
-        assert_eq!(place.open(8).1, b"LMW1 and");
+        assert_eq!(place.has("log").unwrap(), file(0, b"good and"));
+        assert_eq!(place.open(8).1, b"good and");
         assert_eq!(place.has("log.cut-3"), None);
+    }
+
+    /// The last commit can reach the disk as a whole, and the byte behind it not.
+    #[test]
+    fn a_missing_end_mark_is_written_again() {
+        let place = Place::new("mark");
+        let log = commits(&[b"one"]);
+        for room in [0, 500] {
+            let file = [&file(0, &log)[..HEAD + log.len()], &vec![0; room]].concat();
+            fs::write(place.0.join("log"), file).unwrap();
+            assert_eq!(place.open(log.len()).1, log);
+            place.is(0, &log);
+            assert_eq!(place.has("log.cut-1"), None);
+        }
     }
 
     #[test]
     fn the_file_has_room_for_the_next_commits() {
         let place = Place::new("room");
         let (mut folder, _) = place.open(0);
-        folder.append(b"LMW1").unwrap();
+        folder.append(b"first").unwrap();
         place.is_long(1);
-        folder.append(&vec![b'+'; ROOM as usize - 4]).unwrap();
+        // With the head and the end mark, this uses up the room to its last byte.
+        let mut log = [&b"first"[..], &vec![b'+'; ROOM as usize - HEAD - 6]].concat();
+        folder.append(&log[5..]).unwrap();
         place.is_long(1);
-        // This commit ends with a zero, which is no room.
-        folder.append(b"-\0").unwrap();
-        place.is_long(2);
-        let good = ROOM as usize + 2;
-        drop(folder);
-        let (mut folder, bytes) = place.open(good);
-        assert_eq!((bytes.len(), bytes.last()), (good - 1, Some(&b'-')));
-        place.is_long(2);
-        folder.append(b"next").unwrap();
-        assert!(place.has("log").unwrap().ends_with(b"+-\0next"));
-        folder.append(&vec![b'+'; 3 * ROOM as usize]).unwrap();
-        place.is_long(5);
+        place.is(0, &log);
+        // The first three end as the room does, or as the end mark.
+        let more: [(&[u8], u64); 4] = [(b"-\0\0", 2), (b"-\x01", 2), (b"\x01\0", 2), (&[b'+'; 3 * ROOM as usize], 5)];
+        for (commit, blocks) in more {
+            folder.append(commit).unwrap();
+            log.extend(commit);
+            place.is_long(blocks);
+            drop(folder);
+            let bytes;
+            (folder, bytes) = place.open(log.len());
+            assert_eq!(bytes, log);
+            place.is_long(blocks);
+        }
+        place.is(0, &log);
         assert_eq!(place.has("log.cut-1"), None);
     }
 
@@ -343,7 +535,7 @@ mod tests {
         let (mut folder, _) = place.open(0);
         folder.append(b"a long log").unwrap();
         folder.replace(b"short").unwrap();
-        assert_eq!(place.has("log").unwrap(), b"short");
+        assert_eq!(place.has("log").unwrap(), file(5, b"short"));
         folder.append(b"er").unwrap();
         place.is_long(1);
         // A folder is in the way, first of the new file and then of its last name. The old log goes on.
@@ -355,29 +547,159 @@ mod tests {
         }
         assert_eq!(place.has("log.new"), None);
         fs::rename(place.0.join("old"), place.0.join("log")).unwrap();
-        assert_eq!(used(&folder.read().unwrap()), b"shorter");
+        assert_eq!(folder.read().unwrap(), b"shorter");
         folder.append(b" and longer").unwrap();
-        assert_eq!(place.has("log").unwrap(), b"shorter and longer");
-        folder.replace(b"LMW1 new").unwrap();
+        place.is(5, b"shorter and longer");
+        folder.replace(b"new").unwrap();
         folder.append(b"er").unwrap();
         drop(folder);
-        assert_eq!(place.open(10).1, b"LMW1 newer");
+        assert_eq!(place.open(5).1, b"newer");
+        place.is(3, b"newer");
         assert_eq!(place.has("log.new"), None);
+    }
+
+    /// A shorter log can have one transaction in several commits, so a part of it is worse than nothing.
+    #[test]
+    fn what_was_written_in_one_piece_is_whole_or_refused() {
+        let place = Place::new("piece");
+        let (mut folder, _) = place.open(0);
+        folder.replace(b"one piece").unwrap();
+        folder.append(b" and more").unwrap();
+        drop(folder);
+        let before = place.has("log").unwrap();
+        let mut folder = Folder::open(&place.0).unwrap();
+        let bytes = folder.read().unwrap();
+        for good in 0..9 {
+            let error = folder.cut(good, &bytes[good as usize..]).unwrap_err().to_string();
+            assert!(error.contains(&format!("only the first {good} are there")), "{error}");
+        }
+        assert_eq!((place.has("log").unwrap(), place.has("log.cut-1")), (before, None));
+        folder.cut(9, &bytes[9..]).unwrap();
+        assert_eq!(place.has("log").unwrap(), file(9, b"one piece"));
+        assert_eq!(place.has("log.cut-1").unwrap(), b" and more");
+    }
+
+    #[test]
+    fn a_log_from_before_version_0_1_gets_the_new_form() {
+        let place = Place::new("old");
+        let log = commits(&[b"one", b"two\0\0"]);
+        // Behind the last commit an old file has room, or what a crash has left of the next one.
+        let crashes: [(&[u8], &[u8]); 3] = [(b"", b""), (&[0; 500], b""), (b"LMW1 torn\0\0\0", b"LMW1 torn")];
+        for (behind, left) in crashes {
+            fs::write(place.0.join("log"), [&log, behind].concat()).unwrap();
+            let (mut folder, bytes) = place.open(log.len());
+            assert_eq!(bytes, [&log, left].concat());
+            assert_eq!(place.has("log").unwrap(), file(log.len(), &log));
+            assert_eq!(place.has("log.cut-1").unwrap_or_default(), left);
+            folder.append(b"next").unwrap();
+            place.is(log.len(), &[&log[..], b"next"].concat());
+        }
+        // A crash in the first write could leave less than one commit.
+        for length in [2, 3, 4] {
+            fs::write(place.0.join("log"), &log[..length]).unwrap();
+            assert_eq!(place.open(0).1, &log[..length]);
+            place.is(0, b"");
+        }
     }
 
     #[test]
     fn a_file_that_is_no_log_stays_as_it_is() {
         let place = Place::new("other");
-        fs::write(place.0.join("log"), "notes").unwrap();
-        let error = Folder::open(&place.0).err().unwrap().to_string();
-        assert!(error.ends_with("/log: this file isn't a log of LemmaDB"), "{error}");
-        assert_eq!(place.has("log").unwrap(), b"notes");
-        // A crash in the first write of a real log leaves less than a whole commit.
-        let mut db = lemmadb_core::lemma_core::Db::new();
-        db.create_table(1).unwrap();
-        for length in [0, 1, 4, 5] {
-            fs::write(place.0.join("log"), &db.log()[..length]).unwrap();
-            Folder::open(&place.0).unwrap();
+        let good = file(0, b"");
+        let newer = [b"LemmaDB2", &good[8..]].concat();
+        let cases: [(&[u8], &str); 6] = [
+            (b"notes", "this file isn't a log of LemmaDB"),
+            (b"LMW2 and so on", "this file isn't a log of LemmaDB"),
+            (b"L", "the first 20 bytes of this log are damaged"),
+            (&good[..19], "the first 20 bytes of this log are damaged"),
+            (&newer, "this log has a form that this version of LemmaDB doesn't know."),
+            (&[0; 4096], "this file begins with zeros, so its log is lost or was never written"),
+        ];
+        for (log, why) in cases {
+            fs::write(place.0.join("log"), log).unwrap();
+            fs::write(place.0.join("log.new"), "a draft").unwrap();
+            let error = Folder::open(&place.0).err().unwrap().to_string();
+            assert!(error.contains(&format!("/log: {why}")), "{error}");
+            assert_eq!((place.has("log").unwrap(), place.has("log.new").unwrap()), (log.to_vec(), b"a draft".to_vec()));
+        }
+    }
+
+    /// The checksum of a commit that ends with these letters is also right with eight zeros in their place.
+    const LETTERS: &[u8] = b"letters: sqakybvo";
+
+    /// Commits that end as the room and the end mark do, and one that deceives the checksum if its end is missing
+    fn odd_commits() -> Vec<u8> {
+        commits(&[b"one", b"zeros\0\0\0", b"ones\x01\x01", LETTERS, b"zero and one\0\x01"])
+    }
+
+    /// Before there was an end mark, this commit looked whole although its last letters never reached the disk.
+    #[test]
+    fn a_part_of_a_commit_is_not_taken_for_all_of_it() {
+        let log = commits(&[LETTERS]);
+        let part = &log[..log.len() - 8];
+        assert_eq!(recover(&[part, &[0; 8]].concat()).1, log.len(), "the checksum shows it, so take other letters");
+        let torn = [&file(0, b"")[..HEAD], part, &[0; 500]].concat();
+        assert_eq!(inside(&torn).unwrap().1, part);
+    }
+
+    /// Whatever is missing at its end, the engine gets the log and a first part of what was being written.
+    #[test]
+    fn a_file_can_end_anywhere() {
+        let log = odd_commits();
+        let whole = file(0, &log);
+        let ends = ends(&log);
+        for end in 0..=whole.len() {
+            for room in [0, 1, 500] {
+                let cut = [&whole[..end], &vec![0; room]].concat();
+                let Ok((head, found)) = inside(&cut) else {
+                    assert!(end < HEAD, "{end} bytes are no log");
+                    continue;
+                };
+                if end == 0 && room == 0 {
+                    assert_eq!((head.size, found.len()), (0, 0));
+                    continue;
+                }
+                assert!(end >= HEAD && log.starts_with(found), "{end} bytes and {room} zeros give something else");
+                // Each commit is there that has a byte of the next one behind it, or the end mark.
+                let sure = ends.iter().rfind(|sure| HEAD + **sure < end).unwrap_or(&0);
+                assert!(found.len() >= *sure, "{end} bytes and {room} zeros have lost a commit");
+            }
+        }
+    }
+
+    /// Where each commit of a log ends
+    fn ends(log: &[u8]) -> Vec<usize> {
+        let mut end = 0;
+        let size = |commit: &Vec<u8>| {
+            end += BEFORE_COMMIT + commit.len();
+            end
+        };
+        recover(log).0.iter().map(size).collect()
+    }
+
+    #[test]
+    fn each_changed_byte_is_noticed() {
+        let log = odd_commits();
+        let whole = [file(0, &log), vec![0; 50]].concat();
+        let ends = ends(&log);
+        for (at, was) in whole.iter().enumerate() {
+            // Each commit before this byte is still there, but for the last one if it is the end mark.
+            let is_mark = at == HEAD + log.len();
+            let sure = *ends.iter().rfind(|end| HEAD + **end + usize::from(is_mark) <= at).unwrap_or(&0);
+            for byte in (0..=255).filter(|byte| byte != was) {
+                let mut changed = whole.clone();
+                changed[at] = byte;
+                let Ok((_, found)) = inside(&changed) else {
+                    assert!(at < HEAD);
+                    continue;
+                };
+                assert!(at >= HEAD, "nobody noticed that byte {at} of the head is {byte}");
+                let good = recover(found).1;
+                assert!(
+                    good >= sure && log.starts_with(&found[..good]),
+                    "byte {at} as {byte} leaves {good} good bytes"
+                );
+            }
         }
     }
 

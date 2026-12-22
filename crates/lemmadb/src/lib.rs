@@ -77,7 +77,8 @@ impl Database {
         self.store.failure()
     }
 
-    /// The bytes of the log so far. A database can be made again from any beginning of them.
+    /// The bytes of the log so far. A database can be made again from them. A first part of them gives an earlier
+    /// state, but after a VACUUM or a DROP INDEX it can also give half of a transaction.
     pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
         self.store.log_bytes()
     }
@@ -182,8 +183,14 @@ impl std::error::Error for Error {}
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Error {
-        use std::io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
-        let full = matches!(error.kind(), StorageFull | QuotaExceeded | FileTooLarge);
-        Error::new(if full { "53100" } else { "58030" }, error.to_string())
+        use std::io::ErrorKind::{FileTooLarge, InvalidData, QuotaExceeded, StorageFull, Unsupported};
+        let code = match error.kind() {
+            StorageFull | QuotaExceeded | FileTooLarge => "53100",
+            // The log is damaged, or isn't one.
+            InvalidData => "XX001",
+            Unsupported => "0A000",
+            _ => "58030",
+        };
+        Error::new(code, error.to_string())
     }
 }

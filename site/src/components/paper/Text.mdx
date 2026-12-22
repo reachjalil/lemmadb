@@ -238,8 +238,10 @@ after.
 </Theorem>
 
 This needs no checksum. But a file needn't end where the log does. LemmaDB keeps some room behind it, filled with zeros, and
-writes most commits over these. So what a crash leaves of a frame has zeros where the rest should be. And since a disk may store the
-pieces of a frame in any order, the zeros can also be in the middle.
+writes most commits over these. One byte that isn't zero marks the end of the last frame, and is written together with it. So when a
+program is killed while it writes, a restart can take the room away, and what reaches the engine is the log and a first part of the
+new frame. After a power cut that isn't enough. A disk may store the pieces of a write in any order, so there can be zeros in the
+middle of the frame.
 
 <Theorem id="behind">
 
@@ -313,7 +315,7 @@ long as the length still reads the same.
 
 </Theorem>
 
-That's all that is proved about noticing damage, and it's less than one might hope for. After a crash many bytes of the last frame can
+That's all that is proved about noticing damage, and it's less than one might hope for. After a power cut many bytes of the last frame can
 be zeros. Then only the checksum stands in the way, and several wrong bytes can leave it right. For random damage the chance is about one in four billion. If the length has changed, the
 checksum is worked out over other bytes; it will nearly always fail, and no theorem says that it must.
 
@@ -332,7 +334,9 @@ If the write or the flush of a commit fails, nobody can tell what the disk now h
 whose COMMIT was under way gets an error saying that its outcome isn't known.
 
 The log grows with every change. So from time to time the program copies what is still there into a new engine and lets the log of
-that one take the place of the old. Before that, it recovers from the new log and compares every row.
+that one take the place of the old. Before that, it recovers from the new log and compares every row. The copy can have several
+frames, and a part of them would be a state that no client ever saw. So the head of the file says how long the copy was, and the
+program refuses a file that has lost some of it.
 
 None of this is proved. It's ordinary Rust, tested with a simulated disk that fails after any number of bytes, and by killing the
 program. Nobody has tested it by cutting the power yet. And behind it is a drive that has to mean what it says. If it confirms a flush

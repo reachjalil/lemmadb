@@ -2,7 +2,7 @@
 
 mod shell;
 
-use lemmadb::log::used;
+use lemmadb::log::{BEFORE_COMMIT, inside};
 use lemmadb::{Database, Value};
 use lemmadb_core::lemma_core::Db;
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
@@ -165,35 +165,46 @@ fn end_with(db: &Database) {
     });
 }
 
-/// The bytes that the log puts before each commit
-const HEADER: usize = 20;
-
-/// Shows each commit in the log. It only reads, so a server may have the database open.
+/// Shows each commit in the log, and where it is in the file. It only reads, so a server may have the database open.
 fn inspect(folder: &str) -> io::Result<bool> {
     let path = Path::new(folder).join("log");
-    let bytes = fs::read(&path).map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-    let (commits, _) = lemma_wal::recover(&bytes);
-    let (_, good) = Db::recover(&bytes);
+    let about = |error| io::Error::other(format!("{}: {error}", path.display()));
+    let file = fs::read(&path).map_err(about)?;
+    let (head, log) = inside(&file).map_err(about)?;
+    let (commits, whole) = lemma_wal::recover(log);
+    let (_, good) = Db::recover(log);
     let mut catalog = Catalog::default();
     commits.iter().for_each(|commit| catalog.read(commit));
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(out, "  commit      offset       bytes  what it did")?;
-    let mut offset = 0;
+    let (mut offset, end) = (head.size, head.size + good);
     for (commit, number) in commits.iter().zip(1..) {
-        if offset >= good {
+        if offset >= end {
             break;
         }
-        let size = HEADER + commit.len();
+        let size = BEFORE_COMMIT + commit.len();
         // A name can have anything in it, so nothing goes to the terminal as it is.
         let what = shell::lines(&catalog.describe(commit)).join(" ");
         writeln!(out, "{number:8} {offset:11} {size:11}  {what}")?;
         offset += size;
     }
-    let rest = match used(&bytes[good..]).len() {
-        0 => "The rest of the file is room for more.".to_string(),
-        rest => format!("The {rest} bytes behind that are no whole commit."),
-    };
-    writeln!(out, "The commits end at byte {good} of {}. {rest}", bytes.len())?;
+    write!(out, "The commits end at byte {end} of {}. ", file.len())?;
+    match log.len() - good {
+        0 => writeln!(out, "The rest of the file is room for more.")?,
+        _ if whole > good => writeln!(
+            out,
+            "The one behind that is whole, but this version of LemmaDB can't use it. A newer version may have written it."
+        )?,
+        rest => writeln!(out, "The {rest} bytes behind that are no whole commit.")?,
+    }
+    if (good as u64) < head.whole {
+        let whole = head.size as u64 + head.whole;
+        writeln!(
+            out,
+            "All up to byte {whole} was written in one piece. So a part of it is missing or damaged, and what \
+             is left can have half of a transaction. LemmaDB doesn't open this database."
+        )?;
+    }
     out.flush()?;
     Ok(true)
 }

@@ -11,7 +11,7 @@
 //! A second one has what `sql` remembers, and whoever wants both takes the engine first.
 
 use crate::Error;
-use crate::log::{Log, used};
+use crate::log::Log;
 use crate::sql::{Kept, half_an_index};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
@@ -117,7 +117,7 @@ impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
         let (mut db, mut good) = Db::recover(&bytes);
-        if !used(&bytes[good..]).is_empty() && lemma_wal::recover(&bytes).1 > good {
+        if good < bytes.len() && lemma_wal::recover(&bytes).1 > good {
             return Err(newer(good));
         }
         // CREATE INDEX happened as a whole or not at all, like any other statement.
@@ -126,7 +126,7 @@ impl Store {
             drop(db);
             (db, good) = Db::recover(&bytes[..before]);
         }
-        let (good, rest) = (good as u64, used(&bytes[good..]));
+        let (good, rest) = (good as u64, &bytes[good..]);
         log.cut(good, rest)?;
         let left = db.stored();
         let engine = Engine {
@@ -177,7 +177,7 @@ impl Store {
             && let Err(error) = log.replace(db.log())
         {
             // A disk without room for a second log is no reason to stop, if the old one is still in place.
-            let is_old = log.read().is_ok_and(|now| now.strip_prefix(old).is_some_and(|rest| used(rest).is_empty()));
+            let is_old = log.read().is_ok_and(|now| now == old);
             return Err(if is_old { error.into() } else { turn.break_with(error) });
         }
         engine.base = engine.end();
@@ -523,7 +523,7 @@ mod tests {
 
         fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
             let mut disk = self.disk();
-            assert_eq!(used(&disk.bytes.split_off(good as usize)), rest);
+            assert_eq!(disk.bytes.split_off(good as usize), rest);
             disk.durable = good as usize;
             Ok(())
         }
@@ -931,13 +931,13 @@ mod tests {
             let disk = Shared::default();
             disk.disk().bytes = damaged.to_vec();
             let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
-            assert_eq!((found.good, found.cut), (*end as u64, used(&damaged[*end..]).len() as u64));
+            assert_eq!((found.good, found.cut), (*end as u64, (damaged.len() - end) as u64));
             assert_eq!(read(&store).unwrap(), *rows, "the log is good up to byte {sound}");
             assert_eq!(disk.disk().bytes, bytes[..*end]);
         };
         for at in 0..bytes.len() {
             check(&bytes[..at], at);
-            // A crash can also leave the first bytes of a commit with zeros behind them, which were there before it.
+            // A power cut can also leave the first bytes of a commit with zeros in the place of the others.
             let same = bytes[at..].iter().take_while(|byte| **byte == 0).count();
             check(&[&bytes[..at], &[0; 1000]].concat(), at + same);
             for other in (0..=255).filter(|other| *other != bytes[at]) {
@@ -947,8 +947,6 @@ mod tests {
             }
         }
         check(&bytes, bytes.len());
-        // Zeros behind the last commit are room for the next ones, and no damage.
-        check(&[&bytes[..], &[0; 1000]].concat(), bytes.len());
     }
 
     /// Whoever goes back to an older version must not lose what a newer one has written.

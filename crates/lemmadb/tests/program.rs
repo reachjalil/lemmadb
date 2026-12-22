@@ -1,6 +1,7 @@
 //! Runs the `lemmadb` program as a person would.
 
 use lemmadb::Database;
+use lemmadb::log::inside;
 use lemmadb_core::lemma_wal;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
@@ -99,9 +100,10 @@ fn a_damaged_log_is_reported() {
     let path = folder("damaged");
     let folder = path.to_str().unwrap();
     run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1)"], "");
-    let good = Database::open(&path).unwrap().recovered().good;
+    // The head of the file has 20 bytes.
+    let end = 20 + Database::open(&path).unwrap().recovered().good;
     let mut log = fs::OpenOptions::new().write(true).open(path.join("log")).unwrap();
-    log.seek(SeekFrom::Start(good)).unwrap();
+    log.seek(SeekFrom::Start(end)).unwrap();
     log.write_all(b"half a commit").unwrap();
     let size = log.metadata().unwrap().len();
     // Looking at the log changes nothing.
@@ -109,8 +111,8 @@ fn a_damaged_log_is_reported() {
     let (out, _, status) = run(&["inspect", folder], "");
     assert_eq!(files(&path), before);
     assert_eq!(status, 0);
-    let end = format!("The commits end at byte {good} of {size}. The 13 bytes behind that are no whole commit.");
-    assert_eq!(out.lines().last(), Some(&end[..]));
+    let last = format!("The commits end at byte {end} of {size}. The 13 bytes behind that are no whole commit.");
+    assert_eq!(out.lines().last(), Some(&last[..]));
     // Opening it cuts the rest off, says so and keeps it.
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
@@ -124,17 +126,47 @@ fn a_log_of_a_newer_version_stays_as_it_is() {
     let path = folder("newer");
     let folder = path.to_str().unwrap();
     run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1)"], "");
-    let mut log = fs::read(path.join("log")).unwrap();
-    let (commits, end) = lemma_wal::recover(&log);
-    log.truncate(end);
-    // No version so far has a commit that does what 9 stands for.
-    assert!(lemma_wal::append_frame(&mut log, commits.len() as u64 + 1, &[9]));
-    fs::write(path.join("log"), log).unwrap();
+    let mut file = fs::read(path.join("log")).unwrap();
+    let (head, log) = inside(&file).unwrap();
+    let (number, end) = (lemma_wal::recover(log).0.len() as u64 + 1, head.size + log.len());
+    file.truncate(end);
+    // No version so far has a commit that does what 9 stands for. The 1 is the end mark.
+    assert!(lemma_wal::append_frame(&mut file, number, &[9]));
+    file.push(1);
+    fs::write(path.join("log"), file).unwrap();
     let before = files(&path);
     let (out, complaint, status) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!((out.as_str(), status), ("", 1));
     assert!(complaint.contains("this version of LemmaDB can't use") && complaint.contains("wasn't changed"));
+    let (out, _, status) = run(&["inspect", folder], "");
+    assert!(status == 0 && out.contains(&format!("end at byte {end} of {}. The one behind that is whole", end + 22)));
     assert_eq!(files(&path), before);
+}
+
+/// `inspect` says the same as whoever opens the folder, and neither of them changes the file.
+#[test]
+fn a_log_that_cannot_be_read_is_named() {
+    let path = folder("unreadable");
+    let folder = path.to_str().unwrap();
+    run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1); VACUUM"], "");
+    let good = fs::read(path.join("log")).unwrap();
+    let mut damaged = good.clone();
+    damaged[12] ^= 1;
+    let newer = [b"LemmaDB2", &good[8..]].concat();
+    let cases: [(&[u8], &str); 4] = [
+        (&damaged, "the first 20 bytes of this log are damaged"),
+        (&newer, "a form that this version of LemmaDB doesn't know"),
+        (b"a letter", "this file isn't a log of LemmaDB"),
+        (&good[..good.len() - 9], "written in one piece"),
+    ];
+    for (file, why) in cases {
+        fs::write(path.join("log"), file).unwrap();
+        let (out, complaint, status) = run(&["inspect", folder], "");
+        assert!(out.contains(why) && status == 0 || complaint.contains(why) && status == 1, "{out}{complaint}");
+        let (out, complaint, status) = run(&[folder, "-c", "SELECT id FROM t"], "");
+        assert!(complaint.contains(why), "{complaint}");
+        assert_eq!((out.as_str(), status, &fs::read(path.join("log")).unwrap()[..]), ("", 1, file));
+    }
 }
 
 /// What `inspect` says that each commit did.

@@ -560,11 +560,10 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Restarting from the whole log gives back every committed row and no other.",
-      "means": "In any state that calls can reach, and the log that recovery keeps is the same. A file also has zeros behind the log, as room for later commits, and they change nothing. The log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk.",
+      "means": "In any state that calls can reach, and the log that recovery keeps is the same. The log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk.",
       "theorems": [
         {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
-        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
-        {"name": "zeros_behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
       "tests": ["host", "faults", "agree", "postgres"]
     },
@@ -584,7 +583,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Bytes behind the log change nothing, unless they begin with what looks like a whole record.",
-      "means": "Zeros never do, and LemmaDB keeps them there as room for later commits. So a crash in the middle of a commit leaves a part of it among zeros, and a power cut can leave its bytes in another order. Then the checksum has to show that this isn't a whole record, and it can fit by chance. The log is that of any state that calls can reach.",
+      "means": "Zeros never do. LemmaDB keeps some at the end of its file as room, and takes them away before the engine reads the log, so a killed program leaves only a first part of a commit there. A power cut can also leave later bytes of it without those before them. Then the checksum has to show that this isn't a whole record, and it can fit by chance. The log is that of any state that calls can reach.",
       "theorems": [
         {"name": "behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "zeros_behind", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -596,7 +595,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "If the log is cut anywhere in what was written since the last start, recovery gives a state that was committed at some time, and never a mixture.",
-      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not. Of a cut in the part that the database was opened from it says only that whole records are kept and nothing of another, and not that an earlier run had committed what they give.",
+      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not. Of a cut in the part that the database was opened from it says only that whole records are kept and nothing of another, and not that an earlier run had committed what they give. A shorter log can have what one client committed at once in several records, and the program refuses it if one of them is lost.",
       "theorems": [
         {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -721,8 +720,8 @@
       "id": "storage-damage",
       "area": "storage",
       "label": "tested",
-      "says": "A log with one wrong byte, or without its end, opens with the history up to there.",
-      "means": "For every byte of a small log, with each other value, with a cut before it, and with zeros from there on; every commit after that place is lost, which can be most of the rows after a VACUUM, and its bytes are kept in a file of their own for a person to look at. A file that doesn't even start like a log is refused and stays as it is.",
+      "says": "A log with one wrong byte, or without its end, opens with the commits before that place, or not at all.",
+      "means": "For every byte of a small log, with each other value, with a cut before it, and with zeros from there on, and the same for the file around it. The commits after that place are lost, and the last one can be if it is the end mark behind it that is wrong. Their bytes are kept in a file of their own for a person to look at. A file is refused and stays as it is if its first 20 bytes are damaged or another program's, or if a part is lost that was written in one piece.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
@@ -740,7 +739,7 @@
       "area": "storage",
       "label": "tested",
       "says": "A shorter log takes the place of the old one as a whole or not at all, and has the same rows.",
-      "means": "On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed.",
+      "means": "On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed. It can have one transaction in several commits. So if a part of it is lost later, the database doesn't open.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
@@ -956,7 +955,7 @@
     "A proof covers only the piece that it names. The Rattle compiler's proofs are about the eight crates in engine/. SQL, sessions, files and the network around them are plain Rust, which is tested.",
     "Those proofs are about the engine's source. The program that people run comes from the same source in another way: a script takes out the contracts, and Rust's compiler builds what is left, since Rattle makes programs for x86-64 Linux only. That step is trusted, and tested.",
     "The engine is a library. Rattle's authors say that some of their checks run only on a whole program, and advise to rely on a library's contracts only from a program that is verified itself. No such program has the engine in it yet.",
-    "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. Half of a commit has zeros where its other half should be, so after a crash, too, it is the checksum that tells it from a whole one.",
+    "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. A power cut can leave later parts of a commit without those before them, and then, too, it is the checksum that tells it from a whole one.",
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",

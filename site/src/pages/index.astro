@@ -12,7 +12,7 @@ const day = new Date(checked.date).toLocaleDateString('en-GB', { dateStyle: 'lon
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
 const durable = quoted('engine/lemma_core/specs/Lemmas/Recovery.antt', 'durable : committed (recover db.log).0 ≡ committed db');
 const theorems = [
-  ['A crash while a commit is being written leaves all of it or none of it.', 'Every commit before it is there. That a part of its bytes is missing has to show in the checksum.'],
+  ['A crash while a commit is being written leaves all of it or none of it.', 'Every commit before it is there. If the disk has later bytes of it and not those before them, a checksum has to show that.'],
   ['The log can stop at any byte written since the last start.', 'What recovery gives is a state that was once committed, never a mixture.'],
   ['A REPEATABLE READ transaction reads one state that never changes.', 'However many others commit, delete or clean up meanwhile, as long as it writes nothing itself.'],
   ['Every row that a transaction reads is its own or a committed one.', 'And no scan shows two versions of one row.'],

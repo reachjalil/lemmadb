@@ -9,6 +9,7 @@ use super::ast::Drop;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, has_index, number_at, prepare, row_named, rows_of, text_at};
 use super::eval::internal;
 use super::run::{Row, size_in_log};
+use crate::log::BEFORE_COMMIT;
 use crate::store::{Limits, Store, Turn};
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
@@ -17,8 +18,6 @@ use lemmadb_core::lemma_row::compare_rows;
 use lemmadb_core::lemma_wal;
 use std::sync::PoisonError;
 
-/// The bytes that the log puts before each commit
-const HEAD: usize = 20;
 /// A log that is shorter than this can stay as it is. Tests have short ones.
 const LONG: usize = if cfg!(test) { 16 << 10 } else { 64 << 20 };
 /// How much a transaction of the copy writes. A frame of the log holds 64 MiB.
@@ -195,7 +194,7 @@ pub fn half_an_index(db: &mut Db, log: &[u8]) -> Option<usize> {
     }
     let (commits, _) = lemma_wal::recover(log);
     let last = commits.last()?;
-    matches!(decode_ops(last)?[..], [Op::AddIndex(..)]).then(|| log.len() - HEAD - last.len())
+    matches!(decode_ops(last)?[..], [Op::AddIndex(..)]).then(|| log.len() - BEFORE_COMMIT - last.len())
 }
 
 /// Whether the engine has an index that the catalog doesn't name.

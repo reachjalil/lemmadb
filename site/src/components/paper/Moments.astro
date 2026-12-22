@@ -7,7 +7,7 @@ import See from './See.astro';
 const moments = [
   { when: 'The transaction is still running.', disk: 0, heard: 'Its updates are done', left: 'Without it', by: 'durable' },
   { when: 'COMMIT has put the record into the log, in memory.', disk: 0, heard: 'Nothing yet', left: 'Without it', by: 'crash' },
-  { when: 'A part of the record is on the disk.', disk: 0.55, heard: 'Nothing yet', left: 'Without it, if the checksum shows that the rest is missing', by: 'behind' },
+  { when: 'A part of the record is on the disk.', disk: 0.55, heard: 'Nothing yet', left: 'Without it. If the disk has later parts and not the ones before them, the checksum has to show that', by: 'behind' },
   { when: 'All of it is written. The disk hasn’t confirmed the flush.', disk: 1, heard: 'Nothing yet', left: 'With it if all its bytes got there, and otherwise as in the line above', by: 'crash' },
   { when: 'The disk has confirmed.', disk: 1, sure: true, heard: 'Nothing yet, and it may never hear', left: 'With it', by: 'crash', disks: true },
   { when: 'The answer has reached the client.', disk: 1, sure: true, heard: 'COMMIT', left: 'With it', by: 'durable', disks: true },

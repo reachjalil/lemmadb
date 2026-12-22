@@ -622,16 +622,6 @@
       ]
     },
     {
-      "name": "zeros_behind",
-      "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 68,
-      "statement": "  pub zeros_behind : (n : ℕ) → recover (db.log ++ replicate n 0) ≡ recover db.log",
-      "comment": "Zeros behind the log are room for the next commits, and never one of them.",
-      "under": [
-        "mod _ (db : Db) (reach : Reach db) where"
-      ]
-    },
-    {
       "name": "crash",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
       "line": 115,
@@ -645,6 +635,16 @@
       "line": 61,
       "statement": "  pub behind : (rest : List ℕ) → Ends (suc db.frames) rest → recover (db.log ++ rest) ≡ recover db.log",
       "comment": "Whatever stands behind the log, such as part of a commit or damage, changes nothing, unless it begins with a frame whose number and checksum are right.",
+      "under": [
+        "mod _ (db : Db) (reach : Reach db) where"
+      ]
+    },
+    {
+      "name": "zeros_behind",
+      "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
+      "line": 68,
+      "statement": "  pub zeros_behind : (n : ℕ) → recover (db.log ++ replicate n 0) ≡ recover db.log",
+      "comment": "Zeros behind the log are room for the next commits, and never one of them.",
       "under": [
         "mod _ (db : Db) (reach : Reach db) where"
       ]

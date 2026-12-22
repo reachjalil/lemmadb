@@ -4,7 +4,7 @@
 //! and [`length`]. `site/src/lib/play.ts` is the other side. As in `lemmadb-web`, no name may be one of the C
 //! library's.
 
-use lemmadb::log::Memory;
+use lemmadb::log::{BEFORE_COMMIT, Memory};
 use lemmadb::sql::Status;
 use lemmadb::{Answer, Connection, Database, Error};
 use lemmadb_core::lemma_wal;
@@ -90,14 +90,11 @@ pub extern "C" fn commits() {
     let (commits, _) = lemma_wal::recover(&log);
     let mut end = 0;
     let ends = commits.iter().map(|commit| {
-        end += HEADER + commit.len();
+        end += BEFORE_COMMIT + commit.len();
         end.to_string()
     });
     say(format!("[{}]", ends.collect::<Vec<_>>().join(",")));
 }
-
-/// The bytes that the log puts before each commit
-const HEADER: usize = 20;
 
 fn say(json: String) {
     ANSWER.set(json);

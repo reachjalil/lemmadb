@@ -71,7 +71,7 @@ Without a `BEGIN`, a statement is a transaction of its own and all five steps ha
 
 | File | What it is |
 |---|---|
-| `log` | The database: what each transaction did, in the order of their commits. Behind them are zeros, as room for the next ones |
+| `log` | The database: what each transaction did, in the order of their commits. Behind them are zeros, as room for more |
 | `lock` | An empty file that the running program holds, so that a second one can't open the folder |
 | `log.new` | A shorter log that isn't finished yet. The next start deletes it |
 | `log.cut-1` | Bytes from the end of a log that were no whole commit, kept for a person to look at. The next ones go to `log.cut-2` |
@@ -82,7 +82,15 @@ The room is there for speed. If each commit made the file longer, the disk would
 
 ## The log, byte by byte
 
-The log is a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back. In the head of a frame, each number has its highest byte first:
+The file `log` begins with a head of 20 bytes. Numbers have their highest byte first, here and in the head of a frame:
+
+| Offset | Bytes | What |
+|---:|---:|---|
+| 0 | 8 | `LemmaDB1`. The digit stands for the form of the whole file, and another form will have another one |
+| 8 | 8 | How many bytes of frames were written in one piece when the file was made. It is 0 in a new database |
+| 16 | 4 | A checksum, CRC-32C, of the 16 bytes before |
+
+Behind that stands a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back:
 
 | Offset | Bytes | What |
 |---:|---:|---|
@@ -92,7 +100,9 @@ The log is a row of frames. Each commit that changed something adds one. A new t
 | 16 | 4 | A checksum, CRC-32C, of the length, the number and the payload |
 | 20 | | The payload |
 
-Whoever opens the log takes the frames 1, 2, 3 and so on, up to the first byte that isn't part of a whole and valid next frame. [What survives a crash](/docs/crash) says what follows from that.
+Behind the last frame comes one byte that is 1, the end mark, and then the zeros of the room. The mark is written together with its frame, and the next frame is written over it. A frame can end with zeros too, and the mark tells these from the room. So a frame of which only a first part was written never looks whole.
+
+Whoever opens the log takes the frames 1, 2, 3 and so on, up to the first byte that isn't part of a whole and valid next frame. [What survives a crash](/docs/crash) says what follows from that. A log from before version 0.1 has neither a head nor an end mark. LemmaDB still reads it, and writes it anew in this form.
 
 The payload says what the transaction did, one operation behind the other. From here on, each number takes eight bytes with the lowest first, unless the table says something else.
 
@@ -117,7 +127,7 @@ Each row has exactly one form: the reader refuses all that the writer doesn't wr
 
 ## One commit, byte by byte
 
-Here is a commit that put one row in a table. `lemmadb inspect` lists the frames of a log, and `hexdump` shows the bytes of the last one.
+Here is a commit that put one row in a table. `lemmadb inspect` lists the frames and where they are in the file. `hexdump` shows the bytes, first those of the head and then those of the last frame.
 
 ```console run
 $ lemmadb shop -c "CREATE TABLE item (id int, name text)"
@@ -127,16 +137,20 @@ $ lemmadb shop -c "INSERT INTO item VALUES (7, 'lamp')"
 INSERT 0 1
 $ lemmadb inspect shop
   commit      offset       bytes  what it did
-       1           0          29  add a table with room for 5 columns
-       2          29          46  add a unique index on columns [1] of the catalog
-       3          75          46  add an index on columns [2] of the catalog
-       4         121          29  add a table with room for 3 columns
-       5         150          54  add a unique index on columns [0, 1] of the counters
-       6         204          29  add a table with room for 2 columns
-       7         233         120  CREATE TABLE item (id integer, name text)
-       8         353          64  write 1 row of item
-The commits end at byte 417 of 65536. The rest of the file is room for more.
-$ head -c 417 shop/log | tail -c 64 | hexdump -C
+       1          20          29  add a table with room for 5 columns
+       2          49          46  add a unique index on columns [1] of the catalog
+       3          95          46  add an index on columns [2] of the catalog
+       4         141          29  add a table with room for 3 columns
+       5         170          54  add a unique index on columns [0, 1] of the counters
+       6         224          29  add a table with room for 2 columns
+       7         253         120  CREATE TABLE item (id integer, name text)
+       8         373          64  write 1 row of item
+The commits end at byte 437 of 65536. The rest of the file is room for more.
+$ head -c 20 shop/log | hexdump -C
+00000000  4c 65 6d 6d 61 44 42 31  00 00 00 00 00 00 00 00  |LemmaDB1........|
+00000010  49 6c 76 52                                       |IlvR|
+00000014
+$ head -c 437 shop/log | tail -c 64 | hexdump -C
 00000000  4c 4d 57 31 00 00 00 2c  00 00 00 00 00 00 00 08  |LMW1...,........|
 00000010  4e 91 c7 86 03 02 00 00  00 00 00 00 00 01 00 00  |N...............|
 00000020  00 00 00 00 00 13 00 00  00 00 00 00 00 01 02 00  |................|
@@ -144,7 +158,7 @@ $ head -c 417 shop/log | tail -c 64 | hexdump -C
 00000040
 ```
 
-From the first byte to the last, they say:
+From the first byte of the frame to its last, they say:
 
 | Hex | What it says |
 |---|---|

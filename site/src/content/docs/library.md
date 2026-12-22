@@ -130,7 +130,7 @@ Two of them mean that nothing is wrong and that the transaction should run again
 | `40001` | Another transaction changed the same row first, under `REPEATABLE READ` |
 | `40P01` | Two transactions waited for each other, and this one gave way |
 
-`53100` says that the disk is full, and `58030` that something else is wrong with the folder or the disk, such as that another program has the folder open. If a commit fails with one of them, the database takes no more work until you open it again, and [What survives a crash](/docs/crash#a-full-disk) says why. If a `VACUUM` or a `DROP INDEX` does, the old log is still in place and the work goes on.
+`53100` says that the disk is full, and `58030` that something else is wrong with the folder or the disk, such as that another program has the folder open. `XX001` says that the log is damaged, and `0A000` that a newer version has written it. If a commit fails with one of them, the database takes no more work until you open it again, and [What survives a crash](/docs/crash#a-full-disk) says why. If a `VACUUM` or a `DROP INDEX` does, the old log is still in place and the work goes on.
 
 ## A log of your own
 
@@ -157,6 +157,8 @@ pub trait Log: Send {
 | `replace` | Put another log in place of this one, so that a crash leaves one or the other |
 
 "Durable" is your word here. LemmaDB answers a commit as soon as `append` returns, so what `append` promises is what your users get. If `append` fails, the database takes no more work until it is opened again, since nobody can know then what is stored. If `replace` fails, it reads the log at once, and goes on if that is still the old one.
+
+What `replace` gets is one state of the database in several commits. A part of it can have half of a transaction. So if some of these bytes are ever lost, `cut` has to fail and leave the log as it is.
 
 This one shows what goes through it, and otherwise keeps everything in memory:
 

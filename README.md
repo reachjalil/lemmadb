@@ -97,9 +97,9 @@ Take any database `db` that calls to the engine can reach. Recover from its log 
 committed rows are the same ones. A test tries some databases. This covers all of them.
 
 Two more theorems there, `crash` and `cut`, are about a log that ends too early. Wherever it ends in what was
-written since the last start, what comes back was committed at some moment, and is never half a commit. In a file
-zeros can stand where the end is missing, and then a checksum has to show it. None of the three says anything
-about the disk.
+written since the last start, what comes back was committed at some moment, and is never half a commit. A power
+cut can also leave later bytes of a commit without those before them, and then a checksum has to show it. None of
+the three says anything about the disk.
 
 The code is Rust with a contract on each function. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:

@@ -8,7 +8,7 @@
 //! power cut would lose it. The tests in `store.rs` have a disk that forgets such bytes.
 #![cfg(unix)]
 
-use lemmadb::log::{Folder, Log, Memory};
+use lemmadb::log::{Folder, Log, Memory, inside};
 use lemmadb::{Connection, Database, Error, Value};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -243,8 +243,58 @@ fn a_write_without_room_leaves_nothing_behind() {
     let written: usize = written.parse().unwrap();
     assert!(written > 3 && error == "FileTooLarge", "{written} {error}");
     // Not a byte of the write that failed, which would take up room and look like data to the next start
-    let log = fs::read(folder.join("log")).unwrap();
+    let file = fs::read(folder.join("log")).unwrap();
+    let (head, log) = inside(&file).unwrap();
     assert_eq!(log, [&b"start"[..], &vec![b'+'; 1500 * written]].concat());
+    assert_eq!(file.len(), head.size + log.len() + 1);
+}
+
+/// It has no head. Its last commit can end with zeros, and behind that are more, as room.
+#[test]
+fn a_log_from_before_version_0_1_has_all_its_rows() {
+    let (folder, _one) = place("before");
+    let db = Database::memory();
+    db.connect().run("CREATE TABLE t (n int); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)").unwrap();
+    let log = db.log_bytes().unwrap();
+    assert!(log.ends_with(b"\0\0"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("log"), [&log[..], &[0; 1000]].concat()).unwrap();
+    assert_eq!(ask(&folder, "SELECT n FROM t ORDER BY n"), [[1], [2]]);
+    let file = fs::read(folder.join("log")).unwrap();
+    assert!(file.starts_with(b"LemmaDB1"));
+    let (head, now) = inside(&file).unwrap();
+    // It may have been a shortened one, so it is one piece from now on.
+    assert_eq!((head.whole, now), (log.len() as u64, &log[..]));
+    assert_eq!(ask(&folder, "INSERT INTO t VALUES (3); SELECT n FROM t ORDER BY n"), [[1], [2], [3]]);
+    assert_eq!(ask(&folder, "SELECT n FROM t ORDER BY n"), [[1], [2], [3]]);
+}
+
+/// VACUUM writes one state of the database in several commits. With some of them there would be one that never was.
+#[test]
+fn a_shortened_log_without_its_end_is_refused() {
+    let (folder, _one) = place("piece");
+    make(&folder, "CREATE TABLE a (n int); INSERT INTO a VALUES (1), (2); CREATE TABLE b (n int); VACUUM");
+    make(&folder, "INSERT INTO a VALUES (3)");
+    let file = fs::read(folder.join("log")).unwrap();
+    let (head, log) = inside(&file).unwrap();
+    let (piece, end) = (head.size + head.whole as usize, head.size + log.len());
+    assert!(head.whole > 0 && piece < end);
+    for length in (1..=end).step_by(29).chain([piece - 1, piece, piece + 1, end, end + 1]) {
+        fs::write(folder.join("log"), &file[..length]).unwrap();
+        match Database::open(&folder) {
+            Ok(db) => {
+                let rows = numbers(&db, "SELECT n FROM a ORDER BY n").concat();
+                assert!(
+                    length >= piece && (rows == [1, 2] || rows == [1, 2, 3] && length >= end),
+                    "{length}: {rows:?}"
+                );
+            }
+            Err(error) => {
+                assert!(length <= piece, "{length}: {error}");
+                assert_eq!(fs::read(folder.join("log")).unwrap(), file[..length]);
+            }
+        }
+    }
 }
 
 /// A log that keeps each state in which a crash could leave it
@@ -360,10 +410,10 @@ fn a_crash_leaves_a_statement_whole_or_not_at_all() {
             *log.states() = States { now: state.clone(), full: true, ..States::default() };
             let (db, now) = opened(log.clone());
             assert!(now == after || now == before && left > 0, "{left} bytes before the end of {sql}: {now}");
-            // A file has room behind its last commit, so there zeros follow what a crash leaves of the next one.
-            let in_a_file = opened(Memory([&state[..], &[0; 500]].concat())).1;
-            let whole = in_a_file == after || in_a_file == before && left > 0;
-            assert!(whole, "zeros {left} bytes before the end of {sql}: {in_a_file}");
+            // After a power cut a disk can have zeros where the rest of a commit is missing.
+            let with_zeros = opened(Memory([&state[..], &[0; 500]].concat())).1;
+            let whole = with_zeros == after || with_zeros == before && left > 0;
+            assert!(whole, "zeros {left} bytes before the end of {sql}: {with_zeros}");
             // The start has cut off what was half done, and the next one finds the same.
             let kept = log.states().now.clone();
             assert_eq!(opened(Memory(kept)).1, now, "a second start after {sql}");

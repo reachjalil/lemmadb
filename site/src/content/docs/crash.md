@@ -46,7 +46,11 @@ Nobody had to think of the right byte to try, since a theorem holds for all of t
 
 They are about the design of the engine. {{proved code}} What writes the file and flushes it is plain Rust with tests. Among them are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
 
-`crash` and `cut` need no checksum, since they speak of a log that ends too early. In the file, zeros can stand where the rest of a commit is missing. A power cut can also leave a gap in the last write, with later bytes on the disk and earlier ones not. In both cases it is the checksum that has to notice.
+`crash` and `cut` need no checksum, since they speak of a log that ends too early. A killed program leaves just that. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
+
+A power cut can do worse. It can leave later bytes of the last write on the disk, with zeros in the place of earlier ones. Then it is the checksum that has to notice.
+
+`cut` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, and one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help. Nobody has tested LemmaDB by cutting the power yet.
 
@@ -60,9 +64,25 @@ The shorter log that LemmaDB writes from time to time is another matter. It need
 
 ## A damaged log
 
-When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If only zeros follow, they are room for the next commits. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was. A file that doesn't even begin like a log isn't cut. LemmaDB refuses to open it, and leaves it as it is.
+When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was.
 
 After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So if the message at the start names more bytes than your last commits could have, take it as damage and go to a backup.
+
+In three cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
+
+- **The file doesn't begin like a log**, or its first 20 bytes are damaged.
+- **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in commits of up to 16 MiB. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
+- **A newer version has written it**, and this one doesn't know all that is in it.
+
+In the first two cases, go to a backup. If you have none, you can still look at what is left. Copy the log without its first 20 bytes into a folder of its own, and open that. It has every commit up to the damage:
+
+```sh
+mkdir left
+tail -c +21 my-data/log > left/log
+lemmadb left
+```
+
+Take from it what you need, but don't go on with it as if nothing had happened. It can have half of a transaction.
 
 The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose.
 
