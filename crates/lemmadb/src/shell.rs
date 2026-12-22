@@ -82,7 +82,7 @@ impl Shell {
             Status::Open => "*",
             Status::Failed => "!",
         };
-        print!("{name}{}{status}> ", if is_new { "=" } else { "-" });
+        write!(io::stdout(), "{name}{}{status}> ", if is_new { "=" } else { "-" })?;
         io::stdout().flush()
     }
 
@@ -94,12 +94,12 @@ impl Shell {
         let time = start.elapsed();
         for answer in &answers {
             for notice in &answer.notices {
-                eprint!("{}", problem(notice.severity(), notice, text));
+                io::stderr().write_all(problem(notice.severity(), notice, text).as_bytes())?;
             }
             io::stdout().write_all(show(answer).as_bytes())?;
         }
         if let Err(error) = &done {
-            eprint!("{}", problem("ERROR", error, text));
+            io::stderr().write_all(problem("ERROR", error, text).as_bytes())?;
         }
         if self.timing {
             writeln!(io::stdout(), "Time: {:.3} ms", time.as_secs_f64() * 1000.0)?;
@@ -122,7 +122,7 @@ impl Shell {
         };
         match &shown {
             Ok(text) => io::stdout().write_all(text.as_bytes())?,
-            Err(text) => eprint!("{text}"),
+            Err(text) => io::stderr().write_all(text.as_bytes())?,
         }
         Ok(shown.is_ok())
     }

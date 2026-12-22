@@ -5,7 +5,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::{collections::BTreeMap, fs};
+use std::time::Duration;
+use std::{collections::BTreeMap, fs, thread};
 
 /// A folder for one test, which isn't there yet
 fn folder(name: &str) -> PathBuf {
@@ -240,23 +241,45 @@ fn a_killed_server_has_kept_what_it_answered() {
     assert_eq!((out.as_str(), complaint.as_str()), (" count \n-------\n     3\n(1 row)\n\n", ""));
 }
 
-/// A limit on the size of files stands in for a full disk.
+/// A limit on the size of files stands in for a full disk. What the server says as it ends may go to that disk
+/// too, or nobody reads it any more. It has to end all the same.
 #[test]
 fn a_server_without_room_for_its_log_ends() {
-    let path = folder("full");
+    for is_read in [true, false] {
+        fill_the_disk(&folder(if is_read { "full" } else { "full-and-unread" }), is_read);
+    }
+}
+
+/// The status that a server ends with by itself, or `None` if it is still there after a while
+fn end_of(server: &mut Child) -> Option<i32> {
+    for _ in 0..200 {
+        if let Some(status) = server.try_wait().unwrap() {
+            return status.code();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    server.kill().unwrap();
+    server.wait().unwrap();
+    None
+}
+
+fn fill_the_disk(path: &Path, is_read: bool) {
     let folder = path.to_str().unwrap();
     let mut shell = Command::new("sh");
     let script = "trap '' XFSZ; ulimit -f 256; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
     shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb"), folder]).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, address) = listening(shell);
+    let stderr = child.stderr.take().filter(|_| is_read);
     query(&address, "CREATE TABLE t (id int, filler text)");
     let row = |id| format!("INSERT INTO t VALUES ({id}, '{}')", "x".repeat(5000));
     let (last, error) = (1..100).find_map(|id| Some((id, ask(&address, &row(id)).err()?))).unwrap();
     assert!(error.contains("could not write the log"), "{error}");
-    assert_eq!(child.wait().unwrap().code(), Some(1));
-    let mut complaint = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut complaint).unwrap();
-    assert!(complaint.contains("lemmadb: could not write the log: "), "{complaint}");
+    assert_eq!(end_of(&mut child), Some(1));
+    if let Some(mut stderr) = stderr {
+        let mut complaint = String::new();
+        stderr.read_to_string(&mut complaint).unwrap();
+        assert!(complaint.contains("lemmadb: could not write the log: "), "{complaint}");
+    }
     let (out, _, _) = run(&[folder, "-c", "SELECT count(*) = max(id) AS whole, max(id) FROM t"], "");
     assert!(out.contains(&format!(" t     | {:3}\n", last - 1)), "{out}");
 }

@@ -51,8 +51,9 @@ everything. That is for a container whose port is only open to this machine.
 
 There is no shutdown procedure. Ctrl-C, SIGTERM and even SIGKILL are safe at any moment:
 a commit is on the disk before its client hears of it, and the next start reads the log.
-It ends by itself, with status 1, if it can't write its log, as on a full disk. What was
-committed is there at the next start.
+It ends by itself, with status 1, if it can't write its log, as on a full disk, or if a
+mistake in LemmaDB stops a statement in the middle. What was committed is there at the
+next start.
 ";
 
 fn main() -> ExitCode {
@@ -71,7 +72,7 @@ fn main() -> ExitCode {
         [folder, "-c", sql] => start_shell(folder, Some(sql)),
         _ => {
             let help = if words[0] == "serve" { SERVE_HELP } else { HELP };
-            eprint!("lemmadb: can't make sense of these arguments\n\n{help}");
+            complain(&format!("lemmadb: can't make sense of these arguments\n\n{}", help.trim_end()));
             return ExitCode::from(2);
         }
     };
@@ -80,7 +81,7 @@ fn main() -> ExitCode {
         // The shell has said why, or whoever reads the output has seen enough.
         Ok(false) => {}
         Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
-        Err(error) => eprintln!("lemmadb: {error}"),
+        Err(error) => complain(&format!("lemmadb: {error}")),
     }
     ExitCode::FAILURE
 }
@@ -90,21 +91,26 @@ fn print(text: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Says a line on stderr. `eprintln!` would panic if nobody reads that any more, or if it goes to a full disk.
+fn complain(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 /// Opens the database, and says what there is to know about it.
 fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
     let db = Database::open(folder).map_err(|error| io::Error::other(error.message))?;
     let found = db.recovered();
     if found.good + found.cut == 0 {
-        eprintln!("This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.");
+        complain("This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.");
     } else if is_watched {
-        eprintln!("Recovered {} bytes of commits.", found.good);
+        complain(&format!("Recovered {} bytes of commits.", found.good));
     }
     if found.cut > 0 {
-        eprintln!(
+        complain(&format!(
             "WARNING:  {} bytes at the end of the log were no whole commit, after a crash or because of damage. \
              They were cut off, and {folder}/log.cut-N keeps them.",
             found.cut
-        );
+        ));
     }
     Ok(db)
 }
@@ -136,16 +142,20 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
     let db = open(folder, true)?;
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
-    let watched = db.clone();
+    end_with(&db);
+    lemmadb::wire::serve(&db, listener)?;
+    Ok(true)
+}
+
+/// Ends the program once the database can't go on, so that whatever watches over a server starts it again.
+fn end_with(db: &Database) {
+    let db = db.clone();
     thread::spawn(move || {
-        let error = watched.failure();
-        eprintln!("lemmadb: {}", error.message);
+        complain(&format!("lemmadb: {}", db.failure().message));
         // The clients that were at work hear of it first.
         thread::sleep(Duration::from_millis(200));
         process::exit(1);
     });
-    lemmadb::wire::serve(&db, listener)?;
-    Ok(true)
 }
 
 /// The bytes that the log puts before each commit
@@ -245,4 +255,70 @@ impl Catalog {
 
 fn count(number: usize, what: &str) -> String {
     format!("{number} {what}{}", if number == 1 { "" } else { "s" })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use lemmadb::log::{Folder, Log};
+    use std::process::{Command, Stdio};
+
+    /// A log in a folder that breaks off a VACUUM in the middle, as a mistake in LemmaDB would
+    struct Planted(Folder);
+
+    impl Log for Planted {
+        fn read(&mut self) -> io::Result<Vec<u8>> {
+            self.0.read()
+        }
+        fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
+            self.0.cut(good, rest)
+        }
+        fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.0.append(bytes)
+        }
+        fn replace(&mut self, _: &[u8]) -> io::Result<()> {
+            panic!("the test wants this panic")
+        }
+    }
+
+    /// Commits ten rows, and panics while it has the engine. After that the program has to end by itself.
+    fn work_until_a_panic(folder: &str) {
+        let db = Database::on(Planted(Folder::open(folder).unwrap())).unwrap();
+        end_with(&db);
+        db.connect().run("CREATE TABLE t (id int)").unwrap();
+        for id in 1..=10 {
+            db.connect().run(&format!("INSERT INTO t VALUES ({id}); UPDATE t SET id = id")).unwrap();
+        }
+        let other = db.clone();
+        assert!(thread::spawn(move || other.connect().run("VACUUM").is_ok()).join().is_err());
+        assert_eq!(db.connect().run("SELECT 1").err().unwrap().code, "XX000");
+        thread::sleep(Duration::from_secs(20));
+    }
+
+    /// The program that ends is this test, run once more as a program of its own.
+    #[test]
+    fn a_panic_in_a_statement_ends_the_server() {
+        const FOLDER: &str = "LEMMADB_TEST_FOLDER";
+        if let Ok(folder) = env::var(FOLDER) {
+            return work_until_a_panic(&folder);
+        }
+        for is_read in [true, false] {
+            let folder = env::temp_dir().join(format!("lemmadb-{}-panic-{is_read}", process::id()));
+            let mut child = Command::new(env::current_exe().unwrap());
+            child.args(["--exact", "tests::a_panic_in_a_statement_ends_the_server", "--nocapture"]);
+            let mut child = child.env(FOLDER, &folder).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+            if !is_read {
+                child.stderr = None;
+            }
+            let output = child.wait_with_output().unwrap();
+            // A test that fails ends with status 101, and one that is fine with 0.
+            assert_eq!(output.status.code(), Some(1));
+            let said = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(said.contains("lemmadb: a statement stopped in the middle"), is_read, "{said}");
+            let db = Database::open(&folder).unwrap();
+            assert_eq!(db.connect().run("SELECT count(*) FROM t").unwrap()[0].text(0, 0), Some("10".to_string()));
+            drop(db);
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
 }
