@@ -1,0 +1,24 @@
+{
+  "check": "agree",
+  "asks": "Do the contracts say what the engine does, on random histories?",
+  "command": "python3 engine/tools/agree.py --rounds 24 --steps 40",
+  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
+  "date": "2026-12-22T18:33:32Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "versions": {
+    "rustc": "1.94.1",
+    "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56, with changes in antt/crates/antt-elab/src/artifact.rs",
+    "python": "3.15.2"
+  },
+  "counts": {
+    "calls": 1148,
+    "functions": 19
+  },
+  "seconds": 90.9,
+  "outcome": "passed",
+  "reads": {
+    "files": 134,
+    "sha256": "73dca8d42089e175cd5c573c1126aa67de38609f3b7ffa67d538511138af32a2"
+  }
+}

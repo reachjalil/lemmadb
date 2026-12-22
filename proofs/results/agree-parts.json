@@ -1,0 +1,24 @@
+{
+  "check": "agree-parts",
+  "asks": "Do the contracts of the smaller crates say what their code does, on random calls?",
+  "command": "python3 engine/tools/agree.py --parts --rounds 24 --steps 60",
+  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
+  "date": "2026-12-22T18:35:03Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "versions": {
+    "rustc": "1.94.1",
+    "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56, with changes in antt/crates/antt-elab/src/artifact.rs",
+    "python": "3.15.2"
+  },
+  "counts": {
+    "calls": 1440,
+    "functions": 14
+  },
+  "seconds": 61.5,
+  "outcome": "passed",
+  "reads": {
+    "files": 134,
+    "sha256": "c1d01d1a237200013fc764f5b00b7f4b5508d46aac718d1d980105f10491159f"
+  }
+}

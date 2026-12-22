@@ -508,6 +508,87 @@
         {"name": "vacuum_reaches", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
       ],
       "tests": ["host", "faults"]
+    },
+    {
+      "id": "one-call-at-a-time",
+      "area": "isolation",
+      "label": "trusted",
+      "says": "The engine gets one call at a time, as the theorems assume.",
+      "means": "The Rust around it keeps the engine behind one lock, for a whole statement unless that has to wait; tests with several sessions exercise that lock, and no theorem is about it.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs"]
+    },
+    {
+      "id": "sql-types",
+      "area": "sql",
+      "label": "tested",
+      "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form only, and text sorts by its bytes.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
+    },
+    {
+      "id": "storage-flush-first",
+      "area": "storage",
+      "label": "tested",
+      "says": "Nobody gets an answer before everything that it rests on has been flushed.",
+      "means": "COMMIT waits for the flush of its own bytes, and a read for that of every commit that it saw, on a simulated disk that holds flushes back; it is about what the program asks for, and not about what a disk does with it.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs"]
+    },
+    {
+      "id": "storage-failed-write",
+      "area": "storage",
+      "label": "tested",
+      "says": "If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.",
+      "means": "On a simulated disk that is full after any number of bytes, for one session and for four that move money at once; the commits that were being written are there or not, and their sessions are told that this is unknown.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs"]
+    },
+    {
+      "id": "storage-damage",
+      "area": "storage",
+      "label": "tested",
+      "says": "A log with one wrong byte, or without its end, opens with the history up to there.",
+      "means": "For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, and its bytes are kept in a file of their own for a person to look at.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
+    },
+    {
+      "id": "storage-shorter-log",
+      "area": "storage",
+      "label": "tested",
+      "says": "When a shorter log takes the place of the old one, a crash leaves one or the other, with the same rows.",
+      "means": "On a simulated disk that is full after any number of bytes; in a real folder it rests on the file system, which has to rename a file as a whole.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
+    },
+    {
+      "id": "storage-one-program",
+      "area": "storage",
+      "label": "tested",
+      "says": "Only one program at a time can open the folder of a database.",
+      "means": "A second one gets an error and changes nothing; it rests on the operating system's file locks, which some network file systems don't have.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/log.rs"]
+    },
+    {
+      "id": "storage-disk",
+      "area": "storage",
+      "label": "trusted",
+      "says": "The operating system and the disk keep what they were told to flush.",
+      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits, and nobody has tested this by cutting the power.",
+      "theorems": [],
+      "tests": []
+    },
+    {
+      "id": "storage-memory",
+      "area": "storage",
+      "label": "missing",
+      "says": "A database can't be larger than memory.",
+      "means": "All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more.",
+      "theorems": [],
+      "tests": []
     }
   ],
   "gaps": [

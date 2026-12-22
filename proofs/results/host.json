@@ -1,0 +1,22 @@
+{
+  "check": "host",
+  "asks": "Does the engine's code pass its tests, with overflow checks on?",
+  "command": "engine/tools/host.sh lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
+  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
+  "date": "2026-12-22T18:32:21Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "versions": {
+    "rustc": "1.94.1"
+  },
+  "counts": {
+    "crates": 8,
+    "tests": 60,
+    "left out as slow": 5
+  },
+  "seconds": 66.7,
+  "outcome": "passed",
+  "reads": {
+    "files": 21,
+    "sha256": "8f6ae184f70820a88e9623f9e743624cf0ee6ac373b01d1502fd7305c4cebcb2"
+  }
+}

@@ -108,7 +108,7 @@ def rests_on(claim, lines, results):
     tests = [f"[{it}](results/{it}.json)" if it in results else f"{it} (**no result**)" if it in CHECKS
              else f"[{Path(it).name}](../{it})" for it in claim["tests"]]
     kinds = {"Theorems": theorems, "Tests": tests}
-    return "<br>".join(f"{kind}: {', '.join(them)}" for kind, them in kinds.items() if them) or "Nothing"
+    return "<br>".join(f"{kind}: {', '.join(them)}" for kind, them in kinds.items() if them)
 
 
 def area(name, claims, lines, results):
