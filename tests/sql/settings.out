@@ -81,3 +81,71 @@ SHOW application_name;
  psql
 (1 row)
 
+-- Limits of time come in ms, or with a unit, and are shown in the largest that fits.
+SHOW statement_timeout;
+ statement_timeout 
+-------------------
+ 0
+(1 row)
+
+SET statement_timeout = 1500;
+SHOW statement_timeout;
+ statement_timeout 
+-------------------
+ 1500ms
+(1 row)
+
+SET statement_timeout = '5s';
+SHOW statement_timeout;
+ statement_timeout 
+-------------------
+ 5s
+(1 row)
+
+SET lock_timeout TO '0.5 min';
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 30s
+(1 row)
+
+SET lock_timeout = '86400000';
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 1d
+(1 row)
+
+SET lock_timeout = '1600us';
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 2ms
+(1 row)
+
+SET idle_in_transaction_session_timeout = '90min';
+SHOW idle_in_transaction_session_timeout;
+ idle_in_transaction_session_timeout 
+-------------------------------------
+ 90min
+(1 row)
+
+SET statement_timeout = 'soon';
+ERROR:  22023: invalid value for parameter "statement_timeout": "soon"
+SET statement_timeout = '5 seconds';
+ERROR:  22023: invalid value for parameter "statement_timeout": "5 seconds"
+HINT:  Valid units for this parameter are "us", "ms", "s", "min", "h", and "d".
+SET statement_timeout = -1;
+ERROR:  22023: -1 ms is outside the valid range for parameter "statement_timeout" (0 ms .. 2147483647 ms)
+SET statement_timeout = '25 d';
+ERROR:  22023: invalid value for parameter "statement_timeout": "25 d"
+HINT:  Value exceeds integer range.
+SHOW statement_timeout;
+ statement_timeout 
+-------------------
+ 5s
+(1 row)
+
+SET statement_timeout = 0;
+RESET lock_timeout;
+RESET idle_in_transaction_session_timeout;

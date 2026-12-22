@@ -28,7 +28,7 @@ mod select;
 mod settings;
 pub mod types;
 
-use crate::store::{Store, Turn};
+use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Type, Value};
 use ast::{CreateIndex, CreateTable, Isolation, Statement};
 use bind::{Context, now};
@@ -38,6 +38,7 @@ use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
 use settings::Settings;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
 #[cfg(target_os = "unknown")]
@@ -78,6 +79,7 @@ pub struct Connection {
     settings: Settings,
     /// The settings before the transaction, which come back if it fails
     before: Settings,
+    limits: Limits,
 }
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
@@ -124,7 +126,26 @@ impl Connection {
             transaction: None,
             settings: Settings::default(),
             before: Settings::default(),
+            limits: Limits::default(),
         }
+    }
+
+    /// What stops the statement that this session is at, from any thread.
+    ///
+    /// ```
+    /// let db = lemmadb::Database::memory();
+    /// let mut me = db.connect();
+    /// let stop = me.cancel_token();
+    /// let clock = std::thread::spawn(move || {
+    ///     std::thread::sleep(std::time::Duration::from_millis(50));
+    ///     stop.cancel();
+    /// });
+    /// let done = me.run("SELECT count(*) FROM generate_series(1, 9000) a, generate_series(1, 9000) b WHERE a > b + 9000");
+    /// assert_eq!(done.err().unwrap().code, "57014");
+    /// # clock.join().unwrap();
+    /// ```
+    pub fn cancel_token(&self) -> CancelToken {
+        self.limits.token(&self.store)
     }
 
     /// Runs every statement in the text and gives an answer for each. Without a BEGIN, they are one
@@ -138,6 +159,7 @@ impl Connection {
     /// Like `run`, but hands out each answer as it comes, so those before an error aren't lost. The last
     /// one comes after the commit is durable.
     pub fn run_each(&mut self, sql: &str, each: &mut dyn FnMut(Answer)) -> Result<(), Error> {
+        self.limits.forget();
         let result = parse::parse(sql).and_then(|statements| {
             let count = statements.len();
             for (at, (_, statement)) in statements.iter().enumerate() {
@@ -173,7 +195,7 @@ impl Connection {
         let is_own = self.transaction.is_none();
         let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
         let context = Context { now: self.now, params, values: None };
-        let mut work = Work::new(&store, turn, transaction, context, false);
+        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
         if is_own {
@@ -191,6 +213,7 @@ impl Connection {
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
     pub fn execute(&mut self, prepared: &Prepared, params: &[Value]) -> Result<Answer, Error> {
+        self.limits.forget();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
@@ -232,6 +255,11 @@ impl Connection {
         Ok(tables)
     }
 
+    /// How long the client may do nothing, if a transaction is open.
+    pub(crate) fn patience(&self) -> Option<Duration> {
+        self.settings.time("idle_in_transaction_session_timeout").filter(|_| self.status() != Status::Idle)
+    }
+
     pub fn status(&self) -> Status {
         match self.state {
             State::Idle | State::Implicit => Status::Idle,
@@ -261,6 +289,7 @@ impl Connection {
     /// Does one statement. After an error the caller ends the transaction.
     fn step(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
         self.check_state(statement)?;
+        self.limits.start(self.settings.time("statement_timeout"), self.settings.time("lock_timeout"));
         let (is_alone, is_last) = (call.is_alone, call.is_last);
         if self.state == State::Idle && !matches!(statement, Statement::Commit | Statement::Rollback) {
             self.start();
@@ -290,7 +319,7 @@ impl Connection {
             }
             Statement::Vacuum => vacuum(&self.store)?,
             Statement::DropIndex(drop) => {
-                Answer { notices: compact::drop_index(&self.store, drop)?, ..tagged("DROP INDEX", None) }
+                Answer { notices: compact::drop_index(&self.store, drop, &self.limits)?, ..tagged("DROP INDEX", None) }
             }
             // The engine has the index at once, so its name may not wait for a later commit.
             Statement::CreateIndex(_) if is_alone => self.work(statement, Call { is_last: true, ..call })?,
@@ -354,16 +383,16 @@ impl Connection {
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         let outcome = turn.commit(transaction.xid, transaction.written);
-        let is_due = compact::is_due(store, &turn);
+        let due = compact::is_due(store, &turn);
         turn.finish()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
             let message = "a transaction can't write more than 64 MB in LemmaDB";
             return Err(Error::new("54000", message).hint("Use several transactions."));
         }
-        if is_due {
-            // The commit stands, whatever becomes of this. If it fails, the next commit tries again.
-            let _ = compact::compact(store);
+        // The commit stands, whatever becomes of this.
+        if let Some(len) = due {
+            compact::compact_or_rest(store, len);
         }
         Ok(())
     }
@@ -392,8 +421,9 @@ impl Connection {
         };
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context { now: self.now, params: call.params.to_vec(), values };
-        let mut work = Work::new(&store, turn, transaction, context, call.is_alone);
-        let answer = work.bind(statement).and_then(|ready| {
+        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
+        // It may have waited for its turn, and for longer than it has.
+        let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
                 return Err(Error::new("0A000", "cached plan must not change result type"));
             }

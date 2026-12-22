@@ -16,7 +16,9 @@ use crate::sql::Kept;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Condvar, LockResult, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What opening a log found.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,6 +35,8 @@ pub struct Store {
     ended: Condvar,
     /// Told each time that a flush is over, however it went
     flushed: Condvar,
+    /// Told when nobody can go on
+    failed: Condvar,
     /// What `sql` remembers about the content, so that it reads no definition twice
     pub kept: Mutex<Kept>,
 }
@@ -90,7 +94,7 @@ impl Store {
         let engine =
             Engine { db, log: Some(log), base: 0, durable: good, open: 0, ends: 0, written: 0, left, broken: None };
         let (engine, kept) = (Mutex::new(engine), Mutex::default());
-        let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), kept };
+        let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), failed: Condvar::new(), kept };
         Ok((store, Recovered { good, cut: rest.len() as u64 }))
     }
 
@@ -135,11 +139,88 @@ impl Store {
         Ok(true)
     }
 
+    /// Waits until nobody can go on, and says why.
+    pub fn failure(&self) -> Error {
+        let mut engine = checked(self.engine.lock());
+        loop {
+            match &engine.broken {
+                Some(error) => return error.clone(),
+                None => engine = checked(self.failed.wait(engine)),
+            }
+        }
+    }
+
     pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
         let turn = self.enter()?;
         let bytes = turn.engine().db.log().to_vec();
         turn.finish()?;
         Ok(bytes)
+    }
+}
+
+/// Stops the statement that a session is at, from any thread.
+#[derive(Clone)]
+pub struct CancelToken {
+    store: Arc<Store>,
+    asked: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// The statement ends with an error as soon as it looks up from its work, and at once if it waits for another
+    /// transaction. A commit that is on its way isn't stopped. If the session does nothing, this does nothing.
+    pub fn cancel(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+        // Whoever has the engine now either sees that, or sleeps by the time that this has the engine.
+        drop(self.store.engine.lock());
+        self.store.ended.notify_all();
+    }
+}
+
+/// What ends a statement before it is done: somebody asks for it, or its time is up.
+#[derive(Clone, Default)]
+pub struct Limits {
+    asked: Arc<AtomicBool>,
+    end: Option<Instant>,
+    /// How long it may wait for others before it can write one row
+    patience: Option<Duration>,
+}
+
+impl Limits {
+    pub fn token(&self, store: &Arc<Store>) -> CancelToken {
+        CancelToken { store: store.clone(), asked: self.asked.clone() }
+    }
+
+    /// Forgets a request that came too late for what it was about.
+    pub fn forget(&self) {
+        self.asked.store(false, Ordering::Relaxed);
+    }
+
+    /// Sets the time for the next statement, from now on.
+    pub fn start(&mut self, time: Option<Duration>, patience: Option<Duration>) {
+        self.end = time.map(|time| Instant::now() + time);
+        self.patience = patience;
+    }
+
+    /// Whether the statement may go on. Loops over rows ask this for each one.
+    pub fn check(&self) -> Result<(), Error> {
+        if self.asked.load(Ordering::Relaxed) {
+            return Err(Error::new("57014", "canceling statement due to user request"));
+        }
+        if self.end.is_some_and(|end| Instant::now() >= end) {
+            return Err(Error::new("57014", "canceling statement due to statement timeout"));
+        }
+        Ok(())
+    }
+
+    /// Whether it may wait for others, and until when at most. After that it asks again.
+    fn wait(&self, since: &mut Option<Instant>) -> Result<Option<Instant>, Error> {
+        self.check()?;
+        let Some(patience) = self.patience else { return Ok(self.end) };
+        let late = *since.get_or_insert_with(Instant::now) + patience;
+        if Instant::now() >= late {
+            return Err(Error::new("55P03", "canceling statement due to lock timeout"));
+        }
+        Ok(Some(self.end.map_or(late, |end| end.min(late))))
     }
 }
 
@@ -209,7 +290,8 @@ impl Turn<'_> {
     }
 
     /// Lets the others work until a transaction has ended. The engine finds deadlocks before anyone waits.
-    pub fn wait(&mut self) -> Result<(), Error> {
+    /// `since` is when the first wait for the same thing began, and this sets it if that is this one.
+    pub fn wait(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
         let store = self.store;
         if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
             return Err(Error::new("55P03", "canceling statement due to lock timeout")
@@ -217,7 +299,10 @@ impl Turn<'_> {
         }
         let before = self.engine().ends;
         while self.engine().ends == before {
-            self.sleep(&store.ended);
+            match limits.wait(since)? {
+                Some(end) => self.sleep_until(&store.ended, end),
+                None => self.sleep(&store.ended),
+            }
             self.engine().sound()?;
         }
         Ok(())
@@ -226,6 +311,12 @@ impl Turn<'_> {
     fn sleep(&mut self, until: &Condvar) {
         let engine = self.engine.take().expect("a turn has the engine");
         self.engine = Some(checked(until.wait(engine)));
+    }
+
+    fn sleep_until(&mut self, until: &Condvar, end: Instant) {
+        let engine = self.engine.take().expect("a turn has the engine");
+        let woken = until.wait_timeout(engine, end.saturating_duration_since(Instant::now()));
+        self.engine = Some(checked(woken.map(|it| it.0).map_err(|it| PoisonError::new(it.into_inner().0))));
     }
 
     /// How long the log is, for whoever decides whether it is time for a shorter one.
@@ -280,6 +371,7 @@ impl Turn<'_> {
         let error = Error { message: format!("could not write the log: {}", error.message), ..error }
             .hint("Open the database again to see what is stored.");
         self.store.ended.notify_all();
+        self.store.failed.notify_all();
         self.engine_mut().broken.get_or_insert(error).clone()
     }
 }
@@ -290,6 +382,7 @@ impl Drop for Turn<'_> {
         self.engine = None;
         if self.store.engine.is_poisoned() {
             self.store.ended.notify_all();
+            self.store.failed.notify_all();
         }
     }
 }
@@ -550,7 +643,7 @@ mod tests {
             let xid = turn.begin(false);
             // Any end of a transaction wakes it, and then it has to ask again.
             while turn.db().delete(xid, 0, 1) == Outcome::Blocked(holder) {
-                turn.wait()?;
+                turn.wait(&Limits::default(), &mut None)?;
             }
             Ok(())
         });
@@ -786,7 +879,7 @@ mod tests {
                     let balance = number(&turn.db().get(xid, 0, id).unwrap());
                     match turn.db().update(xid, 0, id, vec![Value::Int(balance + change)]) {
                         Outcome::Done => break,
-                        Outcome::Blocked(_) => turn.wait()?,
+                        Outcome::Blocked(_) => turn.wait(&Limits::default(), &mut None)?,
                         Outcome::Deadlock => {
                             turn.abort(xid, 1);
                             continue 'again;

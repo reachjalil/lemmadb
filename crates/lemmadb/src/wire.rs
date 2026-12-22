@@ -10,12 +10,13 @@
 
 use crate::sql::types::check_text;
 use crate::sql::{Connection, Prepared, Status, parse};
-use crate::{Answer, Column, Database, Error, Type, Value};
+use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{thread, vec};
 
@@ -59,10 +60,42 @@ const REPORTED: [&str; 11] = [
     "default_transaction_read_only",
 ];
 
+/// What stops the statement of each client, by the number and the secret that the client was told
+#[derive(Clone, Default)]
+struct Tokens(Arc<Mutex<HashMap<(i32, i32), CancelToken>>>);
+
+impl Tokens {
+    fn all(&self) -> MutexGuard<'_, HashMap<(i32, i32), CancelToken>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A client among the tokens, until it goes away
+struct Listed {
+    tokens: Tokens,
+    key: (i32, i32),
+}
+
+impl Listed {
+    fn new(tokens: &Tokens, number: u32, token: CancelToken) -> Listed {
+        // The system's own random numbers are in this hash, so nobody can guess it from the number.
+        let key = (number as i32, RandomState::new().hash_one(number) as i32);
+        tokens.all().insert(key, token);
+        Listed { tokens: tokens.clone(), key }
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.tokens.all().remove(&self.key);
+    }
+}
+
 /// Serves each connection on a thread of its own, until the listener fails.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     // Each thread holds a clone, so the clones count the clients.
     let seats = Arc::new(());
+    let tokens = Tokens::default();
     let mut number: u32 = 0;
     loop {
         let stream = match listener.accept() {
@@ -80,13 +113,14 @@ pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
         if clients > 2 * CLIENTS {
             continue;
         }
-        let db = db.clone();
+        let (db, tokens) = (db.clone(), tokens.clone());
         // If the system has no thread to give, this client's connection closes and the others go on.
         let thread = thread::Builder::new().name("lemmadb client".to_string()).stack_size(STACK);
         let _ = thread.spawn(move || {
             let _seat = seat;
             // An error here means that the client went away.
-            let _ = stream.set_nodelay(true).and_then(|()| talk(&db, stream, number, clients > CLIENTS, PATIENCE));
+            let place = Place { number, is_full: clients > CLIENTS, tokens, patience: PATIENCE };
+            let _ = stream.set_nodelay(true).and_then(|()| talk(&db, stream, place));
         });
     }
 }
@@ -97,12 +131,22 @@ fn can_go_on(error: &io::Error) -> bool {
         || matches!(error.raw_os_error(), Some(23 | 24))
 }
 
+/// What a client finds as it comes in
+struct Place {
+    number: u32,
+    /// Whether there is no room for it
+    is_full: bool,
+    tokens: Tokens,
+    /// How long it may take until it has said who it is
+    patience: Duration,
+}
+
 /// Everything from a client's first byte to its last.
-fn talk(db: &Database, stream: TcpStream, number: u32, full: bool, patience: Duration) -> io::Result<()> {
-    let socket = Socket { stream, deadline: Some(Instant::now() + patience) };
+fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
+    let socket = Socket { stream, deadline: Some(Instant::now() + place.patience) };
     let mut client = Client { input: BufReader::new(socket), out: Vec::new() };
-    let end = match client.start(db, number, full) {
-        Ok(Some(sql)) => Session::new(&mut client, sql).run(),
+    let end = match client.start(db, &place) {
+        Ok(Some((sql, _listed))) => Session::new(&mut client, sql).run(),
         Ok(None) => Ok(()),
         Err(stop) => Err(stop),
     };
@@ -194,10 +238,27 @@ impl Client {
         Ok(u32::from_be_bytes(bytes) as usize)
     }
 
-    /// The next message: its kind and what is in it.
-    fn message(&mut self) -> Result<(u8, Vec<u8>), Stop> {
+    /// Sets how long the client may take from now on.
+    fn wait_for(&mut self, patience: Option<Duration>) -> io::Result<()> {
+        let socket = self.input.get_mut();
+        if patience.is_none() && socket.deadline.is_some() {
+            socket.stream.set_read_timeout(None)?;
+        }
+        socket.deadline = patience.map(|patience| Instant::now() + patience);
+        Ok(())
+    }
+
+    /// The next message: its kind and what is in it. It has to begin within this time.
+    fn message(&mut self, patience: Option<Duration>) -> Result<(u8, Vec<u8>), Stop> {
         let mut kind = [0];
-        self.input.read_exact(&mut kind)?;
+        self.wait_for(patience)?;
+        self.input.read_exact(&mut kind).map_err(|error| match error.kind() {
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                Stop::Fatal(Error::new("25P03", "terminating connection due to idle-in-transaction timeout"))
+            }
+            _ => Stop::Gone(error),
+        })?;
+        self.wait_for(None)?;
         let [kind] = kind;
         if !b"BCDEFHPQSXcdf".contains(&kind) {
             return Err(Stop::Fatal(violation(format!("invalid frontend message type {kind}"))));
@@ -210,22 +271,22 @@ impl Client {
         Ok((kind, self.bytes(length - 4)?))
     }
 
-    /// Gets to know the client and gives it a session, or `None` if it only wanted to cancel a query.
-    fn start(&mut self, db: &Database, number: u32, full: bool) -> Result<Option<Connection>, Stop> {
-        let Some(hello) = self.hello()? else {
+    /// Gets to know the client and gives it a session, or `None` if it only wanted to cancel a statement.
+    fn start(&mut self, db: &Database, place: &Place) -> Result<Option<(Connection, Listed)>, Stop> {
+        let Some(hello) = self.hello(&place.tokens)? else {
             return Ok(None);
         };
-        if full {
+        if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
         let mut sql = hello.connect(db)?;
-        self.input.get_mut().deadline = None;
-        self.input.get_ref().stream.set_read_timeout(None)?;
-        self.welcome(&hello, &mut sql, number)?;
-        Ok(Some(sql))
+        let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
+        self.wait_for(None)?;
+        self.welcome(&hello, &mut sql, listed.key)?;
+        Ok(Some((sql, listed)))
     }
 
-    fn hello(&mut self) -> Result<Option<Hello>, Stop> {
+    fn hello(&mut self, tokens: &Tokens) -> Result<Option<Hello>, Stop> {
         loop {
             let length = self.length()?;
             // Whoever sends this speaks another protocol, and wouldn't understand an answer.
@@ -240,8 +301,12 @@ impl Client {
                     self.out.push(b'N');
                     self.flush()?;
                 }
-                // This does nothing yet, so a query runs to its end. PostgreSQL gives no answer to it either.
-                CANCEL => return Ok(None),
+                // Neither a request that works nor a wrong one gets an answer, as in PostgreSQL.
+                CANCEL => {
+                    let token = tokens.all().get(&(body.int32()?, body.int32()?)).cloned();
+                    token.inspect(CancelToken::cancel);
+                    return Ok(None);
+                }
                 version if version >> 16 == 3 => return Ok(Some(Hello::read(version, body)?)),
                 version => {
                     let (major, minor) = (version >> 16, version & 0xffff);
@@ -252,7 +317,7 @@ impl Client {
         }
     }
 
-    fn welcome(&mut self, hello: &Hello, sql: &mut Connection, number: u32) -> Result<(), Error> {
+    fn welcome(&mut self, hello: &Hello, sql: &mut Connection, key: (i32, i32)) -> Result<(), Error> {
         let mut settings = vec![("session_authorization", hello.user.clone())];
         for name in REPORTED {
             let answers = sql.run(&format!("SHOW {name}"))?;
@@ -275,10 +340,10 @@ impl Client {
                 put_string(out, value);
             });
         }
-        // What the client would send to cancel a query
+        // What the client sends to cancel a statement
         message(out, b'K', |out| {
-            put_int32(out, number as i32);
-            put_int32(out, 0);
+            put_int32(out, key.0);
+            put_int32(out, key.1);
         });
         Ok(())
     }
@@ -410,7 +475,7 @@ impl<'a> Session<'a> {
     fn run(mut self) -> Result<(), Stop> {
         self.ready()?;
         loop {
-            let (kind, bytes) = self.client.message()?;
+            let (kind, bytes) = self.client.message(self.sql.patience())?;
             if kind == b'X' {
                 return Ok(());
             }

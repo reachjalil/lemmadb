@@ -12,7 +12,8 @@ use std::io::{self, BufWriter, ErrorKind, IsTerminal, Write};
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::Path;
 use std::process::ExitCode;
-use std::{env, fs};
+use std::time::Duration;
+use std::{env, fs, process, thread};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -49,6 +50,8 @@ everything. That is for a container whose port is only open to this machine.
 
 There is no shutdown procedure. Ctrl-C, SIGTERM and even SIGKILL are safe at any moment:
 a commit is on the disk before its client hears of it, and the next start reads the log.
+It ends by itself, with status 1, if it can't write its log, as on a full disk. What was
+committed is there at the next start.
 ";
 
 fn main() -> ExitCode {
@@ -131,6 +134,14 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
     let db = open(folder, true)?;
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
+    let watched = db.clone();
+    thread::spawn(move || {
+        let error = watched.failure();
+        eprintln!("lemmadb: {}", error.message);
+        // The clients that were at work hear of it first.
+        thread::sleep(Duration::from_millis(200));
+        process::exit(1);
+    });
     lemmadb::wire::serve(&db, listener)?;
     Ok(true)
 }

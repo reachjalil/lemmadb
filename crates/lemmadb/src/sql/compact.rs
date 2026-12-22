@@ -8,7 +8,7 @@ use super::ast::Drop;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, has_index, number_at, prepare, row_named, rows_of, text_at};
 use super::eval::internal;
 use super::run::Row;
-use crate::store::{Store, Turn};
+use crate::store::{Limits, Store, Turn};
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, encode_row};
@@ -19,10 +19,18 @@ const LONG: usize = 64 << 20;
 /// How much a transaction of the copy writes. A frame of the log holds 64 MiB.
 const BATCH: usize = 16 << 20;
 
-/// Whether the log is long, much of it is probably old, and nobody is in the way.
-pub fn is_due(store: &Store, turn: &Turn) -> bool {
+/// The length of the log, if it is long, much of it is probably old, and nobody is in the way
+pub fn is_due(store: &Store, turn: &Turn) -> Option<usize> {
     let compacted = store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted;
-    turn.others() == 0 && turn.log_len() > LONG.max(4 * compacted)
+    Some(turn.log_len()).filter(|len| turn.others() == 0 && *len > LONG.max(4 * compacted))
+}
+
+/// Shortens a log of this length after a commit. Each try copies the whole database while everybody waits. So if it
+/// fails, perhaps because the disk is full, the next one comes when the log is four times as long.
+pub fn compact_or_rest(store: &Store, len: usize) {
+    if compact(store).is_err() {
+        store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = len;
+    }
 }
 
 /// Writes the shorter log, if no transaction is open, and says whether it did.
@@ -164,14 +172,15 @@ pub fn has_nameless(db: &mut Db) -> bool {
 
 /// DROP INDEX, with its notices. The engine can't drop one, so this writes the log anew without it. That has to
 /// wait until no transaction is open.
-pub fn drop_index(store: &Store, drop: &Drop) -> Result<Vec<Error>, Error> {
+pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Error>, Error> {
+    let mut since = None;
     loop {
         let mut turn = store.enter()?;
         let xid = turn.db().begin(false);
         let found = named(turn.db(), xid, drop);
         turn.db().abort(xid);
         if turn.others() > 0 && found.is_ok() {
-            turn.wait()?;
+            turn.wait(limits, &mut since)?;
         }
         turn.finish()?;
         let (rows, notices) = found?;

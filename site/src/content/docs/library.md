@@ -68,7 +68,7 @@ Bo saw 0 notes
 Bo sees 1 note
 ```
 
-A statement that needs a row which another open transaction has changed waits until that one ends. So don't let one thread hold two sessions that change the same rows. It would wait for itself.
+A statement that needs a row which another open transaction has changed waits until that one ends. So don't let one thread hold two sessions that change the same rows. It would wait for itself. `SET lock_timeout = '2s'` puts an end to a wait, and with a `cancel_token()` of the session another thread can stop its statement.
 
 ## Values and parameters
 

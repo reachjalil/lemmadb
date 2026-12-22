@@ -300,7 +300,7 @@ fn wrong_startups_are_refused() {
         client.send(&message);
         assert_eq!(client.answers(), [expected]);
     }
-    // A cancel request, a length that no first message has, and someone who speaks HTTP
+    // A request to cancel for nobody, a length that no first message has, and someone who speaks HTTP
     let cancel = [16u32, 80_877_102, 1, 0].iter().flat_map(|word| word.to_be_bytes()).collect();
     for bytes in [cancel, vec![0, 0, 0, 1], b"GET / HTTP/1.1\r\n\r\n".to_vec()] {
         let mut client = Client::dial(address);
@@ -396,6 +396,109 @@ fn a_client_that_leaves_gives_up_its_transaction() {
     thread::sleep(Duration::from_millis(50));
     drop(leaver);
     assert_eq!(other.answers(), ["C INSERT 0 1", "Z I"]);
+}
+
+// ---- Statements that are stopped
+
+/// A client, and what it sends on another connection to cancel its statement
+fn cancelable(address: SocketAddr) -> (Client, Vec<u8>) {
+    let mut client = Client::dial(address);
+    client.send(&startup(3 << 16, &["user", "postgres"]));
+    let mut request = Vec::new();
+    loop {
+        match client.message().unwrap() {
+            (b'K', key) => request = [&16u32.to_be_bytes(), &80_877_102u32.to_be_bytes(), &key[..]].concat(),
+            (b'Z', _) => return (client, request),
+            _ => {}
+        }
+    }
+}
+
+/// Sends a request to cancel, and returns when the server has done what it does with it.
+fn cancel(address: SocketAddr, request: &[u8]) {
+    let mut client = Client::dial(address);
+    client.send(request);
+    assert!(client.answers().is_empty());
+}
+
+const CANCELED: [&str; 2] = ["E ERROR 57014 canceling statement due to user request", "Z I"];
+
+#[test]
+fn a_statement_can_be_canceled() {
+    let address = server();
+    let (mut client, request) = cancelable(address);
+    // Too early, so it does nothing
+    cancel(address, &request);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+    let long = "SELECT count(*) FROM generate_series(1, 9000) a, generate_series(1, 9000) b WHERE a > b + 9000";
+    client.send(&query(long));
+    thread::sleep(Duration::from_millis(50));
+    cancel(address, &request);
+    // PostgreSQL has told the names of the columns by then.
+    let answers = client.answers();
+    assert_eq!(answers[answers.len() - 2..], CANCELED);
+    client.send(&[run(long, &[]), sync()].concat());
+    thread::sleep(Duration::from_millis(50));
+    cancel(address, &request);
+    assert_eq!(client.answers(), ["1", "2", CANCELED[0], CANCELED[1]]);
+    assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn a_statement_that_waits_can_be_stopped() {
+    let address = server();
+    let mut holder = Client::connect(address);
+    holder.query("CREATE TABLE held (id int PRIMARY KEY, n int)");
+    holder.query("INSERT INTO held VALUES (1, 0)");
+    holder.query("BEGIN; UPDATE held SET n = 1");
+    let (mut client, request) = cancelable(address);
+    client.send(&query("UPDATE held SET n = 2"));
+    let mut wrong = request.clone();
+    *wrong.last_mut().unwrap() ^= 1;
+    cancel(address, &wrong);
+    client.0.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    assert!(client.0.peek(&mut [0]).is_err(), "it goes on, whatever somebody else asks");
+    client.0.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    cancel(address, &request);
+    assert_eq!(client.answers(), CANCELED);
+
+    client.query("SET lock_timeout = '40ms'");
+    let late = ["E ERROR 55P03 canceling statement due to lock timeout", "Z I"];
+    assert_eq!(client.query("UPDATE held SET n = 2"), late);
+    // It counts from when the statement began to wait, however many other transactions end in the meantime.
+    let busy = thread::spawn(move || {
+        let mut other = Client::connect(address);
+        for _ in 0..50 {
+            other.query("BEGIN; INSERT INTO held SELECT max(id) + 1, 0 FROM held; COMMIT");
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    assert_eq!(client.query("UPDATE held SET n = 2 WHERE id = 1"), late);
+    busy.join().unwrap();
+    client.query("RESET lock_timeout; SET statement_timeout = '40ms'");
+    let late = ["E ERROR 57014 canceling statement due to statement timeout", "Z I"];
+    assert_eq!(client.query("UPDATE held SET n = 2"), late);
+    client.query("RESET statement_timeout");
+
+    // What it wrote before is undone, and the row is free once the other transaction ends.
+    holder.query("COMMIT");
+    assert_eq!(client.query("UPDATE held SET n = 2 WHERE n = 1"), ["C UPDATE 1", "Z I"]);
+}
+
+#[test]
+fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
+    let address = server();
+    let mut client = Client::connect(address);
+    client.query("CREATE TABLE idle (id int PRIMARY KEY)");
+    client.query("SET idle_in_transaction_session_timeout = '60ms'");
+    // Without a transaction it may.
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(client.query("BEGIN; INSERT INTO idle VALUES (1)"), ["C BEGIN", "C INSERT 0 1", "Z T"]);
+    let ended = "E FATAL 25P03 terminating connection due to idle-in-transaction timeout";
+    assert_eq!(client.answers(), [ended]);
+    let mut other = Client::connect(address);
+    assert_eq!(other.query("INSERT INTO idle VALUES (1)"), ["C INSERT 0 1", "Z I"]);
 }
 
 #[test]

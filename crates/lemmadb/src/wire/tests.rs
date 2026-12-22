@@ -14,7 +14,8 @@ fn connect(db: &Database, patience: Duration) -> (UnixStream, thread::JoinHandle
     client.set_write_timeout(Some(PATIENCE)).unwrap();
     let (db, server) = (db.clone(), TcpStream::from(OwnedFd::from(server)));
     let thread = thread::Builder::new().stack_size(STACK);
-    (client, thread.spawn(move || talk(&db, server, 1, false, patience)).unwrap())
+    let place = Place { number: 1, is_full: false, tokens: Tokens::default(), patience };
+    (client, thread.spawn(move || talk(&db, server, place)).unwrap())
 }
 
 /// Sends the bytes, hangs up, and gives what the server said to that. A panic there is one here too.
@@ -103,14 +104,18 @@ fn broken_messages_harm_nobody_else() {
     let db = Database::memory();
     db.connect().run("CREATE TABLE kept (id int PRIMARY KEY); INSERT INTO kept VALUES (1)").unwrap();
     let good = [startup(), sent(b'Q', &[b"SELECT id FROM kept WHERE id = 1\0"]), sent(b'X', &[])].concat();
-    let expected = say(&db, &good);
-    assert!(expected.ends_with(b"D\0\0\0\x0b\0\x01\0\0\0\x011C\0\0\0\x0dSELECT 1\0Z\0\0\0\x05I"), "{expected:?}");
+    // Each client is told another secret, so only the end is always the same.
+    let is_well = || {
+        let said = say(&db, &good);
+        assert!(said.ends_with(b"D\0\0\0\x0b\0\x01\0\0\0\x011C\0\0\0\x0dSELECT 1\0Z\0\0\0\x05I"), "{said:?}");
+    };
+    is_well();
     let usual = usual_messages();
     let all = [startup(), usual.concat()].concat();
     for end in 0..all.len() {
         say(&db, &all[..end]);
     }
-    assert_eq!(say(&db, &good), expected);
+    is_well();
     // SEED=number sends others.
     let mut random = Random(env::var("SEED").map_or(0x1e55a, |seed| seed.parse().unwrap()));
     for round in 0..4000 {
@@ -122,7 +127,7 @@ fn broken_messages_harm_nobody_else() {
         damage(&mut bytes, &mut random);
         say(&db, &[hello, bytes].concat());
         if round % 100 == 99 {
-            assert_eq!(say(&db, &good), expected);
+            is_well();
         }
     }
 }

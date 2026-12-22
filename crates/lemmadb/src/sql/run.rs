@@ -8,14 +8,15 @@ use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{Binder, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA, Table, next_value, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
-use super::select::{self, Condition, Query, columns_of, outputs, passes, project, under};
+use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
 use super::types::Type;
-use crate::store::{Store, Turn};
+use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::Instant;
 
 pub type Row = Vec<Value>;
 
@@ -41,6 +42,9 @@ pub struct Work<'a> {
     pub store: &'a Store,
     pub transaction: Transaction,
     pub context: Context,
+    pub limits: Limits,
+    /// Since when it has been waiting to write one row
+    since: Option<Instant>,
     /// Whether this is the only statement of its transaction
     pub is_alone: bool,
     /// Whether it has waited, so that rows may have changed since it read them
@@ -204,9 +208,11 @@ impl<'a> Work<'a> {
         turn: Turn<'a>,
         transaction: Transaction,
         context: Context,
+        limits: Limits,
         is_alone: bool,
     ) -> Work<'a> {
-        Work { turn, store, transaction, context, is_alone, waited: false, notices: Vec::new(), plan: None }
+        let (since, notices, plan) = (None, Vec::new(), None);
+        Work { turn, store, transaction, context, limits, since, is_alone, waited: false, notices, plan }
     }
 
     /// What the sessions share. Nobody may keep this while it waits, since the others need it too.
@@ -233,7 +239,13 @@ impl<'a> Work<'a> {
     /// Lets others work until a transaction has ended.
     pub fn wait(&mut self) -> Result<(), Error> {
         self.waited = true;
-        self.turn.wait()
+        self.turn.wait(&self.limits, &mut self.since)
+    }
+
+    /// Counts a row that is written.
+    fn wrote(&mut self) {
+        self.transaction.written += 1;
+        self.since = None;
     }
 
     // ---- Names and types
@@ -531,6 +543,7 @@ impl<'a> Work<'a> {
         let mut touched = HashSet::new();
         let mut done = Vec::new();
         for (fills, source) in sources {
+            self.limits.check()?;
             let mut row = Vec::with_capacity(fills.len());
             for (column, fill) in fills.iter().enumerate() {
                 row.push(self.filled(table, column, fill, &source)?);
@@ -545,7 +558,7 @@ impl<'a> Work<'a> {
     fn done(&mut self, tag: String, returning: &Returning, rows: Vec<Row>) -> Result<Answer, Error> {
         Ok(match returning {
             Some((columns, items)) => {
-                let rows = project(rows, items)?;
+                let rows = self.project(rows, items)?;
                 self.answer(tag, Some(columns.clone()), rows)
             }
             None => self.answer(tag, None, Vec::new()),
@@ -570,7 +583,7 @@ impl<'a> Work<'a> {
             let taken = self.taken(table, &row, None);
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
-                    self.transaction.written += 1;
+                    self.wrote();
                     touched.insert(id);
                     return Ok(Some(row));
                 }
@@ -660,7 +673,7 @@ impl<'a> Work<'a> {
         let taken = self.taken(table, &new, Some(id));
         match self.turn.db().update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
-                self.transaction.written += 1;
+                self.wrote();
                 touched.insert(id);
                 Ok(Some(Some(new)))
             }
@@ -682,6 +695,7 @@ impl<'a> Work<'a> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
         let mut done = Vec::new();
         for (id, row) in self.fetch(&change.rules.table, &change.name, &conditions, 0)? {
+            self.limits.check()?;
             done.extend(self.change_row(change, &conditions, id, row)?);
         }
         let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
@@ -720,7 +734,7 @@ impl<'a> Work<'a> {
             };
             match outcome {
                 Outcome::Done => {
-                    self.transaction.written += 1;
+                    self.wrote();
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),

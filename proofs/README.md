@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 39 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 19 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 20 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -187,8 +187,9 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
 | **There are no passwords and no TLS.**<br>So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything. | missing |  |
-| **There is no COPY, LISTEN or replication, and a query can't be cancelled.**<br>The first three are refused by name; a request to cancel is taken and does nothing, so the query runs to its end. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There is no COPY, LISTEN or replication.**<br>Each of them is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **The server speaks version 3 of PostgreSQL's protocol, with simple and with prepared statements.**<br>For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |
+| **A client can stop its statement, or give it a time limit.**<br>For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops at the next row that it looks at, so one long sort is finished first, and nothing stops a commit. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs) |
 | **Broken messages end the connection that sent them, and the server goes on for the others.**<br>For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody. | tested | Tests: [tests.rs](../crates/lemmadb/src/wire/tests.rs), [wire.rs](../crates/lemmadb/tests/wire.rs) |
 
 ## Known gaps

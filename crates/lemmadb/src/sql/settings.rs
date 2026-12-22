@@ -8,9 +8,10 @@ use super::bind::SERVER_VERSION;
 use super::types::Type;
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-/// The name of a setting, its value at first, and the others that it takes. `*` is any, and `!` is none: it
-/// can't be set. Behind a `=` is how PostgreSQL shows a value.
+/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, and `!`
+/// is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
 const SETTINGS: [(&str, &str, &str); 24] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
@@ -20,12 +21,12 @@ const SETTINGS: [(&str, &str, &str); 24] = [
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
     ("default_transaction_read_only", "off", "false=off"),
     ("extra_float_digits", "1", "2|3"),
-    ("idle_in_transaction_session_timeout", "0", ""),
+    ("idle_in_transaction_session_timeout", "0", "ms"),
     ("in_hot_standby", "off", "!"),
     ("integer_datetimes", "on", "!"),
     ("IntervalStyle", "postgres", ""),
     ("is_superuser", "off", "!"),
-    ("lock_timeout", "0", ""),
+    ("lock_timeout", "0", "ms"),
     ("max_identifier_length", "63", "!"),
     (
         "search_path",
@@ -36,7 +37,7 @@ const SETTINGS: [(&str, &str, &str); 24] = [
     ("server_version", SERVER_VERSION, "!"),
     ("server_version_num", "180000", "!"),
     ("standard_conforming_strings", "on", "true=on"),
-    ("statement_timeout", "0", ""),
+    ("statement_timeout", "0", "ms"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
     ("TimeZone", "UTC", "GMT|Etc/UTC"),
     ("transaction_read_only", "off", "false=off"),
@@ -70,6 +71,9 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "*" {
         return Ok(value.to_string());
     }
+    if *others == "ms" {
+        return time(name, value);
+    }
     if let Some(found) = [*first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
         return Ok(shown(found));
     }
@@ -85,6 +89,35 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         all.dedup();
         format!("LemmaDB only takes: {}.", all.join("; "))
     }))
+}
+
+/// The units of a time, and how many microseconds each has
+const UNITS: [(&str, f64); 6] = [("d", 864e8), ("h", 36e8), ("min", 6e7), ("s", 1e6), ("ms", 1e3), ("us", 1.0)];
+
+/// A time such as `1500`, `5s` or `1.5 min`, with the largest unit that has no fraction. Without one it is in ms.
+fn time(name: &str, value: &str) -> Result<String, Error> {
+    let wrong = || Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
+    let text = value.trim();
+    let (number, unit) = text.split_at(text.find(|it: char| it.is_ascii_alphabetic()).unwrap_or(text.len()));
+    let number: f64 = number.trim_end().parse().map_err(|_| wrong())?;
+    let unit = if unit.is_empty() { "ms" } else { unit };
+    let (_, size) = UNITS.iter().find(|it| it.0 == unit).ok_or_else(|| {
+        wrong().hint("Valid units for this parameter are \"us\", \"ms\", \"s\", \"min\", \"h\", and \"d\".")
+    })?;
+    let ms = (number * size / 1e3).round_ties_even();
+    if ms.abs() > f64::from(i32::MAX) {
+        return Err(wrong().hint("Value exceeds integer range."));
+    }
+    if ms < 0.0 {
+        let range = format!("is outside the valid range for parameter \"{name}\" (0 ms .. {} ms)", i32::MAX);
+        return Err(Error::new("22023", format!("{ms} ms {range}")));
+    }
+    if ms > 0.0 && cfg!(target_os = "unknown") {
+        return Err(Error::unsupported("a time limit where there is no clock"));
+    }
+    let fits = |(_, size): &&(&str, f64)| ms * 1e3 % size == 0.0;
+    let (unit, size) = UNITS.iter().find(fits).expect("a whole number of ms");
+    Ok(if ms == 0.0 { "0".to_string() } else { format!("{}{unit}", ms * 1e3 / size) })
 }
 
 /// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
@@ -137,6 +170,14 @@ impl Settings {
     /// Makes the settings of now those of the start.
     pub fn keep(&mut self) {
         self.start = self.now.clone();
+    }
+
+    /// A time limit, or `None` for 0
+    pub fn time(&self, name: &str) -> Option<Duration> {
+        let text = self.now.get(name).filter(|text| *text != "0")?;
+        let (number, unit) = text.split_at(text.find(|it: char| it.is_ascii_alphabetic())?);
+        let (_, size) = UNITS.iter().find(|it| it.0 == unit)?;
+        Some(Duration::from_micros((number.parse::<f64>().ok()? * size) as u64))
     }
 
     /// The level that a transaction begins with if it doesn't say one

@@ -31,3 +31,26 @@ SET application_name = 'inside';
 SHOW application_name;
 ROLLBACK;
 SHOW application_name;
+
+-- Limits of time come in ms, or with a unit, and are shown in the largest that fits.
+SHOW statement_timeout;
+SET statement_timeout = 1500;
+SHOW statement_timeout;
+SET statement_timeout = '5s';
+SHOW statement_timeout;
+SET lock_timeout TO '0.5 min';
+SHOW lock_timeout;
+SET lock_timeout = '86400000';
+SHOW lock_timeout;
+SET lock_timeout = '1600us';
+SHOW lock_timeout;
+SET idle_in_transaction_session_timeout = '90min';
+SHOW idle_in_transaction_session_timeout;
+SET statement_timeout = 'soon';
+SET statement_timeout = '5 seconds';
+SET statement_timeout = -1;
+SET statement_timeout = '25 d';
+SHOW statement_timeout;
+SET statement_timeout = 0;
+RESET lock_timeout;
+RESET idle_in_transaction_session_timeout;

@@ -553,7 +553,7 @@ impl Work<'_> {
             let index = table.indexes.iter().find(|index| Some(index.number) == number);
             self.step(|| scan_lines(table, name, index, in_bounds(index, conditions, first)));
         }
-        kept_rows(rows.unwrap_or_default(), &others)
+        self.kept_rows(rows.unwrap_or_default(), &others)
     }
 
     /// The rows of a query, before anything is grouped
@@ -587,7 +587,7 @@ impl Work<'_> {
                 });
                 let alone: Vec<Exp> = conditions.iter().map(|it| shifted(&it.exp, source.first)).collect();
                 let rows = series(args)?.into_iter().map(|number| (0, vec![Value::Int(number)])).collect();
-                Ok(kept_rows(rows, &alone)?.into_iter().map(|(_, row)| row).collect())
+                Ok(self.kept_rows(rows, &alone)?.into_iter().map(|(_, row)| row).collect())
             }
         }
     }
@@ -607,8 +607,10 @@ impl Work<'_> {
         let tests = if way.is_lookup() { &tests } else { &both };
         let mut rows = Vec::new();
         for (number, mut row) in left.into_iter().enumerate() {
+            self.limits.check()?;
             let mut is_found = false;
             for other in way.matches(self, number, &row)? {
+                self.limits.check()?;
                 row.truncate(first);
                 row.extend(other.iter().map(copy_value));
                 if passes(tests, &row)? {
@@ -762,19 +764,6 @@ fn shifted(exp: &Exp, first: usize) -> Exp {
     exp.replace(&mut |part| if let Exp::Column(at) = part { Some(Exp::Column(at - first)) } else { None })
 }
 
-fn kept_rows(rows: Vec<(u64, Row)>, conditions: &[Exp]) -> Result<Vec<(u64, Row)>, Error> {
-    let mut kept = Vec::new();
-    'rows: for (id, row) in rows {
-        for condition in conditions {
-            if !is_true(&condition.eval(&row)?) {
-                continue 'rows;
-            }
-        }
-        kept.push((id, row));
-    }
-    Ok(kept)
-}
-
 /// What `generate_series` gives. Nothing if an argument is NULL
 fn series(args: &[Exp]) -> Result<Vec<i64>, Error> {
     let mut numbers = Vec::new();
@@ -857,36 +846,6 @@ fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
 }
 
-/// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
-fn group(rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
-    let mut places = HashMap::new();
-    let mut groups: Vec<(Row, Vec<Row>)> = Vec::new();
-    // Without GROUP BY there is one group, also if there are no rows.
-    if keys.is_empty() {
-        groups.push((Vec::new(), Vec::new()));
-        places.insert(encode_row(&[]), 0);
-    }
-    for row in rows {
-        let key = keys.iter().map(|key| key.eval(&row)).collect::<Result<Row, _>>()?;
-        let place = *places.entry(encode_row(&key)).or_insert(groups.len());
-        if place == groups.len() {
-            groups.push((key, Vec::new()));
-        }
-        let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
-        groups[place].1.push(args.map(|arg| arg.eval(&row)).collect::<Result<_, _>>()?);
-    }
-    let mut out = Vec::new();
-    for (mut row, members) in groups {
-        let mut first = 0;
-        for aggregate in aggregates {
-            row.push(total(aggregate, &members, first)?);
-            first += aggregate.args.len();
-        }
-        out.push(row);
-    }
-    Ok(out)
-}
-
 /// A number of rows, or `None` for all of them
 fn count(exp: &Option<Exp>, code: &'static str, what: &str) -> Result<Option<usize>, Error> {
     match exp.as_ref().map(|exp| exp.eval(&[])).transpose()? {
@@ -897,13 +856,69 @@ fn count(exp: &Option<Exp>, code: &'static str, what: &str) -> Result<Option<usi
 }
 
 impl Work<'_> {
+    /// The rows that meet all conditions
+    fn kept_rows(&self, rows: Vec<(u64, Row)>, conditions: &[Exp]) -> Result<Vec<(u64, Row)>, Error> {
+        let mut kept = Vec::new();
+        'rows: for (id, row) in rows {
+            self.limits.check()?;
+            for condition in conditions {
+                if !is_true(&condition.eval(&row)?) {
+                    continue 'rows;
+                }
+            }
+            kept.push((id, row));
+        }
+        Ok(kept)
+    }
+
+    /// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
+    fn group(&self, rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
+        let mut places = HashMap::new();
+        let mut groups: Vec<(Row, Vec<Row>)> = Vec::new();
+        // Without GROUP BY there is one group, also if there are no rows.
+        if keys.is_empty() {
+            groups.push((Vec::new(), Vec::new()));
+            places.insert(encode_row(&[]), 0);
+        }
+        for row in rows {
+            self.limits.check()?;
+            let key = keys.iter().map(|key| key.eval(&row)).collect::<Result<Row, _>>()?;
+            let place = *places.entry(encode_row(&key)).or_insert(groups.len());
+            if place == groups.len() {
+                groups.push((key, Vec::new()));
+            }
+            let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
+            groups[place].1.push(args.map(|arg| arg.eval(&row)).collect::<Result<_, _>>()?);
+        }
+        let mut out = Vec::new();
+        for (mut row, members) in groups {
+            self.limits.check()?;
+            let mut first = 0;
+            for aggregate in aggregates {
+                row.push(total(aggregate, &members, first)?);
+                first += aggregate.args.len();
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// What the items of a select list or of RETURNING give for each row
+    pub fn project(&self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
+        let values = |row: Row| {
+            self.limits.check()?;
+            items.iter().map(|item| item.eval(&row)).collect()
+        };
+        rows.into_iter().map(values).collect()
+    }
+
     /// Runs a query, and gives the rows of its answer.
     pub fn query(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
         let offset = count(&query.offset, "2201X", "OFFSET")?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT")?;
         let end = limit.map_or(usize::MAX, |limit| limit.saturating_add(offset));
         let mut rows = match self.by_plan(query, end) {
-            Some(rows) => project(rows, &query.items)?,
+            Some(rows) => self.project(rows, &query.items)?,
             None => self.by_steps(query, end)?,
         };
         if limit.is_some() || offset > 0 {
@@ -965,7 +980,7 @@ impl Work<'_> {
     fn by_steps(&mut self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
         let mut rows = self.rows_of(query)?;
         if let Some((keys, aggregates)) = &query.groups {
-            rows = group(rows, keys, aggregates)?;
+            rows = self.group(rows, keys, aggregates)?;
             self.step(|| {
                 let select = query.select;
                 let mut lines = vec![if select.group.is_empty() { "Aggregate" } else { "HashAggregate" }.to_string()];
@@ -978,9 +993,9 @@ impl Work<'_> {
         }
         if let Some(having) = &query.having {
             let kept = rows.into_iter().map(|row| (0, row)).collect();
-            rows = kept_rows(kept, std::slice::from_ref(having))?.into_iter().map(|(_, row)| row).collect();
+            rows = self.kept_rows(kept, std::slice::from_ref(having))?.into_iter().map(|(_, row)| row).collect();
         }
-        rows = project(rows, &query.items)?;
+        rows = self.project(rows, &query.items)?;
         if query.select.distinct {
             let mut seen = HashSet::new();
             rows.retain(|row| encode_row(&row[..query.columns.len()]).is_none_or(|key| seen.insert(key)));
@@ -998,8 +1013,4 @@ impl Work<'_> {
         }
         Ok(rows)
     }
-}
-
-pub fn project(rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
-    rows.iter().map(|row| items.iter().map(|item| item.eval(row)).collect()).collect()
 }

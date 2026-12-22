@@ -651,8 +651,8 @@
       "id": "protocol-copy",
       "area": "protocol",
       "label": "missing",
-      "says": "There is no COPY, LISTEN or replication, and a query can't be cancelled.",
-      "means": "The first three are refused by name; a request to cancel is taken and does nothing, so the query runs to its end.",
+      "says": "There is no COPY, LISTEN or replication.",
+      "means": "Each of them is refused by its name.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -691,6 +691,15 @@
       "means": "For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/wire.rs", "protocol"]
+    },
+    {
+      "id": "protocol-stop",
+      "area": "protocol",
+      "label": "tested",
+      "says": "A client can stop its statement, or give it a time limit.",
+      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops at the next row that it looks at, so one long sort is finished first, and nothing stops a commit.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/wire.rs"]
     },
     {
       "id": "protocol-broken",

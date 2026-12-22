@@ -33,7 +33,7 @@ use std::sync::Arc;
 pub use lemmadb_core::lemma_row::Value;
 pub use sql::types::Type;
 pub use sql::{Connection, Prepared, Status};
-pub use store::Recovered;
+pub use store::{CancelToken, Recovered};
 
 /// An open database. Clones share it.
 #[derive(Clone)]
@@ -69,6 +69,12 @@ impl Database {
     /// What was found when the database was opened.
     pub fn recovered(&self) -> Recovered {
         self.recovered
+    }
+
+    /// Waits until the database can't go on, since it couldn't write its log or a statement broke off, and says why.
+    /// A server can end then, and be started again.
+    pub fn failure(&self) -> Error {
+        self.store.failure()
     }
 
     /// The bytes of the log so far. A database can be made again from any beginning of them.

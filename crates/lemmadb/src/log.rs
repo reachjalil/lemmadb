@@ -89,8 +89,17 @@ fn about(path: &Path) -> impl FnOnce(io::Error) -> io::Error {
     move |error| io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
+/// Files that only the user who makes them can read, as PostgreSQL's
+fn files() -> OpenOptions {
+    let mut files = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut files, 0o600);
+    files.read(true).write(true);
+    files
+}
+
 fn open(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(about(path))
+    files().create(true).truncate(false).open(path).map_err(about(path))
 }
 
 /// Refuses a file that is somebody else's, or so damaged that a person should look at it.
@@ -106,7 +115,7 @@ fn check(log: &File) -> io::Result<()> {
 
 /// Writes a file that wasn't there and flushes it, or leaves none.
 fn create(path: &Path, bytes: &[u8]) -> io::Result<File> {
-    let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path).map_err(about(path))?;
+    let mut file = files().create_new(true).open(path).map_err(about(path))?;
     match file.write_all(bytes).and_then(|()| file.sync_all()) {
         Ok(()) => Ok(file),
         Err(error) => {
@@ -121,13 +130,21 @@ fn flush(folder: &Path) -> io::Result<()> {
     File::open(folder).and_then(|it| it.sync_all()).map_err(about(folder))
 }
 
+/// Makes a folder that only its user can look into.
+fn make_private(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(folder);
+    #[cfg(not(unix))]
+    fs::create_dir(folder)
+}
+
 /// Makes a folder and the missing ones above it. Each has a durable name before anything is in it.
 fn make(folder: &Path) -> io::Result<()> {
     if !folder.is_dir() {
         if let Some(above) = folder.parent().filter(|it| !it.as_os_str().is_empty()) {
             make(above)?;
         }
-        match fs::create_dir(folder) {
+        match make_private(folder) {
             Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(about(folder)(error)),
             _ => {}
         }

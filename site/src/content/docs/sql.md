@@ -230,7 +230,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `client_encoding` | `UTF8` |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
 | `synchronous_commit` | PostgreSQL's values. A commit waits for the disk with each of them |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | `0`, which means no limit |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';
@@ -239,6 +239,7 @@ RESET default_transaction_isolation;
 SET search_path TO public;
 SET client_min_messages TO warning;
 SET TIME ZONE 'UTC';
+SET statement_timeout TO '5s';
 SHOW ALL;
 RESET ALL;
 ```

@@ -166,15 +166,24 @@ fn a_server_is_for_this_machine_only() {
 
 /// A server for this folder, and the address where it listens
 fn serve(folder: &str) -> (Child, String) {
-    let mut child = program(&["serve", folder, "--listen", "127.0.0.1:0"]).spawn().unwrap();
+    listening(program(&["serve", folder, "--listen", "127.0.0.1:0"]))
+}
+
+fn listening(mut server: Command) -> (Child, String) {
+    let mut child = server.spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     let address = line.split_whitespace().find(|word| word.starts_with("127.0.0.1:")).unwrap();
     (child, address.trim_end_matches('.').to_string())
 }
 
-/// Says hello, runs one query and returns when it is done.
+/// Says hello, and runs one query that has to work.
 fn query(address: &str, sql: &str) {
+    ask(address, sql).unwrap();
+}
+
+/// The same for one that may fail, which gives what the server says to that
+fn ask(address: &str, sql: &str) -> Result<(), String> {
     let mut stream = TcpStream::connect(address).unwrap();
     let hello = b"\0\x03\0\0user\0me\0\0";
     stream.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat()).unwrap();
@@ -186,9 +195,12 @@ fn query(address: &str, sql: &str) {
         stream.read_exact(&mut head).unwrap();
         let mut body = vec![0; u32::from_be_bytes(head[1..].try_into().unwrap()) as usize - 4];
         stream.read_exact(&mut body).unwrap();
-        assert_ne!(head[0], b'E', "{}", String::from_utf8_lossy(&body));
+        if head[0] == b'E' {
+            return Err(String::from_utf8_lossy(&body).into_owned());
+        }
         left -= (head[0] == b'Z') as usize;
     }
+    Ok(())
 }
 
 #[test]
@@ -208,4 +220,35 @@ fn a_killed_server_has_kept_what_it_answered() {
     }
     let (out, complaint, _) = run(&[folder, "-c", "SELECT count(*) FROM t"], "");
     assert_eq!((out.as_str(), complaint.as_str()), (" count \n-------\n     3\n(1 row)\n\n", ""));
+}
+
+/// A limit on the size of files stands in for a full disk.
+#[test]
+fn a_server_without_room_for_its_log_ends() {
+    let path = folder("full");
+    let folder = path.to_str().unwrap();
+    let mut shell = Command::new("sh");
+    let script = "trap '' XFSZ; ulimit -f 8; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
+    shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb"), folder]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, address) = listening(shell);
+    query(&address, "CREATE TABLE t (id int, filler text)");
+    let row = |id| format!("INSERT INTO t VALUES ({id}, '{}')", "x".repeat(500));
+    let (last, error) = (1..100).find_map(|id| Some((id, ask(&address, &row(id)).err()?))).unwrap();
+    assert!(error.contains("could not write the log"), "{error}");
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    let mut complaint = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut complaint).unwrap();
+    assert!(complaint.contains("lemmadb: could not write the log: "), "{complaint}");
+    let (out, _, _) = run(&[folder, "-c", "SELECT count(*) = max(id) AS whole, max(id) FROM t"], "");
+    assert!(out.contains(&format!(" t     | {:3}\n", last - 1)), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_its_user_can_read_a_database() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder("private");
+    run(&[path.to_str().unwrap(), "-c", "CREATE TABLE t (id int)"], "");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&path), mode(&path.join("log")), mode(&path.join("lock"))), (0o700, 0o600, 0o600));
 }
