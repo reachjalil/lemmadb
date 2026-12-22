@@ -39,10 +39,16 @@ def flush(file):
         os.fdatasync(file)
 
 
-def flush_times(folder, count=200):
-    """How many microseconds it takes to add 100 bytes to a file and flush them, with no database at all."""
+def flush_times(folder, length, count=200):
+    """How many microseconds it takes to write 100 bytes to a file and flush them, with no database at all.
+
+    With a length of 0 the file grows each time. Otherwise it has that length already, and what is written stays inside.
+    """
     times = []
     with tempfile.TemporaryFile(dir=folder, buffering=0) as file:
+        file.write(bytes(length))
+        flush(file)
+        file.seek(0)
         for _ in range(count):
             start = time.perf_counter()
             file.write(b"\n" * 100)

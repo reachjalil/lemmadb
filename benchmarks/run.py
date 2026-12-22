@@ -338,10 +338,10 @@ def measure(databases, args):
     return found, [summary(runs[key]) for key in order]
 
 
-def flush_times():
+def flush_times(length):
     """How long the disk takes alone. In some systems the temporary folder is in memory, where nothing is durable."""
     folder = tempfile.gettempdir()
-    times = machine.flush_times(folder)
+    times = machine.flush_times(folder, length)
     if statistics.median(times) < 5:
         sys.exit(f"{folder} seems to be in memory, since a flush takes no time there. Name one on a disk in TMPDIR.")
     return [round(time, 1) for time in times]
@@ -379,7 +379,8 @@ def main():
         "versions": versions(program, args),
         "settings": {"LemmaDB": "it has none", "PostgreSQL": {**DURABLE, "the rest": "as initdb leaves it"},
                      "SQLite": {**SQLITE, "the rest": "as Rust's package rusqlite builds it"}},
-        "flush_us": flush_times(),
+        "flush_us": flush_times(length=0),
+        "flush_within_us": flush_times(length=1 << 20),
     }
     report["once"], report["speed"] = measure(databases, args)
     report["sizes"] = sizes(program, library, args)

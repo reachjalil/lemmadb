@@ -80,7 +80,8 @@ money came or went, there is no result.
 | `server_bytes` | The size of the program, without what only a debugger reads. PostgreSQL's also needs libraries and a folder of files that aren't counted here. |
 | `library_bytes` | The size of the small program with the database inside |
 | `code_lines` | Lines of source without comments, empty lines and tests. PostgreSQL's source doesn't come with it, so it isn't counted. |
-| `flush_us` | How long the disk takes to add 100 bytes to a file and flush them, with no database at all. A commit can be faster in a file that has its full length already, since the file system has no new length to store. |
+| `flush_us` | How long the disk takes to add 100 bytes to a file and flush them, with no database at all. LemmaDB's log does this. |
+| `flush_within_us` | The same inside a file that has its full length already, so that the file system has no new length to store. PostgreSQL's log does this. The first published result doesn't have this field yet. |
 | `load` | How many programs wanted to run, before and after. With more than a few, a run is only a rehearsal. |
 
 ## Where LemmaDB loses
@@ -96,7 +97,7 @@ money came or went, there is no result.
   can wait for a flush, and then its `COMMIT` waits for another.
 - **Its log grows with each commit**, and the file system has to write down the new length too. PostgreSQL writes
   into files that it made beforehand, and SQLite goes back to the beginning of its log once all of it is in the
-  database's file.
+  database's file. How much that is depends on the machine: compare `flush_us` with `flush_within_us`.
 
 ## What isn't compared
 
