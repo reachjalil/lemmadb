@@ -383,7 +383,9 @@ its own transaction, even if they commit a moment later. And however much later 
 </Theorem>
 
 REPEATABLE READ takes one snapshot, at its first statement as in PostgreSQL, and keeps it to the end. READ COMMITTED takes a new
-one for each statement. <See exhibit="snapshots" /> has one transaction of each kind, reading the same row while others change it.
+one each time that it reads. A statement can read several times, but the Rust around the engine lets nobody else in meanwhile, so it
+sees one state all the same. No theorem is about that. <See exhibit="snapshots" /> has one transaction of each kind, reading the same
+row while others change it.
 
 <Snapshots />
 

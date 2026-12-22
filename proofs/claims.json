@@ -479,8 +479,8 @@
       "id": "statement-snapshot",
       "area": "isolation",
       "label": "proved-design",
-      "says": "A READ COMMITTED statement that holds a snapshot reads one state from beginning to end.",
-      "means": "Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its transaction's writes are refused meanwhile; that a statement of SQL does hold one is up to the Rust around the engine.",
+      "says": "A READ COMMITTED transaction that asks for one snapshot reads one state for as long as it holds that.",
+      "means": "Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its writes are refused meanwhile. The engine offers this, and no statement of the program uses it: the Rust around the engine finds all the rows of a statement in one turn, in which no other session has the engine. No theorem is about that.",
       "theorems": [
         {"name": "held", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
         {"name": "hold_sees", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
@@ -637,7 +637,7 @@
       "area": "cleaning",
       "label": "proved-design",
       "says": "An open transaction that holds no snapshot keeps no old versions, however long it stays open.",
-      "means": "If no open transaction holds one, as REPEATABLE READ does for its whole life and READ COMMITTED for a statement, then VACUUM may remove every version whose delete has committed; it doesn't say when VACUUM runs.",
+      "means": "If no open transaction holds one, then VACUUM may remove every version whose delete has committed. REPEATABLE READ holds one for its whole life, and in the program no READ COMMITTED transaction ever does; it doesn't say when VACUUM runs.",
       "theorems": [
         {"name": "idle_keeps_nothing", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
         {"name": "vacuum_reaches", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
