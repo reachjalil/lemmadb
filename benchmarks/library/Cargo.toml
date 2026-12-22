@@ -1,0 +1,19 @@
+[package]
+name = "lemmadb-benchmark"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lemmadb = { path = "../../crates/lemmadb" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# As in LemmaDB's own Cargo.toml
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Not a part of LemmaDB, which has no dependencies
+[workspace]

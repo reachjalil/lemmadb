@@ -13,6 +13,7 @@ then was a question with several right answers, and so a mistake in the generato
 import argparse
 import collections
 import random
+import shutil
 import sys
 import time
 
@@ -22,6 +23,7 @@ from random_schedules import Schedule
 from random_statements import Writer
 from servers import LemmaDB, Postgres, lemmadb_program
 
+SOON = {"deadlock_timeout": "10ms"}
 IN_ORDER = {"enable_indexscan": "off", "enable_indexonlyscan": "off", "enable_bitmapscan": "off"}
 OTHERWISE = {"enable_seqscan": "off", "enable_hashagg": "off", "enable_hashjoin": "off", "enable_sort": "off"}
 
@@ -38,7 +40,9 @@ class Side:
         """Makes the database empty again."""
         self.client.close()
         if isinstance(self.server, LemmaDB):
-            self.server.restart(empty=True)
+            self.server.kill()
+            shutil.rmtree(self.server.data)
+            self.server.start()
         self.client = self.server.connect()
         if isinstance(self.server, Postgres):
             self.client.rows("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
@@ -47,7 +51,8 @@ class Side:
         """An open transaction ends either way. Only LemmaDB has to find its rows again."""
         self.client.close()
         if isinstance(self.server, LemmaDB):
-            self.server.restart()
+            self.server.kill()
+            self.server.start()
         self.client = self.server.connect()
 
     def ask(self, step):
@@ -116,10 +121,9 @@ def main():
     parser.add_argument("--bin", help="the folder of PostgreSQL's programs")
     parser.add_argument("--self", action="store_true", dest="itself")
     args = parser.parse_args()
-    quick = {"fsync": "off", "autovacuum": "off", "shared_buffers": "16MB", "jit": "off", "deadlock_timeout": "10ms"}
-    other = Postgres(args.bin, **quick, **OTHERWISE) if args.itself else LemmaDB(lemmadb_program(args.program))
+    other = Postgres(args.bin, **SOON, **OTHERWISE) if args.itself else LemmaDB(lemmadb_program(args.program))
     counts = collections.Counter()
-    with Postgres(args.bin, **quick, **IN_ORDER) as reference, other as tested:
+    with Postgres(args.bin, **SOON, **IN_ORDER) as reference, other as tested:
         theirs, ours, until = Side(reference), Side(tested), time.monotonic() + args.seconds
         for seed in range(args.seed, args.seed + args.rounds):
             if time.monotonic() > until:

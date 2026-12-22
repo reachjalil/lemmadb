@@ -54,9 +54,11 @@ def free_port():
 
 class Server:
     """What both have in common: a folder, a port, and an end that comes in any case."""
+    process = None
 
     def __enter__(self):
         self.home = Path(tempfile.mkdtemp(prefix="lemmadb-"))
+        self.data = self.home / "data"
         self.port = free_port()
         try:
             self.create()
@@ -72,12 +74,15 @@ class Server:
         finally:
             shutil.rmtree(self.home, ignore_errors=True)
 
-    def connect(self, **more):
-        return Client(self.port, **more)
+    def create(self):
+        """Makes the database, for a server that doesn't do that by itself."""
 
-    def wait(self, seconds=20):
+    def start(self):
         """Returns once the server answers a query."""
-        until = time.monotonic() + seconds
+        with open(self.home / "output", "ab") as output:
+            self.process = subprocess.Popen(self.words(), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                            env=ENVIRONMENT)
+        until = time.monotonic() + 60
         while True:
             try:
                 client = self.connect()
@@ -85,9 +90,22 @@ class Server:
                 client.close()
                 return
             except (OSError, Lost) as error:
-                if time.monotonic() > until or not self.alive():
+                if time.monotonic() > until or self.process.poll() is not None:
                     sys.exit(f"{self.name} doesn't answer: {error}\n{self.last_words()}")
-                time.sleep(0.005)
+                time.sleep(0.001)
+
+    def kill(self):
+        """Stops the server at once, as a crash would."""
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process = None
+
+    def stop(self):
+        self.kill()
+
+    def connect(self, **more):
+        return Client(self.port, **more)
 
     def last_words(self):
         log = self.home / "output"
@@ -97,37 +115,36 @@ class Server:
 class Postgres(Server):
     name = "PostgreSQL"
 
-    def __init__(self, folder=None, **settings):
+    def __init__(self, folder=None, quick=True, **settings):
+        """`quick` is for tests: a small PostgreSQL that doesn't care whether its data reaches the disk."""
         self.folder = postgres_program("postgres", folder).parent
-        quick = {"fsync": "off", "autovacuum": "off", "shared_buffers": "16MB", "max_connections": 20, "jit": "off"}
-        self.settings = {**(settings or quick), "timezone": "UTC", "log_timezone": "UTC"}
-        self.running = False
+        self.quick = quick
+        less = {"fsync": "off", "autovacuum": "off", "shared_buffers": "16MB", "max_connections": 20, "jit": "off"}
+        self.settings = {"timezone": "UTC", "log_timezone": "UTC", **(less if quick else {}), **settings}
 
     def create(self):
-        words = [self.folder / "initdb", "-D", self.home / "data", "-U", "postgres", "-A", "trust", "--no-sync",
-                 "--locale=C", "--encoding=UTF8"]
+        words = [self.folder / "initdb", "-D", self.data, "-U", "postgres", "-A", "trust", "--locale=C",
+                 "--encoding=UTF8", *["--no-sync"] * self.quick]
         done = subprocess.run(words, capture_output=True, text=True, env=ENVIRONMENT)
         if done.returncode:
             sys.exit(f"initdb failed:\n{done.stderr}")
 
-    def control(self, *words):
-        words = [self.folder / "pg_ctl", "-D", self.home / "data", "-w", "-l", self.home / "output", *words]
-        return subprocess.run(words, stdout=subprocess.DEVNULL, env=ENVIRONMENT).returncode == 0
-
-    def start(self):
+    def words(self):
         settings = {**self.settings, "listen_addresses": "127.0.0.1", "port": self.port, "unix_socket_directories": ""}
-        options = " ".join(f"-c {name}='{value}'" for name, value in settings.items())
-        self.running = True
-        if not self.control("-o", options, "start"):
-            sys.exit(f"PostgreSQL didn't start:\n{self.last_words()}")
+        options = [word for name, value in settings.items() for word in ("-c", f"{name}={value}")]
+        return [self.folder / "postgres", "-D", self.data, *options]
 
-    def alive(self):
-        return True
+    def kill(self):
+        # Its processes share memory, so a real kill would leave some of them behind. To the data it is the same:
+        # nothing is written any more, and the next start has to recover.
+        self.stop("immediate")
 
     def stop(self, how="fast"):
-        if self.running:
-            self.control("-m", how, "stop")
-            self.running = False
+        if self.process:
+            words = [self.folder / "pg_ctl", "-D", self.data, "-m", how, "-w", "stop"]
+            subprocess.run(words, stdout=subprocess.DEVNULL, env=ENVIRONMENT)
+            self.process.wait()
+            self.process = None
 
 
 class LemmaDB(Server):
@@ -135,29 +152,6 @@ class LemmaDB(Server):
 
     def __init__(self, program):
         self.program = program
-        self.process = None
 
-    def create(self):
-        pass
-
-    def start(self):
-        words = [self.program, "serve", self.home / "data", "--port", str(self.port)]
-        with open(self.home / "output", "ab") as output:
-            self.process = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
-        self.wait()
-
-    def alive(self):
-        return self.process.poll() is None
-
-    def restart(self, empty=False):
-        self.stop()
-        if empty:
-            shutil.rmtree(self.home / "data", ignore_errors=True)
-        self.start()
-
-    def stop(self):
-        """Kills the program, which is all that a database with a log should need."""
-        if self.process:
-            self.process.kill()
-            self.process.wait()
-            self.process = None
+    def words(self):
+        return [self.program, "serve", self.data, "--listen", f"127.0.0.1:{self.port}"]

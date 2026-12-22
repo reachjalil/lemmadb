@@ -1,0 +1,107 @@
+# Benchmarks
+
+LemmaDB beside PostgreSQL 18 and SQLite, on one machine and with the same promise: when a commit
+returns, it is on the disk. One command measures everything and takes a few minutes.
+
+```sh
+python3 benchmarks/run.py --bin /usr/lib/postgresql/18/bin
+```
+
+It needs Rust, Python 3, a C compiler (for SQLite) and PostgreSQL 18 with its `pgbench`. `--bin` is the
+folder of PostgreSQL's programs, and can be left out in the usual places. The results go to
+`benchmarks/results`, in one file for each run, and are printed as tables.
+
+> **PostgreSQL does far more than LemmaDB, and so does SQLite.** They keep more data than memory holds, plan
+> any query, change tables that are in use, and have decades of work against rare failures in them. LemmaDB is a
+> research preview with a small part of SQL. These numbers say what that small part costs. They don't say that
+> one can take the place of the other.
+
+## The same durability
+
+| | What it is set to |
+|---|---|
+| LemmaDB | It has no setting. Each commit is written and flushed before it returns: `fdatasync` on Linux, `F_FULLFSYNC` on a Mac. |
+| PostgreSQL | `fsync = on`, `synchronous_commit = on`, and on a Mac `wal_sync_method = fsync_writethrough`. The rest is as `initdb` leaves it. |
+| SQLite | `journal_mode = WAL`, `synchronous = FULL`, and on a Mac `fullfsync = on`. The rest is as SQLite has it. |
+
+Without those settings a Mac's `fsync` leaves the bytes in the memory of the disk, where a power cut loses
+them. That is many times faster, and it is another promise.
+
+## Speed
+
+Each kind of work runs in two ways:
+
+- **`server`**: `pgbench`, which comes with PostgreSQL, does the work over PostgreSQL's protocol, with the
+  scripts in [`scripts`](scripts). LemmaDB and PostgreSQL get the same bytes from the same program.
+- **`library`**: a small Rust program has the database inside it, and nothing goes over a network. There is
+  one with LemmaDB and one with SQLite, and [`library/src/lib.rs`](library/src/lib.rs) is what they share.
+
+There are 100,000 accounts, each with a number, an owner and a balance. Both columns that the work looks
+rows up by have an index.
+
+| Work | What one piece is |
+|---|---|
+| `insert` | One new row, and its commit |
+| `read` | One account by its number |
+| `transfer` | `BEGIN`, two updates of one account each, and `COMMIT` |
+| `first-ten` | The first ten accounts in the order of their owners |
+
+One client does this alone, and then 16 clients do it at once, each as fast as it can. SQLite is made for one
+writer at a time: with 16, each waits for the flush of the one before, while PostgreSQL and LemmaDB let commits
+share a flush. The databases take turns for several rounds, so that a busy minute of the machine doesn't hit
+only one of them. No two of them ever work at the same time.
+
+**What the timer includes.** For the server, from the first statement of a piece until its last answer is
+back, with TCP between two programs on one machine. A transfer is four messages there and back. For the
+library, from the call until it returns with all rows read. Statements are prepared once in both, and the
+time for that isn't in the numbers.
+
+| Field | What it means |
+|---|---|
+| `per_second` | How many pieces all clients did together each second, on average over the rounds |
+| `per_second_by_round` | The same for each round. If these are far apart, the machine was busy with other things. |
+| `median_us` | Half of the pieces were done within this many microseconds |
+| `p95_us`, `p99_us` | 95 and 99 of 100 were |
+| `count`, `failures` | How many pieces were done, and how many ended with an error |
+| `times` | All times, as pairs of a time and how often it came up. Times are in steps of at most 1/64, so the percentiles are that exact. |
+
+After each kind of work the program counts the rows and adds up the balances. If an insert is missing, or
+money came or went, there is no result.
+
+## The other numbers
+
+| Field | What it means |
+|---|---|
+| `new_seconds` | From nothing to a database that has stored a row and read it back. For a server this has the start of its program in it, and for PostgreSQL `initdb` too. |
+| `open_seconds` | After the program was killed: from the start until it has counted the 100,000 rows. PostgreSQL is stopped with `immediate`, which is the same to its data. |
+| `memory_new_bytes` | What the program takes with an empty database. For PostgreSQL that is all its processes, and what they share counts once. On Linux this is `Pss`, on a Mac what `footprint` says. |
+| `memory_filled_bytes` | The same once it has the 100,000 rows |
+| `server_bytes` | The size of the program, without what only a debugger reads. PostgreSQL's also needs libraries and a folder of files that aren't counted here. |
+| `library_bytes` | The size of the small program with the database inside |
+| `code_lines` | Lines of source without comments, empty lines and tests. PostgreSQL's source doesn't come with it, so it isn't counted. |
+| `flush_us` | How long the disk takes for 100 bytes and a flush, with no database at all. No durable commit can be faster than this. |
+| `load` | How many programs wanted to run, before and after. With more than a few, a run is only a rehearsal. |
+
+## Where LemmaDB loses
+
+- **Everything is in memory.** A database has to fit, and its rows take more room there than in a file. The
+  others keep in memory only what they use.
+- **It reads its whole log to open.** That takes longer the more there is. PostgreSQL reads what was written
+  since its last checkpoint.
+- **One statement at a time.** Sessions share one engine, and a statement has it alone while it runs. So more
+  clients don't read more, and one long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
+- **Its log grows with each commit**, and the file system has to write down the new length too. PostgreSQL writes
+  into files that it made beforehand.
+
+## What isn't compared
+
+- **More data than memory.** LemmaDB can't do that.
+- **Large queries.** PostgreSQL picks the best of many plans, and LemmaDB knows a few.
+- **PostgreSQL as a library, or SQLite as a server.** Neither is made for that.
+- **Tuned databases.** Both would be faster at some of this with other settings, and nobody here has looked for them.
+- **A network.** Between two machines it would take most of the time, and hide the difference.
+- **Other machines.** Compare only numbers from the same file. How long a commit takes depends more on the disk
+  than on the database.
+
+The runs that count are made by a GitHub Actions machine. It is a virtual one with neighbours, so look at the
+rounds before you trust a small difference.
