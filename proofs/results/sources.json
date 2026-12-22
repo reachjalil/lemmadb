@@ -2,19 +2,19 @@
   "check": "sources",
   "asks": "Is every source free of the words that let a proof leave something out?",
   "command": "python3 engine/tools/verify.py --prepare-only",
-  "commit": "8c6ad17e670211ea672779d6bb4c70d5fb9ac7f8",
-  "date": "2026-12-22T18:50:11Z",
+  "commit": "3866b2b3a5bcf57e7f248f87bfc57495bb6f561b",
+  "date": "2026-12-22T19:27:36Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "python": "3.15.2"
   },
   "counts": {
-    "files": 149
+    "files": 166
   },
-  "seconds": 20.3,
+  "seconds": 40.2,
   "outcome": "passed",
   "reads": {
-    "files": 165,
-    "sha256": "12a4b85a90f47d3b25e8ffd6b71aecc715d7233293826735fc52801fd922e55d"
+    "files": 182,
+    "sha256": "2cabdc1340ea3ad9f9b8595b3a541c7ea9015ade26d348b3a269be9753dc6242"
   }
 }

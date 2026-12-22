@@ -23,9 +23,9 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
 | rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |
-| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 120 files, 2,968 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22, **about older sources** |
-| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 149 files | passed, 2026-12-22, **about older sources** |
-| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22, **about older sources** |
+| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,213 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22 |
+| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 166 files | passed, 2026-12-22 |
+| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22, **about older sources** |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22, **about older sources** |
 | [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
@@ -202,7 +202,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
-checks took 14 minutes on this machine, which had other work to do. They need Rust, Python, the
+checks took 16 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 
