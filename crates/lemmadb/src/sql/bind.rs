@@ -879,9 +879,16 @@ fn short_name(kind: Type) -> &'static str {
 /// The current time, in microseconds since 2000
 pub fn now() -> i64 {
     use super::types::{DAY, EPOCH};
+    #[cfg(not(target_os = "unknown"))]
     let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_micros() as i64);
+    #[cfg(target_os = "unknown")]
+    let since = CLOCK.load(std::sync::atomic::Ordering::Relaxed);
     EPOCH * DAY + since
 }
+
+/// What time it is where Rust can't ask, as in a web page
+#[cfg(target_os = "unknown")]
+pub static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// A number of type `double precision` as the engine keeps it
 pub fn float(number: f64) -> Value {

@@ -13,6 +13,7 @@ const path = Astro.url.pathname.replace(/(\/index)?(\.html)?$/, '') || '/';
 const canonical = new URL(path, Astro.site).href;
 // A page is listed here once it exists.
 const nav = [
+  ['Try it', '/play'],
   ['Learn', '/#learn'],
   ['The theorem', '/#theorem'],
   ['What is proved', '/proofs'],

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "engine": "cargo build -q --profile web --target wasm32-unknown-unknown -p lemmadb-web --manifest-path ../Cargo.toml && cp ../target/wasm32-unknown-unknown/web/lemmadb_web.wasm src/engine.wasm",
+    "engine": "cargo build -q --profile web --target wasm32-unknown-unknown -p lemmadb-web -p lemmadb-play --manifest-path ../Cargo.toml && cd ../target/wasm32-unknown-unknown/web && cp lemmadb_web.wasm ../../../site/src/engine.wasm && cp lemmadb_play.wasm ../../../site/src/play.wasm",
     "dev": "npm run -s engine && astro dev",
     "build": "npm run -s engine && astro build",
     "preview": "astro preview",

@@ -39,6 +39,12 @@ use run::{Transaction, Work};
 use settings::Settings;
 use std::sync::{Arc, PoisonError};
 
+/// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
+#[cfg(target_os = "unknown")]
+pub fn set_clock(now: i64) {
+    bind::CLOCK.store(now, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Where a session is, as the protocol's `ReadyForQuery` says it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
