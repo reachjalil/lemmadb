@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Plant each fault in a copy of the engine and check that a host test fails.
 
-usage: faults.py CRATE...
+usage: faults.py [--part K/N] CRATE...
 
+--part 2/9 plants the second of every nine faults, for a quick look or to share the work.
 A fault that survives means that the tests are too weak. The same list is
 planted for the Rattle compiler by verify.py, where a proof has to refuse it.
 """
@@ -53,10 +54,17 @@ def plant(crate, fault, seconds):
 
 
 def main():
-    if len(sys.argv) < 2:
+    crates, part, parts = sys.argv[1:], 1, 1
+    if crates[:1] == ["--part"]:
+        part, parts = map(int, crates[1].split("/"))
+        crates = crates[2:]
+    if not crates:
         raise SystemExit(__doc__)
-    results = Counter()
-    for crate in sys.argv[1:]:
+    results, before = Counter(), 0
+    for crate in crates:
+        faults = json.loads((ENGINE / crate / "faults.json").read_text())
+        mine = faults[(part - 1 - before) % parts::parts]
+        before += len(faults)
         # Without this a crate that is broken anyway would seem to catch everything.
         start = time.monotonic()
         clean = test(ENGINE, crate, 3600)
@@ -64,9 +72,8 @@ def main():
             raise SystemExit(f"{crate} fails its tests without a fault: {clean}")
         # Ten times as long as without a fault, so that a busy machine isn't taken for an endless loop.
         seconds = max(240, 10 * (time.monotonic() - start))
-        faults = json.loads((ENGINE / crate / "faults.json").read_text())
         with ThreadPoolExecutor(3) as pool:
-            for name, result in pool.map(lambda fault: plant(crate, fault, seconds), faults):
+            for name, result in pool.map(lambda fault: plant(crate, fault, seconds), mine):
                 print(f"{crate:12} {name:40} {result}", flush=True)
                 results[result.split(":")[0]] += 1
     print(f"{results.total()} faults planted:", ", ".join(f"{n} {result}" for result, n in sorted(results.items())))
