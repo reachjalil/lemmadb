@@ -15,14 +15,16 @@ sentence, the exact condition for it, and what it rests on.
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
-Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
-x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
+The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_row, lemma_key, lemma_mvcc, lemma_lock, lemma_index, lemma_wal, lemma_exec, lemma_core.
+[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in
+`engine/`, and any change there makes it old. The first three [gaps](#known-gaps) say what it doesn't cover.
+The compiler ran on GitHub's machine, which shows [all that it printed](https://github.com/reachjalil/lemmadb/actions/runs/51199171680).
 
 ## What was run
 
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
-| [rattle](results/rattle.json) | Does the Rattle compiler accept the engine's code against its contracts? | 8 crates accepted, 0 open goals | passed at `ed112e4`, 2026-12-22 |
+| [rattle](results/rattle.json) | Does the Rattle compiler accept the engine's code against its contracts? | 8 crates accepted, 0 open goals | passed at `6881894`, 2026-12-22 |
 | rattle-faults | Does the Rattle compiler refuse each bug that is planted in the engine's code? | | **no result** |
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,217 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `43188e7`, 2026-12-22 |
 | [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 166 files | passed at `43188e7`, 2026-12-22 |
@@ -42,15 +44,12 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | passed at `a0acf67`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. The checks ran on AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
+since then. The checks ran on AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
 Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an
 x86-64 Linux machine reads every theorem after each [change to the engine](../.github/workflows/engine.yml).
-
-Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So the
-time in the record of `rattle` can be that of a second run.
 
 ## Rows
 
@@ -234,7 +233,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-two, and `table.py` writes this page from the results. All checks above took 22 minutes in total. They need
+two, and `table.py` writes this page from the results. All checks above took 23 minutes in total. They need
 Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64 Linux with AVX2
 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in

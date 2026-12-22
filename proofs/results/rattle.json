@@ -2,18 +2,19 @@
   "check": "rattle",
   "asks": "Does the Rattle compiler accept the engine's code against its contracts?",
   "command": "python3 engine/tools/verify.py --rattle $RATTLE --out /tmp/rattle --only goals proof",
-  "commit": "ed112e4f2aecb563359d580006ec402af8848a71",
-  "date": "2026-12-22T22:27:06Z",
-  "machine": "AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64",
+  "commit": "688189451ed6ca19b242798c921a78c0a2108d16",
+  "date": "2026-12-22T23:46:54Z",
+  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "compiler": "sha256 f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51199171680",
   "counts": {
     "crates accepted": 8,
     "open goals": 0
   },
-  "seconds": 29.6,
+  "seconds": 109.7,
   "outcome": "passed",
   "crates": {
     "lemma_row": {
@@ -50,32 +51,32 @@
     }
   },
   "log": [
-    "# The engine under Rattle, 2026-12-22 22:27 UTC",
+    "# The engine under Rattle, 2026-12-22 23:46 UTC",
     "",
     "## Open goals. A trial, and no verdict",
     "",
-    "- lemma_row: 0 open in 0 functions (3 s)",
-    "- lemma_key: 0 open in 0 functions (2 s)",
-    "- lemma_mvcc: 0 open in 0 functions (3 s)",
-    "- lemma_lock: 0 open in 0 functions (3 s)",
-    "- lemma_index: 0 open in 0 functions (3 s)",
-    "- lemma_wal: 0 open in 0 functions (3 s)",
-    "- lemma_exec: 0 open in 0 functions (3 s)",
-    "- lemma_core: 0 open in 0 functions (4 s)",
+    "- lemma_row: none (4 s)",
+    "- lemma_key: none (3 s)",
+    "- lemma_mvcc: none (2 s)",
+    "- lemma_lock: none (2 s)",
+    "- lemma_index: none (5 s)",
+    "- lemma_wal: none (5 s)",
+    "- lemma_exec: none (4 s)",
+    "- lemma_core: none (27 s)",
     "",
     "## Proofs. A crate named here as proved has a theorem that AnTT checked",
     "",
-    "- lemma_row: PROVED (0 s)",
-    "- lemma_key: PROVED (0 s)",
-    "- lemma_mvcc: PROVED (0 s)",
-    "- lemma_lock: PROVED (0 s)",
-    "- lemma_index: PROVED (0 s)",
-    "- lemma_wal: PROVED (0 s)",
-    "- lemma_exec: PROVED (0 s)",
-    "- lemma_core: PROVED (0 s)"
+    "- lemma_row: PROVED (4 s)",
+    "- lemma_key: PROVED (3 s)",
+    "- lemma_mvcc: PROVED (3 s)",
+    "- lemma_lock: PROVED (3 s)",
+    "- lemma_index: PROVED (6 s)",
+    "- lemma_wal: PROVED (6 s)",
+    "- lemma_exec: PROVED (4 s)",
+    "- lemma_core: PROVED (26 s)"
   ],
   "reads": {
-    "files": 174,
-    "sha256": "7c6e72223c2652030839607b574bab0c2dde33b12c856c9140f2847a8ec4e2e8"
+    "files": 186,
+    "sha256": "c2c35f008180a88b1af78cd60490abe9aa626021a0ed5e2a2bb6457791f04c74"
   }
 }
