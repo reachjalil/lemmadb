@@ -192,7 +192,7 @@
       "area": "log",
       "label": "proved-design",
       "says": "A log that was cut anywhere gives back every whole record before the cut, and no part of another.",
-      "means": "For a log that lost its end; it doesn't speak of bytes that are missing or wrong in the middle, which only the checksum can show.",
+      "means": "For a log with nothing behind the cut; it doesn't speak of zeros there, or of bytes that are missing or wrong in the middle, which only the checksum can show.",
       "theorems": [
         {"name": "torn", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"}
       ],
@@ -423,7 +423,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Restarting from the whole log gives back every committed row and no other.",
-      "means": "In any state that calls can reach, and the log that recovery keeps is the same; the log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk.",
+      "means": "In any state that calls can reach, and the log that recovery keeps is the same; the log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk. A file also has zeros behind the log, as room for later commits; they are no record, so reading stops there.",
       "theorems": [
         {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -435,7 +435,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "A crash while a commit is being written leaves all of that commit or none of it.",
-      "means": "For a crash that leaves the log from before and any first part of the commit's bytes; it doesn't cover bytes that reached the disk in another order, where the checksum has to show it.",
+      "means": "For a log that ends after any first part of the commit's bytes. In a file zeros can follow that part, as room for later commits, and a power cut can leave bytes in another order; the theorem covers neither, and there the checksum has to show it.",
       "theorems": [
         {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
@@ -446,7 +446,7 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.",
-      "means": "For a log that was cut after any number of bytes, of which it keeps every whole record; what came after the cut is gone, committed or not.",
+      "means": "For a log that was cut after any number of bytes, with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not.",
       "theorems": [
         {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -562,7 +562,7 @@
       "area": "storage",
       "label": "tested",
       "says": "A log with one wrong byte, or without its end, opens with the history up to there.",
-      "means": "For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, which can be most of the rows after a VACUUM, and its bytes are kept in a file of their own for a person to look at. A file that doesn't even start like a log is refused and stays as it is.",
+      "means": "For every byte of a small log, with each other value, with a cut before it, and with zeros from there on; every commit after that place is lost, which can be most of the rows after a VACUUM, and its bytes are kept in a file of their own for a person to look at. A file that doesn't even start like a log is refused and stays as it is.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
