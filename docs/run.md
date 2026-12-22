@@ -79,16 +79,19 @@ It needs Rust 1.85 and Python 3, or picks a container by itself.
 
 ## Check the theorems
 
-This needs AnTT, the proof checker in [Rattle's repository](https://github.com/anthropics/rattle), built at commit
-`3237c1496bb7566637d2bacf51c67d8c984d4e56`. On a Mac, apply `engine/tools/antt-mac.patch` first: it lets the checker
-name its cache there and changes no rule of the logic. Then:
-
 ```sh
-ANTT=path/to/checker RATTLE=path/to/rattle engine/tools/lemmas.sh --report report.json
+./check proofs
 ```
 
-It starts from an empty cache and takes under a minute. The file should end with `"verdict": "accepted"`. That says
-the theorems about the design hold. It says nothing about the code.
+The first run gets AnTT, the proof checker in [Rattle's repository](https://github.com/anthropics/rattle), at commit
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`, and builds it into `.local/`. That takes Rust, half an hour or more, and
+7 GB of memory. On a Mac it applies `engine/tools/antt-mac.patch` first, which lets the checker name its cache there and
+changes no rule of the logic. From then on it takes a minute or two. It checks every theorem from an empty cache, and
+fails if one is refused, assumed or left open. That says the theorems about the design hold. It says nothing about the
+code.
+
+`ANTT=path/to/checker RATTLE=path/to/rattle engine/tools/lemmas.sh --report FILE` does the same with a checker that you
+have built yourself. The file should end with `"verdict": "accepted"`.
 
 The Rattle compiler, which could prove the code, runs only on x86-64 Linux with AVX2. It has not accepted the
 engine yet.
