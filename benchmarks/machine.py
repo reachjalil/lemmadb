@@ -53,7 +53,7 @@ def flush_times(folder, count=200):
 
 def memory(pid):
     """The bytes of memory that a process and its children take. What they share counts once."""
-    parents = [line.split() for line in said("ps", "-axo", "pid=,ppid=").splitlines()]
+    parents = [line.split() for line in said("ps", "-ax", "-o", "pid=", "-o", "ppid=").splitlines()]
     pids = [str(pid)] + [child for child, parent in parents if parent == str(pid)]
     if IS_MAC:
         with tempfile.TemporaryDirectory() as folder:
