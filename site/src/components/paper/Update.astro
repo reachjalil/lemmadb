@@ -4,8 +4,8 @@ import Figure from './Figure.astro';
 
 const lanes = ['Client', 'Program', 'Engine', 'Disk'];
 const steps: { who: string; does: string; or?: string }[] = [
-  { who: 'Client', does: 'Sends <code>UPDATE accounts <span class="kept">SET balance = 70</span> <span class="kept">WHERE name = \'Ada\'</span></code>.' },
-  { who: 'Program', does: 'Reads the SQL text and begins a transaction. A <code>query</code> finds the row, and then it calls <code>update</code>.' },
+  { who: 'Client', does: 'Sends <code>BEGIN</code>, then <code>UPDATE accounts <span class="kept">SET balance = 70</span> <span class="kept">WHERE name = \'Ada\'</span></code>.' },
+  { who: 'Program', does: 'Reads the SQL text and begins a transaction. It finds the row with <code>matching</code>, and then calls <code>update</code>.' },
   { who: 'Engine', does: 'Locks the table for writing and finds the version of the row that this transaction sees. If nobody is in the way, it adds the new version and its index entries, and answers <code>Done</code>.', or: 'Or <code>Blocked</code>, <code>Deadlock</code>, <code>Conflict</code> or <code>Duplicate</code>' },
   { who: 'Client', does: 'Hears that one row was updated, and sends <code>COMMIT</code>.' },
   { who: 'Engine', does: '<code>commit</code> puts one record at the end of the log, marks the transaction as committed and lets go of its locks.' },

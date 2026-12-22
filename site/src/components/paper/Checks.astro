@@ -28,7 +28,10 @@ const found = lines.flatMap(([name, says]) => {
   if (line.includes('undefined')) throw new Error(`proofs/results/${name}.json doesn’t count what the paper quotes: ${line}`);
   return [{ ...it, name, line }];
 });
-const only = (list: string[]) => [...new Set(list)].join(' and ');
+const all = new Intl.ListFormat('en-GB');
+const days = all.format(new Set(found.map((it) => day(it.date))));
+const machines = [...new Set(found.map((it) => it.machine))];
+const on = all.format(machines.map((it) => it.replace(/^(.*?), (.*)$/, '$1 ($2)')));
 ---
 {found.length > 0 && (
   <Figure id="checks" title="The checks of the code, as they last ran." class="checks">
@@ -45,7 +48,7 @@ const only = (list: string[]) => [...new Set(list)].join(' and ');
       </tbody>
     </table>
     <Fragment slot="says">
-      Run on {only(found.map((it) => day(it.date)))}, on {only(found.map((it) => it.machine))}.
+      Run on {days}, on {machines.length > 1 ? `${machines.length} machines: ${on}. Seconds from different machines don’t compare.` : `${on}.`}{' '}
       {isOpen ? 'Each line leads to its record, with the command that repeats it.' : 'Their records, with the commands that repeat them, are in the repository.'}{' '}
       {found.some((it) => old.has(it.name)) && <>Some of the files that they read have changed since, and <a href="/proofs#checks">the list of all checks</a> says for which.</>}
     </Fragment>
