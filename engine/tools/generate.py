@@ -6,7 +6,8 @@ usage: generate.py            writes crates/lemmadb-core/src
 
 The Rattle source in engine/ is the only source. This removes its contracts with
 strip.py, turns each crate into a module, and formats the result with rustfmt. No
-statement changes. CI runs --check, so the two can't drift apart.
+statement changes, apart from the constants in PORTABLE. CI runs --check, so the two
+can't drift apart.
 """
 import re
 import subprocess
@@ -17,6 +18,11 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parent.parent
 TARGET = ENGINE.parent / "crates/lemmadb-core/src"
 CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"]
+# Rattle knows 64-bit machines only, and the web page runs on a 32-bit one. The value on 64 bits is the same.
+PORTABLE = {
+    "lemma_row/mod.rs": ("const TOO_LONG: usize = 1 << 32;",
+                         "const TOO_LONG: usize = match 1usize.checked_shl(32) {\n    Some(it) => it,\n    None => usize::MAX,\n};"),
+}
 NAMES = re.compile(rf"(?<![\w:])({'|'.join(CRATES)})::")
 
 
@@ -36,7 +42,13 @@ def generate():
             for path in sorted((out / crate).glob("*.rs")):
                 source = f"engine/{crate}/src/{path.stem}.rt"
                 name = f"{crate}/mod.rs" if path.stem == "lib" else f"{crate}/{path.stem}.rs"
-                path.write_text(module(path.read_text(), source))
+                text = module(path.read_text(), source)
+                if name in PORTABLE:
+                    old, new = PORTABLE[name]
+                    if text.count(old) != 1:
+                        raise SystemExit(f"{name} no longer has {old!r} once: look at PORTABLE")
+                    text = text.replace(old, new)
+                path.write_text(text)
                 files[name] = path
         # rustfmt follows `mod` lines, so it gets each file by itself, through standard input.
         done = {}

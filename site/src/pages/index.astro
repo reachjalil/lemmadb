@@ -1,0 +1,125 @@
+---
+import Cut from '../components/Cut.astro';
+import Page from '../layouts/Page.astro';
+import { about, engineLines, wasmSent } from '../lib/facts';
+
+const lines = about(engineLines);
+const theorems = [
+  ['A crash loses at most the commit that was being written.', 'It comes back whole or not at all, and every earlier commit is there.'],
+  ['The log can stop at any byte.', 'What recovery gives is a state that was once committed, never a mixture.'],
+  ['A REPEATABLE READ transaction reads one state that never changes.', 'However many others commit, delete or clean up meanwhile.'],
+  ['Nobody reads a row that isn’t committed.', 'And no scan shows two versions of one row.'],
+  ['An index finds exactly the rows that a full scan finds.', 'In every database that calls can reach.'],
+  ['The answer to a query doesn’t depend on its plan.', 'An index or an early stop changes the time and nothing else.'],
+  ['The bytes of an index key sort as the rows do.', 'For any mix of ascending and descending columns.'],
+  ['A deadlock is reported exactly when there is one.', 'A cycle among the waiting transactions, no more and no less.'],
+];
+---
+<Page
+  bare
+  title="LemmaDB: a small database core, checked by machine"
+  description="A very small PostgreSQL-style database engine whose design is checked by a proof checker. Small enough to read, and made to be extended with coding agents. Research preview."
+>
+  <div class="wrap">
+    <section class="hero">
+      <div class="stack">
+        <h1>A database core small enough to read, with a design checked by machine</h1>
+        <p class="lead">
+          LemmaDB is a very small PostgreSQL-style engine. Transactions, snapshots, locks, indexes, the log and crash
+          recovery take about {lines} lines. A proof checker has accepted the theorems behind them, for inputs of any
+          size.
+        </p>
+        <p>
+          Extend it with a coding agent. The proof checker, PostgreSQL’s own answers and planted bugs judge what the
+          agent wrote, so you don’t have to take its word.
+        </p>
+        <p class="status">
+          <b>Research preview.</b> Version 0.1 is being built right now, and the source opens with it. Don’t keep data
+          in it that you can’t lose.
+        </p>
+      </div>
+      <Cut />
+    </section>
+
+    <section class="section" id="case">
+      <h2>The case for a very small core</h2>
+      <div class="columns">
+        <div class="stack">
+          <h3>An agent can read all of it</h3>
+          <p>
+            {lines} lines fit in one conversation. An agent that wants to change how a snapshot works can see every
+            place that depends on it, and so can you.
+          </p>
+        </div>
+        <div class="stack">
+          <h3>Every change meets a judge</h3>
+          <p>
+            A new feature has to keep the theorems, give PostgreSQL’s answers, survive a crash at every byte, and catch
+            the bugs that were planted to test the tests. Each of these judges can say no.
+          </p>
+        </div>
+        <div class="stack">
+          <h3>It costs almost nothing to run</h3>
+          <p>
+            The engine is one state machine: calls go in and log bytes come out. The one in Figure 1 took your browser
+            {(wasmSent / 1000).toFixed(0)} kB to load. The same code runs in a server or inside your own program.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="checked">
+      <h2>What the checker has accepted</h2>
+      <div class="prose">
+        <p>
+          Each line is a theorem about the engine’s design, checked without a gap by AnTT, the proof checker of
+          <a href="https://github.com/anthropics/rattle">Rattle</a>. A test tries some inputs. These hold for all of
+          them.
+        </p>
+      </div>
+      <ul class="theorems">
+        {theorems.map(([says, more]) => (
+          <li><span class="box" role="img" aria-label="Proved design"></span><div><b>{says}</b> {more}</div></li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="section" id="words">
+      <h2>What that doesn’t say</h2>
+      <div class="prose">
+        <p>
+          A proof covers only the piece it names. The theorems are about the design. That the code follows the design is
+          tested, and the compiler that could prove it has not accepted the engine yet. So the box in our name is open.
+          We will fill it when that has happened, and not before.
+        </p>
+      </div>
+      <div class="scroll">
+        <table class="words">
+          <tbody>
+            <tr><th scope="row"><span class="box full"></span> Proved code</th><td>The Rattle compiler accepted the function against its contract.</td><td>Nothing yet</td></tr>
+            <tr><th scope="row"><span class="box"></span> Proved design</th><td>The checker accepted the theorem. The code isn’t covered.</td><td>The list above</td></tr>
+            <tr><th scope="row"><span class="box test"></span> Tested</th><td>Compared with PostgreSQL, random tests, planted bugs, crash tests.</td><td>The engine’s code</td></tr>
+            <tr><th scope="row"><span class="box trust"></span> Trusted</th><td>Taken as given.</td><td>Rattle and its checker, the Rust around the engine, the operating system, the processor and the disk</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</Page>
+
+<style>
+  .hero { display: grid; gap: 2.6rem 4rem; padding-top: clamp(2rem, 5vw, 4.2rem); }
+  @media (width >= 64rem) { .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 30.5rem); align-items: start; } }
+  .hero h1 + p { margin-top: 1.5rem; }
+  .status { border-left: 3px solid var(--lost); padding-left: 0.9rem; font-size: 0.95rem; }
+  .columns { display: grid; gap: 2rem 3rem; }
+  @media (width >= 52rem) { .columns { grid-template-columns: repeat(3, 1fr); } }
+  .columns .stack > * + * { margin-top: 0.5rem; }
+  .theorems { list-style: none; padding: 0; margin-top: 1.8rem; display: grid; gap: 0 3.5rem; border-top: 1px solid var(--ink); }
+  .theorems li { display: grid; grid-template-columns: 1.4rem 1fr; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
+  .theorems b { font-weight: 600; }
+  @media (width >= 60rem) { .theorems { grid-template-columns: 1fr 1fr; } }
+  .words { margin-top: 1.6rem; min-width: 40rem; }
+  .words td:first-of-type { width: 44%; }
+  .words th { white-space: nowrap; }
+</style>

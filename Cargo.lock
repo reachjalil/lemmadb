@@ -12,3 +12,10 @@ dependencies = [
 [[package]]
 name = "lemmadb-core"
 version = "0.1.0"
+
+[[package]]
+name = "lemmadb-web"
+version = "0.1.0"
+dependencies = [
+ "lemmadb-core",
+]

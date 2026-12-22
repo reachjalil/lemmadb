@@ -13,7 +13,10 @@ const TEXT: u8 = 9;
 
 /// The first column count, and the first text length, that don't fit
 const TOO_WIDE: usize = 1 << 16;
-const TOO_LONG: usize = 1 << 32;
+const TOO_LONG: usize = match 1usize.checked_shl(32) {
+    Some(it) => it,
+    None => usize::MAX,
+};
 
 pub enum Value {
     Null,

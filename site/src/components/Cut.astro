@@ -1,0 +1,68 @@
+---
+// The log of four commits, byte by byte. The reader stops it anywhere, and the engine recovers from what is left.
+import { readFile } from 'node:fs/promises';
+import { start } from '../lib/engine';
+import wasm from '../engine.wasm?url';
+import { describe } from '../scripts/cut';
+
+const engine = await start(await readFile('src/engine.wasm'));
+const history = engine.accounts();
+const at = 190;
+const now = engine.recover(at);
+const total = history.bytes.length;
+const commitOf = (byte: number) => history.commits.findIndex((it) => byte < it.end);
+const hex = (byte: number) => byte.toString(16).padStart(2, '0');
+---
+<figure class="cut" data-wasm={wasm} data-ends={history.commits.map((it) => it.end).join(' ')}>
+  <div class="bytes" aria-hidden="true">
+    {history.bytes.map((byte, i) => (
+      <i data-c={commitOf(i)} class={i < now.good ? 'kept' : i < at ? 'torn' : 'never'}>{hex(byte)}</i>
+    ))}
+  </div>
+  <label class="slide">
+    <span>The program is killed after byte <output>{at}</output> of {total}</span>
+    <input type="range" min="0" max={total} value={at} aria-describedby="cut-says" />
+  </label>
+  <div class="after">
+    <table>
+      <caption>What recovery gives back</caption>
+      <tbody>
+        <tr><th scope="row">Ada</th><td class="number" data-who="Ada">{now.rows.find((r) => r.name === 'Ada')?.balance ?? '–'}</td></tr>
+        <tr><th scope="row">Bo</th><td class="number" data-who="Bo">{now.rows.find((r) => r.name === 'Bo')?.balance ?? '–'}</td></tr>
+        <tr><th scope="row">Together</th><td class="number" data-who="all">{now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : '–'}</td></tr>
+      </tbody>
+    </table>
+    <p id="cut-says" aria-live="polite">{describe(history.commits, at, now.good)}</p>
+  </div>
+  <figcaption>
+    <b>Figure 1. A log you can stop at any byte.</b> These are the {total} bytes that the engine wrote for four commits.
+    Drag, or press an arrow key. The engine then recovers here, in your browser, from what is left.
+  </figcaption>
+</figure>
+
+<style>
+  .cut { --cell: 1.32rem; }
+  .bytes { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr)); font: 0.62rem/1.95 var(--mono); }
+  .bytes i { font-style: normal; text-align: center; cursor: pointer; }
+  .kept { background: var(--proof-wash); color: var(--proof); }
+  .kept[data-c='1'], .kept[data-c='3'] { background: color-mix(in oklab, var(--proof-wash), var(--proof) 14%); }
+  .torn { background: var(--lost-wash); color: var(--lost); }
+  .never { color: var(--soft); opacity: 0.42; }
+  .slide { display: grid; gap: 0.35rem; margin-top: 1rem; font-size: 0.95rem; }
+  output { font-variant-numeric: tabular-nums; font-weight: 600; }
+  input { width: 100%; accent-color: var(--proof); margin: 0; height: 1.6rem; }
+  .after { display: grid; grid-template-columns: 11rem 1fr; gap: 1.6rem; align-items: start; margin-top: 0.8rem; min-height: 8.6rem; }
+  caption { text-align: left; font-size: 0.86rem; color: var(--soft); padding-bottom: 0.15rem; }
+  .after th { font-weight: 400; }
+  .after :is(th, td) { padding-block: 0.22rem; }
+  .after tr:last-child :is(th, td) { border-bottom: 0; font-weight: 600; }
+  .after p { font-size: 0.95rem; }
+  @media (width < 40rem) {
+    .after { grid-template-columns: 1fr; gap: 0.6rem; min-height: 14rem; }
+  }
+</style>
+
+<script>
+  import { live } from '../scripts/cut';
+  for (const figure of document.querySelectorAll<HTMLElement>('.cut')) live(figure);
+</script>

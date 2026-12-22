@@ -1,0 +1,130 @@
+@font-face {
+  font-family: 'Lemma Text';
+  src: url('../fonts/lemma-text.woff2') format('woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Lemma Text';
+  src: url('../fonts/lemma-text-italic.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Lemma Mono';
+  src: url('../fonts/lemma-mono.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Lemma Mono';
+  src: url('../fonts/lemma-mono-bold.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+
+/* Green means checked by machine, blue means tested, and amber means lost or cut. Nothing else has a color. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #0f1317);
+  --ink: light-dark(#15191d, #e4e9ed);
+  --soft: light-dark(#56616b, #98a4af);
+  --line: light-dark(#d6dce1, #2b333b);
+  --wash: light-dark(#f3f5f7, #171d23);
+  --proof: light-dark(#0a6b4b, #5fcfa4);
+  --proof-wash: light-dark(#e3f2ec, #12302a);
+  --test: light-dark(#2a5ca6, #8bb5f2);
+  --test-wash: light-dark(#e6eef9, #17273d);
+  --lost: light-dark(#8f5200, #e6ae57);
+  --lost-wash: light-dark(#fdeccd, #3a2a10);
+  --text: 'Lemma Text', 'STIX Two Text', Georgia, 'Times New Roman', serif;
+  --mono: 'Lemma Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --measure: 41rem;
+  --page: 70rem;
+}
+
+*, ::before, ::after { box-sizing: border-box; }
+html { font: 112.5%/1.55 var(--text); scroll-padding-top: 1.5rem; -webkit-text-size-adjust: 100%; }
+@media (width < 40rem) { html { font-size: 106.25%; } }
+body { margin: 0; background: var(--paper); color: var(--ink); overflow-wrap: break-word; }
+main { display: block; }
+.wrap { max-width: var(--page); margin-inline: auto; padding-inline: 1.25rem; }
+:target { scroll-margin-top: 1.5rem; }
+:focus-visible { outline: 2px solid var(--proof); outline-offset: 3px; border-radius: 1px; }
+
+h1, h2, h3, h4 { font-weight: 600; line-height: 1.18; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.05rem, 1.35rem + 2.9vw, 3.35rem); letter-spacing: -0.014em; line-height: 1.08; }
+h2 { font-size: clamp(1.5rem, 1.25rem + 1vw, 1.95rem); letter-spacing: -0.008em; }
+h3 { font-size: 1.2rem; }
+h4 { font-size: 1rem; }
+p, ul, ol, dl, pre, table, figure, blockquote { margin: 0; }
+p { text-wrap: pretty; hanging-punctuation: first; }
+a { color: inherit; text-decoration: underline; text-decoration-color: var(--proof); text-decoration-thickness: 1.5px; text-underline-offset: 0.18em; }
+a:hover { color: var(--proof); }
+strong { font-weight: 600; }
+small, .small { font-size: 0.86rem; line-height: 1.5; }
+.soft { color: var(--soft); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 0; }
+abbr[title] { text-decoration-style: dotted; }
+code, pre, kbd { font-family: var(--mono); font-feature-settings: 'zero'; }
+code { font-size: 0.82em; }
+:not(pre) > code { white-space: nowrap; }
+pre { font-size: 0.78rem; line-height: 1.6; background: var(--wash); padding: 0.95rem 1.1rem; overflow-x: auto; tab-size: 4; }
+pre code { font-size: 1em; }
+pre .dim, pre .c { color: var(--soft); }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums lining-nums; }
+th, td { text-align: left; vertical-align: baseline; padding: 0.5rem 1rem 0.5rem 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; }
+thead th { border-bottom: 1px solid var(--ink); }
+td:last-child, th:last-child { padding-right: 0; }
+.number { text-align: right; }
+.scroll { overflow-x: auto; }
+
+/* Header and footer */
+.top { border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem 1.6rem; padding-block: 0.95rem; }
+.brand { font-size: 1.22rem; font-weight: 600; text-decoration: none; letter-spacing: -0.01em; margin-right: auto; white-space: nowrap; }
+.top nav { display: flex; flex-wrap: wrap; gap: 0.2rem 1.35rem; }
+.top nav a { text-decoration: none; padding-block: 0.2rem; }
+.top nav a:hover, .top nav a[aria-current] { text-decoration: underline; }
+.skip { position: absolute; left: -100vw; }
+.skip:focus { left: 1rem; top: 0.5rem; background: var(--paper); padding: 0.4rem 0.8rem; z-index: 2; }
+.foot { border-top: 1px solid var(--line); margin-top: 5.5rem; padding-block: 2rem 3rem; color: var(--soft); font-size: 0.86rem; }
+.foot .wrap { display: grid; gap: 1rem 3rem; }
+.foot ul { display: flex; flex-wrap: wrap; gap: 0.3rem 1.35rem; list-style: none; padding: 0; }
+@media (width >= 56rem) { .foot .wrap { grid-template-columns: 1fr auto; } .foot ul { justify-content: end; } }
+
+/* The tombstone: open for a proof about the design, filled for one about the code */
+.box { display: inline-block; width: 0.62em; height: 0.62em; border: 0.13em solid var(--proof); vertical-align: baseline; }
+.box.full { background: var(--proof); }
+.box.test { border-color: var(--test); background: repeating-linear-gradient(135deg, var(--test) 0 1.5px, transparent 1.5px 4px); }
+.box.trust { border: 0.13em dotted var(--soft); }
+.box.none { border-color: transparent; border-bottom-color: var(--soft); }
+
+/* Sections of a page */
+.section { margin-top: 5.25rem; }
+.section > h2 { margin-bottom: 0.9rem; max-width: 32rem; }
+.prose { max-width: var(--measure); }
+.prose > * + *, .stack > * + * { margin-top: 1rem; }
+.prose > h2 { margin-top: 3.4rem; }
+.prose > h3 { margin-top: 2.2rem; }
+.prose > :is(h2, h3) + * { margin-top: 0.75rem; }
+.prose ul, .prose ol { padding-left: 1.25rem; }
+.prose li + li { margin-top: 0.35rem; }
+.lead { font-size: 1.16rem; line-height: 1.5; }
+
+/* Figures */
+figure { max-width: 100%; }
+figcaption { font-size: 0.86rem; line-height: 1.5; color: var(--soft); margin-top: 0.8rem; text-wrap: pretty; }
+figcaption b { color: var(--ink); font-weight: 600; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem 1.6rem; align-items: baseline; }
+.button { display: inline-block; background: var(--ink); color: var(--paper); text-decoration: none; padding: 0.55rem 1.1rem; }
+.button:hover { background: var(--proof); color: var(--paper); }
+
+@media print {
+  html { font-size: 10.5pt; }
+  .top, .foot, .noprint { display: none; }
+  a { text-decoration: none; }
+}

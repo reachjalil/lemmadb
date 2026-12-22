@@ -1,0 +1,18 @@
+{
+  "name": "lemmadb-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "engine": "cargo build -q --profile web --target wasm32-unknown-unknown -p lemmadb-web --manifest-path ../Cargo.toml && cp ../target/wasm32-unknown-unknown/web/lemmadb_web.wasm src/engine.wasm",
+    "dev": "npm run -s engine && astro dev",
+    "build": "npm run -s engine && astro build",
+    "preview": "astro preview",
+    "ship": "npm run -s build && npx wrangler@4 deploy"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "^8.2.1",
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.3",
+    "temml": "^0.14.1"
+  }
+}
