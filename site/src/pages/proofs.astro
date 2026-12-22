@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import Standing from '../components/charts/Standing.astro';
 import Page from '../layouts/Page.astro';
 import { code, count } from '../lib/facts';
+import { isOpen } from '../lib/repository';
 import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, results, sample, source, statements, typeset, web } from '../lib/results';
 
 const said: Record<Label, string> = {
@@ -42,10 +43,12 @@ const between = (i: number, length: number) => (i === 0 ? '' : i === length - 1 
 /** Links from a claim to the results of its tests, or to the tests themselves */
 const known = (test: string) => test.includes('/') || results.some((it) => it.check === test);
 const waiting = [...new Set(claims.flatMap((it) => it.tests))].filter((it) => !known(it));
+const file = (path: string) => {
+  const [href, name] = [web(path), `<code>${path.split('/').at(-1)}</code>`];
+  return href ? `<a href="${href}">${name}</a>` : name;
+};
 const tests = (claim: Claim) =>
-  claim.tests.filter(known).map((it) =>
-    it.includes('/') ? `<a href="${web(it)}"><code>${it.split('/').at(-1)}</code></a>` : `<a href="#check-${it}">${names[it] ?? it}</a>`,
-  ).join(', ') || 'no result yet';
+  claim.tests.filter(known).map((it) => (it.includes('/') ? file(it) : `<a href="#check-${it}">${names[it] ?? it}</a>`)).join(', ') || 'no result yet';
 
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
@@ -92,6 +95,7 @@ const title = 'What is proved, and what is only tested';
       </p>
       <p>
         The page is made from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
+        {!isOpen && 'The repository opens with version 0.1. From then on, the file names here are links.'}
       </p>
       {sample && <p class="made-up"><b>Made-up data.</b> This is a trial of the page, and its numbers mean nothing.</p>}
 
@@ -168,7 +172,7 @@ const title = 'What is proved, and what is only tested';
     <div class="prose">
       <h2 id="checks">What the checks said</h2>
       <p>
-        Each check is a command that anyone can run, and this is what it said last.
+        Each check is a command{isOpen && ' that anyone can run'}, and this is what it said last.
         {machines.length === 1 && <>All of them ran on one machine, which had other work to do: {machines[0]}.</>}
       </p>
       {proof && !/Linux x86_64/.test(proof.machine) && (
@@ -196,17 +200,10 @@ const title = 'What is proved, and what is only tested';
       <ul>{gaps.map((it) => <li set:html={typeset(it)} />)}</ul>
 
       <h2 id="run">Check it yourself</h2>
-      {existsSync('../check') ? (
-        <>
-          <p>One command runs all of these checks in a copy of <a href={web('')}>the repository</a>.</p>
-          <pre><code>./check all</code></pre>
-        </>
-      ) : (
-        <>
-          <p>One command runs all of these checks in a copy of the repository and writes this list again.</p>
-          <pre><code>python3 proofs/record.py && python3 proofs/table.py</code></pre>
-        </>
-      )}
+      <p>
+        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command runs all of these checks{existsSync('../check') ? '.' : ' and writes this list again.'}
+      </p>
+      <pre><code>{existsSync('../check') ? './check all' : 'python3 proofs/record.py && python3 proofs/table.py'}</code></pre>
     </div>
   </div>
 </Page>

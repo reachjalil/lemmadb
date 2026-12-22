@@ -7,6 +7,7 @@ import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
 import { type Once, type Speed, type System, type Through, bytes, digits, latest, median, rate, reports, time, times } from '../lib/benchmarks';
 import { count } from '../lib/facts';
+import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
 
 export const getStaticPaths = () => (latest ? [{ params: { benchmarks: 'benchmarks' } }] : []);
@@ -335,7 +336,10 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       </ul>
 
       <h2 id="run">Measure it yourself</h2>
-      <p>This builds LemmaDB, measures all three, and writes a new file of results. It needs Rust, Python 3, a C compiler and PostgreSQL 18.</p>
+      <p>
+        {isOpen ? 'This' : 'The repository opens with version 0.1. Then this command'} builds LemmaDB, measures all three, and
+        writes a new file of results. It needs Rust, Python 3, a C compiler and PostgreSQL 18.
+      </p>
       <pre><code>python3 {script}</code></pre>
       {reports.length > 1 && (
         <p>

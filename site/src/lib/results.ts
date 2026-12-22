@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isOpen, repository } from './repository';
 
 const root = join(process.cwd(), '..');
 /** A folder with made-up results, for working on a page before there are real ones. The page then says so. */
@@ -124,18 +125,19 @@ export const byArea = areas
   .map(([id, name]) => ({ id, name, claims: claims.filter((it) => it.area === id) }))
   .filter((it) => it.claims.length);
 
-const github = 'https://github.com/reachjalil/lemmadb';
-export const commit = (id: string) => `${github}/tree/${id}`;
-export const web = (path: string, line?: number) => `${github}/blob/main/${path}${line ? `#L${line}` : ''}`;
+/** Where something is in the repository. Nowhere while that is private: an <a> without an href is plain text. */
+const github = (path: string) => (isOpen ? `${repository}/${path}` : undefined);
+export const commit = (id: string) => github(`tree/${id}`);
+export const web = (path: string, line?: number) => github(`blob/main/${path}${line ? `#L${line}` : ''}`);
 
 /** Where a statement is. The line is looked up again, since the file can have moved on. */
-export function source({ file, line, statement }: Statement): { href: string; line: number } {
+export function source({ file, line, statement }: Statement): { href?: string; line: number } {
   const text = readFileSync(join(root, file), 'utf8');
   const at = text.indexOf(`${statement}\n`);
   if (at >= 0) line = text.slice(0, at).split('\n').length;
   else console.warn(`${file} no longer has a theorem as proofs/statements.json gives it. Run proofs/table.py`);
   const checked = results.find((it) => it.check === 'theorems')?.commit;
-  return { line, href: at >= 0 || !checked ? web(file, line) : `${github}/blob/${checked}/${file}#L${line}` };
+  return { line, href: at >= 0 || !checked ? web(file, line) : github(`blob/${checked}/${file}#L${line}`) };
 }
 
 /** A sentence of claims.json or of a source as HTML: `code`, and quotation marks as the site sets them */
