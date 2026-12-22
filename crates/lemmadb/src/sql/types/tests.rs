@@ -280,7 +280,8 @@ fn any_bytes() {
             let bytes: Vec<u8> = (0..length).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect();
             let received = kind.receive(&bytes);
             if size > 0 && length != size as i64 {
-                assert_eq!(received.err().map(|error| error.code), Some("22P03"), "{kind} {bytes:?}");
+                let code = if length < size as i64 { "08P01" } else { "22P03" };
+                assert_eq!(received.err().map(|error| error.code), Some(code), "{kind} {bytes:?}");
                 continue;
             }
             match received {

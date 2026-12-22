@@ -305,7 +305,10 @@ fn end_of(text: &[u8], most: u32) -> usize {
 }
 
 fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
-    bytes.try_into().map_err(|_| Error::new("22P03", "incorrect binary data format"))
+    bytes.try_into().map_err(|_| match bytes.len() < N {
+        true => Error::new("08P01", "insufficient data left in message"),
+        false => Error::new("22P03", "incorrect binary data format"),
+    })
 }
 
 /// PostgreSQL's two ways to write bytes: `\x` and hexadecimal digits, or the bytes as they are, with `\\` and `\ooo`.
