@@ -26,7 +26,7 @@ const theorems = [
 >
   <div class="wrap">
     <section class="hero">
-      <div class="stack">
+      <div class="stack open">
         <h1>A database engine written in Rattle, with its design checked by machine</h1>
         <p class="lead">
           <a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic’s new Rust-like language in which a
@@ -43,8 +43,14 @@ const theorems = [
           yet. Version 0.1 is being built, and the source opens with it.
         </p>
       </div>
-      <Cut />
+      <aside class="entry" aria-label="What a lemma is">
+        <p class="word"><dfn>lemma</dfn> <span class="soft">/ˈlɛmə/ <i>noun</i></span></p>
+        <p>A statement proved on its own, so that a larger proof can stand on it.</p>
+        <p class="use">“Recovery returns the committed rows” is a lemma. That the whole engine is right would be the theorem.</p>
+        <p class="soft from">From Greek <i lang="grc">λῆμμα</i>, a thing taken as given.</p>
+      </aside>
     </section>
+    <div class="first"><Cut /></div>
 
     <section class="section" id="theorem">
       <h2>“Committed” as a theorem</h2>
@@ -173,16 +179,23 @@ What the log gives back:
 </Page>
 
 <style>
-  .hero { display: grid; gap: 2.6rem 4rem; padding-top: clamp(2rem, 5vw, 4.2rem); }
-  @media (width >= 64rem) { .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 30.5rem); align-items: start; } }
+  .hero { display: grid; gap: 2.4rem 4.5rem; padding-top: clamp(2rem, 5vw, 4rem); }
+  @media (width >= 56rem) { .hero { grid-template-columns: minmax(0, 1fr) 17rem; align-items: start; } }
+  .entry { border-top: 1px solid var(--ink); padding-top: 0.8rem; font-size: 0.95rem; line-height: 1.5; }
+  .entry > * + * { margin-top: 0.6rem; }
+  .word dfn { font-size: 1.35rem; font-style: normal; font-weight: 500; margin-right: 0.35rem; }
+  .use { font-style: italic; }
+  .from { font-size: 0.86rem; }
+  .first { max-width: 44rem; margin: 3.5rem auto 0; }
   .hero h1 + p { margin-top: 1.5rem; }
   .counts { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 0.4rem 2rem; }
   .counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
   .counts dt { font-size: 0.86rem; line-height: 1.3; color: var(--soft); max-width: 9rem; }
-  .counts dd { margin: 0; font-size: 1.75rem; line-height: 1.2; font-weight: 600; font-variant-numeric: lining-nums; }
+  .counts dd { margin: 0; font-size: 1.4rem; line-height: 1.25; font-weight: 400; font-variant-numeric: lining-nums; }
   .pair { display: grid; gap: 1.6rem 3rem; }
   .pair > * { min-width: 0; }
   @media (width >= 60rem) { .pair { grid-template-columns: 5fr 7fr; } }
+  #theorem .pair { grid-template-columns: minmax(0, 1fr); max-width: 44rem; }
   .gap { margin-top: 1.8rem; }
   .status { border-left: 3px solid var(--lost); padding-left: 0.9rem; font-size: 0.95rem; }
   .columns { display: grid; gap: 2rem 3rem; }
