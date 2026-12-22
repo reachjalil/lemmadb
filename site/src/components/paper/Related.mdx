@@ -4,13 +4,13 @@ import See from './See.astro';
 
 **Verified storage.** FSCQ is a file system with a proof that its code meets its specification, crashes included
 <Cite id="fscq" />. Perennial brings such proofs to programs that also do several things at once <Cite id="perennial" />, and GoJournal
-is a journal proved with it <Cite id="gojournal" />. VeriBetrKV proves a key-value store by treating the disk as one more machine
-that can answer late or lose what it was sent <Cite id="veribetrkv" />. IronFleet proves distributed systems down to the code that runs
-<Cite id="ironfleet" />. All of these have what LemmaDB lacks, a proof about the code.
+is a journal proved with it <Cite id="gojournal" />. VeriBetrKV proves a key-value store by treating the disk as one more machine,
+which can answer late and, in a crash, lose what it was sent <Cite id="veribetrkv" />. IronFleet proves distributed systems down to their
+code <Cite id="ironfleet" />. {code.covers === 'Nothing yet' && 'All of these have what LemmaDB lacks, a proof about the code.'}
 
 **Verified databases.** Malecha and others wrote a small relational database in Coq, with its algebra, its B+ trees and its query
-optimizations, and proved that the implementation meets the specification <Cite id="malecha" />. LemmaDB asks less of its proofs so far, and
-asks it about other things: transactions, snapshots and recovery.
+optimizations, and proved that the implementation meets the specification <Cite id="malecha" />. LemmaDB's proofs {code.covers === 'Nothing yet' && 'stop at the design so far, and '}are about other
+things: transactions, snapshots and recovery.
 
 **Kernels, compilers and Rust.** seL4 <Cite id="sel4" /> and CompCert <Cite id="compcert" /> showed that it can be done for a kernel and for a
 compiler that people use. Verus checks Rust code against contracts with an automatic solver <Cite id="verus" />. Rattle has the same aim and
@@ -18,10 +18,12 @@ another judge, AnTT, which is a proof checker for cubical type theory <Cite id="
 
 **Databases in Rattle.** Others have begun one too. In December 2026 their authors say this of them, and we haven't checked their proofs.
 rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB, and its whole program is proved memory safe
-<Cite id="rattledb" />. QEDB keeps a table in a B+ tree with a log, and has proofs about its pages and its arithmetic <Cite id="qedb" />.
+<Cite id="rattledb" />. QEDB keeps a table in a B+ tree with a log, and has proofs about its pages, its log records and its arithmetic
+<Cite id="qedb" />.
 RattleSQL reads SQLite's files, and its decoder of row numbers is proved <Cite id="rattlesql" />. JomoDB_rattle is a key-value store whose
-contracts are all proved, and they cover its system calls <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All four have proofs about code, and LemmaDB has none yet. '}What
-LemmaDB has are theorems about whole histories: what a transaction sees while others run, and what is left after a crash.
+contracts are all proved, and they cover its system calls. It also has theorems about recovery and rollback, over a model whose tie
+to the code isn't proved <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All four have proofs about code, and LemmaDB has none yet. '}LemmaDB's
+theorems are about whole histories of calls: what a transaction sees while others run, and what is left after a crash.
 
 **What proofs miss.** Fonseca and others looked for bugs in three verified systems and found 16, most of them where proved parts meet
 unproved ones <Cite id="fonseca" />. That's why so much of this paper is about the edges.
@@ -31,7 +33,7 @@ code. For a storage node of S3 they keep a small model beside the code and compa
 the code with its contracts (<See section="evaluation" />) is close to that, with the model being what the theorems are about.
 
 **Testing.** FoundationDB runs a whole cluster in a simulation that can repeat every failure <Cite id="foundationdb" />. SQLite's tests cover
-every branch of its core, and break its disk and its memory on purpose <Cite id="sqlite" />. Elle, from the Jepsen project, finds broken isolation by
+every branch of its core, and let its disk and its memory fail on purpose <Cite id="sqlite" />. Elle, from the Jepsen project, finds broken isolation by
 looking for circles in what clients have read and written <Cite id="elle" />. For the code as it is today, these are the standards that it has to be measured by.
 
 **Isolation.** Berenson and others described snapshot isolation and write skew <Cite id="berenson" />, and Adya gave isolation

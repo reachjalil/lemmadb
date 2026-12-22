@@ -4,8 +4,11 @@ import { references, result, sections } from '../components/paper/paper';
 import Text from '../components/paper/Text.mdx';
 import Page from '../layouts/Page.astro';
 import { all, code, count } from '../lib/facts';
+import { day, results } from '../lib/results';
 
 const checked = result('theorems');
+// The day when the text was last changed by hand, or that of a newer result that is in it
+const newest = ['2026-12-22', ...results.map((it) => it.date)].sort().at(-1)!;
 const contents = [...sections, { id: 'references', title: 'References' }];
 ---
 <Page
@@ -17,7 +20,7 @@ const contents = [...sections, { id: 'references', title: 'References' }];
     <header>
       <h1>LemmaDB: a small database core with a machine-checked design</h1>
       <p class="byline">
-        The LemmaDB contributors<br />22 December 2026, version 0.1<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
+        The LemmaDB contributors<br />{day(newest)}, version 0.1<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
       </p>
       <div class="abstract">
         <h2>Abstract</h2>

@@ -7,17 +7,17 @@ import Figure from './Figure.astro';
 import { type Counts, link, result } from './paper';
 
 const lines: [name: string, says: (n: Record<string, string>) => string][] = [
-  ['generated', () => 'What cargo compiles is the Rattle source with only the contracts removed'],
+  ['generated', () => 'What cargo compiles is the Rattle source without its contracts, and with one constant written another way'],
   ['host', (n) => `${n.tests} tests of the ${n.crates} parts, with overflow checks on`],
   ['faults', (n) => `${n.caught} of ${n.planted} planted bugs made a test fail`],
   ['agree', (n) => `${n.calls} calls in random histories gave what the checker computed from their contracts`],
   ['agree-parts', (n) => `${n.calls} random calls of the smaller parts did so too`],
-  ['histories', (n) => `All ${n.histories} histories of up to ${n.moves} moves kept the promise of a unique index`],
+  ['histories', (n) => `${n.histories} histories of up to ${n.moves} moves broke no unique index`],
   ['postgres', (n) => `${n.answers} answers were those of PostgreSQL, ${n['after a crash']} of them after a crash`],
   ['postgres-operators', (n) => `${n.queries} random queries gave PostgreSQL’s rows`],
   ['postgres-locks', (n) => `All ${n['pairs of modes']} pairs of lock modes conflict or don’t, as in PostgreSQL`],
   ['tests', (n) => `${n.tests} tests of the Rust around the engine passed`],
-  ['crashes', (n) => `${n.tests} tests passed in which the program is killed or runs out of room`],
+  ['crashes', (n) => `${n.tests} tests passed in which the program is killed, its log is cut, or its disk is full or slow`],
   ['sql-scripts', (n) => `${n.scripts} scripts of SQL showed the same in psql as with PostgreSQL`],
   ['sql-random', (n) => `${n.answers} answers to random SQL were those of PostgreSQL, through ${n.crashes} crashes`],
   ['protocol', (n) => `${n.tests} tests of the protocol passed with PostgreSQL in LemmaDB’s place`],
@@ -43,7 +43,7 @@ const on = all.format(machines.map((it) => it.replace(/^(.*?), (.*)$/, '$1 ($2)'
           <tr>
             <td><span class="box test" role="img" aria-label="Tested"></span></td>
             <td><a href={link(`proofs/results/${it.name}.json`)}>{it.line}</a></td>
-            <td class="number">{it.seconds}</td>
+            <td class="number">{it.seconds.toFixed(1)}</td>
           </tr>
         ))}
       </tbody>

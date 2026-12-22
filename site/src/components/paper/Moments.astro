@@ -8,7 +8,7 @@ const moments = [
   { when: 'The transaction is still running.', disk: 0, heard: 'Its updates are done', left: 'Without it', by: 'durable' },
   { when: 'COMMIT has put the record into the log, in memory.', disk: 0, heard: 'Nothing yet', left: 'Without it', by: 'crash' },
   { when: 'The first part of the record is on the disk.', disk: 0.55, heard: 'Nothing yet', left: 'Without it', by: 'crash' },
-  { when: 'All of it is written. The disk hasn’t confirmed the flush.', disk: 1, heard: 'Nothing yet', left: 'With it if all its bytes got there, and without it if the end is missing', by: 'crash' },
+  { when: 'All of it is written. The disk hasn’t confirmed the flush.', disk: 1, heard: 'Nothing yet', left: 'With it if all its bytes got there, and without it if the end is missing. A hole in the middle is left to the checksum.', by: 'crash' },
   { when: 'The disk has confirmed.', disk: 1, sure: true, heard: 'Nothing yet, and it may never hear', left: 'With it', by: 'crash', disks: true },
   { when: 'The answer has reached the client.', disk: 1, sure: true, heard: 'COMMIT', left: 'With it', by: 'durable', disks: true },
 ];
