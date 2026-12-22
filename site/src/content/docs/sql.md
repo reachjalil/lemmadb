@@ -229,7 +229,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `search_path` | `public`, also with `pg_catalog` or `"$user"` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |
-| `client_encoding` | `UTF8` |
+| `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with |

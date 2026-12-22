@@ -413,22 +413,12 @@ impl Hello {
         for (name, value) in &self.settings {
             match name.as_str() {
                 "database" => {}
-                "client_encoding" => check_encoding(value)?,
                 "options" | "replication" => return Err(Error::unsupported(format!("the startup option \"{name}\""))),
                 _ => sql.configure(name, value)?,
             }
         }
         Ok(sql)
     }
-}
-
-/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
-fn check_encoding(name: &str) -> Result<(), Error> {
-    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-    if ["utf8", "unicode"].contains(&plain.to_ascii_lowercase().as_str()) {
-        return Ok(());
-    }
-    Err(Error::unsupported(format!("client_encoding \"{name}\"")).hint("Use UTF8."))
 }
 
 struct Statement {

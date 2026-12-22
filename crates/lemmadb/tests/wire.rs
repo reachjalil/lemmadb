@@ -316,11 +316,35 @@ fn wrong_startups_are_refused() {
     }
 }
 
+/// `psql` asks for this in a terminal with the locale C, as in a plain container.
 #[test]
-fn lemmadb_takes_only_utf8() {
+fn sql_ascii_is_taken_and_converts_nothing() {
     let mut client = Client::dial(server());
+    client.send(&startup(3 << 16, &["user", "postgres", "client_encoding", "SQL_ASCII"]));
+    let answers = client.answers();
+    assert!(answers.contains(&"S client_encoding SQL_ASCII".to_string()), "{answers:?}");
+    assert_eq!(client.query("SELECT 'é', length('é')")[1], "D é|1");
+    let wrong = "E ERROR 22021 invalid byte sequence for encoding \"UTF8\": 0xff";
+    assert_eq!(client.ask(&[message(b'Q', &[b"SELECT '\xff'\0"])]), [wrong, "Z I"]);
+    let shown = |client: &mut Client, sql: &str| client.query(sql).into_iter().find(|answer| answer.starts_with("D "));
+    assert_eq!(shown(&mut client, "SET client_encoding = 'utf-8'; SHOW client_encoding").unwrap(), "D UTF8");
+    assert_eq!(shown(&mut client, "SET client_encoding = 'UNICODE'; SHOW client_encoding").unwrap(), "D UNICODE");
+    assert_eq!(shown(&mut client, "SET NAMES 'sql-ascii'; SHOW client_encoding").unwrap(), "D SQL_ASCII");
+    assert_eq!(
+        shown(&mut client, "SET NAMES 'utf8'; RESET client_encoding; SHOW client_encoding").unwrap(),
+        "D SQL_ASCII"
+    );
+}
+
+#[test]
+fn lemmadb_takes_no_other_encoding() {
+    let address = server();
+    let mut client = Client::dial(address);
     client.send(&startup(3 << 16, &["user", "postgres", "client_encoding", "LATIN1"]));
     assert_eq!(client.answers(), ["E FATAL 0A000 client_encoding \"LATIN1\" is not supported by LemmaDB yet"]);
+    let mut client = Client::connect(address);
+    let refused = "E ERROR 0A000 client_encoding \"LATIN1\" is not supported by LemmaDB yet";
+    assert_eq!(client.query("SET client_encoding = 'LATIN1'"), [refused, "Z I"]);
 }
 
 #[test]
