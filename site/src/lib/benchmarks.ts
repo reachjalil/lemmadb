@@ -13,6 +13,7 @@ interface Which {
 export interface Speed extends Which {
   work: string;
   clients: number;
+  /** In the middle one of the rounds. The file has the average, which a single slow round can halve. */
   per_second: number;
   per_second_by_round: number[];
   median_us: number;
@@ -49,9 +50,13 @@ export interface Report {
   load: { before: number[] };
 }
 
+export const median = (of: number[]) => [...of].sort((a, b) => a - b)[of.length >> 1];
+
 /** The results, the newest first */
 export const reports = folder('benchmarks/results')
-  .map(({ path, content }): Report => ({ path, ...content }))
+  .map(({ path, content }): Report => ({
+    path, ...content, speed: content.speed?.map((one: Speed) => ({ ...one, per_second: median(one.per_second_by_round) })),
+  }))
   .filter((it) => {
     const known = Array.isArray(it.speed) && Array.isArray(it.once) && it.sizes?.code_lines && it.flush_us?.length;
     const compares = known && it.speed.some((one) => one.database === 'LemmaDB') && it.speed.some((one) => one.database !== 'LemmaDB');
@@ -84,9 +89,9 @@ export const pairs: Pair[] = Object.keys(work).flatMap((kind) => {
 /** Runs of the same thing differ by a few percent, so up to this multiple two databases count as equally fast. */
 export const near = 1.1;
 export const faster = pairs.filter((one) => one.ratio > near);
+/** Where it was faster, but not in each of its rounds than the other one in any */
+export const unsure = faster.filter(({ mine, other }) => Math.min(...mine.per_second_by_round) <= Math.max(...other.per_second_by_round));
 export const slower = pairs.filter((one) => one.ratio < 1 / near);
-
-export const median = (of: number[]) => [...of].sort((a, b) => a - b)[of.length >> 1];
 
 /** One digit after the point below ten, and none above. A run doesn't say more than that. */
 export const digits = (n: number) => (n < 9.95 ? n.toFixed(1) : Math.round(n).toLocaleString('en-US'));

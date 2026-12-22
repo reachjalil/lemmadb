@@ -5,7 +5,7 @@ import Amounts from '../components/charts/Amounts.astro';
 import Spread from '../components/charts/Spread.astro';
 import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
-import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, reports, slower, time, times, work } from '../lib/benchmarks';
+import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
 import { count } from '../lib/facts';
 import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
@@ -98,7 +98,7 @@ const settings = Object.entries(it.settings).flatMap(([system, of]) =>
 const script = 'benchmarks/run.py';
 const title = 'Speed and size, beside PostgreSQL and SQLite';
 const failures = it.speed.filter((one) => one.failures > 0);
-// How far the slowest and the fastest round of the same work lie apart, as a share of the mean
+// How far the slowest and the fastest round of the same work lie apart, as a share of the middle one
 const apart = it.speed.map((one) => (Math.max(...one.per_second_by_round) - Math.min(...one.per_second_by_round)) / one.per_second);
 const percent = (share: number) => `${digits(share * 100)} percent`;
 
@@ -161,6 +161,8 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       <p>
         In {faster.length} of {pairs.length} comparisons LemmaDB did more in a second than the other database, in {slower.length} it did
         less, and in {same} they were within {Math.round((near - 1) * 100)} percent.
+        {unsure.length > 0 && `${unsure.length} of these ${faster.length} ${unsure.length === 1 ? 'isn’t' : 'aren’t'} certain, since the rounds of the two databases overlap: ${
+          unsure.map((one) => `${which(one)} beside ${one.other.database}`).join(', ')}.`}
       </p>
     </div>
     <div class="figure">
@@ -319,8 +321,9 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       </p>
       {it.arguments.rounds > 1 && (
         <p>
-          The rounds of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at
-          most. A smaller difference between two databases says little.
+          Each speed is that of the middle round, so that a single slow one doesn’t change it. The slowest and the fastest round
+          of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at most, so a
+          small difference between two databases says little.
         </p>
       )}
       <ul>

@@ -60,7 +60,7 @@ library before the clock starts, and with `pgbench` as part of its first piece.
 | Field | What it means |
 |---|---|
 | `per_second` | How many pieces all clients did together each second, on average over the rounds |
-| `per_second_by_round` | The same for each round. If these are far apart, the machine was busy with other things. |
+| `per_second_by_round` | The same for each round. If these are far apart, the machine was busy with other things. The web site shows the middle one, since a single slow round changes the average a lot. |
 | `median_us` | Half of the pieces were done within this many microseconds |
 | `p95_us`, `p99_us` | 95 and 99 of 100 were |
 | `count`, `failures` | How many pieces were done, and how many ended with an error |

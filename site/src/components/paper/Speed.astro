@@ -47,7 +47,8 @@ const busy = latest && latest.load.before[0] > latest.machine.cores / 4;
     <Fragment slot="says">
       Measured on {day(latest.started)} on {latest.machine.processor} with {latest.machine.cores} cores, beside
       {Object.entries(latest.versions).filter(([name]) => name === 'PostgreSQL' || name === 'SQLite').map(([name, version]) => `${name} ${version}`).join(' and ')},
-      as <a href={link(latest.path)}>its record</a> says. Moving money is two updates and a commit.
+      as <a href={link(latest.path)}>its record</a> says. Each number is from the middle one of {latest.arguments.rounds} rounds. Moving money is
+      two updates and a commit.
       {busy && ' The machine had other work to do at the same time.'}
       {failed && ' Some pieces ended with an error, and the other page says which.'}
     </Fragment>
