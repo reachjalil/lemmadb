@@ -28,7 +28,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22 |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
-| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 180 planted, 180 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
+| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 181 planted, 181 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22 |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22, **about older sources** |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22, **about older sources** |
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
@@ -152,7 +152,7 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 |---|---|---|
 | **Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.**<br>For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form only, and text sorts by its bytes. | tested | Tests: [tests.rs](../crates/lemmadb/src/sql/types/tests.rs), [postgres.txt](../crates/lemmadb/src/sql/types/postgres.txt) |
 | **SERIALIZABLE is refused, and so are FOR UPDATE, LOCK TABLE and savepoints.**<br>The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
-| **There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.**<br>Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; what a table was made with is what it has until it is dropped. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.**<br>Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; a table keeps the columns that it was made with until it is dropped. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.**<br>Each of them is refused by its name with SQLSTATE 0A000; an inner, cross or LEFT join, GROUP BY, HAVING and DISTINCT are read. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There is no pg_catalog and no information_schema, so tools that read them don't work.**<br>That includes \d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 
@@ -192,8 +192,8 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 python3 proofs/record.py && python3 proofs/table.py
 ```
 
-`record.py` runs every check above and writes `results/`, and `table.py` writes this page from them. The
-checks took 18 minutes on this machine, which had other work to do. They need Rust, Python, the
+`record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
+checks took 15 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 

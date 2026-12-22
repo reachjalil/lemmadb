@@ -604,7 +604,7 @@
       "area": "sql",
       "label": "missing",
       "says": "There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; what a table was made with is what it has until it is dropped.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; a table keeps the columns that it was made with until it is dropped.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

@@ -174,7 +174,7 @@ def page(said, lines, results):
     return "\n".join([
         *text, "", "## Known gaps", "", *(f"- {gap}" for gap in said["gaps"]),
         "", "## Check it all", "", "```sh", "python3 proofs/record.py && python3 proofs/table.py", "```", "",
-        "`record.py` runs every check above and writes `results/`, and `table.py` writes this page from them. The",
+        "`record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The",
         f"checks took {minutes:.0f} minutes on this machine, which had other work to do. They need Rust, Python, the",
         "programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.",
         "`record.py --list` says what there is, and `record.py CHECK` runs one.", "",
