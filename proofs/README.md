@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. | 11 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 40 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 23 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 24 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -40,10 +40,11 @@ The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_r
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `134b9b6`, 2026-12-22 |
 | [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 20 scripts | passed at `7056ef7`, 2026-12-22 |
 | [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 13,634 answers, 2,329 errors, 161 waits, 90 crashes | passed at `a0acf67`, 2026-12-22 |
+| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 1,805 passed, 1,587 unsupported, 419 with another SQLSTATE, 108 with another output | counted at `39cc943`, 2026-12-22 |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | passed at `a0acf67`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. The checks ran on AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
+since then. The checks ran on AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64 and INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
@@ -186,6 +187,7 @@ time in the record of `rattle` can be that of a second run.
 | **A statement that goes beyond one of these four limits is refused, and leaves nothing behind.**<br>They are 64 MiB for what a transaction writes and for a text that an expression makes, ten million rows for what a join or a generate_series gives, and a billion pairs of rows for what a join looks at. The error has PostgreSQL's code for an exceeded limit, and words of our own. Below these limits a statement can still take much memory, and keep the other sessions waiting for as long as it runs. | tested | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs), [sql.rs](../crates/lemmadb/tests/sql.rs) |
 | **A deeply nested expression is answered or refused soon, and doesn't end the server.**<br>For the kinds of nesting in the tests, where more than 199 levels are refused, or more than 401 of parentheses alone, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting. | tested | Tests: [deep.rs](../crates/lemmadb/tests/deep.rs), [parse.rs](../crates/lemmadb/tests/parse.rs), [wire.rs](../crates/lemmadb/tests/wire.rs) |
 | **In every test, the SQL that LemmaDB has gave PostgreSQL 18's answers, down to the words of its errors.**<br>For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. If several rows of a random statement could fail, the error of any of them was right. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose. | tested | Tests: [sql-scripts](results/sql-scripts.json), [sql-random](results/sql-random.json), [differences.sql](../tests/differences.sql) |
+| **On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's whole answer, and each miss is written down.**<br>The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, one missing feature after which nearly a whole file fails, or a real difference. The count says nothing about crashes, about sessions side by side or about speed. | tested | Tests: [corpus](results/corpus.json) |
 
 ## Storage
 
@@ -232,9 +234,10 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-two, and `table.py` writes this page from the results. All checks above took 22 minutes in total. They need
-Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64 Linux with AVX2
-and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands.
+two and `corpus`, and `table.py` writes this page from the results. All checks above took 22 minutes in
+total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64
+Linux with AVX2 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands. `corpus`
+fetches a script that isn't ours and runs it, so it runs only if you name it.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
 

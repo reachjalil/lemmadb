@@ -27,7 +27,7 @@ class Evidence(unittest.TestCase):
         self.assertIn("sources failed: test", table.problems([], self.results))
 
     def test_python_version_before_running_checks(self):
-        for name in ("faults", "protocol", "sql-scripts", "sql-random"):
+        for name in ("faults", "protocol", "sql-scripts", "sql-random", "corpus"):
             with self.subTest(name=name):
                 self.assertTrue(record.needs_newer_python(name, (3, 9)))
                 self.assertFalse(record.needs_newer_python(name, (3, 10)))

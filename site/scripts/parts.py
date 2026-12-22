@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Draw docs/parts.svg for the README, counted from the source. --check says if it is out of date."""
+"""Draw docs/parts.svg for the README, counted from the source. --check says if it is out of date.
+
+It also compares the other numbers in the README with what they come from.
+"""
 import json
 import sys
 from pathlib import Path
@@ -39,7 +42,8 @@ out.append(f'<line x1="0" x2="860" y1="{y - 18}" y2="{y - 18}"/><text class="b" 
            f'<text class="b n" x="860" y="{y + 8}">{bugs}</text></svg>\n')
 made, target = "\n".join(out), ROOT / "docs/parts.svg"
 readme = (ROOT / "README.md").read_text()
-for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of statements and proofs"):
+passed = json.loads((ROOT / "proofs/results/corpus.json").read_text())["counts"]["passed"]
+for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of statements and proofs", f"LemmaDB to {passed:,} by ours"):
     if number not in readme:
         sys.exit(f"README.md should say: {number}")
 if "--check" in sys.argv:

@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Ask LemmaDB 3,919 SQL statements that somebody else chose, and write down each one that it missed.
+
+usage: corpus.py [NAME ...] [--program PATH]
+       corpus.py [--out FILE] [--compare OLD] [--program PATH]
+
+The authors of rattleDB, another database in Rattle, keep these statements with the answers of PostgreSQL 17.11, and a
+script that compares a server with them (https://github.com/Dampish0/rattledb, Apache-2.0). This fetches both as they
+were at one commit, checks each file against corpus.sums, and lets their script ask a LemmaDB of its own. So it needs
+the network, and it runs a program that isn't ours. Nothing of theirs is kept here, except the first words of each
+statement that was missed.
+
+A statement passes if all of the answer is the same: the names and types of the columns, the rows, the notices, the
+tag, and of an error its text and its place too. What LemmaDB refuses is a miss, and so is what it does otherwise on
+purpose.
+
+NAME is one of their files, such as float8. It shows each miss there with both answers. Without a name all files are
+asked, and the counts are shown.
+--out writes the result to a file. record.py keeps the last one as proofs/results/corpus.json.
+--compare fails if a statement that passed in OLD no longer does. The statements of a file share one session and its
+tables, so one can have passed only because an earlier one was refused. corpus.lost names those that may be lost.
+
+The exit status is 75 if the statements couldn't be fetched, which says nothing about LemmaDB.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import textwrap
+import time
+import urllib.request
+from collections import Counter
+from http.client import HTTPException
+from pathlib import Path
+
+from servers import LemmaDB, lemmadb_program
+
+HERE = Path(__file__).resolve().parent
+COMMIT = "29d4534f16ab879559067fb2c8a058ff01ed16e8"
+ARCHIVE = f"https://codeload.github.com/Dampish0/rattledb/tar.gz/{COMMIT}"
+STATEMENTS = 3919
+# Their script's word for each outcome, and what it means. `fail` has the same SQLSTATE, or no error on both sides. It
+# is also a lost connection, and a statement that took longer than five seconds.
+KINDS = {"pass": "passed", "unsupported": "unsupported", "error": "with another SQLSTATE", "fail": "with another output"}
+
+
+def download():
+    """Everything in their repository at that commit, as one archive"""
+    for pause in (5, 20, 60, None):
+        try:
+            with urllib.request.urlopen(ARCHIVE, timeout=60) as answer:
+                return answer.read()
+        except (OSError, HTTPException) as error:
+            if pause is None:
+                print(f"Nothing was asked, since {ARCHIVE} can't be fetched: {error}")
+                sys.exit(75)
+            time.sleep(pause)
+
+
+def unpack(archive, sums, folder):
+    """Puts the files that corpus.sums names into the folder, if each of them is still the same."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as files:
+        # In the archive, all of them are in one folder.
+        members = {it.name.partition("/")[2]: it for it in files if it.isfile()}
+        for line in sums.splitlines():
+            wanted, name = line.split()
+            data = files.extractfile(members[name]).read() if name in members else b""
+            if hashlib.sha256(data).hexdigest() != wanted:
+                sys.exit(f"{name} isn't the file that corpus.sums names, so it isn't used")
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+
+
+def ask(folder, port, names):
+    """What their script says of each statement. Its exit status only says whether any was missed."""
+    log = folder / "log"
+    words = [sys.executable, "-B", folder / "tests/regress/run.py", "--check", "--server", f"127.0.0.1:{port}"]
+    # It has no use for whatever else is in our environment.
+    done = subprocess.run([*words, "--jsonl", log, *names], cwd=folder, env={"PATH": os.environ["PATH"]},
+                          capture_output=True, text=True)
+    rows = [json.loads(line) for line in open(log)] if log.exists() else []
+    if not rows or not names and len(rows) != STATEMENTS:
+        sys.exit(f"their script ended after {len(rows)} statements:\n{(done.stdout + done.stderr)[-2000:]}")
+    return rows
+
+
+def ranges(places):
+    """[1, 2, 3, 7] as the text 1-3 7"""
+    parts = []
+    for number in places:
+        if parts and parts[-1][1] == number - 1:
+            parts[-1][1] = number
+        else:
+            parts.append([number, number])
+    return " ".join(f"{first}-{last}" if first < last else str(first) for first, last in parts)
+
+
+def numbers(text):
+    """The other way round"""
+    pairs = [part.partition("-") for part in text.split()]
+    return [number for first, _, last in pairs for number in range(int(first), int(last or first) + 1)]
+
+
+def in_short(row):
+    """A miss in one line"""
+    ours = "none" if row["actual"].startswith("connection failure") else row["sqlstate"] or "ok"
+    words = " ".join(row["sql"].split())
+    words = words if len(words) <= 60 else words[:59] + "…"
+    return f"{row['statement']} {row['line']} {ours} {row['expected_state'] or 'ok'} {words}"
+
+
+def counts(rows):
+    count = Counter(KINDS[row["status"]] for row in rows)
+    return {"statements": len(rows), **{kind: count[kind] for kind in KINDS.values()}}
+
+
+def summed_up(rows):
+    """How many statements came out how, and of each file which passed and which didn't"""
+    files = {}
+    for row in rows:
+        files.setdefault(row["file"].removesuffix(".sql"), []).append(row)
+    return {
+        "counts": counts(rows),
+        "corpus": {
+            "commit": f"https://github.com/Dampish0/rattledb/tree/{COMMIT}/tests/regress/sql",
+            "missed": "the statement's number and line, LemmaDB's SQLSTATE, PostgreSQL's, and the first words. "
+                      "ok is no error, and none is no answer",
+        },
+        "files": {name: {**counts(them), "which passed": ranges(it["statement"] for it in them if it["status"] == "pass"),
+                         "missed": [in_short(it) for it in them if it["status"] != "pass"]}
+                  for name, them in files.items()},
+    }
+
+
+def table(result):
+    """The counts as Markdown, which GitHub shows in the summary of a job"""
+    kinds, areas = list(result["counts"]), {}
+    for name, file in result["files"].items():
+        areas.setdefault(name.split("/")[0], Counter()).update({kind: file[kind] for kind in kinds})
+    lines = [["", *kinds], ["---", *["--:"] * len(kinds)]]
+    lines += [[name, *(f"{it[kind]:,}" for kind in kinds)] for name, it in [*areas.items(), ("**all**", result["counts"])]]
+    return "\n".join(f"| {' | '.join(line)} |" for line in lines)
+
+
+def lost(old, new):
+    """The statements that passed and no longer do, such as `types/int4 31`, each with what is said of it now"""
+    found = {}
+    for name, file in old["files"].items():
+        missed = {int(line.split()[0]): line for line in new["files"][name]["missed"]}
+        found |= {f"{name} {it}": f"{name} {missed[it]}" for it in numbers(file["which passed"]) if it in missed}
+    return found
+
+
+def compare(old, new, accepted):
+    """Says what has changed, and gives how many statements were lost that corpus.lost doesn't name."""
+    reasons = {" ".join(line.split()[:2]): line for line in accepted.splitlines() if not line.startswith("#")}
+    gone = lost(old, new)
+    print(f"\n{len(lost(new, old))} statements pass that didn't in the record, and {len(gone)} no longer do.\n")
+    for place, now in gone.items():
+        print(f"- {reasons.get(place) or f'LOST: {now}'}")
+    return len(gone.keys() - reasons.keys())
+
+
+def show(row, folder):
+    """A miss with both answers. Their script only gives the beginning of PostgreSQL's."""
+    recorded = (folder / "tests/regress/sql" / row["file"]).with_suffix(".out").read_text(encoding="utf8")
+    block = recorded.partition(f"=== #{row['statement']} (line {row['line']})\n")[2].partition("\n=== #")[0]
+    answers = {"PostgreSQL 17.11": block.partition("\n--\n")[2].rstrip(), "LemmaDB": "\n".join(row["differences"])}
+    print(f"\n{row['file']}:{row['line']}\n{row['sql']}")
+    for name, answer in answers.items():
+        print(f"  {name}\n{textwrap.indent(answer, '    ')}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*", metavar="NAME")
+    parser.add_argument("--program", help="the lemmadb program, which is built if this is left out")
+    parser.add_argument("--out", type=Path, metavar="FILE")
+    parser.add_argument("--compare", type=Path, metavar="OLD")
+    args = parser.parse_args()
+    if args.names and (args.out or args.compare):
+        parser.error("--out and --compare are about all files")
+    with tempfile.TemporaryDirectory(prefix="lemmadb-corpus.") as folder:
+        unpack(download(), (HERE / "corpus.sums").read_text(), Path(folder))
+        with LemmaDB(lemmadb_program(args.program)) as server:
+            rows = ask(Path(folder), server.port, args.names)
+        for row in rows if args.names else []:
+            if row["status"] != "pass":
+                show(row, Path(folder))
+    result = summed_up(rows)
+    print(f"\n{table(result)}")
+    if args.out:
+        args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    if args.compare:
+        wrong = compare(json.loads(args.compare.read_text()), result, (HERE / "corpus.lost").read_text())
+        if wrong:
+            sys.exit(f"{wrong} statements that passed no longer do. Repair that, or say in tests/corpus.lost why it is right.")
+
+
+if __name__ == "__main__":
+    main()

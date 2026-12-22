@@ -888,6 +888,15 @@
       "tests": ["sql-scripts", "sql-random", "tests/differences.sql"]
     },
     {
+      "id": "sql-corpus",
+      "area": "sql",
+      "label": "tested",
+      "says": "On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's whole answer, and each miss is written down.",
+      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, one missing feature after which nearly a whole file fails, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
+      "theorems": [],
+      "tests": ["corpus"]
+    },
+    {
       "id": "sql-sessions",
       "area": "waiting",
       "label": "tested",

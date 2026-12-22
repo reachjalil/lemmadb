@@ -62,6 +62,10 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused by name.
 It is not a drop-in replacement for PostgreSQL.
 
+How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
+3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
+their count, and LemmaDB to 1,805 by ours. [Here is each one that it misses](proofs/results/corpus.json).
+
 ## New to databases, proofs or Rattle?
 
 You don't need to be technical. Paste this into Claude, or whichever assistant you use:

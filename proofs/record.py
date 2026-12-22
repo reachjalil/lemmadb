@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the checks that this project quotes, and keep what each of them said.
 
-usage: record.py [CHECK...] [--out FOLDER]      all checks but those of the Rattle compiler by default
+usage: record.py [CHECK...] [--out FOLDER]      all checks but `rattle`, `rattle-faults` and `corpus` by default
        record.py --list
 
 Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, the commit, date,
@@ -14,6 +14,8 @@ of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all
 `rattle` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
 engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
 and it keeps the verdict on each crate.
+
+`corpus` fetches SQL statements that somebody else chose, and runs their script. It keeps each miss.
 """
 import argparse
 import hashlib
@@ -32,6 +34,10 @@ from typing import Callable, NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "proofs/results"
+# Two need the Rattle compiler, and one runs a program that isn't ours. So they run only if they are named.
+ON_REQUEST = ("rattle", "rattle-faults", "corpus")
+# What a check says if nothing went wrong. One that only counts has nothing to pass.
+FINE = ("passed", "counted")
 CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core"
 # The checker's own arithmetic. No proof covers it, so nothing else may be added without a word.
 NATIVE = {"nat", "char", "string"}
@@ -199,6 +205,14 @@ def random_sql(out, _):
     }
 
 
+def corpus(_, tmp):
+    return json.loads((tmp / "corpus.json").read_text())["counts"]
+
+
+def misses(_, tmp):
+    return {**json.loads((tmp / "corpus.json").read_text()), "outcome": "counted"}
+
+
 CHECKS = {
     "rattle": Check(
         "Does the Rattle compiler accept the engine's code against its contracts?",
@@ -271,6 +285,10 @@ CHECKS = {
         "Do random statements get PostgreSQL's answers, with crashes and with several sessions at once?",
         ["python3 tests/random_sql.py --seed 1 --rounds 400 --seconds 3600"], random_sql,
         [*PROGRAM, *SERVERS, "tests/answers.py", "tests/random_*.py"], ("rustc", "postgresql", "python")),
+    "corpus": Check(
+        "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
+        ["python3 tests/corpus.py --out {tmp}/corpus.json"], corpus,
+        [*PROGRAM, *SERVERS, "tests/corpus.py", "tests/corpus.sums"], ("rustc", "python"), misses),
     "protocol": Check(
         "Does PostgreSQL pass the tests of LemmaDB's protocol too?",
         ["python3 tests/with_postgres.py cargo test --package lemmadb --test wire -- --skip lemmadb"], tests,
@@ -384,7 +402,7 @@ def run(name, check, env):
 
 def needs_newer_python(name, version_info):
     """The fault tally uses Counter.total() and the SQL client uses union types."""
-    return version_info < (3, 10) and name in ("faults", "protocol", "sql-scripts", "sql-random")
+    return version_info < (3, 10) and name in ("faults", "protocol", "sql-scripts", "sql-random", "corpus")
 
 
 def main():
@@ -401,7 +419,7 @@ def main():
         parser.error(f"no such check: {', '.join(sorted(unknown))}")
     env, failed = programs(), False
     options.out.mkdir(parents=True, exist_ok=True)
-    for name in options.checks or [it for it in CHECKS if not it.startswith("rattle")]:
+    for name in options.checks or [it for it in CHECKS if it not in ON_REQUEST]:
         if needs_newer_python(name, sys.version_info):
             print(f"{name}: not run, needs Python 3.10 or later")
             failed = True
@@ -414,7 +432,7 @@ def main():
             continue
         (options.out / f"{name}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
         print(f"{name}: {result['outcome']} in {result['seconds']} s, {result['counts']}", flush=True)
-        failed |= result["outcome"] != "passed"
+        failed |= result["outcome"] not in FINE
     raise SystemExit(failed)
 
 

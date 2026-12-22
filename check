@@ -87,6 +87,7 @@ quick() {
   step "documentation" documentation
   step "counts in the README" python3 site/scripts/parts.py --check
   step "result validation" python3 -m unittest discover -s proofs
+  step "comparison of results" python3 -m unittest discover -s tests
   step "claims" claims
 }
 
