@@ -52,13 +52,12 @@ struct Ready {
 
 impl Session for Ready {
     fn insert(&mut self, account: i64) -> Result<(), Problem> {
-        self.connection.execute(&self.insert, &[Value::Int(account)])?;
-        Ok(self.connection.sync()?)
+        self.connection.execute_and_sync(&self.insert, &[Value::Int(account)])?;
+        Ok(())
     }
 
     fn read(&mut self, id: i64) -> Result<i64, Problem> {
-        let answer = self.connection.execute(&self.read, &[Value::Int(id)])?;
-        self.connection.sync()?;
+        let answer = self.connection.execute_and_sync(&self.read, &[Value::Int(id)])?;
         number(&answer.rows[0][1])
     }
 
@@ -79,8 +78,7 @@ impl Session for Ready {
     }
 
     fn first_ten(&mut self) -> Result<usize, Problem> {
-        let answer = self.connection.execute(&self.first_ten, &[])?;
-        self.connection.sync()?;
+        let answer = self.connection.execute_and_sync(&self.first_ten, &[])?;
         Ok(answer.rows.len())
     }
 }

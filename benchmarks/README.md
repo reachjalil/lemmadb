@@ -91,6 +91,9 @@ money came or went, there is no result.
   since its last checkpoint.
 - **One statement at a time.** Sessions share one engine, and a statement has it alone while it runs. So more
   clients don't read more, and one long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
+- **A statement waits for the commits of others that are still on their way to the disk**, since it may have seen
+  them. PostgreSQL shows a commit to others only once it is there. So with 16 clients both updates of a transfer
+  can wait for a flush, and then its `COMMIT` waits for another.
 - **Its log grows with each commit**, and the file system has to write down the new length too. PostgreSQL writes
   into files that it made beforehand.
 
