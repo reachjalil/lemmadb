@@ -86,3 +86,11 @@ DROP TABLE late, saucer;
 SELECT count(*) FROM late;
 DROP TABLE IF EXISTS late, saucer;
 SELECT count(*) FROM late;
+
+-- A name that needs quotes has them in the detail of an error too, where a list of columns has to be clear.
+CREATE TABLE "Order" ("No." int PRIMARY KEY, "select" int, name text, UNIQUE ("select", name));
+INSERT INTO "Order" VALUES (1, 1, 'a');
+INSERT INTO "Order" VALUES (1, 2, 'a');
+INSERT INTO "Order" VALUES (2, 1, 'a');
+INSERT INTO "Order" VALUES (NULL, 1, 'b');
+SELECT * FROM "Order";

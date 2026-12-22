@@ -181,3 +181,21 @@ SELECT count(*) FROM late;
 ERROR:  42P01: relation "late" does not exist
 LINE 1: SELECT count(*) FROM late;
                              ^
+-- A name that needs quotes has them in the detail of an error too, where a list of columns has to be clear.
+CREATE TABLE "Order" ("No." int PRIMARY KEY, "select" int, name text, UNIQUE ("select", name));
+INSERT INTO "Order" VALUES (1, 1, 'a');
+INSERT INTO "Order" VALUES (1, 2, 'a');
+ERROR:  23505: duplicate key value violates unique constraint "Order_pkey"
+DETAIL:  Key ("No.")=(1) already exists.
+INSERT INTO "Order" VALUES (2, 1, 'a');
+ERROR:  23505: duplicate key value violates unique constraint "Order_select_name_key"
+DETAIL:  Key ("select", name)=(1, a) already exists.
+INSERT INTO "Order" VALUES (NULL, 1, 'b');
+ERROR:  23502: null value in column "No." of relation "Order" violates not-null constraint
+DETAIL:  Failing row contains (null, 1, b).
+SELECT * FROM "Order";
+ No. | select | name 
+-----+--------+------
+   1 |      1 | a
+(1 row)
+

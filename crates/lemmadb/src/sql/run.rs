@@ -151,7 +151,7 @@ fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: O
 
 /// `(a, b)=(1, x)`, for the detail of an error about a key
 pub fn key_text(table: &Table, columns: &[usize], row: &[Value]) -> String {
-    let names: Vec<&str> = columns.iter().map(|column| &table.columns[*column].name.text[..]).collect();
+    let names: Vec<String> = columns.iter().map(|column| table.columns[*column].name.to_string()).collect();
     let show = |column: &usize| table.columns[*column].kind.print(&row[*column]).unwrap_or("null".into());
     let values: Vec<String> = columns.iter().map(show).collect();
     format!("({})=({})", names.join(", "), values.join(", "))
