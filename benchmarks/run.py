@@ -345,13 +345,14 @@ def main():
     parser.add_argument("--bin", help="the folder of PostgreSQL's programs")
     args = parser.parse_args()
     now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    # Before anything is built, since that isn't other work.
+    before = os.getloadavg()
     program, library = lemmadb_program(args.program), build_library()
     databases = [
         Served(lambda: LemmaDB(program), args), Served(lambda: Postgres(args.bin, quick=False, **DURABLE), args),
         Linked("LemmaDB", library / "with-lemmadb", args), Linked("SQLite", library / "with-sqlite", args),
     ]
     databases = [one for one in databases if not args.only or one.name in args.only]
-    before = os.getloadavg()
     if before[0] > os.cpu_count() / 4:
         print("This machine is busy with other work, so these results are only a rehearsal.", file=sys.stderr)
     report = {

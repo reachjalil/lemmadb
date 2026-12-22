@@ -111,6 +111,8 @@ const program = [
 const { machine, versions } = it;
 const memoryOf = `${Math.round(machine.memory_bytes / 2 ** 30)} GiB`;
 const busy = it.load.before[0] > machine.cores / 4;
+// The kernels of these data centers have their names in them.
+const rented = /github|azure|aws|gcp/i.test(`${machine.name} ${machine.system}`);
 const settings = Object.entries(it.settings).flatMap(([system, of]) =>
   typeof of === 'string' ? [] : [[system, Object.entries(of).filter(([name]) => !name.includes(' ')).map(([name, value]) => `${name} = ${value}`)] as const]);
 const script = 'benchmarks/run.py';
@@ -148,6 +150,7 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       <p>
         Measured on {day(it.started)} on one machine: {machine.processor}, {machine.cores} cores, {memoryOf} of memory,
         {machine.system.startsWith('macOS') ? `macOS ${machine.system.split('-')[1]}` : 'Linux'}. The clients were on it too.
+        {rented && 'It was a virtual machine in a data center, which shares its hardware with others, so a small difference says little.'}
         <a href={web(script)}>One script</a> measured everything, and <a href={web(it.path)}>one file</a> has all the numbers.
         What was run, and with which settings, is <a href="#how">further down</a>.
       </p>

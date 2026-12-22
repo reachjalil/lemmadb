@@ -38,7 +38,7 @@ export interface Report {
   commit: string;
   has_changes: boolean;
   arguments: { rounds: number; seconds: number; rows: number };
-  machine: { system: string; processor: string; cores: number; memory_bytes: number };
+  machine: { name: string; system: string; processor: string; cores: number; memory_bytes: number };
   versions: Record<string, string>;
   settings: Record<string, string | Record<string, string>>;
   /** Microseconds for each of some flushes with no database at all */
