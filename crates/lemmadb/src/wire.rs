@@ -42,19 +42,19 @@ const CANCEL: u32 = 80_877_102;
 const TLS: u32 = 80_877_103;
 const GSSAPI: u32 = 80_877_104;
 
-/// What drivers want to know about a server before their first query. The user's name is added to it.
-const SETTINGS: [(&str, &str); 11] = [
-    ("server_version", concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")")),
-    ("server_encoding", "UTF8"),
-    ("client_encoding", "UTF8"),
-    ("DateStyle", "ISO, MDY"),
-    ("IntervalStyle", "postgres"),
-    ("TimeZone", "UTC"),
-    ("integer_datetimes", "on"),
-    ("standard_conforming_strings", "on"),
-    ("is_superuser", "off"),
-    ("in_hot_standby", "off"),
-    ("default_transaction_read_only", "off"),
+/// The settings that drivers want to know before their first query. The user's name is added to them.
+const REPORTED: [&str; 11] = [
+    "server_version",
+    "server_encoding",
+    "client_encoding",
+    "DateStyle",
+    "IntervalStyle",
+    "TimeZone",
+    "integer_datetimes",
+    "standard_conforming_strings",
+    "is_superuser",
+    "in_hot_standby",
+    "default_transaction_read_only",
 ];
 
 /// Serves each connection on a thread of its own, until the listener fails.
@@ -217,10 +217,10 @@ impl Client {
         if full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        let sql = hello.connect(db)?;
+        let mut sql = hello.connect(db)?;
         self.input.get_mut().deadline = None;
         self.input.get_ref().stream.set_read_timeout(None)?;
-        self.welcome(&hello, number);
+        self.welcome(&hello, &mut sql, number)?;
         Ok(Some(sql))
     }
 
@@ -251,7 +251,12 @@ impl Client {
         }
     }
 
-    fn welcome(&mut self, hello: &Hello, number: u32) {
+    fn welcome(&mut self, hello: &Hello, sql: &mut Connection, number: u32) -> Result<(), Error> {
+        let mut settings = vec![("session_authorization", hello.user.clone())];
+        for name in REPORTED {
+            let answers = sql.run(&format!("SHOW {name}"))?;
+            settings.push((name, answers[0].text(0, 0).unwrap_or_default()));
+        }
         let out = &mut self.out;
         if hello.version > NEWEST || !hello.unknown.is_empty() {
             // NegotiateProtocolVersion
@@ -263,7 +268,7 @@ impl Client {
         }
         // AuthenticationOk
         message(out, b'R', |out| put_int32(out, 0));
-        for (name, value) in SETTINGS.into_iter().chain([("session_authorization", hello.user.as_str())]) {
+        for (name, value) in &settings {
             message(out, b'S', |out| {
                 put_string(out, name);
                 put_string(out, value);
@@ -274,6 +279,7 @@ impl Client {
             put_int32(out, number as i32);
             put_int32(out, 0);
         });
+        Ok(())
     }
 
     /// Adds one row, and sends what is ready once that is enough.

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, and `!` is none: it
 /// can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 23] = [
+const SETTINGS: [(&str, &str, &str); 24] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("client_encoding", "UTF8", "utf-8=UTF8|unicode=UTF8"),
@@ -21,6 +21,7 @@ const SETTINGS: [(&str, &str, &str); 23] = [
     ("default_transaction_read_only", "off", "false=off"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", ""),
+    ("in_hot_standby", "off", "!"),
     ("integer_datetimes", "on", "!"),
     ("IntervalStyle", "postgres", ""),
     ("is_superuser", "off", "!"),

@@ -241,6 +241,22 @@ fn a_client_is_welcomed() {
 }
 
 #[test]
+fn a_client_can_bring_its_settings() {
+    let mut client = Client::dial(server());
+    let settings = ["datestyle", "iso, dmy", "TimeZone", "GMT", "application_name", "it's \"me\""];
+    client.send(&startup(3 << 16, &[&["user", "postgres"], &settings[..]].concat()));
+    let answers = client.answers();
+    assert!(answers.contains(&"S DateStyle ISO, DMY".to_string()), "{answers:?}");
+    assert!(answers.contains(&"S TimeZone GMT".to_string()), "{answers:?}");
+    assert_eq!(client.query("SHOW application_name")[1], "D it's \"me\"");
+    // It goes back to what the client brought.
+    assert_eq!(
+        client.query("SET application_name = 'x'; RESET application_name; SHOW application_name")[3],
+        "D it's \"me\""
+    );
+}
+
+#[test]
 fn lemmadb_declines_encryption() {
     let mut client = Client::dial(server());
     for request in [80_877_103u32, 80_877_104] {
