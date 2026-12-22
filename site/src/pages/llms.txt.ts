@@ -6,14 +6,17 @@ const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
 export const GET = () =>
   new Response(`# LemmaDB
 
-> A small PostgreSQL-style database engine written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. Version 0.1 is being built now, and the source opens with it.
+> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. Version 0.1 is being built now, and the source opens with it.
 
 - Source language: Rattle (github.com/anthropics/rattle). A script takes the contracts out and writes plain Rust, so that the engine also builds with cargo on machines that Rattle doesn't support.
 - Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of statements and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
 - Proved code: ${code.covers}. ${code.short}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.
-- Not there yet: SQL text, storage on disk and the PostgreSQL protocol. They are being built, in plain Rust around the engine.
+- PostgreSQL compatibility: it speaks PostgreSQL's protocol, and psql connects. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
+- Works: CREATE TABLE, CREATE INDEX, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT. Types: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz.
+- Not supported yet, and refused by name: ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS.
+- Commits are saved to disk. All rows also have to fit in memory. SQL, storage and the protocol are plain Rust around the engine: tested, and not covered by the theorems.
 - What a visitor can do today: stop the engine's log at any byte in Figure 1 on https://lemmadb.com and watch the real engine recover in the browser.
 - License: Apache-2.0. An independent project, not affiliated with PostgreSQL or Anthropic. Contact: hello@lemmadb.com
 

@@ -1,6 +1,7 @@
 # LemmaDB □
 
-**A PostgreSQL-style database engine written in [Rattle](https://github.com/anthropics/rattle), with its design checked by machine.**
+**A small PostgreSQL-compatible database with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
+It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-compatible-as-far-as-it-goes).**
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
@@ -20,9 +21,28 @@ middle of another, and recovers. It needs Rust 1.85 and Python 3, or only Docker
 This is the engine itself, cut off at one point of its log after another. You can
 [drag it yourself](https://lemmadb.com), in your browser.
 
-> **Research preview.** Data stays in memory for now. Don't keep anything in it that you can't lose.
+> **Research preview.** Commits are saved to disk, but don't keep anything in it that you can't lose.
 > The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
 > accepted the code itself, which hasn't happened yet.
+
+## PostgreSQL-compatible, as far as it goes
+
+Start the server, and connect with the `psql` that you already have:
+
+```sh
+cargo run --release -p lemmadb -- serve my-data
+psql -h 127.0.0.1 -p 5432 -U postgres
+```
+
+| | |
+|---|---|
+| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, `GROUP BY`, `HAVING`, `RETURNING` and `ON CONFLICT` |
+| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `double precision`, `text`, `varchar`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
+| **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
+| **Not yet** | `ALTER TABLE`, foreign keys, subqueries, `WITH`, `UNION`, window functions, `numeric`, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
+
+Error codes and messages follow PostgreSQL 18, and what isn't supported is refused by name.
+It is not a drop-in replacement for PostgreSQL.
 
 ## New to databases, proofs or Rattle?
 
@@ -121,7 +141,7 @@ flowchart LR
 
 ## What comes next
 
-1. Disk storage, a small SQL and `psql`, so that you can use it like a database.
+1. More of PostgreSQL's SQL, and version 0.1.
 2. The Rattle compiler's verdict on each part, smallest first, with its log published here.
 3. Benchmarks against PostgreSQL and SQLite at the same durability, including the ones we lose.
 
