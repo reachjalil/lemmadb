@@ -851,3 +851,27 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, place
         out.push(0);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_that_says_nothing_has_to_go() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        // One byte at a time wins no time.
+        let slow = thread::spawn(move || {
+            while client.write_all(&[0]).is_ok() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let error = talk(&Database::memory(), stream, 1, false, Duration::from_millis(100)).unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::InvalidData),
+            "{error}"
+        );
+        slow.join().unwrap();
+    }
+}

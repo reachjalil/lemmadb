@@ -1,0 +1,798 @@
+//! Speaks PostgreSQL's protocol through a socket, as drivers do and as nobody should.
+//!
+//! What the server answers is compared as short lines of text, such as `D 1|one` for a row. With
+//! `POSTGRES=127.0.0.1:5432` the same tests ask a new PostgreSQL 18 without passwords, which is how
+//! to check that they expect the right thing: `POSTGRES=.. cargo test --test wire -- --skip lemmadb`.
+
+use lemmadb::Database;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use std::{env, panic, thread};
+
+const INT4: u32 = 23;
+const TEXT: u32 = 25;
+
+/// A server for a new database in memory
+fn server() -> SocketAddr {
+    if let Ok(address) = env::var("POSTGRES") {
+        return address.parse().unwrap();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || lemmadb::wire::serve(&Database::memory(), listener));
+    address
+}
+
+struct Client(TcpStream);
+
+impl Client {
+    /// A connection on which nothing was said yet
+    fn dial(address: SocketAddr) -> Client {
+        let stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        Client(stream)
+    }
+
+    fn connect(address: SocketAddr) -> Client {
+        let mut client = Client::dial(address);
+        client.send(&startup(3 << 16, &["user", "postgres"]));
+        client.answers();
+        client
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        self.0.write_all(bytes).unwrap();
+    }
+
+    fn message(&mut self) -> Option<(u8, Vec<u8>)> {
+        let mut head = [0; 5];
+        self.0.read_exact(&mut head).ok()?;
+        let size = u32::from_be_bytes(head[1..].try_into().unwrap());
+        let mut body = vec![0; size as usize - 4];
+        self.0.read_exact(&mut body).ok()?;
+        Some((head[0], body))
+    }
+
+    /// All answers up to ReadyForQuery, or to the end of the connection
+    fn answers(&mut self) -> Vec<String> {
+        let mut answers = Vec::new();
+        while let Some((kind, body)) = self.message() {
+            answers.push(show(kind, &body));
+            if kind == b'Z' {
+                break;
+            }
+        }
+        answers
+    }
+
+    fn ask(&mut self, messages: &[Vec<u8>]) -> Vec<String> {
+        self.send(&messages.concat());
+        self.answers()
+    }
+
+    fn query(&mut self, sql: &str) -> Vec<String> {
+        self.ask(&[query(sql)])
+    }
+}
+
+/// One answer as a line. Rows show text, and bytes that aren't text as numbers.
+fn show(kind: u8, body: &[u8]) -> String {
+    let mut body = Reader(body);
+    let name = kind as char;
+    let words: Vec<String> = match kind {
+        b'T' => (0..body.int16()).map(|_| body.column()).collect(),
+        b't' => (0..body.int16()).map(|_| body.int32().to_string()).collect(),
+        b'D' => return format!("D {}", (0..body.int16()).map(|_| body.value()).collect::<Vec<_>>().join("|")),
+        b'E' | b'N' => {
+            let fields = body.fields();
+            let field = |letter| fields.iter().find(|field| field.starts_with(letter)).map_or("", |field| &field[1..]);
+            let place = if field('P').is_empty() { String::new() } else { format!("@{}", field('P')) };
+            let words = [field('S'), field('C'), field('M'), &place];
+            words.iter().filter(|word| !word.is_empty()).map(|word| word.to_string()).collect()
+        }
+        b'v' => {
+            let version = body.int32();
+            let options = (0..body.int32()).map(|_| body.string());
+            [format!("{}.{}", version >> 16, version & 0xffff)].into_iter().chain(options).collect()
+        }
+        b'S' => vec![body.string(), body.string()],
+        b'C' => vec![body.string()],
+        b'Z' => vec![(body.0[0] as char).to_string()],
+        _ => vec![],
+    };
+    format!("{name} {}", words.join(" ")).trim_end().to_string()
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, count: usize) -> &[u8] {
+        let (front, rest) = self.0.split_at(count);
+        self.0 = rest;
+        front
+    }
+    fn int16(&mut self) -> i16 {
+        i16::from_be_bytes(self.take(2).try_into().unwrap())
+    }
+    fn int32(&mut self) -> i32 {
+        i32::from_be_bytes(self.take(4).try_into().unwrap())
+    }
+    fn string(&mut self) -> String {
+        let end = self.0.iter().position(|byte| *byte == 0).unwrap();
+        let text = String::from_utf8(self.take(end).to_vec()).unwrap();
+        self.take(1);
+        text
+    }
+    /// `name:type`, and then `:size` or `:format` if they aren't the usual ones
+    fn column(&mut self) -> String {
+        let name = self.string();
+        self.take(6);
+        let (kind, _size, most, format) = (self.int32(), self.int16(), self.int32(), self.int16());
+        let most = if most == -1 { String::new() } else { format!("({})", most - 4) };
+        format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
+    }
+    fn value(&mut self) -> String {
+        let size = self.int32();
+        if size == -1 {
+            return "NULL".to_string();
+        }
+        let bytes = self.take(size as usize);
+        if bytes.iter().all(|byte| *byte >= b' ') {
+            String::from_utf8_lossy(bytes).into()
+        } else {
+            format!("{bytes:?}")
+        }
+    }
+    fn fields(&mut self) -> Vec<String> {
+        let mut fields = Vec::new();
+        while self.0[0] != 0 {
+            fields.push(self.string());
+        }
+        fields
+    }
+}
+
+// ---- What a client sends
+
+fn message(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let body = parts.concat();
+    [&[kind], &(body.len() as u32 + 4).to_be_bytes()[..], &body].concat()
+}
+
+fn text(text: &str) -> Vec<u8> {
+    [text.as_bytes(), &[0]].concat()
+}
+
+fn startup(version: u32, settings: &[&str]) -> Vec<u8> {
+    let settings: Vec<u8> = settings.iter().flat_map(|word| text(word)).collect();
+    message(0, &[&version.to_be_bytes(), &settings, &[0]])[1..].to_vec()
+}
+
+fn query(sql: &str) -> Vec<u8> {
+    message(b'Q', &[&text(sql)])
+}
+
+fn parse(name: &str, sql: &str, types: &[u32]) -> Vec<u8> {
+    let types: Vec<u8> = types.iter().flat_map(|oid| oid.to_be_bytes()).collect();
+    message(b'P', &[&text(name), &text(sql), &(types.len() as u16 / 4).to_be_bytes(), &types])
+}
+
+fn codes(formats: &[u16]) -> Vec<u8> {
+    [formats.len() as u16].iter().chain(formats).flat_map(|code| code.to_be_bytes()).collect()
+}
+
+fn bind(portal: &str, name: &str, formats: &[u16], params: &[Option<&[u8]>], results: &[u16]) -> Vec<u8> {
+    let mut values = Vec::new();
+    for param in params {
+        values.extend(param.map_or(-1, |bytes| bytes.len() as i32).to_be_bytes());
+        values.extend(param.unwrap_or_default());
+    }
+    let count = (params.len() as u16).to_be_bytes();
+    message(b'B', &[&text(portal), &text(name), &codes(formats), &count, &values, &codes(results)])
+}
+
+fn describe(kind: u8, name: &str) -> Vec<u8> {
+    message(b'D', &[&[kind], &text(name)])
+}
+
+fn execute(portal: &str, limit: i32) -> Vec<u8> {
+    message(b'E', &[&text(portal), &limit.to_be_bytes()])
+}
+
+fn close(kind: u8, name: &str) -> Vec<u8> {
+    message(b'C', &[&[kind], &text(name)])
+}
+
+fn sync() -> Vec<u8> {
+    message(b'S', &[])
+}
+
+/// Parse, Bind and Execute without names, all in text
+fn run(sql: &str, params: &[&str]) -> Vec<u8> {
+    let params: Vec<_> = params.iter().map(|param| Some(param.as_bytes())).collect();
+    [parse("", sql, &[]), bind("", "", &[], &params, &[]), execute("", 0)].concat()
+}
+
+// ---- Startup
+
+#[test]
+fn a_client_is_welcomed() {
+    let mut client = Client::dial(server());
+    client.send(&startup(3 << 16, &["user", "postgres", "database", "postgres", "client_encoding", "'utf-8'"]));
+    let answers = client.answers();
+    assert_eq!(answers[0], "R");
+    for setting in [
+        "S server_encoding UTF8",
+        "S client_encoding UTF8",
+        "S DateStyle ISO, MDY",
+        "S IntervalStyle postgres",
+        "S integer_datetimes on",
+        "S standard_conforming_strings on",
+        "S session_authorization postgres",
+        "S in_hot_standby off",
+        "S default_transaction_read_only off",
+    ] {
+        assert!(answers.iter().any(|answer| answer == setting), "{setting} is not in {answers:?}");
+    }
+    assert!(answers.iter().any(|answer| answer.starts_with("S server_version 18.")));
+    assert_eq!(answers[answers.len() - 2..], ["K", "Z I"]);
+}
+
+#[test]
+fn lemmadb_declines_encryption() {
+    let mut client = Client::dial(server());
+    for request in [80_877_103u32, 80_877_104] {
+        client.send(&[8u32.to_be_bytes(), request.to_be_bytes()].concat());
+        let mut answer = [0];
+        client.0.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, *b"N");
+    }
+    client.send(&startup(3 << 16, &["user", "postgres"]));
+    assert_eq!(client.answers().last().unwrap(), "Z I");
+}
+
+#[test]
+fn newer_versions_are_negotiated() {
+    let address = server();
+    for (version, options, expected) in [
+        (3 << 16, &[][..], "R"),
+        (3 << 16 | 2, &[], "R"),
+        (3 << 16 | 9999, &[], "v 3.2"),
+        (3 << 16 | 9999, &["_pq_.more", "1"], "v 3.2 _pq_.more"),
+        (3 << 16, &["_pq_.more", "1"], "v 3.0 _pq_.more"),
+    ] {
+        let mut client = Client::dial(address);
+        client.send(&startup(version, &[&["user", "postgres"], options].concat()));
+        let answers = client.answers();
+        assert_eq!(answers[0], expected);
+        assert_eq!(answers.last().unwrap(), "Z I");
+    }
+}
+
+#[test]
+fn wrong_startups_are_refused() {
+    let address = server();
+    for (message, expected) in [
+        (startup(3 << 16, &[]), "E FATAL 28000 no PostgreSQL user name specified in startup packet"),
+        (
+            startup(4 << 16, &["user", "postgres"]),
+            "E FATAL 0A000 unsupported frontend protocol 4.0: server supports 3.0 to 3.2",
+        ),
+    ] {
+        let mut client = Client::dial(address);
+        client.send(&message);
+        assert_eq!(client.answers(), [expected]);
+    }
+    // A cancel request, a length that no first message has, and someone who speaks HTTP
+    let cancel = [16u32, 80_877_102, 1, 0].iter().flat_map(|word| word.to_be_bytes()).collect();
+    for bytes in [cancel, vec![0, 0, 0, 1], b"GET / HTTP/1.1\r\n\r\n".to_vec()] {
+        let mut client = Client::dial(address);
+        client.send(&bytes);
+        assert!(client.answers().is_empty());
+    }
+}
+
+#[test]
+fn lemmadb_takes_only_utf8() {
+    let mut client = Client::dial(server());
+    client.send(&startup(3 << 16, &["user", "postgres", "client_encoding", "LATIN1"]));
+    assert_eq!(client.answers(), ["E FATAL 0A000 client_encoding \"LATIN1\" is not supported by LemmaDB yet"]);
+}
+
+#[test]
+fn lemmadb_has_room_for_100_clients() {
+    let address = server();
+    let mut clients: Vec<Client> = (0..100).map(|_| Client::connect(address)).collect();
+    let mut late = Client::dial(address);
+    late.send(&startup(3 << 16, &["user", "postgres"]));
+    assert_eq!(late.answers(), ["E FATAL 53300 sorry, too many clients already"]);
+    assert_eq!(clients[99].query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+    clients.truncate(50);
+    // The server hears of a closed connection a little later.
+    let is_in = (0..200).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        let mut client = Client::dial(address);
+        client.send(&startup(3 << 16, &["user", "postgres"]));
+        client.answers().last().is_some_and(|answer| answer == "Z I")
+    });
+    assert!(is_in);
+}
+
+// ---- Simple queries
+
+#[test]
+fn a_query_can_have_several_statements() {
+    let mut client = Client::connect(server());
+    assert_eq!(client.query("CREATE TABLE simple (id int PRIMARY KEY, name varchar(5))"), ["C CREATE TABLE", "Z I"]);
+    assert_eq!(
+        client.query("INSERT INTO simple VALUES (1, 'one'), (2, NULL); SELECT * FROM simple ORDER BY id"),
+        ["C INSERT 0 2", "T id:23 name:1043(5)", "D 1|one", "D 2|NULL", "C SELECT 2", "Z I"]
+    );
+    assert_eq!(client.query(""), ["I", "Z I"]);
+    assert_eq!(client.query(" ; -- nothing"), ["I", "Z I"]);
+    assert_eq!(
+        client.query("CREATE TABLE IF NOT EXISTS simple (id int)"),
+        ["N NOTICE 42P07 relation \"simple\" already exists, skipping", "C CREATE TABLE", "Z I"]
+    );
+}
+
+#[test]
+fn an_error_ends_the_query_and_says_where() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE wrong (id int)");
+    // The place counts characters and not bytes. The first insert is undone with the rest.
+    assert_eq!(
+        client.query("INSERT INTO wrong VALUES (1); SELECT 'äöü', nothing FROM wrong; SELECT 2"),
+        ["C INSERT 0 1", "E ERROR 42703 column \"nothing\" does not exist @45", "Z I"]
+    );
+    assert_eq!(client.query("SELECT id FROM wrong"), ["T id:23", "C SELECT 0", "Z I"]);
+    assert_eq!(
+        client.ask(&[message(b'Q', &[b"SELECT '\xff'\0"])]),
+        ["E ERROR 22021 invalid byte sequence for encoding \"UTF8\": 0xff", "Z I"]
+    );
+    assert_eq!(client.ask(&[message(b'Q', &[b"SELECT 1"])]), ["E ERROR 08P01 invalid string in message", "Z I"]);
+    assert_eq!(client.ask(&[message(b'Q', &[b"SELECT 1\0more"])]), ["E ERROR 08P01 invalid message format", "Z I"]);
+}
+
+#[test]
+fn ready_for_query_says_how_the_transaction_is() {
+    let mut client = Client::connect(server());
+    assert_eq!(client.query("BEGIN"), ["C BEGIN", "Z T"]);
+    assert_eq!(client.query("SELECT 1 / 0"), ["E ERROR 22012 division by zero", "Z E"]);
+    assert_eq!(
+        client.query("SELECT 1"),
+        ["E ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block", "Z E"]
+    );
+    assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
+    assert_eq!(client.query("ROLLBACK"), ["N WARNING 25P01 there is no transaction in progress", "C ROLLBACK", "Z I"]);
+}
+
+#[test]
+fn a_client_that_leaves_gives_up_its_transaction() {
+    let address = server();
+    let mut leaver = Client::connect(address);
+    leaver.query("CREATE TABLE left_behind (id int PRIMARY KEY)");
+    leaver.query("BEGIN; INSERT INTO left_behind VALUES (1)");
+    let mut other = Client::connect(address);
+    // This waits for the first transaction, and goes on once its client is gone.
+    other.send(&query("INSERT INTO left_behind VALUES (1)"));
+    thread::sleep(Duration::from_millis(50));
+    drop(leaver);
+    assert_eq!(other.answers(), ["C INSERT 0 1", "Z I"]);
+}
+
+#[test]
+fn lemmadb_refuses_copy_and_function_calls() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE copied (id int)");
+    let answers = client.query("COPY copied FROM STDIN");
+    assert!(answers[0].starts_with("E ERROR 0A000 COPY"), "{answers:?}");
+    // A client that has sent its rows already isn't told off for each of them.
+    let rows = [message(b'd', &[b"1\n"]), message(b'c', &[]), message(b'f', &[b"no\0"])].concat();
+    assert_eq!(client.ask(&[rows, query("SELECT 1")]), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+    let call = message(b'F', &[&1u32.to_be_bytes(), &codes(&[]), &codes(&[]), &codes(&[])[1..]]);
+    let answers = client.ask(&[call]);
+    assert!(answers[0].starts_with("E ERROR 0A000 "), "{answers:?}");
+    assert_eq!(answers[1..], ["Z I"]);
+}
+
+#[test]
+fn a_message_that_cannot_be_ends_the_connection() {
+    let address = server();
+    for (bytes, expected) in [
+        (vec![b'!', 0, 0, 0, 4], &["E FATAL 08P01 invalid frontend message type 33"][..]),
+        (
+            vec![b'Q', 0, 0, 0, 3],
+            if env::var("POSTGRES").is_ok() { &[] } else { &["E FATAL 08P01 invalid message length"] },
+        ),
+        (
+            vec![b'Q', 0xff, 0xff, 0xff, 0xff],
+            if env::var("POSTGRES").is_ok() { &[] } else { &["E FATAL 08P01 invalid message length"] },
+        ),
+    ] {
+        let mut client = Client::connect(address);
+        client.send(&bytes);
+        assert_eq!(client.answers(), expected);
+    }
+}
+
+// ---- The extended protocol
+
+#[test]
+fn a_statement_runs_with_parameters() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE extended (id int PRIMARY KEY, name text)");
+    let insert = [
+        parse("add", "INSERT INTO extended VALUES ($1, $2)", &[]),
+        describe(b'S', "add"),
+        bind("", "add", &[], &[Some(b"1"), Some(b"one")], &[]),
+        describe(b'P', ""),
+        execute("", 0),
+        // The first parameter in binary and the second in text
+        bind("", "add", &[1, 0], &[Some(&2i32.to_be_bytes()), None], &[]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&insert), ["1", "t 23 25", "n", "2", "n", "C INSERT 0 1", "2", "C INSERT 0 1", "Z I"]);
+    let select = [
+        parse("", "SELECT id, name FROM extended WHERE id >= $1 ORDER BY id", &[INT4]),
+        describe(b'S', ""),
+        bind("", "", &[], &[Some(b"1")], &[1, 0]),
+        describe(b'P', ""),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(
+        client.ask(&select),
+        [
+            "1",
+            "t 23",
+            "T id:23 name:25",
+            "2",
+            "T id:23:binary name:25",
+            "D [0, 0, 0, 1]|one",
+            "D [0, 0, 0, 2]|NULL",
+            "C SELECT 2",
+            "Z I"
+        ]
+    );
+}
+
+#[test]
+fn an_error_skips_everything_until_sync() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE pipeline (id int PRIMARY KEY)");
+    let insert = "INSERT INTO pipeline VALUES ($1)";
+    let first = [run(insert, &["1"]), run(insert, &["no"]), run(insert, &["2"]), query("SELECT 1"), sync()].concat();
+    let second = [run(insert, &["3"]), sync()].concat();
+    let wrong = "E ERROR 22P02 invalid input syntax for type integer: \"no\"";
+    client.send(&[first, second].concat());
+    // The query is skipped too, and the first insert is undone, since they were one transaction.
+    assert_eq!(client.answers(), ["1", "2", "C INSERT 0 1", "1", wrong, "Z I"]);
+    assert_eq!(client.answers(), ["1", "2", "C INSERT 0 1", "Z I"]);
+    assert_eq!(client.query("SELECT id FROM pipeline"), ["T id:23", "D 3", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn an_error_in_a_message_fails_the_open_transaction() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE opened (id int)");
+    client.query("BEGIN; INSERT INTO opened VALUES (1)");
+    let wrong = "E ERROR 26000 prepared statement \"none\" does not exist";
+    assert_eq!(client.ask(&[bind("", "none", &[], &[], &[]), sync()]), [wrong, "Z E"]);
+    assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
+    assert_eq!(client.query("SELECT id FROM opened"), ["T id:23", "C SELECT 0", "Z I"]);
+}
+
+#[test]
+fn a_portal_can_be_fetched_in_parts() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE parts (id int PRIMARY KEY); INSERT INTO parts VALUES (1), (2), (3), (4)");
+    let open = [
+        parse("all", "SELECT id FROM parts ORDER BY id", &[]),
+        bind("p", "all", &[], &[], &[]),
+        execute("p", 3),
+        execute("p", 3),
+        // All rows are gone by now.
+        execute("p", 3),
+        // With as many rows as the limit, nobody has seen the end yet.
+        bind("q", "all", &[], &[], &[]),
+        execute("q", 4),
+        execute("q", 4),
+        sync(),
+        // The transaction is over, and so are its portals.
+        execute("p", 3),
+        sync(),
+    ];
+    client.send(&open.concat());
+    assert_eq!(
+        client.answers(),
+        [
+            "1",
+            "2",
+            "D 1",
+            "D 2",
+            "D 3",
+            "s",
+            "D 4",
+            "C SELECT 1",
+            "C SELECT 0",
+            "2",
+            "D 1",
+            "D 2",
+            "D 3",
+            "D 4",
+            "s",
+            "C SELECT 0",
+            "Z I"
+        ]
+    );
+    assert_eq!(client.answers(), ["E ERROR 34000 portal \"p\" does not exist", "Z I"]);
+}
+
+#[test]
+fn a_portal_lasts_as_long_as_its_transaction() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE lasting (id int PRIMARY KEY); INSERT INTO lasting VALUES (1), (2), (3)");
+    client.query("BEGIN");
+    let open =
+        [parse("s", "SELECT id FROM lasting ORDER BY id", &[]), bind("p", "s", &[], &[], &[]), execute("p", 1), sync()];
+    assert_eq!(client.ask(&open), ["1", "2", "D 1", "s", "Z T"]);
+    // What happens in between doesn't change what the portal gives.
+    client.query("DELETE FROM lasting");
+    assert_eq!(client.ask(&[execute("p", 1), sync()]), ["D 2", "s", "Z T"]);
+    assert_eq!(client.ask(&[execute("p", 0), sync()]), ["D 3", "C SELECT 1", "Z T"]);
+    assert_eq!(
+        client.ask(&[bind("p", "s", &[], &[], &[]), sync()]),
+        ["E ERROR 42P03 cursor \"p\" already exists", "Z E"]
+    );
+    client.query("ROLLBACK");
+    assert_eq!(client.ask(&[execute("p", 0), sync()]), ["E ERROR 34000 portal \"p\" does not exist", "Z I"]);
+}
+
+#[test]
+fn a_change_runs_once() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE once (id int)");
+    let twice = [run("INSERT INTO once VALUES (1)", &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&twice), ["1", "2", "C INSERT 0 1", "E ERROR 55000 portal \"\" cannot be run", "Z I"]);
+    let returning = "INSERT INTO once VALUES (1), (2), (3) RETURNING id";
+    let parts = [parse("", returning, &[]), bind("", "", &[], &[], &[]), execute("", 2), execute("", 2), sync()];
+    assert_eq!(client.ask(&parts), ["1", "2", "D 1", "D 2", "s", "D 3", "C INSERT 0 1", "Z I"]);
+    assert_eq!(client.query("SELECT count(*) FROM once"), ["T count:20", "D 3", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn names_are_kept_until_they_are_closed() {
+    let mut client = Client::connect(server());
+    let one = || parse("s", "SELECT 1", &[]);
+    assert_eq!(client.ask(&[one(), sync()]), ["1", "Z I"]);
+    assert_eq!(client.ask(&[one(), sync()]), ["E ERROR 42P05 prepared statement \"s\" already exists", "Z I"]);
+    // Closing twice is fine, and so is closing a portal that never was.
+    let closing = [close(b'S', "s"), close(b'S', "s"), close(b'P', "none"), one(), sync()];
+    assert_eq!(client.ask(&closing), ["3", "3", "3", "1", "Z I"]);
+    assert_eq!(client.ask(&[parse("", "SELECT 2", &[]), parse("", "SELECT 3", &[]), sync()]), ["1", "1", "Z I"]);
+    // A simple query takes the place of the statement without a name, and no other.
+    client.query("SELECT 4");
+    let gone = "E ERROR 26000 unnamed prepared statement does not exist";
+    assert_eq!(client.ask(&[bind("", "", &[], &[], &[]), sync()]), [gone, "Z I"]);
+    let kept = [bind("", "s", &[], &[], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&kept), ["2", "D 1", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn an_empty_statement_is_fine() {
+    let mut client = Client::connect(server());
+    for sql in ["", " ; ", "-- hello"] {
+        let messages = [parse("", sql, &[]), describe(b'S', ""), run(sql, &[]), sync()];
+        assert_eq!(client.ask(&messages), ["1", "t", "n", "1", "2", "I", "Z I"], "{sql:?}");
+    }
+}
+
+#[test]
+fn wrong_messages_are_named() {
+    let mut client = Client::connect(server());
+    let ready = || parse("s", "SELECT $1 + 1, $2", &[INT4, TEXT]);
+    assert_eq!(client.ask(&[ready(), sync()]), ["1", "Z I"]);
+    let both = [Some(&b"1"[..]), Some(b"b")];
+    for (wrong, expected) in [
+        (
+            bind("", "s", &[], &both[..1], &[]),
+            "08P01 bind message supplies 1 parameters, but prepared statement \"s\" requires 2",
+        ),
+        (bind("", "s", &[0, 0, 0], &both, &[]), "08P01 bind message has 3 parameter formats but 2 parameters"),
+        (bind("", "s", &[], &both, &[0, 0, 0]), "08P01 bind message has 3 result formats but query has 2 columns"),
+        (bind("", "s", &[7], &both, &[]), "22023 unsupported format code: 7"),
+        (bind("", "s", &[1], &[Some(b"123"), Some(b"b")], &[]), "08P01 insufficient data left in message"),
+        (
+            bind("", "s", &[1], &[Some(b"12345"), Some(b"b")], &[]),
+            "22P03 incorrect binary data format in bind parameter 1",
+        ),
+        (
+            bind("", "s", &[], &[Some(b"1"), Some(b"a\0b")], &[]),
+            "22021 invalid byte sequence for encoding \"UTF8\": 0x00",
+        ),
+        (
+            bind("", "s", &[], &[Some(b"1"), Some(b"\xe2\x82")], &[]),
+            "22021 invalid byte sequence for encoding \"UTF8\": 0xe2 0x82",
+        ),
+        (message(b'B', &[b"\0s\0", &[0; 1]]), "08P01 insufficient data left in message"),
+        (describe(b'X', ""), "08P01 invalid DESCRIBE message subtype 88"),
+        (close(b'X', ""), "08P01 invalid CLOSE message subtype 88"),
+        (parse("", "SELECT 1; SELECT 2", &[]), "42601 cannot insert multiple commands into a prepared statement"),
+    ] {
+        assert_eq!(client.ask(&[wrong, sync()]), [format!("E ERROR {expected}"), "Z I".to_string()]);
+    }
+}
+
+// ---- Broken and hostile clients
+
+/// Panics on the server's threads, which a client would only see as a closed connection
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+fn count_panics() {
+    let print = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if thread::current().name() == Some("lemmadb client") {
+            PANICS.fetch_add(1, Ordering::SeqCst);
+        }
+        print(info);
+    }));
+}
+
+/// Numbers that look random and are the same in every run
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit as u64) as usize
+    }
+}
+
+/// Sends the bytes, hangs up and waits until the server does too.
+fn send_all(address: SocketAddr, bytes: &[u8]) {
+    let mut client = Client::dial(address);
+    // The server may close the connection before it has read everything.
+    let _ = client.0.write_all(bytes).and_then(|()| client.0.shutdown(Shutdown::Write));
+    let mut sink = [0; 4096];
+    loop {
+        match client.0.read(&mut sink) {
+            Ok(0) => return,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => panic!("the server hangs after {bytes:?}"),
+            Err(_) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+fn check_service(address: SocketAddr) {
+    let mut client = Client::connect(address);
+    assert_eq!(client.query("SELECT id FROM kept WHERE id = 1"), ["T id:23", "D 1", "C SELECT 1", "Z I"]);
+    assert_eq!(PANICS.load(Ordering::SeqCst), 0);
+}
+
+/// Messages as a driver sends them, some of them with errors in their SQL
+fn usual_messages() -> Vec<Vec<u8>> {
+    vec![
+        query("SELECT 1; SELECT 'a', NULL"),
+        query("BEGIN; INSERT INTO kept VALUES (2); SELECT * FROM kept"),
+        query("SELECT nothing"),
+        parse("s", "SELECT id, $1 FROM kept WHERE id <> $2", &[TEXT, INT4]),
+        bind("p", "s", &[0, 1], &[Some(b"one"), Some(&7i32.to_be_bytes())], &[1, 0]),
+        describe(b'S', "s"),
+        describe(b'P', "p"),
+        execute("p", 1),
+        execute("p", 0),
+        run("INSERT INTO kept VALUES ($1)", &["3"]),
+        run("SELECT count(*) FROM kept", &[]),
+        close(b'S', "s"),
+        close(b'P', "p"),
+        message(b'H', &[]),
+        message(b'd', &[b"1\n"]),
+        message(b'F', &[&codes(&[1])]),
+        sync(),
+        message(b'X', &[]),
+    ]
+}
+
+#[test]
+fn lemmadb_survives_broken_clients() {
+    count_panics();
+    let address = server();
+    Client::connect(address).query("CREATE TABLE kept (id int PRIMARY KEY); INSERT INTO kept VALUES (1)");
+    let hello = startup(3 << 16, &["user", "postgres"]);
+    let usual = usual_messages();
+    let all = [hello.clone(), usual.concat()].concat();
+    for end in 0..all.len() {
+        send_all(address, &all[..end]);
+    }
+    check_service(address);
+    // SEED=number sends others.
+    let mut random = Random(env::var("SEED").map_or(0x1e55a, |seed| seed.parse().unwrap()));
+    for round in 0..4000 {
+        let mut bytes: Vec<u8> = (0..random.below(8)).flat_map(|_| usual[random.below(usual.len())].clone()).collect();
+        for _ in 0..random.below(4) {
+            let at = random.below(bytes.len() + 1);
+            match random.below(4) {
+                0 => bytes.truncate(at),
+                1 => bytes.insert(at, random.below(256) as u8),
+                2 if at < bytes.len() => bytes[at] = random.below(256) as u8,
+                // Something that a length may be
+                3 if at + 4 <= bytes.len() => {
+                    let wrong = [0, 3, 4, 5, 1 << 20, 64 << 20, i32::MAX as u32, u32::MAX][random.below(8)];
+                    bytes[at..at + 4].copy_from_slice(&wrong.to_be_bytes());
+                }
+                _ => {}
+            }
+        }
+        let start = if random.below(8) == 0 { &hello[..random.below(hello.len())] } else { &hello };
+        send_all(address, &[start, &bytes].concat());
+        if round % 500 == 0 {
+            check_service(address);
+        }
+    }
+    check_service(address);
+}
+
+#[test]
+fn lemmadb_survives_huge_statements() {
+    let address = server();
+    let mut client = Client::connect(address);
+    let deep = |count| format!("SELECT {}1{}", "abs(".repeat(count), ")".repeat(count));
+    assert_eq!(client.query(&deep(100)), ["T abs:23", "D 1", "C SELECT 1", "Z I"]);
+    let open = |what: &str| format!("SELECT {}", what.repeat(100_000));
+    for sql in [deep(200), deep(100_000), open("NOT "), open("("), open("1 IN (")] {
+        let answers = client.query(&sql);
+        assert!(answers[0].starts_with("E ERROR 54001 stack depth limit exceeded"), "{answers:?}");
+    }
+    let long = "x".repeat(5_000_000);
+    assert_eq!(client.query(&format!("SELECT '{long}'"))[1].len(), 2 + long.len());
+    let wide = format!("SELECT {}1", "1, ".repeat(1664));
+    assert_eq!(client.query(&wide), ["E ERROR 54011 target lists can have at most 1664 entries", "Z I"]);
+    // The protocol can't send more parameters than this, and here none comes at all.
+    let answers = client.ask(&[parse("", "SELECT $65535::int", &[]), bind("", "", &[], &[], &[]), sync()]);
+    assert!(answers[answers.len() - 2].starts_with("E ERROR"), "{answers:?}");
+}
+
+#[test]
+fn lemmadb_limits_what_a_client_keeps() {
+    let mut client = Client::connect(server());
+    let statements: Vec<_> = (0..1001).map(|i| parse(&format!("s{i}"), "SELECT 1", &[])).collect();
+    let answers = client.ask(&[statements.concat(), sync()]);
+    assert_eq!(answers.len(), 1002);
+    assert_eq!(answers[1000], "E ERROR 53400 too many prepared statements");
+    let portals: Vec<_> = (0..1001).map(|i| bind(&format!("p{i}"), "s1", &[], &[], &[])).collect();
+    let answers = client.ask(&[portals.concat(), sync()]);
+    assert_eq!(answers[1000], "E ERROR 53400 too many portals");
+    assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn a_changed_table_never_gives_the_wrong_columns() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE changing (id int, name text); INSERT INTO changing VALUES (1, 'one')");
+    let select = || [bind("", "all", &[], &[], &[]), execute("", 0), sync()].concat();
+    let insert = || [bind("", "add", &[1], &[Some(&2i32.to_be_bytes())], &[]), execute("", 0), sync()].concat();
+    let ready = [parse("all", "SELECT * FROM changing", &[]), parse("add", "INSERT INTO changing VALUES ($1)", &[])];
+    client.ask(&[ready.concat(), sync()]);
+    assert_eq!(client.ask(&[select()]), ["2", "D 1|one", "C SELECT 1", "Z I"]);
+    client.query("DROP TABLE changing");
+    let gone = "E ERROR 42P01 relation \"changing\" does not exist @15";
+    assert_eq!(client.ask(&[bind("", "all", &[], &[], &[]), sync()]).last().unwrap(), "Z I");
+    assert!(client.ask(&[select()]).contains(&gone.to_string()));
+    // The table is back with other columns, which the client doesn't expect.
+    client.query("CREATE TABLE changing (name text, more int, id int); INSERT INTO changing VALUES ('two', 2, 2)");
+    let answers = client.ask(&[select()]);
+    assert_eq!(answers[answers.len() - 2..], ["E ERROR 0A000 cached plan must not change result type", "Z I"]);
+    // The parameter is still an integer. It either becomes a text or is refused, and is never kept as it is.
+    let answers = client.ask(&[insert()]);
+    let is_refused = answers[answers.len() - 2].starts_with("E ERROR");
+    assert!(is_refused || answers.contains(&"C INSERT 0 1".to_string()), "{answers:?}");
+    let names = client.query("SELECT name FROM changing WHERE name <> 'two'");
+    assert_eq!(names.contains(&"D 2".to_string()), !is_refused, "{names:?}");
+}
