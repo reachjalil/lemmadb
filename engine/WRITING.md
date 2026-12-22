@@ -67,7 +67,7 @@ f-GOAL known = …
 ```
 
 - First put the crate's own lemmas into `default_tactic`, stated over the values that the code has.
-  In `lemma_core` this closed 79 of 138 goals without an answer.
+  Many goals then need no answer.
 - Many answers go into files of their own beside `Lib.antt`, which has to name them again with
   `pub from … use`, before its first definition.
 - `known` has the facts under the names that the compiler prints: `known.STEP.ensures.value` or the

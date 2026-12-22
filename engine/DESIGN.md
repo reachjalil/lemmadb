@@ -88,8 +88,8 @@ may be faster, as long as nobody can tell from the answer:
    more column with `<`, `<=`, `>`, `>=` or `IS NOT NULL`. The whole condition is checked again on
    each row.
 2. **Rows by id.** The index with the fewest entries between its bounds gives the ids to look up.
-   In a table of `n` rows at most `n / 32 + 64` ids are worth it, since one costs about as much as
-   ten rows of a full scan. Past that the whole table is read.
+   In a table of `n` rows at most `n / 32 + 64` ids are worth it, since looking one up costs several
+   times as much as passing a row in a full scan. Past that the whole table is read.
 3. **Early stop.** For `ORDER BY a LIMIT k`, with `k` up to 4096, an index whose last column is `a`
    has the order already, if the condition gives one value to each column before it. `DESC` reads
    the same entries from the end. A first try takes `k + 8` entries, and each one after it four

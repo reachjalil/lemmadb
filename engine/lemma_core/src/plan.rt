@@ -28,7 +28,7 @@ const SPARE: usize = 8;
 
 /// How many ids of an index are worth looking up in a table with so many rows.
 ///
-/// Looking up an id costs about as much as reading ten rows in a full scan.
+/// Looking up an id costs several times as much as passing a row in a full scan.
 fn worth(records: usize) -> usize
     ensures { result ≡ specs.worth records }
 {
@@ -37,8 +37,8 @@ fn worth(records: usize) -> usize
 
 /// How many entries of an index with the right order `query` reads at most in one try.
 ///
-/// All tries together read at most 4/3 of this. So where they find too little, the full scan after them
-/// takes about a tenth longer than alone.
+/// All tries together read at most 4/3 of this. Where they find too little that is lost, since the full scan
+/// has to follow.
 fn worth_trying(records: usize) -> usize
     ensures { result ≡ specs.worth_trying records }
 {
