@@ -103,8 +103,9 @@ impl Store {
 
     /// Puts a shorter log in place of this one, if no transaction is open, and says whether it did.
     ///
-    /// `build` makes another engine with the same content. Commits that weren't durable yet are part
-    /// of that content, so they are durable once the new log is. After most errors the old log stays.
+    /// `build` makes another engine with the same content, and leaves this one as it is. Commits that weren't
+    /// durable yet are part of that content, so they are durable once the new log is. After most errors the
+    /// old log and the old engine go on.
     pub fn shorten(&self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<bool, Error> {
         let mut turn = self.enter()?;
         while turn.engine().open == 0 && turn.engine().log.is_none() {

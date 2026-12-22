@@ -27,12 +27,15 @@ pub fn is_due(store: &Store, turn: &Turn) -> bool {
 
 /// Writes the shorter log, if no transaction is open, and says whether it did.
 pub fn compact(store: &Store) -> Result<bool, Error> {
-    store.shorten(|db| rebuild(db, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner)))
+    store.shorten(|db| {
+        let xid = db.begin(false);
+        rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+    })
 }
 
-/// Another engine with all that the catalog names, made from its own log.
-fn rebuild(old: &mut Db, kept: &mut Kept) -> Result<Db, Error> {
-    let xid = old.begin(false);
+/// Another engine with all that the catalog names for this transaction, made from its own log. The transaction
+/// is undone, so the old engine is as it was. It goes on if there is no room for the new log.
+fn rebuild(old: &mut Db, xid: u64, kept: &mut Kept) -> Result<Db, Error> {
     let new = copy(old, xid, kept).and_then(|(new, tables)| {
         let (mut again, good) = Db::recover(new.log());
         let other = again.begin(false);
@@ -179,10 +182,12 @@ pub fn drop_index(store: &Store, drop: &Drop) -> Result<Vec<Error>, Error> {
             let xid = db.begin(false);
             let rows = named(db, xid, drop).map(|(rows, _)| rows);
             let gone = rows.map(|rows| rows.into_iter().all(|id| db.delete(xid, SCHEMA, id) == Outcome::Done));
-            if !gone? || db.commit(xid) != Outcome::Done {
+            if gone != Ok(true) {
+                db.abort(xid);
+                gone?;
                 return Err(internal("the catalog can't be changed"));
             }
-            rebuild(db, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+            rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
         })?;
         if is_done {
             return Ok(notices);
