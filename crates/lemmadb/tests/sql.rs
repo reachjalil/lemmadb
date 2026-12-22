@@ -457,6 +457,19 @@ fn functions_work_on_texts() {
     assert_eq!(rows(&mut me, "SELECT current_user, current_schema, current_database()"), "lemmadb|public|lemmadb");
 }
 
+/// All sessions share one engine, so nobody may keep it for hours or fill the memory.
+#[test]
+fn a_join_of_too_many_rows_is_refused() {
+    let db = fresh();
+    let mut me = db.connect();
+    let count = "SELECT count(*) FROM generate_series(1, 40000) a JOIN generate_series(1, 40000) b ON";
+    assert_eq!(rows(&mut me, &format!("{count} a.a = b.b + 1")), "39999");
+    let refused = "54000 a query can't make more than 10000000 rows at once in LemmaDB";
+    assert_eq!(error(&mut me, &format!("{count} a.a % 2 = b.b % 2")), refused);
+    let refused = "54000 a join can't look at more than 1000000000 pairs of rows in LemmaDB";
+    assert_eq!(error(&mut me, &format!("{count} a.a < b.b")), refused);
+}
+
 /// Each level of `replace` makes a text a thousand times as long. This stops before it takes the memory.
 #[test]
 fn an_expression_cannot_use_up_the_memory() {

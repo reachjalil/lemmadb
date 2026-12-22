@@ -115,7 +115,7 @@ const FUNCTIONS: &[Function] = &[
     ("upper", &[Text], Text, Op::Upper),
 ];
 
-/// The only function that can stand in FROM. What it does there is in `run`, and not in the operation here.
+/// The only function that can stand in FROM. What it does there is in `select`, and not in the operation here.
 pub const SERIES: &[Function] = &[
     ("generate_series", &[Int4, Int4], Int4, Op::Coalesce),
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Coalesce),

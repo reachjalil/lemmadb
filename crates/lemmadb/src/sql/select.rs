@@ -12,7 +12,7 @@ use super::types::{Type, to_float};
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
 use lemmadb_core::lemma_exec::{Pred, count_sum, join_eq, min_max, sort_by, top_k};
-use lemmadb_core::lemma_row::{copy_row, encode_row};
+use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::mem;
@@ -23,6 +23,9 @@ const MOST_ROWS: usize = 10_000_000;
 
 /// Up to this many rows on the left, a join looks each of them up in an index.
 const LOOKUPS: usize = 1000;
+
+/// A join that has to look at more pairs of rows than this would keep all other sessions waiting for minutes.
+const MOST_PAIRS: usize = 1_000_000_000;
 
 /// A query whose names and types are settled.
 pub struct Query<'q> {
@@ -595,20 +598,22 @@ impl Work<'_> {
         }
         let plan = self.plan.as_mut().map(mem::take);
         let mut way = self.way(query, at, &left, &tests, &alone, &both)?;
+        let tests = if way.is_lookup() { &tests } else { &both };
         let mut rows = Vec::new();
         for (number, mut row) in left.into_iter().enumerate() {
             let mut is_found = false;
             for other in way.matches(self, number, &row)? {
-                let mut joined = copy_row(&row);
-                joined.extend(other);
-                if passes(if way.is_lookup() { &tests } else { &both }, &joined)? {
+                row.truncate(first);
+                row.extend(other.iter().map(copy_value));
+                if passes(tests, &row)? {
                     is_found = true;
-                    if passes(&after, &joined)? {
-                        rows.push(joined);
+                    if passes(&after, &row)? {
+                        rows.push(copy_row(&row));
                     }
                 }
             }
             if input.is_left && !is_found {
+                row.truncate(first);
                 row.extend(source.columns.iter().map(|_| Value::Null));
                 if passes(&after, &row)? {
                     rows.push(row);
@@ -644,7 +649,7 @@ impl Work<'_> {
                 let parts = tests.iter().partition(|it| is_in_key(it, index, first));
                 scan_lines(table, &query.sources[at].name, Some(index), parts)
             });
-            return Ok(Way::Lookup(table, index, key));
+            return Ok(Way::Lookup(table, index, key, Vec::new()));
         }
         let mut right = self.read(query, at, alone)?;
         let equal = both.iter().find_map(|condition| match &condition.exp {
@@ -655,7 +660,13 @@ impl Work<'_> {
             },
             _ => None,
         });
-        let Some((left_key, right_key, condition)) = equal else { return Ok(Way::All(right)) };
+        let Some((left_key, right_key, condition)) = equal else {
+            if left.len().saturating_mul(right.len()) > MOST_PAIRS {
+                let message = format!("a join can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
+                return Err(Error::new("54000", message).hint("A condition such as a.x = b.y makes it fast."));
+            }
+            return Ok(Way::All(right));
+        };
         // The rows on the left stay where they are, and only their numbers and keys take part.
         let mut probe = Vec::new();
         for (number, row) in left.iter().enumerate() {
@@ -666,8 +677,12 @@ impl Work<'_> {
         for row in &mut right {
             row.push(right_key.eval(row)?);
         }
+        let last = query.sources[at].columns.len();
+        if pairs(probe.iter().map(|row| &row[1..]), right.iter().map(|row| &row[last..])) > MOST_ROWS {
+            return Err(too_many());
+        }
         let mut found: Vec<Vec<Row>> = left.iter().map(|_| Vec::new()).collect();
-        for mut pair in join_eq(&probe, &right, 1, query.sources[at].columns.len()) {
+        for mut pair in join_eq(&probe, &right, 1, last) {
             pair.pop();
             let row = pair.split_off(2);
             if let Value::Int(number) = pair[0] {
@@ -701,8 +716,8 @@ impl Work<'_> {
 
 /// How a join finds the rows that match one on the left.
 enum Way<'t> {
-    /// An index has them, for the key that these expressions give.
-    Lookup(&'t Table, &'t Index, Vec<Exp>),
+    /// An index has them, for the key that these expressions give. The rows are those of the last look.
+    Lookup(&'t Table, &'t Index, Vec<Exp>, Vec<Row>),
     /// The engine has joined by one condition, whose text this is. The list has the matches of each row.
     Equal(Vec<Vec<Row>>, String),
     /// Any row could match.
@@ -714,18 +729,26 @@ impl Way<'_> {
         matches!(self, Way::Lookup(..))
     }
 
-    fn matches(&mut self, work: &mut Work, number: usize, row: &Row) -> Result<Vec<Row>, Error> {
+    fn matches(&mut self, work: &mut Work, number: usize, row: &Row) -> Result<&[Row], Error> {
         Ok(match self {
-            Way::Lookup(table, index, key) => {
+            Way::Lookup(table, index, key, found) => {
                 let key = key.iter().map(|exp| exp.eval(row)).collect::<Result<Vec<_>, _>>()?;
                 let xid = work.transaction.xid;
                 let rows = work.turn.db().index_scan(xid, table.number, index.number, &key);
-                rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect()
+                *found = rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect();
+                found
             }
-            Way::Equal(found, _) => mem::take(&mut found[number]),
-            Way::All(rows) => rows.iter().map(|row| copy_row(row)).collect(),
+            Way::Equal(found, _) => &found[number],
+            Way::All(rows) => rows,
         })
     }
+}
+
+/// How many pairs of a left and a right row have the same key
+fn pairs<'r>(left: impl Iterator<Item = &'r [Value]>, right: impl Iterator<Item = &'r [Value]>) -> usize {
+    let mut counts = HashMap::new();
+    right.filter(|key| !is_null(&key[0])).for_each(|key| *counts.entry(encode_row(key)).or_insert(0) += 1);
+    left.filter_map(|key| counts.get(&encode_row(key))).sum()
 }
 
 /// The same expression for rows that begin with this column
