@@ -1,14 +1,856 @@
 //! PostgreSQL's protocol, version 3, so that `psql` and ordinary drivers can connect.
 //! <https://www.postgresql.org/docs/18/protocol.html>
 //!
-//! There are no passwords and no TLS yet, so a server listens on this machine only.
+//! Each client has a thread, which reads a message, does what it says and adds the answers to a
+//! buffer. The buffer goes out in one write when the client waits for it. Nothing that a client
+//! says is trusted: a length is only a claim until the bytes are there.
+//!
+//! There are no passwords and no TLS yet. Whoever can reach the listener can do anything, so it
+//! should be on a loopback address, which only this machine can reach.
 
-use crate::Database;
-use std::io;
-use std::net::TcpListener;
+use crate::sql::types::check_text;
+use crate::sql::{Connection, Prepared, Status, parse};
+use crate::{Answer, Column, Database, Error, Type, Value};
+use std::collections::HashMap;
+use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use std::{thread, vec};
+
+/// How many clients there can be at once
+const CLIENTS: usize = 100;
+/// How many prepared statements one client may keep, and how many portals
+const KEPT: usize = 1000;
+/// The largest message. One commit can't write more than this either.
+const LARGEST: usize = 64 << 20;
+/// The largest first message, as in PostgreSQL
+const LARGEST_FIRST: usize = 10_000;
+/// How long a client may take until it has said who it is
+const PATIENCE: Duration = Duration::from_secs(10);
+/// The stack of a client's thread. The deepest statement takes about 4 MiB in a debug build and 1 MiB in a
+/// release build. Only what is used takes memory.
+const STACK: usize = 16 << 20;
+/// Answers go out when the client waits for them, and before that once there are this many bytes.
+const ENOUGH: usize = 64 << 10;
+
+/// Protocol 3.2, the newest that PostgreSQL 18 speaks
+const NEWEST: u32 = (3 << 16) | 2;
+/// What a first message can ask for in place of a version of the protocol
+const CANCEL: u32 = 80_877_102;
+const TLS: u32 = 80_877_103;
+const GSSAPI: u32 = 80_877_104;
+
+/// What drivers want to know about a server before their first query. The user's name is added to it.
+const SETTINGS: [(&str, &str); 11] = [
+    ("server_version", concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")")),
+    ("server_encoding", "UTF8"),
+    ("client_encoding", "UTF8"),
+    ("DateStyle", "ISO, MDY"),
+    ("IntervalStyle", "postgres"),
+    ("TimeZone", "UTC"),
+    ("integer_datetimes", "on"),
+    ("standard_conforming_strings", "on"),
+    ("is_superuser", "off"),
+    ("in_hot_standby", "off"),
+    ("default_transaction_read_only", "off"),
+];
 
 /// Serves each connection on a thread of its own, until the listener fails.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
-    let _ = (db, listener);
-    todo!()
+    // Each thread holds a clone, so the clones count the clients.
+    let seats = Arc::new(());
+    let mut number: u32 = 0;
+    loop {
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if can_go_on(&error) => {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        number = number.wrapping_add(1);
+        let seat = seats.clone();
+        let clients = Arc::strong_count(&seats) - 1;
+        // To tell a client that there is no room takes a thread for a moment, so that has a limit too.
+        if clients > 2 * CLIENTS {
+            continue;
+        }
+        let db = db.clone();
+        // If the system has no thread to give, this client's connection closes and the others go on.
+        let thread = thread::Builder::new().name("lemmadb client".to_string()).stack_size(STACK);
+        let _ = thread.spawn(move || {
+            let _seat = seat;
+            // An error here means that the client went away.
+            let _ = talk(&db, stream, number, clients > CLIENTS, PATIENCE);
+        });
+    }
+}
+
+/// Whether the listener still works: a client gave up, or too many files are open right now.
+fn can_go_on(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::Interrupted)
+        || matches!(error.raw_os_error(), Some(23 | 24))
+}
+
+/// Everything from a client's first byte to its last.
+fn talk(db: &Database, stream: TcpStream, number: u32, full: bool, patience: Duration) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    let socket = Socket { stream, deadline: Some(Instant::now() + patience) };
+    let mut client = Client { input: BufReader::new(socket), out: Vec::new() };
+    let end = match client.start(db, number, full) {
+        Ok(Some(sql)) => Session::new(&mut client, sql).run(),
+        Ok(None) => Ok(()),
+        Err(stop) => Err(stop),
+    };
+    match end {
+        Ok(()) => Ok(()),
+        Err(Stop::Gone(error)) => Err(error),
+        Err(Stop::Fatal(error) | Stop::Error(error, _)) => {
+            put_problem(&mut client.out, b'E', "FATAL", &error, None);
+            client.flush()
+        }
+    }
+}
+
+/// Why a message wasn't done.
+enum Stop {
+    /// The client went away, or it doesn't speak this protocol.
+    Gone(io::Error),
+    /// An error, with its place in the SQL text in characters from 1. The connection goes on.
+    Error(Error, Option<usize>),
+    /// An error after which client and server can't understand each other any more
+    Fatal(Error),
+}
+
+impl Stop {
+    /// An error in this text. The protocol counts characters, and [`Error::at`] counts bytes.
+    fn within(text: &str, error: Error) -> Stop {
+        let before = error.at.and_then(|at| text.get(..at));
+        let place = before.map(|before| before.chars().count() + 1);
+        Stop::Error(error, place)
+    }
+}
+
+impl From<io::Error> for Stop {
+    fn from(error: io::Error) -> Stop {
+        Stop::Gone(error)
+    }
+}
+
+impl From<Error> for Stop {
+    fn from(error: Error) -> Stop {
+        Stop::Error(error, None)
+    }
+}
+
+/// A socket that stops reading at its deadline, however slowly the bytes come in.
+struct Socket {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buffer)
+    }
+}
+
+/// A client's socket, and the answers that wait to be sent.
+struct Client {
+    input: BufReader<Socket>,
+    out: Vec<u8>,
+}
+
+impl Client {
+    fn flush(&mut self) -> io::Result<()> {
+        self.input.get_mut().stream.write_all(&self.out)?;
+        self.out.clear();
+        // One large row shouldn't hold on to its memory.
+        self.out.shrink_to(2 * ENOUGH);
+        Ok(())
+    }
+
+    /// Reads this many bytes. It takes memory as they come in, and none for the number alone.
+    fn bytes(&mut self, count: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        (&mut self.input).take(count as u64).read_to_end(&mut bytes)?;
+        if bytes.len() == count { Ok(bytes) } else { Err(ErrorKind::UnexpectedEof.into()) }
+    }
+
+    fn length(&mut self) -> io::Result<usize> {
+        let mut bytes = [0; 4];
+        self.input.read_exact(&mut bytes)?;
+        Ok(u32::from_be_bytes(bytes) as usize)
+    }
+
+    /// The next message: its kind and what is in it.
+    fn message(&mut self) -> Result<(u8, Vec<u8>), Stop> {
+        let mut kind = [0];
+        self.input.read_exact(&mut kind)?;
+        let [kind] = kind;
+        if !b"BCDEFHPQSXcdf".contains(&kind) {
+            return Err(Stop::Fatal(violation(format!("invalid frontend message type {kind}"))));
+        }
+        let length = self.length()?;
+        if !(4..=LARGEST).contains(&length) {
+            let error = violation("invalid message length").hint("A message can have up to 64 MiB.");
+            return Err(Stop::Fatal(error));
+        }
+        Ok((kind, self.bytes(length - 4)?))
+    }
+
+    /// Gets to know the client and gives it a session, or `None` if it only wanted to cancel a query.
+    fn start(&mut self, db: &Database, number: u32, full: bool) -> Result<Option<Connection>, Stop> {
+        let Some(hello) = self.hello()? else {
+            return Ok(None);
+        };
+        if full {
+            return Err(Error::new("53300", "sorry, too many clients already").into());
+        }
+        let sql = hello.connect(db)?;
+        self.input.get_mut().deadline = None;
+        self.input.get_ref().stream.set_read_timeout(None)?;
+        self.welcome(&hello, number);
+        Ok(Some(sql))
+    }
+
+    fn hello(&mut self) -> Result<Option<Hello>, Stop> {
+        loop {
+            let length = self.length()?;
+            // Whoever sends this speaks another protocol, and wouldn't understand an answer.
+            if !(8..=LARGEST_FIRST).contains(&length) {
+                return Err(io::Error::from(ErrorKind::InvalidData).into());
+            }
+            let bytes = self.bytes(length - 4)?;
+            let mut body = Body(&bytes);
+            match body.int32()? as u32 {
+                // The client asks for encryption. After this N it goes on without, if it may.
+                TLS | GSSAPI => {
+                    self.out.push(b'N');
+                    self.flush()?;
+                }
+                // This does nothing yet, so a query runs to its end. PostgreSQL gives no answer to it either.
+                CANCEL => return Ok(None),
+                version if version >> 16 == 3 => return Ok(Some(Hello::read(version, body)?)),
+                version => {
+                    let (major, minor) = (version >> 16, version & 0xffff);
+                    let text = format!("unsupported frontend protocol {major}.{minor}: server supports 3.0 to 3.2");
+                    return Err(Error::new("0A000", text).into());
+                }
+            }
+        }
+    }
+
+    fn welcome(&mut self, hello: &Hello, number: u32) {
+        let out = &mut self.out;
+        if hello.version > NEWEST || !hello.unknown.is_empty() {
+            // NegotiateProtocolVersion
+            message(out, b'v', |out| {
+                put_int32(out, hello.version.min(NEWEST) as i32);
+                put_int32(out, hello.unknown.len() as i32);
+                hello.unknown.iter().for_each(|option| put_string(out, option));
+            });
+        }
+        // AuthenticationOk
+        message(out, b'R', |out| put_int32(out, 0));
+        for (name, value) in SETTINGS.into_iter().chain([("session_authorization", hello.user.as_str())]) {
+            message(out, b'S', |out| {
+                put_string(out, name);
+                put_string(out, value);
+            });
+        }
+        // What the client would send to cancel a query
+        message(out, b'K', |out| {
+            put_int32(out, number as i32);
+            put_int32(out, 0);
+        });
+    }
+
+    /// Adds one row, and sends what is ready once that is enough.
+    fn row(&mut self, columns: &[Column], formats: &[bool], row: &[Value]) -> Result<(), Stop> {
+        let start = self.out.len();
+        message(&mut self.out, b'D', |out| {
+            put_int16(out, row.len());
+            for (i, (column, value)) in columns.iter().zip(row).enumerate() {
+                let bytes = if is_binary(formats, i) {
+                    column.kind.send(value)
+                } else {
+                    column.kind.print(value).map(String::into_bytes)
+                };
+                put_int32(out, bytes.as_ref().map_or(-1, |bytes| bytes.len() as i32));
+                out.extend(bytes.unwrap_or_default());
+            }
+        });
+        // PostgreSQL's limit, which also keeps every length within the protocol's 32 bits
+        if self.out.len() - start > 1 << 30 {
+            self.out.truncate(start);
+            let text = "string buffer exceeds maximum allowed length (1073741823 bytes)";
+            return Err(Error::new("54000", text).into());
+        }
+        if self.out.len() >= ENOUGH {
+            self.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// What a client says about itself.
+struct Hello {
+    version: u32,
+    user: String,
+    /// What it wants to set for its session, in its order
+    settings: Vec<(String, String)>,
+    /// Options of the protocol that this server doesn't know
+    unknown: Vec<String>,
+}
+
+impl Hello {
+    fn read(version: u32, mut body: Body) -> Result<Hello, Error> {
+        let mut hello = Hello { version, user: String::new(), settings: Vec::new(), unknown: Vec::new() };
+        loop {
+            let name = body.string()?;
+            if name.is_empty() {
+                break;
+            }
+            let value = body.string()?.to_string();
+            match name {
+                "user" => hello.user = value,
+                _ if name.starts_with("_pq_.") => hello.unknown.push(name.to_string()),
+                _ => hello.settings.push((name.to_ascii_lowercase(), value)),
+            }
+        }
+        if hello.user.is_empty() {
+            return Err(Error::new("28000", "no PostgreSQL user name specified in startup packet"));
+        }
+        Ok(hello)
+    }
+
+    /// A session with the settings that the client asks for. Any user and any database name will do.
+    fn connect(&self, db: &Database) -> Result<Connection, Error> {
+        let mut sql = db.connect();
+        for (name, value) in &self.settings {
+            match name.as_str() {
+                "database" => {}
+                "client_encoding" => check_encoding(value)?,
+                "options" | "replication" => return Err(Error::unsupported(format!("the startup option \"{name}\""))),
+                _ => {
+                    let (name, value) = (name.replace('"', "\"\""), value.replace('\'', "''"));
+                    sql.run(&format!("SET \"{name}\" = '{value}'"))?;
+                }
+            }
+        }
+        Ok(sql)
+    }
+}
+
+/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
+fn check_encoding(name: &str) -> Result<(), Error> {
+    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    if ["utf8", "unicode"].contains(&plain.to_ascii_lowercase().as_str()) {
+        return Ok(());
+    }
+    Err(Error::unsupported(format!("client_encoding \"{name}\"")).hint("Use UTF8."))
+}
+
+struct Statement {
+    text: String,
+    /// `None` if there is no statement in the text
+    prepared: Option<Prepared>,
+}
+
+impl Statement {
+    fn params(&self) -> &[Type] {
+        self.prepared.as_ref().map_or(&[], |prepared| &prepared.params)
+    }
+
+    fn columns(&self) -> Option<&[Column]> {
+        self.prepared.as_ref()?.columns.as_deref()
+    }
+}
+
+/// A statement with its parameters, before it runs and while its rows are fetched.
+struct Portal {
+    statement: Rc<Statement>,
+    params: Vec<Value>,
+    /// Which columns the client wants in binary
+    formats: Vec<bool>,
+    /// The tag, and the rows that weren't fetched yet. `None` until it runs.
+    rest: Option<(String, vec::IntoIter<Vec<Value>>)>,
+}
+
+/// The time after the startup, when a client sends queries.
+struct Session<'a> {
+    client: &'a mut Client,
+    sql: Connection,
+    statements: HashMap<String, Rc<Statement>>,
+    portals: HashMap<String, Portal>,
+    /// After an error, whatever comes before the next Sync was sent in the hope that all goes well.
+    skipping: bool,
+}
+
+impl<'a> Session<'a> {
+    fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
+        Session { client, sql, statements: HashMap::new(), portals: HashMap::new(), skipping: false }
+    }
+
+    fn run(mut self) -> Result<(), Stop> {
+        self.ready()?;
+        loop {
+            let (kind, bytes) = self.client.message()?;
+            if kind == b'X' {
+                return Ok(());
+            }
+            if self.skipping && kind != b'S' {
+                continue;
+            }
+            if let Err(stop) = self.handle(kind, Body(&bytes)) {
+                self.fail(stop)?;
+                self.skipping = b"PBDECH".contains(&kind);
+            }
+            if b"QFS".contains(&kind) {
+                self.ready()?;
+            } else if self.client.out.len() >= ENOUGH {
+                self.client.flush()?;
+            }
+        }
+    }
+
+    fn handle(&mut self, kind: u8, body: Body) -> Result<(), Stop> {
+        match kind {
+            b'Q' => self.query(body),
+            b'P' => self.parse(body),
+            b'B' => self.bind(body),
+            b'D' => self.describe(body),
+            b'E' => self.execute(body),
+            b'C' => self.close(body),
+            b'H' => Ok(self.client.flush()?),
+            b'S' => {
+                self.skipping = false;
+                Ok(self.sql.sync()?)
+            }
+            b'F' => Err(Error::unsupported("the function call of the protocol").into()),
+            // COPY is refused, and this is what the client had already sent for it.
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells the client at once, and ends the transaction as any error does.
+    fn fail(&mut self, stop: Stop) -> Result<(), Stop> {
+        let Stop::Error(error, place) = stop else {
+            return Err(stop);
+        };
+        self.sql.fail();
+        self.portals.clear();
+        put_problem(&mut self.client.out, b'E', "ERROR", &error, place);
+        Ok(self.client.flush()?)
+    }
+
+    /// Says that the server waits for the client, and sends all answers so far.
+    fn ready(&mut self) -> io::Result<()> {
+        let status = match self.sql.status() {
+            Status::Idle => b'I',
+            Status::Open => b'T',
+            Status::Failed => b'E',
+        };
+        // A portal is gone when its transaction is.
+        if status == b'I' {
+            self.portals.clear();
+        }
+        message(&mut self.client.out, b'Z', |out| out.push(status));
+        self.client.flush()
+    }
+
+    // ---- The simple protocol: a text with any number of statements
+
+    fn query(&mut self, mut body: Body) -> Result<(), Stop> {
+        let text = body.string()?;
+        body.end()?;
+        self.statements.remove("");
+        // The session may hold the engine while it hands out an answer, so nothing is sent before it is done.
+        let mut answers = Vec::new();
+        let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
+        if answers.is_empty() && done.is_ok() {
+            message(&mut self.client.out, b'I', |_| {});
+        }
+        for answer in answers {
+            self.answer(&answer)?;
+        }
+        done.map_err(|error| Stop::within(text, error))
+    }
+
+    fn answer(&mut self, answer: &Answer) -> Result<(), Stop> {
+        put_notices(&mut self.client.out, &answer.notices);
+        if let Some(columns) = &answer.columns {
+            put_columns(&mut self.client.out, columns, &[])?;
+            for row in &answer.rows {
+                self.client.row(columns, &[], row)?;
+            }
+        }
+        put_tag(&mut self.client.out, &answer.tag);
+        Ok(())
+    }
+
+    // ---- The extended protocol: one statement, with parameters
+
+    fn parse(&mut self, mut body: Body) -> Result<(), Stop> {
+        let (name, text) = (body.string()?, body.string()?);
+        let mut types = Vec::new();
+        for _ in 0..body.int16()? {
+            types.push(param_type(body.int32()? as u32)?);
+        }
+        body.end()?;
+        if name.is_empty() {
+            self.statements.remove("");
+        } else if self.statements.contains_key(name) {
+            return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")).into());
+        }
+        check_room(self.statements.len(), "prepared statements")?;
+        let prepared = match self.sql.prepare(text, &types) {
+            Ok(prepared) => Some(prepared),
+            // A text without a statement is fine too. Drivers send one to see if the server is there.
+            Err(_) if parse::parse(text).is_ok_and(|all| all.is_empty()) => None,
+            Err(error) => return Err(Stop::within(text, error)),
+        };
+        self.statements.insert(name.to_string(), Rc::new(Statement { text: text.to_string(), prepared }));
+        message(&mut self.client.out, b'1', |_| {});
+        Ok(())
+    }
+
+    fn statement(&self, name: &str) -> Result<Rc<Statement>, Error> {
+        let none = || match name {
+            "" => "unnamed prepared statement does not exist".to_string(),
+            _ => format!("prepared statement \"{name}\" does not exist"),
+        };
+        self.statements.get(name).cloned().ok_or_else(|| Error::new("26000", none()))
+    }
+
+    fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
+        let (name, source) = (body.string()?, body.string()?);
+        let statement = self.statement(source)?;
+        let params = body.params(source, statement.params())?;
+        let formats = body.formats()?;
+        body.end()?;
+        let columns = statement.columns().map_or(0, <[Column]>::len);
+        if formats.len() > 1 && formats.len() != columns {
+            let text = format!("bind message has {} result formats but query has {columns} columns", formats.len());
+            return Err(violation(text).into());
+        }
+        if name.is_empty() {
+            self.portals.remove("");
+        } else if self.portals.contains_key(name) {
+            return Err(Error::new("42P03", format!("cursor \"{name}\" already exists")).into());
+        }
+        check_room(self.portals.len(), "portals")?;
+        self.portals.insert(name.to_string(), Portal { statement, params, formats, rest: None });
+        message(&mut self.client.out, b'2', |_| {});
+        Ok(())
+    }
+
+    fn describe(&mut self, mut body: Body) -> Result<(), Stop> {
+        let (kind, name) = (body.byte()?, body.string()?);
+        body.end()?;
+        let (statement, formats) = match kind {
+            b'S' => (self.statement(name)?, &[][..]),
+            b'P' => {
+                let portal = self.portals.get(name).ok_or_else(|| no_portal(name))?;
+                (portal.statement.clone(), &portal.formats[..])
+            }
+            _ => return Err(violation(format!("invalid DESCRIBE message subtype {kind}")).into()),
+        };
+        let out = &mut self.client.out;
+        if kind == b'S' {
+            message(out, b't', |out| {
+                put_int16(out, statement.params().len());
+                statement.params().iter().for_each(|kind| put_int32(out, kind.oid() as i32));
+            });
+        }
+        match statement.columns() {
+            Some(columns) => put_columns(out, columns, formats)?,
+            None => message(out, b'n', |_| {}),
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, mut body: Body) -> Result<(), Stop> {
+        let (name, limit) = (body.string()?, body.int32()?);
+        body.end()?;
+        let out = &mut self.client.out;
+        let portal = self.portals.get_mut(name).ok_or_else(|| no_portal(name))?;
+        let Some(prepared) = &portal.statement.prepared else {
+            message(out, b'I', |_| {});
+            return Ok(());
+        };
+        if portal.rest.is_none() {
+            let answer = self.sql.execute(prepared, &portal.params);
+            let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
+            put_notices(out, &answer.notices);
+            portal.rest = Some((answer.tag, answer.rows.into_iter()));
+        } else if prepared.columns.is_none() {
+            return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
+        }
+        let Some((tag, rows)) = &mut portal.rest else {
+            return Ok(());
+        };
+        let Some(columns) = &prepared.columns else {
+            put_tag(out, tag);
+            // The end of a transaction is the end of its portals.
+            if tag == "COMMIT" || tag == "ROLLBACK" {
+                self.portals.clear();
+            }
+            return Ok(());
+        };
+        let limit = if limit > 0 { limit as usize } else { usize::MAX };
+        let mut sent = 0;
+        for row in rows.take(limit) {
+            self.client.row(columns, &portal.formats, &row)?;
+            sent += 1;
+        }
+        if sent == limit {
+            // PortalSuspended. As in PostgreSQL, also if that was the last row.
+            message(&mut self.client.out, b's', |_| {});
+        } else {
+            put_tag(&mut self.client.out, &counted(tag, sent));
+        }
+        Ok(())
+    }
+
+    /// Closing what isn't there is fine.
+    fn close(&mut self, mut body: Body) -> Result<(), Stop> {
+        let (kind, name) = (body.byte()?, body.string()?);
+        body.end()?;
+        match kind {
+            b'S' => drop(self.statements.remove(name)),
+            b'P' => drop(self.portals.remove(name)),
+            _ => return Err(violation(format!("invalid CLOSE message subtype {kind}")).into()),
+        }
+        message(&mut self.client.out, b'3', |_| {});
+        Ok(())
+    }
+}
+
+fn no_portal(name: &str) -> Error {
+    Error::new("34000", format!("portal \"{name}\" does not exist"))
+}
+
+fn check_room(count: usize, what: &str) -> Result<(), Error> {
+    if count < KEPT {
+        return Ok(());
+    }
+    Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))
+}
+
+/// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
+fn param_type(oid: u32) -> Result<Option<Type>, Error> {
+    match Type::from_oid(oid) {
+        Some(Type::Unknown) => Ok(None),
+        None if oid == 0 => Ok(None),
+        None => Err(Error::unsupported(format!("a parameter of the type with OID {oid}"))),
+        kind => Ok(kind),
+    }
+}
+
+/// A tag that counts only the rows of this one fetch, as PostgreSQL gives it.
+fn counted(tag: &str, sent: usize) -> String {
+    match tag.rsplit_once(' ') {
+        Some((what, count)) if count.parse::<u64>().is_ok() => format!("{what} {sent}"),
+        _ => tag.to_string(),
+    }
+}
+
+// ---- Reading a message
+
+/// What is in a message, read from the front.
+struct Body<'a>(&'a [u8]);
+
+impl<'a> Body<'a> {
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let (front, rest) = self.0.split_first_chunk().ok_or_else(too_short)?;
+        self.0 = rest;
+        Ok(*front)
+    }
+
+    fn byte(&mut self) -> Result<u8, Error> {
+        self.fixed::<1>().map(|[byte]| byte)
+    }
+
+    fn int16(&mut self) -> Result<usize, Error> {
+        Ok(u16::from_be_bytes(self.fixed()?).into())
+    }
+
+    fn int32(&mut self) -> Result<i32, Error> {
+        Ok(i32::from_be_bytes(self.fixed()?))
+    }
+
+    fn take(&mut self, count: usize) -> Result<&'a [u8], Error> {
+        let (front, rest) = self.0.split_at_checked(count).ok_or_else(too_short)?;
+        self.0 = rest;
+        Ok(front)
+    }
+
+    /// A text that a zero byte ends
+    fn string(&mut self) -> Result<&'a str, Error> {
+        let end = self.0.iter().position(|byte| *byte == 0);
+        let bytes = self.take(end.ok_or_else(|| violation("invalid string in message"))?)?;
+        self.byte()?;
+        check_text(bytes)
+    }
+
+    /// Format codes: 1 is binary and 0 is text.
+    fn formats(&mut self) -> Result<Vec<bool>, Error> {
+        let mut formats = Vec::new();
+        for _ in 0..self.int16()? {
+            match self.int16()? {
+                code @ (0 | 1) => formats.push(code == 1),
+                code => return Err(Error::new("22023", format!("unsupported format code: {code}"))),
+            }
+        }
+        Ok(formats)
+    }
+
+    /// The parameters of the statement with this name, which has these types for them.
+    fn params(&mut self, statement: &str, types: &[Type]) -> Result<Vec<Value>, Error> {
+        let formats = self.formats()?;
+        let count = self.int16()?;
+        if formats.len() > 1 && formats.len() != count {
+            let text = format!("bind message has {} parameter formats but {count} parameters", formats.len());
+            return Err(violation(text));
+        }
+        if count != types.len() {
+            return Err(violation(format!(
+                "bind message supplies {count} parameters, but prepared statement \"{statement}\" requires {}",
+                types.len()
+            )));
+        }
+        let mut params = Vec::new();
+        for (i, kind) in types.iter().enumerate() {
+            let size = self.int32()?;
+            if size == -1 {
+                params.push(Value::Null);
+                continue;
+            }
+            let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
+            params.push(if is_binary(&formats, i) {
+                kind.receive(bytes).map_err(|error| match error.code {
+                    "22P03" => Error::new("22P03", format!("{} in bind parameter {}", error.message, i + 1)),
+                    _ => error,
+                })?
+            } else {
+                kind.parse(check_text(bytes)?)?
+            });
+        }
+        Ok(params)
+    }
+
+    fn end(&self) -> Result<(), Error> {
+        if self.0.is_empty() { Ok(()) } else { Err(violation("invalid message format")) }
+    }
+}
+
+/// No format codes mean text for all, one is for all, and otherwise each has its own.
+fn is_binary(formats: &[bool], i: usize) -> bool {
+    match formats {
+        [] => false,
+        [all] => *all,
+        each => each.get(i).copied().unwrap_or(false),
+    }
+}
+
+fn violation(message: impl Into<String>) -> Error {
+    Error::new("08P01", message)
+}
+
+fn too_short() -> Error {
+    violation("insufficient data left in message")
+}
+
+// ---- Writing a message
+
+/// Adds a message: its kind, its length, which counts itself, and what `body` writes.
+fn message(out: &mut Vec<u8>, kind: u8, body: impl FnOnce(&mut Vec<u8>)) {
+    out.push(kind);
+    let start = out.len();
+    put_int32(out, 0);
+    body(out);
+    let length = (out.len() - start) as u32;
+    out[start..start + 4].copy_from_slice(&length.to_be_bytes());
+}
+
+fn put_int16(out: &mut Vec<u8>, number: usize) {
+    out.extend((number as u16).to_be_bytes());
+}
+
+fn put_int32(out: &mut Vec<u8>, number: i32) {
+    out.extend(number.to_be_bytes());
+}
+
+/// A zero byte ends a string, so none may be inside.
+fn put_string(out: &mut Vec<u8>, text: &str) {
+    out.extend(text.bytes().take_while(|byte| *byte != 0));
+    out.push(0);
+}
+
+fn put_tag(out: &mut Vec<u8>, tag: &str) {
+    message(out, b'C', |out| put_string(out, tag));
+}
+
+/// Says what the columns of the rows after it are.
+fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) -> Result<(), Error> {
+    if columns.len() > 1664 {
+        return Err(Error::new("54011", "target lists can have at most 1664 entries"));
+    }
+    message(out, b'T', |out| {
+        put_int16(out, columns.len());
+        for (i, column) in columns.iter().enumerate() {
+            put_string(out, &column.name);
+            // The table and the place in it that the column comes from. Zero says that it is computed.
+            put_int32(out, 0);
+            put_int16(out, 0);
+            put_int32(out, column.kind.oid() as i32);
+            out.extend(column.kind.size().to_be_bytes());
+            let most = if let Type::Varchar(Some(most)) = column.kind { (most as i32).saturating_add(4) } else { -1 };
+            put_int32(out, most);
+            put_int16(out, is_binary(formats, i).into());
+        }
+    });
+    Ok(())
+}
+
+fn put_notices(out: &mut Vec<u8>, notices: &[Error]) {
+    for notice in notices {
+        put_problem(out, b'N', notice.severity(), notice, None);
+    }
+}
+
+/// An error or a notice, as fields that each start with a letter.
+fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, place: Option<usize>) {
+    let place = place.map(|place| place.to_string());
+    let fields = [
+        (b'S', Some(severity)),
+        // The same again, for clients that don't want it translated
+        (b'V', Some(severity)),
+        (b'C', Some(error.code)),
+        (b'M', Some(error.message.as_str())),
+        (b'D', error.detail.as_deref()),
+        (b'H', error.hint.as_deref()),
+        (b'P', place.as_deref()),
+    ];
+    message(out, kind, |out| {
+        for (letter, text) in fields {
+            if let Some(text) = text {
+                out.push(letter);
+                put_string(out, text);
+            }
+        }
+        out.push(0);
+    });
 }
