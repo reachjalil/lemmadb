@@ -23,7 +23,7 @@ go to `benchmarks/results`, in one file for each run, and are printed as tables.
 |---|---|
 | LemmaDB | It has no setting. Each commit is written and flushed before it returns: `fdatasync` on Linux, `F_FULLFSYNC` on a Mac. |
 | PostgreSQL | `fsync = on`, `synchronous_commit = on`, and on a Mac `wal_sync_method = fsync_writethrough`. The rest is as `initdb` leaves it. |
-| SQLite | `journal_mode = WAL`, `synchronous = FULL`, and on a Mac `fullfsync = on`. On Linux it is compiled with `HAVE_FDATASYNC`, so that it flushes with the same call as the others. The rest is as SQLite has it. |
+| SQLite | `journal_mode = WAL`, `synchronous = FULL`, and on a Mac `fullfsync = on`. On Linux it is compiled with `HAVE_FDATASYNC`, so that it flushes with the same call as the others. The rest is as Rust's package `rusqlite` builds it. |
 
 Without those settings a Mac's `fsync` leaves the bytes in the memory of the disk, where a power cut loses
 them. That is many times faster, and it is another promise.
@@ -48,8 +48,8 @@ rows up by have an index.
 | `first-ten` | The first ten accounts in the order of their owners |
 
 One client does this alone, and then 16 clients do it at once, each as fast as it can. SQLite is made for one
-writer at a time: with 16, each waits for the flush of the one before, while PostgreSQL and LemmaDB let commits
-share a flush. The databases take turns for several rounds, so that a busy minute of the machine doesn't hit
+writer at a time: with 16, each waits for the flush of the one before, and in pauses, since it tries again after
+1 ms, then after 2, 5, and up to 100. PostgreSQL and LemmaDB let commits share a flush. The databases take turns for several rounds, so that a busy minute of the machine doesn't hit
 only one of them. No two of them ever work at the same time.
 
 **What the timer includes.** For the server, from the first statement of a piece until its last answer is
@@ -80,7 +80,7 @@ money came or went, there is no result.
 | `server_bytes` | The size of the program, without what only a debugger reads. PostgreSQL's also needs libraries and a folder of files that aren't counted here. |
 | `library_bytes` | The size of the small program with the database inside |
 | `code_lines` | Lines of source without comments, empty lines and tests. PostgreSQL's source doesn't come with it, so it isn't counted. |
-| `flush_us` | How long the disk takes for 100 bytes and a flush, with no database at all. No durable commit can be faster than this. |
+| `flush_us` | How long the disk takes to add 100 bytes to a file and flush them, with no database at all. A commit can be faster in a file that has its full length already, since the file system has no new length to store. |
 | `load` | How many programs wanted to run, before and after. With more than a few, a run is only a rehearsal. |
 
 ## Where LemmaDB loses

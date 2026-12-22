@@ -70,4 +70,4 @@ export const time = (us: number) =>
 export const bytes = (n: number) => (n < 2 ** 20 ? `${digits(n / 2 ** 10)} KiB` : n < 2 ** 30 ? `${digits(n / 2 ** 20)} MiB` : `${digits(n / 2 ** 30)} GiB`);
 /** Three digits and then zeros, since the next ones differ from run to run */
 export const rate = (n: number) => Number(n.toPrecision(3)).toLocaleString('en-US');
-export const times = (ratio: number) => `${ratio < 0.995 ? ratio.toFixed(2) : digits(ratio)}×`;
+export const times = (ratio: number) => `${ratio < 0.0995 ? Number(ratio.toPrecision(2)) : ratio < 0.995 ? ratio.toFixed(2) : digits(ratio)}×`;

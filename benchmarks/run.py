@@ -378,7 +378,7 @@ def main():
         "machine": machine.describe(args.machine),
         "versions": versions(program, args),
         "settings": {"LemmaDB": "it has none", "PostgreSQL": {**DURABLE, "the rest": "as initdb leaves it"},
-                     "SQLite": {**SQLITE, "the rest": "as SQLite has it"}},
+                     "SQLite": {**SQLITE, "the rest": "as Rust's package rusqlite builds it"}},
         "flush_us": flush_times(),
     }
     report["once"], report["speed"] = measure(databases, args)

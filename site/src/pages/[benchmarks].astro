@@ -122,15 +122,32 @@ const failures = it.speed.filter((one) => one.failures > 0);
 const apart = it.speed.map((one) => (Math.max(...one.per_second_by_round) - Math.min(...one.per_second_by_round)) / one.per_second);
 const percent = (share: number) => `${digits(share * 100)} percent`;
 
-// ---- Where LemmaDB is slower. A reason stands only beside what it explains, and the rest is listed without one.
+// ---- Where LemmaDB loses, in anything that the figures show. A reason stands only beside what it can explain,
+// and the rest is listed without one.
 
 const isRead = (one: (typeof pairs)[number]) => one.kind === 'read' || one.kind === 'first-ten';
-const [manyReads, oneCommits] = [
-  slower.filter((one) => isRead(one) && one.mine.clients > 1),
-  slower.filter((one) => !isRead(one) && one.mine.clients === 1),
+const manyReads = slower.filter((one) => isRead(one) && one.mine.clients > 1);
+const oneCommits = slower.filter((one) => !isRead(one) && one.mine.clients === 1 && one.other.database === 'PostgreSQL');
+const which = (one: (typeof pairs)[number]) => `${one.name.toLowerCase()} with ${one.clients}`;
+/** Beside whom LemmaDB needs over a tenth more, and how many times as much */
+const more = (of: [System, number][], word: string) => {
+  const mine = of.find(([system]) => system === 'LemmaDB')?.[1] ?? 0;
+  return of.filter(([system, n]) => system !== 'LemmaDB' && mine > near * n).map(([system, n]) => `${times(mine / n)} as ${word} as ${system}`);
+};
+const moreOnce = (value: (one: Once) => number, word: string) =>
+  sides.flatMap((side) => more(it.once.filter((one) => one.through === side).map((one): [System, number] => [one.database, value(one)]), word));
+const opens = moreOnce((one) => median(one.open_seconds), 'long');
+const fills = moreOnce((one) => one.memory_filled_bytes, 'much');
+const tails = pairs
+  .filter((one) => !slower.includes(one) && one.mine.p99_us > near * one.other.p99_us)
+  .map((one) => `${which(one)} (${times(one.mine.p99_us / one.other.p99_us)} as long as ${one.other.database})`);
+const unexplained = [
+  ...slower.filter((one) => !manyReads.includes(one) && !oneCommits.includes(one)).map((one) => `${which(one)} (${times(ratio(one))} the speed of ${one.other.database})`),
+  ...moreOnce((one) => median(one.new_seconds), 'long').map((it) => `the start with nothing (${it})`),
+  ...moreOnce((one) => one.memory_new_bytes, 'much').map((it) => `the memory when new (${it})`),
+  ...[it.sizes.server_bytes, it.sizes.library_bytes].flatMap((of) => more(systems(of), 'large')).map((it) => `the size of the program (${it})`),
 ];
-const unexplained = slower.filter((one) => !manyReads.includes(one) && !oneCommits.includes(one));
-const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.find((one) => one.database === name && one.through === 'library'));
+const loses = [manyReads, oneCommits, opens, fills, tails, unexplained].some((it) => it.length > 0);
 ---
 <Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
   <div class="wrap">
@@ -165,9 +182,12 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       <Versus figure={1} pairs={pairs} />
     </div>
     <div class="prose">
-      {slower.length > 0 && (
+      {loses && (
         <>
           <h3 id="loses">Where LemmaDB loses, and why</h3>
+          <p>
+            The reasons follow from how each database is made. Nobody has measured how much each of them matters.
+          </p>
           <ul>
             {manyReads.length > 0 && (
               <li>
@@ -177,28 +197,30 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
             )}
             {oneCommits.length > 0 && (
               <li>
-                <b>One client that commits.</b> LemmaDB’s log grows with each commit, and the file system has to store the new
+                <b>One client that commits, beside PostgreSQL.</b> LemmaDB’s log grows with each commit, and the file system has to store the new
                 length too. PostgreSQL writes into files that it made beforehand.
               </li>
             )}
-            {unexplained.length > 0 && (
+            {opens.length > 0 && (
               <li>
-                <b>And without a reason that we know:</b> {unexplained.map((one, i) =>
-                  `${i ? ', ' : ''}${one.name.toLowerCase()} with ${one.clients} beside ${one.other.database} (${times(ratio(one))})`)}.
+                <b>Opening a database.</b> It took {opens.join(', and ')}. LemmaDB reads its whole log and builds every index
+                again, which takes longer with every row. The others have their tables and indexes in files, and read only the
+                last part of a log.
               </li>
             )}
-            {ours && theirs && median(ours.open_seconds) > median(theirs.open_seconds) && (
+            {fills.length > 0 && (
               <li>
-                <b>Opening a database.</b> LemmaDB reads its whole log and builds every index again, which takes longer with
-                every row. The others have their tables and indexes in files, and read only the last part of a log.
+                <b>Memory.</b> With {count(it.arguments.rows)} rows it took {fills.join(', and ')}. LemmaDB keeps every row and every
+                index there, so a database can’t be larger than memory. The others read the pages that they need and keep some.
               </li>
             )}
-            {ours && theirs && ours.memory_filled_bytes > theirs.memory_filled_bytes && (
+            {tails.length > 0 && (
               <li>
-                <b>Memory.</b> LemmaDB keeps every row and every index there, so a database can’t be larger than memory.
-                SQLite reads the pages that it needs and keeps a few.
+                <b>The slowest of 100.</b> It did as much in a second or more, but its p99 was longer, for a reason that we
+                don’t know: {tails.join(', ')}.
               </li>
             )}
+            {unexplained.length > 0 && <li><b>And without a reason that we know:</b> {unexplained.join(', ')}.</li>}
           </ul>
         </>
       )}
@@ -209,7 +231,8 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       <p>
         A commit that has to survive a power cut waits until the disk says that it is stored. That wait is called a flush. One
         client that commits one row after the other waits for a flush each time, whatever the database. The first row shows
-        this disk with no database at all.
+        this disk with no database at all: 100 bytes are added to a file, and flushed. A database that writes into a file which
+        has its full length already, as PostgreSQL does, can be faster than that.
       </p>
       <p>
         A median says that half of the commits took no longer. p95 and p99 are the same for 95 and 99 of 100, and there the
@@ -218,19 +241,20 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
     </div>
     <div class="figure">
       <Spread figure={2} title="How long one insert took, with its commit." rows={[disk, ...alone('insert')]}>
-        One client, on a logarithmic scale. The higher a row is at a time, the more commits took that long. Under it are a dot for the
-        median and a line as far as p99, with a tick at p95.
+        One client, on a logarithmic scale. Within a row, the higher it is at a time, the more commits took that long. Under it are a
+        dot for the median and a line as far as p99, with a tick at p95.
       </Spread>
     </div>
     <div class="prose">
       <p>
         With several clients, commits that arrive during a flush can share the next one. LemmaDB and PostgreSQL do that. In
-        SQLite one connection writes at a time.
+        SQLite one connection writes at a time, and the others try again after a pause. A program could send all its writes
+        through one connection and save the pauses, but each commit would still wait for a flush of its own.
       </p>
     </div>
     <div class="figure">
       <Amounts figure={3} title="Commits in a second." rows={['insert', 'transfer'].filter((kind) => kinds.includes(kind)).map(speeds)}>
-        Longer is better. Each list has a scale of its own that begins at zero.
+        Longer is better.
       </Amounts>
     </div>
 
@@ -242,7 +266,7 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       </p>
     </div>
     <div class="figure">
-      <Spread figure={4} title="How long one read by key took." rows={alone('read')}>One client.</Spread>
+      <Spread figure={4} title="How long one read by key took." rows={alone('read')}>One client, on a logarithmic scale as in Figure 2.</Spread>
     </div>
     <div class="figure">
       <Amounts figure={5} title="Reads in a second." rows={['read', 'first-ten'].filter((kind) => kinds.includes(kind)).map(speeds)}>
@@ -253,13 +277,14 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
     <div class="prose">
       <h2 id="start">Starting, and starting again</h2>
       <p>
-        Each database was filled and then killed, so that it had no chance to clean up. The time is from the start until it
-        has counted the {count(it.arguments.rows)} accounts.
+        Each database was filled and then killed, so that it had no chance to clean up. The time goes from the start of the
+        server, or from the call that opens the database, until it has counted the {count(it.arguments.rows)} accounts.
       </p>
     </div>
     <div class="figure">
       <Amounts figure={6} title="Time to the first answer." rows={once}>
-        Shorter is better. The median of {it.once[0].open_seconds.length} times.
+        Shorter is better. The median of {it.once[0].open_seconds.length} times. PostgreSQL was killed with its own immediate stop,
+        which leaves its files as a kill does. Starting it with nothing includes initdb, which makes those files.
       </Amounts>
     </div>
 
@@ -277,13 +302,14 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       <p>
         LemmaDB is {count(engine)} lines of Rattle for the engine, with its contracts, and {count(around)} lines of Rust around
         it, with the server and the shell. SQLite is {count(lines.SQLite)} lines of C, without its shell. Much of the difference
-        is what LemmaDB can’t do.
+        is what LemmaDB can’t do. The definitions and proofs about the engine aren’t counted, and they are several times as long
+        as its code.
       </p>
     </div>
     <div class="figure">
       <Amounts figure={8} title="Size." rows={program}>
-        Shorter is smaller. The one program is a small one with the database in it. Not counted are the libraries and files that
-        PostgreSQL needs beside its program, its source, and empty lines.
+        Inside one program, it is a small program with the database in it. PostgreSQL also needs libraries and files that aren’t
+        counted, and its source isn’t shown, since it doesn’t come with it.
       </Amounts>
     </div>
 
@@ -298,7 +324,7 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
       {it.arguments.rounds > 1 && (
         <p>
           The rounds of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at
-          most. A difference smaller than that says little.
+          most. A smaller difference between two databases says little.
         </p>
       )}
       <ul>
@@ -312,8 +338,8 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
         </li>
       </ul>
       <p>
-        These settings make a commit wait for the disk. LemmaDB has none, because it always waits. The rest is as PostgreSQL and
-        SQLite come, and with other settings both could be faster at some of this.
+        These settings make a commit wait for the disk. LemmaDB has none, because it always waits. The rest is as initdb leaves
+        PostgreSQL, and as rusqlite, a package for Rust, builds SQLite. With other settings both could be faster at some of this.
       </p>
       <table class="settings">
         <tbody>
@@ -333,7 +359,7 @@ const [ours, theirs] = (['LemmaDB', 'SQLite'] as const).map((name) => it.once.fi
 
       <h2 id="leaves-out">What this leaves out</h2>
       <ul>
-        <li>PostgreSQL does far more: databases larger than memory, replication, roles, extensions, queries on several cores, and far more of SQL. SQLite, too, works with files larger than memory.</li>
+        <li>PostgreSQL does far more: databases larger than memory, replication, roles, extensions, queries on several cores, and far more of SQL. SQLite, too, works with files larger than memory, and has more of SQL than LemmaDB.</li>
         <li>The pieces of work are small. There is no large join, no report over the whole table, and no database that has been in use for weeks.</li>
         <li>It is one machine and one disk. How long a flush takes differs a lot from disk to disk, and with it every number about commits.</li>
       </ul>
