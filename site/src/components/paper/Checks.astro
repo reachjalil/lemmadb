@@ -51,7 +51,8 @@ const on = all.format(machines.map((it) => it.replace(/^(.*?), (.*)$/, '$1 ($2)'
     <Fragment slot="says">
       Run on {days}, on {machines.length > 1 ? `${machines.length} machines: ${on}. Seconds from different machines don’t compare.` : `${on}.`}{' '}
       {isOpen ? 'Each line leads to its record, with the command that repeats it.' : 'Their records, with the commands that repeat them, are in the repository.'}{' '}
-      {found.some((it) => old.has(it.name)) && <>Some of the files that they read have changed since, and <a href="/proofs#checks">the list of all checks</a> says for which.</>}
+      {found.some((it) => old.has(it.name)) && <span class="noprint">Some of the files that they read have changed since, and <a href="/proofs#checks">the list of all checks</a> says for which.</span>}
+      <span class="paperonly"><a href="/proofs#checks">The list of all checks</a> says whether the files that they read have changed since.</span>
     </Fragment>
   </Figure>
 )}

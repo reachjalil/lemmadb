@@ -22,7 +22,7 @@ const most = 1_500_000;
 // printed.sha256 is about the text that was printed.
 const page = readFileSync(join(site, 'dist/paper.html'), 'utf8');
 const text = page.slice(page.indexOf('<article'), page.indexOf('</article>'))
-  .replace(/<script\b.*?<\/script>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  .replace(/<script\b.*?<\/script>|<span class="noprint">.*?<\/span>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const now = `${createHash('sha256').update(text).digest('hex')}\n`;
 const printed = join(site, 'scripts/print/printed.sha256');
 if (process.argv[2] === '--check') {
