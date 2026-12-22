@@ -1,8 +1,7 @@
 # What every change has to pass. Each job runs a command that does the same on your own machine.
 # The engine's own checks are in engine.yml.
 #
-# A private repository has few free minutes. So there a push runs only the first job, and the others are started by
-# hand, with `gh workflow run ci.yml`.
+# A private repository has few free minutes. So there a push runs nothing, and `gh workflow run ci.yml` runs all.
 name: ci
 
 on:
@@ -29,6 +28,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

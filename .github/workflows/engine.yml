@@ -1,5 +1,5 @@
 # The engine's own checks: tests, planted bugs and theorems. They read nothing outside engine/, so a
-# change elsewhere doesn't run them. In a private repository a push runs only the tests, as in ci.yml.
+# change elsewhere doesn't run them. In a private repository a push runs nothing, as in ci.yml.
 name: engine
 
 on:
@@ -24,6 +24,7 @@ defaults:
 
 jobs:
   tests:
+    if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
