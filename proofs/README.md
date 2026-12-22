@@ -45,7 +45,8 @@ since then. The checks ran on Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and 
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
-Its authors have tested it well on x86-64 Linux only, and this run used a different machine.
+Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an
+x86-64 Linux machine reads every theorem after each [change to the engine](../.github/workflows/engine.yml).
 
 ## Rows
 

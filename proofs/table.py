@@ -178,7 +178,10 @@ def page(said, lines, results):
             "characters and strings by itself, which no proof covers.",
         ]
         if "Linux x86_64" not in proof["machine"]:
-            text.append("Its authors have tested it well on x86-64 Linux only, and this run used a different machine.")
+            text += [
+                "Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an",
+                "x86-64 Linux machine reads every theorem after each [change to the engine](../.github/workflows/engine.yml).",
+            ]
     for name in AREAS:
         text += area(name, [it for it in claims if it["area"] == name], lines, results)
     return "\n".join([

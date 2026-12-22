@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import Standing from '../components/charts/Standing.astro';
 import Page from '../layouts/Page.astro';
 import { code, count } from '../lib/facts';
-import { isOpen } from '../lib/repository';
+import { isOpen, repository } from '../lib/repository';
 import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, results, sample, source, statements, typeset, web } from '../lib/results';
 
 const said: Record<Label, string> = {
@@ -193,7 +193,11 @@ const title = 'What is proved, and what is only tested';
           : `They ran on these machines: ${machines.map(({ name, more }, i) => `${between(i, machines.length)}${name} (${more})`).join('')}.`}
       </p>
       {proof && !/Linux x86_64/.test(proof.machine) && (
-        <p>The proof checker’s authors have tested it well on x86-64 Linux only, and here it ran on another kind of machine.</p>
+        <p>
+          The proof checker’s authors have tested it well on x86-64 Linux only, and here it ran on another kind of machine.
+          {isOpen && <>On <a href={`${repository}/actions/workflows/engine.yml`}>GitHub an x86-64 Linux machine</a> has it read every
+          theorem again after each change to the engine.</>}
+        </p>
       )}
       <p>
         When the proof checker read all the theorems, it started with an empty cache, so it took nothing on trust from an
