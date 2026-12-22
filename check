@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Every check of this repository, in one command. CI runs this script too.
+#
+#   ./check                   formatting, lints, tests, generated code and documents. Under a minute
+#   ./check engine [CRATE..]  the engine's own tests, and a ninth of the planted bugs. A few minutes
+#   ./check bugs [CRATE..]    every planted bug, which the tests have to catch. Ten minutes or more
+#                             With --part 2/4 first, only the second of every four
+#   ./check proofs            every theorem from nothing, and whether the contracts say what the code does,
+#                             on some hundred calls. The first run builds the proof checker
+#   ./check postgres          the same SQL and the same histories in PostgreSQL 18, and the answers compared
+#   ./check all               all of these
+#
+# CRATE is a folder of engine/, such as lemma_wal. Each check goes on after a failure, so one run says all
+# that is wrong. The exit status is 0 if everything passed, 1 if a check failed, and 2 if a program that
+# the checks need isn't there.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+export PYTHONDONTWRITEBYTECODE=1
+logs=target/check
+passed=0 failed="" missing=""
+
+# step NAME COMMAND...   Runs it quietly. What it printed is shown if it fails, and its last line if it
+# passes, so a command here ends with a line that sums it up or prints nothing.
+step() {
+  local name=$1 log=$logs/${1// /-}.log start=$SECONDS
+  shift
+  printf '%-30s ' "$name"
+  if "$@" >"$log" 2>&1; then
+    printf 'ok     %4d s   %s\n' $((SECONDS - start)) "$(tail -n 1 "$log")"
+    passed=$((passed + 1))
+  else
+    printf 'FAILED %4d s\n' $((SECONDS - start))
+    tail -n 100 "$log" | sed 's/^/    /'
+    echo "    That was the end of $log"
+    failed="$failed${failed:+, }$name"
+  fi
+}
+
+# needs WHAT HOW COMMAND...   Notes what is missing if the command doesn't run.
+needs() {
+  local what=$1 how=$2
+  shift 2
+  "$@" >/dev/null 2>&1 || missing="$missing  $what. $how"$'\n'
+}
+
+needs_rust() {
+  needs "rustc and cargo, version 1.89 or later" "Get them from https://rustup.rs" cargo --version
+  needs "python3" "Get it from https://python.org or your system's packages" python3 --version
+}
+
+# What is missing is said at once, before anything runs.
+stop_if_missing() {
+  [[ -z $missing ]] && return
+  printf 'These are needed and not here:\n%s' "$missing" >&2
+  exit 2
+}
+
+run_tests() {
+  cargo test --workspace --quiet 2>&1 |
+    awk '{ print } /^test result: ok/ { count += $4 } END { print count + 0 " tests passed" }'
+}
+
+# proofs/README.md says of each result whether it is about the sources as they are. So an older one is no
+# failure here, only a remark. proofs/record.py renews them all, which takes twenty minutes.
+claims() {
+  local said older='is about other sources than those here'
+  said=$(python3 proofs/table.py --check)
+  grep -v "$older" <<<"$said"
+  [[ $(grep -c . <<<"$said") == $(($(grep -c "$older" <<<"$said") + 1)) ]] &&
+    echo "$(grep -c "$older" <<<"$said") results are about older sources"
+}
+
+quick() {
+  step "formatting" cargo fmt --all --check
+  step "lints" cargo clippy --workspace --all-targets --quiet -- -D warnings
+  step "tests" run_tests
+  step "links in Rust comments" env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+  step "generated Rust" python3 engine/tools/generate.py --check
+  step "documents" python3 tests/documents.py
+  step "claims" claims
+}
+
+engine_tests() {
+  engine/tools/host.sh "$@" &&
+    echo "the tests of $# crates passed"
+}
+
+long_histories() {
+  LEMMA_MOVES=5 LEMMA_HOST_ARGS="--ignored --nocapture longer" engine/tools/host.sh lemma_core >"$logs/histories" &&
+    grep -E '^[0-9]+ histories' "$logs/histories"
+}
+
+# Also whether each bug in a faults.json still has its place in the source
+sources() {
+  python3 engine/tools/verify.py --prepare-only >"$logs/sources" || { cat "$logs/sources"; return 1; }
+  grep "source files have no word" "$logs/sources"
+}
+
+engine() {
+  step "engine tests" engine_tests "$@"
+  case " $* " in *" lemma_core "*) step "every history of 5 moves" long_histories ;; esac
+  step "nothing skips a proof" sources
+}
+
+# The checker's report has to pass as it does in proofs/record.py: with no axiom, no hole and no cache. The
+# crates that it refuses are checked once more, since only that says why in words.
+theorems() {
+  engine/tools/lemmas.sh --report "$logs/report.json"
+  PYTHONPATH=proofs python3 - "$logs" <<'EOF'
+import json, pathlib, record, re, subprocess, sys
+folder = pathlib.Path(sys.argv[1])
+modules = json.loads((folder / "report.json").read_text())["modules"]
+refused = {it["name"].split(".")[1] for it in modules if it["verdict"] != "accepted"}
+if refused:
+    said = subprocess.run(["engine/tools/lemmas.sh", *sorted(refused)], capture_output=True, text=True).stdout
+    sys.exit("".join(re.findall(r"(?ms)^REFUSED.*?(?=^ok |\Z)", said)))
+counts = record.theorems("", folder)
+print(counts["declarations"], "definitions and theorems accepted, with no axiom and no hole")
+EOF
+}
+
+proofs() {
+  engine/tools/setup-checker.sh || { failed="$failed${failed:+, }the proof checker's build"; return; }
+  step "theorems" theorems
+  step "contracts and code: core" python3 engine/tools/agree.py --rounds 4 --steps 40
+  step "contracts and code: parts" python3 engine/tools/agree.py --parts --rounds 4 --steps 60
+}
+
+# The folder of PostgreSQL 18's programs, or nothing
+postgres_folder() {
+  local folder
+  for folder in "${PG_BIN:-}" /usr/lib/postgresql/18/bin /opt/homebrew/opt/postgresql@18/bin \
+    /usr/local/opt/postgresql@18/bin "$(pg_config --bindir 2>/dev/null)"; do
+    case $("$folder/postgres" --version 2>/dev/null) in *") 18"*) echo "$folder" && return ;; esac
+  done
+  return 1
+}
+
+# Nobody may write PostgreSQL's answers by hand, so a copy of the scripts asks for them again.
+recorded_answers() {
+  local copy=$logs/recorded
+  rm -rf "$copy" && mkdir "$copy" && cp -R tests/*.py tests/*.sql tests/*.out tests/sql "$copy" &&
+    python3 "$copy/compare.py" --postgres && diff -r tests/sql "$copy/sql" &&
+    diff tests/differences.postgresql.out "$copy/differences.postgresql.out" &&
+    echo "PostgreSQL gives every answer that is recorded"
+}
+
+engine_beside_postgres() {
+  engine/tools/shell.sh "$logs/shell" && python3 engine/lemma_core/tests/postgres.py "$logs/shell"
+}
+
+postgres() {
+  step "PostgreSQL's recorded answers" recorded_answers
+  step "LemmaDB's answers" python3 tests/compare.py
+  step "random SQL" python3 tests/random_sql.py --seconds 30
+  step "engine: transactions" engine_beside_postgres
+  step "engine: queries" python3 engine/lemma_exec/tests/postgres_ops.py
+  step "engine: lock modes" engine/lemma_lock/tests/postgres_locks.sh
+}
+
+mode=${1:-quick} part=1/1
+[[ $# -gt 0 ]] && shift
+if [[ $mode == bugs && ${1:-} == --part ]]; then part=${2:-1/1}; shift 2; fi
+crates=("$@")
+if [[ $# == 0 ]]; then
+  for list in engine/*/faults.json; do crates+=("$(basename "$(dirname "$list")")"); done
+fi
+for crate in "${crates[@]}"; do
+  [[ -f engine/$crate/faults.json ]] || { echo "There is no crate engine/$crate." >&2; exit 2; }
+done
+case $mode in
+  quick | engine | bugs | proofs | postgres | all) ;;
+  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+needs_rust
+case $mode in quick | all)
+  needs "rustfmt" "Get it with: rustup component add rustfmt" cargo fmt --version
+  needs "clippy" "Get it with: rustup component add clippy" cargo clippy --version
+  needs "git" "Get it from https://git-scm.com" git --version ;;
+esac
+case $mode in postgres | all)
+  PG_BIN=$(postgres_folder)
+  export PG_BIN
+  needs "PostgreSQL 18 with psql" "On a Mac: brew install postgresql@18. On Debian or Ubuntu: postgresql-18 from
+    https://apt.postgresql.org. If it is somewhere unusual, name the folder of its programs in PG_BIN" "$PG_BIN/psql" --version ;;
+esac
+stop_if_missing
+mkdir -p "$logs"
+
+case $mode in
+  quick) quick ;;
+  engine)
+    engine "${crates[@]}"
+    step "a ninth of the planted bugs" python3 engine/tools/faults.py --part 1/9 "${crates[@]}" ;;
+  bugs) step "planted bugs" python3 engine/tools/faults.py --part "$part" "${crates[@]}" ;;
+  proofs) proofs ;;
+  postgres) postgres ;;
+  all)
+    quick
+    engine "${crates[@]}"
+    step "planted bugs" python3 engine/tools/faults.py "${crates[@]}"
+    proofs
+    postgres ;;
+esac
+
+echo
+if [[ -n $failed ]]; then
+  echo "FAILED: $failed. Passed: $passed."
+  exit 1
+fi
+echo "Passed: all $passed."
+if [[ $mode == quick ]]; then
+  echo "After a change in engine/ run ./check engine, ./check bugs and ./check proofs too, and after"
+  echo "a change to what SQL does ./check postgres."
+fi
