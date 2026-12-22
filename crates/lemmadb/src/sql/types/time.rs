@@ -54,12 +54,18 @@ impl Type {
 
     /// How `infinity` is kept, which is the greatest number of the binary format. The least one has every bit
     /// flipped, and is `-infinity`.
-    pub(super) fn infinity(self) -> i64 {
+    fn infinity(self) -> i64 {
         if self == Type::Date { i32::MAX.into() } else { i64::MAX }
     }
 
+    /// Whether a date or a timestamp is `infinity` or `-infinity`. Neither is a day of the calendar.
+    pub fn is_infinite(self, number: i64) -> bool {
+        let has_days = matches!(self, Type::Date | Type::Timestamp | Type::Timestamptz);
+        has_days && (number == self.infinity() || number == !self.infinity())
+    }
+
     pub(super) fn print_time(self, number: i64) -> String {
-        if number == self.infinity() || number == !self.infinity() {
+        if self.is_infinite(number) {
             return if number > 0 { "infinity" } else { "-infinity" }.to_string();
         }
         let (days, clock) = match self {
@@ -103,7 +109,7 @@ pub fn day_of(micros: i64) -> i64 {
 
 /// The start of a day, as a cast to `timestamp` gives it. A date can be too late for one.
 pub fn midnight(days: i64) -> Result<i64, Error> {
-    if days == Type::Date.infinity() || days == !Type::Date.infinity() {
+    if Type::Date.is_infinite(days) {
         return Ok(if days > 0 { i64::MAX } else { i64::MIN });
     }
     let micros = days.checked_mul(DAY).filter(|micros| MOMENTS.contains(micros));

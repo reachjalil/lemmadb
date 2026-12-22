@@ -22,11 +22,11 @@ fn same(a: &Value, b: &Value) -> bool {
     compare(a, b) == 1
 }
 
-/// The value as it is printed, or the error's code and message, and the value's bytes
-fn show(kind: Type, text: &str) -> (String, String) {
+/// The value as it is printed and its bytes, or the error's code and message
+fn show(kind: Type, text: &str) -> String {
     match kind.parse(text) {
-        Ok(value) => (kind.print(&value).expect("not NULL"), hex(&kind.send(&value).expect("not NULL"))),
-        Err(error) => (format!("{} {}", error.code, error.message), String::new()),
+        Ok(value) => format!("{} | \\x{}", kind.print(&value).unwrap(), hex(&kind.send(&value).unwrap())),
+        Err(error) => format!("{} {}", error.code, error.message),
     }
 }
 
@@ -61,7 +61,7 @@ fn as_postgres() {
     };
     let mut lines = 0;
     for line in include_str!("postgres.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
-        let [name, text, shown, sent] = line.split(" | ").collect::<Vec<_>>()[..] else { panic!("{line}") };
+        let [name, text, shown] = line.splitn(3, " | ").collect::<Vec<_>>()[..] else { panic!("{line}") };
         let kind =
             if name == "varchar(3)" { Type::Varchar(Some(3)) } else { Type::named(name.trim_matches('!')).unwrap() };
         let (text, shown) = (plain(text), plain(shown));
@@ -69,7 +69,7 @@ fn as_postgres() {
             let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
             assert!(error.code == "22007" && error.hint.is_some(), "{line}");
         } else {
-            assert_eq!(show(kind, &text), (shown, sent.to_string()), "{line}");
+            assert_eq!(show(kind, &text), shown, "{line}");
         }
         lines += 1;
     }
@@ -128,7 +128,7 @@ fn floats() {
         assert_eq!(Type::Float8.print(&value).as_deref(), Some(shown));
         assert!(same(&value, &Type::Float8.parse(shown).unwrap()));
     }
-    assert_eq!(show(Type::Float8, "-0").0, "0");
+    assert_eq!(show(Type::Float8, "-0"), show(Type::Float8, "0"));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn texts_and_bytes() {
 #[test]
 fn text_is_utf8_without_zeros() {
     for kind in [Type::Text, Type::Varchar(None), Type::Unknown, Type::Bytea, Type::Int4] {
-        assert_eq!(show(kind, "1\0").0, "22021 invalid byte sequence for encoding \"UTF8\": 0x00");
+        assert_eq!(show(kind, "1\0"), "22021 invalid byte sequence for encoding \"UTF8\": 0x00");
     }
     for (bytes, shown) in [
         (&b"ab\xff"[..], "0xff"),
@@ -266,6 +266,7 @@ fn ranges() {
         assert_eq!(kind.fits(Value::Int(wrong)).err(), Some(error));
     }
     assert!(same(&Type::Int2.fits(Value::Null).unwrap(), &Value::Null));
+    assert!(Type::Date.is_infinite(i32::MAX.into()) && !Type::Date.is_infinite(0) && !Type::Int8.is_infinite(i64::MAX));
     assert_eq!(Type::Int8.out_of_range(), Error::new("22003", "bigint out of range"));
 }
 

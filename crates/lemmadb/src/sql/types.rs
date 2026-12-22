@@ -25,6 +25,7 @@ use std::{fmt, mem, str};
 pub use float::{from_float, to_float};
 pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight};
 
+/// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Bool,
@@ -86,6 +87,7 @@ impl Type {
         self.entry().1
     }
 
+    /// The type with this number, if it is one of ours. A varchar comes without its length.
     pub fn from_oid(oid: u32) -> Option<Type> {
         TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
     }
@@ -148,6 +150,7 @@ impl Type {
         if number < -most || number >= most { Err(too_large()) } else { Ok(number as i64) }
     }
 
+    /// A decimal, an infinity or NaN. PostgreSQL also takes what its C library does, such as `0x10`, and this doesn't.
     fn parse_float(self, text: &str) -> Result<f64, Error> {
         let word = trim(text);
         let number: f64 = word.parse().map_err(|_| self.invalid(text))?;
@@ -225,12 +228,9 @@ impl Type {
     /// it as it is kept. Spaces past the end of a `varchar(n)` are cut and anything else there is refused.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
         match (self, &value) {
-            (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number))
-                if *number == self.infinity() || *number == !self.infinity() =>
-            {
-                Ok(value)
+            (_, Value::Int(number)) if !self.range().contains(number) && !self.is_infinite(*number) => {
+                Err(self.out_of_range())
             }
-            (_, Value::Int(number)) if !self.range().contains(number) => Err(self.out_of_range()),
             (Type::Varchar(Some(most)), Value::Text(bytes)) => {
                 if bytes[end_of(bytes, most)..].iter().any(|byte| *byte != b' ') {
                     return Err(Error::new("22001", format!("value too long for type {self}")));

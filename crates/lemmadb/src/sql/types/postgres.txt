@@ -1,491 +1,493 @@
 # What PostgreSQL 18.6 gives for SELECT 'text'::type, with UTF8, the locale C and the time zone UTC.
 #
-# type | text | what it prints, or its error | the value in the binary format, in hexadecimal
+# type | text | what it prints | the binary format
+# type | text | the error
 #
 # For varchar(3) it is what an INSERT stores. A tab, a line end and the like are written as their pictures: ␉ ␊ ␋ ␌ ␍.
 # LemmaDB refuses the lines with a !, with the error 22007, since it reads only the ISO form of a date.
 
-bool | t | t | 01
-bool | true | t | 01
-bool | TRUE | t | 01
-bool | tru | t | 01
-bool | y | t | 01
-bool | yes | t | 01
-bool | on | t | 01
-bool | 1 | t | 01
-bool |  true  | t | 01
-bool | ␉Yes␊ | t | 01
-bool | f | f | 00
-bool | false | f | 00
-bool | False | f | 00
-bool | fa | f | 00
-bool | n | f | 00
-bool | no | f | 00
-bool | of | f | 00
-bool | OFF | f | 00
-bool | 0 | f | 00
-bool |  | 22P02 invalid input syntax for type boolean: "" | 
-bool |   | 22P02 invalid input syntax for type boolean: " " | 
-bool | o | 22P02 invalid input syntax for type boolean: "o" | 
-bool | 2 | 22P02 invalid input syntax for type boolean: "2" | 
-bool | 10 | 22P02 invalid input syntax for type boolean: "10" | 
-bool | truee | 22P02 invalid input syntax for type boolean: "truee" | 
-bool | t f | 22P02 invalid input syntax for type boolean: "t f" | 
-bool | yess | 22P02 invalid input syntax for type boolean: "yess" | 
-bool | null | 22P02 invalid input syntax for type boolean: "null" | 
-int2 | 0 | 0 | 0000
-int2 | 32767 | 32767 | 7fff
-int2 | -32768 | -32768 | 8000
-int2 | 32768 | 22003 value "32768" is out of range for type smallint | 
-int2 | -32769 | 22003 value "-32769" is out of range for type smallint | 
-int2 |  7  | 7 | 0007
-int2 | +7 | 7 | 0007
-int2 | -0 | 0 | 0000
-int2 | 0x7FFF | 32767 | 7fff
-int2 | -0x8000 | -32768 | 8000
-int2 | 0x8000 | 22003 value "0x8000" is out of range for type smallint | 
-int2 | 0b111 | 7 | 0007
-int2 | 0o777 | 511 | 01ff
-int2 | 1_000 | 1000 | 03e8
-int2 |  | 22P02 invalid input syntax for type smallint: "" | 
-int2 | 1.5 | 22P02 invalid input syntax for type smallint: "1.5" | 
-int2 | x | 22P02 invalid input syntax for type smallint: "x" | 
-int2 | 327670 | 22003 value "327670" is out of range for type smallint | 
-int2 | 99999x | 22003 value "99999x" is out of range for type smallint | 
-int4 | 2147483647 | 2147483647 | 7fffffff
-int4 | -2147483648 | -2147483648 | 80000000
-int4 | 2147483648 | 22003 value "2147483648" is out of range for type integer | 
-int4 | -2147483649 | 22003 value "-2147483649" is out of range for type integer | 
-int4 | 300000000000 | 22003 value "300000000000" is out of range for type integer | 
-int4 | 0x7fffffff | 2147483647 | 7fffffff
-int4 | -0x80000000 | -2147483648 | 80000000
-int4 | 0x80000000 | 22003 value "0x80000000" is out of range for type integer | 
-int4 | 0x_1F | 31 | 0000001f
-int4 | 0X1f | 31 | 0000001f
-int4 | 0b_1_0 | 2 | 00000002
-int4 | 0O17 | 15 | 0000000f
-int4 | 1_000_000 | 1000000 | 000f4240
-int4 | 1__0 | 22P02 invalid input syntax for type integer: "1__0" | 
-int4 | _1 | 22P02 invalid input syntax for type integer: "_1" | 
-int4 | 1_ | 22P02 invalid input syntax for type integer: "1_" | 
-int4 | 0x | 22P02 invalid input syntax for type integer: "0x" | 
-int4 | 0x_ | 22P02 invalid input syntax for type integer: "0x_" | 
-int4 | 0b2 | 22P02 invalid input syntax for type integer: "0b2" | 
-int4 | 0o8 | 22P02 invalid input syntax for type integer: "0o8" | 
-int4 | 0xg | 22P02 invalid input syntax for type integer: "0xg" | 
-int4 | 007 | 7 | 00000007
-int4 | ␊5␋␌␍  | 5 | 00000005
-int4 |  - 5 | 22P02 invalid input syntax for type integer: " - 5" | 
-int4 | --5 | 22P02 invalid input syntax for type integer: "--5" | 
-int4 | +-5 | 22P02 invalid input syntax for type integer: "+-5" | 
-int4 | 5 5 | 22P02 invalid input syntax for type integer: "5 5" | 
-int4 | 1e3 | 22P02 invalid input syntax for type integer: "1e3" | 
-int4 | 1.0 | 22P02 invalid input syntax for type integer: "1.0" | 
-int4 | five | 22P02 invalid input syntax for type integer: "five" | 
-int4 | 2147483648x | 22P02 invalid input syntax for type integer: "2147483648x" | 
-int4 | 2147483650x | 22003 value "2147483650x" is out of range for type integer | 
-int4 | 21474836480x | 22003 value "21474836480x" is out of range for type integer | 
-int4 | ५ | 22P02 invalid input syntax for type integer: "५" | 
-int8 | 9223372036854775807 | 9223372036854775807 | 7fffffffffffffff
-int8 | -9223372036854775808 | -9223372036854775808 | 8000000000000000
-int8 | 9223372036854775808 | 22003 value "9223372036854775808" is out of range for type bigint | 
-int8 | -9223372036854775809 | 22003 value "-9223372036854775809" is out of range for type bigint | 
-int8 | 99999999999999999999 | 22003 value "99999999999999999999" is out of range for type bigint | 
-int8 | 0x7FFFFFFFFFFFFFFF | 9223372036854775807 | 7fffffffffffffff
-int8 | -0x8000000000000000 | -9223372036854775808 | 8000000000000000
-int8 | 0x8000000000000000 | 22003 value "0x8000000000000000" is out of range for type bigint | 
-int8 | 0b111111111111111111111111111111111111111111111111111111111111111 | 9223372036854775807 | 7fffffffffffffff
-int8 | 0b1000000000000000000000000000000000000000000000000000000000000000 | 22003 value "0b1000000000000000000000000000000000000000000000000000000000000000" is out of range for type bigint | 
-int8 | 0o777777777777777777777 | 9223372036854775807 | 7fffffffffffffff
-int8 | 0o1000000000000000000000 | 22003 value "0o1000000000000000000000" is out of range for type bigint | 
-int8 | -1 | -1 | ffffffffffffffff
-int8 | 9_223_372_036_854_775_807 | 9223372036854775807 | 7fffffffffffffff
-int8 | 000000000000000000000000000001 | 1 | 0000000000000001
-int8 | NaN | 22P02 invalid input syntax for type bigint: "NaN" | 
-float8 | 0 | 0 | 0000000000000000
-float8 | 1 | 1 | 3ff0000000000000
-float8 | -1 | -1 | bff0000000000000
-float8 | 1.5 | 1.5 | 3ff8000000000000
-float8 | 0.1 | 0.1 | 3fb999999999999a
-float8 | +1 | 1 | 3ff0000000000000
-float8 | .5 | 0.5 | 3fe0000000000000
-float8 | 5. | 5 | 4014000000000000
-float8 | -.5e-3 | -0.0005 | bf40624dd2f1a9fc
-float8 | 1E5 | 100000 | 40f86a0000000000
-float8 | 1e+5 | 100000 | 40f86a0000000000
-float8 |  2.5  | 2.5 | 4004000000000000
-float8 | 100 | 100 | 4059000000000000
-float8 | 1e14 | 100000000000000 | 42d6bcc41e900000
-float8 | 999999999999999 | 999999999999999 | 430c6bf52633fff8
-float8 | 999999999999999.9 | 999999999999999.9 | 430c6bf52633ffff
-float8 | 1e15 | 1e+15 | 430c6bf526340000
-float8 | -1e15 | -1e+15 | c30c6bf526340000
-float8 | 123456789012345 | 123456789012345 | 42dc12218377de40
-float8 | 123456789012345.67 | 123456789012345.67 | 42dc12218377de6b
-float8 | 1234567890123456 | 1.234567890123456e+15 | 43118b54f22aeb00
-float8 | 1e16 | 1e+16 | 4341c37937e08000
-float8 | 1e21 | 1e+21 | 444b1ae4d6e2ef50
-float8 | 1e22 | 1e+22 | 4480f0cf064dd592
-float8 | 1e23 | 9.999999999999999e+22 | 44b52d02c7e14af6
-float8 | 1e24 | 1e+24 | 44ea784379d99db4
-float8 | 1e100 | 1e+100 | 54b249ad2594c37d
-float8 | 0.001 | 0.001 | 3f50624dd2f1a9fc
-float8 | 0.0001 | 0.0001 | 3f1a36e2eb1c432d
-float8 | 0.00012345 | 0.00012345 | 3f202e4b6ce5dc68
-float8 | 0.00001 | 1e-05 | 3ee4f8b588e368f1
-float8 | 0.000099999 | 9.9999e-05 | 3f1a36d1bd105b06
-float8 | 1.5e-7 | 1.5e-07 | 3e8421f5f40d8376
-float8 | 1e-100 | 1e-100 | 2b2bff2ee48e0530
-float8 | 0.3 | 0.3 | 3fd3333333333333
-float8 | 0.30000000000000004 | 0.30000000000000004 | 3fd3333333333334
-float8 | 3.141592653589793 | 3.141592653589793 | 400921fb54442d18
-float8 | 2.718281828459045 | 2.718281828459045 | 4005bf0a8b145769
-float8 | 0.6666666666666666 | 0.6666666666666666 | 3fe5555555555555
-float8 | 1.7976931348623157e308 | 1.7976931348623157e+308 | 7fefffffffffffff
-float8 | -1.7976931348623157e308 | -1.7976931348623157e+308 | ffefffffffffffff
-float8 | 2.2250738585072014e-308 | 2.2250738585072014e-308 | 0010000000000000
-float8 | 2.225073858507201e-308 | 2.225073858507201e-308 | 000fffffffffffff
-float8 | 5e-324 | 5e-324 | 0000000000000001
-float8 | 4.9e-324 | 5e-324 | 0000000000000001
-float8 | 3e-324 | 5e-324 | 0000000000000001
-float8 | 4503599627370495.5 | 4.5035996273704955e+15 | 432fffffffffffff
-float8 | 4503599627370497.5 | 4.503599627370498e+15 | 4330000000000002
-float8 | 9007199254740991 | 9.007199254740991e+15 | 433fffffffffffff
-float8 | 9007199254740992 | 9.007199254740992e+15 | 4340000000000000
-float8 | 9007199254740993 | 9.007199254740992e+15 | 4340000000000000
-float8 | 9007199254740995 | 9.007199254740996e+15 | 4340000000000002
-float8 | 18014398509482008 | 1.8014398509482008e+16 | 4350000000000006
-float8 | 18014398509482010 | 1.8014398509482008e+16 | 4350000000000006
-float8 | 18014398509482012 | 1.8014398509482012e+16 | 4350000000000007
-float8 | 36028797018963970 | 3.602879701896397e+16 | 4360000000000000
-float8 | 9223372036854775807 | 9.223372036854776e+18 | 43e0000000000000
-float8 | 18446744073709551616 | 1.8446744073709552e+19 | 43f0000000000000
-float8 | 1125899906842624.25 | 1.1258999068426242e+15 | 4310000000000001
-float8 | 1125899906842624.75 | 1.1258999068426248e+15 | 4310000000000003
-float8 | 1125899906842625.25 | 1.1258999068426252e+15 | 4310000000000005
-float8 | 140737488355329.125 | 140737488355329.12 | 42e0000000000024
-float8 | 140737488355329.375 | 140737488355329.38 | 42e000000000002c
-float8 | 16777217.0009765625 | 16777217.000976562 | 4170000010040000
-float8 | 16777217.0029296875 | 16777217.002929688 | 41700000100c0000
-float8 | 5.684341886080802e-14 | 5.684341886080802e-14 | 3d30000000000000
-float8 | 5.6843418860808015e-14 | 5.684341886080802e-14 | 3d30000000000000
-float8 | 1.1102230246251565e-16 | 1.1102230246251565e-16 | 3ca0000000000000
-float8 | 2.220446049250313e-16 | 2.220446049250313e-16 | 3cb0000000000000
-float8 | 9.5367431640625e-07 | 9.5367431640625e-07 | 3eb0000000000000
-float8 | 7.450580596923828e-09 | 7.450580596923828e-09 | 3e40000000000000
-float8 | NaN | NaN | 7ff8000000000000
-float8 | nan | NaN | 7ff8000000000000
-float8 |  NAN  | NaN | 7ff8000000000000
-float8 | +nan | NaN | 7ff8000000000000
-float8 | Infinity | Infinity | 7ff0000000000000
-float8 | infinity | Infinity | 7ff0000000000000
-float8 | inf | Infinity | 7ff0000000000000
-float8 | +INF | Infinity | 7ff0000000000000
-float8 | -inf | -Infinity | fff0000000000000
-float8 | -Infinity | -Infinity | fff0000000000000
-float8 | 0e999 | 0 | 0000000000000000
-float8 | 0.000e-999 | 0 | 0000000000000000
-float8 | 1e309 | 22003 "1e309" is out of range for type double precision | 
-float8 | -1e309 | 22003 "-1e309" is out of range for type double precision | 
-float8 | 1.8e308 | 22003 "1.8e308" is out of range for type double precision | 
-float8 | 1e400 | 22003 "1e400" is out of range for type double precision | 
-float8 | 1e-400 | 22003 "1e-400" is out of range for type double precision | 
-float8 | -1e-400 | 22003 "-1e-400" is out of range for type double precision | 
-float8 | 2e-324 | 22003 "2e-324" is out of range for type double precision | 
-float8 | 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 | 22003 "1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" is out of range for type double precision | 
-float8 |  | 22P02 invalid input syntax for type double precision: "" | 
-float8 |    | 22P02 invalid input syntax for type double precision: "  " | 
-float8 | . | 22P02 invalid input syntax for type double precision: "." | 
-float8 | - | 22P02 invalid input syntax for type double precision: "-" | 
-float8 | e5 | 22P02 invalid input syntax for type double precision: "e5" | 
-float8 | 1e | 22P02 invalid input syntax for type double precision: "1e" | 
-float8 | 1e+ | 22P02 invalid input syntax for type double precision: "1e+" | 
-float8 | 1.2.3 | 22P02 invalid input syntax for type double precision: "1.2.3" | 
-float8 | 1 2 | 22P02 invalid input syntax for type double precision: "1 2" | 
-float8 | 1,5 | 22P02 invalid input syntax for type double precision: "1,5" | 
-float8 | 1_000 | 22P02 invalid input syntax for type double precision: "1_000" | 
-float8 | --1 | 22P02 invalid input syntax for type double precision: "--1" | 
-float8 | infinit | 22P02 invalid input syntax for type double precision: "infinit" | 
-float8 | infinityy | 22P02 invalid input syntax for type double precision: "infinityy" | 
-float8 | x | 22P02 invalid input syntax for type double precision: "x" | 
-float8 | 1f | 22P02 invalid input syntax for type double precision: "1f" | 
-text |  |  | 
-text |  a  b  |  a  b  | 206120206220
-text | it's | it's | 69742773
-text | Åsa | Åsa | c3857361
-text | 𝄞 | 𝄞 | f09d849e
-text | back\slash | back\slash | 6261636b5c736c617368
-text | line␊line | line␊line | 6c696e650a6c696e65
-varchar(3) |  |  | 
-varchar(3) | a | a | 61
-varchar(3) | abc | abc | 616263
-varchar(3) | Åäö | Åäö | c385c3a4c3b6
-varchar(3) | 𝄞𝄞𝄞 | 𝄞𝄞𝄞 | f09d849ef09d849ef09d849e
-varchar(3) | abc    | abc | 616263
-varchar(3) | ab      | ab  | 616220
-varchar(3) |        |     | 202020
-varchar(3) | abcd | 22001 value too long for type character varying(3) | 
-varchar(3) | abc d | 22001 value too long for type character varying(3) | 
-varchar(3) | Åäöü | 22001 value too long for type character varying(3) | 
-varchar(3) | abc␊ | 22001 value too long for type character varying(3) | 
-bytea |  | \x | 
-bytea | \x | \x | 
-bytea | \x00ff | \x00ff | 00ff
-bytea | \xDEADbeef | \xdeadbeef | deadbeef
-bytea | \x 00 ff  | \x00ff | 00ff
-bytea | \x00␊␉ff␍ | \x00ff | 00ff
-bytea | \x0 | 22023 invalid hexadecimal data: odd number of digits | 
-bytea | \x000 | 22023 invalid hexadecimal data: odd number of digits | 
-bytea | \x0g | 22023 invalid hexadecimal digit: "g" | 
-bytea | \xg0 | 22023 invalid hexadecimal digit: "g" | 
-bytea | \x0 1 | 22023 invalid hexadecimal digit: " " | 
-bytea | \x00é | 22023 invalid hexadecimal digit: "é" | 
-bytea | \x00␋01 | 22023 invalid hexadecimal digit: "␋" | 
-bytea | \X00 | 22P02 invalid input syntax for type bytea | 
-bytea | abc | \x616263 | 616263
-bytea | a b | \x612062 | 612062
-bytea | é | \xc3a9 | c3a9
-bytea | \\ | \x5c | 5c
-bytea | a\\b | \x615c62 | 615c62
-bytea | \000 | \x00 | 00
-bytea | \377\101 | \xff41 | ff41
-bytea | \400 | 22P02 invalid input syntax for type bytea | 
-bytea | \1 | 22P02 invalid input syntax for type bytea | 
-bytea | \12 | 22P02 invalid input syntax for type bytea | 
-bytea | \128 | 22P02 invalid input syntax for type bytea | 
-bytea | \ | 22P02 invalid input syntax for type bytea | 
-bytea | a\ | 22P02 invalid input syntax for type bytea | 
-bytea | \n | 22P02 invalid input syntax for type bytea | 
-bytea | ' | \x27 | 27
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11} | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | a0eebc999c0b4ef8bb6d6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | {a0eebc999c0b4ef8bb6d6bb9bd380a11} | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | a0eebc999c0b4ef8-bb6d6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc999c0b4ef8bb6d6bb9bd380a11
-uuid | 00000000-0000-0000-0000-000000000000 | 00000000-0000-0000-0000-000000000000 | 00000000000000000000000000000000
-uuid | ffffffff-ffff-ffff-ffff-ffffffffffff | ffffffff-ffff-ffff-ffff-ffffffffffff | ffffffffffffffffffffffffffffffff
-uuid |  | 22P02 invalid input syntax for type uuid: "" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1 | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a111 | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a111" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11- | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11-" | 
-uuid | -a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "-a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" | 
-uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11} | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}" | 
-uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}} | 22P02 invalid input syntax for type uuid: "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}}" | 
-uuid | {{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}} | 22P02 invalid input syntax for type uuid: "{{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}}" | 
-uuid |  a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: " a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11  | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 " | 
-uuid | a0eebc99--9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "a0eebc99--9c0b-4ef8-bb6d-6bb9bd380a11" | 
-uuid | a-0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "a-0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" | 
-uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1g | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1g" | 
-uuid | x | 22P02 invalid input syntax for type uuid: "x" | 
-date | 2000-01-01 | 2000-01-01 | 00000000
-date | 1999-12-31 | 1999-12-31 | ffffffff
-date | 1970-01-01 | 1970-01-01 | ffffd533
-date | 2024-02-29 | 2024-02-29 | 00002279
-date | 2023-02-29 | 22008 date/time field value out of range: "2023-02-29" | 
-date | 2023-02-28 | 2023-02-28 | 0000210b
-date | 1900-02-29 | 22008 date/time field value out of range: "1900-02-29" | 
-date | 1900-03-01 | 1900-03-01 | ffff718f
-date | 2000-02-29 | 2000-02-29 | 0000003b
-date | 2024-04-31 | 22008 date/time field value out of range: "2024-04-31" | 
-date | 2024-13-01 | 22008 date/time field value out of range: "2024-13-01" | 
-date | 2024-00-01 | 22008 date/time field value out of range: "2024-00-01" | 
-date | 2024-01-00 | 22008 date/time field value out of range: "2024-01-00" | 
-date | 2024-01-32 | 22008 date/time field value out of range: "2024-01-32" | 
-date | 2024-1-5 | 2024-01-05 | 00002242
-date |  2024-01-05␊ | 2024-01-05 | 00002242
-date | 0001-01-01 | 0001-01-01 | fff4dbf9
-date | 0001-12-31 BC | 0001-12-31 BC | fff4dbf8
-date | 0001-02-29 BC | 0001-02-29 BC | fff4dac6
-date | 0002-02-28 BC | 0002-02-28 BC | fff4d958
-date | 0002-02-29 BC | 22008 date/time field value out of range: "0002-02-29 BC" | 
-date | 0005-02-29 BC | 0005-02-29 BC | fff4d511
-date | 0044-03-15 BC | 0044-03-15 BC | fff49d7b
-date | 0044-03-15 bc | 0044-03-15 BC | fff49d7b
-date | 0000-01-01 | 22008 date/time field value out of range: "0000-01-01" | 
-date | 0000-01-01 BC | 22008 date/time field value out of range: "0000-01-01 BC" | 
-date | 4714-11-24 BC | 4714-11-24 BC | ffda97a7
-date | 4714-11-23 BC | 22008 date out of range: "4714-11-23 BC" | 
-date | 4715-01-01 BC | 22008 date out of range: "4715-01-01 BC" | 
-date | 10000-01-01 | 10000-01-01 | 002c95d4
-date | 294277-01-01 | 294277-01-01 | 065ce7ef
-date | 5874897-12-31 | 5874897-12-31 | 7fda970c
-date | 5874898-01-01 | 22008 date out of range: "5874898-01-01" | 
-date | 99999999-01-01 | 22008 date out of range: "99999999-01-01" | 
-date | 00002024-01-05 | 2024-01-05 | 00002242
-date | infinity | infinity | 7fffffff
-date | -infinity | -infinity | 80000000
-date | +Infinity | infinity | 7fffffff
-date |  INFINITY  | infinity | 7fffffff
-date | epoch | 1970-01-01 | ffffd533
-date | Epoch | 1970-01-01 | ffffd533
-date | 2024-01-05 23:59:59 | 2024-01-05 | 00002242
-date | 2024-01-05T00:00:00.000+00:00 | 2024-01-05 | 00002242
-date | 2024-01-05 24:00:00 | 2024-01-05 | 00002242
-date | 2024-01-05 25:00 | 22008 date/time field value out of range: "2024-01-05 25:00" | 
-date | 2024-01-05 12:00+16 | 22009 time zone displacement out of range: "2024-01-05 12:00+16" | 
-date | 2024-01-05T12:00Z | 2024-01-05 | 00002242
-date |  | 22007 invalid input syntax for type date: "" | 
-date |   | 22007 invalid input syntax for type date: " " | 
-date | x | 22007 invalid input syntax for type date: "x" | 
-date | 2024 | 22007 invalid input syntax for type date: "2024" | 
-date | 2024-01 | 22007 invalid input syntax for type date: "2024-01" | 
-date | 2024-01- | 22007 invalid input syntax for type date: "2024-01-" | 
-!date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x" | 
-date | 2024-01-05x | 22007 invalid input syntax for type date: "2024-01-05x" | 
-date | 2024-01-05T | 22007 invalid input syntax for type date: "2024-01-05T" | 
-date | 2024-01-05-06 | 22007 invalid input syntax for type date: "2024-01-05-06" | 
-date | inf | 22007 invalid input syntax for type date: "inf" | 
-date | infinityx | 22007 invalid input syntax for type date: "infinityx" | 
-date | 2024-01-05 12 | 22007 invalid input syntax for type date: "2024-01-05 12" | 
-date | 2024-01-05 BC BC | 22007 invalid input syntax for type date: "2024-01-05 BC BC" | 
-date | 2024-001-05 | 22007 invalid input syntax for type date: "2024-001-05" | 
-date | 24:00:00 | 22007 invalid input syntax for type date: "24:00:00" | 
-!date | 99-01-08 | 22008 date/time field value out of range: "99-01-08" | 
-!date | 999-01-08 | 0999-01-08 | fffa6be0
-!date | 01/02/2024 | 2024-01-02 | 0000223f
-!date | 2024/01/05 | 2024-01-05 | 00002242
-!date | 2024.01.05 | 2024-01-05 | 00002242
-!date | 20240105 | 2024-01-05 | 00002242
-!date | 2024-005 | 2024-01-05 | 00002242
-!date | Jan 5 2024 | 2024-01-05 | 00002242
-!date | 5 January 2024 | 2024-01-05 | 00002242
-!date | 2024-Jan-05 | 2024-01-05 | 00002242
-!date | J2451545 | 2000-01-01 | 00000000
-!date | 2024-01-05 AD | 2024-01-05 | 00002242
-!date | 2024-01-05BC | 2024-01-05 BC | ffe9944a
-!date | - infinity | -infinity | 80000000
-timestamp | 2000-01-01 00:00:00 | 2000-01-01 00:00:00 | 0000000000000000
-timestamp | 1999-12-31 23:59:59.999999 | 1999-12-31 23:59:59.999999 | ffffffffffffffff
-timestamp | 2024-02-29 12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29T12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29t12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29  12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30 | 2024-02-29 12:30:00 | 0002b5832fc1e200
-timestamp | 2024-02-29 1:2:3 | 2024-02-29 01:02:03 | 0002b5799374d8c0
-timestamp | 2024-02-29 | 2024-02-29 00:00:00 | 0002b578b58c6000
-timestamp | 2023-02-29 12:00:00 | 22008 date/time field value out of range: "2023-02-29 12:00:00" | 
-timestamp | 2024-02-29 12:30:45.1 | 2024-02-29 12:30:45.1 | 0002b58332720de0
-timestamp | 2024-02-29 12:30:45.120 | 2024-02-29 12:30:45.12 | 0002b58332725c00
-timestamp | 2024-02-29 12:30:45.123456 | 2024-02-29 12:30:45.123456 | 0002b58332726980
-timestamp | 2024-02-29 12:30:45.1234565 | 2024-02-29 12:30:45.123456 | 0002b58332726980
-timestamp | 2024-02-29 12:30:45.1234567 | 2024-02-29 12:30:45.123457 | 0002b58332726981
-timestamp | 2024-02-29 12:30:45.0000005 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30:45.0000015 | 2024-02-29 12:30:45.000002 | 0002b58332708742
-timestamp | 2024-02-29 12:30:45.9999995 | 2024-02-29 12:30:46 | 0002b583327fc980
-timestamp | 2024-02-29 23:59:59.9999999 | 2024-03-01 00:00:00 | 0002b58cd363c000
-timestamp | 2024-02-29 12:30:45. | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30:45.123456789012345678901234567890 | 2024-02-29 12:30:45.123457 | 0002b58332726981
-timestamp | 2024-02-29 00:00:00 | 2024-02-29 00:00:00 | 0002b578b58c6000
-timestamp | 2024-02-29 24:00:00 | 2024-03-01 00:00:00 | 0002b58cd363c000
-timestamp | 2024-02-29 24:00 | 2024-03-01 00:00:00 | 0002b58cd363c000
-timestamp | 2024-02-29 24:00:00.000001 | 22008 date/time field value out of range: "2024-02-29 24:00:00.000001" | 
-timestamp | 2024-02-29 24:01 | 22008 date/time field value out of range: "2024-02-29 24:01" | 
-timestamp | 2024-02-29 25:00:00 | 22008 date/time field value out of range: "2024-02-29 25:00:00" | 
-timestamp | 2024-02-29 12:60:00 | 22008 date/time field value out of range: "2024-02-29 12:60:00" | 
-timestamp | 2024-02-29 12:30:60 | 2024-02-29 12:31:00 | 0002b58333556900
-timestamp | 2024-02-29 12:30:61 | 22008 date/time field value out of range: "2024-02-29 12:30:61" | 
-timestamp | 2024-12-31 23:59:60 | 2025-01-01 00:00:00 | 0002cd987ed48000
-timestamp | 2024-12-31 23:59:60.5 | 22008 date/time field value out of range: "2024-12-31 23:59:60.5" | 
-timestamp | 2024-02-29 12:30:45Z | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30:45+05 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30:45-05:30 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 2024-02-29 12:30:45+16 | 22009 time zone displacement out of range: "2024-02-29 12:30:45+16" | 
-timestamp | 0044-03-15 12:00:00 BC | 0044-03-15 12:00:00 BC | ff1af9e8fb46d000
-timestamp | 0044-03-15 12:00:00+01 BC | 0044-03-15 12:00:00 BC | ff1af9e8fb46d000
-timestamp | 0001-12-31 23:59:59.5 BC | 0001-12-31 23:59:59.5 BC | ff1fe2ffc594bee0
-timestamp | 4714-11-24 00:00:00 BC | 4714-11-24 00:00:00 BC | fd0f7cc1411fa000
-timestamp | 4714-11-23 23:59:59 BC | 22008 timestamp out of range: "4714-11-23 23:59:59 BC" | 
-timestamp | 294276-12-31 23:59:59.999999 | 294276-12-31 23:59:59.999999 | 7fffff5bb3b29fff
-timestamp | 294276-12-31 23:59:59.9999999 | 22008 timestamp out of range: "294276-12-31 23:59:59.9999999" | 
-timestamp | 294276-12-31 24:00:00 | 22008 timestamp out of range: "294276-12-31 24:00:00" | 
-timestamp | 294277-01-01 | 22008 timestamp out of range: "294277-01-01" | 
-timestamp | 99999-01-01 12:00:00 | 99999-01-01 12:00:00 | 2aeaf1a935f0b000
-timestamp | 999999999-01-01 | 22008 timestamp out of range: "999999999-01-01" | 
-timestamp | 0000-01-01 00:00:00 | 22008 date/time field value out of range: "0000-01-01 00:00:00" | 
-timestamp | infinity | infinity | 7fffffffffffffff
-timestamp | -Infinity | -infinity | 8000000000000000
-timestamp | epoch | 1970-01-01 00:00:00 | fffca2fec4c82000
-timestamp |  epoch  | 1970-01-01 00:00:00 | fffca2fec4c82000
-timestamp |  | 22007 invalid input syntax for type timestamp: "" | 
-timestamp | x | 22007 invalid input syntax for type timestamp: "x" | 
-timestamp | 12:30:45 | 22007 invalid input syntax for type timestamp: "12:30:45" | 
-timestamp | 2024-02-29 12:30:45 x | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45 x" | 
-timestamp | 2024-02-29 12:30:4a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:4a" | 
-!timestamp | 2024-02-29 12::45 | 2024-02-29 12:00:45 | 0002b582c726b540
-timestamp | 2024-02-29 12:30:45:10 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45:10" | 
-timestamp | 2024-02-29 12:30:45.1.2 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1.2" | 
-timestamp | 2024-02-29 12:30:45.1a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1a" | 
-timestamp | 2024-02-29T | 22007 invalid input syntax for type timestamp: "2024-02-29T" | 
-timestamp | 2024-02-29T12:30:45ZZ | 22007 invalid input syntax for type timestamp: "2024-02-29T12:30:45ZZ" | 
-timestamp | 2024-02-29 12:30:45++05 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45++05" | 
-!timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | 0002b58332708740
-!timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | 0002b578e24818a0
-!timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | 0002b5832fc1e200
-timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12" | 
-!timestamp | 20240229T123045 | 2024-02-29 12:30:45 | 0002b58332708740
-!timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-!timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | 0002b58332708740
-!timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | 0002b58332708740
-timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29" | 
-!timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | 0002b58332708740
-!timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | 0002b578b58c6000
-timestamptz | 2000-01-01 00:00:00+00 | 2000-01-01 00:00:00+00 | 0000000000000000
-timestamptz | 2024-02-29 12:30:45 | 2024-02-29 12:30:45+00 | 0002b58332708740
-timestamptz | 2024-02-29T12:30:45Z | 2024-02-29 12:30:45+00 | 0002b58332708740
-timestamptz | 2024-02-29T12:30:45.123z | 2024-02-29 12:30:45.123+00 | 0002b583327267b8
-timestamptz | 2024-02-29 12:30:45 Z | 2024-02-29 12:30:45+00 | 0002b58332708740
-timestamptz | 2024-02-29 12:30:45+00 | 2024-02-29 12:30:45+00 | 0002b58332708740
-timestamptz | 2024-02-29 12:30:45-00 | 2024-02-29 12:30:45+00 | 0002b58332708740
-timestamptz | 2024-02-29 12:30:45+01 | 2024-02-29 11:30:45+00 | 0002b5825bdce340
-timestamptz | 2024-02-29 12:30:45 +01 | 2024-02-29 11:30:45+00 | 0002b5825bdce340
-timestamptz | 2024-02-29 12:30:45-08 | 2024-02-29 20:30:45+00 | 0002b589e70da740
-timestamptz | 2024-02-29 12:30:45+5 | 2024-02-29 07:30:45+00 | 0002b57f018e5340
-timestamptz | 2024-02-29 12:30:45+05:30 | 2024-02-29 07:00:45+00 | 0002b57e96448140
-timestamptz | 2024-02-29 12:30:45-03:30 | 2024-02-29 16:00:45+00 | 0002b58621754540
-timestamptz | 2024-02-29 12:30:45+05:30:15 | 2024-02-29 07:00:30+00 | 0002b57e955f9f80
-timestamptz | 2024-02-29 12:30:45.5-05:30:15 | 2024-02-29 18:01:00.5+00 | 0002b587cf891020
-timestamptz | 2024-02-29 12:30+01 | 2024-02-29 11:30:00+00 | 0002b582592e3e00
-timestamptz | 2024-02-29 00:30:00+01 | 2024-02-28 23:30:00+00 | 0002b5784a428e00
-timestamptz | 2024-02-29 23:30:00-01 | 2024-03-01 00:30:00+00 | 0002b58d3ead9200
-timestamptz | 2024-01-01 00:00:00+15:59:59 | 2023-12-31 08:00:01+00 | 0002b0c86bbe4240
-timestamptz | 2024-01-01 00:00:00-15:59:59 | 2024-01-01 15:59:59+00 | 0002b0e33e143dc0
-timestamptz | 2024-01-01 00:00:00+16 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+16" | 
-timestamptz | 2024-01-01 00:00:00+15:60 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+15:60" | 
-timestamptz | 2024-01-01 00:00:00+15:30:60 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+15:30:60" | 
-timestamptz | 2024-02-29T12:30:45.123+00:00 | 2024-02-29 12:30:45.123+00 | 0002b583327267b8
-timestamptz | 2024-02-29 | 2024-02-29 00:00:00+00 | 0002b578b58c6000
-timestamptz | 0044-03-15 12:00:00+00 BC | 0044-03-15 12:00:00+00 BC | ff1af9e8fb46d000
-timestamptz | 0044-03-15 00:30:00+01 BC | 0044-03-14 23:30:00+00 BC | ff1af9de81114e00
-timestamptz | 0001-12-31 23:30:00-01 BC | 0001-01-01 00:30:00+00 | ff1fe30030e63200
-timestamptz | 0001-01-01 00:30:00+01 | 0001-12-31 23:30:00+00 BC | ff1fe2ff5a528e00
-timestamptz | 4714-11-24 00:00:00+00 BC | 4714-11-24 00:00:00+00 BC | fd0f7cc1411fa000
-timestamptz | 4714-11-24 00:00:00+01 BC | 22008 timestamp out of range: "4714-11-24 00:00:00+01 BC" | 
-timestamptz | 4714-11-23 23:00:00-01 BC | 4714-11-24 00:00:00+00 BC | fd0f7cc1411fa000
-timestamptz | 294276-12-31 23:59:59.999999+00 | 294276-12-31 23:59:59.999999+00 | 7fffff5bb3b29fff
-timestamptz | 294276-12-31 23:59:59-01 | 22008 timestamp out of range: "294276-12-31 23:59:59-01" | 
-timestamptz | 294277-01-01 00:30:00+01 | 294276-12-31 23:30:00+00 | 7fffff5b4868ce00
-timestamptz | 2024-02-30 00:00:00+00 | 22008 date/time field value out of range: "2024-02-30 00:00:00+00" | 
-timestamptz | 2024-02-29 25:00:00+00 | 22008 date/time field value out of range: "2024-02-29 25:00:00+00" | 
-timestamptz | infinity | infinity | 7fffffffffffffff
-timestamptz | -infinity | -infinity | 8000000000000000
-timestamptz | +infinity | infinity | 7fffffffffffffff
-timestamptz | epoch | 1970-01-01 00:00:00+00 | fffca2fec4c82000
-timestamptz |  | 22007 invalid input syntax for type timestamp with time zone: "" | 
-timestamptz | x | 22007 invalid input syntax for type timestamp with time zone: "x" | 
-timestamptz | 2024-02-29 12:30:45+ | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+" | 
-timestamptz | 2024-02-29 12:30:45+x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+x" | 
-!timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | 0002b5825bdce340
-timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01:00:00:00" | 
-timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x" | 
-timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux" | 
-!timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | 0002b57e96448140
-!timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | 0002b58332708740
-!timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | 0002b5876352bb40
-!timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | 0002b5825bdce340
-!timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | 0002b577def8bc00
-!timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | 0002b578b58c6000
-!timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | 0002b5825bdce340
+bool | t | t | \x01
+bool | true | t | \x01
+bool | TRUE | t | \x01
+bool | tru | t | \x01
+bool | y | t | \x01
+bool | yes | t | \x01
+bool | on | t | \x01
+bool | 1 | t | \x01
+bool |  true  | t | \x01
+bool | ␉Yes␊ | t | \x01
+bool | f | f | \x00
+bool | false | f | \x00
+bool | False | f | \x00
+bool | fa | f | \x00
+bool | n | f | \x00
+bool | no | f | \x00
+bool | of | f | \x00
+bool | OFF | f | \x00
+bool | 0 | f | \x00
+bool |  | 22P02 invalid input syntax for type boolean: ""
+bool |   | 22P02 invalid input syntax for type boolean: " "
+bool | o | 22P02 invalid input syntax for type boolean: "o"
+bool | 2 | 22P02 invalid input syntax for type boolean: "2"
+bool | 10 | 22P02 invalid input syntax for type boolean: "10"
+bool | truee | 22P02 invalid input syntax for type boolean: "truee"
+bool | t f | 22P02 invalid input syntax for type boolean: "t f"
+bool | yess | 22P02 invalid input syntax for type boolean: "yess"
+bool | null | 22P02 invalid input syntax for type boolean: "null"
+int2 | 0 | 0 | \x0000
+int2 | 32767 | 32767 | \x7fff
+int2 | -32768 | -32768 | \x8000
+int2 | 32768 | 22003 value "32768" is out of range for type smallint
+int2 | -32769 | 22003 value "-32769" is out of range for type smallint
+int2 |  7  | 7 | \x0007
+int2 | +7 | 7 | \x0007
+int2 | -0 | 0 | \x0000
+int2 | 0x7FFF | 32767 | \x7fff
+int2 | -0x8000 | -32768 | \x8000
+int2 | 0x8000 | 22003 value "0x8000" is out of range for type smallint
+int2 | 0b111 | 7 | \x0007
+int2 | 0o777 | 511 | \x01ff
+int2 | 1_000 | 1000 | \x03e8
+int2 |  | 22P02 invalid input syntax for type smallint: ""
+int2 | 1.5 | 22P02 invalid input syntax for type smallint: "1.5"
+int2 | x | 22P02 invalid input syntax for type smallint: "x"
+int2 | 327670 | 22003 value "327670" is out of range for type smallint
+int2 | 99999x | 22003 value "99999x" is out of range for type smallint
+int4 | 2147483647 | 2147483647 | \x7fffffff
+int4 | -2147483648 | -2147483648 | \x80000000
+int4 | 2147483648 | 22003 value "2147483648" is out of range for type integer
+int4 | -2147483649 | 22003 value "-2147483649" is out of range for type integer
+int4 | 300000000000 | 22003 value "300000000000" is out of range for type integer
+int4 | 0x7fffffff | 2147483647 | \x7fffffff
+int4 | -0x80000000 | -2147483648 | \x80000000
+int4 | 0x80000000 | 22003 value "0x80000000" is out of range for type integer
+int4 | 0x_1F | 31 | \x0000001f
+int4 | 0X1f | 31 | \x0000001f
+int4 | 0b_1_0 | 2 | \x00000002
+int4 | 0O17 | 15 | \x0000000f
+int4 | 1_000_000 | 1000000 | \x000f4240
+int4 | 1__0 | 22P02 invalid input syntax for type integer: "1__0"
+int4 | _1 | 22P02 invalid input syntax for type integer: "_1"
+int4 | 1_ | 22P02 invalid input syntax for type integer: "1_"
+int4 | 0x | 22P02 invalid input syntax for type integer: "0x"
+int4 | 0x_ | 22P02 invalid input syntax for type integer: "0x_"
+int4 | 0b2 | 22P02 invalid input syntax for type integer: "0b2"
+int4 | 0o8 | 22P02 invalid input syntax for type integer: "0o8"
+int4 | 0xg | 22P02 invalid input syntax for type integer: "0xg"
+int4 | 007 | 7 | \x00000007
+int4 | ␊5␋␌␍  | 5 | \x00000005
+int4 |  - 5 | 22P02 invalid input syntax for type integer: " - 5"
+int4 | --5 | 22P02 invalid input syntax for type integer: "--5"
+int4 | +-5 | 22P02 invalid input syntax for type integer: "+-5"
+int4 | 5 5 | 22P02 invalid input syntax for type integer: "5 5"
+int4 | 1e3 | 22P02 invalid input syntax for type integer: "1e3"
+int4 | 1.0 | 22P02 invalid input syntax for type integer: "1.0"
+int4 | five | 22P02 invalid input syntax for type integer: "five"
+int4 | 2147483648x | 22P02 invalid input syntax for type integer: "2147483648x"
+int4 | 2147483650x | 22003 value "2147483650x" is out of range for type integer
+int4 | 21474836480x | 22003 value "21474836480x" is out of range for type integer
+int4 | ५ | 22P02 invalid input syntax for type integer: "५"
+int8 | 9223372036854775807 | 9223372036854775807 | \x7fffffffffffffff
+int8 | -9223372036854775808 | -9223372036854775808 | \x8000000000000000
+int8 | 9223372036854775808 | 22003 value "9223372036854775808" is out of range for type bigint
+int8 | -9223372036854775809 | 22003 value "-9223372036854775809" is out of range for type bigint
+int8 | 99999999999999999999 | 22003 value "99999999999999999999" is out of range for type bigint
+int8 | 0x7FFFFFFFFFFFFFFF | 9223372036854775807 | \x7fffffffffffffff
+int8 | -0x8000000000000000 | -9223372036854775808 | \x8000000000000000
+int8 | 0x8000000000000000 | 22003 value "0x8000000000000000" is out of range for type bigint
+int8 | 0b111111111111111111111111111111111111111111111111111111111111111 | 9223372036854775807 | \x7fffffffffffffff
+int8 | 0b1000000000000000000000000000000000000000000000000000000000000000 | 22003 value "0b1000000000000000000000000000000000000000000000000000000000000000" is out of range for type bigint
+int8 | 0o777777777777777777777 | 9223372036854775807 | \x7fffffffffffffff
+int8 | 0o1000000000000000000000 | 22003 value "0o1000000000000000000000" is out of range for type bigint
+int8 | -1 | -1 | \xffffffffffffffff
+int8 | 9_223_372_036_854_775_807 | 9223372036854775807 | \x7fffffffffffffff
+int8 | 000000000000000000000000000001 | 1 | \x0000000000000001
+int8 | NaN | 22P02 invalid input syntax for type bigint: "NaN"
+float8 | 0 | 0 | \x0000000000000000
+float8 | 1 | 1 | \x3ff0000000000000
+float8 | -1 | -1 | \xbff0000000000000
+float8 | 1.5 | 1.5 | \x3ff8000000000000
+float8 | 0.1 | 0.1 | \x3fb999999999999a
+float8 | +1 | 1 | \x3ff0000000000000
+float8 | .5 | 0.5 | \x3fe0000000000000
+float8 | 5. | 5 | \x4014000000000000
+float8 | -.5e-3 | -0.0005 | \xbf40624dd2f1a9fc
+float8 | 1E5 | 100000 | \x40f86a0000000000
+float8 | 1e+5 | 100000 | \x40f86a0000000000
+float8 |  2.5  | 2.5 | \x4004000000000000
+float8 | 100 | 100 | \x4059000000000000
+float8 | 1e14 | 100000000000000 | \x42d6bcc41e900000
+float8 | 999999999999999 | 999999999999999 | \x430c6bf52633fff8
+float8 | 999999999999999.9 | 999999999999999.9 | \x430c6bf52633ffff
+float8 | 1e15 | 1e+15 | \x430c6bf526340000
+float8 | -1e15 | -1e+15 | \xc30c6bf526340000
+float8 | 123456789012345 | 123456789012345 | \x42dc12218377de40
+float8 | 123456789012345.67 | 123456789012345.67 | \x42dc12218377de6b
+float8 | 1234567890123456 | 1.234567890123456e+15 | \x43118b54f22aeb00
+float8 | 1e16 | 1e+16 | \x4341c37937e08000
+float8 | 1e21 | 1e+21 | \x444b1ae4d6e2ef50
+float8 | 1e22 | 1e+22 | \x4480f0cf064dd592
+float8 | 1e23 | 9.999999999999999e+22 | \x44b52d02c7e14af6
+float8 | 1e24 | 1e+24 | \x44ea784379d99db4
+float8 | 1e100 | 1e+100 | \x54b249ad2594c37d
+float8 | 0.001 | 0.001 | \x3f50624dd2f1a9fc
+float8 | 0.0001 | 0.0001 | \x3f1a36e2eb1c432d
+float8 | 0.00012345 | 0.00012345 | \x3f202e4b6ce5dc68
+float8 | 0.00001 | 1e-05 | \x3ee4f8b588e368f1
+float8 | 0.000099999 | 9.9999e-05 | \x3f1a36d1bd105b06
+float8 | 1.5e-7 | 1.5e-07 | \x3e8421f5f40d8376
+float8 | 1e-100 | 1e-100 | \x2b2bff2ee48e0530
+float8 | 0.3 | 0.3 | \x3fd3333333333333
+float8 | 0.30000000000000004 | 0.30000000000000004 | \x3fd3333333333334
+float8 | 3.141592653589793 | 3.141592653589793 | \x400921fb54442d18
+float8 | 2.718281828459045 | 2.718281828459045 | \x4005bf0a8b145769
+float8 | 0.6666666666666666 | 0.6666666666666666 | \x3fe5555555555555
+float8 | 1.7976931348623157e308 | 1.7976931348623157e+308 | \x7fefffffffffffff
+float8 | -1.7976931348623157e308 | -1.7976931348623157e+308 | \xffefffffffffffff
+float8 | 2.2250738585072014e-308 | 2.2250738585072014e-308 | \x0010000000000000
+float8 | 2.225073858507201e-308 | 2.225073858507201e-308 | \x000fffffffffffff
+float8 | 5e-324 | 5e-324 | \x0000000000000001
+float8 | 4.9e-324 | 5e-324 | \x0000000000000001
+float8 | 3e-324 | 5e-324 | \x0000000000000001
+float8 | 4503599627370495.5 | 4.5035996273704955e+15 | \x432fffffffffffff
+float8 | 4503599627370497.5 | 4.503599627370498e+15 | \x4330000000000002
+float8 | 9007199254740991 | 9.007199254740991e+15 | \x433fffffffffffff
+float8 | 9007199254740992 | 9.007199254740992e+15 | \x4340000000000000
+float8 | 9007199254740993 | 9.007199254740992e+15 | \x4340000000000000
+float8 | 9007199254740995 | 9.007199254740996e+15 | \x4340000000000002
+float8 | 18014398509482008 | 1.8014398509482008e+16 | \x4350000000000006
+float8 | 18014398509482010 | 1.8014398509482008e+16 | \x4350000000000006
+float8 | 18014398509482012 | 1.8014398509482012e+16 | \x4350000000000007
+float8 | 36028797018963970 | 3.602879701896397e+16 | \x4360000000000000
+float8 | 9223372036854775807 | 9.223372036854776e+18 | \x43e0000000000000
+float8 | 18446744073709551616 | 1.8446744073709552e+19 | \x43f0000000000000
+float8 | 1125899906842624.25 | 1.1258999068426242e+15 | \x4310000000000001
+float8 | 1125899906842624.75 | 1.1258999068426248e+15 | \x4310000000000003
+float8 | 1125899906842625.25 | 1.1258999068426252e+15 | \x4310000000000005
+float8 | 140737488355329.125 | 140737488355329.12 | \x42e0000000000024
+float8 | 140737488355329.375 | 140737488355329.38 | \x42e000000000002c
+float8 | 16777217.0009765625 | 16777217.000976562 | \x4170000010040000
+float8 | 16777217.0029296875 | 16777217.002929688 | \x41700000100c0000
+float8 | 5.684341886080802e-14 | 5.684341886080802e-14 | \x3d30000000000000
+float8 | 5.6843418860808015e-14 | 5.684341886080802e-14 | \x3d30000000000000
+float8 | 1.1102230246251565e-16 | 1.1102230246251565e-16 | \x3ca0000000000000
+float8 | 2.220446049250313e-16 | 2.220446049250313e-16 | \x3cb0000000000000
+float8 | 9.5367431640625e-07 | 9.5367431640625e-07 | \x3eb0000000000000
+float8 | 7.450580596923828e-09 | 7.450580596923828e-09 | \x3e40000000000000
+float8 | NaN | NaN | \x7ff8000000000000
+float8 | nan | NaN | \x7ff8000000000000
+float8 |  NAN  | NaN | \x7ff8000000000000
+float8 | +nan | NaN | \x7ff8000000000000
+float8 | Infinity | Infinity | \x7ff0000000000000
+float8 | infinity | Infinity | \x7ff0000000000000
+float8 | inf | Infinity | \x7ff0000000000000
+float8 | +INF | Infinity | \x7ff0000000000000
+float8 | -inf | -Infinity | \xfff0000000000000
+float8 | -Infinity | -Infinity | \xfff0000000000000
+float8 | 0e999 | 0 | \x0000000000000000
+float8 | 0.000e-999 | 0 | \x0000000000000000
+float8 | 1e309 | 22003 "1e309" is out of range for type double precision
+float8 | -1e309 | 22003 "-1e309" is out of range for type double precision
+float8 | 1.8e308 | 22003 "1.8e308" is out of range for type double precision
+float8 | 1e400 | 22003 "1e400" is out of range for type double precision
+float8 | 1e-400 | 22003 "1e-400" is out of range for type double precision
+float8 | -1e-400 | 22003 "-1e-400" is out of range for type double precision
+float8 | 2e-324 | 22003 "2e-324" is out of range for type double precision
+float8 | 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 | 22003 "1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" is out of range for type double precision
+float8 |  | 22P02 invalid input syntax for type double precision: ""
+float8 |    | 22P02 invalid input syntax for type double precision: "  "
+float8 | . | 22P02 invalid input syntax for type double precision: "."
+float8 | - | 22P02 invalid input syntax for type double precision: "-"
+float8 | e5 | 22P02 invalid input syntax for type double precision: "e5"
+float8 | 1e | 22P02 invalid input syntax for type double precision: "1e"
+float8 | 1e+ | 22P02 invalid input syntax for type double precision: "1e+"
+float8 | 1.2.3 | 22P02 invalid input syntax for type double precision: "1.2.3"
+float8 | 1 2 | 22P02 invalid input syntax for type double precision: "1 2"
+float8 | 1,5 | 22P02 invalid input syntax for type double precision: "1,5"
+float8 | 1_000 | 22P02 invalid input syntax for type double precision: "1_000"
+float8 | --1 | 22P02 invalid input syntax for type double precision: "--1"
+float8 | infinit | 22P02 invalid input syntax for type double precision: "infinit"
+float8 | infinityy | 22P02 invalid input syntax for type double precision: "infinityy"
+float8 | x | 22P02 invalid input syntax for type double precision: "x"
+float8 | 1f | 22P02 invalid input syntax for type double precision: "1f"
+text |  |  | \x
+text |  a  b  |  a  b  | \x206120206220
+text | it's | it's | \x69742773
+text | Åsa | Åsa | \xc3857361
+text | 𝄞 | 𝄞 | \xf09d849e
+text | back\slash | back\slash | \x6261636b5c736c617368
+text | line␊line | line␊line | \x6c696e650a6c696e65
+varchar(3) |  |  | \x
+varchar(3) | a | a | \x61
+varchar(3) | abc | abc | \x616263
+varchar(3) | Åäö | Åäö | \xc385c3a4c3b6
+varchar(3) | 𝄞𝄞𝄞 | 𝄞𝄞𝄞 | \xf09d849ef09d849ef09d849e
+varchar(3) | abc    | abc | \x616263
+varchar(3) | ab      | ab  | \x616220
+varchar(3) |        |     | \x202020
+varchar(3) | abcd | 22001 value too long for type character varying(3)
+varchar(3) | abc d | 22001 value too long for type character varying(3)
+varchar(3) | Åäöü | 22001 value too long for type character varying(3)
+varchar(3) | abc␊ | 22001 value too long for type character varying(3)
+bytea |  | \x | \x
+bytea | \x | \x | \x
+bytea | \x00ff | \x00ff | \x00ff
+bytea | \xDEADbeef | \xdeadbeef | \xdeadbeef
+bytea | \x 00 ff  | \x00ff | \x00ff
+bytea | \x00␊␉ff␍ | \x00ff | \x00ff
+bytea | \x0 | 22023 invalid hexadecimal data: odd number of digits
+bytea | \x000 | 22023 invalid hexadecimal data: odd number of digits
+bytea | \x0g | 22023 invalid hexadecimal digit: "g"
+bytea | \xg0 | 22023 invalid hexadecimal digit: "g"
+bytea | \x0 1 | 22023 invalid hexadecimal digit: " "
+bytea | \x00é | 22023 invalid hexadecimal digit: "é"
+bytea | \x00␋01 | 22023 invalid hexadecimal digit: "␋"
+bytea | \X00 | 22P02 invalid input syntax for type bytea
+bytea | abc | \x616263 | \x616263
+bytea | a b | \x612062 | \x612062
+bytea | é | \xc3a9 | \xc3a9
+bytea | \\ | \x5c | \x5c
+bytea | a\\b | \x615c62 | \x615c62
+bytea | \000 | \x00 | \x00
+bytea | \377\101 | \xff41 | \xff41
+bytea | \400 | 22P02 invalid input syntax for type bytea
+bytea | \1 | 22P02 invalid input syntax for type bytea
+bytea | \12 | 22P02 invalid input syntax for type bytea
+bytea | \128 | 22P02 invalid input syntax for type bytea
+bytea | \ | 22P02 invalid input syntax for type bytea
+bytea | a\ | 22P02 invalid input syntax for type bytea
+bytea | \n | 22P02 invalid input syntax for type bytea
+bytea | ' | \x27 | \x27
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11} | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | a0eebc999c0b4ef8bb6d6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | {a0eebc999c0b4ef8bb6d6bb9bd380a11} | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | a0eebc999c0b4ef8-bb6d6bb9bd380a11 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \xa0eebc999c0b4ef8bb6d6bb9bd380a11
+uuid | 00000000-0000-0000-0000-000000000000 | 00000000-0000-0000-0000-000000000000 | \x00000000000000000000000000000000
+uuid | ffffffff-ffff-ffff-ffff-ffffffffffff | ffffffff-ffff-ffff-ffff-ffffffffffff | \xffffffffffffffffffffffffffffffff
+uuid |  | 22P02 invalid input syntax for type uuid: ""
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1 | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1"
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a111 | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a111"
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11- | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11-"
+uuid | -a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "-a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11} | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}"
+uuid | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}} | 22P02 invalid input syntax for type uuid: "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}}"
+uuid | {{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}} | 22P02 invalid input syntax for type uuid: "{{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}}"
+uuid |  a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: " a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11  | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 "
+uuid | a0eebc99--9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "a0eebc99--9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | a-0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "a-0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | a0-eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 22P02 invalid input syntax for type uuid: "a0-eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+uuid | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1g | 22P02 invalid input syntax for type uuid: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1g"
+uuid | x | 22P02 invalid input syntax for type uuid: "x"
+date | 2000-01-01 | 2000-01-01 | \x00000000
+date | 1999-12-31 | 1999-12-31 | \xffffffff
+date | 1970-01-01 | 1970-01-01 | \xffffd533
+date | 2024-02-29 | 2024-02-29 | \x00002279
+date | 2023-02-29 | 22008 date/time field value out of range: "2023-02-29"
+date | 2023-02-28 | 2023-02-28 | \x0000210b
+date | 1900-02-29 | 22008 date/time field value out of range: "1900-02-29"
+date | 1900-03-01 | 1900-03-01 | \xffff718f
+date | 2000-02-29 | 2000-02-29 | \x0000003b
+date | 2024-04-31 | 22008 date/time field value out of range: "2024-04-31"
+date | 2024-13-01 | 22008 date/time field value out of range: "2024-13-01"
+date | 2024-00-01 | 22008 date/time field value out of range: "2024-00-01"
+date | 2024-01-00 | 22008 date/time field value out of range: "2024-01-00"
+date | 2024-01-32 | 22008 date/time field value out of range: "2024-01-32"
+date | 2024-1-5 | 2024-01-05 | \x00002242
+date |  2024-01-05␊ | 2024-01-05 | \x00002242
+date | 0001-01-01 | 0001-01-01 | \xfff4dbf9
+date | 0001-12-31 BC | 0001-12-31 BC | \xfff4dbf8
+date | 0001-02-29 BC | 0001-02-29 BC | \xfff4dac6
+date | 0002-02-28 BC | 0002-02-28 BC | \xfff4d958
+date | 0002-02-29 BC | 22008 date/time field value out of range: "0002-02-29 BC"
+date | 0005-02-29 BC | 0005-02-29 BC | \xfff4d511
+date | 0044-03-15 BC | 0044-03-15 BC | \xfff49d7b
+date | 0044-03-15 bc | 0044-03-15 BC | \xfff49d7b
+date | 0000-01-01 | 22008 date/time field value out of range: "0000-01-01"
+date | 0000-01-01 BC | 22008 date/time field value out of range: "0000-01-01 BC"
+date | 4714-11-24 BC | 4714-11-24 BC | \xffda97a7
+date | 4714-11-23 BC | 22008 date out of range: "4714-11-23 BC"
+date | 4715-01-01 BC | 22008 date out of range: "4715-01-01 BC"
+date | 10000-01-01 | 10000-01-01 | \x002c95d4
+date | 294277-01-01 | 294277-01-01 | \x065ce7ef
+date | 5874897-12-31 | 5874897-12-31 | \x7fda970c
+date | 5874898-01-01 | 22008 date out of range: "5874898-01-01"
+date | 99999999-01-01 | 22008 date out of range: "99999999-01-01"
+date | 00002024-01-05 | 2024-01-05 | \x00002242
+date | infinity | infinity | \x7fffffff
+date | -infinity | -infinity | \x80000000
+date | +Infinity | infinity | \x7fffffff
+date |  INFINITY  | infinity | \x7fffffff
+date | epoch | 1970-01-01 | \xffffd533
+date | Epoch | 1970-01-01 | \xffffd533
+date | 2024-01-05 23:59:59 | 2024-01-05 | \x00002242
+date | 2024-01-05T00:00:00.000+00:00 | 2024-01-05 | \x00002242
+date | 2024-01-05 24:00:00 | 2024-01-05 | \x00002242
+date | 2024-01-05 25:00 | 22008 date/time field value out of range: "2024-01-05 25:00"
+date | 2024-01-05 12:00+16 | 22009 time zone displacement out of range: "2024-01-05 12:00+16"
+date | 2024-01-05T12:00Z | 2024-01-05 | \x00002242
+date |  | 22007 invalid input syntax for type date: ""
+date |   | 22007 invalid input syntax for type date: " "
+date | x | 22007 invalid input syntax for type date: "x"
+date | 2024 | 22007 invalid input syntax for type date: "2024"
+date | 2024-01 | 22007 invalid input syntax for type date: "2024-01"
+date | 2024-01- | 22007 invalid input syntax for type date: "2024-01-"
+!date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x"
+date | 2024-01-05x | 22007 invalid input syntax for type date: "2024-01-05x"
+date | 2024-01-05T | 22007 invalid input syntax for type date: "2024-01-05T"
+date | 2024-01-05-06 | 22007 invalid input syntax for type date: "2024-01-05-06"
+date | inf | 22007 invalid input syntax for type date: "inf"
+date | infinityx | 22007 invalid input syntax for type date: "infinityx"
+date | 2024-01-05 12 | 22007 invalid input syntax for type date: "2024-01-05 12"
+date | 2024-01-05 BC BC | 22007 invalid input syntax for type date: "2024-01-05 BC BC"
+date | 2024-001-05 | 22007 invalid input syntax for type date: "2024-001-05"
+date | 24:00:00 | 22007 invalid input syntax for type date: "24:00:00"
+!date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
+!date | 999-01-08 | 0999-01-08 | \xfffa6be0
+!date | 01/02/2024 | 2024-01-02 | \x0000223f
+!date | 2024/01/05 | 2024-01-05 | \x00002242
+!date | 2024.01.05 | 2024-01-05 | \x00002242
+!date | 20240105 | 2024-01-05 | \x00002242
+!date | 2024-005 | 2024-01-05 | \x00002242
+!date | Jan 5 2024 | 2024-01-05 | \x00002242
+!date | 5 January 2024 | 2024-01-05 | \x00002242
+!date | 2024-Jan-05 | 2024-01-05 | \x00002242
+!date | J2451545 | 2000-01-01 | \x00000000
+!date | 2024-01-05 AD | 2024-01-05 | \x00002242
+!date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
+!date | - infinity | -infinity | \x80000000
+timestamp | 2000-01-01 00:00:00 | 2000-01-01 00:00:00 | \x0000000000000000
+timestamp | 1999-12-31 23:59:59.999999 | 1999-12-31 23:59:59.999999 | \xffffffffffffffff
+timestamp | 2024-02-29 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29T12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29t12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29  12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30 | 2024-02-29 12:30:00 | \x0002b5832fc1e200
+timestamp | 2024-02-29 1:2:3 | 2024-02-29 01:02:03 | \x0002b5799374d8c0
+timestamp | 2024-02-29 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamp | 2023-02-29 12:00:00 | 22008 date/time field value out of range: "2023-02-29 12:00:00"
+timestamp | 2024-02-29 12:30:45.1 | 2024-02-29 12:30:45.1 | \x0002b58332720de0
+timestamp | 2024-02-29 12:30:45.120 | 2024-02-29 12:30:45.12 | \x0002b58332725c00
+timestamp | 2024-02-29 12:30:45.123456 | 2024-02-29 12:30:45.123456 | \x0002b58332726980
+timestamp | 2024-02-29 12:30:45.1234565 | 2024-02-29 12:30:45.123456 | \x0002b58332726980
+timestamp | 2024-02-29 12:30:45.1234567 | 2024-02-29 12:30:45.123457 | \x0002b58332726981
+timestamp | 2024-02-29 12:30:45.0000005 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45.0000015 | 2024-02-29 12:30:45.000002 | \x0002b58332708742
+timestamp | 2024-02-29 12:30:45.9999995 | 2024-02-29 12:30:46 | \x0002b583327fc980
+timestamp | 2024-02-29 23:59:59.9999999 | 2024-03-01 00:00:00 | \x0002b58cd363c000
+timestamp | 2024-02-29 12:30:45. | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45.123456789012345678901234567890 | 2024-02-29 12:30:45.123457 | \x0002b58332726981
+timestamp | 2024-02-29 00:00:00 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamp | 2024-02-29 24:00:00 | 2024-03-01 00:00:00 | \x0002b58cd363c000
+timestamp | 2024-02-29 24:00 | 2024-03-01 00:00:00 | \x0002b58cd363c000
+timestamp | 2024-02-29 24:00:00.000001 | 22008 date/time field value out of range: "2024-02-29 24:00:00.000001"
+timestamp | 2024-02-29 24:01 | 22008 date/time field value out of range: "2024-02-29 24:01"
+timestamp | 2024-02-29 25:00:00 | 22008 date/time field value out of range: "2024-02-29 25:00:00"
+timestamp | 2024-02-29 12:60:00 | 22008 date/time field value out of range: "2024-02-29 12:60:00"
+timestamp | 2024-02-29 12:30:60 | 2024-02-29 12:31:00 | \x0002b58333556900
+timestamp | 2024-02-29 12:30:61 | 22008 date/time field value out of range: "2024-02-29 12:30:61"
+timestamp | 2024-12-31 23:59:60 | 2025-01-01 00:00:00 | \x0002cd987ed48000
+timestamp | 2024-12-31 23:59:60.5 | 22008 date/time field value out of range: "2024-12-31 23:59:60.5"
+timestamp | 2024-02-29 12:30:45Z | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45+05 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45-05:30 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45+16 | 22009 time zone displacement out of range: "2024-02-29 12:30:45+16"
+timestamp | 0044-03-15 12:00:00 BC | 0044-03-15 12:00:00 BC | \xff1af9e8fb46d000
+timestamp | 0044-03-15 12:00:00+01 BC | 0044-03-15 12:00:00 BC | \xff1af9e8fb46d000
+timestamp | 0001-12-31 23:59:59.5 BC | 0001-12-31 23:59:59.5 BC | \xff1fe2ffc594bee0
+timestamp | 4714-11-24 00:00:00 BC | 4714-11-24 00:00:00 BC | \xfd0f7cc1411fa000
+timestamp | 4714-11-23 23:59:59 BC | 22008 timestamp out of range: "4714-11-23 23:59:59 BC"
+timestamp | 294276-12-31 23:59:59.999999 | 294276-12-31 23:59:59.999999 | \x7fffff5bb3b29fff
+timestamp | 294276-12-31 23:59:59.9999999 | 22008 timestamp out of range: "294276-12-31 23:59:59.9999999"
+timestamp | 294276-12-31 24:00:00 | 22008 timestamp out of range: "294276-12-31 24:00:00"
+timestamp | 294277-01-01 | 22008 timestamp out of range: "294277-01-01"
+timestamp | 99999-01-01 12:00:00 | 99999-01-01 12:00:00 | \x2aeaf1a935f0b000
+timestamp | 999999999-01-01 | 22008 timestamp out of range: "999999999-01-01"
+timestamp | 0000-01-01 00:00:00 | 22008 date/time field value out of range: "0000-01-01 00:00:00"
+timestamp | infinity | infinity | \x7fffffffffffffff
+timestamp | -Infinity | -infinity | \x8000000000000000
+timestamp | epoch | 1970-01-01 00:00:00 | \xfffca2fec4c82000
+timestamp |  epoch  | 1970-01-01 00:00:00 | \xfffca2fec4c82000
+timestamp |  | 22007 invalid input syntax for type timestamp: ""
+timestamp | x | 22007 invalid input syntax for type timestamp: "x"
+timestamp | 12:30:45 | 22007 invalid input syntax for type timestamp: "12:30:45"
+timestamp | 2024-02-29 12:30:45 x | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45 x"
+timestamp | 2024-02-29 12:30:4a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:4a"
+!timestamp | 2024-02-29 12::45 | 2024-02-29 12:00:45 | \x0002b582c726b540
+timestamp | 2024-02-29 12:30:45:10 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45:10"
+timestamp | 2024-02-29 12:30:45.1.2 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1.2"
+timestamp | 2024-02-29 12:30:45.1a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1a"
+timestamp | 2024-02-29T | 22007 invalid input syntax for type timestamp: "2024-02-29T"
+timestamp | 2024-02-29T12:30:45ZZ | 22007 invalid input syntax for type timestamp: "2024-02-29T12:30:45ZZ"
+timestamp | 2024-02-29 12:30:45++05 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45++05"
+!timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
+!timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | \x0002b578e24818a0
+!timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
+timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12"
+!timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
+!timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+!timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
+!timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29"
+!timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+!timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamptz | 2000-01-01 00:00:00+00 | 2000-01-01 00:00:00+00 | \x0000000000000000
+timestamptz | 2024-02-29 12:30:45 | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29T12:30:45Z | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29T12:30:45.123z | 2024-02-29 12:30:45.123+00 | \x0002b583327267b8
+timestamptz | 2024-02-29 12:30:45 Z | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29 12:30:45+00 | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29 12:30:45-00 | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29 12:30:45+01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45 +01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45-08 | 2024-02-29 20:30:45+00 | \x0002b589e70da740
+timestamptz | 2024-02-29 12:30:45+5 | 2024-02-29 07:30:45+00 | \x0002b57f018e5340
+timestamptz | 2024-02-29 12:30:45+05:30 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
+timestamptz | 2024-02-29 12:30:45-03:30 | 2024-02-29 16:00:45+00 | \x0002b58621754540
+timestamptz | 2024-02-29 12:30:45+05:30:15 | 2024-02-29 07:00:30+00 | \x0002b57e955f9f80
+timestamptz | 2024-02-29 12:30:45.5-05:30:15 | 2024-02-29 18:01:00.5+00 | \x0002b587cf891020
+timestamptz | 2024-02-29 12:30+01 | 2024-02-29 11:30:00+00 | \x0002b582592e3e00
+timestamptz | 2024-02-29 00:30:00+01 | 2024-02-28 23:30:00+00 | \x0002b5784a428e00
+timestamptz | 2024-02-29 23:30:00-01 | 2024-03-01 00:30:00+00 | \x0002b58d3ead9200
+timestamptz | 2024-01-01 00:00:00+15:59:59 | 2023-12-31 08:00:01+00 | \x0002b0c86bbe4240
+timestamptz | 2024-01-01 00:00:00-15:59:59 | 2024-01-01 15:59:59+00 | \x0002b0e33e143dc0
+timestamptz | 2024-01-01 00:00:00+16 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+16"
+timestamptz | 2024-01-01 00:00:00+15:60 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+15:60"
+timestamptz | 2024-01-01 00:00:00+15:30:60 | 22009 time zone displacement out of range: "2024-01-01 00:00:00+15:30:60"
+timestamptz | 2024-02-29T12:30:45.123+00:00 | 2024-02-29 12:30:45.123+00 | \x0002b583327267b8
+timestamptz | 2024-02-29 | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
+timestamptz | 0044-03-15 12:00:00+00 BC | 0044-03-15 12:00:00+00 BC | \xff1af9e8fb46d000
+timestamptz | 0044-03-15 00:30:00+01 BC | 0044-03-14 23:30:00+00 BC | \xff1af9de81114e00
+timestamptz | 0001-12-31 23:30:00-01 BC | 0001-01-01 00:30:00+00 | \xff1fe30030e63200
+timestamptz | 0001-01-01 00:30:00+01 | 0001-12-31 23:30:00+00 BC | \xff1fe2ff5a528e00
+timestamptz | 4714-11-24 00:00:00+00 BC | 4714-11-24 00:00:00+00 BC | \xfd0f7cc1411fa000
+timestamptz | 4714-11-24 00:00:00+01 BC | 22008 timestamp out of range: "4714-11-24 00:00:00+01 BC"
+timestamptz | 4714-11-23 23:00:00-01 BC | 4714-11-24 00:00:00+00 BC | \xfd0f7cc1411fa000
+timestamptz | 294276-12-31 23:59:59.999999+00 | 294276-12-31 23:59:59.999999+00 | \x7fffff5bb3b29fff
+timestamptz | 294276-12-31 23:59:59-01 | 22008 timestamp out of range: "294276-12-31 23:59:59-01"
+timestamptz | 294277-01-01 00:30:00+01 | 294276-12-31 23:30:00+00 | \x7fffff5b4868ce00
+timestamptz | 2024-02-30 00:00:00+00 | 22008 date/time field value out of range: "2024-02-30 00:00:00+00"
+timestamptz | 2024-02-29 25:00:00+00 | 22008 date/time field value out of range: "2024-02-29 25:00:00+00"
+timestamptz | infinity | infinity | \x7fffffffffffffff
+timestamptz | -infinity | -infinity | \x8000000000000000
+timestamptz | +infinity | infinity | \x7fffffffffffffff
+timestamptz | epoch | 1970-01-01 00:00:00+00 | \xfffca2fec4c82000
+timestamptz |  | 22007 invalid input syntax for type timestamp with time zone: ""
+timestamptz | x | 22007 invalid input syntax for type timestamp with time zone: "x"
+timestamptz | 2024-02-29 12:30:45+ | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+"
+timestamptz | 2024-02-29 12:30:45+x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+x"
+!timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01:00:00:00"
+timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x"
+timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux"
+!timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
+!timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
+!timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
+!timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+!timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
+!timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
+!timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
