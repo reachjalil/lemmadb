@@ -171,7 +171,10 @@ impl Display for Delete {
 
 impl Display for Select {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        out.write_str(&clause_of(if self.distinct { "SELECT DISTINCT" } else { "SELECT" }, &self.items)[1..])?;
+        out.write_str(if self.distinct { "SELECT DISTINCT" } else { "SELECT" })?;
+        if !self.items.is_empty() {
+            write!(out, " {}", list(&self.items))?;
+        }
         for (at, join) in self.from.iter().enumerate() {
             let word = match join.kind {
                 _ if at == 0 => "FROM",
@@ -257,8 +260,6 @@ fn terms(expr: &Expr, operator: Binary) -> Option<usize> {
 
 impl Display for Expr {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        // Beside IS, LIKE and the like, parentheses make comparisons easier to read, and they are never wrong.
-        let part = |expr| Operand(expr, OTHER);
         match &self.node {
             Node::Null => out.write_str("NULL"),
             Node::Bool(yes) => write!(out, "{yes}"),
@@ -266,12 +267,10 @@ impl Display for Expr {
             Node::Decimal(number) => out.write_str(number),
             Node::Text(text) => out.write_str(&literal(text)),
             Node::Param(number) => write!(out, "${number}"),
-            Node::Column(table, name) => match table {
-                Some(table) => write!(out, "{table}.{name}"),
-                None => name.fmt(out),
-            },
-            Node::Not(inner) => write!(out, "NOT {}", part(inner)),
+            Node::Column(None, name) => name.fmt(out),
+            Node::Column(Some(table), name) => write!(out, "{table}.{name}"),
             Node::Minus(inner) => write!(out, "-{}", Operand(inner, CAST)),
+            Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Binary(operator, left, right) => {
                 let (text, level) = written(*operator);
                 let (before, behind) = match level {
@@ -281,28 +280,40 @@ impl Display for Expr {
                 };
                 write!(out, "{} {} {}", Operand(left, before), text.to_uppercase(), Operand(right, behind))
             }
-            Node::IsNull(inner, not) => write!(out, "{} IS {}NULL", part(inner), when(*not, "NOT ")),
-            Node::IsBool(inner, yes, not) => write!(out, "{} IS {}{yes}", part(inner), when(*not, "NOT ")),
-            Node::IsDistinct(left, right, not) => {
-                write!(out, "{} IS {}DISTINCT FROM {}", part(left), when(*not, "NOT "), part(right))
+            Node::Case(operand, arms, otherwise) => {
+                out.write_str("CASE")?;
+                operand.iter().try_for_each(|operand| write!(out, " {operand}"))?;
+                arms.iter().try_for_each(|(test, value)| write!(out, " WHEN {test} THEN {value}"))?;
+                write!(out, "{} END", clause("ELSE", otherwise))
             }
-            Node::In(inner, all, not) => write!(out, "{} {}IN ({})", part(inner), when(*not, "NOT "), list(all)),
+            Node::Call(call) => call.fmt(out),
+            _ => self.test(out),
+        }
+    }
+}
+
+impl Expr {
+    /// The operators that are words. Comparisons beside them get parentheses, which are never wrong and make
+    /// them easier to read.
+    fn test(&self, out: &mut Formatter<'_>) -> Result {
+        let part = |expr| Operand(expr, OTHER);
+        let or_not = |not: &bool| when(*not, "NOT ");
+        match &self.node {
+            Node::Not(inner) => write!(out, "NOT {}", part(inner)),
+            Node::IsNull(inner, not) => write!(out, "{} IS {}NULL", part(inner), or_not(not)),
+            Node::IsBool(inner, yes, not) => write!(out, "{} IS {}{yes}", part(inner), or_not(not)),
+            Node::IsDistinct(left, right, not) => {
+                write!(out, "{} IS {}DISTINCT FROM {}", part(left), or_not(not), part(right))
+            }
+            Node::In(inner, all, not) => write!(out, "{} {}IN ({})", part(inner), or_not(not), list(all)),
             Node::Between(inner, low, high, not) => {
-                write!(out, "{} {}BETWEEN {} AND {}", part(inner), when(*not, "NOT "), part(low), part(high))
+                write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }
             Node::Like(inner, pattern, not, any_case) => {
                 let word = if *any_case { "ILIKE" } else { "LIKE" };
-                write!(out, "{} {}{word} {}", part(inner), when(*not, "NOT "), part(pattern))
+                write!(out, "{} {}{word} {}", part(inner), or_not(not), part(pattern))
             }
-            Node::Case(operand, arms, otherwise) => {
-                write!(out, "CASE{}", clause("", operand).replacen("  ", " ", 1))?;
-                for (test, value) in arms {
-                    write!(out, " WHEN {test} THEN {value}")?;
-                }
-                write!(out, "{} END", clause("ELSE", otherwise))
-            }
-            Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
-            Node::Call(call) => call.fmt(out),
+            _ => Ok(()),
         }
     }
 }
