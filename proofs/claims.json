@@ -336,7 +336,7 @@
       "area": "operators",
       "label": "proved-design",
       "says": "ORDER BY with LIMIT k needs to keep only the best k rows so far.",
-      "means": "Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped; that the code does so is its contract, which is tested.",
+      "means": "Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped. That the code gives the first k rows of the sorted ones is its contract.",
       "theorems": [
         {"name": "top-batch", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"},
         {"name": "top-late", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"}
@@ -348,7 +348,7 @@
       "area": "operators",
       "label": "proved-design",
       "says": "An equality join may look for partners in a sorted copy of the right side without its NULLs.",
-      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column; that the code finds the partners in that copy is its contract, which is tested.",
+      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column. That the code gives the same rows is its contract.",
       "theorems": [
         {"name": "joined-sorted", "file": "engine/lemma_exec/specs/Lemmas/Joining.antt"}
       ],
@@ -915,6 +915,6 @@
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
     "No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.",
-    "The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more. For a theorem that matters they advise a second run with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet."
+    "The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a theorem that matters they advise a second run of the checker with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet."
   ]
 }

@@ -85,17 +85,23 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 
 Never claim more than was checked. These are the words of [proofs/README.md](proofs/README.md):
 
-- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is the
-  engine's source in `engine/`, as it was in the run that `proofs/results/rattle.json` records.
+- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is about
+  the source in `engine/`, as a library, in the run that `proofs/results/rattle.json` records.
 - **proved-design**: Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts
-  name. It says that the design is right, and not that the code follows it.
+  name. It says something about the design, and not that the code follows it.
 - **tested**: Compared with PostgreSQL, random tests, planted bugs or crash tests.
 - **trusted**: Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system,
   the processor and the disk.
 - **missing**: Not supported yet.
 
-So don't write that the database is proved. The engine's code is. The SQL, the files and the network around it are
-tested, and so is the program that Rust's compiler makes of all this.
+So don't write that the database is proved. The source of the engine is, against its contracts. A text that speaks of this
+says what it leaves out, too:
+
+- The SQL, the sessions, the protocol and the files around the engine are tested, and the disk is trusted.
+- What people run is made from the same source, without its contracts, by a script and by Rust's compiler. That is tested.
+- The engine is a library. Rattle's authors say to rely on contracts only from a program that is verified as a whole, and
+  nobody has built one around the engine yet.
+- Rattle, its checker and the checker's kernel are a young research preview, and their authors say that they have known holes.
 
 **A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and
 `./check` says so for each claim, until the compiler has accepted it again. GitHub's machine asks it about each pull request

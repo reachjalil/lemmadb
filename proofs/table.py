@@ -24,9 +24,11 @@ AREAS = ["rows", "keys", "visibility", "isolation", "locks", "waiting", "indexes
          "log", "recovery", "cleaning", "sql", "storage", "protocol"]
 LABELS = {
     "proved-code": "The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that "
-                   "the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out.",
+                   "the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. "
+                   "This is about the engine's source, as a library. Rattle's authors say to rely on a contract only from a program "
+                   "that is verified as a whole, and nobody has built one around the engine yet.",
     "proved-design": "Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. "
-                     "It says that the design is right, and not that the code follows it.",
+                     "It says something about the design, and not that the code follows it.",
     "tested": "Compared with PostgreSQL, random tests, planted bugs or crash tests.",
     "trusted": "Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, "
                "the processor and the disk.",
