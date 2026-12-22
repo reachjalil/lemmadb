@@ -265,7 +265,8 @@ const title = 'What is proved, and what is only tested';
   section li p { font-size: 0.95rem; }
   section li p:first-child { font-size: 1rem; }
   li div > * + * { margin-top: 0.35rem; }
-  summary { cursor: pointer; font-size: 0.86rem; width: fit-content; }
+  /* A second line begins under the first one's words, not under the triangle. */
+  summary { cursor: pointer; font-size: 0.86rem; width: fit-content; padding-left: 1rem; text-indent: -1rem; }
   summary code { font-size: 0.78rem; }
   .theorem { margin-top: 0.9rem; font-size: 0.95rem; }
   .theorem > * + * { margin-top: 0.4rem; }
