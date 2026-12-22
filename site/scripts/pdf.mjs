@@ -4,7 +4,7 @@
 //        node scripts/pdf.mjs --check                 says so if the PDF has an older text than dist/
 //
 // It serves dist/ on a port of its own and lets a local Chrome print the page. CHROME names another one.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, readFile } from 'node:fs/promises';
@@ -31,6 +31,12 @@ if (process.argv[2] === '--check') {
   process.exit(same ? 0 : 1);
 }
 
+// The page links to the commit that it was built from, and a commit that isn't pushed yet may never get to GitHub under that name.
+// So the links of the PDF name the last one that is there. If its sources aren't the ones that are printed, they name main.
+const git = (...words) => execFileSync('git', words, { cwd: site, encoding: 'utf8' }).trim();
+const main = git('merge-base', 'HEAD', 'origin/main');
+const at = git('diff', '--name-only', main, '--', ':/engine', ':/proofs/results') ? 'main' : main;
+
 // scripts/print/fonts.py says why the PDF has files of its own for two of the fonts.
 const fonts = [['Text', 'text', 400], ['Text', 'text', 500], ['Text', 'text', 600], ['Text', 'italic', 400], ['Math', 'math', 400]]
   .map(([family, name, weight]) => `@font-face { font-family: 'Lemma ${family}'; src: url(/print/${name}-${weight}.woff2); ` +
@@ -45,7 +51,8 @@ async function content(path) {
   return bytes.toString().replace(theirs, '')
     .replace('</head>', `<style>${fonts}</style></head>`)
     // From a file too, a link to another page of the site has to lead there.
-    .replace(/(<a\b[^>]*\bhref=")\/(?!\/)/g, '$1https://lemmadb.com/');
+    .replace(/(<a\b[^>]*\bhref=")\/(?!\/)/g, '$1https://lemmadb.com/')
+    .replace(/(\/lemmadb\/blob\/)(?:main|[0-9a-f]{40})\//g, `$1${at}/`);
 }
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
 const server = createServer(async ({ url }, answer) => {
