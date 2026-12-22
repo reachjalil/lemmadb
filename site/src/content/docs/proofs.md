@@ -18,7 +18,7 @@ The checker is AnTT. It belongs to [Rattle](https://github.com/anthropics/rattle
 
 ## Get the checker and run it
 
-You need `git`, Rust and a C compiler. In the folder of the source, one command does the rest:
+You need `git`, Rust, a C compiler, and Python 3.10 or later. In the folder of the source, one command does the rest:
 
 ```console
 $ ./check proofs
