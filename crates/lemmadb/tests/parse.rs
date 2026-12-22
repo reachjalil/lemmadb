@@ -42,7 +42,7 @@ fn one_statement_has_many_spellings() {
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
             "SET default_transaction_isolation = 'repeatable read'",
         ),
-        ("VACUUM FULL t, u", "VACUUM"),
+        ("VACUUM FULL t, public.u", "VACUUM t, u"),
         ("EXPLAIN (COSTS OFF) SELECT 1", "EXPLAIN SELECT 1"),
         ("DROP TABLE public.a, b CASCADE", "DROP TABLE a, b RESTRICT"),
         ("CREATE INDEX i ON t USING btree (a ASC NULLS LAST)", "CREATE INDEX i ON t (a)"),
@@ -53,7 +53,7 @@ fn one_statement_has_many_spellings() {
         ("SELECT 1 one, 2 \"Two\"", "SELECT 1 AS one, 2 AS \"Two\""),
         ("SELECT t.\"*\"", "SELECT (t.\"*\")"),
         ("SELECT a \"(\" FROM t \"(\"", "SELECT a AS \"(\" FROM t AS \"(\""),
-        ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t CROSS JOIN u JOIN v ON true"),
+        ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t, u JOIN v ON true"),
         ("SELECT * FROM t LEFT OUTER JOIN u ON true", "SELECT * FROM t LEFT JOIN u ON true"),
         ("SELECT 1 FETCH FIRST ROW ONLY", "SELECT 1 LIMIT 1"),
         ("SELECT 1 OFFSET 5 ROWS FETCH NEXT 2 ROWS ONLY", "SELECT 1 LIMIT 2 OFFSET 5"),
@@ -551,7 +551,7 @@ impl Random {
 
     fn select(&mut self) -> Select {
         let mut from = self.some(0, |random| {
-            let kind = random.one_of(&[JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
+            let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
             let call = random.flag();
             let from = if call {
                 From::Call(random.name(), random.some(0, |r| r.expr(1)))
@@ -559,10 +559,10 @@ impl Random {
                 From::Table(random.name())
             };
             let source = Source { from, alias: random.maybe(Random::name) };
-            Join { kind, source, on: (kind != JoinKind::Cross).then(|| random.expr(2)) }
+            Join { kind, source, on: matches!(kind, JoinKind::Inner | JoinKind::Left).then(|| random.expr(2)) }
         });
         if let Some(first) = from.first_mut() {
-            (first.kind, first.on) = (JoinKind::Cross, None);
+            (first.kind, first.on) = (JoinKind::Comma, None);
         }
         let order = |random: &mut Random| {
             let nulls_first = random.maybe(Random::flag);
@@ -637,7 +637,10 @@ impl Random {
         match self.below(24) {
             0 => Statement::Begin(self.maybe(|_| isolation)),
             1 => Statement::SetIsolation(isolation),
-            2 => self.one_of(&[Statement::Commit, Statement::Rollback, Statement::Vacuum]),
+            2 => {
+                let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };
+                self.one_of(&[Statement::Commit, Statement::Rollback, Statement::Vacuum(tables)])
+            }
             3 => self.one_of(&[Statement::DropTable(drop.clone()), Statement::DropIndex(drop)]),
             4 => Statement::CreateIndex(index),
             5 => Statement::Set(self.name(), self.maybe(|random| random.name().text)),

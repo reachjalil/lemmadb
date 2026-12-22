@@ -4,7 +4,7 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
-use super::types::{Type, check_text, day_of, from_float, midnight, to_float};
+use super::types::{Type, check_text, day_of, from_float, midnight, moment, to_float};
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
 use std::fs::File;
@@ -61,6 +61,8 @@ pub enum Op {
     Like(bool),
     /// From one type to another. If the text asks for it, the flag is set, and then a `varchar(n)` is cut.
     Cast(Type, Type, bool),
+    /// The start of a day, for a comparison with a timestamp
+    Moment,
     /// The value as PostgreSQL prints it
     Show(Type),
     /// On numbers of this type, or on a date and a number of days
@@ -221,6 +223,7 @@ impl Op {
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked)?,
+            (Op::Moment, [Int(days)]) => Int(moment(*days)),
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Negate(_) | Op::Abs(_), [Int(a)]) => self.on_numbers(*a, 0)?,
             (Op::Math(..) | Op::Days, [Int(a), Int(b)]) => self.on_numbers(*a, *b)?,

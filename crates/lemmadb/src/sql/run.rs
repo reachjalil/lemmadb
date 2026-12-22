@@ -301,6 +301,12 @@ impl<'a> Work<'a> {
                 let columns = vec![Column { name: "QUERY PLAN".to_string(), kind: Type::Text }];
                 Ready::Explain(Box::new(self.bind(inner)?), columns)
             }
+            Statement::Vacuum(tables) => {
+                for name in tables {
+                    self.table(name).map_err(|error| Error { at: None, ..error })?;
+                }
+                Ready::Other(statement)
+            }
             other => Ready::Other(other),
         })
     }
@@ -520,6 +526,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
             Ready::Other(Statement::DropTable(drop)) => self.drop_table(drop),
+            Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
         }
     }

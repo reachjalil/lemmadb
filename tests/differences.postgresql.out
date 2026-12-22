@@ -55,19 +55,6 @@ SELECT sum(large) FROM much;
  9223372036854775808
 (1 row)
 
--- For LemmaDB a comma is a CROSS JOIN. In PostgreSQL what a JOIN joins comes before a comma, so that its ON can't
--- name a table that stands before the comma.
-SELECT count(*) FROM much a, much b JOIN much c ON a.small = c.small;
-ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
-LINE 1: ...ELECT count(*) FROM much a, much b JOIN much c ON a.small = ...
-                                                             ^
-DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
-SELECT count(*) FROM much a CROSS JOIN much b JOIN much c ON a.small = c.small;
- count 
--------
-     4
-(1 row)
-
 -- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;

@@ -82,6 +82,8 @@ SELECT forest.id FROM tree;
 ERROR:  42P01: missing FROM-clause entry for table "forest"
 LINE 1: SELECT forest.id FROM tree;
                ^
+VACUUM tree, forest;
+ERROR:  42P01: relation "forest" does not exist
 SELECT id FROM tree WHERE colour = 'green';
 ERROR:  42703: column "colour" does not exist
 LINE 1: SELECT id FROM tree WHERE colour = 'green';

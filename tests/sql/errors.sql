@@ -30,6 +30,7 @@ SELECT colour FROM tree;
 SELECT tree.colour FROM tree;
 SELECT * FROM forest;
 SELECT forest.id FROM tree;
+VACUUM tree, forest;
 SELECT id FROM tree WHERE colour = 'green';
 SELECT id FROM tree ORDER BY colour;
 SELECT prune(1);

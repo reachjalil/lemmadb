@@ -107,6 +107,27 @@ INSERT INTO cell (whole) VALUES ('seven');
 ERROR:  22P02: invalid input syntax for type integer: "seven"
 LINE 1: INSERT INTO cell (whole) VALUES ('seven');
                                          ^
+-- A literal in a query takes the type of the column that it goes into, unless DISTINCT or an order needs one before.
+CREATE TABLE plan (n int, day date);
+INSERT INTO plan SELECT 1, '2024-01-01' ORDER BY 1;
+INSERT INTO plan SELECT DISTINCT 2, '2024-01-01'::date;
+INSERT INTO plan SELECT DISTINCT 2, '2024-01-01';
+ERROR:  42804: column "day" is of type date but expression is of type text
+LINE 1: INSERT INTO plan SELECT DISTINCT 2, '2024-01-01';
+                                            ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO plan SELECT 2, '2024-01-01' ORDER BY 2;
+ERROR:  42804: column "day" is of type date but expression is of type text
+LINE 1: INSERT INTO plan SELECT 2, '2024-01-01' ORDER BY 2;
+                                   ^
+HINT:  You will need to rewrite or cast the expression.
+SELECT * FROM plan;
+ n |    day     
+---+------------
+ 1 | 2024-01-01
+ 2 | 2024-01-01
+(2 rows)
+
 -- One bad row, and none of the rows go in.
 INSERT INTO number VALUES (100), (100 / 0), (101);
 ERROR:  22012: division by zero

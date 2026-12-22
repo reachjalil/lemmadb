@@ -69,7 +69,8 @@ impl Display for Statement {
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),
-            Statement::Vacuum => out.write_str("VACUUM"),
+            Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
+            Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),
             Statement::Set(name, Some(value)) => write!(out, "SET {name} = {}", literal(value)),
             Statement::Set(name, None) => write!(out, "RESET {name}"),
             Statement::Show(name) => write!(out, "SHOW {name}"),
@@ -177,12 +178,13 @@ impl Display for Select {
         }
         for (at, join) in self.from.iter().enumerate() {
             let word = match join.kind {
-                _ if at == 0 => "FROM",
-                JoinKind::Cross => "CROSS JOIN",
-                JoinKind::Inner => "JOIN",
-                JoinKind::Left => "LEFT JOIN",
+                _ if at == 0 => " FROM",
+                JoinKind::Comma => ",",
+                JoinKind::Cross => " CROSS JOIN",
+                JoinKind::Inner => " JOIN",
+                JoinKind::Left => " LEFT JOIN",
             };
-            write!(out, " {word} {}{}", join.source, clause("ON", &join.on))?;
+            write!(out, "{word} {}{}", join.source, clause("ON", &join.on))?;
         }
         out.write_str(&clause("WHERE", &self.filter))?;
         out.write_str(&clause_of("GROUP BY", &self.group))?;

@@ -19,11 +19,6 @@ SELECT avg(small::float8) FROM much;
 SELECT sum(large) FROM much WHERE small = 1;
 SELECT sum(large) FROM much;
 
--- For LemmaDB a comma is a CROSS JOIN. In PostgreSQL what a JOIN joins comes before a comma, so that its ON can't
--- name a table that stands before the comma.
-SELECT count(*) FROM much a, much b JOIN much c ON a.small = c.small;
-SELECT count(*) FROM much a CROSS JOIN much b JOIN much c ON a.small = c.small;
-
 -- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;

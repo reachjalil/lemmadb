@@ -124,6 +124,46 @@ SELECT a.name, p.prize
  Borges | Second
 (3 rows)
 
+-- JOIN binds more tightly than a comma. So the condition of a JOIN doesn't see what stands before a comma.
+SELECT count(*) FROM author, book b JOIN prize ON prize.book = id;
+ count 
+-------
+    12
+(1 row)
+
+SELECT author.id, b.id, prize FROM author, book b LEFT JOIN prize ON prize.book = b.id AND id > 10
+  WHERE b.author = author.id ORDER BY 1, 2, 3;
+ id | id |   prize   
+----+----+-----------
+  1 | 10 | 
+  1 | 11 | 
+  2 | 12 | Formentor
+  2 | 12 | Second
+(4 rows)
+
+SELECT author.name FROM author, book JOIN prize ON prize.book = author.id;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "author"
+LINE 1: ...name FROM author, book JOIN prize ON prize.book = author.id;
+                                                             ^
+DETAIL:  There is an entry for table "author", but it cannot be referenced from this part of the query.
+SELECT author.name FROM author, book JOIN prize ON prize = name;
+ERROR:  42703: column "name" does not exist
+LINE 1: ...CT author.name FROM author, book JOIN prize ON prize = name;
+                                                                  ^
+DETAIL:  There is a column named "name" in table "author", but it cannot be referenced from this part of the query.
+SELECT a.name FROM author a, book JOIN prize ON prize.book = author.id;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "author"
+LINE 1: ...me FROM author a, book JOIN prize ON prize.book = author.id;
+                                                             ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+SELECT a.name, prize FROM author a CROSS JOIN book b JOIN prize ON prize.book = b.id AND b.author = a.id ORDER BY prize;
+  name  |   prize   
+--------+-----------
+ Borges | Formentor
+ Austen | None
+ Borges | Second
+(3 rows)
+
 -- Stars.
 SELECT * FROM author a JOIN prize p ON p.book = a.id + 9;
  id |  name   | book |   prize   

@@ -4,7 +4,7 @@
 //! can't say, such as `a + b > 3`, is worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Order, Select};
-use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label};
+use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true};
 use super::run::{Row, Work};
@@ -81,7 +81,7 @@ pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result
     let what = if all.len() > 1 { "AND" } else { what };
     let mut found = Vec::new();
     for text in all {
-        let exp = binder.condition(text, what)?;
+        let exp = plain(&binder.condition(text, what)?);
         let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
         let level = binder.sources.iter().rposition(needs).unwrap_or(0);
         found.push(Condition { exp, text, level, is_match: false });
@@ -113,7 +113,12 @@ fn is_behind(exp: &Exp, first: usize) -> bool {
 /// The query, and what each column of its rows is for an INSERT that takes them
 pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
     let (mut sources, mut inputs, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    // JOIN binds more tightly than a comma, so an ON only sees the tables from the last comma on.
+    let mut comma = 0;
     for (at, join) in select.from.iter().enumerate() {
+        if join.kind == JoinKind::Comma {
+            comma = at;
+        }
         let (source, input) = open(work, join, &sources)?;
         if sources.iter().any(|other: &Source| other.name == source.name) {
             return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
@@ -122,6 +127,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
         inputs.push(input);
         if let Some(on) = &join.on {
             let mut binder = Binder::new(&sources, &mut work.context, "JOIN conditions");
+            binder.hidden = comma;
             let mut found = conditions(&mut binder, on, "JOIN/ON")?;
             if join.kind == JoinKind::Left {
                 found.iter_mut().for_each(|condition| (condition.level, condition.is_match) = (at, true));
@@ -130,18 +136,20 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
         }
     }
     let mut binder = Binder::new(&sources, &mut work.context, "");
-    let mut outputs = outputs(&mut binder, &select.items, is_inserted)?;
+    // INSERT gives a literal the type of its column, unless DISTINCT has to compare it first.
+    let mut outputs = outputs(&mut binder, &select.items, is_inserted && !select.distinct)?;
     if let Some(filter) = &select.filter {
         binder.place = "WHERE";
         all.extend(conditions(&mut binder, filter, "WHERE")?);
         binder.place = "";
     }
     let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
-    let columns: Vec<Column> = outputs.iter().map(|(name, it)| column(name, it.kind)).collect();
-    let values = outputs.iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    let shown = outputs.len();
     let order = order(&mut binder, &select.order, &mut outputs, select.distinct)?;
     binder.place = "GROUP BY";
-    let mut keys = keys(&mut binder, &select.group, &outputs[..columns.len()])?;
+    let mut keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
+    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
+    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
     let mut counts = [None, None];
     for (count, expr, what) in [(1, &select.offset, "OFFSET"), (0, &select.limit, "LIMIT")] {
         binder.place = what;
@@ -209,15 +217,14 @@ pub fn columns_of(table: &Table) -> Vec<Column> {
     table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
 }
 
-/// The entries of a select list or of RETURNING, each with its name
-pub fn outputs(binder: &mut Binder, items: &[Item], is_inserted: bool) -> Result<Vec<(String, Typed)>, Error> {
+/// The entries of a select list or of RETURNING, each with its name. With `is_open`, a literal has no type yet.
+pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec<(String, Typed)>, Error> {
     let mut all = Vec::new();
     for item in items {
         match item {
             Item::Expr(expr, name) => {
                 let mut it = binder.expr(expr)?;
-                // INSERT gives a literal the type of its column, and otherwise it is a text.
-                if !is_inserted {
+                if !is_open {
                     it = binder.settled(it)?;
                 }
                 all.push((name.as_ref().map_or(label(expr), |name| &name.text).to_string(), it));
@@ -248,8 +255,24 @@ fn all_of(source: &Source, at: usize) -> impl Iterator<Item = (String, Typed)> {
     source.columns.iter().enumerate().map(place)
 }
 
-/// The item that an entry of ORDER BY or GROUP BY means by a number or by a name, if it means one so
-fn item_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result<Option<usize>, Error> {
+/// The item that an entry of ORDER BY or GROUP BY means by a number or by a name, if it means one so. It needs a
+/// type by now, since its values are compared.
+fn item_named(
+    binder: &mut Binder,
+    outputs: &mut [(String, Typed)],
+    expr: &Expr,
+    clause: &str,
+) -> Result<Option<usize>, Error> {
+    let place = place_named(outputs, expr, clause)?;
+    if let Some(place) = place
+        && outputs[place].1.kind == Type::Unknown
+    {
+        outputs[place].1 = binder.settled(outputs[place].1.clone())?;
+    }
+    Ok(place)
+}
+
+fn place_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result<Option<usize>, Error> {
     match &expr.node {
         Node::Int(number) if i32::try_from(*number).is_ok() => match usize::try_from(*number) {
             Ok(place @ 1..) if place <= outputs.len() => Ok(Some(place - 1)),
@@ -283,14 +306,14 @@ fn order(
     let shown = outputs.len();
     let mut keys = Vec::new();
     for entry in order {
-        let place = match item_named(&outputs[..shown], &entry.expr, "ORDER BY")? {
+        let place = match item_named(binder, &mut outputs[..shown], &entry.expr, "ORDER BY")? {
             Some(place) => place,
             None => {
                 let it = binder.value(&entry.expr)?;
                 let known = outputs[..shown].iter().position(|(_, other)| other.exp == it.exp);
                 if known.is_none() && distinct {
                     let message = "for SELECT DISTINCT, ORDER BY expressions must appear in select list";
-                    return Err(Error::new("42P10", message).at(entry.expr.at));
+                    return Err(Error::new("42P10", message).at(it.at));
                 }
                 known.unwrap_or_else(|| {
                     outputs.push((String::new(), it));
@@ -315,13 +338,13 @@ fn order(
 }
 
 /// The keys of GROUP BY. A name means a column of a table first, and then an item.
-fn keys(binder: &mut Binder, group: &[Expr], outputs: &[(String, Typed)]) -> Result<Vec<Exp>, Error> {
+fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) -> Result<Vec<Exp>, Error> {
     let mut keys: Vec<Exp> = Vec::new();
     for expr in group {
         let is_column = |name: &Name| binder.sources.iter().any(|it| it.columns.iter().any(|at| at.name == name.text));
         let place = match &expr.node {
             Node::Column(None, name) if is_column(name) => None,
-            _ => item_named(outputs, expr, "GROUP BY")?,
+            _ => item_named(binder, outputs, expr, "GROUP BY")?,
         };
         let key = match place {
             Some(place) => outputs[place].1.clone(),
@@ -802,9 +825,13 @@ pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
 /// The values of an aggregate for one group, whose rows have its arguments from this column on
 fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Error> {
     if aggregate.distinct {
-        let mut seen = HashSet::new();
-        let new = |row: &&Row| encode_row(&row[first..first + 1]).is_some_and(|value| seen.insert(value));
-        let rows: Vec<Row> = rows.iter().filter(new).map(|row| copy_row(&row[first..])).collect();
+        let (mut seen, end) = (HashSet::new(), first + aggregate.args.len());
+        let new = |row: &&Row| encode_row(&row[first..end]).is_some_and(|value| seen.insert(value));
+        let mut rows: Vec<Row> = rows.iter().filter(new).map(|row| copy_row(&row[first..end])).collect();
+        // PostgreSQL finds equal values by sorting them, and the order of the texts in string_agg shows it.
+        for column in (0..end - first).rev() {
+            rows = sort_by(rows, column, false);
+        }
         return total(&Aggregate { distinct: false, ..aggregate.clone() }, &rows, 0);
     }
     let known = || rows.iter().filter(|row| !is_null(&row[first]));
@@ -814,12 +841,8 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
         Total::Least => min_max(rows, first).0,
         Total::Greatest => min_max(rows, first).1,
         Total::Sum(Type::Float8) | Total::Average => {
-            let numbers: Vec<f64> = known().filter_map(|row| as_float(&row[first])).collect();
-            let Some(sum) = numbers.iter().copied().reduce(|sum, next| sum + next) else { return Ok(Value::Null) };
-            if sum.is_infinite() && numbers.iter().all(|number| number.is_finite()) {
-                return Err(Error::new("22003", "value out of range: overflow"));
-            }
-            float(if aggregate.what == Total::Average { sum / numbers.len() as f64 } else { sum })
+            let numbers = known().filter_map(|row| as_float(&row[first]));
+            return sum_of(numbers, aggregate.what == Total::Average);
         }
         Total::Sum(kind) => match count_sum(rows, first) {
             (_, _, true) => return Err(kind.out_of_range()),
@@ -844,6 +867,30 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
 
 fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
+}
+
+/// The sum or the mean of floats. It is an error if numbers that are finite lead out of the range at any step.
+///
+/// For a mean, PostgreSQL also adds up the squares of the distances from it, which nobody sees here. They can
+/// leave the range long before the sum does, and then PostgreSQL has no mean.
+fn sum_of(numbers: impl Iterator<Item = f64>, is_mean: bool) -> Result<Value, Error> {
+    let (mut count, mut sum, mut squares) = (0.0, 0.0, 0.0);
+    for next in numbers {
+        let before: f64 = sum;
+        count += 1.0;
+        sum += next;
+        if is_mean && count > 1.0 {
+            let distance: f64 = next * count - sum;
+            squares += distance * distance / (count * (count - 1.0));
+        }
+        if sum.is_infinite() || squares.is_infinite() {
+            if !before.is_infinite() && !next.is_infinite() {
+                return Err(Error::new("22003", "value out of range: overflow"));
+            }
+            squares = f64::NAN;
+        }
+    }
+    Ok(if count == 0.0 { Value::Null } else { float(if is_mean { sum / count } else { sum }) })
 }
 
 /// A number of rows, or `None` for all of them

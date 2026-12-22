@@ -207,7 +207,7 @@ impl Connection {
         // Outside of a transaction this takes one only to look things up.
         let is_own = self.transaction.is_none();
         let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
-        let context = Context { now: self.now, params, values: None };
+        let context = Context { now: self.now, params, values: None, untyped: Vec::new() };
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
@@ -218,9 +218,7 @@ impl Connection {
         }
         turn.finish()?;
         let columns = columns?;
-        if let Some(at) = context.params.iter().position(|kind| *kind == Type::Unknown) {
-            return Err(Error::new("42P18", format!("could not determine data type of parameter ${}", at + 1)));
-        }
+        context.check_params()?;
         Ok(Some(Prepared { statement, params: context.params, columns }))
     }
 
@@ -335,11 +333,15 @@ impl Connection {
                 }
             },
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
-            Statement::Vacuum | Statement::DropIndex(_) if !is_alone => {
-                let what = if *statement == Statement::Vacuum { "VACUUM" } else { "DROP INDEX" };
+            Statement::Vacuum(_) | Statement::DropIndex(_) if !is_alone => {
+                let what = if matches!(statement, Statement::Vacuum(_)) { "VACUUM" } else { "DROP INDEX" };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
             }
-            Statement::Vacuum => vacuum(&self.store)?,
+            Statement::Vacuum(_) => {
+                // This looks for the tables that it names.
+                self.work(statement, Call { is_last: true, ..call })?;
+                vacuum(&self.store)?
+            }
             Statement::DropIndex(drop) => {
                 Answer { notices: compact::drop_index(&self.store, drop, &self.limits)?, ..tagged("DROP INDEX", None) }
             }
@@ -441,7 +443,7 @@ impl Connection {
             None => Transaction::new(turn.begin(repeatable), repeatable),
         };
         let values = Some(call.values.iter().map(copy_value).collect());
-        let context = Context { now: self.now, params: call.params.to_vec(), values };
+        let context = Context { now: self.now, params: call.params.to_vec(), values, untyped: Vec::new() };
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {

@@ -24,6 +24,22 @@ pub struct Context {
     pub params: Vec<Type>,
     /// The values of the parameters, once the statement runs
     pub values: Option<Vec<Value>>,
+    /// Each parameter that stood without a type where any type is fine, and where that was
+    pub untyped: Vec<(usize, usize)>,
+}
+
+impl Context {
+    /// Every parameter needs a type, and PostgreSQL doesn't let a later place settle one for an earlier place.
+    pub fn check_params(&self) -> Result<(), Error> {
+        let error = |code, number: usize| {
+            Error::new(code, format!("could not determine data type of parameter ${}", number + 1))
+        };
+        if let Some((number, at)) = self.untyped.iter().find(|(number, _)| self.params[*number] != Unknown) {
+            return Err(error("42P08", *number).at(*at));
+        }
+        let number = self.params.iter().position(|kind| *kind == Unknown);
+        number.map_or(Ok(()), |number| Err(error("42P18", number)))
+    }
 }
 
 /// A table or a function in FROM, as expressions see it.
@@ -202,14 +218,27 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        let is_wider_integer = is_number(self.kind) && to != Float8 && widens(self.kind, to);
-        let is_kept = self.kind == to || is_wider_integer || is_text(self.kind) && matches!(to, Text | Varchar(None));
         // The length of a varchar(n) is always checked, since not every operation sees to it.
         let has_length = matches!(to, Varchar(Some(_))) && !matches!(self.exp, Exp::Column(_) if self.kind == to);
-        let exp =
-            if is_kept && !has_length { self.exp } else { Exp::Call(Op::Cast(self.kind, to, asked), vec![self.exp]) };
+        // For GROUP BY and DISTINCT, `x::bigint` isn't `x`.
+        let is_other = has_length || !keeps(self.kind, to) || asked && self.kind != to;
+        let exp = if is_other { Exp::Call(Op::Cast(self.kind, to, asked), vec![self.exp]) } else { self.exp };
         Typed { exp, kind: to, ..self }
     }
+}
+
+/// Whether a value stays as it is when it becomes one of another type
+fn keeps(from: Type, to: Type) -> bool {
+    let is_wider_integer = is_number(from) && to != Float8 && widens(from, to);
+    from == to || is_wider_integer || is_text(from) && matches!(to, Text | Varchar(None))
+}
+
+/// The same for a condition, without casts that change nothing, so that an index still fits
+pub fn plain(exp: &Exp) -> Exp {
+    exp.replace(&mut |part| match part {
+        Exp::Call(Op::Cast(from, to, _), args) if keeps(*from, *to) => Some(plain(&args[0])),
+        _ => None,
+    })
 }
 
 /// An error for each literal with a point that has no `double precision` beside it
@@ -284,6 +313,8 @@ fn sign(operator: Binary) -> &'static str {
 /// Settles the names and types in expressions over the rows of some sources.
 pub struct Binder<'a> {
     pub sources: &'a [Source],
+    /// How many of them stand before a comma, where the ON of a join can't see them
+    pub hidden: usize,
     pub context: &'a mut Context,
     /// Those found so far
     pub aggregates: Vec<Aggregate>,
@@ -301,7 +332,7 @@ pub const DEFAULTS: &str = "DEFAULT expressions";
 
 impl<'a> Binder<'a> {
     pub fn new(sources: &'a [Source], context: &'a mut Context, place: &'static str) -> Binder<'a> {
-        Binder { sources, context, aggregates: Vec::new(), places: Vec::new(), place }
+        Binder { sources, hidden: 0, context, aggregates: Vec::new(), places: Vec::new(), place }
     }
 
     /// An expression whose type is settled, for a place that takes any type
@@ -314,6 +345,17 @@ impl<'a> Binder<'a> {
     pub fn settled(&mut self, mut it: Typed) -> Result<Typed, Error> {
         settle_decimals(slice::from_mut(&mut it))?;
         self.settle(it, Text)
+    }
+
+    /// The same for an operation that takes any type. It leaves a parameter without one, which is an error in the end.
+    fn any(&mut self, it: Typed) -> Result<Typed, Error> {
+        match it.exp {
+            Exp::Param(number) if it.kind == Unknown => {
+                self.context.untyped.push((number, it.at));
+                Ok(it)
+            }
+            _ => self.settled(it),
+        }
     }
 
     /// A condition, for the place that this word names in a message
@@ -427,9 +469,8 @@ impl<'a> Binder<'a> {
                 self.binary(*how, left, right, at)
             }
             Node::IsNull(inner, not) => {
-                let mut inner = self.expr(inner)?;
-                settle_decimals(slice::from_mut(&mut inner))?;
-                unless(*not, Exp::Call(Op::IsNull, vec![inner.exp]))
+                let inner = self.expr(inner)?;
+                unless(*not, Exp::Call(Op::IsNull, vec![self.any(inner)?.exp]))
             }
             Node::IsBool(inner, wanted, not) => {
                 let what = match (not, wanted) {
@@ -452,12 +493,16 @@ impl<'a> Binder<'a> {
                 unless(*not, Exp::Call(Op::In, self.alike(args, if *not { "<>" } else { "=" }, at)?.0))
             }
             Node::Between(inner, low, high, not) => {
-                let (inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
+                let (mut inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
                 let (op, first, second) = match not {
                     false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
                     true => (Op::Or, Binary::Less, Binary::Greater),
                 };
                 let first = self.binary(first, inner.copy()?, low, at)?;
+                // The first bound can have given a parameter its type.
+                if let Exp::Param(number) = inner.exp {
+                    inner.kind = self.context.params[number];
+                }
                 let second = self.binary(second, inner, high, at)?;
                 truth(Exp::Call(op, vec![first.exp, second.exp]))
             }
@@ -496,7 +541,8 @@ impl<'a> Binder<'a> {
             return Err(Error::new("0A000", "cannot use column reference in DEFAULT expression").at(at));
         }
         let mut found = None;
-        for source in self.sources.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
+        let seen = &self.sources[self.hidden..];
+        for source in seen.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
             for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
                 let twice = || Error::new("42702", format!("column reference \"{}\" is ambiguous", name.text)).at(at);
                 if found.replace((source.first + place, column.kind)).is_some() {
@@ -514,24 +560,36 @@ impl<'a> Binder<'a> {
     }
 
     pub fn no_column(&self, table: Option<&Name>, name: &Name) -> Error {
-        let has = |name: &str| self.sources.iter().any(|source| source.name == name);
+        let (hidden, seen) = self.sources.split_at(self.hidden);
+        let has = |sources: &[Source], name: &str| sources.iter().any(|source| source.name == name);
+        let elsewhere = "but it cannot be referenced from this part of the query.";
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
-            return match has(&name.text) {
-                true => Error::unsupported("a row as a value"),
-                false => Error::new("42703", format!("column \"{}\" does not exist", name.text)),
+            if has(seen, &name.text) {
+                return Error::unsupported("a row as a value");
+            }
+            let error = Error::new("42703", format!("column \"{}\" does not exist", name.text));
+            let is_there = |source: &&Source| source.columns.iter().any(|column| column.name == name.text);
+            return match hidden.iter().find(is_there) {
+                Some(Source { name: table, .. }) => {
+                    error.detail(format!("There is a column named \"{}\" in table \"{table}\", {elsewhere}", name.text))
+                }
+                None => error,
             };
         };
-        if has(&table.text) {
+        if has(seen, &table.text) {
             return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
         }
-        match self.sources.iter().find(|source| source.hidden.as_ref() == Some(&table.text)) {
-            Some(source) => {
-                let message = format!("invalid reference to FROM-clause entry for table \"{}\"", table.text);
-                let hint = format!("Perhaps you meant to reference the table alias \"{}\".", source.name);
-                Error::new("42P01", message).hint(hint)
-            }
-            None => Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text)),
+        let is_it = |source: &Source| source.name == table.text || source.hidden.as_ref() == Some(&table.text);
+        let Some(place) = self.sources.iter().position(is_it) else {
+            return Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text));
+        };
+        let (error, name) = ("invalid reference to FROM-clause entry for table", &self.sources[place].name);
+        let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
+        if place < self.hidden {
+            error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
+        } else {
+            error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))
         }
     }
 
@@ -565,7 +623,12 @@ impl<'a> Binder<'a> {
         }
         settle_decimals(&mut args)?;
         let kind = if kind == Unknown || is_text(kind) { Text } else { kind };
-        Ok((self.convert_all(args, kind)?, kind))
+        let exps = args.into_iter().map(|arg| match (arg.kind, kind) {
+            // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
+            (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![arg.exp])),
+            _ => Ok(self.convert(arg, kind)?.exp),
+        });
+        Ok((exps.collect::<Result<_, Error>>()?, kind))
     }
 
     fn convert_all(&mut self, args: impl IntoIterator<Item = Typed>, kind: Type) -> Result<Vec<Exp>, Error> {
@@ -735,7 +798,7 @@ impl<'a> Binder<'a> {
             ("concat", 1..) => {
                 let mut texts = Vec::new();
                 for arg in args {
-                    let arg = self.settled(arg)?;
+                    let arg = self.any(arg)?;
                     texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
                 }
                 return Ok(Typed::call(Op::Concat, texts, Text, at));
@@ -832,10 +895,12 @@ impl<'a> Binder<'a> {
         if call.star && name == "count" {
             return Ok((Total::Rows, Vec::new(), Int8));
         }
+        if name == "count" && args.len() == 1 {
+            return Ok((Total::Count, vec![self.any(args.remove(0))?.exp], Int8));
+        }
         settle_decimals(&mut args)?;
         let kinds: Vec<Type> = args.iter().map(|arg| if is_text(arg.kind) { Text } else { arg.kind }).collect();
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("count", [kind]) => (Total::Count, *kind, Int8),
             ("sum", [Int2 | Int4 | Int8]) => (Total::Sum(Int8), Int8, Int8),
             ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),
             ("avg", [Float8]) => (Total::Average, Float8, Float8),

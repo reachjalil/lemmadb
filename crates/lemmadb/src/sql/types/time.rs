@@ -118,6 +118,11 @@ pub fn midnight(days: i64) -> Result<i64, Error> {
     micros.ok_or_else(|| Error::new(FIELD, "date out of range for timestamp"))
 }
 
+/// The same for a comparison. There the days that are too late come behind the last timestamp, in their order.
+pub fn moment(days: i64) -> i64 {
+    midnight(days).unwrap_or(MOMENTS.end() + days - MOMENTS.end() / DAY)
+}
+
 /// The day, the microseconds since it began, and by how many the time zone is ahead of UTC, in a text such as
 /// `0044-03-15 12:30:00.5+01 BC`. An error is only its code.
 fn read_moment(text: &str) -> Result<(i64, i64, i64), &'static str> {

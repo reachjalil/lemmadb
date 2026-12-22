@@ -38,6 +38,15 @@ SELECT a.name, p.prize
   FROM author a LEFT JOIN book b ON b.author = a.id JOIN prize p ON p.book = b.id
   ORDER BY p.prize;
 
+-- JOIN binds more tightly than a comma. So the condition of a JOIN doesn't see what stands before a comma.
+SELECT count(*) FROM author, book b JOIN prize ON prize.book = id;
+SELECT author.id, b.id, prize FROM author, book b LEFT JOIN prize ON prize.book = b.id AND id > 10
+  WHERE b.author = author.id ORDER BY 1, 2, 3;
+SELECT author.name FROM author, book JOIN prize ON prize.book = author.id;
+SELECT author.name FROM author, book JOIN prize ON prize = name;
+SELECT a.name FROM author a, book JOIN prize ON prize.book = author.id;
+SELECT a.name, prize FROM author a CROSS JOIN book b JOIN prize ON prize.book = b.id AND b.author = a.id ORDER BY prize;
+
 -- Stars.
 SELECT * FROM author a JOIN prize p ON p.book = a.id + 9;
 SELECT p.*, a.name FROM author a JOIN prize p ON p.book = a.id + 9;

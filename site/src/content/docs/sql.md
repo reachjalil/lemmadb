@@ -299,7 +299,6 @@ These run, and do something else than in PostgreSQL:
 | `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
-| A comma in `FROM`, and a `JOIN` after it | What stands before the comma is joined last, so the `ON` can't name it | The comma is a `CROSS JOIN`, so the `ON` can name it |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `DROP INDEX` while other transactions are open | Waits for those that use the table | Waits for a moment at which no other transaction is open |

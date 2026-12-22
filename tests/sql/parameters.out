@@ -52,6 +52,32 @@ DELETE FROM city WHERE id = $1 RETURNING name \bind 4 \g
  BONN
 (1 row)
 
+-- The first of two comparisons gives it one, and in the second it is compared with something of another type.
+CREATE TABLE stay (first date, until timestamptz, small int, big bigint);
+INSERT INTO stay VALUES ('2024-01-01', '2024-01-03 00:00+00', 1, 5);
+SELECT count(*) FROM stay WHERE $1 BETWEEN first AND until \bind 2024-01-02 \g
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM stay WHERE $1 NOT BETWEEN small AND big \bind 6 \g
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM stay WHERE $1 BETWEEN 1 AND $2 \bind 3 5 \g
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM stay WHERE $1 BETWEEN small AND 'x'::text \bind 3 \g
+ERROR:  42883: operator does not exist: integer <= text
+LINE 1: SELECT count(*) FROM stay WHERE $1 BETWEEN small AND 'x'::te...
+                                           ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
 -- One with no type around it is text.
 SELECT $1 AS it, $1 = 'x' AS same \bind x \g
  it | same 
@@ -85,9 +111,30 @@ LINE 1: SELECT id FROM city WHERE id = $1 OR name = $1
 HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
 SELECT $1 IS NULL \bind 1 \g
 ERROR:  42P18: could not determine data type of parameter $1
+SELECT concat('a', $1) \bind 1 \g
+ERROR:  42P18: could not determine data type of parameter $1
+SELECT count($1) FROM city \bind 1 \g
+ERROR:  42P18: could not determine data type of parameter $1
 SELECT count(*) FROM city;
  count 
 -------
      3
+(1 row)
+
+-- What takes any type settles none, and then no later place can. A cast does it right there.
+SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g
+ERROR:  42P08: could not determine data type of parameter $1
+LINE 1: SELECT id FROM city WHERE $1 IS NULL OR id = $1 
+                                  ^
+SELECT id FROM city WHERE id = $1 OR $1 IS NULL \bind 1 \g
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM city WHERE $1::int IS NULL OR id = $1 \bind 1 \g
+ id 
+----
+  1
 (1 row)
 

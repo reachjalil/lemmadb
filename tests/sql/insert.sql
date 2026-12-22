@@ -42,6 +42,15 @@ INSERT INTO cell (whole) VALUES ('7'::text);
 INSERT INTO cell (whole) VALUES (true);
 INSERT INTO cell (whole) VALUES ('seven');
 
+-- A literal in a query takes the type of the column that it goes into, unless DISTINCT or an order needs one before.
+CREATE TABLE plan (n int, day date);
+INSERT INTO plan SELECT 1, '2024-01-01' ORDER BY 1;
+INSERT INTO plan SELECT DISTINCT 2, '2024-01-01'::date;
+INSERT INTO plan SELECT DISTINCT 2, '2024-01-01';
+INSERT INTO plan SELECT 2, '2024-01-01' ORDER BY 2;
+
+SELECT * FROM plan;
+
 -- One bad row, and none of the rows go in.
 INSERT INTO number VALUES (100), (100 / 0), (101);
 INSERT INTO book (id, title) VALUES (8, 'Nana'), (9, NULL);

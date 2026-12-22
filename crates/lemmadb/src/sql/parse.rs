@@ -501,10 +501,8 @@ impl Parser<'_> {
         self.without("freeze|verbose")?;
         // There are no statistics that this could renew.
         self.eat("analyze");
-        if self.is_name(Class::Name) {
-            self.list(Self::table)?;
-        }
-        Ok(Statement::Vacuum)
+        let tables = if self.is_name(Class::Name) { self.list(Self::table)? } else { Vec::new() };
+        Ok(Statement::Vacuum(tables))
     }
 
     fn explain(&mut self) -> Parsed<Statement> {
@@ -811,9 +809,11 @@ impl Parser<'_> {
     }
 
     fn from(&mut self) -> Parsed<Vec<Join>> {
-        let mut joins = vec![Join { kind: JoinKind::Cross, source: self.source()?, on: None }];
+        let mut joins = vec![Join { kind: JoinKind::Comma, source: self.source()?, on: None }];
         loop {
-            let kind = if self.eat(",") || self.begins("cross join")? {
+            let kind = if self.eat(",") {
+                JoinKind::Comma
+            } else if self.begins("cross join")? {
                 JoinKind::Cross
             } else if self.eat("join") || self.begins("inner join")? {
                 JoinKind::Inner
@@ -824,7 +824,7 @@ impl Parser<'_> {
             };
             let source = self.source()?;
             let mut on = None;
-            if kind != JoinKind::Cross {
+            if matches!(kind, JoinKind::Inner | JoinKind::Left) {
                 if self.is("cross|inner|join|left") {
                     return self.refuse("a join inside of a join");
                 }

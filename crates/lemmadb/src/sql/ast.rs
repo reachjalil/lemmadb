@@ -36,8 +36,9 @@ pub enum Statement {
     Delete(Delete),
     Select(Box<Select>),
     Explain(Box<Statement>),
-    /// Frees dead rows and writes a shorter log, always for all tables, even if the text names some
-    Vacuum,
+    /// Frees dead rows and writes a shorter log. That is always done for all tables, and those that the text names
+    /// only have to be there.
+    Vacuum(Vec<Name>),
     /// `SET name = value`, with the value as text. `None` is `DEFAULT`, which `RESET` gives too.
     Set(Name, Option<String>),
     /// `SHOW ALL` has the name `all`, as `RESET ALL` does.
@@ -167,7 +168,7 @@ pub struct Select {
     pub distinct: bool,
     /// Can be empty, and then each row is
     pub items: Vec<Item>,
-    /// Joined from left to right. A comma is a cross join.
+    /// Joined from left to right
     pub from: Vec<Join>,
     pub filter: Option<Expr>,
     pub group: Vec<Expr>,
@@ -197,6 +198,8 @@ pub struct Join {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JoinKind {
+    /// Joins like CROSS, but the ON of a join behind it sees nothing before it.
+    Comma,
     Cross,
     Inner,
     Left,

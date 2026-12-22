@@ -36,6 +36,30 @@ SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
 SELECT DISTINCT shop FROM sale ORDER BY shop;
 SELECT DISTINCT shop, item FROM sale WHERE item = 'nut' ORDER BY shop, item;
 
+-- The separator is an argument too, so two rows that only differ in it are both there.
+CREATE TABLE word (t text, sep text);
+INSERT INTO word VALUES ('b', ','), ('a', ';'), ('a', ','), (NULL, '-'), ('a', ','), ('c', NULL);
+SELECT string_agg(DISTINCT t, sep) FROM word;
+SELECT string_agg(DISTINCT t, '/') FROM word;
+
+-- With a cast, a column is another expression, also if its values stay as they are.
+SELECT amount::bigint, count(*) FROM sale GROUP BY amount::bigint ORDER BY amount::bigint;
+SELECT amount, count(*) FROM sale GROUP BY amount::bigint;
+SELECT shop FROM sale GROUP BY shop::varchar;
+SELECT shop::text, count(*) FROM sale GROUP BY shop ORDER BY 1;
+SELECT DISTINCT amount FROM sale ORDER BY amount::bigint;
+
+-- A sum of floats is an error if it leaves the range at any step, and for a mean the squares count as well.
+CREATE TABLE wide (id int, x float8);
+INSERT INTO wide VALUES (1, 1e308), (2, 1e308), (3, '-Infinity'), (4, 1e200), (5, 1e200), (6, -1e200), (7, 'NaN');
+SELECT sum(x) FROM wide WHERE id < 4;
+SELECT avg(x) FROM wide WHERE id < 4;
+SELECT sum(x), avg(x) FROM wide WHERE id IN (3, 4, 7);
+SELECT sum(x) FROM wide WHERE id IN (4, 5, 6);
+SELECT avg(x) FROM wide WHERE id IN (4, 5, 6);
+SELECT sum(x), avg(x) FROM wide WHERE id = 1;
+SELECT sum(x), avg(x) FROM wide WHERE id = 3;
+
 -- A sum of integers has room for more than an integer.
 CREATE TABLE much (n int);
 INSERT INTO much VALUES (2147483647), (2147483647), (2);
