@@ -6,7 +6,7 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,086 lines of Rattle**.
-Beside them stand **24,175 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
+Beside them stand **24,245 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts. The SQL, the files and the network around it are tested,
 and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
@@ -100,10 +100,9 @@ durable : committed (recover db.log).0 ≡ committed db
 Take any database `db` that calls to the engine can reach. Recover from its log alone. The
 committed rows are the same ones. A test tries some databases. This covers all of them.
 
-Two more theorems there, `crash` and `cut`, are about a log that ends too early. Wherever it ends in what was
-written since the last start, what comes back was committed at some moment, and is never half a commit. A power
-cut can also leave later bytes of a commit without those before them, and then a checksum has to show it. None of
-the three says anything about the disk.
+Two more theorems, `crash` and `cut_was_there`, are about a log that ends too early. What comes back is what was
+committed at some moment before, and never half a commit. A power cut can also leave later bytes of a commit
+without those before them, and then a checksum has to show it. None of the three says anything about the disk.
 
 The code reads like Rust, and its functions have contracts. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:

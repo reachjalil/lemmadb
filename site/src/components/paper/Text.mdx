@@ -259,12 +259,12 @@ theorem allows for a log that ends at any byte whatever.
 
 <Theorem id="cut">
 
-Take the log and keep only its first so many bytes. Recovery keeps exactly the frames that are whole. If the end is in what was
-written since the last start, recovery gives what was committed at one moment since then, never a mixture of two moments.
+Take the log and keep only its first so many bytes. Recovery keeps exactly the frames that are whole. What it gives is
+what was committed at one moment of the past, never a mixture of two moments.
 
 <M slot="math" block t="\begin{gathered} \mathrm{log}(D) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_k \\ \mathrm{log}(R) = \mathrm{log}(W) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_j \\ \mathrm{committed}(R) = \mathrm{committed}(W) \end{gathered}" />
 
-<span slot="where"><M t="D" /> is reachable, and <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> once was, some calls ago. If <M t="D" /> itself began with a recovery and the end is in the recovered log, <M t="W" /> is only what recovery gives from the frames that are left. That an earlier run had committed just that, the theorem doesn’t say.</span>
+<span slot="where"><M t="D" /> is a database that the engine itself has come to: by calls from the empty one, and by recovering from the first bytes of its own log. <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> was once, some calls and recoveries ago.</span>
 
 </Theorem>
 

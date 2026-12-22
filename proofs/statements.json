@@ -650,11 +650,11 @@
       ]
     },
     {
-      "name": "cut",
-      "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 169,
-      "statement": "pub cut : (n : ℕ) (db : Db) → Reach db → CutAt n db",
-      "comment": "Whatever byte the log ends at, recovery gives what was committed at some time before.",
+      "name": "cut_was_there",
+      "file": "engine/lemma_core/specs/Lemmas/RecoveryPast.antt",
+      "line": 98,
+      "statement": "pub cut_was_there : (n : ℕ) {db : Db} → Ran db → Once (recover (take n db.log)).0 db",
+      "comment": "The log is cut after any number of bytes, and nothing stands behind the cut.",
       "under": []
     },
     {

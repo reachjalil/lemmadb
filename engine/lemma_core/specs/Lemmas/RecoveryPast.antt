@@ -1,0 +1,108 @@
+-- Wherever its log is cut, a database comes back in a state that it was in once, through calls and restarts.
+--
+-- `cut` in Recovery.antt says less of a database that was itself opened from a log: it takes what the first part of
+-- that log gives for the earlier state, and leaves open whether the database was ever in it.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_wal.specs use frame, frames, inside
+from Rattle.lemma_wal.specs.Lemmas.Recovering use frames-append, inside_is
+from Rattle.lemma_core.specs.Engine use recover
+from Rattle.lemma_core.specs.Lemmas.Recovery use cut_keeps, durable, same_log, torn_view
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
+from Rattle.lemma_core.specs.Lemmas.Unique use Ran, created, goes_on, ran_reach, restarted
+from Rattle.lemma_core.specs.Sound use Call, Reach, committed
+from Rattle.lemma_core.types use Db
+from native.Bool use leb, leb-eq-true_iff
+from native.List use length, take, take-append_of_le, take_left, take_of_length-le
+from std.List use List, ◌++◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- `db` was `was` once: some calls ago, or before a restart from the first bytes of its log.
+pub data Was (was : Db) : Db → Type 0 where
+  now : Was was was
+  and_call : {db after : Db} → Was was db → Call db after → Was was after
+  and_restart : (n : ℕ) {old : Db} → Was was old → Was was (recover (take n old.log)).0
+
+-- `found` has the log and the committed rows that `db` had at one moment. Then it was `was`, which calls and restarts
+-- had made of an empty database.
+pub record Once (found db : Db) : Type 0 where
+  pub was : Db
+  pub ran : Ran was
+  pub came : Was was db
+  pub log : found.log ≡ was.log
+  pub view : committed found ≡ committed was
+
+-- ---- A restart keeps the beginning of a log
+
+pub restart_keeps : (n : ℕ) (old : Db) → Reach old
+    → (lost : List ℕ) × (old.log ≡ (recover (take n old.log)).0.log ++ lost)
+restart_keeps n old reach =
+    let (ps, log, cuts) = cut_keeps old reach in
+    let split = inside_is 1 n ps in
+    let lost = frames (1 + length (inside n ps)) split.0 in
+    (lost, log ∙ ap (frames 1) split.1 ∙ frames-append 1 (inside n ps) split.0
+      ∙ ap (λ front. front ++ lost) (sym (cuts n)))
+
+-- So after a second cut the log is as if it had been cut only once.
+cut_again : (n m : ℕ) (old : Db) → Reach old → (k : ℕ) × (take m (recover (take n old.log)).0.log ≡ take k old.log)
+cut_again n m old reach =
+    let front = (recover (take n old.log)).0.log in
+    let (lost, whole) = restart_keeps n old reach in
+    by_bool (leb m (length front))
+      (λ is. (m, sym (ap (take m) whole ∙ take-append_of_le m front lost ((leb-eq-true_iff m (length front)).0 is))))
+      (λ isnt. (length front, take_of_length-le front (grind only isnt)
+        ∙ sym (ap (take (length front)) whole ∙ take_left front lost)))
+
+-- ---- One call more
+
+uncut : (n : ℕ) {db : Db} → Ran db → length db.log ≤ n → Once (recover (take n db.log)).0 db
+uncut n {db} ran past =
+    let all : take n db.log ≡ db.log = take_of_length-le db.log past in
+    record {
+      was = db; ran = ran; came = now;
+      log = ap (λ log. (recover log).0.log) all ∙ same_log db (ran_reach ran);
+      view = ap (λ log. committed (recover log).0) all ∙ durable db (ran_reach ran);
+    }
+
+-- A cut in what the call added gives the state before the call. An earlier cut gives what it gave before.
+one_more : (n : ℕ) (db after : Db) → Ran db → Call db after → Once (recover (take n db.log)).0 db
+    → Once (recover (take n after.log)).0 after
+one_more n db after ran call past = by_bool (leb (length after.log) n)
+    (λ is. uncut n (goes_on ran call) ((leb-eq-true_iff (length after.log) n).0 is))
+    (λ isnt. go (does db after (ran_reach ran) call).1 (grind only isnt))
+  where
+    as_before : take n after.log ≡ take n db.log → Once (recover (take n after.log)).0 after
+    as_before same = record {
+      was = past.was; ran = past.ran; came = and_call past.came call;
+      log = ap (λ log. (recover log).0.log) same ∙ past.log;
+      view = ap (λ log. committed (recover log).0) same ∙ past.view;
+    }
+    go : Grew db after → n < length after.log → Once (recover (take n after.log)).0 after
+    go (still same) _ = as_before (ap (take n) same)
+    go (by_one payload room same) short = by_bool (leb (length db.log) n)
+      (λ is.
+        let torn = torn_view db (ran_reach ran) payload room n ((leb-eq-true_iff (length db.log) n).0 is)
+              (omega only (short, ap (λ l. length l) same)) in
+        record {
+          was = db; ran = ran; came = and_call now call;
+          log = ap (λ log. (recover (take n log)).0.log) same ∙ torn.1;
+          view = ap (λ log. committed (recover (take n log)).0) same ∙ torn.0;
+        })
+      (λ isnt. as_before (ap (take n) same
+        ∙ take-append_of_le n db.log (frame (suc db.frames) payload) (grind only isnt)))
+
+-- ---- Any number of calls and restarts
+
+-- The log is cut after any number of bytes, and nothing stands behind the cut.
+pub cut_was_there : (n : ℕ) {db : Db} → Ran db → Once (recover (take n db.log)).0 db
+cut_was_there n created = uncut n created omega
+cut_was_there n (goes_on {db} {after} ran call) = one_more n db after ran call (cut_was_there n ran)
+cut_was_there n (restarted m {old} ran) =
+    let (k, same) = cut_again m n old (ran_reach ran) in
+    let past = cut_was_there k ran in
+    record {
+      was = past.was; ran = past.ran; came = and_restart m past.came;
+      log = ap (λ log. (recover log).0.log) same ∙ past.log;
+      view = ap (λ log. committed (recover log).0) same ∙ past.view;
+    }

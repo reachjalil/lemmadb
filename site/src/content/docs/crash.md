@@ -39,18 +39,18 @@ Four theorems say what recovery gives, for any database that calls of the engine
 
 - `durable`: from its whole log, you get exactly the committed rows.
 - `crash`: if the log stops inside the frame of a commit, at whatever byte, you get what was committed before it. With the last byte of the frame, you get what is committed after it.
-- `cut`: if the log is cut at any byte that was written since the last start, you get the rows that were committed at some moment, and never a mixture. Of a cut in the older part it says that you get the whole frames before it, and nothing of another.
+- `cut_was_there`: if the log is cut at any byte at all, you get the rows that were committed at some moment before, and never a mixture.
 - `behind`: bytes behind the log change nothing, unless they begin with a frame that is whole and valid. Zeros never do.
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
 
 They are about the design of the engine. {{proved code}} What writes the file and flushes it is plain Rust with tests. Among them are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
 
-`crash` and `cut` need no checksum, since they speak of a log that ends too early. A killed program leaves just that. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
+`crash` and `cut_was_there` need no checksum, since they speak of a log that ends too early. A killed program leaves just that. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
 
 A power cut can do worse. It can leave later bytes of the last write on the disk, with zeros in the place of earlier ones. Then it is the checksum that has to notice.
 
-`cut` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, and one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
+`cut_was_there` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, and one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help.
 

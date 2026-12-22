@@ -34,4 +34,5 @@ pub mod UniqueCalls
 pub mod UniqueReach
 pub mod UniqueIndexes
 pub mod Unique
+pub mod RecoveryPast
 pub mod UniqueForged

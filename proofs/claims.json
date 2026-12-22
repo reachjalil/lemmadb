@@ -594,10 +594,10 @@
       "id": "cut",
       "area": "recovery",
       "label": "proved-design",
-      "says": "If the log is cut anywhere in what was written since the last start, recovery gives a state that was committed at some time, and never a mixture.",
-      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not. Of a cut in the part that the database was opened from it says only that whole records are kept and nothing of another, and not that an earlier run had committed what they give. A shorter log can have what one client committed at once in several records, and the program refuses it if one of them is lost.",
+      "says": "Wherever the log ends, recovery gives a state that the database was in before, and never a mixture.",
+      "means": "It has the log and the committed rows of one earlier moment. This is about a database that only calls have made, restarts from its own log at any byte included, and about its log cut after any number of bytes, with nothing behind the cut; every whole record before the cut is kept, and what came after is gone, committed or not. A shorter log begins a history of its own. It can have what one client committed at once in several records, and the program refuses it if one of them is lost.",
       "theorems": [
-        {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "cut_was_there", "file": "engine/lemma_core/specs/Lemmas/RecoveryPast.antt"},
         {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
       ],
       "tests": ["host", "faults", "agree"]
