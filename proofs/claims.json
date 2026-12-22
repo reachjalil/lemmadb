@@ -661,6 +661,33 @@
       "means": "The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-definitions",
+      "area": "sql",
+      "label": "tested",
+      "says": "CREATE TABLE and DROP TABLE are undone with the transaction that did them.",
+      "means": "For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are.",
+      "theorems": [],
+      "tests": ["tests/sql/definitions.sql"]
+    },
+    {
+      "id": "protocol-messages",
+      "area": "protocol",
+      "label": "tested",
+      "says": "The server speaks version 3 of PostgreSQL's protocol, with simple and with prepared statements.",
+      "means": "For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/wire.rs", "protocol"]
+    },
+    {
+      "id": "protocol-broken",
+      "area": "protocol",
+      "label": "tested",
+      "says": "Broken messages end the connection that sent them, and the server goes on for the others.",
+      "means": "For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/wire.rs"]
     }
   ],
   "gaps": [
