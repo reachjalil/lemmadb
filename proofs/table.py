@@ -7,6 +7,8 @@ usage: table.py             writes both
 It doesn't fit if a named theorem isn't in its file, if a named result or test isn't there, if a
 result didn't pass or is about other sources than those here, or if one of the two files is out of
 date. So no number and no statement in them is typed by hand, or grows old without a word.
+
+A claim is proved-code only if it names its "crates", and the Rattle compiler accepted each of them.
 """
 import json
 import re
@@ -63,6 +65,16 @@ def statement(file, name):
 
 # ---- What has to fit
 
+def fresh(name, results):
+    return name in results and results[name]["reads"] == digest(CHECKS[name].reads)
+
+
+def accepted(results):
+    """The crates that the Rattle compiler accepted with no goal left open, as they are here."""
+    crates = results["rattle"]["crates"] if fresh("rattle", results) else {}
+    return [name for name, it in crates.items() if it["accepted"] and it["open_goals"] == 0]
+
+
 def problems(claims, results):
     ids = [claim["id"] for claim in claims]
     yield from (f"two claims are named {it}" for it in sorted({it for it in ids if ids.count(it) > 1}))
@@ -70,7 +82,9 @@ def problems(claims, results):
         name, label = claim["id"], claim["label"]
         if claim["area"] not in AREAS or label not in LABELS:
             yield f"{name} has an area or a label that isn't in the lists"
-        if label.startswith("proved") and not claim["theorems"]:
+        if label == "proved-code" and not (claim.get("crates") and set(claim["crates"]) <= set(accepted(results))):
+            yield f"{name} is about code that the Rattle compiler hasn't accepted"
+        if label == "proved-design" and not claim["theorems"]:
             yield f"{name} names no theorem"
         if label == "tested" and not claim["tests"]:
             yield f"{name} names no test"
@@ -83,10 +97,11 @@ def problems(claims, results):
     for name, result in results.items():
         if name not in CHECKS:
             yield f"record.py has no check for the result {name}"
-        elif result["outcome"] != "passed":
-            yield f"{name} {result['outcome']}"
-        elif result["reads"] != digest(CHECKS[name].reads):
+        elif not fresh(name, results):
             yield f"{name} is about other sources than those here. Run proofs/record.py {name}"
+        # The compiler can accept some crates before the others. The page says which.
+        elif result["outcome"] != "passed" and not (name == "rattle" and accepted(results)):
+            yield f"{name} {result['outcome']}"
 
 
 # ---- The page
@@ -97,17 +112,18 @@ def checks(results):
     for name, check in CHECKS.items():
         if it := results.get(name):
             counted = ", ".join(f"{n:,} {what}" for what, n in it["counts"].items() if isinstance(n, int))
-            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {it['outcome']}, {it['date'][:10]} |"
+            old = "" if fresh(name, results) else ", **about older sources**"
+            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {it['outcome']}, {it['date'][:10]}{old} |"
         else:
             yield f"| {name} | {check.asks} | | **no result** |"
-    yield "| rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |"
 
 
 def rests_on(claim, lines, results):
     theorems = [f"[{it['name']}](../{it['file']}#L{lines[it['file'], it['name']]})" for it in claim["theorems"]]
     tests = [f"[{it}](results/{it}.json)" if it in results else f"{it} (**no result**)" if it in CHECKS
              else f"[{Path(it).name}](../{it})" for it in claim["tests"]]
-    kinds = {"Theorems": theorems, "Tests": tests}
+    code = [f"[{it}](results/rattle.json)" for it in claim.get("crates", [])]
+    kinds = {"Accepted by the compiler": code, "Theorems": theorems, "Tests": tests}
     return "<br>".join(f"{kind}: {', '.join(them)}" for kind, them in kinds.items() if them)
 
 
@@ -119,6 +135,14 @@ def area(name, claims, lines, results):
         yield "Nothing is claimed yet."
     for it in claims:
         yield f"| **{it['says']}**<br>{it['means']} | {it['label']} | {rests_on(it, lines, results)} |"
+
+
+def compiler(results):
+    if code := accepted(results):
+        return (f"The Rattle compiler has accepted the code of {len(code)} of the {len(results['rattle']['crates'])} crates of the engine: "
+                f"{', '.join(code)}. Only what is said about those can be proved-code.")
+    return ("Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on\n"
+            "x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.")
 
 
 def page(said, lines, results):
@@ -133,8 +157,7 @@ def page(said, lines, results):
         "sentence, the exact condition for it, and what it rests on.",
         "", "## Five words", "", "| Word | Meaning | Claims |", "|---|---|---|",
         *(f"| {label} | {meaning} | {count[label]} |" for label, meaning in LABELS.items()),
-        "", "Nothing is proved-code, because no Rattle compiler has accepted the engine. It runs only on x86-64 Linux",
-        "with AVX2, where `engine/tools/verify.py` would ask it.",
+        "", compiler(results),
         "", "## What was run", "", *checks(results),
         "", f"The machine was {machines}. A declaration is a definition or a theorem.",
     ]
@@ -165,6 +188,9 @@ def main():
         raise SystemExit(__doc__)
     said = json.loads((PROOFS / "claims.json").read_text())
     results = {path.stem: json.loads(path.read_text()) for path in sorted(RESULTS.glob("*.json"))}
+    # Only record.py says which sources a result is about. Without that it is no result.
+    wrong = [f"{name}.json wasn't written by record.py" for name, it in results.items() if "reads" not in it]
+    results = {name: it for name, it in results.items() if "reads" in it}
     named = {(it["file"], it["name"]): it for claim in said["claims"] for it in claim["theorems"]}
     theorems = [statement(*it) for it in named]
     lines = {(it["file"], it["name"]): it["line"] for it in theorems}
@@ -172,7 +198,7 @@ def main():
         "README.md": page(said, lines, results),
         "statements.json": json.dumps({"theorems": theorems}, indent=2, ensure_ascii=False) + "\n",
     }
-    wrong = list(problems(said["claims"], results))
+    wrong += problems(said["claims"], results)
     for name, text in files.items():
         path = PROOFS / name
         if not sys.argv[1:]:

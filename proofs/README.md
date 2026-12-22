@@ -15,25 +15,25 @@ sentence, the exact condition for it, and what it rests on.
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 1 |
 
-Nothing is proved-code, because no Rattle compiler has accepted the engine. It runs only on x86-64 Linux
-with AVX2, where `engine/tools/verify.py` would ask it.
+Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
+x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 
 ## What was run
 
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
-| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 119 files, 2,960 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22 |
-| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 148 files | passed, 2026-12-22 |
-| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
-| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22 |
-| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
-| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 180 planted, 180 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22 |
-| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22 |
-| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22 |
-| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
-| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
-| [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
 | rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |
+| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 119 files, 2,960 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22, **about older sources** |
+| [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 148 files | passed, 2026-12-22, **about older sources** |
+| [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22, **about older sources** |
+| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22, **about older sources** |
+| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22, **about older sources** |
+| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 180 planted, 180 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
+| [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22, **about older sources** |
+| [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22, **about older sources** |
+| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22, **about older sources** |
+| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22, **about older sources** |
+| [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
 
 The machine was Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the checks that this project quotes, and keep what each of them said.
 
-usage: record.py [CHECK...] [--out FOLDER]      all checks by default
+usage: record.py [CHECK...] [--out FOLDER]      all checks but `rattle` by default
        record.py --list
 
 Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, the commit, date,
@@ -10,6 +10,9 @@ writes nothing. table.py then says that there is no result, or that the one ther
 
 ANTT is the proof checker, RATTLE a checkout of the pinned Rattle repository, and PG_BIN the folder
 of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all of them Python.
+
+`rattle` asks the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it built. It is
+the only check that can make anything proved-code, and it keeps the verdict on each crate.
 """
 import argparse
 import hashlib
@@ -32,6 +35,7 @@ CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_
 NATIVE = {"nat", "char", "string"}
 SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
 CODE = ["engine/lemma_*/src/*.rt", "engine/tools/strip.py"]
+CRATE = ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel"]
 
 
 class Check(NamedTuple):
@@ -40,6 +44,7 @@ class Check(NamedTuple):
     count: Callable  # what they printed, and that folder, to numbers. It raises Wrong
     reads: list  # the files that the answer depends on
     uses: tuple  # the programs whose version matters
+    keep: Callable = lambda out, tmp: {}  # what else to write into the result
 
 
 class Wrong(Exception):
@@ -84,6 +89,22 @@ def theorems(_, tmp):
     counts["declarations by crate"] = {
         crate: sum(it["counts"]["admitted"] for it in ours if it["name"].split(".")[1] == crate) for crate in CRATES.split()}
     return counts
+
+
+def verdicts(out, tmp):
+    """What the compiler said about each crate. verify.py asks it for a proof only if no goal is open."""
+    goals = json.loads((tmp / "rattle/goals.json").read_text())
+    accepted = re.findall(r"^- (\w+): PROVED ", out, re.M)
+    # A crate without a list of goals stopped before the compiler came to them.
+    crates = {it: {"accepted": it in accepted, "open_goals": None if goals.get(it) is None else len(goals[it])}
+              for it in CRATES.split()}
+    return {"outcome": "passed" if all(it["accepted"] for it in crates.values()) else "not every crate accepted",
+            "crates": crates, "log": (tmp / "rattle/summary.md").read_text().splitlines()}
+
+
+def rattle(out, tmp):
+    crates = verdicts(out, tmp)["crates"].values()
+    return {"crates accepted": sum(it["accepted"] for it in crates), "open goals": sum(it["open_goals"] or 0 for it in crates)}
 
 
 def sources(out, _):
@@ -143,13 +164,17 @@ def locks(out, _):
 
 
 CHECKS = {
+    "rattle": Check(
+        "Does the Rattle compiler accept the engine's code against its contracts?",
+        ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only goals proof"], rattle,
+        CRATE, ("compiler", "rattle"), verdicts),
     "theorems": Check(
         "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
         ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),
     "sources": Check(
         "Is every source free of the words that let a proof leave something out?",
         ["python3 engine/tools/verify.py --prepare-only"], sources,
-        ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel", "engine/*/faults.json"], ("python",)),
+        [*CRATE, "engine/*/faults.json"], ("python",)),
     "generated": Check(
         "Is crates/lemmadb-core the same code as engine/, with only the contracts removed?",
         ["python3 engine/tools/generate.py --check"], generated,
@@ -208,6 +233,10 @@ def version(name, env):
         return platform.python_version()
     if name == "antt":
         return output(env["ANTT"], "--version")
+    if name == "compiler":
+        if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+            raise OSError("the Rattle compiler runs on x86-64 Linux")
+        return "sha256 " + hashlib.sha256(Path(env["RATTLE"], "rattle/build/rattle").read_bytes()).hexdigest()
     if name == "rattle":
         git = ["git", "--no-optional-locks", "-C", env["RATTLE"]]
         changed = output(*git, "status", "--porcelain").split()[1::2]
@@ -230,6 +259,15 @@ def machine():
     return f"{chip}, {cores} cores, {int(memory) / 2**30:.0f} GiB, {system} {platform.machine()}"
 
 
+def commit():
+    """The commit that is checked, which has to be what is here. A copy without git says it in a file."""
+    if (mark := ROOT / ".source-commit").is_file():
+        return mark.read_text().strip()
+    if output("git", "status", "--porcelain", "--", "engine", "crates/lemmadb-core", cwd=ROOT):
+        raise SystemExit("Commit the changes in engine/ and crates/lemmadb-core first.")
+    return output("git", "rev-parse", "HEAD", cwd=ROOT)
+
+
 def digest(reads):
     """One hash for all files that a check depends on, so that an old result is known as such."""
     paths = sorted({path for glob in reads for path in ROOT.glob(glob) if path.is_file()})
@@ -242,34 +280,36 @@ def digest(reads):
 def run(name, check, env):
     """Runs one check and gives its result, whether it passed or not."""
     versions = {it: version(it, env) for it in check.uses}
+    place = {"tmp": "/tmp", "rattle": "$RATTLE"}
     result = {
         "check": name,
         "asks": check.asks,
-        "command": " && ".join(it.format(tmp="/tmp") for it in check.commands),
-        "commit": output("git", "rev-parse", "HEAD", cwd=ROOT),
+        "command": " && ".join(it.format(**place) for it in check.commands),
+        "commit": commit(),
         "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": machine(),
         "versions": versions,
     }
-    counts, problem, start = {}, None, time.monotonic()
+    counts, more, problem, start = {}, {}, None, time.monotonic()
     with tempfile.TemporaryDirectory(prefix="lemma-record.") as tmp:
         said = ""
         for command in check.commands:
-            done = subprocess.run(shlex.split(command.format(tmp=tmp)), cwd=ROOT, env=env, text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            words = [it.format(tmp=tmp, rattle=env["RATTLE"]) for it in shlex.split(command)]
+            done = subprocess.run(words, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             said += done.stdout
             if done.returncode:
-                problem = f"{shlex.split(command)[0]} ended with status {done.returncode}"
+                problem = f"{words[0]} ended with status {done.returncode}"
                 break
         seconds = time.monotonic() - start
         try:
-            counts = counts if problem else check.count(said, Path(tmp))
+            if not problem:
+                counts, more = check.count(said, Path(tmp)), check.keep(said, Path(tmp))
         except Wrong as error:
             problem = str(error)
     if problem:
         print(said[-4000:])
     return {**result, "counts": counts, "seconds": round(seconds, 1),
-            "outcome": f"failed: {problem}" if problem else "passed", "reads": digest(check.reads)}
+            "outcome": f"failed: {problem}" if problem else "passed", **more, "reads": digest(check.reads)}
 
 
 def main():
@@ -284,12 +324,9 @@ def main():
         return
     if unknown := set(options.checks) - set(CHECKS):
         parser.error(f"no such check: {', '.join(sorted(unknown))}")
-    # A result names a commit, so that commit has to be what was checked.
-    if output("git", "status", "--porcelain", "--", "engine", "crates/lemmadb-core", cwd=ROOT):
-        raise SystemExit("Commit the changes in engine/ and crates/lemmadb-core first.")
     env, failed = programs(), False
     options.out.mkdir(parents=True, exist_ok=True)
-    for name in options.checks or CHECKS:
+    for name in options.checks or [it for it in CHECKS if it != "rattle"]:
         try:
             result = run(name, CHECKS[name], env)
         except (OSError, subprocess.CalledProcessError) as error:
