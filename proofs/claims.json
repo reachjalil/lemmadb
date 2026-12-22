@@ -753,7 +753,7 @@
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
-    "Nothing here says anything about the disk. That it keeps what it was told to flush is trusted.",
+    "No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.",
     "The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more."
   ]
 }
