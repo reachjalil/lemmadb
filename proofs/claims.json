@@ -1,0 +1,522 @@
+{
+  "claims": [
+    {
+      "id": "row-bytes",
+      "area": "rows",
+      "label": "proved-design",
+      "says": "A row that was written as bytes is read back unchanged.",
+      "means": "For rows of fewer than 65,536 columns with each text under 4 GiB, and the reader accepts no other bytes than those that the writer makes; it doesn't say that damaged bytes are noticed, which is the work of the log's checksum.",
+      "theorems": [
+        {"name": "decode_encode", "file": "engine/lemma_row/specs/Lemmas/Format.antt"},
+        {"name": "encode_decode", "file": "engine/lemma_row/specs/Lemmas/Format.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "value-order",
+      "area": "rows",
+      "label": "proved-design",
+      "says": "Values have one total order, and only equal values tie.",
+      "means": "For the engine's four kinds of value, which are NULL, boolean, 64-bit integer and text, with NULL last; text goes by its bytes, as with COLLATE \"C\" in PostgreSQL, and not by the rules of a language.",
+      "theorems": [
+        {"name": "compare_total", "file": "engine/lemma_row/specs/Lemmas/Order.antt"},
+        {"name": "compare_equal", "file": "engine/lemma_row/specs/Lemmas/Order.antt"},
+        {"name": "compare_back", "file": "engine/lemma_row/specs/Lemmas/Order.antt"},
+        {"name": "compare_through", "file": "engine/lemma_row/specs/Lemmas/Order.antt"},
+        {"name": "compare_less_through", "file": "engine/lemma_row/specs/Lemmas/Order.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts", "postgres-operators"]
+    },
+    {
+      "id": "key-order",
+      "area": "keys",
+      "label": "proved-design",
+      "says": "The bytes of an index key sort as the rows do, for any mix of ascending and descending columns.",
+      "means": "For two rows with one value for each column of the key, where a descending column puts NULL first; it doesn't cover an order by the rules of a language.",
+      "theorems": [
+        {"name": "key_order", "file": "engine/lemma_key/specs/Lemmas/Order.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "key-equal",
+      "area": "keys",
+      "label": "proved-design",
+      "says": "Two rows have the same index key only if their values are the same, and no key is the beginning of another.",
+      "means": "For keys over the same columns in the same directions; it doesn't say that a key is short.",
+      "theorems": [
+        {"name": "key_equal", "file": "engine/lemma_key/specs/Lemmas/Order.antt"},
+        {"name": "key_no_prefix", "file": "engine/lemma_key/specs/Lemmas/Order.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "snapshot",
+      "area": "visibility",
+      "label": "proved-design",
+      "says": "A snapshot sees what had committed when it was taken, and besides that only its own transaction's changes, however much later it is used.",
+      "means": "For a snapshot that lists exactly the transactions that had begun and not ended; it speaks of whose changes are seen, and the claims about isolation say which rows that gives.",
+      "theorems": [
+        {"name": "sees_committed", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"},
+        {"name": "sees_nothing_else", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"},
+        {"name": "never_changes", "file": "engine/lemma_mvcc/specs/Lemmas/Seeing.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "table-locks",
+      "area": "locks",
+      "label": "proved-design",
+      "says": "No request for a table lock leaves two transactions with locks that conflict.",
+      "means": "If there were none before, and whether the request is granted or not, and letting locks go keeps it so; it doesn't say that a request is ever granted.",
+      "theorems": [
+        {"name": "tried_compatible", "file": "engine/lemma_lock/specs/Lemmas/Table.antt"},
+        {"name": "released_compatible", "file": "engine/lemma_lock/specs/Lemmas/Table.antt"}
+      ],
+      "tests": ["host", "faults"]
+    },
+    {
+      "id": "lock-conflicts",
+      "area": "locks",
+      "label": "tested",
+      "says": "The same table locks conflict as in PostgreSQL.",
+      "means": "All 64 pairs of the eight modes were tried on a PostgreSQL 18 server; the engine itself asks for only two of the modes, and there is no LOCK TABLE.",
+      "theorems": [],
+      "tests": ["postgres-locks", "host"]
+    },
+    {
+      "id": "deadlock",
+      "area": "waiting",
+      "label": "proved-design",
+      "says": "A wait is reported as a deadlock exactly when it leads back to the transaction that would wait.",
+      "means": "For the waits that the engine knows at that moment, which are those between its own transactions; it can't know that a client is itself waiting for something else.",
+      "theorems": [
+        {"name": "deadlock_exact", "file": "engine/lemma_lock/specs/Lemmas/Deadlock.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "index-pages",
+      "area": "indexes",
+      "label": "proved-design",
+      "says": "An index in pages holds the same entries as one sorted list.",
+      "means": "Adding or removing an entry does the same to the pages as to the list, and leaves the pages in order and within their size, which has to be two entries or more, if they were so before; it doesn't say how fast that is.",
+      "theorems": [
+        {"name": "paged_put_is", "file": "engine/lemma_index/specs/Lemmas/Paging.antt"},
+        {"name": "paged_cut_is", "file": "engine/lemma_index/specs/Lemmas/Paging.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "index-range",
+      "area": "indexes",
+      "label": "proved-design",
+      "says": "Reading a range of an index gives every entry between its bounds, in order, up to the limit.",
+      "means": "For a sorted list, where walking on from the lower bound, which is included, to the upper one, which isn't, gives what looking at every entry would; it is about entries, and not about which rows a transaction sees through them.",
+      "theorems": [
+        {"name": "range_is_walk", "file": "engine/lemma_index/specs/Lemmas/Ranging.antt"}
+      ],
+      "tests": ["host", "faults"]
+    },
+    {
+      "id": "index-complete",
+      "area": "indexes",
+      "label": "proved-design",
+      "says": "An index finds exactly the rows with a key that reading the whole table finds.",
+      "means": "For the same transaction, in any state that calls can reach, and for a key with a NULL in it that is no row, as with = in SQL; it doesn't say when the engine uses an index.",
+      "theorems": [
+        {"name": "index_scan_complete", "file": "engine/lemma_core/specs/Lemmas/Scanning.antt"},
+        {"name": "index_scan_answers", "file": "engine/lemma_core/specs/Lemmas/Scanning.antt"},
+        {"name": "answers_equal", "file": "engine/lemma_core/specs/Lemmas/Scanning.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "index-covers",
+      "area": "indexes",
+      "label": "proved-design",
+      "says": "Every stored version of a row has its entry in each index of its table.",
+      "means": "In any state that calls can reach; the same theorem says that row ids rise and that indexes are sorted, and nothing else about the database.",
+      "theorems": [
+        {"name": "reach_sound", "file": "engine/lemma_core/specs/Lemmas/Scanning/Reaching.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "unique",
+      "area": "indexes",
+      "label": "proved-design",
+      "says": "A new transaction never reads two rows with the same key in a unique index.",
+      "means": "Unless the key has a NULL in it, and for a database that only calls have made, restarts from its own log at any byte included; it isn't said of what a transaction reads with an older snapshot and changes of its own.",
+      "theorems": [
+        {"name": "unique_holds", "file": "engine/lemma_core/specs/Lemmas/Unique.antt"},
+        {"name": "ran_reach", "file": "engine/lemma_core/specs/Lemmas/Unique.antt"}
+      ],
+      "tests": ["host", "faults", "histories", "postgres"]
+    },
+    {
+      "id": "short-histories",
+      "area": "indexes",
+      "label": "tested",
+      "says": "A unique index held in every short history of two transactions, and after recovering each of them.",
+      "means": "Every sequence of moves on one small table up to the length in the result, where a move is an insert, update or delete with one of two keys, a commit, a rollback, CREATE INDEX, VACUUM or a restart; longer histories are only sampled.",
+      "theorems": [],
+      "tests": ["histories"]
+    },
+    {
+      "id": "forged-log",
+      "area": "log",
+      "label": "proved-design",
+      "says": "A log that somebody wrote by hand can bring back two rows with one unique key.",
+      "means": "Its checksums are right, so recovery accepts it, though no run of the engine writes such a log; so whoever can write to the database's folder is trusted.",
+      "theorems": [
+        {"name": "forged_twice", "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt"},
+        {"name": "forged_reach", "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt"},
+        {"name": "forged_not_ran", "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt"}
+      ],
+      "tests": []
+    },
+    {
+      "id": "log-read-back",
+      "area": "log",
+      "label": "proved-design",
+      "says": "What was appended to the log is read back, record by record, in order.",
+      "means": "For records of up to 64 MiB, as a list of bytes; it doesn't say that a file or a disk keeps those bytes.",
+      "theorems": [
+        {"name": "round_trip", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "log-cut",
+      "area": "log",
+      "label": "proved-design",
+      "says": "A log that was cut anywhere gives back every whole record before the cut, and no part of another.",
+      "means": "For a log that lost its end; it doesn't speak of bytes that are missing or wrong in the middle, which only the checksum can show.",
+      "theorems": [
+        {"name": "torn", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "log-tail",
+      "area": "log",
+      "label": "proved-design",
+      "says": "Reading the log stops at the first record that isn't right, and tells where the good part ends.",
+      "means": "Right means its magic number, length, place in the count and checksum; bytes that have all of these are taken for a record, whoever wrote them.",
+      "theorems": [
+        {"name": "bad_tail", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"},
+        {"name": "wrong_lsn", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "log-checksum",
+      "area": "log",
+      "label": "proved-design",
+      "says": "One changed byte always changes the checksum, so a record with one damaged byte isn't read.",
+      "means": "For a byte of what the record holds or of its header, but not of the length in it; several changed bytes, or a changed length, can still match by chance.",
+      "theorems": [
+        {"name": "changed_byte", "file": "engine/lemma_wal/specs/Lemmas/Checksum.antt"},
+        {"name": "damaged_byte", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"},
+        {"name": "changed_header", "file": "engine/lemma_wal/specs/Lemmas/Recovering.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts"]
+    },
+    {
+      "id": "log-changes",
+      "area": "log",
+      "label": "proved-design",
+      "says": "The changes in a commit's record are read back as they were written.",
+      "means": "For changes whose numbers and values the format can hold; it doesn't say that they fit the tables, which recovery looks at before it applies them.",
+      "theorems": [
+        {"name": "ops_round_trip", "file": "engine/lemma_core/specs/Lemmas/Codec.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "where",
+      "area": "operators",
+      "label": "proved-design",
+      "says": "WHERE keeps a row only if its condition is true, so one that is unknown is dropped, under NOT too.",
+      "means": "For the engine's own conditions, which are a column compared with a value, IS NULL, AND, OR and NOT; all other expressions of SQL are worked out by the Rust around the engine.",
+      "theorems": [
+        {"name": "where-true", "file": "engine/lemma_exec/specs/Lemmas/Truth.antt"},
+        {"name": "where-apart", "file": "engine/lemma_exec/specs/Lemmas/Truth.antt"},
+        {"name": "where-unknown", "file": "engine/lemma_exec/specs/Lemmas/Truth.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts", "postgres-operators"]
+    },
+    {
+      "id": "sort",
+      "area": "operators",
+      "label": "proved-design",
+      "says": "ORDER BY gives the same rows in order, and rows that tie stay in the order in which they came.",
+      "means": "For one column in either direction, with NULLs last if it ascends and first if it descends; it doesn't say how long sorting takes.",
+      "theorems": [
+        {"name": "sort-permutes", "file": "engine/lemma_exec/specs/Lemmas/Stable.antt"},
+        {"name": "sort-sorted", "file": "engine/lemma_exec/specs/Lemmas/Stable.antt"},
+        {"name": "sort-stable", "file": "engine/lemma_exec/specs/Lemmas/Stable.antt"},
+        {"name": "rows-ordered", "file": "engine/lemma_exec/specs/Lemmas/Comparing.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts", "postgres-operators"]
+    },
+    {
+      "id": "top-k",
+      "area": "operators",
+      "label": "proved-design",
+      "says": "ORDER BY with LIMIT k needs to keep only the best k rows so far.",
+      "means": "Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped; that the code does so is its contract, which is tested.",
+      "theorems": [
+        {"name": "top-batch", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"},
+        {"name": "top-late", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts", "postgres-operators"]
+    },
+    {
+      "id": "join",
+      "area": "operators",
+      "label": "proved-design",
+      "says": "An equality join may look for partners in a sorted copy of the right side without its NULLs.",
+      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column; that the code finds the partners in that copy is its contract, which is tested.",
+      "theorems": [
+        {"name": "joined-sorted", "file": "engine/lemma_exec/specs/Lemmas/Joining.antt"}
+      ],
+      "tests": ["host", "faults", "agree-parts", "postgres-operators"]
+    },
+    {
+      "id": "operators-postgres",
+      "area": "operators",
+      "label": "tested",
+      "says": "WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max gave PostgreSQL's rows on random queries.",
+      "means": "On small tables of random booleans, 64-bit integers and text with COLLATE \"C\"; of a sum that doesn't fit into 64 bits the engine only says so, where PostgreSQL goes on with numeric.",
+      "theorems": [],
+      "tests": ["postgres-operators"]
+    },
+    {
+      "id": "plan",
+      "area": "queries",
+      "label": "proved-design",
+      "says": "The answer to a query is the same whether it goes through an index, stops early or reads the whole table.",
+      "means": "For the engine's own query, which is one table, one condition, one column to order by and a limit, in any state that calls can reach and for values that the code's types can hold; joins and groups are put together outside the engine.",
+      "theorems": [
+        {"name": "query_is", "file": "engine/lemma_core/specs/Lemmas/Ordering.antt"},
+        {"name": "query_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "get",
+      "area": "queries",
+      "label": "proved-design",
+      "says": "Reading one row by its id gives what reading the whole table shows for it.",
+      "means": "For the same transaction, if the ids of the table rise, which index-covers says that they do; ids belong to the engine, and SQL has no name for them.",
+      "theorems": [
+        {"name": "get_is", "file": "engine/lemma_core/specs/Lemmas/Getting.antt"},
+        {"name": "get_none", "file": "engine/lemma_core/specs/Lemmas/Getting.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "repeatable-read",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "A REPEATABLE READ transaction reads the same rows each time, whatever other transactions do.",
+      "means": "From any state that calls can reach, through any number of commits, deletes and VACUUMs by others, for as long as it changes nothing itself; it doesn't prevent write skew, and neither does PostgreSQL's REPEATABLE READ.",
+      "theorems": [
+        {"name": "repeatable", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "no-dirty-read",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "Every row that a transaction reads was written by itself or by a transaction that has committed.",
+      "means": "In any state at all, where written means inserted or given its present values; it doesn't say that these are the latest such values, nor that no row is missing because of a delete that hasn't committed, which the claim about snapshots does.",
+      "theorems": [
+        {"name": "no_dirty_read", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "one-version",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "No snapshot shows two versions of one row.",
+      "means": "In any state that calls can reach, for a new snapshot and for that of every open transaction that hasn't failed; it doesn't say which version is shown.",
+      "theorems": [
+        {"name": "one_version", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "postgres"]
+    },
+    {
+      "id": "only-commit",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "Whatever is written or rolled back, new transactions see no change until some transaction commits.",
+      "means": "Through any calls but COMMIT and CREATE TABLE, which commits by itself; it speaks of rows, so ids that a rolled-back INSERT took stay taken, and of a rollback beside somebody else's COMMIT it says nothing.",
+      "theorems": [
+        {"name": "rolled_back", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "new-transaction",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "A transaction that begins right after a COMMIT reads what the committing one saw, with all its changes.",
+      "means": "In any state that calls can reach, if COMMIT succeeded and its transaction was READ COMMITTED; of REPEATABLE READ it isn't said, since that may not have seen what others had committed.",
+      "theorems": [
+        {"name": "begin_sees", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"},
+        {"name": "commit_shows", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "statement-snapshot",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "A READ COMMITTED statement that holds a snapshot reads one state from beginning to end.",
+      "means": "Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its transaction's writes are refused meanwhile; that a statement of SQL does hold one is up to the Rust around the engine.",
+      "theorems": [
+        {"name": "held", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
+        {"name": "hold_sees", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
+        {"name": "insert_refused", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
+        {"name": "update_refused", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
+        {"name": "delete_refused", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "transactions-postgres",
+      "area": "isolation",
+      "label": "tested",
+      "says": "With several transactions at once, the engine gave PostgreSQL's rows, conflicts and waits.",
+      "means": "In random histories under READ COMMITTED and REPEATABLE READ with inserts, updates, deletes, queries, unique indexes and VACUUM; deadlocks can't be compared in this way, and other histories may differ.",
+      "theorems": [],
+      "tests": ["postgres"]
+    },
+    {
+      "id": "contracts-agree",
+      "area": "isolation",
+      "label": "tested",
+      "says": "On random calls the engine's code gave what its contracts say.",
+      "means": "The proof checker computed each answer from the contracts, for whole histories and for the smaller parts; it shows nothing about other calls, and only the Rattle compiler could show that none differs.",
+      "theorems": [],
+      "tests": ["agree", "agree-parts"]
+    },
+    {
+      "id": "durable",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "Restarting from the whole log gives back every committed row and no other.",
+      "means": "In any state that calls can reach, and the log that recovery keeps is the same; the log is a list of bytes here, and that they are on the disk when COMMIT answers is up to the Rust around the engine, the operating system and the disk.",
+      "theorems": [
+        {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "crash",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "A crash while a commit is being written leaves all of that commit or none of it.",
+      "means": "For a crash that leaves the log from before and any first part of the commit's bytes; it doesn't cover bytes that reached the disk in another order, where the checksum has to show it.",
+      "theorems": [
+        {"name": "crash", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "cut",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.",
+      "means": "For a log that was cut after any number of bytes, of which it keeps every whole record; what came after the cut is gone, committed or not.",
+      "theorems": [
+        {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "recover-again",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "Recovering the log that a recovery kept gives the very same database.",
+      "means": "For any bytes to begin with, damaged and forged ones too; it doesn't say that the database is one that the engine could have made.",
+      "theorems": [
+        {"name": "recover_again", "file": "engine/lemma_core/specs/Lemmas/Replay.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "indexes-rebuilt",
+      "area": "recovery",
+      "label": "proved-design",
+      "says": "After recovery every index has one entry for each row that a new transaction sees, and no others.",
+      "means": "For any bytes to begin with, and a log of the engine's own brings back the same indexes as before; it doesn't say that a unique index is unique, which needs a log that the engine wrote.",
+      "theorems": [
+        {"name": "indexes_rebuilt", "file": "engine/lemma_core/specs/Lemmas/RecoveryIndexes.antt"},
+        {"name": "same_indexes", "file": "engine/lemma_core/specs/Lemmas/UniqueIndexes.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "crash-postgres",
+      "area": "recovery",
+      "label": "tested",
+      "says": "After a crash the engine had the same rows as a PostgreSQL server that was stopped without warning.",
+      "means": "Twice in each random history, which goes on after the first crash with the same tables and indexes; the engine lost everything but its log, which was in memory, so no disk was involved.",
+      "theorems": [],
+      "tests": ["postgres"]
+    },
+    {
+      "id": "removable",
+      "area": "cleaning",
+      "label": "proved-design",
+      "says": "What VACUUM may remove is seen by no snapshot, whether in use now or taken later.",
+      "means": "For the rule by which it chooses, which is a version whose insert was rolled back or whose delete committed before anything that a snapshot in use may still wait for; a snapshot is in use until its transaction ends.",
+      "theorems": [
+        {"name": "safe_now", "file": "engine/lemma_mvcc/specs/Lemmas/Vacuum.antt"},
+        {"name": "safe_later", "file": "engine/lemma_mvcc/specs/Lemmas/Vacuum.antt"}
+      ],
+      "tests": ["host", "faults"]
+    },
+    {
+      "id": "vacuum",
+      "area": "cleaning",
+      "label": "proved-design",
+      "says": "VACUUM changes no answer: open transactions and new ones read the same rows after it as before.",
+      "means": "In any state that calls can reach; it doesn't say how much VACUUM removes.",
+      "theorems": [
+        {"name": "vacuum_unseen", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"},
+        {"name": "vacuum_commits_nothing", "file": "engine/lemma_core/specs/Lemmas/Isolation.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
+    },
+    {
+      "id": "idle",
+      "area": "cleaning",
+      "label": "proved-design",
+      "says": "An open transaction that holds no snapshot keeps no old versions, however long it stays open.",
+      "means": "If no open transaction holds one, as REPEATABLE READ does for its whole life and READ COMMITTED for a statement, then VACUUM may remove every version whose delete has committed; it doesn't say when VACUUM runs.",
+      "theorems": [
+        {"name": "idle_keeps_nothing", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
+        {"name": "vacuum_reaches", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
+      ],
+      "tests": ["host", "faults"]
+    }
+  ],
+  "gaps": [
+    "A proof covers only the piece that it names. The theorems are about definitions, and that the code follows them is tested, not proved.",
+    "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, but several can.",
+    "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
+    "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
+    "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
+    "Nothing here says anything about the disk. That it keeps what it was told to flush is trusted.",
+    "The proof checker is a research preview itself, and it is trusted. Its authors say that it may have holes."
+  ]
+}

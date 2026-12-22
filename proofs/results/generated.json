@@ -1,0 +1,21 @@
+{
+  "check": "generated",
+  "asks": "Is crates/lemmadb-core the same code as engine/, with only the contracts removed?",
+  "command": "python3 engine/tools/generate.py --check",
+  "commit": "c61715cd234a8c089834bd17fa355f3aa073deb5",
+  "date": "2026-12-22T18:30:53Z",
+  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "versions": {
+    "rustfmt": "1.8.0-stable",
+    "python": "3.15.2"
+  },
+  "counts": {
+    "files": 11
+  },
+  "seconds": 0.8,
+  "outcome": "passed",
+  "reads": {
+    "files": 26,
+    "sha256": "3b753e646f5f8a116315cc609f320e2b9fbeb49c0ad92ad5a5ed877c3e01af63"
+  }
+}
