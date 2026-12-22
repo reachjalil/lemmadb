@@ -13,7 +13,7 @@ sentence, the exact condition for it, and what it rests on.
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 38 |
 | tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 12 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
-| missing | Not supported yet. | 1 |
+| missing | Not supported yet. | 8 |
 
 Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
 x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
@@ -26,13 +26,13 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 120 files, 2,968 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed, 2026-12-22 |
 | [sources](results/sources.json) | Is every source free of the words that let a proof leave something out? | 149 files | passed, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the same code as engine/, with only the contracts removed? | 11 files | passed, 2026-12-22 |
-| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22, **about older sources** |
-| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22, **about older sources** |
+| [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 60 tests, 5 left out as slow | passed, 2026-12-22 |
+| [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed, 2026-12-22 |
 | [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 180 planted, 180 caught, 0 caught by a crash, 0 caught by a test that never ends | passed, 2026-12-22, **about older sources** |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 1,148 calls, 19 functions | passed, 2026-12-22, **about older sources** |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 1,440 calls, 14 functions | passed, 2026-12-22, **about older sources** |
-| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22, **about older sources** |
-| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22, **about older sources** |
+| [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 922 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
+| [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
 
 The machine was Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
@@ -151,6 +151,10 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
 | **Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.**<br>For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form only, and text sorts by its bytes. | tested | Tests: [tests.rs](../crates/lemmadb/src/sql/types/tests.rs), [postgres.txt](../crates/lemmadb/src/sql/types/postgres.txt) |
+| **SERIALIZABLE is refused, and so are FOR UPDATE, LOCK TABLE and savepoints.**<br>The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.**<br>Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; what a table was made with is what it has until it is dropped. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.**<br>Each of them is refused by its name with SQLSTATE 0A000; an inner, cross or LEFT join, GROUP BY, HAVING and DISTINCT are read. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
+| **There is no pg_catalog and no information_schema, so tools that read them don't work.**<br>That includes \d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 
 ## Storage
 
@@ -163,10 +167,14 @@ Its authors stand by its answers on x86-64 Linux only, and this machine was anot
 | **Only one program at a time can open the folder of a database.**<br>A second one gets an error and changes nothing; it rests on the operating system's file locks, which some network file systems don't have. | tested | Tests: [log.rs](../crates/lemmadb/src/log.rs) |
 | **The operating system and the disk keep what they were told to flush.**<br>LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits, and nobody has tested this by cutting the power. | trusted |  |
 | **A database can't be larger than memory.**<br>All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more. | missing |  |
+| **There is no replication, no tool for backups and no way back to an earlier moment.**<br>A database is one folder on one machine, and what happens to that disk happens to it. | missing |  |
 
 ## Protocol
 
-Nothing is claimed yet.
+| Claim, and what exactly it means | | Rests on |
+|---|---|---|
+| **There are no passwords and no TLS.**<br>So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything. | missing |  |
+| **There is no COPY, LISTEN or replication, and a query can't be cancelled.**<br>The first three are refused by name; a request to cancel is taken and does nothing, so the query runs to its end. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 
 ## Known gaps
 
@@ -185,7 +193,7 @@ python3 proofs/record.py && python3 proofs/table.py
 ```
 
 `record.py` runs every check above and writes `results/`, and `table.py` writes this page from them. The
-checks took 19 minutes on this machine, which had other work to do. They need Rust, Python, the
+checks took 18 minutes on this machine, which had other work to do. They need Rust, Python, the
 programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
 `record.py --list` says what there is, and `record.py CHECK` runs one.
 

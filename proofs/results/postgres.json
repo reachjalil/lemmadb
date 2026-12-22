@@ -2,8 +2,8 @@
   "check": "postgres",
   "asks": "Does the engine answer as PostgreSQL does, with several transactions at once and after crashes?",
   "command": "engine/tools/shell.sh /tmp/shell && python3 engine/lemma_core/tests/postgres.py /tmp/shell --rounds 20 --steps 500",
-  "commit": "18906ff4636cdba22a5c0356f62ea6c8d2eeada0",
-  "date": "2026-12-22T18:36:05Z",
+  "commit": "8c6ad17e670211ea672779d6bb4c70d5fb9ac7f8",
+  "date": "2026-12-22T18:56:05Z",
   "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
   "versions": {
     "rustc": "1.94.1",
@@ -16,10 +16,10 @@
     "through an index after a crash": 922,
     "blocked or refused": 783
   },
-  "seconds": 85.3,
+  "seconds": 82.4,
   "outcome": "passed",
   "reads": {
     "files": 14,
-    "sha256": "c59f55424a51a6f78032c7402ccbe8b43ba7515a34c91cf984420035d9700cd5"
+    "sha256": "146b58b9e0e85a8b41e47e6283fa68a3b69cfc30444af56b949944b5af8c775d"
   }
 }
