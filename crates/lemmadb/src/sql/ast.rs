@@ -6,10 +6,17 @@
 use super::types::Type;
 
 /// A name, folded to lower case unless it was quoted, and its byte offset in the text
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Name {
     pub text: String,
     pub at: usize,
+}
+
+/// Names and expressions are equal if they say the same, wherever they stand.
+impl PartialEq for Name {
+    fn eq(&self, other: &Name) -> bool {
+        self.text == other.text
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,11 +221,17 @@ pub struct Order {
     pub nulls_first: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub node: Node,
     /// The byte offset where PostgreSQL would point for an error: an operator, or the first word
     pub at: usize,
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Expr) -> bool {
+        self.node == other.node
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
