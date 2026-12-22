@@ -107,13 +107,7 @@ class Schedule:
         """The first difference, or None."""
         ending = [Turn(session, "COMMIT") for session in range(self.count)] * self.count
         turns = self.steps + ending + [Turn(0, "SELECT * FROM t ORDER BY id")]
-        events = self.ask_postgres(theirs, turns)
-        if counts is not None:
-            for event in events:
-                for answers in event.answers.values():
-                    counts["schedules", answers[-1].outcome] += 1
-                counts["schedules", "waits"] += len(event.waiting)
-        return self.ask_lemmadb(ours, turns, events)
+        return self.ask_lemmadb(ours, turns, self.ask_postgres(theirs, turns), counts)
 
     # ---- PostgreSQL
 
@@ -177,7 +171,7 @@ class Schedule:
 
     # ---- LemmaDB
 
-    def ask_lemmadb(self, side, turns, events):
+    def ask_lemmadb(self, side, turns, events, counts=None):
         side.clear()
         for sql in START:
             side.client.rows(sql)
@@ -192,6 +186,10 @@ class Schedule:
                 found = self.check(sessions, asked, number, turn, events)
                 if found:
                     return found
+                if counts is not None:  # Only what both did counts, and a wait once, however long it is.
+                    for answers in event.answers.values():
+                        counts["schedules", answers[-1].outcome] += 1
+                    counts["schedules", "waits"] += turn.session in event.waiting
         except Undetermined:
             pass
         finally:

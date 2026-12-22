@@ -201,7 +201,8 @@ def main():
                 report(script, seed, found, lambda: script.run(theirs, ours))
     for (what, outcome), count in sorted(counts.items()):
         print(f"{count:7} {what} {outcome}")
-    print(f"{sum(counts.values())} answers are the same, seeds {args.seed} to {seed}")
+    answers = sum(count for (what, outcome), count in counts.items() if what != "crash" and outcome != "waits")
+    print(f"{answers} answers are the same, seeds {args.seed} to {seed}")
 
 
 if __name__ == "__main__":
