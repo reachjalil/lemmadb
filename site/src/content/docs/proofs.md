@@ -24,7 +24,7 @@ You need `git`, Rust, a C compiler, and Python 3.10 or later. In the folder of t
 $ ./check proofs
 ```
 
-The first time, it fetches Rattle and builds the checker from its source, which {{building the checker}}. Then the checker reads each definition and each theorem from nothing. On the laptop where we recorded a run, that part took {{proof seconds}} seconds.
+The first time, it fetches Rattle and builds the checker from its source, which {{building the checker}}. Then the checker reads each definition and each theorem from nothing, {{definitions and theorems}} of them. On the laptop where we recorded a run, that part took {{proof seconds}} seconds. Two more steps make some hundred calls of the code, and compare what it does with what the contracts say. If nothing is wrong, the last line is `Passed: all 3.`
 
 To check one part of the engine again while you work on it, name the part:
 
@@ -90,7 +90,7 @@ The first `ok` is right. A definition can say anything, and the changed one is s
 ## What a pass means
 
 - **It means** that the theorems follow from the definitions, for inputs of any size. The checker's report counts axioms, which are claims without a proof, and holes. Both counts have to be 0.
-- **It doesn't mean** that the code follows the definitions. {{proved code}} One of its tests turns random calls into questions for the checker and compares the answers. The open box in our name stands for what is still missing.
+- **It doesn't mean** that the code follows the definitions. {{proved code}} The last two steps from above are tests of that: they turn random calls into questions for the checker and compare the answers. The open box in our name stands for what is still missing.
 - **You still trust** the checker. It is a research preview too. Its authors say that it has known holes, that there may be more, and that they have tested it well on x86-64 Linux only. For a Mac, our script changes how it names its cache, and none of its rules.
 
 [What is proved](/proofs) has all claims, and says for each one by which theorem, on what condition, and what it leaves out.

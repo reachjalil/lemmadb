@@ -24,6 +24,7 @@ const facts: Record<string, string> = {
   'lines of proof': count(all.proof),
   'planted bugs': count(all.bugs),
   'proof seconds': String(checked.seconds),
+  'definitions and theorems': count(checked.counts.declarations),
   'building the checker': readFileSync('../engine/tools/setup-checker.sh', 'utf8').match(/This (took .+ of memory)\./)![1],
   'proved code': verdict.short,
   'scripts compared': String(readdirSync('../tests/sql').filter((name) => name.endsWith('.sql')).length),
