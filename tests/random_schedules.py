@@ -2,6 +2,9 @@
 
 PostgreSQL goes first and says for each step whether the session waits. So LemmaDB is only asked whether it does
 the same, and no guess about time decides: a slow machine can hide a difference, and can't invent one.
+
+One thing is not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
+first. So while a statement waits for a key, PostgreSQL makes others wait for its row too, and LemmaDB doesn't.
 """
 import random
 import time
@@ -35,7 +38,8 @@ class Event:
 
 
 class Undetermined(Exception):
-    """Two sessions wait for the same thing, and SQL doesn't say who gets it."""
+    """Two sessions wait for the same thing, and SQL doesn't say who gets it. Or one waits for a row that is only
+    taken in PostgreSQL."""
 
 
 def reading(rng, k):
@@ -58,11 +62,22 @@ def writing(rng, k):
     ])
 
 
+def taking(rng, k):
+    return rng.choice([f"UPDATE t SET v = v + 1 WHERE id = {k} RETURNING v", f"UPDATE t SET v = v + 1 WHERE id = {k}",
+                       f"DELETE FROM t WHERE id = {k}", f"INSERT INTO t VALUES ({k + 4}, 1, NULL)"])
+
+
+def takes_early(sql):
+    """Whether this can wait for one key when PostgreSQL has already taken a row or another key for it."""
+    return "SET u" in sql or (sql.startswith("INSERT") and "CONFLICT" not in sql and "NULL" not in sql)
+
+
 class Schedule:
     def __init__(self, seed):
         rng = random.Random(seed)
         self.count = rng.choice([2, 2, 3])
         hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
+        crossing = rng.random() < 0.3  # Each takes one row after the other, so that a deadlock is likely
         self.steps, is_open = [], [False] * self.count
         for _ in range(rng.randint(8, 32)):
             session = rng.randrange(self.count)
@@ -71,6 +86,8 @@ class Schedule:
                 word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
                 self.steps.append(Turn(session, word))
                 is_open[session] = not is_open[session]
+            elif crossing:
+                self.steps.append(Turn(session, taking(rng, rng.randint(1, 3))))
             else:
                 k = hot if rng.random() < 0.7 else rng.randint(1, 3)
                 self.steps.append(Turn(session, reading(rng, k) if rng.random() < 0.25 else writing(rng, k)))
@@ -100,23 +117,25 @@ class Schedule:
         while len(side.sessions) < self.count:
             side.sessions.append(side.server.connect())
             side.sessions[-1].rows(BY_ID)
-        sessions, events, waiting = side.sessions[: self.count], [], set()
+        sessions, events, waiting = side.sessions[: self.count], [], {}  # What each one that waits has asked
         try:
             for turn in turns:
                 if turn.session in waiting:
-                    events.append(Event(skipped=True, waiting=waiting))
+                    events.append(Event(skipped=True, waiting=set(waiting)))
                     continue
                 sessions[turn.session].send(turn.sql)
-                answers = self.settle(side.client, sessions, waiting | {turn.session})
-                waiting = (waiting | {turn.session}) - set(answers)
-                events.append(Event(answers=answers, waiting=waiting))
+                early = {session for session, sql in waiting.items() if takes_early(sql)}
+                waiting[turn.session] = turn.sql
+                answers = self.settle(side.client, sessions, set(waiting), early)
+                waiting = {session: sql for session, sql in waiting.items() if session not in answers}
+                events.append(Event(answers=answers, waiting=set(waiting)))
         except Undetermined:  # What came before still counts.
             numbers = ", ".join(str(session.process) for session in sessions)
             side.client.rows(f"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid IN ({numbers})")
             side.sessions = []
         return events
 
-    def settle(self, monitor, sessions, busy):
+    def settle(self, monitor, sessions, busy, early):
         """The answers that came by the time when every other busy session waits for someone."""
         answers = {}
         while True:
@@ -125,10 +144,12 @@ class Schedule:
                     answers[session] = sessions[session].found
                     busy = busy - {session}
             blockers = self.blockers(monitor, sessions, busy)
+            held = [holder for holders in blockers.values() for holder in holders]
+            if early & set(held) or (early and any(found[-1].outcome == "40P01" for found in answers.values())):
+                raise Undetermined
             if all(blockers.values()) and not circular(blockers):
                 break
             time.sleep(0.001)
-        held = [holder for holders in blockers.values() for holder in holders]
         if len(held) > len(set(held)):
             raise Undetermined
         if busy:
