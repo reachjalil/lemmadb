@@ -1,0 +1,329 @@
+//! The shell: it reads statements and commands, and prints what `psql` would.
+
+use lemmadb::sql::ast::{ColumnDef, CreateIndex, CreateTable, Expr, Identity, Name};
+use lemmadb::sql::parse::{parse, statement_end};
+use lemmadb::{Answer, Connection, Error, Status, Type};
+use std::io::{self, BufRead, Write};
+use std::time::Instant;
+
+const HELP: &str = "\
+\\q             quit
+\\d             list the tables
+\\d TABLE       describe a table
+\\timing        show how long each statement takes, or stop that
+\\?             show this help
+
+A statement ends with a semicolon and may take several lines.
+";
+
+pub struct Shell {
+    sql: Connection,
+    /// What the prompt starts with. Without a name nobody is watching, and the first error ends it all.
+    name: Option<String>,
+    timing: bool,
+}
+
+impl Shell {
+    pub fn new(sql: Connection, name: Option<String>) -> Shell {
+        Shell { sql, name, timing: false }
+    }
+
+    /// Runs all of the input. Gives `false` if it stopped at an error.
+    pub fn run(&mut self, mut input: impl BufRead) -> io::Result<bool> {
+        let is_watched = self.name.is_some();
+        let mut text = String::new();
+        loop {
+            self.prompt(text.is_empty())?;
+            let mut line = String::new();
+            if input.read_line(&mut line)? == 0 {
+                break;
+            }
+            // Commands go between statements. Only `\q` also gets someone out of a statement.
+            if line.trim() == "\\q" && (text.is_empty() || is_watched) {
+                return Ok(true);
+            }
+            if text.is_empty() && line.starts_with('\\') {
+                if !self.command(line.trim())? && !is_watched {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let (is_new, mut start) = (text.is_empty(), 0);
+            text += &line;
+            while line.contains(';')
+                && let Some(end) = statement_end(&text[start..])
+            {
+                if !self.statement(text[start..start + end].trim_start())? && !is_watched {
+                    return Ok(false);
+                }
+                start += end;
+            }
+            // Spaces and comments between statements belong to none.
+            if (is_new || start > 0) && parse(&text[start..]).is_ok_and(|all| all.is_empty()) {
+                start = text.len();
+            }
+            text.drain(..start);
+        }
+        if is_watched {
+            writeln!(io::stdout())?;
+            return Ok(true);
+        }
+        // The last statement of a file may do without its semicolon.
+        self.statement(text.trim_start())
+    }
+
+    /// `bank=> `, or `bank-> ` inside a statement, with `*` in a transaction and `!` in a failed one
+    fn prompt(&self, is_new: bool) -> io::Result<()> {
+        let Some(name) = &self.name else {
+            return Ok(());
+        };
+        let status = match self.sql.status() {
+            Status::Idle => "",
+            Status::Open => "*",
+            Status::Failed => "!",
+        };
+        print!("{name}{}{status}> ", if is_new { "=" } else { "-" });
+        io::stdout().flush()
+    }
+
+    /// Runs a statement and prints its answer. Gives `false` after an error.
+    fn statement(&mut self, text: &str) -> io::Result<bool> {
+        let start = Instant::now();
+        let mut answers = Vec::new();
+        let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
+        let time = start.elapsed();
+        for answer in &answers {
+            for notice in &answer.notices {
+                eprint!("{}", problem(notice.severity(), notice, text));
+            }
+            io::stdout().write_all(show(answer).as_bytes())?;
+        }
+        if let Err(error) = &done {
+            eprint!("{}", problem("ERROR", error, text));
+        }
+        if self.timing {
+            writeln!(io::stdout(), "Time: {:.3} ms", time.as_secs_f64() * 1000.0)?;
+        }
+        Ok(done.is_ok())
+    }
+
+    /// Runs a command such as `\timing`. Gives `false` if there is no such command, or no such table.
+    fn command(&mut self, line: &str) -> io::Result<bool> {
+        let (command, word) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let shown = match command {
+            "\\?" => Ok(HELP.to_string()),
+            "\\d" => self.tables(word.trim().trim_end_matches(';')),
+            "\\timing" => {
+                self.timing = if word.is_empty() { !self.timing } else { word.trim() == "on" };
+                Ok(format!("Timing is {}.\n", if self.timing { "on" } else { "off" }))
+            }
+            _ => Err(format!("invalid command {command}\nTry \\? for help.\n")),
+        };
+        match &shown {
+            Ok(text) => io::stdout().write_all(text.as_bytes())?,
+            Err(text) => eprint!("{text}"),
+        }
+        Ok(shown.is_ok())
+    }
+
+    /// The names of all tables, or what is in the one with this name.
+    fn tables(&mut self, name: &str) -> Result<String, String> {
+        let tables = self.sql.tables().map_err(|error| problem("ERROR", &error, ""))?;
+        if name.is_empty() {
+            let rows: Vec<_> = tables.iter().map(|(table, _)| vec![table.name.text.clone()]).collect();
+            return Ok(table("List of tables", &[("Name", false)], &rows) + &count(rows.len()));
+        }
+        // As in SQL, a name is in lower case unless it is in quotes.
+        let is_it =
+            |text: &str| text == name.to_ascii_lowercase() || format!("\"{}\"", text.replace('"', "\"\"")) == name;
+        let found = tables.iter().find(|(table, _)| is_it(&table.name.text));
+        let (table, indexes) = found.ok_or_else(|| format!("Did not find any table named \"{name}\".\n"))?;
+        Ok(describe(table, indexes))
+    }
+}
+
+// ---- Printing
+
+/// An answer as `psql` shows it: the rows, or what was done, or both for a change with RETURNING.
+fn show(answer: &Answer) -> String {
+    let Some(columns) = &answer.columns else {
+        return format!("{}\n", answer.tag);
+    };
+    let is_number = |kind| matches!(kind, Type::Int2 | Type::Int4 | Type::Int8 | Type::Float8);
+    let heads: Vec<_> = columns.iter().map(|column| (column.name.as_str(), is_number(column.kind))).collect();
+    let cell = |row, column| answer.text(row, column).unwrap_or_default();
+    let row = |row| (0..columns.len()).map(|column| cell(row, column)).collect();
+    let rows: Vec<Vec<String>> = (0..answer.rows.len()).map(row).collect();
+    let is_change = ["INSERT", "UPDATE", "DELETE"].iter().any(|word| answer.tag.starts_with(word));
+    let tag = if is_change { format!("{}\n", answer.tag) } else { String::new() };
+    table("", &heads, &rows) + &count(rows.len()) + &tag
+}
+
+fn count(rows: usize) -> String {
+    format!("({rows} row{})\n\n", if rows == 1 { "" } else { "s" })
+}
+
+/// A table as `\d` shows it: its columns, its indexes with the primary key first, and its checks.
+fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
+    let names = |names: &[Name]| names.iter().map(Name::to_string).collect::<Vec<_>>().join(", ");
+    let default = |column: &ColumnDef| match column.identity {
+        Some(Identity::Always) => "generated always as identity".to_string(),
+        Some(Identity::ByDefault) => "generated by default as identity".to_string(),
+        None => column.default.as_ref().map_or(String::new(), Expr::to_string),
+    };
+    let row = |column: &ColumnDef| {
+        let nullable = if column.not_null { "not null" } else { "" };
+        vec![column.name.text.clone(), column.kind.to_string(), nullable.to_string(), default(column)]
+    };
+    let rows: Vec<_> = table.columns.iter().map(row).collect();
+    let heads = ["Column", "Type", "Nullable", "Default"].map(|head| (head, false));
+    let mut found = Vec::new();
+    for key in &table.keys {
+        let kind = if key.primary { "PRIMARY KEY" } else { "UNIQUE CONSTRAINT" };
+        found.push((!key.primary, &key.name.text, format!("{kind}, btree ({})", names(&key.columns))));
+    }
+    for index in indexes {
+        let unique = if index.unique { "UNIQUE, " } else { "" };
+        let name = index.name.as_ref().map_or(&index.table.text, |name| &name.text);
+        found.push((true, name, format!("{unique}btree ({})", names(&index.columns))));
+    }
+    let mut checks: Vec<_> =
+        table.checks.iter().map(|check| (true, &check.name.text, format!("CHECK ({})", check.expr))).collect();
+    let mut out = self::table(&format!("Table \"{}\"", table.name.text), &heads, &rows);
+    for (title, parts) in [("Indexes:\n", &mut found), ("Check constraints:\n", &mut checks)] {
+        parts.sort();
+        out += if parts.is_empty() { "" } else { title };
+        parts.iter().for_each(|(_, name, what)| out += &format!("    \"{name}\" {what}\n"));
+    }
+    out + "\n"
+}
+
+/// Aligned columns under their names. The flag puts a column to the right.
+fn table(title: &str, heads: &[(&str, bool)], rows: &[Vec<String>]) -> String {
+    let heads: Vec<(String, bool)> = heads.iter().map(|(head, right)| (lines(head).join(" "), *right)).collect();
+    let rows: Vec<Vec<Vec<String>>> = rows.iter().map(|row| row.iter().map(|cell| lines(cell)).collect()).collect();
+    let mut widths: Vec<usize> = heads.iter().map(|(head, _)| width(head)).collect();
+    for cell in rows.iter().flat_map(|row| row.iter().enumerate()) {
+        widths[cell.0] = cell.1.iter().map(|line| width(line)).fold(widths[cell.0], usize::max);
+    }
+    let mut out = String::new();
+    if !title.is_empty() {
+        let total = widths.iter().map(|wide| wide + 3).sum::<usize>().saturating_sub(1);
+        out += &format!("{}{title}\n", " ".repeat(total.saturating_sub(width(title)) / 2));
+    }
+    let centered = heads.iter().zip(&widths).map(|((head, _), wide)| {
+        let room = wide - width(head);
+        format!(" {}{head}{} ", " ".repeat(room / 2), " ".repeat(room.div_ceil(2)))
+    });
+    out += &(centered.collect::<Vec<_>>().join("|") + "\n");
+    out += &(widths.iter().map(|wide| "-".repeat(wide + 2)).collect::<Vec<_>>().join("+") + "\n");
+    for row in &rows {
+        for i in 0..row.iter().map(Vec::len).max().unwrap_or(1) {
+            for (column, cell) in row.iter().enumerate() {
+                let is_last = column + 1 == row.len();
+                out += if column == 0 { " " } else { "| " };
+                out += &part(cell, i, widths[column], heads[column].1, is_last);
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// One line of a cell. A `+` says that the cell goes on. After the last column nothing is filled up.
+fn part(cell: &[String], i: usize, wide: usize, right: bool, is_last: bool) -> String {
+    let line = cell.get(i).map_or("", String::as_str);
+    let room = " ".repeat(wide - width(line));
+    let goes_on = i + 1 < cell.len();
+    if is_last && !goes_on {
+        return if right && i < cell.len() { room + line } else { line.to_string() };
+    }
+    let text = if right { room + line } else { line.to_string() + &room };
+    text + if goes_on { "+" } else { " " }
+}
+
+/// The lines of a value. Control characters are written out, so that a value can't drive the terminal.
+fn lines(text: &str) -> Vec<String> {
+    let mut lines = vec![];
+    let (mut line, mut at) = (String::new(), 0);
+    for next in text.chars() {
+        let shown = match next {
+            '\n' => {
+                lines.push(std::mem::take(&mut line));
+                at = 0;
+                continue;
+            }
+            '\r' => "\\r".to_string(),
+            '\t' => " ".repeat(8 - at % 8),
+            '\0'..='\x7f' if next.is_control() => format!("\\x{:02X}", next as u32),
+            _ if next.is_control() => format!("\\u{:04X}", next as u32),
+            _ => next.to_string(),
+        };
+        at += width(&shown);
+        line += &shown;
+    }
+    lines.push(line);
+    lines
+}
+
+/// How many places a text takes on the screen
+fn width(text: &str) -> usize {
+    text.chars().map(places).sum()
+}
+
+fn places(letter: char) -> usize {
+    match letter as u32 {
+        // Marks that go onto the letter before them
+        0x300..=0x36f | 0x200b..=0x200f | 0xfe00..=0xfe0f => 0,
+        // East Asian letters and emoji
+        0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe6f => 2,
+        0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f300..=0x1f64f | 0x1f900..=0x1f9ff | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+/// An error or a notice, with the place that it points at.
+fn problem(severity: &str, error: &Error, text: &str) -> String {
+    let mut out = format!("{severity}:  {}\n", error.message);
+    if let Some(at) = error.at.filter(|at| text.is_char_boundary(*at)) {
+        out += &point(text, at);
+    }
+    if let Some(detail) = &error.detail {
+        out += &format!("DETAIL:  {detail}\n");
+    }
+    if let Some(hint) = &error.hint {
+        out += &format!("HINT:  {hint}\n");
+    }
+    out
+}
+
+/// The line of the text that has this place, with a mark under it. PostgreSQL's clients show 60 columns
+/// of the line, and try to show 10 after the place.
+fn point(text: &str, at: usize) -> String {
+    let is_end = |letter| letter == '\n' || letter == '\r';
+    let start = text[..at].rfind(is_end).map_or(0, |end| end + 1);
+    let end = text[at..].find(is_end).map_or(text.len(), |end| at + end);
+    let number = 1 + text[..start].replace("\r\n", "\n").matches(is_end).count();
+    let line: Vec<char> = text[start..end].chars().map(|letter| if letter == '\t' { ' ' } else { letter }).collect();
+    // Where each letter starts on the screen
+    let mut places_to = vec![0];
+    for letter in &line {
+        places_to.push(places_to[places_to.len() - 1] + places(*letter).max(1));
+    }
+    let mark = text[start..at].chars().count();
+    let (mut from, mut to) = (0, line.len());
+    if places_to[to] > 60 && 60 >= places_to[mark] + 10 {
+        to = places_to.partition_point(|place| *place <= 60) - 1;
+    } else if places_to[to] > 60 {
+        to = places_to.partition_point(|place| *place <= places_to[mark] + 10) - 1;
+        from = places_to.partition_point(|place| *place + 60 < places_to[to]);
+    }
+    let shown: String = line[from..to].iter().collect();
+    let head = format!("LINE {number}: {}", if from > 0 { "..." } else { "" });
+    let tail = if to < line.len() { "..." } else { "" };
+    let room = " ".repeat(head.len() + places_to[mark] - places_to[from]);
+    format!("{head}{shown}{tail}\n{room}^\n")
+}
+
+#[cfg(test)]
+mod tests;

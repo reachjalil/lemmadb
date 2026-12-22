@@ -50,6 +50,22 @@ pub fn words(sql: &str) -> (Vec<Word<'_>>, Option<Error>) {
     }
 }
 
+/// Where the first statement of a text ends, which is behind a semicolon in no quotes and no comment. `None`
+/// if there is none yet, so that a shell can ask for another line.
+pub fn statement_end(sql: &str) -> Option<usize> {
+    let mut lexer = Lexer { sql, at: 0 };
+    while !lexer.ended() {
+        let start = lexer.at;
+        match lexer.word() {
+            Ok(word) if word.kind == Kind::Sign && word.text == ";" => return Some(word.end),
+            // What can't be read is for the parser to say, and the statement still goes on behind it.
+            Err(_) if lexer.at == start => lexer.at += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// What a word can be without quotes. Each one can also be what comes before it here.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub enum Class {

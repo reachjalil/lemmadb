@@ -16,6 +16,7 @@ pub mod types;
 
 use crate::store::Store;
 use crate::{Answer, Column, Error, Type, Value};
+use ast::{CreateIndex, CreateTable};
 use std::sync::Arc;
 
 /// Where a session is, as the protocol's `ReadyForQuery` says it.
@@ -88,6 +89,11 @@ impl Connection {
     /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
     /// only ROLLBACK is taken. Without a transaction this does nothing.
     pub fn fail(&mut self) {
+        todo!()
+    }
+
+    /// Every table by its name, each with its indexes, as the statements that make them.
+    pub fn tables(&mut self) -> Result<Vec<(CreateTable, Vec<CreateIndex>)>, Error> {
         todo!()
     }
 
