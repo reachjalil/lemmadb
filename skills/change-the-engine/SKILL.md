@@ -20,7 +20,8 @@ has the rules of Rattle and AnTT. `crates/lemmadb-core` is generated, so never e
 ```sh
 engine/tools/host.sh lemma_exec             # the tests, in seconds
 python3 engine/tools/faults.py lemma_exec   # every planted bug has to be caught
-engine/tools/lemmas.sh lemma_exec           # the theorems. engine/tools/setup-checker.sh gets the checker
+engine/tools/lemmas.sh                      # every theorem, since other crates rely on this one. ./check proofs
+                                            # gets the checker first
 python3 engine/tools/agree.py --parts       # does the contract say what the code does? Without --parts for lemma_core
 python3 engine/tools/generate.py            # writes crates/lemmadb-core
 ./check && ./check engine && ./check bugs && ./check proofs
@@ -43,8 +44,7 @@ compared op a b = cond (eqb op 6) (cond (eqb (compare a b) 1) 1 0) (.. as it was
 
 The reference `truth` in `tests/host.rs` gets `if *op == 6 { return Some(x == *v); }`. Then `host.sh lemma_exec` says
 `Compare(1, 6, Null) of [Int(5)]`, left 2, right 1. `eval` gives 2 for a row without the column and never asks
-`compared`. That was right as long as NULL was always unknown. The contract of `eval` says `compared op (cell column
-row) value`, so `eval` has to change too, and its old shortcut is the bug to plant:
+`compared`, which was right as long as NULL was always unknown. Correct it, and the old shortcut is the bug to plant:
 
 ```json
 { "name": "a_short_row_is_unknown", "file": "src/lib.rt",
@@ -52,11 +52,7 @@ row) value`, so `eval` has to change too, and its old shortcut is the bug to pla
   "new": "if *column < row.len() { compared(*op, &row[*column], value) } else { 2 }", "breaks": "eval" }
 ```
 
-The theorem says in `specs/Lemmas/Truth.antt` what the operator is for:
-
-```antt
-from Rattle.lemma_row.specs.Lemmas.Order use compare_equal
-
-pub same-exact : (a b : Value) → compared 6 a b ≡ 1 → a ≡ b
-same-exact a b is = (compare_equal a b).0 grind
-```
+Now every test passes, those of `lemma_core` too, and it is still wrong. `engine/tools/lemmas.sh lemma_core` refuses
+`Bounding.antt` and names the case: `a` = `Null`, `op` = `6`, `b` = `Null`. `ceiling` in `lemma_core/src/plan.rt` leaves
+NULL out for every comparison, so with an index the new operator would never find one. Correct `ceiling` and its
+definition in `specs/Plan.antt`, and let the random histories in `lemma_core/tests/host.rs` use the operator.

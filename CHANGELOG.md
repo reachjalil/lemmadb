@@ -5,7 +5,7 @@ change SQL behavior, the Rust interface or the files on disk, and says so here.
 
 ## 0.1.0 (unreleased)
 
-The first version. [proofs/README.md](proofs/README.md) says for each claim what it rests on.
+The first version. `proofs/README.md` says for each claim what it rests on.
 
 - **The engine**, in Rattle: snapshots, row versions, locks, deadlocks, unique indexes, a log with checksums,
   recovery and VACUUM, under READ COMMITTED and REPEATABLE READ. The proof checker has accepted theorems about

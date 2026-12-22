@@ -1,0 +1,94 @@
+# A tag such as v0.1.0 becomes a draft release with a program for each system. A person looks at the
+# draft and publishes it. Started by hand, this builds the same files and releases nothing.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTUP_TOOLCHAIN: 1.98.0
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-latest }
+          - { target: x86_64-apple-darwin, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag has to be the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and Cargo.toml says $version."
+            exit 1
+          fi
+          echo "NAME=lemmadb-$version-$TARGET" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+      - run: cargo build --release --locked --package lemmadb --target "$TARGET"
+      - name: One file that needs nothing else
+        if: runner.os == 'Linux'
+        run: file "target/$TARGET/release/lemmadb" | tee /dev/stderr | grep -E 'static(ally|-pie) linked'
+      # A Mac with an ARM processor runs the x86-64 program only if it has Rosetta.
+      - name: It keeps a row
+        run: |
+          if [ "$TARGET" = x86_64-apple-darwin ] && ! arch -x86_64 /usr/bin/true; then exit; fi
+          lemmadb=target/$TARGET/release/lemmadb
+          "$lemmadb" "$RUNNER_TEMP/bank" -c "CREATE TABLE account (id int, balance int)"
+          "$lemmadb" "$RUNNER_TEMP/bank" -c "INSERT INTO account VALUES (1, 100)"
+          "$lemmadb" "$RUNNER_TEMP/bank" -c "SELECT balance FROM account" | grep -w 100
+      - name: Pack it
+        run: |
+          mkdir "$NAME"
+          cp "target/$TARGET/release/lemmadb" LICENSE NOTICE README.md CHANGELOG.md "$NAME"
+          tar -czf "$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: "*.tar.gz"
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Make the draft, with this version's part of CHANGELOG.md
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v version="$version" '/^## / { mine = index($0, version) } mine && !/^## /' CHANGELOG.md > notes.md
+          grep -q . notes.md
+          cd files
+          sha256sum -- *.tar.gz | tee SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease \
+            --title "LemmaDB $version" --notes-file ../notes.md -- *.tar.gz SHA256SUMS

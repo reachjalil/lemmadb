@@ -1,0 +1,69 @@
+# The engine's own checks: tests, planted bugs and theorems. They read nothing outside engine/, so a
+# change elsewhere doesn't run them.
+name: engine
+
+on:
+  push:
+    branches: [main]
+    paths: [engine/**, check, .github/workflows/engine.yml]
+  pull_request:
+    paths: [engine/**, check, .github/workflows/engine.yml]
+  workflow_dispatch:
+
+# On main a run goes on to its end, since a build of the proof checker that is cut short is lost.
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./check engine
+
+  bugs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./check bugs --part ${{ matrix.part }}/4
+
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: checker
+        run: echo "key=$(engine/tools/setup-checker.sh --key)" >> "$GITHUB_OUTPUT"
+      # The checker takes far longer to build than to run. It is kept before it has anything to refuse.
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .local
+          key: ${{ steps.checker.outputs.key }}
+      - run: engine/tools/setup-checker.sh
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .local
+          key: ${{ steps.checker.outputs.key }}
+      - run: ./check proofs

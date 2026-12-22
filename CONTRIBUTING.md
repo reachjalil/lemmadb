@@ -41,9 +41,9 @@ isn't.
 | Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
 | Is it worth having, and can the next reader follow it? | A person who reads it |
 
-Run the checks for your change locally. If you can't run one, say so when you send the change. A check that fails
-is never made to pass by weakening it: a test, a contract or a planted bug changes only if it was wrong itself,
-and the change says why.
+Run the checks for your change on your own machine. If you can't run one, say so when you send the change, since CI
+runs the same commands. A check that fails is never made to pass by weakening it: a test, a contract or a planted
+bug changes only if it was wrong itself, and the change says why.
 
 ## Preview the site
 

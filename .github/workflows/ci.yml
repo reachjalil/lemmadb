@@ -1,0 +1,105 @@
+# What every change has to pass. Each job runs a command that does the same on your own machine.
+# The engine's own checks are in engine.yml.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push makes the run before it pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Another version can format and lint otherwise, so a new one is a change like any other.
+  RUSTUP_TOOLCHAIN: 1.98.0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - run: ./check
+      - name: The oldest Rust that Cargo.toml promises
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal
+          cargo "+$oldest" check --workspace
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: PostgreSQL 18 from apt.postgresql.org
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+      - run: ./check postgres
+
+  program:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Kill it a hundred times
+        run: LEMMADB_ROUNDS=100 cargo test --release --package lemmadb --test crash
+      - name: Use it through real drivers
+        if: hashFiles('tests/drivers/run.py') != ''
+        run: |
+          npm install --no-audit --no-fund --prefix tests/drivers/node-postgres
+          python3 -m venv target/python
+          target/python/bin/pip install --quiet --requirement tests/drivers/psycopg/requirements.txt
+          target/python/bin/python tests/drivers/run.py
+
+  # The engine as WebAssembly, and the site that shows it. The site is deployed from elsewhere.
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      # Astro can need a newer Node than the one that the runner starts with. Its image has several.
+      - run: find "$RUNNER_TOOL_CACHE/node" -path "*/24.*/x64/bin" | sort -V | tail -n 1 | grep . >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm run build
+
+  # A minute on a Mac costs ten on Linux. So this is only for main, and only if the same passed on Linux. By then a
+  # newer push has often cancelled it.
+  mac:
+    if: github.event_name != 'pull_request'
+    needs: [check, program]
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - run: ./check
