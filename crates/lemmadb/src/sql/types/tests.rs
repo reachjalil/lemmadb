@@ -200,6 +200,9 @@ fn calendar() {
     }
     assert_eq!((year, month, day), (400, 1, 1));
     assert_eq!((days_of(2000, 1, 1), days_of(1970, 1, 1)), (0, EPOCH));
+    // No column keeps such a date, but a mistake elsewhere must not make this stop or go on forever.
+    assert_eq!(date_of(i64::MAX), (25_252_734_927_768_554, 7, 27));
+    assert_eq!(date_of(i64::MIN), (-25_252_734_927_764_555, 6, 6));
 }
 
 #[test]

@@ -90,13 +90,15 @@ pub fn days_of(year: i64, month: i64, day: i64) -> i64 {
 
 /// The year, the month and the day of the date that is this many days after 2000-01-01
 pub fn date_of(days: i64) -> (i64, i64, i64) {
-    // 400 years have 146,097 days, so this starts with the right year or a little after it.
-    let mut year = 2001 + (400 * days).div_euclid(146_097);
+    // The calendar repeats itself after 400 years, which have 146,097 days.
+    let (cycles, days) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    // This starts with the right year or a little after it.
+    let mut year = 2001 + 400 * days / 146_097;
     while days < days_of(year, 1, 1) {
         year -= 1;
     }
     let month = (2..=12).rev().find(|month| days >= days_of(year, *month, 1)).unwrap_or(1);
-    (year, month, days - days_of(year, month, 1) + 1)
+    (year + 400 * cycles, month, days - days_of(year, month, 1) + 1)
 }
 
 /// The day that a timestamp is in, as a cast to `date` gives it
