@@ -278,12 +278,16 @@ fn any_bytes() {
         for turn in 0..4000 {
             let length = if turn % 2 == 0 && size > 0 { size as i64 } else { dice.between(0, 20) };
             let bytes: Vec<u8> = (0..length).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect();
-            match kind.receive(&bytes) {
+            let received = kind.receive(&bytes);
+            if size > 0 && length != size as i64 {
+                assert_eq!(received.err().map(|error| error.code), Some("22P03"), "{kind} {bytes:?}");
+                continue;
+            }
+            match received {
                 Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
                 // Two zeros become one, and all NaNs do.
                 Ok(value) if kind == Type::Float8 => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
-                Err(error) if size > 0 && length != size as i64 => assert_eq!(error.code, "22P03"),
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }
