@@ -1,6 +1,7 @@
 //! Runs the `lemmadb` program as a person would.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use lemmadb::Database;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -96,14 +97,18 @@ fn a_damaged_log_is_reported() {
     let path = folder("damaged");
     let folder = path.to_str().unwrap();
     run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1)"], "");
-    let good = fs::read(path.join("log")).unwrap().len();
-    fs::OpenOptions::new().append(true).open(path.join("log")).unwrap().write_all(b"half a commit").unwrap();
+    let good = Database::open(&path).unwrap().recovered().good;
+    let mut log = fs::OpenOptions::new().write(true).open(path.join("log")).unwrap();
+    log.seek(SeekFrom::Start(good)).unwrap();
+    log.write_all(b"half a commit").unwrap();
+    let size = log.metadata().unwrap().len();
     // Looking at the log changes nothing.
     let before = files(&path);
     let (out, _, status) = run(&["inspect", folder], "");
     assert_eq!(files(&path), before);
     assert_eq!(status, 0);
-    assert!(out.lines().last().unwrap().contains(&format!("byte {good} of {}", good + 13)), "{out}");
+    let end = format!("The commits end at byte {good} of {size}. The 13 bytes behind that are no whole commit.");
+    assert_eq!(out.lines().last(), Some(&end[..]));
     // Opening it cuts the rest off, says so and keeps it.
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
@@ -241,11 +246,11 @@ fn a_server_without_room_for_its_log_ends() {
     let path = folder("full");
     let folder = path.to_str().unwrap();
     let mut shell = Command::new("sh");
-    let script = "trap '' XFSZ; ulimit -f 8; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
+    let script = "trap '' XFSZ; ulimit -f 256; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
     shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb"), folder]).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, address) = listening(shell);
     query(&address, "CREATE TABLE t (id int, filler text)");
-    let row = |id| format!("INSERT INTO t VALUES ({id}, '{}')", "x".repeat(500));
+    let row = |id| format!("INSERT INTO t VALUES ({id}, '{}')", "x".repeat(5000));
     let (last, error) = (1..100).find_map(|id| Some((id, ask(&address, &row(id)).err()?))).unwrap();
     assert!(error.contains("could not write the log"), "{error}");
     assert_eq!(child.wait().unwrap().code(), Some(1));

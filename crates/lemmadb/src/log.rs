@@ -8,6 +8,7 @@
 //! None of this is proved. It is Rust over the operating system, and it is tested by
 //! killing the program and by cutting and damaging the files.
 
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -19,12 +20,12 @@ use std::path::{Path, PathBuf};
 /// reads what is really there. After an error from `replace` it reads the log at once, and
 /// goes on if that is still the old one.
 pub trait Log: Send {
-    /// Everything that is stored. Called before anything else, and then `append` adds to the end.
+    /// Everything that is stored. Called before anything else. Zeros at the end can be room for later commits.
     fn read(&mut self) -> io::Result<Vec<u8>>;
 
-    /// Keeps the first `good` bytes. The rest is what a crash left of an unfinished write,
-    /// or damage. Returns once that is durable, and the good bytes too: a program that was
-    /// killed can have left commits that were written and never flushed.
+    /// Keeps the first `good` bytes, and the next `append` goes on from there. The rest, as [`used`] gives it, is
+    /// what a crash left of an unfinished write, or damage. Returns once that is durable, and the good bytes too:
+    /// a program that was killed can have left commits that were written and never flushed.
     fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
 
     /// Adds bytes to the end, and returns once they are durable.
@@ -34,11 +35,16 @@ pub trait Log: Send {
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()>;
 }
 
+/// These bytes without the zeros at their end, which are room that nobody has used yet.
+pub fn used(bytes: &[u8]) -> &[u8] {
+    &bytes[..bytes.iter().rposition(|byte| *byte != 0).map_or(0, |last| last + 1)]
+}
+
 /// A log in a folder that one program has open at a time.
 ///
 /// | File | What it is |
 /// |---|---|
-/// | `log` | The log. A file of this name that doesn't start like one is refused, and stays as it is. |
+/// | `log` | The log, and zeros as room for more. A file of this name that doesn't start like one is refused, and stays as it is. |
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
@@ -48,12 +54,18 @@ pub struct Folder {
     file: File,
     /// How many bytes of the log are durable
     len: u64,
+    /// How long the file is. What is behind `len` is zero.
+    room: u64,
     // The lock ends when this file is closed.
     _lock: File,
 }
 
 /// The engine starts each commit with these bytes, and so the log.
 const START: &[u8] = b"LMW1";
+
+/// The file's length is a multiple of this. If each commit made the file longer, each flush would have to store
+/// the new length too, in another place of the disk, and take about twice as long.
+const ROOM: u64 = 64 * 1024;
 
 impl Folder {
     /// Opens the folder, and makes it if it isn't there. A second program gets `WouldBlock`.
@@ -80,7 +92,8 @@ impl Folder {
             _ => {}
         }
         flush(&path)?;
-        Ok(Folder { path, len: file.metadata()?.len(), file, _lock: lock })
+        let len = file.metadata()?.len();
+        Ok(Folder { path, len, room: len, file, _lock: lock })
     }
 }
 
@@ -166,23 +179,31 @@ impl Log for Folder {
             create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), rest)?;
             flush(&self.path)?;
             self.file.set_len(good).map_err(about(&self.path.join("log")))?;
+            self.room = good;
         }
-        self.file.seek(SeekFrom::Start(good))?;
         self.file.sync_all().map_err(about(&self.path.join("log")))?;
         self.len = good;
         Ok(())
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let end = self.len + bytes.len() as u64;
+        let room = if end > self.room { end.next_multiple_of(ROOM) } else { self.room };
+        let mut all = Cow::from(bytes);
+        if room > self.room {
+            // Real zeros, since the file system would note for a hole too when it gets its first bytes.
+            all.to_mut().resize((room - self.len) as usize, 0);
+        }
+        let at = self.file.seek(SeekFrom::Start(self.len));
         // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
-        let done = self.file.write_all(bytes).and_then(|()| self.file.sync_data());
+        let done = at.and_then(|_| self.file.write_all(&all)).and_then(|()| self.file.sync_data());
         if done.is_err() {
             // The system can go on showing bytes that the disk never got, and say nothing at the next
             // flush. So they go, before a new start takes them for stored. If this fails too, it changes nothing.
             let _ = self.file.set_len(self.len);
             return done.map_err(about(&self.path.join("log")));
         }
-        self.len += bytes.len() as u64;
+        (self.len, self.room) = (end, room);
         Ok(())
     }
 
@@ -195,6 +216,7 @@ impl Log for Folder {
         }
         self.file = file;
         self.len = bytes.len() as u64;
+        self.room = self.len;
         // Until this is done, a power cut can bring the old log back.
         flush(&self.path)
     }
@@ -241,12 +263,19 @@ mod tests {
         fn open(&self, good: usize) -> (Folder, Vec<u8>) {
             let mut folder = Folder::open(&self.0).unwrap();
             let bytes = folder.read().unwrap();
-            folder.cut(good as u64, &bytes[good..]).unwrap();
-            (folder, bytes)
+            folder.cut(good as u64, used(&bytes[good..])).unwrap();
+            (folder, used(&bytes).to_vec())
         }
 
+        /// The log's file has this many blocks, used or not.
+        #[track_caller]
+        fn is_long(&self, blocks: u64) {
+            assert_eq!(fs::metadata(self.0.join("log")).unwrap().len(), blocks * ROOM);
+        }
+
+        /// What is in a file, without the room at its end
         fn has(&self, name: &str) -> Option<Vec<u8>> {
-            fs::read(self.0.join(name)).ok()
+            fs::read(self.0.join(name)).ok().map(|bytes| used(&bytes).to_vec())
         }
     }
 
@@ -276,12 +305,36 @@ mod tests {
         let place = Place::new("cut");
         place.open(0).0.append(b"LMW1, bad").unwrap();
         place.open(4).0.append(b" and new").unwrap();
+        place.is_long(1);
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         place.open(8);
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         assert_eq!(place.has("log.cut-2").unwrap(), b" new");
         assert_eq!(place.open(8).1, b"LMW1 and");
         assert_eq!(place.has("log.cut-3"), None);
+    }
+
+    #[test]
+    fn the_file_has_room_for_the_next_commits() {
+        let place = Place::new("room");
+        let (mut folder, _) = place.open(0);
+        folder.append(b"LMW1").unwrap();
+        place.is_long(1);
+        folder.append(&vec![b'+'; ROOM as usize - 4]).unwrap();
+        place.is_long(1);
+        // This commit ends with a zero, which is no room.
+        folder.append(b"-\0").unwrap();
+        place.is_long(2);
+        let good = ROOM as usize + 2;
+        drop(folder);
+        let (mut folder, bytes) = place.open(good);
+        assert_eq!((bytes.len(), bytes.last()), (good - 1, Some(&b'-')));
+        place.is_long(2);
+        folder.append(b"next").unwrap();
+        assert!(place.has("log").unwrap().ends_with(b"+-\0next"));
+        folder.append(&vec![b'+'; 3 * ROOM as usize]).unwrap();
+        place.is_long(5);
+        assert_eq!(place.has("log.cut-1"), None);
     }
 
     #[test]
@@ -292,6 +345,7 @@ mod tests {
         folder.replace(b"short").unwrap();
         assert_eq!(place.has("log").unwrap(), b"short");
         folder.append(b"er").unwrap();
+        place.is_long(1);
         // A folder is in the way, first of the new file and then of its last name. The old log goes on.
         fs::rename(place.0.join("log"), place.0.join("old")).unwrap();
         for name in ["log.new", "log"] {
@@ -301,7 +355,7 @@ mod tests {
         }
         assert_eq!(place.has("log.new"), None);
         fs::rename(place.0.join("old"), place.0.join("log")).unwrap();
-        assert_eq!(folder.read().unwrap(), b"shorter");
+        assert_eq!(used(&folder.read().unwrap()), b"shorter");
         folder.append(b" and longer").unwrap();
         assert_eq!(place.has("log").unwrap(), b"shorter and longer");
         folder.replace(b"LMW1 new").unwrap();

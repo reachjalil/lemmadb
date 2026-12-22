@@ -56,7 +56,7 @@ The shorter log that LemmaDB writes from time to time is another matter. It need
 
 ## A damaged log
 
-When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. It cuts off what comes behind it, keeps those bytes in the file `log.cut-1`, and says how many there were.
+When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If only zeros follow, they are room for the next commits. Otherwise it cuts off what comes behind that byte, keeps it in the file `log.cut-1`, and says how much it was.
 
 After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So if the message at the start names more bytes than your last commits could have, take it as damage and go to a backup.
 

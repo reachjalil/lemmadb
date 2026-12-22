@@ -132,8 +132,8 @@ fn a_killed_program_has_every_row_that_it_acknowledged() {
 fn a_program_without_room_stops_with_an_error() {
     let (folder, _one) = place("full");
     let insert = |n| format!("INSERT INTO t VALUES ({n}, '{}');", "x".repeat(5000));
-    let sql = "CREATE TABLE t (n int PRIMARY KEY, s text);".to_string() + &String::from_iter((1..=20).map(insert));
-    let output = program(&folder, &sql, Some(64)).output().unwrap();
+    let sql = "CREATE TABLE t (n int PRIMARY KEY, s text);".to_string() + &String::from_iter((1..=60).map(insert));
+    let output = program(&folder, &sql, Some(256)).output().unwrap();
     let (said, errors) = (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap());
     assert!(!output.status.success());
     assert!(errors.contains("ERROR:  could not write the log: "), "{errors}");
@@ -236,7 +236,7 @@ fn child_fills_a_log() {
 #[test]
 fn a_write_without_room_leaves_nothing_behind() {
     let (folder, _one) = place("room");
-    let output = child("child_fills_a_log", &folder, Some(16)).output().unwrap();
+    let output = child("child_fills_a_log", &folder, Some(256)).output().unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
     let [written, error] = lines(&said)[..] else { panic!("{said}") };
     let written: usize = written.parse().unwrap();
@@ -390,6 +390,23 @@ fn without_room_for_a_second_log_nothing_changes() {
     log.states().full = false;
     me.run("DROP INDEX a_n").unwrap();
     me.run("INSERT INTO a VALUES (1, 3)").unwrap();
+}
+
+#[test]
+fn a_file_goes_on_if_no_other_can_take_its_place() {
+    let (folder, _one) = place("old");
+    let db = Database::open(&folder).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE TABLE a (n int); INSERT INTO a VALUES (1); DELETE FROM a").unwrap();
+    // A folder is in the way of the new file.
+    fs::create_dir(folder.join("log.new")).unwrap();
+    assert!(me.run("VACUUM").err().unwrap().message.contains("log.new"));
+    me.run("INSERT INTO a VALUES (2)").unwrap();
+    fs::remove_dir(folder.join("log.new")).unwrap();
+    me.run("VACUUM").unwrap();
+    me.run("INSERT INTO a VALUES (3)").unwrap();
+    drop((me, db));
+    assert_eq!(ask(&folder, "SELECT n FROM a ORDER BY n"), [[2], [3]]);
 }
 
 /// Others can see a commit that is still on its way to the disk. Whatever they learn from it, an error too,

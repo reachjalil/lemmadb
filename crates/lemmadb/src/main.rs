@@ -2,6 +2,7 @@
 
 mod shell;
 
+use lemmadb::log::used;
 use lemmadb::{Database, Value};
 use lemmadb_core::lemma_core::Db;
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
@@ -171,7 +172,11 @@ fn inspect(folder: &str) -> io::Result<bool> {
         writeln!(out, "{number:8} {offset:11} {size:11}  {what}")?;
         offset += size;
     }
-    writeln!(out, "The good part of the log ends at byte {good} of {}.", bytes.len())?;
+    let rest = match used(&bytes[good..]).len() {
+        0 => "The rest of the file is room for more.".to_string(),
+        rest => format!("The {rest} bytes behind that are no whole commit."),
+    };
+    writeln!(out, "The commits end at byte {good} of {}. {rest}", bytes.len())?;
     out.flush()?;
     Ok(true)
 }

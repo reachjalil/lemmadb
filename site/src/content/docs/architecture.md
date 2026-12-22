@@ -71,12 +71,14 @@ Without a `BEGIN`, a statement is a transaction of its own and all five steps ha
 
 | File | What it is |
 |---|---|
-| `log` | The database: what each transaction did, in the order of their commits |
+| `log` | The database: what each transaction did, in the order of their commits. Behind them are zeros, as room for the next ones |
 | `lock` | An empty file that the running program holds, so that a second one can't open the folder |
 | `log.new` | A shorter log that isn't finished yet. The next start deletes it |
 | `log.cut-1` | Bytes from the end of a log that were no whole commit, kept for a person to look at. The next ones go to `log.cut-2` |
 
 There are no other files. Indexes aren't stored, and are built again when the log is read.
+
+The room is there for speed. If each commit made the file longer, the disk would have to store the new length too, in another place. So the file grows by 64 KiB at a time.
 
 ## The log, byte by byte
 
@@ -133,8 +135,8 @@ $ lemmadb inspect shop
        6         204          29  add a table with room for 2 columns
        7         233         120  CREATE TABLE item (id integer, name text)
        8         353          64  write 1 row of item
-The good part of the log ends at byte 417 of 417.
-$ tail -c 64 shop/log | hexdump -C
+The commits end at byte 417 of 65536. The rest of the file is room for more.
+$ head -c 417 shop/log | tail -c 64 | hexdump -C
 00000000  4c 4d 57 31 00 00 00 2c  00 00 00 00 00 00 00 08  |LMW1...,........|
 00000010  4e 91 c7 86 03 02 00 00  00 00 00 00 00 01 00 00  |N...............|
 00000020  00 00 00 00 00 13 00 00  00 00 00 00 00 01 02 00  |................|

@@ -11,7 +11,7 @@
 //! A second one has what `sql` remembers, and whoever wants both takes the engine first.
 
 use crate::Error;
-use crate::log::Log;
+use crate::log::{Log, used};
 use crate::sql::Kept;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use std::io;
@@ -88,7 +88,7 @@ impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
         let (db, good) = Db::recover(&bytes);
-        let (good, rest) = (good as u64, &bytes[good..]);
+        let (good, rest) = (good as u64, used(&bytes[good..]));
         log.cut(good, rest)?;
         let left = db.stored();
         let engine =
@@ -128,7 +128,7 @@ impl Store {
             && let Err(error) = log.replace(db.log())
         {
             // A disk without room for a second log is no reason to stop, if the old one is still in place.
-            let is_old = log.read().is_ok_and(|bytes| bytes == old);
+            let is_old = log.read().is_ok_and(|now| now.strip_prefix(old).is_some_and(|rest| used(rest).is_empty()));
             return Err(if is_old { error.into() } else { turn.break_with(error) });
         }
         engine.base = engine.end();
@@ -458,7 +458,7 @@ mod tests {
 
         fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
             let mut disk = self.disk();
-            assert_eq!(disk.bytes.split_off(good as usize), rest);
+            assert_eq!(used(&disk.bytes.split_off(good as usize)), rest);
             disk.durable = good as usize;
             Ok(())
         }
@@ -840,7 +840,7 @@ mod tests {
             let disk = Shared::default();
             disk.disk().bytes = damaged.to_vec();
             let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
-            assert_eq!((found.good, found.cut), (*end as u64, (damaged.len() - end) as u64));
+            assert_eq!((found.good, found.cut), (*end as u64, used(&damaged[*end..]).len() as u64));
             assert_eq!(read(&store).unwrap(), *rows, "the log is good up to byte {sound}");
             assert_eq!(disk.disk().bytes, bytes[..*end]);
         };
@@ -853,6 +853,8 @@ mod tests {
             }
         }
         check(&bytes, bytes.len());
+        // Zeros behind the last commit are room for the next ones, and no damage.
+        check(&[&bytes[..], &[0; 1000]].concat(), bytes.len());
     }
 
     /// Any number for each call, the same ones each time
