@@ -44,7 +44,7 @@ class Client:
 
     def close(self):
         try:
-            self._send(b"X", b"")
+            self._send((b"X", b""))
         except OSError:
             pass
         self.socket.close()
@@ -54,21 +54,19 @@ class Client:
     def send(self, sql):
         """Sends text that may have several statements."""
         self._expect()
-        self._send(b"Q", sql.encode() + b"\0")
+        self._send((b"Q", sql.encode() + b"\0"))
 
     def send_bound(self, sql, params=(), binary=False):
-        """Sends one statement with parameters. They go as text, or as they are if they are bytes."""
+        """Sends one statement in one packet, as drivers do. Parameters go as text, or as they are if they are bytes."""
         self._expect()
-        self._send(b"P", b"\0" + sql.encode() + b"\0" + struct.pack("!h", 0))
         formats = [int(isinstance(value, bytes)) for value in params]
         bind = b"\0\0" + struct.pack(f"!h{len(params)}h", len(params), *formats) + struct.pack("!h", len(params))
         for value in params:
             data = value if value is None or isinstance(value, bytes) else str(value).encode()
             bind += struct.pack("!i", -1) if data is None else struct.pack("!i", len(data)) + data
-        self._send(b"B", bind + struct.pack("!hh", 1, int(binary)))
-        self._send(b"D", b"P\0")
-        self._send(b"E", b"\0" + struct.pack("!i", 0))
-        self._send(b"S", b"")
+        parse = b"\0" + sql.encode() + b"\0" + struct.pack("!h", 0)
+        self._send((b"P", parse), (b"B", bind + struct.pack("!hh", 1, int(binary))), (b"D", b"P\0"),
+                   (b"E", b"\0" + struct.pack("!i", 0)), (b"S", b""))
 
     def ask(self, sql, params=None, binary=False):
         """Sends a text, or one statement with parameters, and gives its answers."""
@@ -106,8 +104,8 @@ class Client:
     def _expect(self):
         self.found, self.notices, self.done, self.open = [], [], False, None
 
-    def _send(self, kind, body):
-        self.socket.sendall(kind + struct.pack("!i", len(body) + 4) + body)
+    def _send(self, *messages):
+        self.socket.sendall(b"".join(kind + struct.pack("!i", len(body) + 4) + body for kind, body in messages))
 
     def _read(self):
         data = self.socket.recv(1 << 16)

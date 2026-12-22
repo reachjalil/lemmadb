@@ -548,7 +548,11 @@ class Writer:
                 is_open = False
             else:
                 steps.append(self.statement())
-        return steps + [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
+        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
+        for step in steps:
+            if step.params is None and self.some(0.3):
+                step.params = []
+        return steps
 
 
 def binary(kind, value):

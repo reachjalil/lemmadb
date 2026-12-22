@@ -92,10 +92,16 @@ class Schedule:
             else:
                 k = hot if rng.random() < 0.7 else rng.randint(1, 3)
                 self.steps.append(Turn(session, reading(rng, k) if rng.random() < 0.25 else writing(rng, k)))
+        self.bound = [rng.random() < 0.5 for _ in range(self.count)]  # Who sends its statements as drivers do
+
+    def send(self, sessions, turn):
+        client = sessions[turn.session]
+        (client.send_bound if self.bound[turn.session] else client.send)(turn.sql)
 
     def shown(self):
         lines = START + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
-        return "\n".join(f"    {line};" for line in lines)
+        lines[2:2] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
+        return "\n".join(f"    {line}" + (";" if line[:2] != "--" else "") for line in lines)
 
     def run(self, theirs, ours, counts=None):
         """The first difference, or None."""
@@ -124,7 +130,7 @@ class Schedule:
                 if turn.session in waiting:
                     events.append(Event(skipped=True, waiting=set(waiting)))
                     continue
-                sessions[turn.session].send(turn.sql)
+                self.send(sessions, turn)
                 early = {session for session, sql in waiting.items() if takes_early(sql)}
                 waiting[turn.session] = turn.sql
                 answers = self.settle(side.client, sessions, set(waiting), early)
@@ -181,7 +187,7 @@ class Schedule:
             for number, (turn, event) in enumerate(zip(turns, events)):
                 if event.skipped:
                     continue
-                sessions[turn.session].send(turn.sql)
+                self.send(sessions, turn)
                 asked[turn.session] = ([] if "BEGIN" in turn.sql else asked[turn.session]) + [turn.sql]
                 found = self.check(sessions, asked, number, turn, events)
                 if found:
