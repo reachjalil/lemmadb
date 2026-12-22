@@ -141,6 +141,13 @@ so write skew is possible. There is no SERIALIZABLE.
 - **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
+LemmaDB isn't the only database in Rattle. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol
+too and takes far more of its SQL, and its whole program is proved memory safe.
+[QEDB](https://github.com/relationalproof/qedb), [RattleSQL](https://github.com/RattleSQL/RattleSQL) and
+[JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) have proofs about the code of an SQL engine, a reader for SQLite's
+files and a key-value store. LemmaDB is the small one that you can read, and its theorems are about what a transaction
+sees and what a crash leaves behind.
+
 ## Where things are
 
 ```mermaid
@@ -161,6 +168,9 @@ flowchart LR
 - `site/` is [lemmadb.com](https://lemmadb.com).
 
 ## What comes next
+
+[ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
+today. First come these three:
 
 1. More of PostgreSQL's SQL, and version 0.1.
 2. The Rattle compiler's verdict on each part, smallest first, with its log published here.

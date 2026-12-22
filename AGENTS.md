@@ -1,6 +1,7 @@
 # LemmaDB, for whoever changes it
 
-LemmaDB is a very small database that speaks a part of PostgreSQL's SQL and its protocol, and a research preview.
+LemmaDB is a very small PostgreSQL-compatible database, and a research preview. It speaks PostgreSQL's protocol and a
+part of its SQL, which [README.md](README.md) lists.
 Its engine is written in Rattle, which is Rust with contracts that a proof checker reads, and theorems about the
 engine's design have been checked by machine. Around the engine is ordinary Rust for SQL, the log on disk and the
 protocol, with no dependencies at all.
