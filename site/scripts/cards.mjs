@@ -7,12 +7,14 @@
 // repository: the engine writes the log's bytes while this runs. A local Chrome takes the pictures, and
 // CHROME names another one. sharp, which comes with Astro, makes the files small.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
+import temml from 'temml';
 import { start } from '../src/lib/engine.ts';
+import { start as open } from '../src/lib/play.ts';
 
 const site = fileURLToPath(new URL('..', import.meta.url));
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -48,7 +50,55 @@ async function proofs() {
     <footer><span>One box for each claim that LemmaDB makes about itself.</span><span>lemmadb.com</span></footer>`;
 }
 
-const cards = { home, proofs };
+/** Two sessions of the database, with what it answers. B is in a REPEATABLE READ transaction, and has looked before. */
+async function play() {
+  const database = await open(readFileSync(join(site, 'src/play.wasm')));
+  const look = 'SELECT * FROM account;';
+  const said = [[], []];
+  const run = (session, sql, shown = true) => {
+    const { answers: [it], error } = database.run(session, sql);
+    if (error) throw new Error(`${sql} ${error.message}`);
+    if (!shown) return;
+    const table = it.columns && [it.columns.map(([name]) => name), ...it.rows].map(([name, balance]) => `<tr><td>${name}</td><td>${balance}</td></tr>`).join('');
+    said[session].push(`<pre>${sql}</pre>${table ? `<table>${table}</table>` : ''}`);
+  };
+  run(0, 'CREATE TABLE account (name text PRIMARY KEY, balance int)', false);
+  run(0, "INSERT INTO account VALUES ('Ada', 100), ('Bo', 0)", false);
+  run(1, 'BEGIN ISOLATION LEVEL REPEATABLE READ', false);
+  run(1, look, false);
+  run(0, 'BEGIN;', false);
+  run(0, "UPDATE account SET balance = balance - 30 WHERE name = 'Ada'", false);
+  run(0, "UPDATE account SET balance = balance + 30 WHERE name = 'Bo'", false);
+  run(0, 'COMMIT;');
+  run(0, look);
+  run(1, look);
+  return `
+    <h1>The whole database,<br>in your browser</h1>
+    <div class="sessions">${said.map((it, i) => `<section><h2>Session ${'AB'[i]}</h2>${it.join('')}</section>`).join('')}</div>
+    <footer><span>A moved 30 and committed. B’s transaction still reads what it saw before.</span><span>lemmadb.com</span></footer>`;
+}
+
+/** The theorem about recovery, as the paper sets it */
+async function paper() {
+  const formula = temml.renderToString(
+    String.raw`\mathrm{committed}(\mathrm{recover}(\mathrm{log}(D))) = \mathrm{committed}(D)`, { displayMode: true, throwOnError: true });
+  return `
+    <h1>A small database core with<br>a machine-checked design</h1>
+    <div class="formula">${formula}<span class="box"></span></div>
+    <footer><span>A paper: how it works, and what is proved about it.</span><span>lemmadb.com</span></footer>`;
+}
+
+/** The title of a note, and what it is about */
+const note = (name) => () => {
+  const text = readFileSync(join(site, `src/pages/notes/${name}.mdx`), 'utf8');
+  const [title, description] = ['title', 'description'].map((key) => text.match(new RegExp(`^${key}: (.+)$`, 'm'))[1]);
+  return `
+    <div class="note"><h1>${title}</h1><p>${description}</p></div>
+    <footer><span>A note</span><span>lemmadb.com</span></footer>`;
+};
+const notes = readdirSync(join(site, 'src/pages/notes')).filter((it) => it.endsWith('.mdx')).map((it) => it.slice(0, -4));
+
+const cards = { home, proofs, play, paper, ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
 
 const page = (body) => `<!doctype html>
 <meta charset="utf-8">
@@ -70,6 +120,18 @@ const page = (body) => `<!doctype html>
   .torn { background: var(--lost-wash); color: var(--lost); }
   .never { color: var(--soft); opacity: 0.42; }
   dl { display: grid; grid-template-columns: 230px 1fr; font-size: 25px; line-height: 1.5; }
+  .sessions { display: grid; grid-template-columns: 1fr 1fr; gap: 62px; font: 25px/1.36 var(--mono); }
+  .sessions h2 { font: 500 25px/1.3 var(--text); padding-bottom: 7px; border-bottom: 1px solid var(--ink); margin-bottom: 11px; }
+  .sessions pre { background: none; padding: 0; font: inherit; }
+  .sessions table { width: auto; color: var(--soft); }
+  .sessions tr:not(:first-child) { color: var(--ink); }
+  .sessions td { padding: 0 38px 0 0; border: 0; }
+  .sessions td + td { text-align: right; }
+  .formula { font-size: 47px; display: flex; align-items: center; justify-content: space-between; border-block: 1px solid var(--line); padding: 34px 0; }
+  .formula .box { font-size: 40px; }
+  .note { border-block: 1px solid var(--line); padding: 40px 0 38px; }
+  .note h1 { text-wrap: balance; }
+  .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
 <header><span>LemmaDB <span class="box"></span></span><small>Research preview</small></header>
