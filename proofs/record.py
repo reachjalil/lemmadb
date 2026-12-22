@@ -236,6 +236,10 @@ CHECKS = {
         "Does the Rust around the engine pass its tests?",
         ["cargo test --workspace"], tests,
         ["Cargo.*", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt"], ("rustc",)),
+    "crashes": Check(
+        "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
+        ["env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash"], tests,
+        [*PROGRAM, "crates/lemmadb/tests/crash.rs"], ("rustc",)),
     "sql-scripts": Check(
         "Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL?",
         # First PostgreSQL has to give the answers again that are kept beside the scripts.

@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 39 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 15 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 18 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -34,7 +34,8 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
-| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 135 tests | passed, 2026-12-22 |
+| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 135 tests | passed, 2026-12-22, **about older sources** |
+| crashes | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | | **no result** |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed, 2026-12-22 |
@@ -118,7 +119,7 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
 | **The answer to a query is the same whether it finds a key or a range in an index, stops early or reads the whole table.**<br>For the engine's own query, which is one table, one condition, one column to order by and a limit, in any state that calls can reach and for values that the code's types can hold; joins and groups are put together outside the engine. | proved-design | Theorems: [query_is](../engine/lemma_core/specs/Lemmas/Ordering.antt#L166), [query_answers](../engine/lemma_core/specs/Lemmas/Valuing.antt#L144)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json), [postgres](results/postgres.json) |
-| **With a few indexes, no query reads much more than the whole table, and one that stops early reads only a small share of a large one.**<br>Counted in index entries and stored rows. With n rows, also those that VACUUM hasn't removed yet, and i indexes, stopping early reads at most 4/3 (i + 2) (n/128 + 64) of them, and any query at most n, twice that, and 2i (n/32 + 64) more; finding a place in an index by halving isn't counted, and a count of reads is no time. | proved-design | Theorems: [early_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L233), [query_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L243)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
+| **On a large table with a few indexes, no query reads much more than the whole table, and one that stops early reads only a small share of it.**<br>Counted in index entries and stored rows, a row once however many versions it has, and without the halving that finds a place in an index. With n rows, also those that VACUUM hasn't removed yet, and i indexes, stopping early reads at most 4/3 (i + 2) (n/128 + 64) of them, and any query at most n, twice that, and 2i (n/32 + 64) more; a count of reads is no time. | proved-design | Theorems: [early_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L233), [query_reads](../engine/lemma_core/specs/Lemmas/Reading.antt#L243)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
 | **Reading one row by its id gives what reading the whole table shows for it.**<br>For the same transaction, if the ids of the table rise, which index-covers says that they do; ids belong to the engine, and SQL has no name for them. | proved-design | Theorems: [get_is](../engine/lemma_core/specs/Lemmas/Getting.antt#L98), [get_none](../engine/lemma_core/specs/Lemmas/Getting.antt#L94)<br>Tests: [host](results/host.json), [faults](results/faults.json), [agree](results/agree.json) |
 
 ## Log
@@ -162,6 +163,7 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | **There is no pg_catalog and no information_schema, so tools that read them don't work.**<br>That includes \d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **There is no numeric, so 0.1 is refused until it is written as 0.1::float8.**<br>The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **CREATE TABLE and DROP TABLE are undone with the transaction that did them.**<br>For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are. | tested | Tests: [definitions.sql](../tests/sql/definitions.sql) |
+| **A transaction that writes more than 64 MB, a text of more than that, or a query that makes more than ten million rows at once is refused, and leaves nothing behind.**<br>With PostgreSQL's code for an exceeded limit, and words of our own; how much memory a statement takes below these limits isn't bounded. | tested | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs), [sql.rs](../crates/lemmadb/tests/sql.rs) |
 
 ## Storage
 
@@ -175,6 +177,8 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | **The operating system and the disk keep what they were told to flush.**<br>LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits, and nobody has tested this by cutting the power. | trusted |  |
 | **A database can't be larger than memory.**<br>All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more. | missing |  |
 | **There is no replication, no tool for backups and no way back to an earlier moment.**<br>A database is one folder on one machine, and what happens to that disk happens to it. | missing |  |
+| **A program that was killed had kept every commit that it acknowledged, and each of them whole.**<br>Killed at random moments, alone and with four sessions that move money at once, and then opened again; the operating system keeps what a killed program wrote, so this says nothing about a power cut. | tested | Tests: crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
+| **Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.**<br>For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, and once more while the start after that cleans up; the log was in memory. | tested | Tests: crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 
 ## Protocol
 
@@ -198,13 +202,14 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 ## Check it all
 
 ```sh
-python3 proofs/record.py && python3 proofs/table.py
+engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py
 ```
 
-`record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The
-recorded checks took 17 minutes in total. They need Rust, Python, the
-programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.
-`record.py --list` says what there is, and `record.py CHECK` runs one.
+The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
+`rattle`, and `table.py` writes this page from the results. These checks took 17 minutes in total.
+They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
+`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
+less time, and writes nothing here.
 
 `table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a
 source has changed since it was checked, or if this page says something else than the results.

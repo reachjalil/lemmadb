@@ -183,11 +183,13 @@ def page(said, lines, results):
         text += area(name, [it for it in claims if it["area"] == name], lines, results)
     return "\n".join([
         *text, "", "## Known gaps", "", *(f"- {gap}" for gap in said["gaps"]),
-        "", "## Check it all", "", "```sh", "python3 proofs/record.py && python3 proofs/table.py", "```", "",
-        "`record.py` runs every check above but `rattle`, and `table.py` writes this page from the results. The",
-        f"recorded checks took {minutes:.0f} minutes in total. They need Rust, Python, the",
-        "programs of PostgreSQL 18 in `PG_BIN`, Rattle's proof checker in `ANTT` and Rattle's source in `RATTLE`.",
-        "`record.py --list` says what there is, and `record.py CHECK` runs one.", "",
+        "", "## Check it all", "", "```sh",
+        "engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py", "```", "",
+        "The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but",
+        f"`rattle`, and `table.py` writes this page from the results. These checks took {minutes:.0f} minutes in total.",
+        "They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.",
+        "`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in",
+        "less time, and writes nothing here.", "",
         "`table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a",
         "source has changed since it was checked, or if this page says something else than the results.", "",
         "[statements.json](statements.json) has the exact statement of every theorem that is named here.", ""])

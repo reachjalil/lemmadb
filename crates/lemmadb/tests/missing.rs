@@ -1,4 +1,5 @@
-//! What proofs/claims.json lists as missing is refused by its name, and never done nearly right.
+//! What proofs/claims.json lists as missing is refused by its name, and never done nearly right. What is too
+//! large is refused as well.
 //!
 //! Once something here works, this test fails, and the claim has to change with it.
 
@@ -56,5 +57,29 @@ fn what_is_missing_is_refused_by_its_name() {
         assert_eq!(error.code, "0A000", "{sql}: {error}");
         assert!(error.message.ends_with(" is not supported by LemmaDB yet"), "{sql}: {error}");
         assert!(error.at.is_some(), "{sql}: {error} doesn't say where");
+    }
+}
+
+/// A commit is one record of the log, which holds 64 MiB. Here three rows of 24 MiB are too much for one.
+#[test]
+fn a_transaction_that_is_too_large_leaves_nothing() {
+    let mut me = Database::memory().connect();
+    let text = "x".repeat(6 << 20);
+    me.run(&format!("CREATE TABLE t (s text); INSERT INTO t VALUES ('{text}')")).unwrap();
+    me.run("UPDATE t SET s = s || s || s || s").unwrap();
+    let error = me.run("BEGIN; INSERT INTO t SELECT s FROM t; INSERT INTO t SELECT s FROM t; COMMIT").err().unwrap();
+    assert_eq!((error.code, error.message.as_str()), ("54000", "a transaction can't write more than 64 MB in LemmaDB"));
+    // Nothing of it is there, and the session goes on.
+    let answers =
+        me.run("SELECT s FROM t WHERE length(s) = 25165824; SELECT s FROM t; INSERT INTO t VALUES ('')").unwrap();
+    assert_eq!(Vec::from_iter(answers.iter().map(|done| done.tag.as_str())), ["SELECT 1", "SELECT 1", "INSERT 0 1"]);
+}
+
+#[test]
+fn a_query_that_makes_too_many_rows_is_refused() {
+    let mut me = Database::memory().connect();
+    for from in ["generate_series(1, 10000001)", "generate_series(1, 4000) AS a, generate_series(1, 4000) AS b"] {
+        let error = me.run(&format!("SELECT count(*) FROM {from}")).err().unwrap();
+        assert_eq!(error.code, "54000", "{from}: {error}");
     }
 }

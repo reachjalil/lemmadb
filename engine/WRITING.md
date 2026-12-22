@@ -1,10 +1,11 @@
 # Writing a crate of the engine
 
-Read these first, in a checkout of the pinned [Rattle](https://github.com/anthropics/rattle)
-repository: `skills/rattle/SKILL.md`, `skills/rattle/references/{errors,large,lemmas}.md` and
-`skills/antt/SKILL.md`. For a full crate that is small, look at `lemma_mvcc` here, or at
-`rattle/tests/programs/set/{tree,app}` there. Before you call a library function, see that it
-exists and read its contract, in `rattle/library/{core,alloc,std}/src`.
+Read these first, in the pinned [Rattle](https://github.com/anthropics/rattle) repository, which
+`engine/tools/setup-checker.sh` puts into `.local/rattle-src`: `skills/rattle/SKILL.md`,
+`skills/rattle/references/{errors,large,lemmas}.md` and `skills/antt/SKILL.md`. For a full crate
+that is small, look at `lemma_mvcc` here, or at `rattle/tests/programs/set/{tree,app}` there. Before
+you call a library function, see that it exists and read its contract, in
+`rattle/library/{core,alloc,std}/src`.
 
 [DESIGN.md](DESIGN.md) has the rules for every crate. This is how to follow them.
 
@@ -95,11 +96,10 @@ asks the compiler for that. Every one must also fail a test in `host.rs`, which
 
 ## Checking
 
-The scripts look for the proof checker at `.local/bin/checker` and for Rattle's source at
-`.local/rattle-src`, at the top of this repository. `ANTT` and `RATTLE` name others. On Linux,
-build the checker with `cargo build --release -p antt` in Rattle's `antt/` folder. On a Mac, apply
-`engine/tools/antt-mac.patch` to the checkout first: it changes how the checker names its cache,
-since a Mac has no `/proc`, and no rule of the logic.
+`engine/tools/setup-checker.sh` builds the proof checker, once. The scripts look for it at
+`.local/bin/checker` and for Rattle's source at `.local/rattle-src`, at the top of this repository,
+and `ANTT` and `RATTLE` name others. On a Mac the script applies `engine/tools/antt-mac.patch` first:
+it changes how the checker names its cache, since a Mac has no `/proc`, and no rule of the logic.
 
 | After a change of | Run |
 |---|---|

@@ -55,6 +55,8 @@ row) value`, so `eval` has to change too, and its old shortcut is the bug to pla
 The theorem says in `specs/Lemmas/Truth.antt` what the operator is for:
 
 ```antt
+from Rattle.lemma_row.specs.Lemmas.Order use compare_equal
+
 pub same-exact : (a b : Value) → compared 6 a b ≡ 1 → a ≡ b
 same-exact a b is = (compare_equal a b).0 grind
 ```

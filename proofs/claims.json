@@ -309,8 +309,8 @@
       "id": "plan-reads",
       "area": "queries",
       "label": "proved-design",
-      "says": "With a few indexes, no query reads much more than the whole table, and one that stops early reads only a small share of a large one.",
-      "means": "Counted in index entries and stored rows. With n rows, also those that VACUUM hasn't removed yet, and i indexes, stopping early reads at most 4/3 (i + 2) (n/128 + 64) of them, and any query at most n, twice that, and 2i (n/32 + 64) more; finding a place in an index by halving isn't counted, and a count of reads is no time.",
+      "says": "On a large table with a few indexes, no query reads much more than the whole table, and one that stops early reads only a small share of it.",
+      "means": "Counted in index entries and stored rows, a row once however many versions it has, and without the halving that finds a place in an index. With n rows, also those that VACUUM hasn't removed yet, and i indexes, stopping early reads at most 4/3 (i + 2) (n/128 + 64) of them, and any query at most n, twice that, and 2i (n/32 + 64) more; a count of reads is no time.",
       "theorems": [
         {"name": "early_reads", "file": "engine/lemma_core/specs/Lemmas/Reading.antt"},
         {"name": "query_reads", "file": "engine/lemma_core/specs/Lemmas/Reading.antt"}
@@ -700,6 +700,33 @@
       "means": "For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/wire/tests.rs", "crates/lemmadb/tests/wire.rs"]
+    },
+    {
+      "id": "storage-killed",
+      "area": "storage",
+      "label": "tested",
+      "says": "A program that was killed had kept every commit that it acknowledged, and each of them whole.",
+      "means": "Killed at random moments, alone and with four sessions that move money at once, and then opened again; the operating system keeps what a killed program wrote, so this says nothing about a power cut.",
+      "theorems": [],
+      "tests": ["crashes", "crates/lemmadb/tests/crash.rs"]
+    },
+    {
+      "id": "storage-statements",
+      "area": "storage",
+      "label": "tested",
+      "says": "Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.",
+      "means": "For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, and once more while the start after that cleans up; the log was in memory.",
+      "theorems": [],
+      "tests": ["crashes", "crates/lemmadb/tests/crash.rs"]
+    },
+    {
+      "id": "sql-limits",
+      "area": "sql",
+      "label": "tested",
+      "says": "A transaction that writes more than 64 MB, a text of more than that, or a query that makes more than ten million rows at once is refused, and leaves nothing behind.",
+      "means": "With PostgreSQL's code for an exceeded limit, and words of our own; how much memory a statement takes below these limits isn't bounded.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs", "crates/lemmadb/tests/sql.rs"]
     }
   ],
   "gaps": [
