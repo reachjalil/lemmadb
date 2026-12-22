@@ -5,5 +5,6 @@
   "paper": "A small database core with a machine-checked design. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.",
   "what-could-it-save": "Four things a small database with proofs could save. What we have measured, what we only hope for, and where it wouldn’t help.",
   "who-decides": "The agent writes it, and something else decides. How we build a database with coding agents, and four times that we were wrong.",
-  "docs": "Documentation. Start: Install, Ten minutes with LemmaDB. Use it: Supported SQL, Connect, Use it as a library. Understand it: Architecture, What survives a crash, Check the proofs yourself. Change it: Extend it with an agent, Contributing."
+  "docs": "Documentation. Start: Install, Ten minutes with LemmaDB. Use it: Supported SQL, Connect, Use it as a library. Understand it: Architecture, What survives a crash, Check the proofs yourself. Change it: Extend it with an agent, Contributing.",
+  "what-can-a-database-skip": "What Anthropic’s new language lets a database skip. We’re building a database in Rattle. The proofs turned out to be a way to do less work."
 }
