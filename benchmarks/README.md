@@ -95,7 +95,8 @@ money came or went, there is no result.
   them. PostgreSQL shows a commit to others only once it is there. So with 16 clients both updates of a transfer
   can wait for a flush, and then its `COMMIT` waits for another.
 - **Its log grows with each commit**, and the file system has to write down the new length too. PostgreSQL writes
-  into files that it made beforehand.
+  into files that it made beforehand, and SQLite goes back to the beginning of its log once all of it is in the
+  database's file.
 
 ## What isn't compared
 

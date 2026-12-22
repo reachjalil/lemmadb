@@ -127,7 +127,8 @@ const percent = (share: number) => `${digits(share * 100)} percent`;
 
 const isRead = (one: (typeof pairs)[number]) => one.kind === 'read' || one.kind === 'first-ten';
 const manyReads = slower.filter((one) => isRead(one) && one.mine.clients > 1);
-const oneCommits = slower.filter((one) => !isRead(one) && one.mine.clients === 1 && one.other.database === 'PostgreSQL');
+const oneCommits = slower.filter((one) => !isRead(one) && one.mine.clients === 1);
+const manyCommits = slower.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'PostgreSQL');
 const which = (one: (typeof pairs)[number]) => `${one.name.toLowerCase()} with ${one.clients}`;
 /** Beside whom LemmaDB needs over a tenth more, and how many times as much */
 const more = (of: [System, number][], word: string) => {
@@ -138,16 +139,20 @@ const moreOnce = (value: (one: Once) => number, word: string) =>
   sides.flatMap((side) => more(it.once.filter((one) => one.through === side).map((one): [System, number] => [one.database, value(one)]), word));
 const opens = moreOnce((one) => median(one.open_seconds), 'long');
 const fills = moreOnce((one) => one.memory_filled_bytes, 'much');
-const tails = pairs
-  .filter((one) => !slower.includes(one) && one.mine.p99_us > near * one.other.p99_us)
-  .map((one) => `${which(one)} (${times(one.mine.p99_us / one.other.p99_us)} as long as ${one.other.database})`);
+// It did as much in a second or more, and yet a single piece of work took longer.
+const longer = pairs.filter(({ mine, other }) => mine.median_us > near * other.median_us || mine.p99_us > near * other.p99_us)
+  .filter((one) => !slower.includes(one));
+const inTurn = longer.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'SQLite');
+const took = ({ mine, other }: (typeof pairs)[number]) =>
+  `the median ${times(mine.median_us / other.median_us)} and p99 ${times(mine.p99_us / other.p99_us)} as long as ${other.database}`;
 const unexplained = [
-  ...slower.filter((one) => !manyReads.includes(one) && !oneCommits.includes(one)).map((one) => `${which(one)} (${times(ratio(one))} the speed of ${one.other.database})`),
+  ...slower.filter((one) => ![manyReads, oneCommits, manyCommits].some((of) => of.includes(one))).map((one) => `${which(one)} (${times(ratio(one))} the speed of ${one.other.database})`),
+  ...longer.filter((one) => !inTurn.includes(one)).map((one) => `${which(one)} (${took(one)})`),
   ...moreOnce((one) => median(one.new_seconds), 'long').map((it) => `the start with nothing (${it})`),
   ...moreOnce((one) => one.memory_new_bytes, 'much').map((it) => `the memory when new (${it})`),
   ...[it.sizes.server_bytes, it.sizes.library_bytes].flatMap((of) => more(systems(of), 'large')).map((it) => `the size of the program (${it})`),
 ];
-const loses = [manyReads, oneCommits, opens, fills, tails, unexplained].some((it) => it.length > 0);
+const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexplained].some((it) => it.length > 0);
 ---
 <Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
   <div class="wrap">
@@ -197,8 +202,25 @@ const loses = [manyReads, oneCommits, opens, fills, tails, unexplained].some((it
             )}
             {oneCommits.length > 0 && (
               <li>
-                <b>One client that commits, beside PostgreSQL.</b> LemmaDB’s log grows with each commit, and the file system has to store the new
-                length too. PostgreSQL writes into files that it made beforehand.
+                <b>One client that commits.</b> LemmaDB’s log grows with each commit, and the file system has to store the new
+                length too. PostgreSQL writes into files that it made beforehand, and SQLite soon writes over the beginning of its
+                old log.
+              </li>
+            )}
+            {manyCommits.length > 0 && (
+              <li>
+                <b>Several clients that commit, beside PostgreSQL.</b> A flush of LemmaDB’s has the new length to store, and a
+                statement waits for the commits of others that are still on their way to the disk, since it may have seen them. So
+                each update of a transfer can wait for a flush, and then its <code>COMMIT</code> waits for another. PostgreSQL
+                shows a commit to others only once it is on the disk.
+              </li>
+            )}
+            {inTurn.length > 0 && (
+              <li>
+                <b>One commit among many, beside SQLite.</b> LemmaDB did as many in a second or more, but a single one took
+                longer: {inTurn.map((one) => `${which(one)} (${took(one)})`).join(', ')}. In LemmaDB all clients wait for
+                flushes that they share. In SQLite one client commits many times in a row while the others pause, so few of its
+                commits have a pause in them, and those take long.
               </li>
             )}
             {opens.length > 0 && (
@@ -214,12 +236,6 @@ const loses = [manyReads, oneCommits, opens, fills, tails, unexplained].some((it
                 index there, so a database can’t be larger than memory. The others read the pages that they need and keep some.
               </li>
             )}
-            {tails.length > 0 && (
-              <li>
-                <b>The slowest of 100.</b> It did as much in a second or more, but its p99 was longer, for a reason that we
-                don’t know: {tails.join(', ')}.
-              </li>
-            )}
             {unexplained.length > 0 && <li><b>And without a reason that we know:</b> {unexplained.join(', ')}.</li>}
           </ul>
         </>
@@ -232,7 +248,7 @@ const loses = [manyReads, oneCommits, opens, fills, tails, unexplained].some((it
         A commit that has to survive a power cut waits until the disk says that it is stored. That wait is called a flush. One
         client that commits one row after the other waits for a flush each time, whatever the database. The first row shows
         this disk with no database at all: 100 bytes are added to a file, and flushed. A database that writes into a file which
-        has its full length already, as PostgreSQL does, can be faster than that.
+        has its full length already, as PostgreSQL does and SQLite mostly does, can be faster than that.
       </p>
       <p>
         A median says that half of the commits took no longer. p95 and p99 are the same for 95 and 99 of 100, and there the
