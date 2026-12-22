@@ -6,9 +6,16 @@ query operators, and the database that they make together. It is written in
 checker reads. LemmaDB is a research preview, and so is Rattle.
 
 [What is known about LemmaDB, and how](../proofs/README.md) is the one list of what was proved,
-what was tested and what is missing. Two things to know first: the theorems are about the
-definitions that the contracts name, and the Rattle compiler has accepted the code against those
-contracts. Any change to the code or its proofs needs that run again.
+what was tested and what is missing. In short:
+
+- The theorems are about the definitions that the contracts name. The Rattle compiler has accepted
+  the code against those contracts, and any change to the code or its proofs needs that run again.
+- The engine is a library. Rattle's authors advise to rely on contracts only from a program that is
+  verified as a whole, and none has this engine in it yet.
+- What people run is the same source without its contracts, built by `rustc`. That one is tested.
+
+The engine began in a private project of the same makers and was taken out of it on 22 December 2026.
+Its earlier history isn't public, so what stands here has to be judged by what can be checked here.
 
 ## Where things are
 
@@ -111,7 +118,7 @@ an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 3. **The code against its contracts, by example.** `engine/tools/agree.py` makes random calls and
    has AnTT compute the same calls from the contracts. A contract that says something else than
    the code shows up here, unless the case is a rare one.
-4. **The code against its contracts, always.** That takes the Rattle compiler, on x86-64 Linux
+4. **The code against its contracts, for every input.** That takes the Rattle compiler, on x86-64 Linux
    with AVX2. `engine/tools/verify.py` compiles each crate, tries its proofs, lists every goal that
    stays open, and plants the bugs again. Only this makes a claim proved-code, and
    `python3 proofs/record.py rattle` keeps what it said in `proofs/results/rattle.json`.
