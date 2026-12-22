@@ -548,7 +548,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form only, and text sorts by its bytes.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form or as epoch or infinity, and in no other, and text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
@@ -683,7 +683,7 @@
       "area": "sql",
       "label": "missing",
       "says": "There is no numeric, so SELECT 0.1 is refused until it says 0.1::float8.",
-      "means": "Beside a double precision, or for a column of that type, 0.1 is read as one. An average of integers is refused too, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
+      "means": "Beside a double precision, or for a column of that type, 0.1 is read as one. An average of integers is refused too, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name, except in a few rare ways to write it.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -745,7 +745,7 @@
       "id": "sql-limits",
       "area": "sql",
       "label": "tested",
-      "says": "A transaction that writes more than 64 MiB, a text of more than that, a query that makes more than ten million rows at once, or a join that would look at more than a billion pairs is refused, and leaves nothing behind.",
+      "says": "A transaction that writes more than 64 MiB, an expression that makes a longer text than that, a join or a generate_series that gives more than ten million rows, or a join that would look at more than a billion pairs is refused, and leaves nothing behind.",
       "means": "With PostgreSQL's code for an exceeded limit, and words of our own; a statement below these limits can still take much memory, and keep the other sessions waiting for as long as it runs.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs", "crates/lemmadb/tests/sql.rs"]
