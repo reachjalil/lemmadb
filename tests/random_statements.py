@@ -61,6 +61,7 @@ class Writer:
     def __init__(self, rng):
         self.rng = rng
         self.tables = []
+        self.indexes = 0
         self.scope = []  # Columns that an expression may name, with their types
         self.params = None
 
@@ -101,23 +102,34 @@ class Writer:
         if depth == 0 or self.some(0.35):
             return self.atom(kind)
         some = lambda: self.safe(kind, depth - 1)
+        other = rng.choice(list(VALUES))
+        any_kind = lambda: self.safe(other, depth - 1)
         ways = [
             lambda: f"coalesce({some()}, {some()})",
             lambda: f"CASE WHEN {self.condition(depth - 1)} THEN {some()} ELSE {some()} END",
             lambda: f"CASE WHEN {self.condition(depth - 1)} THEN {some()} END",
+            lambda: f"CASE {any_kind()} WHEN {any_kind()} THEN {some()} ELSE {some()} END",
             lambda: f"nullif({some()}, {some()})",
             lambda: f"{rng.choice(['greatest', 'least'])}({some()}, {some()})",
         ]
-        other = rng.choice(list(VALUES))
         more = {
             "boolean": [lambda: f"({self.condition(depth)})"],
-            "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)",
-                        lambda: f"length({self.safe('text', depth - 1)})"],
+            "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
+                        lambda: f"length({self.safe('text', depth - 1)})",
+                        lambda: f"octet_length({self.safe(rng.choice(['text', 'bytea']), depth - 1)})",
+                        lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
             "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
-                                 lambda: f"{self.safe('integer', depth - 1)}::double precision"],
+                                 lambda: f"{self.safe('integer', depth - 1)}::double precision",
+                                 lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs'])}({some()})",
+                                 lambda: f"sqrt(abs({some()}))"],
             "text": [lambda: f"({some()} || {some()})", lambda: f"{rng.choice(['upper', 'lower'])}({some()})",
-                     lambda: f"{self.safe(other, depth - 1)}::text", lambda: f"({some()} || {self.atom('integer')})"],
+                     lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
+                     lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
+                     lambda: f"{rng.choice(['left', 'right'])}({some()}, {rng.randint(-2, 3)})",
+                     lambda: f"substr({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
+                     lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",
+                     lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp"],
@@ -232,13 +244,39 @@ class Writer:
                                 f"NOT {name} IN ({self.literal(kind, 0)}, {self.literal(kind, 0)})"])
 
     def create_index(self):
-        table = self.rng.choice(self.tables)
+        return self.create_index_on(self.rng.choice(self.tables), unique=self.some(0.25))
+
+    def create_index_on(self, table, unique):
         names = [name for name, _ in table.columns]
         key = self.rng.sample(names, self.rng.randint(1, min(2, len(names))))
-        unique = self.some(0.25)
         # If this fails the key isn't there. Then the statements are only more careful than they need to be.
         (table.keys if unique else table.indexes).append(key)
-        return Step(f"CREATE {'UNIQUE ' if unique else ''}INDEX ON {table.name} ({', '.join(key)})", loose=True)
+        self.indexes += 1
+        name = f"i{self.indexes} " if self.some(0.7) else ""
+        return Step(f"CREATE {'UNIQUE ' if unique else ''}INDEX {name}ON {table.name} ({', '.join(key)})", loose=True)
+
+    def drop_index(self):
+        return Step(f"DROP INDEX IF EXISTS i{self.rng.randint(1, max(self.indexes, 1))}")
+
+    def redefine(self):
+        """A transaction that puts another table in the place of one. Nothing in it can fail, so what is there
+        afterwards is known."""
+        rng = self.rng
+        place = rng.randrange(len(self.tables))
+        old = self.tables[place]
+        new = Table(old.name)
+        new.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(1, 3)]]
+        columns = ", ".join(f"{name} {kind}" for name, kind in new.columns)
+        steps = [Step("BEGIN"), Step(f"DROP TABLE {old.name}"), Step(f"CREATE TABLE {old.name} ({columns})")]
+        self.tables[place] = new
+        steps += [self.insert(new) for _ in range(rng.randint(0, 3))]
+        if self.some(0.3):
+            steps.append(self.create_index_on(new, unique=False))
+        steps.append(self.everything(new))
+        end = rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
+        if end.sql != "COMMIT":
+            self.tables[place] = old
+        return steps + [end, self.everything(self.tables[place])]
 
     # ---- Statements
 
@@ -331,6 +369,10 @@ class Writer:
             value = self.risky()
         else:
             value = "DEFAULT" if self.some(0.1) and name not in table.counted else self.safe(kind, 1)
+        free = [c for c in table.columns if c[0] != name and not any(c[0] in key for key in table.keys)]
+        if free and self.some(0.3):  # Both see the old row.
+            other, kind = rng.choice(free)
+            value += f", {other} = {self.safe(kind, 1)}"
         step = Step(f"UPDATE {table.name} SET {name} = {value}{where}{self.returning()}", loose=not table.in_order)
         table.in_order = False
         return step
@@ -393,6 +435,8 @@ class Writer:
         ways = ["count(*)", f"count({name})", f"count(DISTINCT {name})"]
         if kind not in ("boolean", "uuid"):
             ways += [f"min({name})", f"max({name})"]
+        if kind == "boolean":
+            ways += [f"bool_and({name})", f"bool_or({name})"]
         if kind in ("smallint", "integer", "double precision"):
             ways += [f"sum({name})", f"sum({name})", f"sum(DISTINCT {name})"]
         if kind == "double precision":
@@ -490,8 +534,10 @@ class Writer:
                 level = self.rng.choice(["", "", " ISOLATION LEVEL REPEATABLE READ"])
                 steps.append(Step(self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open else f"BEGIN{level}"))
                 is_open = not is_open
-            elif choice < 0.12 and not is_open:
+            elif choice < 0.11 and not is_open:
                 steps.append(self.create_index())
+            elif choice < 0.12 and not is_open:
+                steps += self.redefine() if self.some(0.6) else [self.drop_index()]
             elif choice < 0.14 and not is_open:
                 steps.append(Step("VACUUM"))
                 for table in self.tables:
