@@ -3,6 +3,11 @@
 #
 #   tools/lemmas.sh [CRATE...]        all crates by default
 #   tools/lemmas.sh --goals CRATE     allow named holes and print their goals
+#   tools/lemmas.sh --report FILE     check everything once more from nothing, and write the
+#                                     checker's own report. This is the result to quote
+#
+# The checker keeps what it accepted in a cache and takes it on trust the next time, which is
+# quick while you work. --report gives it an empty cache and one session for all crates.
 #
 # ANTT is the checker and RATTLE a checkout of the pinned Rattle repository.
 # This proves facts about the definitions. It says nothing about the code.
@@ -11,8 +16,9 @@ engine=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$engine/.." && pwd)
 antt=${ANTT:-$root/.local/bin/checker}
 rattle=${RATTLE:-$root/.local/rattle-src}
-holes=()
+holes=(); report=
 if [[ ${1:-} == --goals ]]; then holes=(--allow-holes); shift; fi
+if [[ ${1:-} == --report ]]; then report=${2:?--report needs a file}; shift 2; fi
 crates=("$@")
 if [[ ${#crates[@]} == 0 ]]; then
   for d in "$engine"/*/specs/Lib.antt; do crates+=("$(basename "$(dirname "$(dirname "$d")")")"); done
@@ -46,6 +52,11 @@ for d in "$engine"/*/; do
     mkdir -p "$work/src/$name/specs/$(dirname "$f")"; cp "$d/specs/$f" "$work/src/$name/specs/$f"
   done
 done
+if [[ -n $report ]]; then
+  mkdir "$work/cache"
+  ANTT_CACHE_DIR=$work/cache "$antt" report "$work/src" > "$report"
+  exit
+fi
 status=0
 for c in "${crates[@]}"; do
   files=("$work/src/$c/specs.antt")
