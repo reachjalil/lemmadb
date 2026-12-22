@@ -221,6 +221,10 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_inserted: bool) -> Result
             },
         }
     }
+    // PostgreSQL's limit. The protocol has no room for many more.
+    if all.len() > 1664 {
+        return Err(Error::new("54011", "target lists can have at most 1664 entries"));
+    }
     Ok(all)
 }
 

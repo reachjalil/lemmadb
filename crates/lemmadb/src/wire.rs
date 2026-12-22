@@ -25,6 +25,7 @@ const CLIENTS: usize = 100;
 const KEPT: usize = 1000;
 /// The largest message. One commit can't write more than this either.
 const LARGEST: usize = 64 << 20;
+const LARGEST_ROW: usize = 1 << 30;
 /// The largest first message, as in PostgreSQL
 const LARGEST_FIRST: usize = 10_000;
 /// How long a client may take until it has said who it is
@@ -296,11 +297,12 @@ impl Client {
                 out.extend(bytes.unwrap_or_default());
             }
         });
-        // PostgreSQL's limit, which also keeps every length within the protocol's 32 bits
-        if self.out.len() - start > 1 << 30 {
+        // PostgreSQL's limit, which also keeps every length within the protocol's 32 bits. The statement may have
+        // committed by now, so the connection ends, and no error says that nothing was done.
+        if self.out.len() - start > LARGEST_ROW {
             self.out.truncate(start);
             let text = "string buffer exceeds maximum allowed length (1073741823 bytes)";
-            return Err(Error::new("54000", text).into());
+            return Err(Stop::Fatal(Error::new("54000", text)));
         }
         if self.out.len() >= ENOUGH {
             self.flush()?;
@@ -478,7 +480,7 @@ impl<'a> Session<'a> {
         let text = body.string()?;
         body.end()?;
         self.statements.remove("");
-        // The session may hold the engine while it hands out an answer, so nothing is sent before it is done.
+        // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
         if answers.is_empty() && done.is_ok() {
@@ -493,7 +495,7 @@ impl<'a> Session<'a> {
     fn answer(&mut self, answer: &Answer) -> Result<(), Stop> {
         put_notices(&mut self.client.out, &answer.notices);
         if let Some(columns) = &answer.columns {
-            put_columns(&mut self.client.out, columns, &[])?;
+            put_columns(&mut self.client.out, columns, &[]);
             for row in &answer.rows {
                 self.client.row(columns, &[], row)?;
             }
@@ -577,7 +579,7 @@ impl<'a> Session<'a> {
             });
         }
         match statement.columns() {
-            Some(columns) => put_columns(out, columns, formats)?,
+            Some(columns) => put_columns(out, columns, formats),
             None => message(out, b'n', |_| {}),
         }
         Ok(())
@@ -806,10 +808,7 @@ fn put_tag(out: &mut Vec<u8>, tag: &str) {
 }
 
 /// Says what the columns of the rows after it are.
-fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) -> Result<(), Error> {
-    if columns.len() > 1664 {
-        return Err(Error::new("54011", "target lists can have at most 1664 entries"));
-    }
+fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
     message(out, b'T', |out| {
         put_int16(out, columns.len());
         for (i, column) in columns.iter().enumerate() {
@@ -824,7 +823,6 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) -> Resul
             put_int16(out, is_binary(formats, i).into());
         }
     });
-    Ok(())
 }
 
 fn put_notices(out: &mut Vec<u8>, notices: &[Error]) {

@@ -659,6 +659,11 @@ fn lemmadb_survives_huge_statements() {
     assert_eq!(client.query(&format!("SELECT '{long}'"))[1].len(), 2 + long.len());
     let wide = format!("SELECT {}1", "1, ".repeat(1664));
     assert_eq!(client.query(&wide), ["E ERROR 54011 target lists can have at most 1664 entries", "Z I"]);
+    // The change isn't made either.
+    client.query("CREATE TABLE narrow (id int)");
+    let answers = client.query(&format!("INSERT INTO narrow VALUES (1) RETURNING {}id", "id, ".repeat(1664)));
+    assert_eq!(answers, ["E ERROR 54011 target lists can have at most 1664 entries", "Z I"]);
+    assert_eq!(client.query("SELECT count(*) FROM narrow")[1], "D 0");
     // The protocol can't send more parameters than this, and here none comes at all.
     let answers = client.ask(&[parse("", "SELECT $65535::int", &[]), bind("", "", &[], &[], &[]), sync()]);
     assert!(answers[answers.len() - 2].starts_with("E ERROR"), "{answers:?}");
