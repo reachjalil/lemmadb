@@ -35,12 +35,16 @@ const spread = (one: Speed) => {
     median: one.median_us, p95: one.p95_us, p99: one.p99_us,
   };
 };
-const flushes = [...it.flush_us].sort((a, b) => a - b);
-const share = (part: number) => flushes[Math.min(Math.ceil(part * flushes.length), flushes.length) - 1];
-const disk = {
-  name: 'The disk alone', how: `${flushes.length} flushes`, look: 'disk',
-  took: flushes.map((us): [number, number, number] => [us * 0.99, us * 1.01, 1]), median: share(0.5), p95: share(0.95), p99: share(0.99),
+const flushes = (times: number[], how: string) => {
+  const all = [...times].sort((a, b) => a - b);
+  const share = (part: number) => all[Math.min(Math.ceil(part * all.length), all.length) - 1];
+  return {
+    name: 'The disk alone', how, look: 'disk',
+    took: all.map((us): [number, number, number] => [us * 0.99, us * 1.01, 1]), median: share(0.5), p95: share(0.95), p99: share(0.99),
+  };
 };
+const within = it.flush_within_us;
+const disk = within ? [flushes(it.flush_us, 'a file that grows'), flushes(within, 'inside a file')] : [flushes(it.flush_us, `${it.flush_us.length} flushes`)];
 const alone = (kind: string) =>
   sides.flatMap((side) => it.speed.filter((one) => one.work === kind && one.clients === 1 && one.through === side)).map(spread);
 const speeds = (kind: string) => ({
@@ -171,7 +175,9 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
         <>
           <h3 id="loses">Where LemmaDB loses, and why</h3>
           <p>
-            The reasons follow from how each database is made. Nobody has measured how much each of them matters.
+            The reasons follow from how each database is made. {within
+              ? <><a href="#commits">Figure 2</a> shows what a log that grows costs on this disk. Nobody has measured how much the other reasons matter.</>
+              : 'Nobody has measured how much each of them matters.'}
           </p>
           <ul>
             {manyReads.length > 0 && (
@@ -226,9 +232,10 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       <h2 id="commits">Durable commits</h2>
       <p>
         A commit that has to survive a power cut waits until the disk says that it is stored. That wait is called a flush. One
-        client that commits one row after the other waits for a flush each time, whatever the database. The first row shows
-        this disk with no database at all: 100 bytes are added to a file, and flushed. A database that writes into a file which
-        has its full length already, as PostgreSQL does and SQLite mostly does, can be faster than that.
+        client that commits one row after the other waits for a flush each time, whatever the database.
+        {within
+          ? 'The first two rows show this disk with no database at all. In one, 100 bytes are added to a file and flushed, as LemmaDB does it. In the other, they are written inside a file that has its full length already, as PostgreSQL does it and SQLite mostly does.'
+          : 'The first row shows this disk with no database at all: 100 bytes are added to a file, and flushed. A database that writes into a file which has its full length already, as PostgreSQL does and SQLite mostly does, can be faster than that.'}
       </p>
       <p>
         A median says that half of the commits took no longer. p95 and p99 are the same for 95 and 99 of 100, and there the
@@ -236,7 +243,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       </p>
     </div>
     <div class="figure">
-      <Spread figure={2} title="How long one insert took, with its commit." rows={[disk, ...alone('insert')]}>
+      <Spread figure={2} title="How long one insert took, with its commit." rows={[...disk, ...alone('insert')]}>
         One client, on a logarithmic scale. Within a row, the higher it is at a time, the more commits took that long. Under it are a
         dot for the median and a line as far as p99, with a tick at p95.
       </Spread>

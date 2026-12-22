@@ -42,8 +42,10 @@ export interface Report {
   machine: { name: string; system: string; processor: string; cores: number; memory_bytes: number };
   versions: Record<string, string>;
   settings: Record<string, string | Record<string, string>>;
-  /** Microseconds for each of some flushes with no database at all */
+  /** Microseconds for each of some flushes with no database at all, at the end of a file that grows */
   flush_us: number[];
+  /** The same inside a file that keeps its length. The first results don't have it. */
+  flush_within_us?: number[];
   once: Once[];
   speed: Speed[];
   sizes: { server_bytes: Record<string, number>; library_bytes: Record<string, number>; code_lines: Record<string, number> };
