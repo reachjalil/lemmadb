@@ -130,10 +130,20 @@ export const byArea = areas
   .map(([id, name]) => ({ id, name, claims: claims.filter((it) => it.area === id) }))
   .filter((it) => it.claims.length);
 
+/** The commit that the site is built from. A link to a line names it, since on main the line soon is another one.
+ *  It is on GitHub for all that is live, which scripts/ship.sh sees to. */
+const built = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  } catch {
+    return 'main'; // A copy of the files without their history
+  }
+})();
+
 /** Where something is in the repository. Nowhere while that is private: an <a> without an href is plain text. */
 const github = (path: string) => (isOpen ? `${repository}/${path}` : undefined);
 export const commit = (id: string) => github(`tree/${id}`);
-export const web = (path: string, line?: number) => github(`blob/main/${path}${line ? `#L${line}` : ''}`);
+export const web = (path: string, line?: number) => github(line ? `blob/${built}/${path}#L${line}` : `blob/main/${path}`);
 
 /** Where a statement is. The line is looked up again, since the file can have moved on. */
 export function source({ file, line, statement }: Statement): { href?: string; line: number } {
