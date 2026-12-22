@@ -51,7 +51,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | formatting | Run `cargo fmt --all`. |
 | lints | Fix what it says. Don't silence it with `allow`. |
 | generated Rust | Make the change in `engine/`, then run `python3 engine/tools/generate.py`. |
-| documents | A document names something that is gone. Correct the document. |
+| documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
 | a planted bug survives | No test notices that mistake. Write the test, and keep the bug. |

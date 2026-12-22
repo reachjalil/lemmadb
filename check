@@ -60,6 +60,13 @@ run_tests() {
     awk '{ print } /^test result: ok/ { count += $4 } END { print count + 0 " tests passed" }'
 }
 
+# What the pages of the web site show is typed into the program, and has to come out.
+documentation() {
+  cargo build --quiet --package lemmadb &&
+    python3 site/scripts/check-docs.py "${CARGO_TARGET_DIR:-target}/debug/lemmadb" |
+    awk '{ print } / right$/ { count += $(NF - 1) } END { print count " things are as the web site shows them" }'
+}
+
 # proofs/README.md says of each result whether it is about the sources as they are. So an older one is no
 # failure here, only a remark. proofs/record.py renews them all, which takes twenty minutes.
 claims() {
@@ -77,6 +84,7 @@ quick() {
   step "links in Rust comments" env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
   step "generated Rust" python3 engine/tools/generate.py --check
   step "documents" python3 tests/documents.py
+  step "documentation" documentation
   step "counts in the README" python3 site/scripts/parts.py --check
   step "result validation" python3 -m unittest discover -s proofs
   step "claims" claims
