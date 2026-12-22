@@ -2,7 +2,7 @@
 # Builds lemmadb.com, puts it live, and reads every page back. Run it with: npm run ship
 #
 # Only what is on GitHub's main can go live. So it stops in the middle of a rebase, with a change that isn't
-# committed, or on another commit.
+# committed, or on another commit. It uses the newest wrangler 4, or the program that WRANGLER names.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +24,7 @@ npm run --silent build || stop "the build failed"
 if grep -rlE '(&lt;|<){7} |(&gt;|>){7} ' dist --include='*.html' --include='*.txt'; then
   stop "these pages have the marks of a merge in them"
 fi
-npx wrangler@4 deploy
+${WRANGLER:-npx --yes wrangler@4} deploy
 
 # For a minute or two some of Cloudflare's machines still answer with the old pages.
 same() {
