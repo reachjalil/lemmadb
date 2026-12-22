@@ -93,7 +93,7 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(turn.db())?;
     let is_left_over = compact::has_nameless(turn.db());
-    let compacted = catalog::reserved(turn.db(), catalog::SCHEMA, 0).unwrap_or(0);
+    let compacted = catalog::stored(turn.db(), catalog::SCHEMA, 0).unwrap_or(0);
     store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = compacted as usize;
     turn.finish()?;
     if is_left_over {

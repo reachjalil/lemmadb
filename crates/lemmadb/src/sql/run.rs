@@ -6,14 +6,14 @@
 
 use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{Binder, Context, DEFAULTS, Source};
-use super::catalog::{Index, Kept, SCHEMA, Table, next_value};
+use super::catalog::{Index, Kept, SCHEMA, Table, next_value, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, project, under};
 use super::types::Type;
 use crate::store::{Store, Turn};
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
-use lemmadb_core::lemma_row::{copy_row, copy_value};
+use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
@@ -443,6 +443,14 @@ impl<'a> Work<'a> {
     // ---- Work
 
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+        let answer = self.answer_to(ready);
+        // After an error too, since the numbers that it has used are gone.
+        let mut kept = self.kept();
+        write_counters(self.turn.db(), &mut kept)?;
+        answer
+    }
+
+    fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {
         match ready {
             Ready::Query(query) => {
                 let rows = self.query(query)?;
@@ -546,13 +554,16 @@ impl<'a> Work<'a> {
                 let decides = |index: &&Index| conflict.index.is_none_or(|number| number == index.number);
                 let mut indexes = table.indexes.iter().filter(decides);
                 if let Some((id, old)) = indexes.find_map(|it| holder(self.turn.db(), xid, table, it, &row, None)) {
+                    if self.is_busy(table, id, &old)? {
+                        continue;
+                    }
                     match self.insert_or_update(insert, conflict, &row, (id, old), touched)? {
                         Some(done) => return Ok(done),
                         None => continue,
                     }
                 }
             }
-            self.look(table, &row, None)?;
+            let taken = self.taken(table, &row, None);
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
                     self.transaction.written += 1;
@@ -563,8 +574,27 @@ impl<'a> Work<'a> {
                 Outcome::Duplicate if insert.conflict.is_some() && self.transaction.repeatable => {
                     return Err(failure(Outcome::Conflict));
                 }
-                other => self.wait_or_fail(other, table, &row, None)?,
+                other => self.wait_or_fail(other, table, &row, None, taken)?,
             }
+        }
+    }
+
+    /// Whether another transaction is changing the row that has the key, or was until this one has waited for it.
+    /// The engine only tells at a write. So a transaction that comes to nothing tries one.
+    fn is_busy(&mut self, table: &Table, id: u64, old: &Row) -> Result<bool, Error> {
+        let (xid, db) = (self.transaction.xid, self.turn.db());
+        let probe = db.begin(false);
+        let is_same = db.get(probe, table.number, id).is_some_and(|now| compare_rows(&now, old) == 1);
+        let tried = db.delete(probe, table.number, id);
+        db.abort(probe);
+        match tried {
+            // This transaction has to ask for itself, so that the engine knows who waits for whom.
+            Outcome::Blocked(holder) if holder != xid => {
+                let blocked = self.turn.db().delete(xid, table.number, id);
+                self.wait_or_fail(blocked, table, old, Some(id), None).map(|_| true)
+            }
+            Outcome::Done if self.transaction.repeatable && !is_same => Err(failure(Outcome::Conflict)),
+            _ => Ok(false),
         }
     }
 
@@ -595,7 +625,7 @@ impl<'a> Work<'a> {
         }
         let new = self.changed(table, set, &old, &both)?;
         insert.rules.check(&new)?;
-        self.look(table, &new, Some(id))?;
+        let taken = self.taken(table, &new, Some(id));
         match self.turn.db().update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
                 self.transaction.written += 1;
@@ -603,7 +633,7 @@ impl<'a> Work<'a> {
                 Ok(Some(Some(new)))
             }
             Outcome::Missing => Ok(None),
-            other => self.wait_or_fail(other, table, &new, Some(id)).map(|_| None),
+            other => self.wait_or_fail(other, table, &new, Some(id), taken).map(|_| None),
         }
     }
 
@@ -648,9 +678,10 @@ impl<'a> Work<'a> {
                 Some(set) => self.changed(table, set, &row, &row)?,
                 None => copy_row(&row),
             };
+            let mut taken = None;
             let outcome = if change.set.is_some() {
                 change.rules.check(&new)?;
-                self.look(table, &new, Some(id))?;
+                taken = self.taken(table, &new, Some(id));
                 self.turn.db().update(xid, number, id, copy_row(&new))
             } else {
                 self.turn.db().delete(xid, number, id)
@@ -661,40 +692,48 @@ impl<'a> Work<'a> {
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
-                other => self.wait_or_fail(other, table, &new, Some(id))?,
+                other => self.wait_or_fail(other, table, &new, Some(id), taken)?,
             }
         }
     }
 
-    /// Looks for the row's keys before the engine does, since it can't say which of several indexes has one.
-    fn look(&mut self, table: &Table, row: &Row, own: Option<u64>) -> Result<(), Error> {
-        if table.indexes.iter().filter(|index| index.unique).count() < 2 {
-            return Ok(());
+    /// The first unique index that has the row's key already. The engine can't say which of several it was that
+    /// refused a row, and afterwards the transaction and its rows are gone. So this is asked before each write.
+    fn taken<'t>(&mut self, table: &'t Table, row: &Row, own: Option<u64>) -> Option<&'t Index> {
+        let mut unique = table.indexes.iter().filter(|index| index.unique);
+        if unique.clone().count() < 2 {
+            return unique.next();
         }
-        let xid = self.transaction.xid;
-        let taken = |index: &&Index| holder(self.turn.db(), xid, table, index, row, own).is_some();
-        match table.indexes.iter().find(taken) {
-            Some(index) => Err(duplicate(table, index, row)),
-            None => Ok(()),
-        }
+        unique.find(|index| holder(self.turn.db(), self.transaction.xid, table, index, row, own).is_some())
     }
 
-    /// Waits for the transaction that is in the way of a write, or says why the write can't be.
-    fn wait_or_fail(&mut self, outcome: Outcome, table: &Table, row: &Row, own: Option<u64>) -> Result<(), Error> {
-        match outcome {
-            Outcome::Blocked(_) => self.wait(),
-            Outcome::Duplicate => {
-                // This transaction is over, and it might not have seen the row that has the key.
-                let db = self.turn.db();
-                let xid = db.begin(false);
-                let unique = || table.indexes.iter().filter(|index| index.unique);
-                let index = unique().find(|index| holder(db, xid, table, index, row, own).is_some());
-                db.abort(xid);
-                let index = index.or(unique().next()).ok_or_else(|| internal("a key of no index is taken"))?;
-                Err(duplicate(table, index, row))
-            }
-            other => Err(failure(other)),
+    /// Waits for the transaction that is in the way of a write, or says why the write can't be. That is about the
+    /// row with this id, or about a new one.
+    fn wait_or_fail(
+        &mut self,
+        outcome: Outcome,
+        table: &Table,
+        row: &Row,
+        id: Option<u64>,
+        taken: Option<&Index>,
+    ) -> Result<(), Error> {
+        if let Outcome::Blocked(_) = outcome {
+            return self.wait();
         }
+        // This transaction is over, and under REPEATABLE READ it hasn't seen what is in its way. A new one does.
+        let db = self.turn.db();
+        let xid = db.begin(false);
+        let has_key = |index: &&Index| holder(db, xid, table, index, row, None).is_some();
+        let index = taken.or_else(|| table.indexes.iter().find(has_key));
+        let is_gone = id.is_some_and(|id| db.get(xid, table.number, id).is_none());
+        db.abort(xid);
+        Err(match (outcome, index) {
+            (Outcome::Duplicate, Some(index)) => duplicate(table, index, row),
+            (Outcome::Conflict, _) if is_gone => {
+                Error::new("40001", "could not serialize access due to concurrent delete")
+            }
+            _ => failure(outcome),
+        })
     }
 }
 

@@ -27,8 +27,7 @@ const SCHEMA_SQL: &str = "CREATE TABLE lemma_schema (kind text NOT NULL, name te
 const BY_NAME: usize = 0;
 const BY_PARENT: usize = 1;
 
-/// The engine's table with the counters of identity columns: a table, a column, and the first value that
-/// was never reserved
+/// The engine's table with the counters of identity columns: a table, a column, and the next value
 pub const COUNTERS: usize = 1;
 
 /// PostgreSQL's limits
@@ -40,8 +39,10 @@ pub const MOST_KEYS: usize = 32;
 pub struct Kept {
     /// Tables by the rows of the catalog that define them, so that no text is read twice
     pub tables: HashMap<Vec<u8>, Arc<Table>>,
-    /// The next value of an identity column, and where the reserved ones end
-    pub counters: HashMap<(usize, usize), (i64, i64)>,
+    /// The next value of each identity column that was used, by the engine's number of the table and the column
+    pub counters: HashMap<(usize, usize), i64>,
+    /// Those that have moved since they were written to the log
+    pub counted: Vec<(usize, usize)>,
     /// The length of the log after the last compaction
     pub compacted: usize,
 }
@@ -198,63 +199,49 @@ pub fn prepare(db: &mut Db) -> Result<(), Error> {
     Ok(())
 }
 
-/// How many values of an identity column are reserved at a time
-const AHEAD: i64 = 32;
-
-/// The first value of an identity column that was never reserved, if any was
-pub fn reserved(db: &mut Db, table: usize, column: usize) -> Option<i64> {
+/// The next value of an identity column as the log has it, if there is one yet
+pub fn stored(db: &mut Db, table: usize, column: usize) -> Option<i64> {
     let xid = db.begin(false);
     let found = db.index_scan(xid, COUNTERS, 0, &[Int(table as i64), Int(column as i64)]);
     db.abort(xid);
     found?.pop().map(|(_, row)| number_at(&row, 2) as i64)
 }
 
-/// Writes how far the values are reserved. This is a transaction of its own, so that no value is given twice,
-/// whatever becomes of the caller.
-fn reserve(db: &mut Db, table: usize, column: usize, end: i64) -> Result<(), Error> {
-    let key = || vec![Int(table as i64), Int(column as i64)];
-    let xid = db.begin(false);
-    let row = db.index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop());
-    let mut new = key();
-    new.push(Int(end));
-    let written = match row {
-        Some((id, _)) => db.update(xid, COUNTERS, id, new),
-        None => db.insert(xid, COUNTERS, new),
-    };
-    match (written, db.commit(xid)) {
-        (Outcome::Done | Outcome::Row(_), Outcome::Done) => Ok(()),
-        _ => Err(internal("a counter can't be written")),
-    }
-}
-
-/// The next value for an identity column. Those that a crash or an error leaves over are lost, as in PostgreSQL.
+/// The next value for an identity column. As in PostgreSQL it is used up, whatever becomes of the statement.
 pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) -> Result<i64, Error> {
-    let (next, end) = kept.counters.entry((table.number, column)).or_insert((0, 0));
-    if next == end {
-        let start = reserved(db, table.number, column).unwrap_or(1);
-        reserve(db, table.number, column, start.saturating_add(AHEAD))?;
-        (*next, *end) = (start, start.saturating_add(AHEAD));
-    }
+    let key = (table.number, column);
+    let next = kept.counters.get(&key).copied().or_else(|| stored(db, table.number, column)).unwrap_or(1);
     let most = match table.columns[column].kind {
         Type::Int2 => i16::MAX.into(),
         Type::Int4 => i32::MAX.into(),
-        _ => i64::MAX - AHEAD,
+        _ => i64::MAX - 1,
     };
-    if *next > most {
+    if next > most {
         let name = format!("{}_{}_seq", table.name, table.columns[column].name.text);
         let message = format!("nextval: reached maximum value of sequence \"{name}\" ({most})");
         return Err(Error::new("2200H", message));
     }
-    *next += 1;
-    Ok(*next - 1)
+    kept.counters.insert(key, next + 1);
+    if !kept.counted.contains(&key) {
+        kept.counted.push(key);
+    }
+    Ok(next)
 }
 
-/// Lets a table that takes the place of another one go on with its counters.
-fn move_counters(db: &mut Db, kept: &mut Kept, from: &Table, to: usize) -> Result<(), Error> {
-    for column in 0..from.columns.len() {
-        if let Some((next, end)) = kept.counters.remove(&(from.number, column)) {
-            reserve(db, to, column, end)?;
-            kept.counters.insert((to, column), (next, end));
+/// Writes the counters that have moved. Every statement does this at its end, so a value is in the log before
+/// anyone can commit a row with it. It is a transaction of its own, so a ROLLBACK doesn't take it back.
+pub fn write_counters(db: &mut Db, kept: &mut Kept) -> Result<(), Error> {
+    for (table, column) in std::mem::take(&mut kept.counted) {
+        let key = || vec![Int(table as i64), Int(column as i64)];
+        let mut new = key();
+        new.extend(kept.counters.get(&(table, column)).map(|next| Int(*next)));
+        let xid = db.begin(false);
+        let written = match db.index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop()) {
+            Some((id, _)) => db.update(xid, COUNTERS, id, new),
+            None => db.insert(xid, COUNTERS, new),
+        };
+        if !matches!((written, db.commit(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {
+            return Err(internal("a counter can't be written"));
         }
     }
     Ok(())
@@ -520,8 +507,14 @@ impl Work<'_> {
         if self.turn.db().update(xid, SCHEMA, id, new) != Outcome::Done {
             return Err(refused());
         }
+        // The counters go on where they are.
         let mut kept = self.kept();
-        move_counters(self.turn.db(), &mut kept, table, number)?;
+        for column in 0..table.columns.len() {
+            if let Some(next) = kept.counters.remove(&(table.number, column)) {
+                kept.counters.insert((number, column), next);
+                kept.counted.push((number, column));
+            }
+        }
         self.transaction.made.push(number);
         Ok(())
     }

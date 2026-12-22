@@ -135,7 +135,7 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
         if definition.identity.is_some() {
             let key = [Value::Int(table.number as i64), Value::Int(column as i64)];
             let row = old.index_scan(xid, COUNTERS, 0, &key).and_then(|mut rows| rows.pop());
-            let cached = kept.counters.get(&(table.number, column)).map(|(next, _)| *next);
+            let cached = kept.counters.get(&(table.number, column)).copied();
             let next = cached.or(row.map(|(_, row)| number_at(&row, 2) as i64));
             all.extend(next.map(|next| (column as i64, next)));
         }
