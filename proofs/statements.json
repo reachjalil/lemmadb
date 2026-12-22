@@ -362,7 +362,7 @@
       "file": "engine/lemma_exec/specs/Lemmas/TopK.antt",
       "line": 93,
       "statement": "    pub top-batch : (k : ℕ) (s xs ys : List A)\n        → take k (merge before (take k (merge before s (sort before xs))) (sort before ys))\n          ≡ take k (merge before s (sort before (xs ++ ys)))",
-      "comment": "Or a batch of rows does.",
+      "comment": "To keep only the first k after each batch of rows gives the first k of all.",
       "under": [
         "mod _ {A : Type 0} (before : A → A → Bool) where",
         "  mod _ (order : Order before) where"
@@ -412,7 +412,7 @@
       "file": "engine/lemma_core/specs/Lemmas/Reading.antt",
       "line": 233,
       "statement": "  pub early_reads : stops_early xid table pred column desc limit db ≡ true\n      → 3 * reads xid table pred column desc limit db ≤ (length its.indexes + 2) * (4 * worth_trying (length its.records))",
-      "comment": "A plan that stops early reads less than 1/90 of the table for each index, that of the order twice more, and 86 entries for each where the table is small.",
+      "comment": "With n rows, a plan that stops early reads at most n/96 + 86 of them for each index, and twice that much again for the one of the order.",
       "under": [
         "mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where"
       ]
@@ -422,7 +422,7 @@
       "file": "engine/lemma_core/specs/Lemmas/Reading.antt",
       "line": 243,
       "statement": "  pub query_reads : 3 * reads xid table pred column desc limit db\n      ≤ 3 * length its.records + 2 * ((length its.indexes + 2) * (4 * worth_trying (length its.records)))\n        + 6 * (length its.indexes * worth (length its.records))",
-      "comment": "And none reads much more than the table.",
+      "comment": "And no query reads much more than the table, if that is large and has few indexes.",
       "under": [
         "mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where"
       ]

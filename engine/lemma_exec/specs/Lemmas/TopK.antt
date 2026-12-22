@@ -89,7 +89,7 @@ mod _ {A : Type 0} (before : A → A → Bool) where
         ap (λ it. take (suc k) (merge before it t)) (sym (place-full k x s in_order full found after))
         ∙ top-step (suc k) x s t
 
-    -- Or a batch of rows does.
+    -- To keep only the first k after each batch of rows gives the first k of all.
     pub top-batch : (k : ℕ) (s xs ys : List A)
         → take k (merge before (take k (merge before s (sort before xs))) (sort before ys))
           ≡ take k (merge before s (sort before (xs ++ ys)))

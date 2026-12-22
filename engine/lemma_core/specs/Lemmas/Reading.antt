@@ -228,8 +228,8 @@ mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ)
   abbrev stopped : Option ℕ → Bool
   stopped it = elim it [ | none ↦ false | some at ↦ is_some (tries at table pred column desc limit db).0 ]
 
-  -- A plan that stops early reads less than 1/90 of the table for each index, that of the order twice more, and 86
-  -- entries for each where the table is small.
+  -- With n rows, a plan that stops early reads at most n/96 + 86 of them for each index, and twice that much again
+  -- for the one of the order.
   pub early_reads : stops_early xid table pred column desc limit db ≡ true
       → 3 * reads xid table pred column desc limit db ≤ (length its.indexes + 2) * (4 * worth_trying (length its.records))
   early_reads = go (reader xid table db)
@@ -239,7 +239,7 @@ mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ)
       go none is = absurd cc
       go (some at) is = run_early at table pred column desc limit db is
 
-  -- And none reads much more than the table.
+  -- And no query reads much more than the table, if that is large and has few indexes.
   pub query_reads : 3 * reads xid table pred column desc limit db
       ≤ 3 * length its.records + 2 * ((length its.indexes + 2) * (4 * worth_trying (length its.records)))
         + 6 * (length its.indexes * worth (length its.records))
