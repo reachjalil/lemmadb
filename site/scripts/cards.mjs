@@ -1,7 +1,8 @@
 // Makes the pictures that others show of us: public/cards/NAME.png, 1200 by 630, for a link to a page,
-// and the icons for browsers that can't draw favicon.svg.
+// and the icons for browsers that can't draw favicon.svg. What each picture says goes to src/data/cards.json.
 //
 // usage: node scripts/cards.mjs [NAME ...]        after "npm run engine"
+//        node scripts/cards.mjs --check           names the pictures that show something older than the pages
 //
 // Each picture is a page of its own, set in the site's fonts and colors. What it shows comes from the
 // repository: the engine writes the log's bytes while this runs. A local Chrome takes the pictures, and
@@ -32,22 +33,31 @@ async function home() {
     const state = i < good ? `kept c${commit(i) % 2}` : i < at ? 'torn' : 'never';
     return `<i class="${state}">${byte.toString(16).padStart(2, '0')}</i>`;
   });
-  return `
-    <h1 class="long">A PostgreSQL-compatible database, with its core<br>in Rattle and its design checked by machine</h1>
-    <div class="bytes">${cells.join('')}</div>
-    <footer><span>A log stopped at byte ${at}. The commits that are whole come back.</span><span>lemmadb.com</span></footer>`;
+  const title = readFileSync(join(site, 'src/pages/index.astro'), 'utf8').match(/<h1>(.+?)<\/h1>/)[1];
+  const whole = commits.filter((it) => it.end <= at).length;
+  return {
+    says: `${title}. Under it are the bytes of a log that stopped at byte ${at}: ${whole} commits are whole, and the next one is torn.`,
+    // Where a picture calls LemmaDB compatible, it says how far.
+    status: 'Research preview. PostgreSQL’s protocol, part of its SQL',
+    body: `
+      <h1${title.length > 72 ? ' class="long"' : ''}>${title}</h1>
+      <div class="bytes">${cells.join('')}</div>`,
+    foot: `A log stopped at byte ${at}. The commits that are whole come back.`,
+  };
 }
 
 /** Every claim as a box, by what stands behind it. The empty row belongs to it. */
 async function proofs() {
   process.chdir(site);
   const { claims, labels } = await import('../src/lib/results.ts');
-  const rows = Object.entries(labels).map(([label, [name, box]]) =>
-    `<dt>${name}</dt><dd>${`<i class="${box}"></i>`.repeat(claims.filter((it) => it.label === label).length)}</dd>`);
-  return `
-    <h1>What is proved,<br>and what is only tested</h1>
-    <dl>${rows.join('')}</dl>
-    <footer><span>One box for each claim that LemmaDB makes about itself.</span><span>lemmadb.com</span></footer>`;
+  const rows = Object.entries(labels).map(([label, [name, box]]) => ({ name, box, many: claims.filter((it) => it.label === label).length }));
+  return {
+    says: `What is proved, and what is only tested. One box for each claim: ${rows.map((it) => `${it.name.toLowerCase()} ${it.many}`).join(', ')}.`,
+    body: `
+      <h1>What is proved,<br>and what is only tested</h1>
+      <dl>${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many)}</dd>`).join('')}</dl>`,
+    foot: 'One box for each claim that LemmaDB makes about itself.',
+  };
 }
 
 /** Two sessions of the database, with what it answers. B is in a REPEATABLE READ transaction, and has looked before. */
@@ -72,20 +82,26 @@ async function play() {
   run(0, 'COMMIT;');
   run(0, look);
   run(1, look);
-  return `
-    <h1>The whole database,<br>in your browser</h1>
-    <div class="sessions">${said.map((it, i) => `<section><h2>Session ${'AB'[i]}</h2>${it.join('')}</section>`).join('')}</div>
-    <footer><span>A moved 30 and committed. B’s transaction still reads what it saw before.</span><span>lemmadb.com</span></footer>`;
+  return {
+    says: 'The whole database, in your browser. Session A has moved 30 from Ada to Bo, and reads what is there now. Session B is in an older transaction, and still reads what was there before.',
+    body: `
+      <h1>The whole database,<br>in your browser</h1>
+      <div class="sessions">${said.map((it, i) => `<section><h2>Session ${'AB'[i]}</h2>${it.join('')}</section>`).join('')}</div>`,
+    foot: 'A moved 30 and committed. B’s transaction still reads what it saw before.',
+  };
 }
 
 /** The theorem about recovery, as the paper sets it */
 async function paper() {
   const formula = temml.renderToString(
     String.raw`\mathrm{committed}(\mathrm{recover}(\mathrm{log}(D))) = \mathrm{committed}(D)`, { displayMode: true, throwOnError: true });
-  return `
-    <h1>A small database core with<br>a machine-checked design</h1>
-    <div class="formula">${formula}<span class="box"></span></div>
-    <footer><span>A paper: how it works, and what is proved about it.</span><span>lemmadb.com</span></footer>`;
+  return {
+    says: 'A small database core with a machine-checked design. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.',
+    body: `
+      <h1>A small database core with<br>a machine-checked design</h1>
+      <div class="formula">${formula}<span class="box"></span></div>`,
+    foot: 'A paper: how it works, and what is proved about it.',
+  };
 }
 
 /** What a text says about itself in its first lines */
@@ -94,29 +110,26 @@ const about = (path) => Object.fromEntries([...readFileSync(join(site, path), 'u
 /** The pages of the documentation, by part */
 function docs() {
   const pages = readdirSync(join(site, 'src/content/docs')).map((file) => about(`src/content/docs/${file}`)).sort((a, b) => a.order - b.order);
-  const parts = [...new Set(pages.map((it) => it.part))].map((part) =>
-    `<section><h2>${part}</h2>${pages.filter((it) => it.part === part).map((it) => `<p>${it.title}</p>`).join('')}</section>`);
-  return `
-    <h1>Documentation</h1>
-    <div class="contents">${parts.join('')}</div>
-    <footer><span>Install it, use it, check its proofs and change it.</span><span>lemmadb.com</span></footer>`;
+  const parts = [...new Set(pages.map((it) => it.part))].map((part) => ({ part, titles: pages.filter((it) => it.part === part).map((it) => it.title) }));
+  return {
+    says: `Documentation. ${parts.map((it) => `${it.part}: ${it.titles.join(', ')}`).join('. ')}.`,
+    body: `
+      <h1>Documentation</h1>
+      <div class="contents">${parts.map((it) => `<section><h2>${it.part}</h2>${it.titles.map((title) => `<p>${title}</p>`).join('')}</section>`).join('')}</div>`,
+    foot: 'Install it, use it, check its proofs and change it.',
+  };
 }
 
 /** The title of a note, and what it is about */
 const note = (name) => () => {
   const { title, description } = about(`src/pages/notes/${name}.mdx`);
-  return `
-    <div class="note"><h1>${title}</h1><p>${description}</p></div>
-    <footer><span>A note</span><span>lemmadb.com</span></footer>`;
+  return { says: `${title}. ${description}`, body: `<div class="note"><h1>${title}</h1><p>${description}</p></div>`, foot: 'A note' };
 };
 const notes = readdirSync(join(site, 'src/pages/notes')).filter((it) => it.endsWith('.mdx')).map((it) => it.slice(0, -4));
 
-const cards = { home, proofs, play, paper, docs, ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
+const cards = { home, proofs, play, paper, ...(existsSync(join(site, 'src/content/docs')) && { docs }), ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
 
-/** Where a picture calls LemmaDB compatible, it says how far. */
-const status = { home: 'Research preview. PostgreSQL’s protocol, part of its SQL' };
-
-const page = (name, body) => `<!doctype html>
+const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="${pathToFileURL(join(site, 'src/styles/site.css'))}">
 <style>
@@ -127,7 +140,7 @@ const page = (name, body) => `<!doctype html>
   header { font-size: 37px; font-weight: 500; letter-spacing: -0.01em; }
   header small, footer { font-size: 25px; line-height: 1.3; font-weight: 400; letter-spacing: 0; color: var(--soft); }
   footer span:last-child { color: var(--ink); font-weight: 500; }
-  h1 { font-size: 65px; line-height: 1.12; }
+  h1 { font-size: 65px; line-height: 1.12; text-wrap: balance; }
   h1.long { font-size: 53px; line-height: 1.17; }
   /* 344 bytes are 8 rows of 43. */
   .bytes { display: grid; grid-template-columns: repeat(43, 25px); font: 15px/29px var(--mono); }
@@ -150,20 +163,23 @@ const page = (name, body) => `<!doctype html>
   .contents h2 { font-size: 26px; padding-bottom: 10px; border-bottom: 1px solid var(--ink); margin-bottom: 14px; }
   .contents p { margin-top: 11px; }
   .note { border-block: 1px solid var(--line); padding: 40px 0 38px; }
-  .note h1 { text-wrap: balance; }
   .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
-<header><span>LemmaDB <span class="box"></span></span><small>${status[name] ?? 'Research preview'}</small></header>
-${body}`;
+<header><span>LemmaDB <span class="box"></span></span><small>${status}</small></header>
+${body}
+<footer><span>${foot}</span><span>lemmadb.com</span></footer>`;
 
+const wordsFile = join(site, 'src/data/cards.json');
+const words = existsSync(wordsFile) ? JSON.parse(readFileSync(wordsFile, 'utf8')) : {};
 const folder = mkdtempSync(join(tmpdir(), 'lemmadb-cards-'));
 mkdirSync(join(site, 'public/cards'), { recursive: true });
 
 async function print(name) {
   const html = join(folder, `${name}.html`);
   const shot = join(folder, `${name}.png`);
-  writeFileSync(html, page(name, await cards[name]()));
+  const card = await cards[name]();
+  writeFileSync(html, page(card));
   const run = spawnSync(chrome, [
     '--headless=new', '--hide-scrollbars', '--force-device-scale-factor=1', '--allow-file-access-from-files',
     '--no-first-run', '--disable-default-apps', '--disable-extensions', '--disable-background-networking',
@@ -175,6 +191,7 @@ async function print(name) {
   const file = `public/cards/${name}.png`;
   const { width, height, size } = await sharp(shot).png({ palette: true, effort: 10 }).toFile(join(site, file));
   if (width !== wide || height !== high) throw new Error(`${name} is ${width} by ${height}`);
+  words[name] = card.says;
   console.log(file, size);
 }
 
@@ -201,10 +218,19 @@ async function icons() {
   writeFileSync(join(site, 'public/favicon.ico'), Buffer.concat([head, png]));
 }
 
+const names = process.argv.slice(2);
 try {
-  const names = process.argv.slice(2);
-  for (const name of names.length ? names : Object.keys(cards)) await print(name);
-  if (!names.length) await icons();
+  if (names[0] === '--check') {
+    for (const [name, card] of Object.entries(cards)) {
+      if ((await card()).says === words[name]) continue;
+      console.log(`public/cards/${name}.png shows something older. To make it again: node scripts/cards.mjs ${name}`);
+      process.exitCode = 1;
+    }
+  } else {
+    for (const name of names.length ? names : Object.keys(cards)) await print(name);
+    if (!names.length) await icons();
+    writeFileSync(wordsFile, `${JSON.stringify(words, null, 2)}\n`);
+  }
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }
