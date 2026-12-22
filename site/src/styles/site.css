@@ -24,6 +24,12 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Lemma Math';
+  src: url('../fonts/lemma-math.woff2') format('woff2');
+  font-display: swap;
+}
+
 /* Green means checked by machine, blue means tested, and amber means lost or cut. Nothing else has a color. */
 :root {
   color-scheme: light dark;
@@ -73,6 +79,8 @@ code { font-size: 0.82em; }
 pre { font-size: 0.78rem; line-height: 1.6; background: var(--wash); padding: 0.95rem 1.1rem; overflow-x: auto; tab-size: 4; }
 pre code { font-size: 1em; }
 pre .dim, pre .c { color: var(--soft); }
+math { font-family: 'Lemma Math', 'STIX Two Math', math; }
+math[display='block'] { margin-block: 0.4rem; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums lining-nums; }
 th, td { text-align: left; vertical-align: baseline; padding: 0.5rem 1rem 0.5rem 0; border-bottom: 1px solid var(--line); }
 th { font-weight: 600; }

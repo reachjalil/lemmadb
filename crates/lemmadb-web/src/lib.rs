@@ -46,7 +46,8 @@ pub extern "C" fn accounts() {
         db.commit(me);
         commits.push((says, db.log().len()));
     }
-    let ends: Vec<String> = commits.iter().map(|(says, end)| format!("{{\"says\":\"{says}\",\"end\":{end}}}")).collect();
+    let ends: Vec<String> =
+        commits.iter().map(|(says, end)| format!("{{\"says\":\"{says}\",\"end\":{end}}}")).collect();
     let bytes: Vec<String> = db.log().iter().map(u8::to_string).collect();
     answer(format!("{{\"commits\":[{}],\"bytes\":[{}]}}", ends.join(","), bytes.join(",")));
     LOG.set(db.log().to_vec());
