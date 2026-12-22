@@ -1,20 +1,25 @@
 {
   "date": "2026-12-22",
-  "commit": "29ecb4e",
+  "commit": "3ad5127",
   "machine": "Darwin arm64, busy with other work",
   "life_ms": {
-    "median": 5.27,
-    "p95": 9.81,
-    "p99": 14.05
+    "median": 3.43,
+    "p95": 8.29,
+    "p99": 23.34
   },
   "program_that_does_nothing_ms": {
-    "median": 3.02,
-    "p95": 5.3,
-    "p99": 6.43
+    "median": 1.92,
+    "p95": 4.0,
+    "p99": 12.17
   },
   "resident_bytes": {
-    "0": 1720320,
-    "1000": 2523136,
-    "100000": 58605568
+    "0": 1769472,
+    "1000": 2588672,
+    "100000": 58687488
+  },
+  "commits_per_second_by_sessions": {
+    "1": 149,
+    "8": 682,
+    "64": 4852
   }
 }

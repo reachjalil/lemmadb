@@ -68,6 +68,7 @@ cargo run --release -- serve my-data          # the server, at 127.0.0.1:5432
 There are no packages to fetch. It doesn't run on Windows, except inside WSL.
 
 `cargo run --release --example crash` stops a program in the middle of a commit and shows what is there afterwards.
+`cargo run --release --example share` shows how many commits a second 1, 8 and 64 sessions get when a disk needs 5 ms.
 `crates/lemmadb/examples/embed.rs` has LemmaDB inside a program, without a server.
 
 ## The engine alone, from its Rattle source

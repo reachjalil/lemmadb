@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""How small and how quick the engine is on its own, for the notes on the site. macOS or Linux with GNU time.
+"""How small and how quick the engine is on its own, and how many commits share a flush, for the notes on the
+site. macOS or Linux with GNU time.
 
 usage: small.py SHELL        SHELL is what `engine/tools/shell.sh SHELL --fast` built
 It writes site/src/data/small.json.
@@ -38,6 +39,13 @@ def memory(rows):
     return int(re.search(r"Maximum resident.*?(\d+)", run.stderr).group(1)) * 1024
 
 
+def commits():
+    """How many commits a second 1, 8 and 64 sessions get, on a simulated disk that takes 5 ms"""
+    run = ["cargo", "run", "--quiet", "--release", "--example", "share"]
+    out = subprocess.run(run, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    return {sessions: int(count) for sessions, count in re.findall(r"(\d+) +(\d+)", out)}
+
+
 out, life = timed([shell], LIFE)
 assert out.endswith("rows 1,i1,i70\n"), out
 made = {
@@ -47,6 +55,7 @@ made = {
     "life_ms": life,
     "program_that_does_nothing_ms": timed(["/usr/bin/true"], "")[1],
     "resident_bytes": {str(n): memory(n) for n in (0, 1000, 100_000)},
+    "commits_per_second_by_sessions": commits(),
 }
 (ROOT / "site/src/data/small.json").write_text(json.dumps(made, indent=2) + "\n")
 print(json.dumps(made, indent=2))

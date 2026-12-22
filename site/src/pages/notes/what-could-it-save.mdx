@@ -10,6 +10,7 @@ import theorems from '../../../../proofs/results/theorems.json';
 import { count } from '../../lib/facts';
 
 export const mb = (n) => (n / 1e6).toFixed(1);
+export const shared = small.commits_per_second_by_sessions;
 export const none = small.resident_bytes['0'];
 export const row = Math.round((small.resident_bytes['100000'] - none) / 100000 / 10) * 10;
 
@@ -27,9 +28,10 @@ with proofs might cost less. LemmaDB is a research preview, so for each one we s
 Before a database says “saved”, the disk has to have the data. Say that takes 5 milliseconds. If sessions take
 turns, no more than 200 can be told “saved” in a second, however fast the processor is.
 
-They can share the trip. With 64 sessions and a simulated disk that takes 5 ms, we measured 183 commits a second when
-they took turns and 5,288 when they shared. Nobody is told “saved” any earlier than is true. PostgreSQL has shared
-such trips for years. We had it wrong, and then fixed it.
+They can share the trip. With a simulated disk that takes 5 ms, one session alone got {count(shared['1'])} commits a
+second on a busy Mac, and 64 sessions together got {count(shared['64'])}. Nobody is told “saved” any earlier than is
+true. PostgreSQL has shared such trips for years. We had it wrong at first, and then fixed it. You can try it with
+`cargo run --release --example share`.
 
 ## 2. Databases that nobody is using
 
