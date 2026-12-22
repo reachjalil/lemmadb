@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. | 0 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says that the design is right, and not that the code follows it. | 39 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 18 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 19 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -164,12 +164,13 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | **There is no numeric, so 0.1 is refused until it is written as 0.1::float8.**<br>The same goes for an average of integers, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **CREATE TABLE and DROP TABLE are undone with the transaction that did them.**<br>For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are. | tested | Tests: [definitions.sql](../tests/sql/definitions.sql) |
 | **A transaction that writes more than 64 MB, a text of more than that, or a query that makes more than ten million rows at once is refused, and leaves nothing behind.**<br>With PostgreSQL's code for an exceeded limit, and words of our own; how much memory a statement takes below these limits isn't bounded. | tested | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs), [sql.rs](../crates/lemmadb/tests/sql.rs) |
+| **A deeply nested expression is answered or refused soon, and doesn't end the server.**<br>For the kinds of nesting in the tests, where more than 199 levels are refused, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting. | tested | Tests: [deep.rs](../crates/lemmadb/tests/deep.rs), [parse.rs](../crates/lemmadb/tests/parse.rs), [wire.rs](../crates/lemmadb/tests/wire.rs) |
 
 ## Storage
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
-| **Nobody gets an answer before everything that it rests on has been flushed.**<br>COMMIT waits for the flush of its own bytes, and a read for that of every commit that it saw, on a simulated disk that holds flushes back; it is about what the program asks for, and not about what a disk does with it. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs) |
+| **Nobody gets an answer before everything that it rests on has been flushed.**<br>COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.**<br>On a simulated disk that is full after any number of bytes, for one session and for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **A log with one wrong byte, or without its end, opens with the history up to there.**<br>For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, and its bytes are kept in a file of their own for a person to look at. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |
 | **A shorter log takes the place of the old one as a whole or not at all, and has the same rows.**<br>On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |

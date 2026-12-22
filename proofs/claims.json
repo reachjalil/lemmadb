@@ -544,9 +544,9 @@
       "area": "storage",
       "label": "tested",
       "says": "Nobody gets an answer before everything that it rests on has been flushed.",
-      "means": "COMMIT waits for the flush of its own bytes, and a read for that of every commit that it saw, on a simulated disk that holds flushes back; it is about what the program asks for, and not about what a disk does with it.",
+      "means": "COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/store.rs"]
+      "tests": ["crates/lemmadb/src/store.rs", "crashes", "crates/lemmadb/tests/crash.rs"]
     },
     {
       "id": "storage-failed-write",
@@ -727,6 +727,15 @@
       "means": "With PostgreSQL's code for an exceeded limit, and words of our own; how much memory a statement takes below these limits isn't bounded.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs", "crates/lemmadb/tests/sql.rs"]
+    },
+    {
+      "id": "sql-nested",
+      "area": "sql",
+      "label": "tested",
+      "says": "A deeply nested expression is answered or refused soon, and doesn't end the server.",
+      "means": "For the kinds of nesting in the tests, where more than 199 levels are refused, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/deep.rs", "crates/lemmadb/tests/parse.rs", "crates/lemmadb/tests/wire.rs"]
     }
   ],
   "gaps": [
