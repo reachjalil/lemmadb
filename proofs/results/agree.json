@@ -2,23 +2,23 @@
   "check": "agree",
   "asks": "Do the contracts say what the engine does, on random histories?",
   "command": "python3 engine/tools/agree.py --rounds 16 --steps 120",
-  "commit": "e9997b9861837eb59456845472396b4d8170b39e",
-  "date": "2026-12-22T18:58:37Z",
-  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "commit": "b224a44bf08037a91af40008b665c81a65d5e5bc",
+  "date": "2026-12-22T20:03:47Z",
+  "machine": "Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64",
   "versions": {
-    "rustc": "1.94.1",
-    "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
+    "rustc": "1.98.0",
+    "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-2ff70a8-6b2ad79e-2b77ec86-5e406f5)",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56, with changes in antt/crates/antt-elab/src/artifact.rs",
-    "python": "3.15.2"
+    "python": "3.13.18"
   },
   "counts": {
-    "calls": 2410,
-    "functions": 20
+    "calls": 2508,
+    "functions": 21
   },
-  "seconds": 35.7,
+  "seconds": 21.4,
   "outcome": "passed",
   "reads": {
-    "files": 135,
-    "sha256": "9386b8bda4158cfa26940fb45527fb402bf43e5f4028842c54031aa328df63e6"
+    "files": 142,
+    "sha256": "9945ffe6f0567b831c1b3fbe8bcb5c6ec295c8c7f99999676e90585ddc3a9b49"
   }
 }
