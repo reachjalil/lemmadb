@@ -221,7 +221,8 @@ frames in it. They were written by transactions that may have read what is now g
 <Theorem id="crash">
 
 The power fails while COMMIT is writing its frame. If the end of the frame is missing, be it one byte or all of them,
-recovery gives what was committed before. If the frame is whole, it gives what is committed after. There's no third case.
+recovery gives what was committed before. If the frame is whole, it gives what is committed after. As long as only an
+end can be missing, there's no third case.
 
 <M slot="math" block t="\begin{gathered} R_p = \mathrm{recover}(\mathrm{log}(D) \mathbin{⧺} p) \\ \mathrm{committed}(R_p) = \begin{cases} \mathrm{committed}(D) & p \ne w \\ \mathrm{committed}(D') & p = w \end{cases} \end{gathered}" />
 
@@ -475,7 +476,7 @@ never the answer.
 
 <Theorem id="reads">
 
-When an early stop finds too little, the table is read after all. With few indexes that costs little. With one index, no query reads
+When an early stop finds too little, the table is read after all. With few indexes that adds few reads. With one index, no query reads
 more than the whole table, an eighth of it and 640 more, counted in rows and in index entries. Each further index can add a twelfth and
 300.
 
