@@ -32,10 +32,11 @@ fn child(function: &str, folder: &Path, blocks: Option<u32>) -> Command {
     command
 }
 
-/// The lines that a child has written, without those of the test program around it
+/// What a child has written, without the words of the test program around it. On a machine with one
+/// processor those are also in front of the first line.
 fn lines(output: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(output);
-    text.lines().filter_map(|line| line.strip_prefix("> ")).map(str::to_string).collect()
+    text.lines().filter_map(|line| line.split_once("> ")).map(|(_, said)| said.to_string()).collect()
 }
 
 #[test]
