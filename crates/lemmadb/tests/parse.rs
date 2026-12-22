@@ -376,7 +376,8 @@ fn what_is_missing_is_refused_by_its_name() {
 /// Everything here runs with the 2 MB of stack that a thread has, also in a build without optimization.
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
-    let nests: [(usize, fn(usize) -> String); 12] = [
+    type Nest = fn(usize) -> String;
+    let nests: [(usize, Nest); 12] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -603,7 +604,7 @@ impl Random {
 
     fn item(&mut self) -> Item {
         match self.below(6) {
-            0 => Item::All,
+            0 => Item::All(Name { text: "*".to_string(), at: 0 }),
             1 => Item::AllOf(self.name()),
             _ => Item::Expr(self.expr(4), self.maybe(Random::name)),
         }

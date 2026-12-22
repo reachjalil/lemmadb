@@ -238,6 +238,8 @@ impl<'a> Lexer<'a> {
     fn text(&mut self, opening: usize) -> Result<String, Error> {
         let start = self.at;
         let mut text = Vec::new();
+        // The literal is read to its end in any case, so that whoever goes on doesn't start in the middle of it.
+        let mut wrong = None;
         self.at += opening;
         while !self.ended() {
             match self.byte(0) {
@@ -247,17 +249,17 @@ impl<'a> Lexer<'a> {
                         text.push(b'\'');
                         self.at += 1;
                     } else if !self.goes_on() {
-                        return Ok(check_text(&text)?.to_string());
+                        return wrong.map_or_else(|| Ok(check_text(&text)?.to_string()), Err);
                     }
                 }
-                b'\\' if opening == 2 => self.escape(&mut text)?,
+                b'\\' if opening == 2 => wrong = wrong.or(self.escape(&mut text).err()),
                 byte => {
                     text.push(byte);
                     self.at += 1;
                 }
             }
         }
-        Err(self.bad("unterminated quoted string", start))
+        Err(wrong.unwrap_or_else(|| self.bad("unterminated quoted string", start)))
     }
 
     /// Whether the literal goes on in other quotes, which has to be on a later line
