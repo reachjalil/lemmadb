@@ -20,7 +20,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **Locks on rows**, for `SELECT .. FOR UPDATE`, with the theorem that a lock changes nothing that anyone sees.
 - **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
-- **A log format that lasts**, with a version in it and old files that every later release has to read.
+- **A log format that lasts.** The log says in which version of the format it is written. What is missing is the
+  promise, and old files that every later release has to read.
 
 [PROMPTS.md](PROMPTS.md) has several of these as tasks for a coding agent.
 
