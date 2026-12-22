@@ -22,9 +22,14 @@ UPDATE account SET balance = balance + 30 WHERE name = 'Bo';
 COMMIT;
 ```
 
-Now stop it as hard as you like, even with `kill -9`, and start it again. Ada has 70 and Bo has 30. Stop it before the
-`COMMIT`, and it is 100 and 0. It is a native program for Linux and Mac: one file of less than 2 MB, without a single
-dependency.
+Leave the shell with `\q` or stop the process with `kill -9`. Start the same shell again and check the balances:
+
+```sql
+SELECT * FROM account ORDER BY name;
+```
+
+Ada has 70 and Bo has 30. If you stop before `COMMIT` on a fresh database, the balances stay at 100 and 0.
+LemmaDB runs on Linux and Mac as one file of less than 2 MB, without a single dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
@@ -38,7 +43,8 @@ that needs nothing but your browser.
 
 ## PostgreSQL-compatible, as far as it goes
 
-Start the server, and connect with `psql` or with the driver that your program uses for PostgreSQL:
+Leave the shell with `\q` before starting the server. Only one process can open the database at a time.
+Connect with `psql` or with the driver that your program uses for PostgreSQL:
 
 ```sh
 docker compose up -d                     # or: cargo run --release -- serve my-data

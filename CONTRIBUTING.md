@@ -15,7 +15,8 @@ way, and a person answers for it. You don't have to know how to write proofs.
 
 ## Get going
 
-You need Rust 1.89 or later and Python 3, and PostgreSQL 18 for one of the checks.
+For `./check` you need Rust 1.89 or later with rustfmt and Clippy, plus Python 3. If you use rustup, run
+`rustup component add rustfmt clippy` to install both tools. Only `./check postgres` needs PostgreSQL 18.
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb
@@ -40,9 +41,25 @@ isn't.
 | Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
 | Is it worth having, and can the next reader follow it? | A person who reads it |
 
-CI runs the same commands, so if you can't run one of them, say so and send the change anyway. A check that fails
+Run the checks for your change locally. If you can't run one, say so when you send the change. A check that fails
 is never made to pass by weakening it: a test, a contract or a planted bug changes only if it was wrong itself,
 and the change says why.
+
+## Preview the site
+
+The demos run Rust in the browser. With rustup, Node.js 22.23.4 or later and npm 9.6.5 or later, start at the
+repository root:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd site
+npm ci
+npm run build
+npm run preview
+```
+
+Open the local address that the preview prints. On `/play`, run all six steps and check that the balances after
+recovery are 70 and 30.
 
 ## What makes a change easy to take
 

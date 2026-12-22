@@ -1,4 +1,5 @@
 import checked from '../../../proofs/results/theorems.json';
+import { isOpen, repository } from '../lib/repository';
 import { all, code, count, rattle } from '../lib/facts';
 
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
@@ -6,7 +7,7 @@ const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
 export const GET = () =>
   new Response(`# LemmaDB
 
-> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. Version 0.1 is being built now, and the source opens with it.
+> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of statements and proofs. It is a research preview: don't keep data in it that you can't lose. ${isOpen ? 'The source is open under the Apache License 2.0.' : 'Version 0.1 is being built now, and the source opens with it.'}
 
 - Source language: Rattle (github.com/anthropics/rattle). A script takes the contracts out and writes plain Rust, so that the engine also builds with cargo on machines that Rattle doesn't support.
 - Proved design: AnTT, Rattle's proof checker, accepted ${checked.counts.files} files of statements and proofs on ${checked.date.slice(0, 10)}, from an empty cache, in ${checked.seconds} seconds. They cover crash recovery, snapshot isolation, index scans, query plans, key order, locks and cleanup.
@@ -17,7 +18,7 @@ export const GET = () =>
 - Works: CREATE TABLE, CREATE INDEX, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT. Types: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz.
 - Not supported yet, and refused by name: ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS.
 - Commits are saved to disk. All rows also have to fit in memory. SQL, storage and the protocol are plain Rust around the engine: tested, and not covered by the theorems.
-- What a visitor can do today: stop the engine's log at any byte in Figure 1 on https://lemmadb.com and watch the real engine recover in the browser.
+- What a visitor can do today: stop the engine's log at any byte in Figure 1 on https://lemmadb.com and watch the real engine recover in the browser. Run SQL in two sessions at https://lemmadb.com/play and check what the theorems cover at https://lemmadb.com/proofs.
 - License: Apache-2.0. An independent project, not affiliated with PostgreSQL or Anthropic. Contact: hello@lemmadb.com
 
 ## For teaching
@@ -26,7 +27,7 @@ Lemma: a statement proved on its own, so that a larger proof can stand on it. Fr
 
 Who makes what. Anthropic made Rattle and its proof checker AnTT, and published them as a research preview that it doesn't maintain. LemmaDB is somebody else's project, written in that language. Anthropic has no part in it.
 
-Can I get the source? Not yet. The repository is private until version 0.1. The demo on https://lemmadb.com runs the real engine today.
+Can I get the source? ${isOpen ? 'Yes. See ' + repository + '.' : 'Not yet. The repository is private until version 0.1.'} The demo on https://lemmadb.com runs the real engine today.
 
 An everyday example. Ada has 100 and Bo has 0. Move 30 from Ada to Bo. That is two changes, and they belong to one transaction. If the power fails between them, recovery drops the unfinished transaction, so Ada has 100 again. If the transaction had committed, Ada has 70 and Bo has 30. There is never a state where 30 is missing.
 
