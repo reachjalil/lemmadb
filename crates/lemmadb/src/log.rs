@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 
 /// A log that outlives the program.
 ///
-/// After an error from `append`, `cut` or `replace` nobody can know what is stored, since
-/// the operating system may have dropped it. The database then refuses all further work,
-/// and opening it again reads what is really there.
+/// After an error from `append` nobody can know what is stored, since the operating system
+/// may have dropped it. The database then refuses all further work, and opening it again
+/// reads what is really there. After an error from `replace` it reads the log at once, and
+/// goes on if that is still the old one.
 pub trait Log: Send {
-    /// Everything that is stored. Called once, before anything else.
+    /// Everything that is stored. Called before anything else, and then `append` adds to the end.
     fn read(&mut self) -> io::Result<Vec<u8>>;
 
     /// Keeps the first `good` bytes. The rest is what a crash left of an unfinished write,
@@ -38,7 +39,7 @@ pub trait Log: Send {
 /// | File | What it is |
 /// |---|---|
 /// | `log` | The log |
-/// | `lock` | Locked while a program has the folder open |
+/// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
 pub struct Folder {
@@ -256,6 +257,13 @@ mod tests {
         folder.replace(b"short").unwrap();
         assert_eq!(place.has("log").unwrap(), b"short");
         folder.append(b"er").unwrap();
+        // Something is in the way, so the old log stays and goes on.
+        fs::create_dir(place.0.join("log.new")).unwrap();
+        folder.replace(b"new").unwrap_err();
+        assert_eq!(folder.read().unwrap(), b"shorter");
+        folder.append(b" and longer").unwrap();
+        assert_eq!(place.has("log").unwrap(), b"shorter and longer");
+        fs::remove_dir(place.0.join("log.new")).unwrap();
         folder.replace(b"new").unwrap();
         folder.append(b"er").unwrap();
         drop(folder);

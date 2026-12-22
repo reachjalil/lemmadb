@@ -99,7 +99,7 @@ impl Store {
     /// Puts a shorter log in place of this one, if no transaction is open, and says whether it did.
     ///
     /// `build` makes another engine with the same content. Commits that weren't durable yet are part
-    /// of that content, so they are durable once the new log is.
+    /// of that content, so they are durable once the new log is. After most errors the old log stays.
     pub fn shorten(&self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<bool, Error> {
         let mut turn = self.enter()?;
         while turn.engine().open == 0 && turn.engine().log.is_none() {
@@ -111,8 +111,12 @@ impl Store {
             return Ok(false);
         }
         let db = build(&mut engine.db)?;
-        if let Err(error) = engine.log.as_mut().expect("nobody writes to the log").replace(db.log()) {
-            return Err(turn.break_with(error));
+        let log = engine.log.as_mut().expect("nobody writes to the log");
+        if let Err(error) = log.replace(db.log()) {
+            // A disk without room for a second log is no reason to stop, if the old one is still in place.
+            let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
+            let is_old = log.read().is_ok_and(|bytes| bytes == old);
+            return Err(if is_old { error.into() } else { turn.break_with(error) });
         }
         engine.base = engine.end();
         engine.left = db.stored();
@@ -368,13 +372,16 @@ mod tests {
             self.result(works)
         }
 
+        /// Without room for all of it, the old log stays and the disk goes on. If only the last flush
+        /// fails, the new log is there and nobody can know it.
         fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
             let mut disk = self.disk();
-            let (fits, works) = disk.take(bytes.len());
-            if fits == bytes.len() {
-                disk.bytes = bytes.to_vec();
-                disk.durable = fits;
+            if disk.room.is_some_and(|room| room < bytes.len()) {
+                return Err(io::Error::new(io::ErrorKind::StorageFull, "no room for a second log"));
             }
+            let (fits, works) = disk.take(bytes.len());
+            disk.bytes = bytes.to_vec();
+            disk.durable = fits;
             drop(disk);
             self.result(works)
         }
@@ -657,21 +664,29 @@ mod tests {
     }
 
     #[test]
-    fn a_shorter_log_can_fail_at_any_byte() {
+    fn a_shorter_log_can_fail_and_the_old_one_goes_on() {
+        let mut broken = 0;
         for room in 0.. {
             let disk = Shared::default();
             let store = open(&disk);
             for n in 1..=3 {
                 insert(&store, n).unwrap();
             }
+            // Nobody has flushed this one.
+            commit(&mut store.enter().unwrap(), 4);
             disk.disk().room = Some(room);
-            if store.shorten(rebuild) == Ok(true) {
+            let done = store.shorten(rebuild);
+            if done == Ok(true) {
                 break;
             }
-            assert_eq!(insert(&store, 4).unwrap_err().code, "53100");
+            assert_eq!(done.unwrap_err().code, "53100");
+            disk.disk().room = None;
+            let went_on = insert(&store, 5).is_ok();
+            broken += usize::from(!went_on);
             assert_eq!(disk.disk().late, 0);
-            assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2, 3]);
+            assert_eq!(read(&reopen(&disk)).unwrap(), Vec::from_iter(1..=if went_on { 5 } else { 4 }));
         }
+        assert_eq!(broken, 1, "only a flush that fails after the change leaves doubt");
     }
 
     #[test]
