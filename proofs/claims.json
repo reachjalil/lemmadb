@@ -847,7 +847,7 @@
       "area": "storage",
       "label": "tested",
       "says": "Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.",
-      "means": "For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, with zeros behind the cut and with nothing there, and once more while the start after that cleans up; the log was in memory.",
+      "means": "For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, with zeros behind the cut and with nothing there, and what the start after that keeps opens with the same again; the log was in memory.",
       "theorems": [],
       "tests": ["crashes", "crates/lemmadb/tests/crash.rs"]
     },

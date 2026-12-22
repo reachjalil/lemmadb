@@ -33,6 +33,7 @@ use crate::{Answer, Column, Error, Type, Value};
 use ast::{CreateIndex, CreateTable, Isolation, Statement};
 use bind::{Context, now};
 pub(crate) use catalog::Kept;
+pub(crate) use compact::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
@@ -90,18 +91,13 @@ pub struct Prepared {
     pub columns: Option<Vec<Column>>,
 }
 
-/// Makes the catalog of a new database, and finishes what a crash left half done in an old one.
+/// Makes the catalog of a new database, or what a crash has left out of it.
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(turn.db())?;
-    let is_left_over = compact::has_nameless(turn.db());
     let compacted = catalog::stored(turn.db(), catalog::SCHEMA, 0).unwrap_or(0);
     store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = compacted as usize;
-    turn.finish()?;
-    if is_left_over {
-        compact::compact(store)?;
-    }
-    Ok(())
+    turn.finish()
 }
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.

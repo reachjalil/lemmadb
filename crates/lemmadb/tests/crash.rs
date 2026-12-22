@@ -356,17 +356,17 @@ fn a_crash_leaves_a_statement_whole_or_not_at_all() {
         let states = log.take_seen();
         for (state, left) in states.iter().zip((0..states.len()).rev()) {
             let log = Watched::default();
-            log.states().now = state.clone();
+            // A start needs no room for a second log.
+            *log.states() = States { now: state.clone(), full: true, ..States::default() };
             let (db, now) = opened(log.clone());
             assert!(now == after || now == before && left > 0, "{left} bytes before the end of {sql}: {now}");
             // A file has room behind its last commit, so there zeros follow what a crash leaves of the next one.
             let in_a_file = opened(Memory([&state[..], &[0; 500]].concat())).1;
             let whole = in_a_file == after || in_a_file == before && left > 0;
             assert!(whole, "zeros {left} bytes before the end of {sql}: {in_a_file}");
-            // A start may clean up after the crash, and another crash can come then.
-            for state in log.take_seen().into_iter().filter(|_| !now.is_empty()) {
-                assert_eq!(opened(Memory(state)).1, now, "a second crash after {sql}");
-            }
+            // The start has cut off what was half done, and the next one finds the same.
+            let kept = log.states().now.clone();
+            assert_eq!(opened(Memory(kept)).1, now, "a second start after {sql}");
             // It goes on from there, and no number comes twice.
             let more =
                 "CREATE TABLE IF NOT EXISTS a (id serial PRIMARY KEY, s text UNIQUE); INSERT INTO a (s) VALUES ('new')";
