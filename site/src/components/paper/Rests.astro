@@ -8,7 +8,7 @@ const step = code.covers === 'Nothing yet'
   : { kind: code.all ? 'checked' : 'tested', says: code.short };
 const chain: ([node: string, more: string] | { kind: string; says: string })[] = [
   ['What this paper says', 'in English and in mathematics'],
-  { kind: 'read', says: 'Compared by people. The exact statement is under each theorem.' },
+  { kind: 'read', says: 'No machine compares these two. The exact statement is under each theorem, so that a reader can.' },
   ['The theorems', 'in AnTT'],
   { kind: 'checked', says: '<b>Checked.</b> AnTT accepted a proof of each one. AnTT itself is trusted.' },
   ['The contracts, and the definitions that they name', 'in AnTT'],

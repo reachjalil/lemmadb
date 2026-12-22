@@ -178,7 +178,7 @@ gives. For a loop it also needs an invariant, a statement that holds each time r
 and proofs for the goals that we don't expect it to settle by itself. Only the compiler can say whether they're right. It runs on x86-64 Linux with AVX2, and
 nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
 
-What connects them today is a comparison. The definitions can be computed. So a script lets the code make random calls, and
+{nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the code and the definitions as well.'} The definitions can be computed. So a script lets the code make random calls, and
 the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
 theorem can be true and say less than it seems to, because a definition is off. A definition that says something else than
 the code does can show up here too.
@@ -423,8 +423,8 @@ rolled back.
 
 ### Cleaning up
 
-Old versions have to go some time. VACUUM removes a version if its insert was rolled back. It also removes one whose delete
-has committed, unless a snapshot in use counts the transaction that deleted it as unfinished, or an older one that has committed since.
+Old versions have to go some time. VACUUM removes a version if its insert was rolled back. It also removes one that a committed
+transaction has deleted, if every snapshot in use counts that transaction as ended, and each older one that has committed by now.
 
 <Theorem id="vacuum">
 
@@ -598,7 +598,7 @@ drive.
 
 ### What would fill the box
 
-{code.all ? 'The box in our name is full. For that' : 'The box in our name is open. Before we fill it,'} the Rattle compiler has to accept every function in every part of the engine
+The box beside our name, <span class="kept">LemmaDB <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span></span>, is {code.all ? 'full. For that' : 'open. Before we fill it,'} the Rattle compiler has to accept every function in every part of the engine
 against its contract, with no goal left open. The record of that run has to be in the repository, with the version that it's about. A
 part that has been accepted before the others is listed as that part, and the rest as tested.
 
