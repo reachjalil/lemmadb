@@ -745,6 +745,15 @@
       "means": "For the kinds of nesting in the tests, where more than 199 levels are refused, or more than 401 of parentheses alone, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/deep.rs", "crates/lemmadb/tests/parse.rs", "crates/lemmadb/tests/wire.rs"]
+    },
+    {
+      "id": "protocol-drivers",
+      "area": "protocol",
+      "label": "tested",
+      "says": "The drivers pgx, node-postgres and tokio-postgres each work in a small program, as with PostgreSQL 18.",
+      "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements and meet an error inside a transaction. A driver can do much more than that, and the rest isn't tested.",
+      "theorems": [],
+      "tests": ["tests/drivers/pgx/main.go", "tests/drivers/node-postgres/test.js", "tests/drivers/tokio-postgres/src/main.rs"]
     }
   ],
   "gaps": [
