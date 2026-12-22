@@ -55,8 +55,8 @@ Having the compiler prove every such line is the work ahead.
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice.
 
-On 22 December 2026 the proof checker accepted all 128 modules of statements and proofs, from an empty
-cache, in 15.5 seconds on a Mac. Nothing in them is assumed, apart from the checker's own arithmetic on numbers and
+On 22 December 2026 the proof checker accepted all 119 files of statements and proofs, from an empty
+cache, in 14.6 seconds on a Mac. Nothing in them is assumed, apart from the checker's own arithmetic on numbers and
 strings. Another 1,114 lines, the loop invariants, aren't counted here: only the Rattle compiler can check those.
 
 ## What is proved, and what isn't
@@ -67,6 +67,8 @@ strings. Another 1,114 lines, the loop invariants, aren't counted here: only the
 | □ **Proved design** | The proof checker accepted a theorem about the definitions. The code isn't covered. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
 | **Tested** | Random tests, planted bugs, and scripts that compare answers with PostgreSQL. | The engine's code |
 | **Trusted** | Taken as given. | Rattle and its checker, the Rust around the engine, the operating system, the processor, the disk |
+
+[proofs/README.md](proofs/README.md) has every claim, with its exact condition and the theorems and tests behind it.
 
 Isolation is READ COMMITTED or REPEATABLE READ. The second is snapshot isolation, as in PostgreSQL,
 so write skew is possible. There is no SERIALIZABLE.
