@@ -20,7 +20,7 @@ Wrong answers and claims go to the [issues](https://github.com/reachjalil/lemmad
 
 ## Run the checks
 
-You need Python 3.10 or later, and Rust with its tools rustfmt and Clippy, which `rustup component add rustfmt clippy` installs.
+You need Python 3.10 or later, and Rust with its tools rustfmt and Clippy, which `rustup component add rustfmt clippy` installs. `./check postgres` also needs PostgreSQL 18.
 
 ```console
 $ git clone https://github.com/reachjalil/lemmadb

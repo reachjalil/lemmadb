@@ -23,7 +23,7 @@ psql and drivers        your program
 
 ## The engine
 
-The engine is the part whose design is proved. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and a theorem about it needs no words about the world outside.
+The engine is the part that the theorems are about. [What is proved](/proofs) lists them. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and a theorem about it needs no words about the world outside.
 
 It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Each function has a contract, which says what it gives for which input. The engine has eight parts:
 
@@ -38,7 +38,7 @@ It is written in [Rattle](https://github.com/anthropics/rattle), a language from
 | `lemma_exec` | Filter, sort, join and aggregates | {{lines of exec}} |
 | `lemma_core` | Tables, transactions and queries, made of the other seven | {{lines of core}} |
 
-In the repository, [`engine/`](https://github.com/reachjalil/lemmadb/tree/main/engine) has each part with its contracts, its definitions and its theorems. `crates/lemmadb-core` is the same code without the contracts, made by a script, so `cargo build` needs nothing but Rust.
+In the repository, [`engine/`](https://github.com/reachjalil/lemmadb/tree/main/engine) has each part with its contracts, its definitions and its theorems. `crates/lemmadb-core` is the same code without the contracts, made by a script, so `cargo build` doesn't need Rattle.
 
 ## Around the engine
 
@@ -78,11 +78,11 @@ Without a `BEGIN`, a statement is a transaction of its own and all five steps ha
 
 There are no other files. Indexes aren't stored, and are built again when the log is read.
 
-The room is there for speed. If each commit made the file longer, the disk would have to store the new length too, in another place. So the file grows by 64 KiB at a time.
+The room is there for speed. If each commit made the file longer, the disk would have to store the new length too, in another place. So the file grows ahead of the commits, to the next multiple of 64 KiB.
 
 ## The log, byte by byte
 
-The log is a row of frames, one for each transaction that changed something. In the head of a frame, each number has its highest byte first:
+The log is a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back. In the head of a frame, each number has its highest byte first:
 
 | Offset | Bytes | What |
 |---:|---:|---|
@@ -105,13 +105,13 @@ The payload says what the transaction did, one operation behind the other. From 
 
 Tables and columns are counted from 0, and rows from 1. `INSERT` and `UPDATE` both put a row, since only the row that is there afterwards matters.
 
-A row starts with one byte that says 1, the version of this format. Two bytes say how many columns there are, lowest first. Then comes one bit for each column, rounded up to whole bytes, which is set if the column is `NULL`. Each other column follows with a byte for its kind and its value:
+A row starts with one byte that says 1, the version of this format. Two bytes say how many columns there are, lowest first. Then comes one bit for each column, rounded up to whole bytes and with the first column in the lowest bit, which is set if the column is `NULL`. Each other column follows with a byte for its kind and its value:
 
 | Kind | Value |
 |---:|---|
 | 1 | True or false, in one byte |
 | 4 | A whole number, in eight bytes |
-| 9 | A string of bytes: its length in groups of seven bits, the lowest first, and then the bytes |
+| 9 | A string of bytes: its length in groups of seven bits, the lowest first, and then the bytes. Each group is one byte, and its highest bit says that another group follows |
 
 Each row has exactly one form: the reader refuses all that the writer doesn't write.
 
@@ -162,11 +162,11 @@ From the first byte to the last, they say:
 | `04 07 00 00 00 00 00 00 00` | The first is the whole number 7, |
 | `09 04 6c 61 6d 70` | and the second is a string of 4 bytes, `lamp` |
 
-Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog. For each table and index it has a row with the text of its definition, which you can read with `SELECT * FROM lemma_schema`. Table 1 has the counters of `serial` and identity columns.
+Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog, which you can read with `SELECT * FROM lemma_schema`. It has a row for each table and each index, with the statement that makes it. Only an index of a `PRIMARY KEY` or a `UNIQUE` has none, since the statement of its table makes it too. Table 1 has the counters of `serial` and identity columns.
 
 ## The log gets shorter
 
-Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back and compares each row with the database, and only then puts it in the place of the old one. This happens by itself, and `VACUUM` does it at once.
+Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back and compares each row with the database, and only then puts it in the place of the old one. It does so by itself when the log is longer than 64 MiB and more than four times as long as the last new one was. `VACUUM` does it at once. Neither can while another transaction is open.
 
 ## How SQL's types are kept
 

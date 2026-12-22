@@ -23,6 +23,7 @@ Try it on the log of four commits:
 4c 4d 57 31 …  commit 1, whole   →  its rows are there
 4c 4d 57 31 …  commit 2, whole   →  its rows are there
 4c 4d 57 31 …  commit 3, torn    →  cut off: nothing of it is there
+               commit 4          →  never written
 ```
 
 ## Why an answer waits for the disk
@@ -57,7 +58,7 @@ The shorter log that LemmaDB writes from time to time is another matter. It need
 
 ## A damaged log
 
-When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If only zeros follow, they are room for the next commits. Otherwise it cuts off what comes behind that byte, keeps it in the file `log.cut-1`, and says how much it was.
+When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If only zeros follow, they are room for the next commits. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was. A file that doesn't even begin like a log isn't cut. LemmaDB refuses to open it, and leaves it as it is.
 
 After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So if the message at the start names more bytes than your last commits could have, take it as damage and go to a backup.
 
@@ -65,6 +66,6 @@ The checksum notices each change of a single byte in a commit's data. That is pr
 
 ## Backups
 
-The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, and with any tool that copies a file. The copy may end in the middle of a commit, and then it has all the commits before that one. To use it, put it into an empty folder under the name `log`, and open that folder.
+The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, and with any tool that copies a file. The copy may have only a part of the last commit, and then it has all the commits before that one. To use it, put it into an empty folder under the name `log`, and open that folder.
 
 Keep the folder on a disk of the machine itself. On a network drive the lock and the flush may not do what they promise.

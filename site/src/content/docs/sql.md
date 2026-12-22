@@ -5,7 +5,7 @@ part: Use it
 order: 3
 ---
 
-LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused by its name, with the error code `0A000`:
+LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
 
 ```console run
 $ lemmadb try -c "SELECT 1 UNION SELECT 2"
@@ -51,13 +51,13 @@ DROP INDEX city_name;
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
-- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one.
-- To begin with the first rows of an order. The query has to have `ORDER BY` with one column, and a `LIMIT`.
-- To join. The join has to give a value with `=` for each column of the index.
+- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. `OR`, `LIKE` and an `IN` with several values don't use an index.
+- To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`.
+- To join. The join has to give a value with `=` for each column of the index. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name and the text of each definition. PostgreSQL's own catalog, `pg_catalog`, isn't there.
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. PostgreSQL's own catalog, `pg_catalog`, isn't there.
 
 ## Changing rows
 
@@ -111,14 +111,14 @@ VACUUM;
 |---|---|---|
 | `READ COMMITTED`, if you don't say | What was committed when the statement began, and the transaction's own changes | Two reads in one transaction can differ |
 | `REPEATABLE READ` | What was committed when the transaction's first statement began, and its own changes | Write skew: two transactions each read what the other one changes, and both commit |
-| `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL | |
+| `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL, but here `SHOW` says `read committed` | |
 | `SERIALIZABLE` | It is refused, since the engine can't keep its promise | |
 
 `REPEATABLE READ` is what the literature calls snapshot isolation. If such a transaction wants to change a row that another one has changed since its snapshot, it fails with `40001` and has to start over. When two transactions wait for each other, one of them fails with `40P01`.
 
-After an error, a transaction only takes `ROLLBACK`, as in PostgreSQL.
+After an error, a transaction only takes its end, as in PostgreSQL. A `COMMIT` rolls it back then, just as a `ROLLBACK` does.
 
-`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, so you don't have to.
+`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, so you don't have to. The log can only get shorter while no other transaction is open. If one is, `VACUUM` says so.
 
 ## Types
 
@@ -128,13 +128,13 @@ After an error, a transaction only takes `ROLLBACK`, as in PostgreSQL.
 | `smallint` | `int2` | Whole numbers of 16 bits |
 | `integer` | `int`, `int4` | Whole numbers of 32 bits |
 | `bigint` | `int8` | Whole numbers of 64 bits |
-| `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, `Infinity` and `-Infinity` |
+| `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, and with `Infinity` of both signs |
 | `text` | | Characters in UTF-8 |
 | `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
-| `date` | | Days, from 4713 BC to 5874897, and `infinity` |
-| `timestamp` | `timestamp without time zone` | A day and a time, to the microsecond |
+| `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
+| `timestamp` | `timestamp without time zone` | A day and a time, to the microsecond, up to the end of the year 294276 |
 | `timestamptz` | `timestamp with time zone` | The same, as a moment. It is always shown in UTC |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -218,7 +218,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 
 ## Settings
 
-`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists every setting. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists every setting but `transaction_isolation`. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
 
 | Setting | What it takes |
 |---|---|
@@ -226,10 +226,10 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `application_name` | Anything. Nothing depends on it |
 | `search_path` | `public`, also with `pg_catalog` or `"$user"` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
-| `TimeZone` | `UTC`. A driver that asks for another one as it connects is told that it is `UTC` |
+| `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |
 | `client_encoding` | `UTF8` |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
-| `synchronous_commit` | PostgreSQL's values. A commit waits for the disk with each of them |
+| `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with |
 
 ```sql run
@@ -285,7 +285,7 @@ Each of these is refused by name:
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`.
+A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`. In the same way a setting that LemmaDB doesn't have, such as `work_mem`, is unknown (`42704`), and so is a table such as `pg_class` without `pg_catalog.` in front of it (`42P01`). A few rare ways to write something, such as `SUBSTRING('abc' FOR 1)`, are only a syntax error (`42601`).
 
 ## Differences from PostgreSQL
 
@@ -294,20 +294,21 @@ These run, and do something else than in PostgreSQL:
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
-| `lower`, `upper`, `ILIKE` | They know the letters of all languages | They know the letters from A to Z |
+| `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A comma in `FROM`, and a `JOIN` after it | What stands before the comma is joined last, so the `ON` can't name it | The comma is a `CROSS JOIN`, so the `ON` can name it |
-| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`. Anything else is an error |
-| `CREATE INDEX` and `DROP INDEX` after a `BEGIN` | Work | Are refused, but you can make an index on a table that the same transaction has made |
-| `DROP TABLE` while another transaction reads the table | Waits for it | Doesn't wait. Under `REPEATABLE READ` the other one goes on with the old rows, and under `READ COMMITTED` it gets an error if it reads the table again |
+| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
+| `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
+| `DROP INDEX` while other transactions are open | Waits for those that use the table | Waits for a moment at which no other transaction is open |
+| `DROP TABLE` while another transaction uses the table | Waits for it | Doesn't wait. Under `REPEATABLE READ` the other one goes on with the old rows, and under `READ COMMITTED` it gets an error if it reads the table again |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
-| Two transactions that wait for each other | One of them fails after a second | The one that began to wait last fails at once |
-| An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Others already wait for its row | Others don't, so one that comes later can go first |
+| Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
+| An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
-| `EXPLAIN` | Has costs, unless you write `COSTS OFF` | Never has costs, and its plans are LemmaDB's own |
+| `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ.
 
@@ -316,12 +317,12 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | What | How much |
 |---|---|
 | All data together | What fits in memory |
-| What one transaction writes | 64 MB |
-| A text that an expression makes | 64 MB |
-| Rows that one query holds at once | 10 million |
+| What one transaction writes | 64 MiB |
+| A text that an expression makes | 64 MiB |
+| Rows that a join or `generate_series` gives | 10 million |
 | Pairs of rows that a join compares, if no equation joins its tables | 1 billion |
 | Columns of a table | 1600, as in PostgreSQL |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |
-| Expressions inside each other | 200 deep |
+| Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |
 | Statements at work at the same time | One. The others wait for their turn |

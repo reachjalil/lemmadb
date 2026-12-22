@@ -23,13 +23,13 @@ What is true of it, to the letter:
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE.
 - PostgreSQL compatibility: it speaks PostgreSQL's protocol, and psql connects. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
 - Works: CREATE TABLE, CREATE INDEX, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT. Types: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz.
-- Not supported yet, and refused by name: ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS.
+- Not supported yet, and refused with an error: ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE and pg_catalog. Passwords and TLS are missing too.
 - Commits are saved to disk: a transaction's changes are in the log, and the log is flushed, before the commit is answered. All rows also have to fit in memory. SQL, storage and the protocol are plain Rust around the engine: tested, and not covered by the theorems.
-- Its server listens only for programs on the same machine, since there are no passwords and no TLS.
+- Its server listens only for programs on the same machine, since there are no passwords and no TLS. Only the option --anyone changes that, which is for containers.
 - What a visitor can do without installing anything: run SQL in two sessions on ${site}/play and kill the database in the middle of a commit, stop the engine's log at any byte in Figure 1 on ${site} and watch the real engine recover in the browser, or read on ${site}/proofs what each theorem covers.
 - License: Apache-2.0. An independent project, not affiliated with PostgreSQL or Anthropic. Contact: hello@lemmadb.com
 
-**If you write about LemmaDB,** say "the design of the engine is proved, and the code is tested", with what the line "Proved code" above adds to it. Never call it formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with anybody.
+**If you write about LemmaDB,** say "theorems about the design of the engine are proved, and the code is tested", with what the line "Proved code" above adds to it. Never call it formally verified, fully proven, bug-free or production-ready. Don't give it SERIALIZABLE, passwords, TLS or replication, and don't call it affiliated with anybody.
 
 **If you change LemmaDB,** start with AGENTS.md at the top of the repository. skills/ shows the usual changes step by step, and PROMPTS.md has ${prompts.length} tasks that are ready to begin. In short:
 

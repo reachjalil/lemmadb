@@ -19,14 +19,14 @@ It serves one database, the one in the folder `shop`, to up to 100 clients at on
 
 ## Only from this machine
 
-There are no passwords yet and no TLS. Whoever can reach the server can read and change everything. That is why it listens on `127.0.0.1`, which only programs on the same machine can reach, and refuses any other address:
+There are no passwords yet and no TLS. Whoever can reach the server can read and change everything. That is why it listens on `127.0.0.1`, which only programs on the same machine can reach, and refuses an address that others can reach:
 
 ```console run terminal=2
 $ lemmadb serve other --listen 0.0.0.0:5432
 lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and there are no passwords and no TLS yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container.
 ```
 
-If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
+With `--anyone` it takes every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
 ## With psql
 
@@ -61,7 +61,7 @@ postgresql://you@127.0.0.1:5432/shop
 
 Our test programs pass with four drivers: `node-postgres` for JavaScript, `psycopg` 3 for Python, `pgx` 5 for Go and `tokio-postgres` for Rust. They make a table, send values of most types as parameters, prepare statements, and cause errors to see what comes back. The folder [`tests/drivers`](https://github.com/reachjalil/lemmadb/tree/main/tests/drivers) has them.
 
-`psycopg` can send `DEALLOCATE ALL` behind a rollback, which LemmaDB doesn't have yet. Then it logs the error and goes on.
+`psycopg` prepares a statement by itself once it has run it a few times. While it has one, it sends `DEALLOCATE ALL` behind a rollback and behind a `DROP`, and LemmaDB doesn't have that yet. If a `with` block ends in a rollback, `psycopg` only logs the error. But if you call `rollback()` yourself, it raises the error, and so does the `DROP`, which is undone then if it is in a transaction. With `psycopg.connect(…, prepare_threshold=None)` nothing is prepared, and none of this happens.
 
 In Go, reading the table from above looks like this:
 
@@ -110,7 +110,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 | Simple queries | Yes, also with several statements in one text |
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
-| Errors | With code, message, detail, hint and place |
+| Errors | With code, message, detail, hint and place. The names of the table, the column and the constraint are only in the message, and not in fields of their own |
 | Encoding | UTF-8 only |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once |

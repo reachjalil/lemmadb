@@ -82,6 +82,8 @@ Recovered 800 bytes of commits.
 LemmaDB {{version}} listens on 127.0.0.1:5432. It is safe to stop it at any moment.
 ```
 
+If it says `Address already in use`, a PostgreSQL may be running on your machine, since that takes the same port. Then start LemmaDB with `lemmadb serve bank --listen 127.0.0.1:5433`, and from here on add `-p 5433` to each `psql`.
+
 It speaks PostgreSQL's protocol, so `psql` can talk to it. In a second terminal, begin a transaction that keeps to one moment:
 
 ```console run terminal=2
@@ -107,7 +109,7 @@ bank=> UPDATE account SET balance = balance + 50 WHERE name = 'Bo';
 UPDATE 1
 ```
 
-The second terminal still sees the moment at which it began, however long it stays there. After its `COMMIT` it sees the new one:
+The second terminal still sees the moment of its first `SELECT`, however long it stays there. After its `COMMIT` it sees the new one:
 
 ```console run terminal=2
 bank=*> SELECT sum(balance) FROM account;
@@ -124,7 +126,7 @@ bank=> SELECT sum(balance) FROM account;
 (1 row)
 ```
 
-Such a view of one moment is called a snapshot. It is what lets a long report run while others write.
+Such a view of one moment is called a snapshot. With it, a report can ask one question after the other while others write, and all its answers fit together.
 
 ## Kill it
 

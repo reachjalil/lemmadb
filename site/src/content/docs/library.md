@@ -17,7 +17,7 @@ It isn't on crates.io yet, so take it from the repository:
 lemmadb = { git = "https://github.com/reachjalil/lemmadb" }
 ```
 
-It brings no other package with it. Here is a whole program:
+It brings its engine with it, `lemmadb-core`, and no package of anybody else. Here is a whole program:
 
 ```rust run
 use lemmadb::Database;
@@ -104,7 +104,7 @@ Some("Ada") has Some("100")
 
 `execute` starts a transaction if none is open, and `sync` commits it. Until `sync` has returned, what `execute` did isn't safe. For a single statement, `execute_and_sync` does both, and waits for the disk only once.
 
-`prepare` settles the types. They are in `insert.params`, and `insert.columns` has the names and types of the columns that will come back. A `Value` is how the engine keeps something: `Null`, `Flag`, `Int` or `Text`. [Architecture](/docs/architecture#how-sqls-types-are-kept) has the table of what each type is kept as, and `Type::parse` and `Type::print` go from PostgreSQL's text to a value and back.
+`prepare` settles the types. They are in `insert.params`, and `insert.columns` has the names and types of the columns that will come back. A `Value` is how the engine keeps something: `Null`, `Flag`, `Int` or `Text`, which has bytes in it. It has no `Clone` and no `Debug` yet, so take it apart with a `match`. [Architecture](/docs/architecture#how-sqls-types-are-kept) has the table of what each type is kept as, and `Type::parse` and `Type::print` go from PostgreSQL's text to a value and back.
 
 ## Answers
 
@@ -130,7 +130,7 @@ Two of them mean that nothing is wrong and that the transaction should run again
 | `40001` | Another transaction changed the same row first, under `REPEATABLE READ` |
 | `40P01` | Two transactions waited for each other, and this one gave way |
 
-After `53100` or `58030` the log couldn't be written. The database takes no more work then, until you open it again. [What survives a crash](/docs/crash#a-full-disk) says why.
+`53100` says that the disk is full, and `58030` that something else is wrong with the folder or the disk, such as that another program has the folder open. If a commit fails with one of them, the database takes no more work until you open it again, and [What survives a crash](/docs/crash#a-full-disk) says why. If a `VACUUM` or a `DROP INDEX` does, the old log is still in place and the work goes on.
 
 ## A log of your own
 
