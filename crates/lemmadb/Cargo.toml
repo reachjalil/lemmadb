@@ -10,3 +10,8 @@ homepage.workspace = true
 
 [dependencies]
 lemmadb-core = { version = "0.1.0", path = "../lemmadb-core" }
+
+[[bin]]
+name = "lemmadb"
+path = "src/main.rs"
+doc = false

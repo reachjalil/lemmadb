@@ -1,0 +1,309 @@
+-- One snapshot for a statement of READ COMMITTED, and what VACUUM leaves for whom.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use Below, has, state
+from Rattle.lemma_mvcc.specs.Lemmas.Horizon use horizon_low, horizon_most
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, active_at, committed_of, delete, fresh_snapshot, hold, hold_with, holding, insert,
+    live_snapshots, oldest, scan, seen_rows, snapshot_for, stays, table_at, update,
+    waited_for, with_active, writer
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, caller, stays_same
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    at_place, scan_is, snapshot_new, view, view_of, who, who_is
+from Rattle.lemma_core.specs.Lemmas.Running use active_there, running_set
+from Rattle.lemma_core.specs.Sound use Fits, Reach, holds
+from Rattle.lemma_core.types use Active, BadInput, Db, Done, NoTransaction, Outcome
+from RattleGenerated.Prelude use Err
+from native.Bool use eqb, leb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the transaction sees while it holds
+
+past_both : {A : Type 0} (a b : Bool) (one two three : A)
+    → a ≡ false
+    → b ≡ false
+    → cond a one (cond b two three) ≡ three
+past_both _ _ _ _ _ first second = rw (first, second) refl
+
+who_set : (xid : ℕ) (active : List Active) (at : ℕ) (mine other : Active)
+    → active_at xid active ≡ some at
+    → get_elem? active at ≡ some mine
+    → other.xid ≡ mine.xid
+    → who xid (set active at other) ≡ some other
+who_set _ [] _ _ _ is _ _ = absurd cc
+who_set xid (first ∷ rest) at mine other is here same =
+    by_bool (eqb first.xid xid)
+      (λ e. at_first e at (cc only (rw e at is)) here)
+      λ e.
+        later_on (λ i found there. who_set xid rest i mine other found there same) e
+          (active_at xid rest) refl (rw e at is)
+  where
+    at_first : eqb first.xid xid ≡ true
+        → (at : ℕ) → 0 ≡ at
+        → get_elem? (first ∷ rest) at ≡ some mine
+        → who xid (set (first ∷ rest) at other) ≡ some other
+    at_first e zero _ here =
+        let is_mine : first ≡ mine = cc only here in
+        let own : other.xid ≡ first.xid = same ∙ ap (λ (it : Active). it.xid) (sym is_mine) in
+        rw (own, e) refl
+    at_first _ (suc _) never _ = absurd (omega only never)
+
+    later_on :
+        ((i : ℕ)
+          → active_at xid rest ≡ some i
+          → get_elem? rest i ≡ some mine
+          → who xid (set rest i other) ≡ some other)
+        → eqb first.xid xid ≡ false
+        → (found : Option ℕ) → active_at xid rest ≡ found
+        → (elim found [ none ↦ none | some i ↦ some (suc i) ]) ≡ some at
+        → who xid (set (first ∷ rest) at other) ≡ some other
+    later_on _ _ none _ never = absurd cc
+    later_on again e (some i) found next =
+        let place : suc i ≡ at = cc only next in
+        let there : get_elem? rest i ≡ some mine =
+          ap (get_elem? (first ∷ rest)) place ∙ here in
+        subst (λ at. who xid (set (first ∷ rest) at other) ≡ some other) place
+          (rw e (again i found there))
+
+-- Taking a snapshot shows what reading without one shows at that moment, own changes included.
+pub hold_sees : (xid table : ℕ) (db : Db)
+    → scan xid table (hold xid true db).0 ≡ scan xid table (hold xid false db).0
+hold_sees xid table db = place (active_at xid db.active) refl
+  where
+    Alike : (Db × Outcome) → (Db × Outcome) → Type 0
+    Alike one two = scan xid table one.0 ≡ scan xid table two.0
+
+    changes : (at : ℕ) (mine : Active)
+        → active_at xid db.active ≡ some at
+        → get_elem? db.active at ≡ some mine
+        → mine.repeatable ≡ false
+        → scan xid table (with_active (set db.active at (holding true db mine)) db)
+          ≡ scan xid table (with_active (set db.active at (holding false db mine)) db)
+    changes at mine is here looks =
+        shows true (by_bool mine.repeatable (λ b. rw b refl) λ b. rw b refl) ∙ sym (shows false now)
+      where
+        after : Bool → Db
+        after on = with_active (set db.active at (holding on db mine)) db
+
+        look : Snapshot → Option Rows
+        look snap = cond (mine.failed || leb (length db.tables) table) none
+            (some (seen_rows db.status snap (table_at table db).records))
+
+        shows : (on : Bool)
+            → snapshot_for (some (holding on db mine)) (after on) ≡ fresh_snapshot mine.xid db
+            → scan xid table (after on) ≡ look (fresh_snapshot mine.xid db)
+        shows on snap =
+            scan_is xid table (after on)
+            ∙ ap (λ found. view found table (after on))
+                (who_set xid db.active at mine (holding on db mine) is here refl)
+            ∙ ap look snap
+
+        now : snapshot_for (some (holding false db mine)) (after false) ≡ fresh_snapshot mine.xid db
+        now =
+            snapshot_new (holding false db mine) (after false) (rw looks refl)
+            ∙ ap (λ running. record { own = mine.xid; next = length db.status; running = running })
+                (running_set db.active at mine (holding false db mine) here refl refl)
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → Alike (hold xid true db) (hold xid false db)
+    place none is = rw is refl
+    place (some at) is =
+        let (mine, here, _) = active_there xid db.active at is in
+        rw (is, here) (
+          by_bool mine.failed (λ off. rw off refl)
+            λ lives.
+              by_bool mine.repeatable (λ again. rw (lives, again) refl)
+                λ looks.
+                  let new : Bool → Db × Outcome =
+                    λ on. (with_active (set db.active at (holding on db mine)) db, Done) in
+                  let done : (on : Bool) → hold_with at (some mine) on db ≡ new on =
+                    λ on.
+                      past_both mine.failed mine.repeatable (db, NoTransaction) (db, Done) (new on)
+                        lives looks in
+                  ap (λ (it : Db × Outcome). scan xid table it.0) (done true)
+                  ∙ changes at mine is here looks
+                  ∙ sym (ap (λ (it : Db × Outcome). scan xid table it.0) (done false)))
+
+-- A read gives rows only to a transaction that is there and has not failed.
+reads_live : (xid table : ℕ) (rows : Rows) (db : Db)
+    → scan xid table db ≡ some rows
+    → (mine : Active) × (who xid db.active ≡ some mine) × (mine.failed ≡ false)
+reads_live xid table rows db is =
+    go (who xid db.active) refl (sym (scan_is xid table db) ∙ is)
+  where
+    go : (found : Option Active)
+        → who xid db.active ≡ found
+        → view found table db ≡ some rows
+        → (mine : Active) × (who xid db.active ≡ some mine) × (mine.failed ≡ false)
+    go none _ never = absurd cc
+    go (some mine) here shown = (mine, here, (view_of mine table db rows shown).0)
+
+-- After `hold` with `on`, a transaction that is there has one snapshot.
+hold_stays : (xid : ℕ) (mine : Active) (db : Db)
+    → who xid (hold xid true db).0.active ≡ some mine
+    → mine.failed ≡ false
+    → stays mine ≡ true
+hold_stays xid mine db is lives = place (active_at xid db.active) refl
+  where
+    Has : (Db × Outcome) → Type 0
+    Has it = who xid it.0.active ≡ some mine
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → stays mine ≡ true
+    place none nowhere =
+        absurd (cc only (sym (who_is xid db.active ∙ ap (at_place db.active) nowhere)
+          ∙ (rw nowhere at is)))
+    place (some at) there =
+        let (old, here, _) = active_there xid db.active at there in
+        let known : who xid db.active ≡ some old =
+          who_is xid db.active ∙ ap (at_place db.active) there ∙ here in
+        let took : Has (hold_with at (some old) true db) = rw (there, here) at is in
+        by_bool old.failed
+          (λ off.
+            let same : old ≡ mine = cc only (sym known ∙ rw off at took) in
+            absurd (cc only (sym off ∙ ap (λ (it : Active). it.failed) same ∙ lives)))
+          λ on.
+            by_bool old.repeatable
+              (λ again.
+                let same : old ≡ mine = cc only (sym known ∙ rw (on, again) at took) in
+                subst (λ it. stays it ≡ true) same (rw again refl))
+              λ looks.
+                let changed =
+                  subst Has
+                    (past_both old.failed old.repeatable (db, NoTransaction) (db, Done)
+                      (with_active (set db.active at (holding true db old)) db, Done) on looks)
+                    took in
+                let same : holding true db old ≡ mine =
+                  cc only (
+                    sym (who_set xid db.active at old (holding true db old) there here refl)
+                    ∙ changed) in
+                subst (λ it. stays it ≡ true) same
+                  (by_bool old.repeatable (λ b. rw b refl) λ b. rw b refl)
+
+-- While a transaction holds, whatever the others do, it reads what it could read when it took the snapshot.
+pub held : (xid : ℕ) (db after : Db)
+    → Fits xid
+    → Reach db
+    → Calls (λ _ _ call. caller call ≢ xid) (hold xid true db).0 after
+    → (table : ℕ) (rows : Rows) → scan xid table (hold xid false db).0 ≡ some rows
+    → scan xid table after ≡ some rows
+held xid db after fits reach calls table rows here =
+    let at_once = hold_sees xid table db ∙ here in
+    let (mine, there, lives) = reads_live xid table rows (hold xid true db).0 at_once in
+    stays_same xid mine (hold xid true db).0 after (holds xid true fits reach) there
+      (hold_stays xid mine db there lives) calls table rows at_once
+
+-- Its own writes are refused as long as it holds, and change nothing.
+mod _ (xid table : ℕ) (mine : Active) (db : Db) (there : who xid db.active ≡ some mine)
+    (lives : mine.failed ≡ false) (holds_one : mine.held ≡ true) where
+  refuses : writer xid table db ≡ (db, Err BadInput)
+  refuses = go (active_at xid db.active) refl
+    where
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → writer xid table db ≡ (db, Err BadInput)
+      go none is = absurd (cc only (sym there ∙ who_is xid db.active ∙ ap (at_place db.active) is))
+      go (some at) is =
+          let here : get_elem? db.active at ≡ some mine =
+            sym (ap (at_place db.active) is) ∙ sym (who_is xid db.active) ∙ there in
+          rw (is, here, lives, holds_one) refl
+
+  pub insert_refused : (row : List Value) → insert xid table row db ≡ (db, BadInput)
+  insert_refused row = rw refuses refl
+
+  pub update_refused : (id : ℕ) (row : List Value) → update xid table id row db ≡ (db, BadInput)
+  update_refused id row = rw refuses refl
+
+  pub delete_refused : (id : ℕ) → delete xid table id db ≡ (db, BadInput)
+  delete_refused id = rw refuses refl
+
+-- ---- What VACUUM waits for
+
+-- `m` is at or before all that a kept snapshot may still wait for: ids that came after it, and those of the
+-- transactions it has as running that have committed.
+abbrev pub Before : (m : ℕ) → Db → Active → Type 0
+Before m db mine =
+    (m ≤ mine.snapshot.next)
+    × ((xid : ℕ)
+      → has xid mine.snapshot.running ≡ true
+      → state db.status xid ≡ 1
+      → m ≤ xid)
+
+among_committed : (status xids : List ℕ) (xid : ℕ)
+    → has xid (committed_of status xids) ≡ true
+    → (has xid xids ≡ true) × (state status xid ≡ 1)
+among_committed _ [] _ is = absurd (false≢true is)
+among_committed status (first ∷ rest) xid is =
+    by_bool (eqb (state status first) 1)
+      (λ done.
+        by_bool (eqb xid first)
+          (λ e.
+            let same : xid ≡ first = grind only e in
+            (rw e refl, ap (state status) same ∙ grind only done))
+          λ e.
+            let later = among_committed status rest xid (rw (done, e) at is) in
+            (rw e later.0, later.1))
+      λ undone.
+        let later = among_committed status rest xid (rw undone at is) in
+        (grind only later.0, later.1)
+
+-- Only transactions with a snapshot of their own keep anything.
+pub vacuum_reaches : (db : Db) (m : ℕ)
+    → m ≤ length db.status
+    → ((at : ℕ) (mine : Active)
+      → get_elem? db.active at ≡ some mine
+      → mine.failed ≡ false
+      → stays mine ≡ true
+      → Before m db mine)
+    → m ≤ oldest db
+vacuum_reaches db m low each =
+    horizon_most (live_snapshots db.active db) (length db.status) m low (go db.active each)
+  where
+    go : (active : List Active)
+        → ((at : ℕ) (mine : Active)
+          → get_elem? active at ≡ some mine
+          → mine.failed ≡ false
+          → stays mine ≡ true
+          → Before m db mine)
+        → (i : ℕ) (snap : Snapshot) → get_elem? (live_snapshots active db) i ≡ some snap
+        → Below m snap
+    go [] _ _ _ is = absurd cc
+    go (mine ∷ rest) each i snap is =
+        by_bool (not mine.failed && stays mine)
+          (λ keeps. first (go rest λ at. each (suc at)) keeps i (rw keeps at is))
+          λ goes. go rest (λ at. each (suc at)) i snap (rw goes at is)
+      where
+        first : ((i : ℕ) (snap : Snapshot)
+              → get_elem? (live_snapshots rest db) i ≡ some snap
+              → Below m snap)
+            → (not mine.failed && stays mine) ≡ true
+            → (i : ℕ)
+            → get_elem? (waited_for db.status mine.snapshot ∷ live_snapshots rest db) i ≡ some snap
+            → Below m snap
+        first _ keeps zero is =
+            let before = each 0 mine refl (grind only keeps) (grind only keeps) in
+            subst (Below m) (cc only is) (record {
+              own = λ real. absurd (real refl);
+              next = before.0;
+              running = λ xid listed.
+                  let it = among_committed db.status mine.snapshot.running xid listed in
+                  before.1 xid it.0 it.1;
+            })
+        first others _ (suc i) is = others i snap is
+
+-- With no such transaction, every version whose delete has committed goes, however old the others are.
+pub idle_keeps_nothing : (db : Db)
+    → ((at : ℕ) (mine : Active)
+      → get_elem? db.active at ≡ some mine
+      → mine.failed ≡ false
+      → stays mine ≡ false)
+    → oldest db ≡ length db.status
+idle_keeps_nothing db idle =
+    let up_to_now : length db.status ≤ oldest db =
+      vacuum_reaches db (length db.status) omega
+        λ at mine here lives stay. absurd (false≢true (sym (idle at mine here lives) ∙ stay)) in
+    omega (up_to_now, horizon_low (live_snapshots db.active db) (length db.status))

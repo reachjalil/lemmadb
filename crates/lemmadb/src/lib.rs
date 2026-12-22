@@ -1,0 +1,155 @@
+//! LemmaDB: a very small PostgreSQL-style database.
+//!
+//! ```
+//! let db = lemmadb::Database::memory();
+//! let mut me = db.connect();
+//! me.run("CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL)")?;
+//! me.run("INSERT INTO account VALUES (1, 100), (2, 0)")?;
+//! me.run("BEGIN; UPDATE account SET balance = balance - 30 WHERE id = 1;
+//!         UPDATE account SET balance = balance + 30 WHERE id = 2; COMMIT")?;
+//! let answer = &me.run("SELECT balance FROM account ORDER BY id")?[0];
+//! assert_eq!(answer.text(0, 0), Some("70".to_string()));
+//! assert_eq!(answer.text(1, 0), Some("30".to_string()));
+//! # Ok::<(), lemmadb::Error>(())
+//! ```
+//!
+//! | Module | What it does |
+//! |---|---|
+//! | [`lemmadb_core`] | The engine: rows, snapshots, locks, indexes, log and recovery. Its design is checked by machine. |
+//! | [`log`] | Puts the engine's log on disk |
+//! | `store` | Lets several sessions share one engine, and answers nobody before the log is durable |
+//! | [`sql`] | Turns SQL text into calls of the engine |
+//! | [`wire`] | Speaks PostgreSQL's protocol, for `psql` and ordinary drivers |
+
+pub mod log;
+pub mod sql;
+mod store;
+pub mod wire;
+
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+pub use lemmadb_core::lemma_row::Value;
+pub use sql::types::Type;
+pub use sql::{Connection, Prepared, Status};
+pub use store::Recovered;
+
+/// An open database. Clones share it.
+#[derive(Clone)]
+pub struct Database {
+    store: Arc<store::Store>,
+    recovered: Recovered,
+}
+
+impl Database {
+    /// Opens the database in this folder, and makes it if there is none. One program at a time can.
+    pub fn open(folder: impl AsRef<Path>) -> Result<Database, Error> {
+        Database::on(log::Folder::open(folder)?)
+    }
+
+    /// A database that is gone when it is closed.
+    pub fn memory() -> Database {
+        Database::on(log::Memory::default()).expect("an empty log in memory can be read")
+    }
+
+    /// Opens a database whose log is kept by `log`, for a host with its own rule of what is durable.
+    pub fn on(log: impl log::Log + 'static) -> Result<Database, Error> {
+        let (store, recovered) = store::Store::open(Box::new(log))?;
+        let store = Arc::new(store);
+        sql::prepare_store(&store)?;
+        Ok(Database { store, recovered })
+    }
+
+    /// A new session, with its own transactions. Each thread takes its own.
+    pub fn connect(&self) -> Connection {
+        Connection::new(self.store.clone())
+    }
+
+    /// What was found when the database was opened.
+    pub fn recovered(&self) -> Recovered {
+        self.recovered
+    }
+
+    /// The bytes of the log so far. A database can be made again from any beginning of them.
+    pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
+        self.store.log_bytes()
+    }
+}
+
+/// What a statement gave: rows, or only the tag that says what was done.
+pub struct Answer {
+    /// PostgreSQL's command tag, such as `INSERT 0 1`
+    pub tag: String,
+    /// `None` if the statement gives no rows, which isn't the same as giving none this time
+    pub columns: Option<Vec<Column>>,
+    pub rows: Vec<Vec<Value>>,
+    /// Messages for a person, such as "relation already exists, skipping"
+    pub notices: Vec<Error>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub name: String,
+    pub kind: Type,
+}
+
+impl Answer {
+    /// A value as PostgreSQL prints it, or `None` for a NULL.
+    pub fn text(&self, row: usize, column: usize) -> Option<String> {
+        self.columns.as_ref()?[column].kind.print(&self.rows[row][column])
+    }
+}
+
+/// An error as PostgreSQL gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Error {
+    /// The SQLSTATE, five characters. <https://www.postgresql.org/docs/18/errcodes-appendix.html>
+    pub code: &'static str,
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+    /// Where in the SQL text, as a byte offset from 0
+    pub at: Option<usize>,
+}
+
+impl Error {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Error {
+        Error { code, message: message.into(), detail: None, hint: None, at: None }
+    }
+
+    /// For what PostgreSQL has and LemmaDB doesn't.
+    pub fn unsupported(what: impl fmt::Display) -> Error {
+        Error::new("0A000", format!("{what} is not supported by LemmaDB yet"))
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Error {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn hint(mut self, hint: impl Into<String>) -> Error {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Keeps the first place that was set, which is the most exact one.
+    pub fn at(mut self, at: usize) -> Error {
+        self.at = self.at.or(Some(at));
+        self
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "ERROR {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Error {
+        Error::new("58030", error.to_string())
+    }
+}

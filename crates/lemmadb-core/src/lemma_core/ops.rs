@@ -111,10 +111,7 @@ fn op_at(bytes: &[u8], at: usize) -> Option<(Op, usize)> {
             }
             let count = word_at(bytes, at + 10)? as usize;
             let columns = columns_at(bytes, at + 18, count)?;
-            Some((
-                Op::AddIndex(first as usize, bytes[at + 9] == 1, columns),
-                at + 18 + 8 * count,
-            ))
+            Some((Op::AddIndex(first as usize, bytes[at + 9] == 1, columns), at + 18 + 8 * count))
         }
         3 => {
             let id = word_at(bytes, at + 9)?;

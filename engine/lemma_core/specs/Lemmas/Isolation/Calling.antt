@@ -10,32 +10,32 @@ from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Engine use
     LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun,
     change_versions, changed_at, commit, commit_logged, delete, delete_at_place, did, end_version,
-    ended as end_of, fail, fail_with, failed, if_free, insert, insert_at_place, is_failed, leave,
+    ended as end_of, fail, fail_with, failed, fresh_snapshot, hold, hold_with, holding, if_free, insert, insert_at_place, is_failed, is_held, leave,
     lock_table, logged, made, may_target, no_version, ops_at, replace, snapshot_for, snapshot_of,
-    store, table_at, target, target_at, target_seen, undo, update, update_at_place, wait, waiting,
-    with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
+    stays, store, table_at, target, target_at, target_seen, undo, update, update_at_place, wait, waiting,
+    with_active, with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed, shown_more
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
-    Allowed, Kept, Quiet, Ready, active_there, at_place, bare_quiet, did_quiet, fail_quiet,
-    get_or_is, get_or_none, held_is, kept_through, leave_kept, passes, quiet_through, snapshot_held,
-    undo_quiet, views_same, who, who_at, who_begun, who_is, who_removed
+    Allowed, Kept, Quiet, Ready, at_place, bare_quiet, did_quiet, fail_quiet,
+    get_or_is, get_or_none, held_is, kept_through, leave_kept, passes, quiet_through, set_changes,
+    snapshot_held, undo_quiet, views_same, who, who_at, who_begun, who_changed, who_is, who_removed
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
-    Blind, Free_for, Holds, IsRow, Stamped, Through, ended_same, free_means, linked_end,
+    Blind, Free_for, Holds, IsRow, Stamped, Through, ended_same, free_means, knows, linked_end,
     linked_ended, linked_new
 from Rattle.lemma_core.specs.Lemmas.Running use
-    IsActive, Running, all_append, all_at, all_changed, all_remove, begins_running, later_begun,
-    leaves_running, state_begun, state_low
+    IsActive, Running, active_there, all_append, all_at, all_changed, all_remove, all_set, begins_running, hold_cases, holds_running,
+    later_begun, leaves_running, state_begun, state_low
 from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.Table use no_record, remove_at, unique_allows, with_versions
 from Rattle.lemma_core.types use
-    Active, Db, Done, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
+    Active, Db, Done, Duplicate, Free, Gone, NoTransaction, Outcome, Put, Table, TooLate, Wait,
     heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length, length-append, set, set-get_or
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
 from std.Option use Option, none, some
@@ -109,9 +109,9 @@ mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds
   its_own : (snapshot_of at db).own ≡ xid
   its_own =
       ap (λ (snap : Snapshot). snap.own) snap_is
-      ∙ by_bool mine.repeatable (λ b. rw b ready.same) λ b. rw b ready.same
+      ∙ by_bool (stays mine) (λ b. rw b ready.same) λ b. rw b ready.same
 
-  repeats : mine.repeatable ≡ true → snapshot_of at db ≡ mine.snapshot
+  repeats : stays mine ≡ true → snapshot_of at db ≡ mine.snapshot
   repeats again = snap_is ∙ snapshot_held mine db again ∙ held_is db.status mine its
 
   pub free : Free_for db.status xid aim.last.xmax
@@ -303,7 +303,7 @@ writer_quiet xid table db fine = place (active_at xid db.active) refl
     found at (some mine) is known =
         by_bool (is_failed at db) (λ off. rw off (nothing, tt))
           λ on. rw on (
-            by_bool (leb (length db.tables) table) (λ far. rw far (nothing, tt))
+            by_bool (is_held at db || leb (length db.tables) table) (λ out. rw out (nothing, tt))
               λ near. rw near (
                 locks at mine
                   (record {
@@ -645,3 +645,47 @@ begin_quiet repeatable db fine = record {
 
     transactions : Running after.status after.active
     transactions = begins_running repeatable db fine.transactions
+
+-- ---- A statement's snapshot
+
+-- What a fresh snapshot knows: all that has committed.
+fresh_through : (db : Db) (own a : ℕ)
+    → Running db.status db.active
+    → state db.status a ≡ 1
+    → knows (fresh_snapshot own db) a ≡ true
+fresh_through db own a fine done =
+    let low : a < length db.status = state_low db.status a λ e. omega only (e, done) in
+    let unlisted = fine.listed a in grind only (low, unlisted, done)
+
+pub hold_quiet : (xid : ℕ) (on : Bool) (db : Db) → Holds db → Quiet xid db (hold xid on db).0
+hold_quiet xid on db fine = hold_cases (Quiet xid db) xid on db (quiet_same xid db fine) changes
+  where
+    changes : (at : ℕ) (mine : Active)
+        → get_elem? db.active at ≡ some mine
+        → mine.xid ≡ xid
+        → mine.failed ≡ false
+        → mine.repeatable ≡ false
+        → Quiet xid db (with_active (set db.active at (holding on db mine)) db)
+    changes at mine here same lives looks = record {
+      kept =
+          passes xid db after fine refl transactions omega (λ _ _. refl)
+            (λ a b done all.
+              all_set (Through a b) db.active at (holding on db mine) all (through on a b done))
+            λ other apart.
+              ap (who other) (set_changes db.active at mine (holding on db) here)
+              ∙ who_changed other db.active at mine (holding on db) (λ _. refl) here
+                  λ e. apart (sym (sym same ∙ e));
+      commits_nothing = views_same db after fine.transactions transactions refl λ _. refl;
+    }
+      where
+        after : Db
+        after = with_active (set db.active at (holding on db mine)) db
+
+        transactions : Running after.status after.active
+        transactions = holds_running at mine on db fine.transactions here lives
+
+        through : (on : Bool) (a b : ℕ)
+            → state db.status a ≡ 1
+            → Through a b (holding on db mine)
+        through true a b done _ _ = fresh_through db mine.xid a fine.transactions done
+        through false a b done stay _ = absurd (grind only (stay, looks))

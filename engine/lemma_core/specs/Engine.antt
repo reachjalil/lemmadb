@@ -4,7 +4,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
 from Rattle.lemma_lock.types use Held
-from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_mvcc.specs use horizon, state
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame, recover as recovered_frames
@@ -96,9 +96,13 @@ without_waiter xid (wait ∷ rest) =
 abbrev pub fresh_snapshot : ℕ → Db → Snapshot
 fresh_snapshot xid db = record { own = xid; next = length db.status; running = running db.active }
 
+-- It reads through the snapshot that it has, and doesn't look again.
+abbrev pub stays : Active → Bool
+stays mine = mine.repeatable || mine.held
+
 abbrev pub snapshot_for : Option Active → Db → Snapshot
 snapshot_for none db = fresh_snapshot 0 db
-snapshot_for (some mine) db = cond mine.repeatable
+snapshot_for (some mine) db = cond (stays mine)
     (record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running })
     (fresh_snapshot mine.xid db)
 
@@ -107,7 +111,7 @@ snapshot_of at db = snapshot_for (get_elem? db.active at) db
 
 abbrev pub begun : (repeatable : Bool) → Db → Active
 begun repeatable db = record {
-  xid = length db.status; repeatable = repeatable; failed = false;
+  xid = length db.status; repeatable = repeatable; held = false; failed = false;
   snapshot = fresh_snapshot (length db.status) db; ops = []
 }
 
@@ -129,7 +133,8 @@ undo = settle 2
 
 abbrev pub failed : Active → Active
 failed mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; failed = true; snapshot = mine.snapshot; ops = []
+  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = true;
+  snapshot = mine.snapshot; ops = []
 }
 
 abbrev pub fail_with : (at : ℕ) → Option Active → Db → Db
@@ -152,6 +157,30 @@ is_failed at db = elim (get_elem? db.active at) [
   | some mine ↦ mine.failed
 ]
 
+-- A statement of READ COMMITTED gets one snapshot, or lets it go.
+abbrev pub holding : (on : Bool) → Db → Active → Active
+holding on db mine = record {
+  xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed;
+  snapshot = cond on (fresh_snapshot mine.xid db) mine.snapshot; ops = mine.ops
+}
+
+abbrev pub hold_with : (at : ℕ) → Option Active → (on : Bool) → Db → Db × Outcome
+hold_with _ none _ db = (db, NoTransaction)
+hold_with at (some mine) on db = cond mine.failed (db, NoTransaction)
+    (cond mine.repeatable (db, Done) (with_active (set db.active at (holding on db mine)) db, Done))
+
+abbrev pub hold : (xid : ℕ) → (on : Bool) → Db → Db × Outcome
+hold xid on db = elim (active_at xid db.active) [
+  | none ↦ (db, NoTransaction)
+  | some at ↦ hold_with at (get_elem? db.active at) on db
+]
+
+abbrev pub is_held : (at : ℕ) → Db → Bool
+is_held at db = elim (get_elem? db.active at) [
+  | none ↦ false
+  | some mine ↦ mine.held
+]
+
 abbrev pub Place : Type 0
 Place = Result ℕ Outcome
 
@@ -168,7 +197,7 @@ abbrev pub writer_at : Option ℕ → (xid table : ℕ) → Db → Db × Place
 writer_at none _ _ db = (db, Err NoTransaction)
 writer_at (some at) xid table db =
     cond (is_failed at db) (db, Err NoTransaction)
-    (cond (leb (length db.tables) table) (db, Err BadInput)
+    (cond (is_held at db || leb (length db.tables) table) (db, Err BadInput)
       (lock_table at xid table (with_waits (without_waiter xid db.waits) db)))
 
 abbrev pub writer : (xid table : ℕ) → Db → Db × Place
@@ -189,8 +218,8 @@ table_at table db = get_or db.tables table (new_table 0)
 
 abbrev pub noted : Op → Active → Active
 noted op mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; failed = mine.failed; snapshot = mine.snapshot;
-  ops = mine.ops ++ [ op ]
+  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed;
+  snapshot = mine.snapshot; ops = mine.ops ++ [ op ]
 }
 
 abbrev pub changed_at : {A : Type 0} → ℕ → (A → A) → List A → List A
@@ -326,6 +355,23 @@ scan xid table db = elim (reader xid table db) [
   | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records)
 ]
 
+abbrev pub row_with : (id : ℕ) → Rows → Option (List Value)
+row_with _ [] = none
+row_with id (it ∷ rest) = cond (eqb it.0 id) (some it.1) (row_with id rest)
+
+-- The entry with this id in what `scan` gives
+abbrev pub get : (xid table id : ℕ) → Db → Option (List Value)
+get xid table id db = elim (scan xid table db) [
+  | none ↦ none
+  | some rows ↦ row_with id rows
+]
+
+-- How the code finds it: by the record's place
+abbrev pub seen_id : (status : List ℕ) → Snapshot → List Record → (id : ℕ) → Option (List Value)
+seen_id status snap records id =
+    let versions = versions_at records (find id (ids records)) in
+    row_at versions (seen_version status snap versions)
+
 -- The rows whose key is `key`. This is what an index scan has to give.
 abbrev pub matching : (columns key : List ℕ) → Rows → Rows
 matching _ _ [] = []
@@ -412,10 +458,22 @@ abort xid db = elim (active_at xid db.active) [
 
 -- ---- VACUUM
 
+abbrev pub committed_of : (status xids : List ℕ) → List ℕ
+committed_of _ [] = []
+committed_of status (xid ∷ rest) =
+    cond (eqb (state status xid) 1) (xid ∷ committed_of status rest) (committed_of status rest)
+
+-- What a snapshot can wait for: of those that were running, the ones that have committed by now
+abbrev pub waited_for : (status : List ℕ) → Snapshot → Snapshot
+waited_for status snap =
+    record { own = 0; next = snap.next; running = committed_of status snap.running }
+
+-- Those that look again for each call keep nothing.
 abbrev pub live_snapshots : List Active → Db → List Snapshot
 live_snapshots [] _ = []
 live_snapshots (mine ∷ rest) db =
-    cond mine.failed (live_snapshots rest db) (snapshot_for (some mine) db ∷ live_snapshots rest db)
+    cond (not mine.failed && stays mine)
+      (waited_for db.status mine.snapshot ∷ live_snapshots rest db) (live_snapshots rest db)
 
 abbrev pub oldest : Db → ℕ
 oldest db = horizon (live_snapshots db.active db) (length db.status)

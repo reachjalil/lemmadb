@@ -6,7 +6,7 @@ from Rattle.lemma_mvcc.specs use Later, ended, seen, state, visible
 from Rattle.lemma_mvcc.specs.Lemmas.Seeing use ended_finished
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use changed_at, ended as end_of, made
+from Rattle.lemma_core.specs.Engine use changed_at, ended as end_of, made, stays
 from Rattle.lemma_core.specs.Heap use may_end
 from Rattle.lemma_core.specs.Lemmas.Cleaning use Rule, all_left, left, seen_by
 from Rattle.lemma_core.specs.Lemmas.Running use
@@ -31,7 +31,7 @@ knows snap xid = eqb xid snap.own || ended snap xid
 
 abbrev pub Through : (a b : ℕ) → Active → Type 0
 Through a b mine =
-    mine.repeatable ≡ true → knows mine.snapshot b ≡ true → knows mine.snapshot a ≡ true
+    stays mine ≡ true → knows mine.snapshot b ≡ true → knows mine.snapshot a ≡ true
 
 -- Transaction `a` committed before `b` could change what it had changed.
 abbrev pub Settled : (status : List ℕ) → List Active → (a b : ℕ) → Type 0
@@ -197,7 +197,7 @@ mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (
 
   mod _ (mine : Active) (place : ℕ) (fine : Running status active)
       (here : get_elem? active place ≡ some mine) (same : mine.xid ≡ xid)
-      (now : state status xid ≡ 0) (repeats : mine.repeatable ≡ true → snap ≡ mine.snapshot) where
+      (now : state status xid ≡ 0) (repeats : stays mine ≡ true → snap ≡ mine.snapshot) where
     pub it_is : IsActive status mine
     it_is = all_at (IsActive status) active place mine here fine.each
 
@@ -221,7 +221,7 @@ mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (
           λ e. rw e (grind only differs)
 
     own_through : (a : ℕ)
-        → (mine.repeatable ≡ true → knows mine.snapshot a ≡ true)
+        → (stays mine ≡ true → knows mine.snapshot a ≡ true)
         → All (Through a xid) active
     own_through a known =
         all_back (Through a xid) active place mine here
@@ -259,7 +259,7 @@ mod _ (status : List ℕ) (active : List Active) (xid : ℕ) (snap : Snapshot) (
         committed_last :
             eqb last.xmin xid ≡ false
             → (state status last.xmin ≡ 1)
-              × (mine.repeatable ≡ true → knows mine.snapshot last.xmin ≡ true)
+              × (stays mine ≡ true → knows mine.snapshot last.xmin ≡ true)
         committed_last e =
             let differs : eqb last.xmin snap.own ≡ false = rw own e in
             (grind only (sees, differs),

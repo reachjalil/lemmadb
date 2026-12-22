@@ -15,7 +15,8 @@ use crate::lemma_lock::{Held, deadlock, release_all, try_lock};
 use crate::lemma_mvcc::{ABORTED, COMMITTED, RUNNING, Snapshot, horizon, removable};
 use crate::lemma_row::{Value, check_row, copy_row, copy_value};
 use crate::lemma_wal::append_frame;
-use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version};
+use core::mem;
+use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version, state};
 use ops::{Op, decode_ops, encode_ops};
 
 /// ROW EXCLUSIVE, which every write takes on its table.
@@ -68,6 +69,8 @@ struct Table {
 struct Active {
     xid: u64,
     repeatable: bool,
+    /// READ COMMITTED reads through `snapshot` until this is taken back.
+    held: bool,
     failed: bool,
     snapshot: Snapshot,
     ops: Vec<Op>,
@@ -240,6 +243,22 @@ fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut 
     gone
 }
 
+/// Builds the list of rows anew, so the time doesn't depend on how many go.
+fn vacuum_table(status: &[u8], horizon: u64, table: &mut Table) -> usize {
+    let records = mem::take(&mut table.records);
+    table.records.reserve(records.len());
+    let mut gone = 0;
+    'records: for chain in records {
+        let mut chain = chain;
+        let more = vacuum_record(status, horizon, &mut chain, &mut table.indexes);
+        gone = add_counts(gone, more);
+        if chain.versions.len() > 0 {
+            table.records.push(chain);
+        }
+    }
+    gone
+}
+
 fn add_counts(a: usize, b: usize) -> usize {
     if a > usize::MAX - b {
         // No heap has room for this many versions. Asking for it stops the program, as `Vec` does.
@@ -269,6 +288,19 @@ fn running(active: &[Active]) -> Vec<u64> {
         }
     }
     xids
+}
+
+/// What a snapshot keeps VACUUM from. Of the transactions that were running when it was taken, only those
+/// that have committed since can have ended a row that it sees.
+fn waited_for(status: &[u8], snapshot: &Snapshot) -> Snapshot {
+    let mut running = Vec::new();
+    for i in 0..snapshot.running.len() {
+        let xid = snapshot.running[i];
+        if state(status, xid) == COMMITTED {
+            running.push(xid);
+        }
+    }
+    Snapshot { own: 0, next: snapshot.next, running }
 }
 
 fn copy_xids(xids: &[u64]) -> Vec<u64> {
@@ -308,27 +340,19 @@ impl Db {
     }
 
     fn fresh_snapshot(&self, xid: u64) -> Snapshot {
-        Snapshot {
-            own: xid,
-            next: self.status.len() as u64,
-            running: running(&self.active),
-        }
+        Snapshot { own: xid, next: self.status.len() as u64, running: running(&self.active) }
     }
 
-    /// What a statement of this transaction sees. READ COMMITTED looks again for each one.
+    /// What a call of this transaction sees. READ COMMITTED looks again for each one, unless it holds a snapshot.
     fn snapshot_of(&self, at: usize) -> Snapshot {
         if at >= self.active.len() {
             return self.fresh_snapshot(0);
         }
         let mine = &self.active[at];
-        if !mine.repeatable {
+        if !mine.repeatable && !mine.held {
             return self.fresh_snapshot(mine.xid);
         }
-        Snapshot {
-            own: mine.xid,
-            next: mine.snapshot.next,
-            running: copy_xids(&mine.snapshot.running),
-        }
+        Snapshot { own: mine.xid, next: mine.snapshot.next, running: copy_xids(&mine.snapshot.running) }
     }
 
     /// Starts a transaction, as REPEATABLE READ or as READ COMMITTED.
@@ -337,14 +361,31 @@ impl Db {
         let mut snapshot = self.fresh_snapshot(xid);
         snapshot.next = xid;
         self.status.push(RUNNING);
-        self.active.push(Active {
-            xid,
-            repeatable,
-            failed: false,
-            snapshot,
-            ops: Vec::new(),
-        });
+        self.active.push(Active { xid, repeatable, held: false, failed: false, snapshot, ops: Vec::new() });
         xid
+    }
+
+    /// One snapshot for all the reads of a READ COMMITTED statement. `on` takes it now, and takes a new one
+    /// if there is one already. From then on the transaction sees what was committed at this moment and its
+    /// own changes, until `on` is false. A write in between is refused with `BadInput`: it has to check
+    /// against the latest state, so let go first. REPEATABLE READ has one snapshot anyway, so nothing
+    /// changes. A failed transaction gets `NoTransaction`. Nothing is logged.
+    pub fn hold(&mut self, xid: u64, on: bool) -> Outcome {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Outcome::NoTransaction;
+        };
+        if self.active[at].failed {
+            return Outcome::NoTransaction;
+        }
+        if self.active[at].repeatable {
+            return Outcome::Done;
+        }
+        if on {
+            let snapshot = self.fresh_snapshot(xid);
+            self.active[at].snapshot = snapshot;
+        }
+        self.active[at].held = on;
+        Outcome::Done
     }
 
     /// Ends the effects of a transaction at once, as PostgreSQL does at an error.
@@ -383,7 +424,7 @@ impl Db {
         if self.active[at].failed {
             return Err(Outcome::NoTransaction);
         }
-        if table >= self.tables.len() {
+        if self.active[at].held || table >= self.tables.len() {
             return Err(Outcome::BadInput);
         }
         forget_waits(&mut self.waits, xid);
@@ -413,11 +454,7 @@ impl Db {
         index_row(&mut into.indexes, id, &row);
         self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
         let mut versions = Vec::new();
-        versions.push(Version {
-            xmin: xid,
-            xmax: 0,
-            row,
-        });
+        versions.push(Version { xmin: xid, xmax: 0, row });
         into.records.push(Record { id, versions });
         Outcome::Row(id)
     }
@@ -461,11 +498,7 @@ impl Db {
         index_row(&mut into.indexes, id, &row);
         self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
         into.records[place].versions[seen].xmax = xid;
-        into.records[place].versions.push(Version {
-            xmin: xid,
-            xmax: 0,
-            row,
-        });
+        into.records[place].versions.push(Version { xmin: xid, xmax: 0, row });
         Outcome::Done
     }
 
@@ -485,11 +518,7 @@ impl Db {
 
     fn reader(&self, xid: u64, table: usize) -> Option<usize> {
         let at = active_at(&self.active, xid)?;
-        if self.active[at].failed || table >= self.tables.len() {
-            None
-        } else {
-            Some(at)
-        }
+        if self.active[at].failed || table >= self.tables.len() { None } else { Some(at) }
     }
 
     /// Every row that the transaction sees, by id. `None` if it isn't running or there is no such table.
@@ -504,6 +533,16 @@ impl Db {
             }
         }
         Some(rows)
+    }
+
+    /// The row with this id, if the transaction sees it. It is the entry with this id in what `scan` gives.
+    pub fn get(&self, xid: u64, table: usize, id: u64) -> Option<Vec<Value>> {
+        let at = self.reader(xid, table)?;
+        let records = &self.tables[table].records;
+        let place = find(records, id)?;
+        let versions = &records[place].versions;
+        let seen = seen_version(&self.status, &self.snapshot_of(at), versions)?;
+        Some(copy_row(&versions[seen].row))
     }
 
     /// The rows whose indexed columns equal `key`, found through the index. SQL's `=` never matches a NULL.
@@ -583,28 +622,21 @@ impl Db {
         Outcome::Done
     }
 
-    /// Frees what no running or later transaction can see, and gives how many versions went.
+    /// Frees what no running or later transaction can see, and gives how many versions went. A READ COMMITTED
+    /// transaction that holds no snapshot keeps nothing back, however old it is.
     pub fn vacuum(&mut self) -> usize {
         let mut snapshots = Vec::new();
         for i in 0..self.active.len() {
-            if !self.active[i].failed {
-                snapshots.push(self.snapshot_of(i));
+            let mine = &self.active[i];
+            if !mine.failed && (mine.repeatable || mine.held) {
+                snapshots.push(waited_for(&self.status, &mine.snapshot));
             }
         }
         let oldest = horizon(&snapshots, self.status.len() as u64);
         let mut gone = 0;
         'tables: for t in 0..self.tables.len() {
-            let table = &mut self.tables[t];
-            let mut i = 0;
-            'records: while i < table.records.len() {
-                let more = vacuum_record(&self.status, oldest, &mut table.records[i], &mut table.indexes);
-                gone = add_counts(gone, more);
-                if table.records[i].versions.len() == 0 {
-                    let _empty = table.records.remove(i);
-                } else {
-                    i += 1;
-                }
-            }
+            let more = vacuum_table(&self.status, oldest, &mut self.tables[t]);
+            gone = add_counts(gone, more);
         }
         gone
     }
@@ -629,12 +661,7 @@ impl Db {
         if !self.append(&payload) {
             return None;
         }
-        self.tables.push(Table {
-            columns,
-            next_id: 1,
-            records: Vec::new(),
-            indexes: Vec::new(),
-        });
+        self.tables.push(Table { columns, next_id: 1, records: Vec::new(), indexes: Vec::new() });
         Some(self.tables.len() - 1)
     }
 
@@ -766,12 +793,7 @@ fn can_apply(tables: &[Table], op: &Op) -> bool {
 fn apply(tables: &mut Vec<Table>, op: Op) {
     match op {
         Op::AddTable(columns) => {
-            tables.push(Table {
-                columns,
-                next_id: 1,
-                records: Vec::new(),
-                indexes: Vec::new(),
-            });
+            tables.push(Table { columns, next_id: 1, records: Vec::new(), indexes: Vec::new() });
         }
         Op::AddIndex(table, unique, columns) => {
             if table < tables.len() {

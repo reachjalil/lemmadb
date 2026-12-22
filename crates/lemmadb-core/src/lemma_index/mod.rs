@@ -82,11 +82,7 @@ fn find_page(pages: &[Vec<Entry>], key: &[u8], id: u64) -> usize {
 }
 
 fn is_at(page: &[Entry], i: usize, key: &[u8], id: u64) -> bool {
-    if i < page.len() {
-        compare_entry(&page[i], key, id) == 1
-    } else {
-        false
-    }
+    if i < page.len() { compare_entry(&page[i], key, id) == 1 } else { false }
 }
 
 // ---- Changing one page
@@ -186,10 +182,7 @@ fn sizes_of(pages: &[Vec<Entry>]) -> Vec<usize> {
 
 impl Index {
     pub fn new() -> Index {
-        Index {
-            pages: Vec::new(),
-            count: 0,
-        }
+        Index { pages: Vec::new(), count: 0 }
     }
 
     /// False if the pair is already there.

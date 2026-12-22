@@ -1,9 +1,11 @@
 pub mod Codec
 pub mod Finding
+pub mod Getting
 pub mod Scanning
 pub mod Running
 pub mod Cleaning
 pub mod Isolation
+pub mod Holding
 pub mod Planning
 pub mod Ordering
 pub mod Valuing

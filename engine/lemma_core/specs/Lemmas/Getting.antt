@@ -1,0 +1,103 @@
+-- `get` finds one row by binary search, and gives what is under its id in a full scan. `get_is` is the claim.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, get, no_version, reader, row_at, row_with, seen_id, seen_row, seen_rows, snapshot_of, table_at, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, seen_version
+from Rattle.lemma_core.specs.Lemmas.Finding use find_above
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
+from Rattle.lemma_core.specs.Table use no_record, versions_at
+from Rattle.lemma_core.types use Db, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (status : List ℕ) (snap : Snapshot) where
+  seen_versions : List Version → Option (List Value)
+  seen_versions versions = row_at versions (seen_version status snap versions)
+
+  pub first_id : (it : Record) (records : List Record) (id : ℕ) → eqb it.id id ≡ true
+      → seen_id status snap (it ∷ records) id ≡ seen_row status snap it
+  first_id _ _ _ is = rw is refl
+
+  pub other_id : (it : Record) (records : List Record) (id : ℕ) → eqb it.id id ≡ false
+      → seen_id status snap (it ∷ records) id ≡ seen_id status snap records id
+  unfolding seen_versions
+  other_id it records id isnt = rw isnt (past (find id (ids records)))
+    where
+      past : (at : Option ℕ)
+          → seen_versions (versions_at (it ∷ records) (later at)) ≡ seen_versions (versions_at records at)
+      past none = refl
+      past (some _) = refl
+
+  pub no_id : (records : List Record) (id : ℕ) → AllAbove id (ids records) → seen_id status snap records id ≡ none
+  no_id records id above = rw (find_above id (ids records) above) refl
+
+  with_same : (id : ℕ) (seen : Option (List Value)) (rest : Rows) (its : ℕ) → eqb its id ≡ true
+      → row_with id rest ≡ none → row_with id (with_id its seen rest) ≡ seen
+  with_same _ none _ _ _ nothing = nothing
+  with_same _ (some _) _ _ is _ = rw is refl
+
+  with_other : (id : ℕ) (seen : Option (List Value)) (rest : Rows) (its : ℕ) → eqb its id ≡ false
+      → row_with id (with_id its seen rest) ≡ row_with id rest
+  with_other _ none _ _ _ = refl
+  with_other _ (some _) _ _ isnt = rw isnt refl
+
+  row_above : (records : List Record) (id : ℕ) → AllAbove id (ids records)
+      → row_with id (seen_rows status snap records) ≡ none
+  row_above [] _ _ = refl
+  row_above (it ∷ records) id above =
+      with_other id (seen_row status snap it) (seen_rows status snap records) it.id (grind only above.0)
+      ∙ row_above records id above.1
+
+  pub row_is : (records : List Record) (id : ℕ) → Ascending (ids records)
+      → row_with id (seen_rows status snap records) ≡ seen_id status snap records id
+  row_is [] _ _ = refl
+  row_is (it ∷ records) id rises =
+      let rest = seen_rows status snap records in
+      by_bool (eqb it.id id)
+        (λ is.
+          let same : it.id ≡ id = grind only is in
+          with_same id (seen_row status snap it) rest it.id is (row_above records id (rw same at rises.0))
+          ∙ sym (first_id it records id is))
+        λ isnt.
+          with_other id (seen_row status snap it) rest it.id isnt ∙ row_is records id rises.1
+          ∙ sym (other_id it records id isnt)
+
+-- ---- The ways out of the code that looks for one row
+
+mod _ (status : List ℕ) (snap : Snapshot) (records : List Record) (id : ℕ) where
+  pub got_none : find id (ids records) ≡ none → none ≡ seen_id status snap records id
+  got_none gone = rw gone refl
+
+  mod _ {place : ℕ} {it : Record} (is_at : find id (ids records) ≡ some place)
+      (there : get_elem? records place ≡ some it) where
+    its : versions_at records (find id (ids records)) ≡ it.versions
+    its = ap (versions_at records) is_at ∙ ap (λ (r : Record). r.versions) (at_or records place no_record there)
+
+    pub got_unseen : seen_version status snap it.versions ≡ none → none ≡ seen_id status snap records id
+    got_unseen unseen = rw (its, unseen) refl
+
+    pub got_row : {seen : ℕ} {v : Version} → seen_version status snap it.versions ≡ some seen
+        → get_elem? it.versions seen ≡ some v → some v.row ≡ seen_id status snap records id
+    got_row {seen} sees that =
+        rw (its, sees) (ap (λ (v : Version). some v.row) (sym (at_or it.versions seen no_version that)))
+
+-- ---- The contract of `get`
+
+pub get_none : (xid table id : ℕ) (db : Db) → none ≡ reader xid table db → none ≡ get xid table id db
+get_none _ _ _ _ is = rw (sym is) refl
+
+-- `row` is what the code found by the id's place.
+pub get_is : (xid table id at : ℕ) (db : Db) (row : Option (List Value)) → Ascending (ids (table_at table db).records)
+    → some at ≡ reader xid table db
+    → row ≡ seen_id db.status (snapshot_of at db) (table_at table db).records id
+    → row ≡ get xid table id db
+get_is xid table id at db row rises reads is =
+    is ∙ sym (row_is db.status (snapshot_of at db) (table_at table db).records id rises) ∙ rw (sym reads) refl

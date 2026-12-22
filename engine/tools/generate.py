@@ -41,8 +41,8 @@ def generate():
         # rustfmt follows `mod` lines, so it gets each file by itself, through standard input.
         done = {}
         for name, path in files.items():
-            run = subprocess.run(["rustfmt", "--edition", "2024", "--config", "max_width=120"], input=path.read_text(),
-                                 capture_output=True, text=True)
+            run = subprocess.run(["rustfmt", "--edition", "2024"], input=path.read_text(), capture_output=True,
+                                 text=True, cwd=ENGINE.parent)
             if run.returncode:
                 raise SystemExit(f"rustfmt refused {name}:\n{run.stderr}")
             done[name] = run.stdout

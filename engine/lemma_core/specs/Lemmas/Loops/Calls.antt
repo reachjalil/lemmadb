@@ -8,19 +8,21 @@ from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, index_scan, is_failed,
-    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, table_at,
+    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, hold, hold_with,
+    index_scan, is_failed, is_held,
+    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, stays, table_at,
     target, target_at, target_seen, undo, wait, waiting, with_active, with_locks, with_waits, without_waiter,
     writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use place_fits, seen_fits
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past
+from Rattle.lemma_core.specs.Lemmas.Running use active_there
 from Rattle.lemma_core.specs.Lemmas.Scanning use rows_through_is
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use has_null, ids_with, key_bytes, no_record
 from Rattle.lemma_core.types use
-    Active, BadInput, Blocked, Conflict, Db, Deadlock, Free, Keyed, Missing, NoTransaction, Outcome, TooLate,
+    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Free, Keyed, Missing, NoTransaction, Outcome, TooLate,
     Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
@@ -53,10 +55,10 @@ abbrev pub copied : Active → Snapshot
 copied mine = record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running }
 
 mod _ (at : ℕ) (db : Db) {mine : Active} (found : get_elem? db.active at ≡ some mine) where
-  pub snapshot_new : mine.repeatable ≡ false → fresh_snapshot mine.xid db ≡ snapshot_of at db
+  pub snapshot_new : stays mine ≡ false → fresh_snapshot mine.xid db ≡ snapshot_of at db
   snapshot_new again = rw (found, again) refl
 
-  pub snapshot_old : mine.repeatable ≡ true
+  pub snapshot_old : stays mine ≡ true
       → copied mine ≡ snapshot_of at db
   snapshot_old kept = rw (found, kept) refl
 
@@ -93,6 +95,60 @@ mod _ (at xid holder : ℕ) (db now : Db) where
       → (waiting xid holder db, Blocked holder) ≡ wait at xid holder db
   wait_blocks ends = rw (sym ends) refl
 
+-- ---- `hold`. The code writes the snapshot first and `held` after it.
+
+mod _ (xid : ℕ) (on : Bool) (db : Db) where
+  pub hold_none : none ≡ active_at xid db.active → (db, NoTransaction) ≡ hold xid on db
+  hold_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    pub hold_failed : mine.failed ≡ true → (db, NoTransaction) ≡ hold xid on db
+    hold_failed gone = rw (sym place, found, gone) refl
+
+    mod _ (runs : mine.failed ≡ false) where
+      pub hold_same : mine.repeatable ≡ true → (db, Done) ≡ hold xid on db
+      hold_same again = rw (sym place, found, runs, again) refl
+
+      mod _ (looks : mine.repeatable ≡ false) where
+        abbrev held_with : Snapshot → Active
+        held_with snap = record {
+          xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed;
+          snapshot = snap; ops = mine.ops
+        }
+
+        abbrev holds_with : Snapshot → Db × Outcome
+        holds_with snap = (with_active (set db.active at (held_with snap)) db, Done)
+
+        changes : holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot) ≡ hold xid on db
+        changes =
+            sym (ap (λ found. elim found as (λ _. Db × Outcome) [
+                  | none ↦ (db, NoTransaction)
+                  | some at ↦ hold_with at (get_elem? db.active at) on db
+                ]) (sym place)
+              ∙ ap (λ found. hold_with at found on db) found
+              ∙ ap (λ b. cond b (db, NoTransaction) (cond mine.repeatable (db, Done)
+                  (holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot)))) runs
+              ∙ ap (λ b. cond b (db, Done)
+                  (holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot))) looks)
+
+        pub hold_on : (first : Active) → on ≡ true
+            → (with_active (set (set db.active at first) at (held_with (fresh_snapshot xid db))) db, Done)
+              ≡ hold xid on db
+        hold_on first is =
+            let (it, there, own) = active_there xid db.active at (sym place) in
+            let same : mine ≡ it = cc only (sym found ∙ there) in
+            let mine_is : xid ≡ mine.xid = sym (ap (λ (it : Active). it.xid) same ∙ own) in
+            ap (λ l. (with_active l db, Done))
+                (set-set db.active at first (held_with (fresh_snapshot xid db)))
+              ∙ ap (λ xid. holds_with (fresh_snapshot xid db)) mine_is
+              ∙ ap (λ on. holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot)) (sym is)
+              ∙ changes
+
+        pub hold_off : on ≡ false → holds_with mine.snapshot ≡ hold xid on db
+        hold_off is =
+            ap (λ on. holds_with (cond on (fresh_snapshot mine.xid db) mine.snapshot)) (sym is) ∙ changes
+
 -- ---- `writer`
 
 mod _ (xid table : ℕ) (db : Db) where
@@ -105,16 +161,17 @@ mod _ (xid table : ℕ) (db : Db) where
     writer_failed gone = rw (sym place, found, gone) refl
 
     mod _ (runs : mine.failed ≡ false) where
-      pub writer_past : length db.tables ≤ table → (db, Err BadInput) ≡ writer xid table db
-      writer_past past =
-          let out : leb (length db.tables) table ≡ true = grind only past in
-          rw (sym place, found, runs, out) refl
+      -- It holds a snapshot, or there is no such table.
+      pub writer_past : (mine.held ≡ true) ⊎ (length db.tables ≤ table) → (db, Err BadInput) ≡ writer xid table db
+      writer_past out =
+          let holds : mine.held || leb (length db.tables) table ≡ true = grind only out in
+          rw (sym place, found, runs, holds) refl
 
-      mod _ (inside : table < length db.tables) where
+      mod _ (free : mine.held ≡ false) (inside : table < length db.tables) where
         locking : writer xid table db ≡ lock_table at xid table (with_waits (without_waiter xid db.waits) db)
         locking =
             let fits : leb (length db.tables) table ≡ false = grind only inside in
-            rw (sym place, found, runs, fits) refl
+            rw (sym place, found, runs, free, fits) refl
 
         pub writer_locks : none ≡ blocker xid table WRITING db.locks
             → (with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db), Ok at)
@@ -169,8 +226,8 @@ writer_ok xid table at db now is = by_place (active_at xid db.active) refl is
     by_place (some found) place is =
         by_bool (is_failed found db)
           (λ gone. absurd (cc only (ap (λ (it : Db × Place). it.1) (rw gone at is))))
-          λ runs. by_bool (leb (length db.tables) table)
-            (λ past. absurd (cc only (ap (λ (it : Db × Place). it.1) (rw (runs, past) at is))))
+          λ runs. by_bool (is_held found db || leb (length db.tables) table)
+            (λ out. absurd (cc only (ap (λ (it : Db × Place). it.1) (rw (runs, out) at is))))
             λ fits. by_lock found (blocker xid table WRITING db.locks) place (grind only fits) (rw (runs, fits) at is)
 
 -- ---- `target`

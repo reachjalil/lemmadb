@@ -9,30 +9,30 @@ from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     BUILDING, LAST, abort, active_at, append_ops, begin, begun, build_index, commit, commit_logged, create_index, create_table, delete, empty,
-    fail, fail_with, failed, insert, is_failed, leave, logged, oldest, ops_at, recover, settle, table_at, undo, update, vacuum,
-    with_locks, with_tables
+    fail, fail_with, failed, hold, holding, insert, is_failed, leave, logged, oldest, ops_at, recover, settle, table_at, undo, update, vacuum,
+    with_active, with_locks, with_tables
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids
 from Rattle.lemma_core.specs.Lemmas.Cleaning use left, left_records, records_left, removed_by
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
 from Rattle.lemma_core.specs.Lemmas.Isolation use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Insert, Update, Vacuum
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Update, Vacuum
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Story, Telling, active_is, delete_story, insert_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Cell, Dead, Test, count, last, left_live, live, no_versions
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use
     Logged, Mirror, append_ops_is, mirror_empty, mirror_more, mirror_recovered, mirror_same, refused_it, wrote
-from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Written, holds_abort, holds_begin, holds_commit, holds_same, holds_vacuum
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Written, holds_abort, holds_begin, holds_commit, holds_hold, holds_same, holds_vacuum
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_append, the_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use are_ops
 from Rattle.lemma_core.specs.Lemmas.Replay use Kept, Room, kept, recover_keeps
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use
     Alike, Applied, Good, Numbered, added_cell, after, alike_all, alike_append, alike_back, alike_changed, alike_grown, alike_through, applied, plain_cell, shown, width_low
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, IsActive, Running, all_at, begins_running, leaves_running, recovers_running, starts_running, state_begun
+    All, IsActive, Running, all_at, begins_running, hold_cases, holds_running, leaves_running, recovers_running, starts_running, state_begun
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
 from Rattle.lemma_core.specs.Ops use AreOps, Words, ops_bytes, ops_of
 from Rattle.lemma_core.specs.Sound use
-    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, inserts, recovers, start, updates
+    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds, inserts, recovers, start, updates
 from Rattle.lemma_core.specs.Table use
     Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, remove_at, vacuum_records, vacuum_tables, with_index, with_rows
 from Rattle.lemma_core.types use
@@ -70,6 +70,15 @@ begin_after repeatable db story = stays db (begin repeatable db) (record {
       (λ t id. ap (λ s. shown s db.tables t id) (fun_ext (state_begun db.status))) story.mirror;
   same_log = refl;
 })
+
+pub hold_after : (xid : ℕ) (on : Bool) (db : Db) → Truth db → After db (hold xid on db).0
+hold_after xid on db story = hold_cases (After db) xid on db (stays db db story)
+    λ at mine here _ lives _. stays db (with_active (set db.active at (holding on db mine)) db) (record {
+      running = holds_running at mine on db story.running here lives;
+      holds = holds_hold at mine on db here story.holds;
+      mirror = story.mirror;
+      same_log = refl;
+    })
 
 mod _ (at : ℕ) (mine : Active) (db : Db) (here : get_elem? db.active at ≡ some mine) (story : Truth db) where
   is_active : IsActive db.status mine
@@ -396,6 +405,8 @@ by_call P none_ some_ step = go
     go _ (recovers bytes) = some_ bytes
     go _ (begins repeatable {db} before) = step db (begin repeatable db) before (begins repeatable before)
         (Begin repeatable) (begin_after repeatable db) (go db before)
+    go _ (holds xid on {db} a before) = step db (hold xid on db).0 before (holds xid on a before)
+        (Hold xid on) (hold_after xid on db) (go db before)
     go _ (inserts xid table row {db} a fits values before) = step db (insert xid table row db).0 before
         (inserts xid table row a fits values before) (Insert xid table row) (insert_after xid table row db fits values before) (go db before)
     go _ (updates xid table id row {db} a fits b values before) = step db (update xid table id row db).0 before

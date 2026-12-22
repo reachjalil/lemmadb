@@ -74,9 +74,7 @@ fn header(lsn: u64, payload: &[u8]) -> [u8; HEADER] {
     let crc = !update(update(ONES, &place), payload);
     let [c0, c1, c2, c3] = crc.to_be_bytes();
     // The first four are "LMW1".
-    [
-        0x4C, 0x4D, 0x57, 0x31, l0, l1, l2, l3, n0, n1, n2, n3, n4, n5, n6, n7, c0, c1, c2, c3,
-    ]
+    [0x4C, 0x4D, 0x57, 0x31, l0, l1, l2, l3, n0, n1, n2, n3, n4, n5, n6, n7, c0, c1, c2, c3]
 }
 
 /// Adds one frame to the end of the log. The answer is false, and the log stays as it was,

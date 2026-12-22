@@ -20,11 +20,11 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the, the_append, versions
 from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, look_first, look_row, numbers, rows_of, rows_rise, seen_rows_of
 from Rattle.lemma_core.specs.Lemmas.Replay use Kept, kept, recover_keeps
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, added_cell, shown
-from Rattle.lemma_core.specs.Lemmas.Running use later_begun, later_set
+from Rattle.lemma_core.specs.Lemmas.Running use hold_cases, later_begun, later_set
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use same_indexes
 from Rattle.lemma_core.specs.Lemmas.UniqueReach use
-    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Insert, Step, Update, Vacuum, reach_quiet, step_after, step_reach, vacuum_fewer
+    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Step, Update, Vacuum, reach_quiet, step_after, step_reach, vacuum_fewer
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
     Promise, Unique, filled_apart, plain_unique, promised, shapes_at, swept_shapes, unique_delete, unique_fewer, unique_index, unique_insert,
     unique_later, unique_update
@@ -146,6 +146,7 @@ step_unique db after reach step was = go after step
     keeps = keeps_unique db.log
     go : (after : Db) → Step db after → Holds after
     go _ (Begin repeatable) = unique_later db.tables db.status (db.status ++ [ 0 ]) (later_begun db.status) was
+    go _ (Hold xid on _) = hold_cases Holds xid on db was λ _ _ _ _ _ _. was
     go _ (Insert xid table row _ _ _) = insert_keeps Holds db.log keeps xid table row db good story was
     go _ (Update xid table id row _ _ _ _) = update_keeps Holds db.log keeps xid table id row db good story was
     go _ (Delete xid table id _ _ _) = delete_keeps Holds db.log keeps xid table id db good story was

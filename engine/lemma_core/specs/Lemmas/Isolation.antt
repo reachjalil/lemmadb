@@ -10,12 +10,12 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete,
-    failed, fresh_snapshot, insert, is_failed, leave, logged, running, scan, seen_rows, settle,
-    snapshot_for, table_at, update, vacuum, with_id
+    failed, fresh_snapshot, hold, insert, is_failed, leave, logged, running, scan, seen_rows, settle,
+    snapshot_for, stays, table_at, update, vacuum, with_id
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     Rule, left, over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
-    OnlyLog, abort_quiet, begin_quiet, commit_kept, delete_quiet, insert_quiet, logged_only,
+    OnlyLog, abort_quiet, begin_quiet, commit_kept, delete_quiet, hold_quiet, insert_quiet, logged_only,
     update_quiet, with_log
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     Kept, Quiet, at_place, fresh_sees, held_is, others_seen, own_or_committed, scan_is,
@@ -110,6 +110,7 @@ vacuum_commits_nothing db reach =
 
 pub data Call (db : Db) : Db → Type 0 where
   Begin : (repeatable : Bool) → Call db (begin repeatable db)
+  Hold : (xid : ℕ) (on : Bool) → Call db (hold xid on db).0
   Insert : (xid table : ℕ) (row : List Value) → Call db (insert xid table row db).0
   Update : (xid table id : ℕ) (row : List Value) → Call db (update xid table id row db).0
   Delete : (xid table id : ℕ) → Call db (delete xid table id db).0
@@ -122,6 +123,7 @@ pub data Call (db : Db) : Db → Type 0 where
 
 -- Who makes the call. No transaction has the id 0.
 abbrev pub caller : {db after : Db} → Call db after → ℕ
+caller (Hold xid _) = xid
 caller (Insert xid _ _) = xid
 caller (Update xid _ _ _) = xid
 caller (Delete xid _ _) = xid
@@ -152,6 +154,8 @@ call_kept xid mine db _ fine is (Begin repeatable) _ =
     let (at, there, same) = who_at xid db.active mine is in
     let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
     (length db.status, λ e. omega only (e, same, it.low), (begin_quiet repeatable db fine).kept)
+call_kept xid mine db _ fine is (Hold by on) apart =
+    (by, λ e. apart (sym e), (hold_quiet by on db fine).kept)
 call_kept xid mine db _ fine is (Insert by table row) apart =
     (by, λ e. apart (sym e), (insert_quiet by table row db fine).kept)
 call_kept xid mine db _ fine is (Update by table id row) apart =
@@ -168,15 +172,15 @@ call_kept xid mine db _ fine is (CreateTable columns) _ =
 call_kept xid mine db _ fine is (CreateIndex table columns unique) _ =
     (suc xid, λ e. omega only e, (create_index_quiet (suc xid) table columns unique db fine).kept)
 
--- Whatever the others do, however long, the transaction goes on and reads the same rows.
-pub repeatable : (xid : ℕ) (mine : Active) (db after : Db)
+-- Whatever the others do, however long, a transaction with one snapshot goes on and reads the same rows.
+pub stays_same : (xid : ℕ) (mine : Active) (db after : Db)
     → Reach db
     → who xid db.active ≡ some mine
-    → mine.repeatable ≡ true
+    → stays mine ≡ true
     → Calls (λ _ _ call. caller call ≢ xid) db after
     → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
     → scan xid table after ≡ some rows
-repeatable xid mine db after reach is again calls table rows here = (go calls).2
+stays_same xid mine db after reach is again calls table rows here = (go calls).2
   where
     go : {now : Db}
         → Calls (λ _ _ call. caller call ≢ xid) db now
@@ -187,6 +191,16 @@ repeatable xid mine db after reach is again calls table rows here = (go calls).2
         let (by, other, kept) = call_kept xid mine now after fine active call apart in
         (kept.fine, kept.others xid other ∙ active,
           kept.reads xid mine other active again table rows same)
+
+pub repeatable : (xid : ℕ) (mine : Active) (db after : Db)
+    → Reach db
+    → who xid db.active ≡ some mine
+    → mine.repeatable ≡ true
+    → Calls (λ _ _ call. caller call ≢ xid) db after
+    → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
+    → scan xid table after ≡ some rows
+repeatable xid mine db after reach is again =
+    stays_same xid mine db after reach is (rw again refl)
 
 -- ---- 4. No dirty reads
 
@@ -299,7 +313,7 @@ no_dirty_read db xid table rows i row here at_i = go (who xid db.active) refl
           ap (λ (rows : Rows). get_elem? rows i)
             (sym (seen_rows_is db.status snap records) ∙ found.2)
           ∙ at_i) in
-        let own : snap.own ≡ xid = by_bool mine.repeatable (λ b. rw b same) λ b. rw b same in
+        let own : snap.own ≡ xid = by_bool (stays mine) (λ b. rw b same) λ b. rw b same in
         let sees : visible db.status snap from.version.xmin from.version.xmax ≡ true =
           from.really in
         record {
@@ -328,6 +342,7 @@ call_quiet : (db after : Db)
     → Holds after × (committed after ≡ committed db)
 call_quiet db _ fine (Begin repeatable) _ =
     both (length db.status) db _ (begin_quiet repeatable db fine)
+call_quiet db _ fine (Hold xid on) _ = both xid db _ (hold_quiet xid on db fine)
 call_quiet db _ fine (Insert xid table row) _ = both xid db _ (insert_quiet xid table row db fine)
 call_quiet db _ fine (Update xid table id row) _ =
     both xid db _ (update_quiet xid table id row db fine)
@@ -409,7 +424,7 @@ begin_sees db reach repeatable table =
         → seen after.status (snapshot_for (some new) after) xid
           ≡ seen db.status (fresh_snapshot 0 db) xid
     sees xid low =
-        by_bool new.repeatable
+        by_bool (stays new)
           (λ again.
             subst Sees (sym (snapshot_held new after again))
               (rw (state_begun db.status xid) (others_seen db fine.transactions count xid other)))
@@ -447,7 +462,7 @@ begin_sees db reach repeatable table =
 pub commit_shows : (db : Db)
     → Reach db
     → (xid : ℕ) (mine : Active) → who xid db.active ≡ some mine
-    → mine.repeatable ≡ false
+    → stays mine ≡ false
     → (commit xid db).1 ≡ Done
     → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
     → rows_of (get_elem? (committed (commit xid db).0) table) ≡ some rows
@@ -561,7 +576,7 @@ mod _ (db : Db) (fine : Holds db) (snap : Snapshot) (used : InUse db snap) where
         let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
         let same : snap.own ≡ mine.xid =
           ap (λ (it : Snapshot). it.own) is
-          ∙ by_bool mine.repeatable (λ b. rw b refl) λ b. rw b refl in
+          ∙ by_bool (stays mine) (λ b. rw b refl) λ b. rw b refl in
         ap (state db.status) same ∙ rw lives at it.now
   ]
 
@@ -583,7 +598,7 @@ mod _ (db : Db) (fine : Holds db) (snap : Snapshot) (used : InUse db snap) where
   settled_seen a b real settled sees = elim used [
     | inl new ↦ rw new (now 0)
     | inr (mine, at, there, lives, is) ↦
-        by_bool mine.repeatable
+        by_bool (stays mine)
           (λ again.
             let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
             let same : snap ≡ mine.snapshot =

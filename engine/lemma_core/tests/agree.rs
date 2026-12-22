@@ -103,6 +103,7 @@ pub fn run(seed: u64, steps: usize) {
             println!("delete {xid} {table} {id}\t{answer:?}\t{db:?}");
         } else if choice <= 27 {
             println!("scan {xid} {table}\t{:?}\t", db.scan(xid, table));
+            println!("get {xid} {table} {id}\t{:?}\t", db.get(xid, table, id));
             let pred = if random.below(2) == 0 { Pred::Not(Box::new(Pred::IsNull(2))) } else { condition(&mut random, columns, 2) };
             let (column, desc, limit) = (random.below(columns as u64) as usize, random.below(4) == 0, random.below(4) as usize);
             let rows = plan::query(&db, xid, table, &pred, column, desc, limit);
@@ -110,6 +111,10 @@ pub fn run(seed: u64, steps: usize) {
             let early = plan::stops_early(&db, xid, table, &pred, column, desc, limit);
             println!("stops_early {xid} {table} {pred:?} {column} {desc} {limit}\t{early:?}\t");
             println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));
+        } else if choice == 28 {
+            let on = random.below(3) > 0;
+            let answer = db.hold(xid, on);
+            println!("hold {xid} {on}\t{answer:?}\t{db:?}");
         } else if choice <= 30 {
             let indexes = if table < tables { db.tables[table].indexes.len() as u64 } else { 0 };
             let index = random.below(indexes + 1) as usize;

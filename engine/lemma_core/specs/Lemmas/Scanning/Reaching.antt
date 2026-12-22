@@ -9,19 +9,20 @@ from Rattle.lemma_wal.specs use MAX_PAYLOAD, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
     BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index,
     commit, commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail,
-    fail_with, fresh, if_free, insert, insert_at_place, is_failed, lock_table, logged, may_target,
+    fail_with, fresh, hold, if_free, insert, insert_at_place, is_failed, is_held, lock_table, logged, may_target,
     no_version, oldest, ops_at, replace, replay, snapshot_of, store, table_at, target, target_at,
     target_seen, update, update_at_place, vacuum, wait, waiting, with_locks, with_new_row,
     with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
+from Rattle.lemma_core.specs.Lemmas.Running use hold_cases
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
     delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, update_sound,
     vacuum_sound
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.Sound use
-    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes,
+    AllSound, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds,
     inserts, recovers, start, updates
 from Rattle.lemma_core.specs.Table use
     RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill,
@@ -90,7 +91,7 @@ writer_good xid table db good = go (active_at xid db.active)
     go (some at) =
         by_bool (is_failed at db) (λ is. rw is good)
           λ isnt.
-            by_bool (leb (length db.tables) table) (λ is. rw (isnt, is) good)
+            by_bool (is_held at db || leb (length db.tables) table) (λ is. rw (isnt, is) good)
               λ isnt'.
                 rw (isnt, isnt')
                   (lock_good at xid table (with_waits (without_waiter xid db.waits) db) good)
@@ -369,9 +370,13 @@ replay_good (payload ∷ rest) db good = by_option Good _ _ (ops_of payload) goo
           λ isnt. rw isnt good))
       λ isnt. rw isnt good
 
+hold_good : (xid : ℕ) (on : Bool) (db : Db) → Good db → Good (hold xid on db).0
+hold_good xid on db good = hold_cases Good xid on db good λ _ _ _ _ _ _. good
+
 pub reach_sound : (db : Db) → Reach db → AllSound db.tables
 reach_sound _ start = tt
 reach_sound _ (begins _ {db} before) = reach_sound db before
+reach_sound _ (holds xid on {db} _ before) = hold_good xid on db (reach_sound db before)
 reach_sound _ (inserts xid table row {db} _ _ _ before) =
     insert_good xid table row db (reach_sound db before)
 reach_sound _ (updates xid table id row {db} _ _ _ _ before) =

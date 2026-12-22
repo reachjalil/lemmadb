@@ -1,34 +1,35 @@
 -- VACUUM, new tables and indexes, and recovery. Then what holds of every database that calls can reach.
 
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, released, tried
-from Rattle.lemma_mvcc.specs use removable, state, visible
-from Rattle.lemma_mvcc.specs.Lemmas.Vacuum use safe_later, safe_now
+from Rattle.lemma_mvcc.specs use ended, has, removable, state, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Horizon use passed
+from Rattle.lemma_mvcc.specs.Lemmas.Vacuum use removable_means, safe_later
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, append, append_ops, build_index, create_index, create_table, fresh, fresh_snapshot,
-    live_snapshots, oldest, recover, replay, scan, seen_rows, snapshot_for, table_at, vacuum,
-    with_locks, with_tables
+    BUILDING, append, append_ops, build_index, committed_of, create_index, create_table, fresh,
+    fresh_snapshot, live_snapshots, oldest, recover, replay, scan, seen_rows, snapshot_for, stays,
+    table_at, vacuum, waited_for, with_locks, with_tables
 from Rattle.lemma_core.specs.Heap use find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     all_left, all_left_records, records_left, removed_by, vacuum_shows
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
-    OnlyLog, abort_quiet, appended, begin_quiet, commit_kept, delete_quiet, insert_quiet, log_quiet,
+    OnlyLog, abort_quiet, appended, begin_quiet, commit_kept, delete_quiet, hold_quiet, insert_quiet, log_quiet,
     quiet_same, update_quiet, written
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
-    Kept, Quiet, at_append, bare_quiet, changed_is, held, kept_through, quiet_through, reads_by,
-    scan_is, view, who, who_at
+    Kept, Quiet, at_append, bare_quiet, changed_is, held, held_is, kept_through, quiet_through,
+    reads_by, scan_is, snapshot_held, snapshot_new, view, who, who_at
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Holds, IsRow, IsTable, Stamped, linked_left
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, IsActive, Running, all_append, all_at, all_changed, all_remove, recovers_running,
     starts_running, taken_now
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.Sound use
-    Reach, aborts, adds_index, adds_table, begins, cleans, commits, deletes, inserts, recovers,
-    start, table_rows, updates
+    Reach, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds,
+    inserts, recovers, start, table_rows, updates
 from Rattle.lemma_core.specs.Table use
     Tree, all_under, alone, apply, apply_all, can_apply_all, changed, drop_at, drop_row, fill,
     fill_unique, insert_at, new_table, put_row, vacuum_tables, with_index
@@ -37,9 +38,9 @@ from Rattle.lemma_core.types use
     heap-Record as Record, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length, length-append
-from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -157,15 +158,44 @@ unmoved db fine tables alike = record { scans = scans; quiet = quiet }
 live_at : (db : Db) (active : List Active) (at : ℕ) (mine : Active)
     → get_elem? active at ≡ some mine
     → mine.failed ≡ false
-    → (i : ℕ) × (get_elem? (live_snapshots active db) i ≡ some (snapshot_for (some mine) db))
-live_at _ [] _ _ is _ = absurd cc
-live_at db (first ∷ rest) zero mine is lives =
+    → stays mine ≡ true
+    → (i : ℕ)
+      × (get_elem? (live_snapshots active db) i ≡ some (waited_for db.status mine.snapshot))
+live_at _ [] _ _ is _ _ = absurd cc
+live_at db (first ∷ rest) zero mine is lives stay =
     let same : first ≡ mine = cc only is in
-    let here : first.failed ≡ false = rw same lives in
-    (0, rw here (ap (λ it. some (snapshot_for (some it) db)) same))
-live_at db (first ∷ rest) (suc at) mine is lives =
-    let (i, there) = live_at db rest at mine is lives in
-    by_bool first.failed (λ dead. (i, rw dead there)) λ alive. (suc i, rw alive there)
+    let here : not first.failed && stays first ≡ true = rw same (rw lives stay) in
+    (0, rw here (ap (λ (it : Active). some (waited_for db.status it.snapshot)) same))
+live_at db (first ∷ rest) (suc at) mine is lives stay =
+    let (i, there) = live_at db rest at mine is lives stay in
+    by_bool (not first.failed && stays first) (λ keeps. (suc i, rw keeps there))
+      λ goes. (i, rw goes there)
+
+has_committed : (status xids : List ℕ) (xid : ℕ)
+    → state status xid ≡ 1
+    → has xid (committed_of status xids) ≡ has xid xids
+has_committed _ [] _ _ = refl
+has_committed status (first ∷ rest) xid done =
+    let others = has_committed status rest xid done in
+    by_bool (eqb (state status first) 1) (λ is. rw is (ap (λ b. eqb xid first || b) others))
+      λ isnt.
+        by_bool (eqb xid first)
+          (λ e.
+            let same : state status xid ≡ state status first = ap (state status) (grind only e) in
+            absurd (grind only (isnt, same, done)))
+          λ e. rw (isnt, e) others
+
+-- What the horizon lets go of has ended for the snapshot itself, though the horizon leaves out ids.
+passed_by : (db : Db) (mine : Active) (i xid : ℕ)
+    → get_elem? (live_snapshots db.active db) i ≡ some (waited_for db.status mine.snapshot)
+    → xid < oldest db
+    → state db.status xid ≡ 1
+    → ended mine.snapshot xid ≡ true
+passed_by db mine i xid listed low done =
+    let over : ended (waited_for db.status mine.snapshot) xid ≡ true =
+      passed (live_snapshots db.active db) (length db.status) i (waited_for db.status mine.snapshot)
+        listed xid low in
+    let same = has_committed db.status mine.snapshot.running xid done in grind only (over, same)
 
 -- No snapshot in use sees what VACUUM removes.
 unseen_by_all : (db : Db)
@@ -173,23 +203,44 @@ unseen_by_all : (db : Db)
     → (snap : Snapshot) → InUse db snap
     → (xmin xmax : ℕ) → removable db.status (oldest db) xmin xmax ≡ true
     → visible db.status snap xmin xmax ≡ false
-unseen_by_all db fine snap (inl fresh) xmin xmax dead = rw fresh (
-    safe_later db.status db.status db.status (live_snapshots db.active db) (length db.status)
-      (length db.status) xmin xmax dead (λ _ _. refl) omega (fresh_snapshot 0 db)
-      (taken_now db 0 fine.transactions λ real. absurd (real refl)) λ _ _. refl)
-unseen_by_all db fine snap (inr (mine, at, there, lives, is)) xmin xmax dead =
-    let (i, listed) = live_at db db.active at mine there lives in
-    let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
-    let zero_now : state db.status mine.xid ≡ 0 = rw lives at it.now in
-    let own : (snapshot_for (some mine) db).own ≡ mine.xid =
-      by_bool mine.repeatable (λ b. rw b refl) λ b. rw b refl in
-    rw is (
-      safe_now db.status db.status (live_snapshots db.active db) (length db.status) xmin xmax dead i
-        (snapshot_for (some mine) db) listed (λ _ _. refl)
-        λ _ done.
-          let now : state db.status (snapshot_for (some mine) db).own ≡ 0 =
-            ap (state db.status) own ∙ zero_now in
-          elim done [ inl one ↦ omega only (one, now) | inr two ↦ omega only (two, now) ])
+unseen_by_all db fine snap used xmin xmax dead = elim used [
+  | inl new ↦ rw new (by_fresh 0 λ real. absurd (real refl))
+  | inr (mine, at, there, lives, is) ↦
+      let it = all_at (IsActive db.status) db.active at mine there fine.transactions.each in
+      let zero_now : state db.status mine.xid ≡ 0 = rw lives at it.now in
+      by_bool (stays mine)
+        (λ stay.
+          let (i, listed) = live_at db db.active at mine there lives stay in
+          rw (is ∙ snapshot_held mine db stay ∙ held_is db.status mine it)
+            (by_stored mine i it zero_now listed))
+        λ looks. rw (is ∙ snapshot_new mine db looks) (by_fresh mine.xid λ _. zero_now)
+]
+  where
+    by_fresh : (own : ℕ)
+        → (own ≢ 0 → state db.status own ≡ 0)
+        → visible db.status (fresh_snapshot own db) xmin xmax ≡ false
+    by_fresh own live =
+        safe_later db.status db.status db.status (live_snapshots db.active db) (length db.status)
+          (length db.status) xmin xmax dead (λ _ _. refl) omega (fresh_snapshot own db)
+          (taken_now db own fine.transactions live) λ _ _. refl
+
+    by_stored : (mine : Active) (i : ℕ)
+        → IsActive db.status mine
+        → state db.status mine.xid ≡ 0
+        → get_elem? (live_snapshots db.active db) i ≡ some (waited_for db.status mine.snapshot)
+        → visible db.status mine.snapshot xmin xmax ≡ false
+    by_stored mine i it zero_now listed =
+        let own : state db.status mine.snapshot.own ≡ 0 = ap (state db.status) it.own ∙ zero_now in
+        elim ((removable_means db.status (oldest db) xmin xmax).0 dead) [
+          | inl none_made ↦ rw none_made refl
+          | inr (inl undone) ↦
+              let differs : xmin ≢ mine.snapshot.own =
+                λ e. omega only (own, undone, ap (state db.status) e) in
+              grind only (undone, differs)
+          | inr (inr (real, low, done)) ↦
+              let over = passed_by db mine i xmax listed low done in
+              grind only (over, real, done)
+        ]
 
 vacuum_alike : (db : Db)
     → Holds db
@@ -456,6 +507,7 @@ reach_holds _ (updates xid table id row {db} _ _ _ _ before) =
 reach_holds _ (deletes xid table id {db} _ _ _ before) =
     (delete_quiet xid table id db (reach_holds db before)).kept.fine
 reach_holds _ (commits xid {db} _ before) = (commit_kept xid db (reach_holds db before)).fine
+reach_holds _ (holds xid on {db} _ before) = (hold_quiet xid on db (reach_holds db before)).kept.fine
 reach_holds _ (aborts xid {db} _ before) = (abort_quiet xid db (reach_holds db before)).kept.fine
 reach_holds _ (cleans {db} before) = ((vacuum_unmoved db (reach_holds db before)).quiet 0).kept.fine
 reach_holds _ (adds_table columns {db} _ before) =

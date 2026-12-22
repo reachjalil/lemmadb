@@ -14,17 +14,18 @@ from Rattle.lemma_core.crate.given use
     ops-columns_at-given, ops-decode_ops-given, ops-encode_ops-given, ops-put_op-given, ops-put_word-given,
     ops-word_at-given, plan-choose-given, plan-early-given, plan-index_on-given, plan-key_for-given,
     plan-without_ids-given, project-given, record_holds-given, running-given, same_bytes-given,
-    unindex_row-given, unique_allows-given, vacuum_record-given
+    unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given,
+    waited_for-given
 use Rattle.lemma_core.specs as specs
 from Rattle.lemma_core.specs.Lemmas.Loops use Forgetting, rising, shifted
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use Applies, Building, Built, Dropping, Filled, Filling, SmallIds
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use Encoded, Word, index_bytes
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
-    Allowing, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
+    Allowing, Among, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
 from Rattle.lemma_core.specs.Lemmas.Loops.Logging use Replayed, Replaying
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Choosing, Pinning, Seeking, Walking
-from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Lending, Swept, Unindexed
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Sweeping, Swept, Unindexed
 from Rattle.lemma_row.specs use little_endian
 from Rattle.lemma_core.types use Table, heap-Record as Record
 from RattleOwnership.References use RefValue
@@ -158,6 +159,9 @@ running = record {
   loop-i = λ now. now.xids ++ specs.running (drop now.i now.active.now) ≡ specs.running now.active.now;
 }
 
+abbrev pub waited_for {𝓁} : waited_for-given {𝓁, _}
+waited_for = record { loop-i = λ now. Among now.status.now now.snapshot.now.running now.running now.i; }
+
 abbrev pub forget_waits {𝓁} : forget_waits-given {𝓁, _}
 forget_waits = record {
   loop-i = λ now. Forgetting now.xid now.args.waits.old now.waits.old now.i;
@@ -178,19 +182,20 @@ impl-Db-index_scan = record {
         now.rows now.i;
 }
 
--- The inner loop has borrowed `table` from `self`, so `self.old` has it as it will be.
+abbrev pub vacuum_table {𝓁} : vacuum_table-given {𝓁, _}
+vacuum_table = record {
+  records = λ now.
+      (now.table.old.columns ≡ now.args.table.old.columns) × (now.table.old.next_id ≡ now.args.table.old.next_id)
+      × Sweeping now.status.now now.args.horizon now.args.table.old.records now.args.table.old.indexes
+          now.table.old.records now.chain-iterator now.table.old.indexes now.gone;
+}
+
 abbrev pub impl-Db-vacuum {𝓁} : impl-Db-vacuum-given {𝓁, _}
 impl-Db-vacuum = record {
   loop-i = λ now. Live now.self.old now.self.old.active now.snapshots now.i;
   tables = λ now.
       (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
       × Swept now.args.self.old.status now.oldest now.args.self.old.tables now.self.old.tables now.t now.gone;
-  records = λ now.
-      (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
-      × ((was : Table) → get_elem? now.args.self.old.tables now.t ≡ some was
-          → Lending now.args.self.old.status now.oldest now.args.self.old.tables
-              was now.table.old now.table.new now.self.old.tables now.t now.i now.gone);
-  records-measure = λ now. length now.table.records - now.i;
 }
 
 abbrev pub impl-Db-stored {𝓁} : impl-Db-stored-given {𝓁, _}

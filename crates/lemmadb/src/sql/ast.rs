@@ -1,0 +1,286 @@
+//! What a statement says, before anyone looks up its names.
+//!
+//! The parser makes these and the rest of `sql` reads them. A statement prints as SQL again,
+//! since the catalog keeps each table and index as the text that makes it.
+
+use super::types::Type;
+
+/// A name, folded to lower case unless it was quoted, and its byte offset in the text
+#[derive(Clone, Debug, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub at: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Statement {
+    /// `BEGIN` or `START TRANSACTION`. `None` takes the session's default.
+    Begin(Option<Isolation>),
+    /// `SET TRANSACTION ISOLATION LEVEL`
+    SetIsolation(Isolation),
+    Commit,
+    Rollback,
+    CreateTable(CreateTable),
+    CreateIndex(CreateIndex),
+    DropTable(Drop),
+    DropIndex(Drop),
+    Insert(Insert),
+    Update(Update),
+    Delete(Delete),
+    Select(Box<Select>),
+    Explain(Box<Statement>),
+    /// Frees dead rows and writes a shorter log
+    Vacuum,
+    /// `SET name = value`, with the value as text. `None` is `DEFAULT`, which `RESET` gives too.
+    Set(Name, Option<String>),
+    Show(Name),
+}
+
+/// SERIALIZABLE is refused, since the engine allows write skew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Isolation {
+    ReadCommitted,
+    RepeatableRead,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateTable {
+    pub name: Name,
+    pub if_not_exists: bool,
+    pub columns: Vec<ColumnDef>,
+    /// PRIMARY KEY and UNIQUE, of columns and of the table, in the order they were written
+    pub keys: Vec<Key>,
+    /// CHECK, of columns and of the table
+    pub checks: Vec<Check>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnDef {
+    pub name: Name,
+    pub kind: Type,
+    /// NOT NULL, also as part of a primary key or an identity
+    pub not_null: bool,
+    pub default: Option<Expr>,
+    /// `serial` types are an identity by default too
+    pub identity: Option<Identity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Identity {
+    /// Only the database gives values.
+    Always,
+    ByDefault,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    /// The parser leaves out no name: it is `table_pkey` or `table_column_key` if the text has none.
+    pub name: Name,
+    pub columns: Vec<Name>,
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub name: Name,
+    pub expr: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateIndex {
+    /// `None` for `table_column_idx`, or the first free name after it
+    pub name: Option<Name>,
+    pub if_not_exists: bool,
+    pub unique: bool,
+    pub table: Name,
+    pub columns: Vec<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drop {
+    pub names: Vec<Name>,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Insert {
+    pub table: Name,
+    /// All of them if none is named
+    pub columns: Vec<Name>,
+    pub rows: Rows,
+    pub conflict: Option<Conflict>,
+    pub returning: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rows {
+    /// `None` is `DEFAULT`.
+    Values(Vec<Vec<Option<Expr>>>),
+    Select(Box<Select>),
+    /// `DEFAULT VALUES`
+    Defaults,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    /// Any unique index if none is named, which only DO NOTHING may leave out
+    pub columns: Vec<Name>,
+    /// `None` is DO NOTHING. In the expressions, `excluded` is the row that wasn't inserted.
+    pub update: Option<(Vec<Assign>, Option<Expr>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assign {
+    pub column: Name,
+    /// `None` is `DEFAULT`.
+    pub value: Option<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub table: Name,
+    pub alias: Option<Name>,
+    pub set: Vec<Assign>,
+    pub filter: Option<Expr>,
+    pub returning: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delete {
+    pub table: Name,
+    pub alias: Option<Name>,
+    pub filter: Option<Expr>,
+    pub returning: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Select {
+    pub distinct: bool,
+    pub items: Vec<Item>,
+    /// Joined from left to right. A comma is a cross join.
+    pub from: Vec<Join>,
+    pub filter: Option<Expr>,
+    pub group: Vec<Expr>,
+    pub having: Option<Expr>,
+    pub order: Vec<Order>,
+    pub limit: Option<Expr>,
+    pub offset: Option<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// `*`
+    All,
+    /// `t.*`
+    AllOf(Name),
+    /// With `AS name`, or without one
+    Expr(Expr, Option<Name>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub kind: JoinKind,
+    pub source: Source,
+    /// The first source has none.
+    pub on: Option<Expr>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JoinKind {
+    Cross,
+    Inner,
+    Left,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub from: From,
+    pub alias: Option<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum From {
+    Table(Name),
+    /// `generate_series(1, 10)`
+    Call(Name, Vec<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Order {
+    /// A plain number is a place in the select list, and a plain name can be one of its names.
+    pub expr: Expr,
+    pub descending: bool,
+    /// `None` is last if ascending and first if descending.
+    pub nulls_first: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub node: Node,
+    /// The byte offset where PostgreSQL would point for an error: an operator, or the first word
+    pub at: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Node {
+    Null,
+    Bool(bool),
+    /// An integer literal. One too large for an i64 is a `Decimal`.
+    Int(i64),
+    /// A literal with a point or an exponent, as it was written
+    Decimal(String),
+    /// A quoted literal, whose type depends on where it stands
+    Text(String),
+    /// `$1` is 1.
+    Param(usize),
+    /// A column, with its table if that was written
+    Column(Option<Name>, Name),
+    Not(Box<Expr>),
+    Minus(Box<Expr>),
+    Binary(Binary, Box<Expr>, Box<Expr>),
+    /// `IS NULL`, or `IS NOT NULL` if the flag is set
+    IsNull(Box<Expr>, bool),
+    /// `IS TRUE` or `IS FALSE`, and with NOT if the flag is set
+    IsBool(Box<Expr>, bool, bool),
+    /// `IS DISTINCT FROM`, or `IS NOT DISTINCT FROM` if the flag is set
+    IsDistinct(Box<Expr>, Box<Expr>, bool),
+    /// `IN`, or `NOT IN` if the flag is set
+    In(Box<Expr>, Vec<Expr>, bool),
+    /// `x BETWEEN low AND high`, or NOT if the flag is set
+    Between(Box<Expr>, Box<Expr>, Box<Expr>, bool),
+    /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second is
+    Like(Box<Expr>, Box<Expr>, bool, bool),
+    /// `CASE operand WHEN .. THEN .. ELSE .. END`
+    Case(Option<Box<Expr>>, Vec<(Expr, Expr)>, Option<Box<Expr>>),
+    Cast(Box<Expr>, Type),
+    Call(Call),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub name: Name,
+    pub args: Vec<Expr>,
+    /// `count(*)`
+    pub star: bool,
+    /// `count(DISTINCT x)`
+    pub distinct: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Binary {
+    Or,
+    And,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    /// `||`
+    Concat,
+    Plus,
+    Minus,
+    Times,
+    Divide,
+    Modulo,
+}

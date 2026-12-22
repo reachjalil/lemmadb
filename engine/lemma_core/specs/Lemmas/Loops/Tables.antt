@@ -1,20 +1,20 @@
 -- Loops that change a table: its indexes, VACUUM, building an index, and replay.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_index.specs use cut, put
 from Rattle.lemma_mvcc.specs use removable
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
-    Mapped, at_fits, at_set, cut_back, cut_front, mapped_end, mapped_here, mapped_kept, mapped_next, take_turn,
+    Mapped, at_fits, cut_back, cut_front, mapped_end, mapped_here, mapped_kept, mapped_next, take_turn,
     turn
 from Rattle.lemma_core.specs.Table use
-    any_with_key, index_row, key_of, unindex_row, unless_empty, vacuum_record, vacuum_records, vacuum_tables,
-    vacuum_versions, with_rows, with_tree, without_entry
+    any_with_key, index_row, key_of, unindex_row, unless_empty, vacuum_record, vacuum_records, vacuum_table,
+    vacuum_tables, vacuum_versions, with_tree, without_entry
 from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use
-    drop, drop-set_of_lt, drop_of_length-le, get_elem?, length, length-append, length-drop, length-set,
-    length-take_of_le, set, take, take-set_of_le, take_of_length-le
+    drop, drop_of_length-le, get_elem?, length, length-append, length-drop,
+    length-take_of_le, set, take, take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
@@ -122,99 +122,64 @@ mod _ (status : List ℕ) (horizon : ℕ) where
       let left = clean_end old.id old.versions before now.versions indexes i gone past so_far in
       λ j. (record { id = same j; versions = (left j).0 }, (left j).1, (left j).2)
 
-  -- `vacuum`, the rows of one table. `more` is what goes from the tables after it.
-  mod _ (old : List Record) (before : List Keyed) (more total : ℕ) where
-    abbrev pub Sweeping : (records : List Record) (indexes : List Keyed) (i gone : ℕ) → Type 0
-    Sweeping records indexes i gone =
-        let left = vacuum_records status horizon (drop i records) indexes in
-        let whole = vacuum_records status horizon old before in
-        (i ≤ length records) × (take i records ++ left.0 ≡ whole.0) × (left.1 ≡ whole.1)
-        × (gone + (left.2 + more) ≡ total)
+  -- `vacuum_table`. `made` are the rows kept so far, `rest` those to come, and `gone` what went.
+  mod _ (old : List Record) (before : List Keyed) where
+    abbrev pub Sweeping : (made rest : List Record) (indexes : List Keyed) (gone : ℕ) → Type 0
+    Sweeping made rest indexes gone =
+        let left = vacuum_records status horizon rest indexes in
+        (made ++ left.0, left.1, gone + left.2) ≡ vacuum_records status horizon old before
 
-    mod _ (records : List Record) (indexes : List Keyed) (i gone : ℕ) {it : Record}
-        (found : get_elem? records i ≡ some it) (so_far : Sweeping records indexes i gone)
-        (now : Record) (after : List Keyed) (n : ℕ)
-        (cleaned : (now, after, n) ≡ vacuum_record status horizon it indexes) where
-      rest : List Record
-      rest = drop (i + 1) records
+    pub sweep_start : Sweeping [] old before 0
+    sweep_start =
+        let left = vacuum_records status horizon old before in
+        let same : 0 + left.2 ≡ left.2 = omega in
+        ap (λ n. (left.0, left.1, n)) same
 
-      others : List Record × List Keyed × ℕ
-      others = vacuum_records status horizon rest after
-
+    mod _ (made rest : List Record) (it now : Record) (indexes after : List Keyed) (gone n : ℕ)
+        (cleaned : (now, after, n) ≡ vacuum_record status horizon it indexes)
+        (so_far : Sweeping made (it ∷ rest) indexes gone) where
       -- The spec's step, with what the call gave
-      stepped : (take i records ++ unless_empty now others.0 ≡ (vacuum_records status horizon old before).0)
-          × (others.1 ≡ (vacuum_records status horizon old before).1)
-          × (gone + (n + others.2 + more) ≡ total)
-      unfolding others rest
+      stepped : (let left = vacuum_records status horizon rest after in
+          (made ++ unless_empty now left.0, left.1, gone + n + left.2))
+          ≡ vacuum_records status horizon old before
       stepped =
-          let part : vacuum_records status horizon (drop i records) indexes
-                ≡ (let others = vacuum_records status horizon rest after in
-                   (unless_empty now others.0, others.1, n + others.2)) =
-                ap (λ l. vacuum_records status horizon l indexes) (turn records i found)
-                ∙ ap (λ (first : Record × List Keyed × ℕ).
-                    let others = vacuum_records status horizon rest first.1 in
-                    (unless_empty first.0 others.0, others.1, first.2 + others.2)) (sym cleaned) in
-          ( ap (λ (left : List Record × List Keyed × ℕ). take i records ++ left.0) (sym part) ∙ so_far.1
-          , ap (λ (left : List Record × List Keyed × ℕ). left.1) (sym part) ∙ so_far.2
-          , ap (λ (left : List Record × List Keyed × ℕ). gone + (left.2 + more)) (sym part) ∙ so_far.3)
-
-      inside : i < length records
-      inside = at_fits records i found
-
-      written : List Record
-      written = set records i now
-
-      front : take i written ≡ take i records
-      unfolding written
-      front = take-set_of_le i records i now omega
-
-      back : drop (i + 1) written ≡ rest
-      unfolding written rest
-      back = drop-set_of_lt (i + 1) records i now omega
+          let left = vacuum_records status horizon rest after in
+          let count : gone + n + left.2 ≡ gone + (n + left.2) = omega in
+          ap (λ n. (made ++ unless_empty now left.0, left.1, n)) count
+          ∙ ap (λ (first : Record × List Keyed × ℕ).
+              let left = vacuum_records status horizon rest first.1 in
+              (made ++ unless_empty first.0 left.0, left.1, gone + (first.2 + left.2))) cleaned
+          ∙ so_far
 
       -- Nothing is left of the row.
-      pub sweep_cut : length now.versions ≡ 0
-          → Sweeping (take i (set records i now) ++ drop (i + 1) (set records i now)) after i (gone + n)
-      unfolding written rest others
+      pub sweep_cut : length now.versions ≡ 0 → Sweeping made rest after (gone + n)
       sweep_cut nothing =
-          let long : i ≤ length written = omega (length-set records i now, inside) in
-          let first = cut_front written (drop (i + 1) written) i long in
-          let second = cut_back written (drop (i + 1) written) i long ∙ back in
           let empty : eqb (length now.versions) 0 ≡ true = grind only nothing in
-          let part = ap (λ l. vacuum_records status horizon l after) second in
-          ( omega (length-append (take i written) (drop (i + 1) written), length-take_of_le i written long)
-          , (λ j. (first ∙ front) j ++ (part j).0) ∙ (rw empty at stepped.0)
-          , ap (λ (left : List Record × List Keyed × ℕ). left.1) part ∙ stepped.1
-          , ap (λ (left : List Record × List Keyed × ℕ). gone + n + (left.2 + more)) part ∙ omega stepped.2)
+          rw empty at stepped
 
-      pub sweep_keep : length now.versions ≢ 0 → Sweeping (set records i now) after (i + 1) (gone + n)
-      unfolding written rest others
+      pub sweep_keep : length now.versions ≢ 0 → Sweeping (made ++ [ now ]) rest after (gone + n)
       sweep_keep some_ =
-          let there : get_elem? written i ≡ some now = at_set records i now inside in
           let full : eqb (length now.versions) 0 ≡ false = grind only some_ in
-          let part = ap (λ l. vacuum_records status horizon l after) back in
-          ( omega (length-set records i now, inside)
-          , (λ j. (take_turn written i there ∙ ap (λ l. l ++ [ now ]) front) j ++ (part j).0)
-            ∙ append_assoc (take i records) [ now ] others.0 ∙ (rw full at stepped.0)
-          , ap (λ (left : List Record × List Keyed × ℕ). left.1) part ∙ stepped.1
-          , ap (λ (left : List Record × List Keyed × ℕ). gone + n + (left.2 + more)) part ∙ omega stepped.2)
+          let left = vacuum_records status horizon rest after in
+          ap (λ l. (l, left.1, gone + n + left.2)) (append_assoc made [ now ] left.0) ∙ (rw full at stepped)
 
-    pub sweep_end : (records : List Record) (indexes : List Keyed) (i gone : ℕ) → length records ≤ i
-        → Sweeping records indexes i gone
-        → (records ≡ (vacuum_records status horizon old before).0)
-          × (indexes ≡ (vacuum_records status horizon old before).1) × (gone + more ≡ total)
-    sweep_end records indexes i gone past (_, rows, kept, count) =
-        let none_left : drop i records ≡ [] = drop_of_length-le records past in
-        let part = ap (λ l. vacuum_records status horizon l indexes) none_left in
-        ( sym ((λ j. take_of_length-le records past j ++ (part j).0) ∙ append-nil records) ∙ rows
-        , sym (ap (λ (left : List Record × List Keyed × ℕ). left.1) part) ∙ kept
-        , omega (count, ap (λ (left : List Record × List Keyed × ℕ). left.2) part))
+    pub sweep_end : (made : List Record) (indexes : List Keyed) (gone : ℕ) → Sweeping made [] indexes gone
+        → (made, indexes, gone) ≡ vacuum_records status horizon old before
+    sweep_end made indexes gone so_far =
+        let count : gone ≡ gone + 0 = omega in
+        (λ j. (sym (append-nil made) j, indexes, count j)) ∙ so_far
+
+  -- The same for the whole table, as the contract has it
+  pub sweep_table : (old now : Table) (gone : ℕ) → now.columns ≡ old.columns → now.next_id ≡ old.next_id
+      → Sweeping old.records old.indexes now.records [] now.indexes gone
+      → (now, gone) ≡ vacuum_table status horizon old
+  sweep_table old now gone wide next so_far =
+      let left = sweep_end old.records old.indexes now.records now.indexes gone so_far in
+      λ j. (record { columns = wide j; next_id = next j; records = (left j).0; indexes = (left j).1 }, (left j).2)
 
   -- `vacuum`, table by table
   abbrev pub swept : Table → Table
-  swept table =
-      let left = vacuum_records status horizon table.records table.indexes in
-      with_rows table table.next_id left.0 left.1
+  swept table = (vacuum_table status horizon table).0
 
   tables_are : (tables : List Table) → (vacuum_tables status horizon tables).0 ≡ map swept tables
   tables_are [] = refl
@@ -229,45 +194,19 @@ mod _ (status : List ℕ) (horizon : ℕ) where
     pub swept_start : Swept old 0 0
     swept_start = ((omega, refl), omega)
 
-    -- What goes from the tables after place `t`
-    abbrev pub after_it : ℕ → ℕ
-    after_it t = (vacuum_tables status horizon (drop (t + 1) old)).1
+    mod _ (tables : List Table) (t gone : ℕ) where
+      pub swept_next : {table : Table} (now : Table) (n : ℕ) → get_elem? tables t ≡ some table
+          → (now, n) ≡ vacuum_table status horizon table → Swept tables t gone
+          → Swept (set tables t now) (t + 1) (gone + n)
+      swept_next {table} now n found is (rows, count) =
+          let there = mapped_here swept old tables t rows found in
+          let part = ap (λ l. (vacuum_tables status horizon l).1) (turn old t there) in
+          ( subst (λ (now : Table). Mapped swept old (set tables t now) (t + 1))
+              (sym (ap (λ (it : Table × ℕ). it.0) is)) (mapped_next swept old tables t rows found)
+          , omega (count, part, ap (λ (it : Table × ℕ). it.1) is))
 
-    abbrev pub all_gone : ℕ
-    all_gone = (vacuum_tables status horizon old).1
-
-    -- Inside the loop over the records of table `t`. `was` is that table before, `now` is it so far, and `later` is
-    -- what it will be when the borrow ends, which is already in `tables`.
-    abbrev pub Lending : (was now later : Table) (tables : List Table) (t i gone : ℕ) → Type 0
-    Lending was now later tables t i gone =
-        (now.columns ≡ was.columns) × (now.next_id ≡ was.next_id)
-        × (later ≡ swept was → Mapped swept old tables (t + 1))
-        × Sweeping was.records was.indexes (after_it t) all_gone now.records now.indexes i gone
-
-    mod _ (tables : List Table) (t gone : ℕ) {table : Table} (so_far : Swept tables t gone)
-        (found : get_elem? tables t ≡ some table) where
-      pub sweep_start : Sweeping table.records table.indexes (after_it t) all_gone table.records table.indexes 0 gone
-      sweep_start =
-          let there = mapped_here swept old tables t so_far.0 found in
-          (omega, refl, refl, omega (so_far.1, ap (λ l. (vacuum_tables status horizon l).1) (turn old t there)))
-
-      -- What the loop over the records has to give for the table that it borrows
-      pub sweep_lent : (later : Table) → later ≡ swept table → Mapped swept old (set tables t later) (t + 1)
-      sweep_lent later same =
-          subst (λ (now : Table). Mapped swept old (set tables t now) (t + 1)) (sym same)
-            (mapped_next swept old tables t so_far.0 found)
-
-    pub sweep_table : (was now : Table) (t i gone : ℕ) → now.columns ≡ was.columns → now.next_id ≡ was.next_id
-        → length now.records ≤ i
-        → Sweeping was.records was.indexes (after_it t) all_gone now.records now.indexes i gone
-        → (now ≡ swept was) × (gone + (vacuum_tables status horizon (drop (t + 1) old)).1 ≡ all_gone)
-    sweep_table was now t i gone wide next past done =
-        let (rows, kept, count) =
-              sweep_end was.records was.indexes (after_it t) all_gone now.records now.indexes i gone past done in
-        (λ j. record { columns = wide j; next_id = next j; records = rows j; indexes = kept j }, count)
-
-    pub sweep_all : (tables : List Table) (t gone : ℕ) → length old ≤ t → Swept tables t gone
-        → (tables, gone) ≡ vacuum_tables status horizon old
-    sweep_all tables t gone past (rows, count) =
-        let ended : gone ≡ all_gone = omega (count, ap (λ l. (vacuum_tables status horizon l).1) (drop_of_length-le old past)) in
-        λ j. ((mapped_end swept old tables t past rows ∙ sym (tables_are old)) j, ended j)
+      pub swept_end : length old ≤ t → Swept tables t gone → (tables, gone) ≡ vacuum_tables status horizon old
+      swept_end past (rows, count) =
+          let ended : gone ≡ (vacuum_tables status horizon old).1 =
+                omega (count, ap (λ l. (vacuum_tables status horizon l).1) (drop_of_length-le old past)) in
+          λ j. ((mapped_end swept old tables t past rows ∙ sym (tables_are old)) j, ended j)

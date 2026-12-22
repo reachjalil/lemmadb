@@ -5,7 +5,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use begun, changed_at, failed, noted
+from Rattle.lemma_core.specs.Engine use begun, changed_at, failed, holding, noted
 from Rattle.lemma_core.specs.Lemmas.Cleaning use left
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
     Cell, Dead, Ends, Held, State, Test, Untouched, aborted_live, aborted_stands, beyond, cell_aborts, cell_commits, count, count_less, held_aborted, held_apart, last, last_same, left_cell, left_held, left_stands,
@@ -15,7 +15,7 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use Noted
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use
     Grown, NoTable, Numbers, Row, after, after_append, after_op, can_all_grow, shown
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, IsActive, Running, all_append, all_at, all_both, all_map, all_put, all_remove, others_apart, state_begun, state_set, xids
+    All, IsActive, Running, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, others_apart, state_begun, state_set, xids
 from Rattle.lemma_core.specs.Table use can_apply, can_apply_all, remove_at
 from Rattle.lemma_core.types use Active, Db, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, ltb
@@ -248,6 +248,17 @@ holds_begin repeatable db holds =
                 λ v is. grind only is), λ _. refl)), tt));
       written = all_append (Written db.tables) db.active [ begun repeatable db ] holds.written ((refl, tt, tt), tt);
     }
+
+-- A snapshot is nothing that a commit writes.
+pub holds_hold : (at : ℕ) (mine : Active) (on : Bool) (db : Db) → get_elem? db.active at ≡ some mine
+    → Holds db.tables db.status db.active → Holds db.tables db.status (set db.active at (holding on db mine))
+holds_hold at mine on db here holds = record {
+  cells = holds.cells; known = holds.known; numbers = holds.numbers;
+  working = all_set (Working db.tables (state db.status)) db.active at (holding on db mine) holds.working
+      (all_at (Working db.tables (state db.status)) db.active at mine here holds.working);
+  written = all_set (Written db.tables) db.active at (holding on db mine) holds.written
+      (all_at (Written db.tables) db.active at mine here holds.written);
+}
 
 -- The rows and the running transactions stay, though the tables change.
 pub holds_same : (tables tables' : List Table) (status : List ℕ) (active : List Active) → Grown tables tables'

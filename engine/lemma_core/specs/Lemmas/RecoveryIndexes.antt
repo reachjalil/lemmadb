@@ -99,7 +99,7 @@ exact_same : (records after : List Record) → ((j : ℕ) → versions_of j afte
     → (keyed : Keyed) → Exact records keyed → Exact after keyed
 exact_same records after is keyed exact key j = rw (is j) (exact key j)
 
-exacts_drop : (id : ℕ) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records) → Exacts table
+pub exacts_drop : (id : ℕ) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records) → Exacts table
     → Exacts (drop_row id table)
 exacts_drop id table rises plain exact = go (find id (ids table.records)) refl
   where
@@ -120,7 +120,7 @@ exacts_drop id table rises plain exact = go (find id (ids table.records)) refl
               λ j. versions_removed id i j table.records rises is)
             table.indexes exact)
 
-exacts_put : (id : ℕ) (row : List Value) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records)
+pub exacts_put : (id : ℕ) (row : List Value) (table : Table) → Ascending (ids table.records) → Plain (versions_of id table.records)
     → Exacts table → Exacts (put_row id row table)
 exacts_put id row table rises plain exact =
     let left = drop_row id table in
@@ -137,7 +137,7 @@ at_table : (at : ℕ) (change : Table → Table) (tables : List Table) → at < 
 at_table at change tables low exact each t = subst Exacts (sym (the_changed at t change tables low))
     (by_bool (eqb at t) (λ is. rw is (each t (exact t))) (λ isnt. rw isnt (exact t)))
 
-exacts_applied : (op : Op) (tables : List Table) → Good tables → ((t id : ℕ) → Plain (cell tables t id))
+pub exacts_applied : (op : Op) (tables : List Table) → Good tables → ((t id : ℕ) → Plain (cell tables t id))
     → can_apply tables op ≡ true → ((t : ℕ) → Exacts (the tables t)) → (t : ℕ) → Exacts (the (apply op tables) t)
 exacts_applied (AddTable columns) tables good plain can exact = λ t. rw (the_append columns t tables) (by_bool (eqb t (length tables))
     (λ is. rw is tt) (λ isnt. rw isnt (exact t)))
@@ -163,7 +163,7 @@ exacts_all (op ∷ rest) tables good plain can exact =
     exacts_all rest (apply op tables) now.good (now.plain plain)
       (can_all_grow tables (apply op tables) now.grown rest (grind only can)) (exacts_applied op tables good plain first exact)
 
-exacts_replayed : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (t : ℕ) → Exacts (the db.tables t)
+pub exacts_replayed : (ps : List (List ℕ)) (db : Db) → Replayed ps db → (t : ℕ) → Exacts (the db.tables t)
 exacts_replayed _ _ nothing = λ _. tt
 exacts_replayed _ _ (more {ps} {db} payload ops can before) =
     let was = kept ps db before in

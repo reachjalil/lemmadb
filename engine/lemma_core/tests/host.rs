@@ -65,6 +65,8 @@ struct Unique {
 
 struct Txn {
     repeatable: bool,
+    /// READ COMMITTED with a snapshot for its statement, which is then in `seen`.
+    held: bool,
     failed: bool,
     start: usize,
     seen: Vec<Rows>,
@@ -87,7 +89,7 @@ struct Model {
 
 impl Model {
     fn view(&self, txn: &Txn, table: usize) -> Rows {
-        let base = if txn.repeatable { txn.seen.get(table) } else { self.rows.get(table) };
+        let base = if txn.repeatable || txn.held { txn.seen.get(table) } else { self.rows.get(table) };
         let mut rows = base.map(copies).unwrap_or_default();
         for ((t, id), (now, _)) in &txn.wrote {
             if *t == table {
@@ -174,6 +176,7 @@ impl Model {
         match self.running.get(&xid) {
             None => return Outcome::NoTransaction,
             Some(txn) if txn.failed => return Outcome::NoTransaction,
+            Some(txn) if txn.held => return Outcome::BadInput,
             _ => {}
         }
         if table >= self.widths.len() {
@@ -215,6 +218,20 @@ impl Model {
         result
     }
 
+    fn hold(&mut self, xid: u64, on: bool) -> Outcome {
+        let now = self.rows.iter().map(copies).collect();
+        match self.running.get_mut(&xid) {
+            None => return Outcome::NoTransaction,
+            Some(txn) if txn.failed => return Outcome::NoTransaction,
+            Some(txn) if txn.repeatable => {}
+            Some(txn) => {
+                txn.held = on;
+                txn.seen = now;
+            }
+        }
+        Outcome::Done
+    }
+
     fn end(&mut self, xid: u64, keep: bool) -> Outcome {
         let Some(txn) = self.running.remove(&xid) else {
             return Outcome::NoTransaction;
@@ -243,6 +260,18 @@ fn check_rows(got: Option<Vec<(u64, Row)>>, want: &Rows, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: row count");
     for ((id, row), (want_id, want_row)) in got.iter().zip(want) {
         assert!(id == want_id && same(row, want_row), "{what}: row {id} for {want_id}");
+    }
+}
+
+/// `get` for every id there is, and for a few that nobody sees.
+fn check_get(db: &Db, xid: u64, table: usize, rows: &Rows) {
+    for id in 0..rows.keys().last().map_or(0, |id| *id) + 3 {
+        let got = db.get(xid, table, id);
+        match (&got, rows.get(&id)) {
+            (Some(row), Some(want)) => assert!(same(row, want), "get {id}"),
+            (None, None) => {}
+            _ => panic!("get {id} gives {}", if got.is_some() { "a row that isn't there" } else { "nothing" }),
+        }
     }
 }
 
@@ -361,7 +390,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                 let xid = db.begin(repeatable);
                 let seen = model.rows.iter().map(copies).collect();
                 let start = model.commits;
-                let txn = Txn { repeatable, failed: false, start, seen, wrote: BTreeMap::new() };
+                let txn = Txn { repeatable, held: false, failed: false, start, seen, wrote: BTreeMap::new() };
                 assert!(model.running.insert(xid, txn).is_none());
                 xids.push(xid);
             }
@@ -394,7 +423,8 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                 xids.retain(|x| *x != xid);
             }
             17 => {
-                db.vacuum();
+                let before = db.stored();
+                assert_eq!(db.vacuum(), before - db.stored(), "seed {seed}, step {step}: vacuum's count");
             }
             18 if model.indexes[table].len() < 2 => {
                 let column = rng.below(model.widths[table] as u64) as usize;
@@ -422,6 +452,12 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     }
                 }
             }
+            19 => {
+                let on = rng.below(3) > 0;
+                let logged = db.log().len();
+                assert_eq!(db.hold(xid, on), model.hold(xid, on), "{what}: hold");
+                assert_eq!(db.log().len(), logged, "{what}: hold is logged");
+            }
             _ => {}
         }
         if db.log().len() > frames.last().unwrap().0 {
@@ -430,10 +466,11 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
         for (xid, txn) in &model.running {
             for table in 0..model.widths.len() {
                 if txn.failed {
-                    assert!(db.scan(*xid, table).is_none(), "{what}: a failed transaction reads");
+                    assert!(db.scan(*xid, table).is_none() && db.get(*xid, table, id).is_none(), "{what}: a failed transaction reads");
                 } else {
                     let rows = model.view(txn, table);
                     check_rows(db.scan(*xid, table), &rows, &format!("{what}: scan by {xid}"));
+                    check_get(&db, *xid, table, &rows);
                     check_index(&db, &model, *xid, table, &rows, &mut rng);
                     check_queries(&db, &model, *xid, table, &rows, &mut rng, plans);
                 }
@@ -580,6 +617,93 @@ fn write_skew_is_allowed_as_in_repeatable_read() {
     assert_eq!(db.update(a, 0, 1, int(0)), Outcome::Done);
     assert_eq!(db.update(b, 0, 2, int(0)), Outcome::Done);
     assert_eq!((db.commit(a), db.commit(b)), (Outcome::Done, Outcome::Done));
+}
+
+/// The number in the only row of table 0
+fn only(db: &Db, xid: u64) -> i64 {
+    match &db.scan(xid, 0).unwrap()[..] {
+        [(1, row)] => match row[..] {
+            [Value::Int(n)] => n,
+            _ => panic!("another row"),
+        },
+        rows => panic!("{} rows", rows.len()),
+    }
+}
+
+/// Changes the only row in transactions of their own.
+fn change(db: &mut Db, values: std::ops::Range<i64>) {
+    for value in values {
+        let xid = db.begin(false);
+        assert_eq!(db.update(xid, 0, 1, int(value)), Outcome::Done);
+        assert_eq!(db.commit(xid), Outcome::Done);
+    }
+}
+
+fn one_row() -> Db {
+    let mut db = Db::new();
+    db.create_table(1).unwrap();
+    let setup = db.begin(false);
+    assert_eq!(db.insert(setup, 0, int(0)), Outcome::Row(1));
+    assert_eq!(db.commit(setup), Outcome::Done);
+    db
+}
+
+#[test]
+fn a_held_snapshot_stays_until_it_is_let_go() {
+    let mut db = one_row();
+    let xid = db.begin(false);
+    assert_eq!(db.hold(xid + 1, true), Outcome::NoTransaction);
+    change(&mut db, 1..2);
+    assert_eq!(db.hold(xid, true), Outcome::Done);
+    change(&mut db, 2..4);
+    assert_eq!(only(&db, xid), 1);
+    // A write while holding is refused, and the transaction goes on.
+    let writes = [db.insert(xid, 0, int(9)), db.update(xid, 0, 1, int(9)), db.delete(xid, 0, 1)];
+    assert_eq!(writes, [Outcome::BadInput; 3]);
+    assert_eq!(db.hold(xid, true), Outcome::Done);
+    assert_eq!(only(&db, xid), 3);
+    assert_eq!(db.hold(xid, false), Outcome::Done);
+    change(&mut db, 4..5);
+    assert_eq!(only(&db, xid), 4);
+    // Its own change is there while it holds.
+    assert_eq!(db.update(xid, 0, 1, int(50)), Outcome::Done);
+    assert_eq!(db.hold(xid, true), Outcome::Done);
+    assert_eq!(only(&db, xid), 50);
+    assert_eq!(db.commit(xid), Outcome::Done);
+    let (old, _) = (db.begin(true), change(&mut db, 51..52));
+    assert_eq!((db.hold(old, true), db.hold(old, false)), (Outcome::Done, Outcome::Done));
+    assert_eq!(only(&db, old), 50);
+}
+
+#[test]
+fn vacuum_keeps_what_a_held_snapshot_sees_and_no_more() {
+    let mut db = one_row();
+    // An idle transaction holds nothing back, though it is older than every change ..
+    let idle = db.begin(false);
+    change(&mut db, 1..11);
+    assert_eq!((db.vacuum(), db.stored()), (10, 1));
+    // .. and not through the snapshot of another one either, which has it as running.
+    change(&mut db, 11..21);
+    let reader = db.begin(false);
+    assert_eq!(db.hold(reader, true), Outcome::Done);
+    assert_eq!((db.vacuum(), db.stored()), (10, 1));
+    let old = db.begin(true);
+    change(&mut db, 21..23);
+    assert_eq!((db.vacuum(), db.stored()), (0, 3));
+    assert_eq!((only(&db, reader), only(&db, old), only(&db, idle)), (20, 20, 22));
+    assert_eq!(db.commit(old), Outcome::Done);
+    assert_eq!((db.vacuum(), only(&db, reader)), (0, 20));
+    assert_eq!(db.hold(reader, false), Outcome::Done);
+    assert_eq!((db.vacuum(), only(&db, reader)), (2, 22));
+    // A change that was under way when the snapshot was taken, and has committed since.
+    let writer = db.begin(false);
+    assert_eq!(db.update(writer, 0, 1, int(23)), Outcome::Done);
+    let later = db.begin(false);
+    assert_eq!(db.hold(later, true), Outcome::Done);
+    assert_eq!(db.commit(writer), Outcome::Done);
+    assert_eq!((db.vacuum(), only(&db, later), only(&db, idle)), (0, 22, 23));
+    assert_eq!(db.abort(later), Outcome::Done);
+    assert_eq!((db.vacuum(), db.stored()), (1, 1));
 }
 
 /// One move of two transactions, the first REPEATABLE READ and the second READ COMMITTED.

@@ -5,45 +5,42 @@ from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.lemma_core.specs.Lemmas.Finding use position_fits, row_past, row_reached, same_bytes_iff
 from Rattle.lemma_core.specs.Lemmas.Loops use
     active_end, active_here, active_next, active_start, forget_end, forget_next, forget_one, not_null, null_end,
-    null_here, null_next, project_end, project_null, project_there, rising_end, rising_next, running_end, running_next,
-    running_skip, same_end, same_long, same_next, same_not, under_end, under_next, under_not
+    null_here, null_next, project_end, project_null, project_there, rising_end, rising_next, running_end,
+    running_next, running_skip, same_end, same_long, same_next, same_not, under_end, under_next, under_not
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use
-    can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row, gone_end, gone_next, small_ops, tree_done,
-    tree_end, tree_row
+    can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row, gone_end, gone_next, small_ops,
+    tree_done, tree_end, tree_row
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use
     byte_end, byte_next, encode_end, encode_next, encode_start, encode_stop, index_end, index_next, index_start,
     word_end, word_next, word_short, word_start
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
-    any_end, any_here, any_next, count_done, count_end, count_next, count_start, hold_end, hold_next, hold_other,
-    hold_stop, id_end, id_none, id_own, live_end, live_next, live_skip, look_end, look_none, look_unseen, scan_end,
-    scan_next, scan_skip, seen_end, seen_found, seen_next, seen_start, unique_end
+    among_end, among_next, among_skip, any_end, any_here, any_next, count_done, count_end, count_next, count_start,
+    hold_end, hold_next, hold_other, hold_stop, id_end, id_none, id_own, live_end, live_next, live_skip, look_end,
+    look_none, look_unseen, scan_end, scan_next, scan_skip, seen_end, seen_found, seen_next, seen_start, unique_end
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use columns_end, columns_next, columns_start, decode_end, decode_start
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use
     choose_end, choose_here, choose_next, choose_start, key_end, key_next, key_none, key_start, on_end, on_here,
     on_next, on_start, rows_next, walk_none, walk_unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use
-    clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, swept_start, unindex_cut, unindex_done,
-    unindex_keep
+    clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, sweep_cut, sweep_keep, sweep_start,
+    swept_end, swept_next, swept_start, unindex_cut, unindex_done, unindex_keep
 from native.List use drop_of_length-le
 from std.List use append-nil, append_assoc
 
 pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_length-le,
-    position_fits, row_past, row_reached, same_bytes_iff,
-    active_end, active_here, active_next, active_start, forget_end, forget_next, forget_one, not_null, null_end,
-    null_here, null_next, project_end, project_null, project_there, rising_end, rising_next, running_end, running_next,
-    running_skip, same_end, same_long, same_next, same_not, under_end, under_next, under_not,
-    can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row, gone_end, gone_next, small_ops, tree_done,
-    tree_end, tree_row,
-    byte_end, byte_next, encode_end, encode_next, encode_start, encode_stop, index_end, index_next, index_start,
-    word_end, word_next, word_short, word_start,
-    any_end, any_here, any_next, count_done, count_end, count_next, count_start, hold_end, hold_next, hold_other,
-    hold_stop, id_end, id_none, id_own, live_end, live_next, live_skip, look_end, look_none, look_unseen, scan_end,
-    scan_next, scan_skip, seen_end, seen_found, seen_next, seen_start, unique_end,
-    columns_end, columns_next, columns_start, decode_end, decode_start,
-    choose_end, choose_here, choose_next, choose_start, key_end, key_next, key_none, key_start, on_end, on_here,
-    on_next, on_start, rows_next, walk_none, walk_unseen,
-    clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, swept_start, unindex_cut, unindex_done,
-    unindex_keep)
+    position_fits, row_past, row_reached, same_bytes_iff, active_end, active_here, active_next, active_start, forget_end, forget_next, forget_one,
+    not_null, null_end, null_here, null_next, project_end, project_null, project_there, rising_end, rising_next,
+    running_end, running_next, running_skip, same_end, same_long, same_next, same_not, under_end, under_next,
+    under_not, can_end, can_next, can_stop, fill_done, fill_end, fill_next, fill_row, gone_end, gone_next,
+    small_ops, tree_done, tree_end, tree_row, byte_end, byte_next, encode_end, encode_next, encode_start,
+    encode_stop, index_end, index_next, index_start, word_end, word_next, word_short, word_start, among_end,
+    among_next, among_skip, any_end, any_here, any_next, count_done, count_end, count_next, count_start, hold_end,
+    hold_next, hold_other, hold_stop, id_end, id_none, id_own, live_end, live_next, live_skip, look_end, look_none,
+    look_unseen, scan_end, scan_next, scan_skip, seen_end, seen_found, seen_next, seen_start, unique_end,
+    columns_end, columns_next, columns_start, decode_end, decode_start, choose_end, choose_here, choose_next,
+    choose_start, key_end, key_next, key_none, key_start, on_end, on_here, on_next, on_start, rows_next, walk_none,
+    walk_unseen, clean_cut, clean_keep, clean_row, clean_start, index_done, index_step, sweep_cut, sweep_keep,
+    sweep_start, swept_end, swept_next, swept_start, unindex_cut, unindex_done, unindex_keep)
 
 -- No Rattle compiler has read this crate, so there is no answer here for a goal whose name would be a guess.
 -- These are the goals to expect, and the lemma that each comes to. `grind` with this set, and only a part of
@@ -84,13 +81,17 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
 --   unindex_row      loop-i                       unindex_cut, unindex_keep, unindex_done, by hand (Tables)
 --   any_with_key     loop-i                       any_next *, any_here, any_end * (Checks)
 --   vacuum_record    versions                     clean_cut, clean_keep; clean_row, by hand (Tables)
+--   vacuum_table     records                      sweep_start, sweep_cut, sweep_keep (Tables)
+--                    returns                      sweep_table (Tables)
 --   add_counts       a + b                        omega: what `reserve` ensures can't hold if the sum is too large
 -- lib.rt: transactions
 --   active_at        loop-i                       active_next *, active_here *, active_end *
 --                    active[at] in callers        active_fits (Calls)
 --   running          loop-i                       running_next *, running_skip *, running_end *
+--   waited_for       loop-i                       among_next, among_skip, among_end * (Checks)
 --   forget_waits     loop-i                       forget_one *, forget_next *, forget_end *
 --   snapshot_of      returns                      snapshot_none, snapshot_new, snapshot_old (Calls)
+--   hold             returns                      hold_none, hold_failed, hold_same, hold_on, hold_off (Calls)
 --   undo             returns                      status_kept, if there is no such transaction (Calls)
 --   fail, wait       returns                      fail_is, fail_none; wait_fails, wait_blocks (Calls)
 --   writer           returns                      writer_none, writer_failed, writer_past, writer_locks, writer_waits
@@ -105,6 +106,8 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
 --   reader           returns                      reader_none, reader_not, reader_is; to callers, reader_ok (Calls)
 --   scan             records                      scan_next *, scan_skip *, scan_end * (Checks)
 --                    returns                      scan_none, scan_is (Calls)
+--   get              returns                      get_none; got_none, got_unseen, got_row, each with get_is, which
+--                                                 takes `ascending` of the table (Getting)
 --   index_scan       ids                          look_none, look_unseen, look_other, look_next, look_end * (Checks)
 --                    returns                      index_none, index_past, index_other, index_null, and index_is, which
 --                                                 takes `Sound` of the table (Calls)
@@ -114,12 +117,9 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
 --   write_log        returns                      log_none, log_is
 --   append           returns                      append_full, append_long, append_done
 --   abort            returns                      abort_none, abort_is (these four in Logging)
---   vacuum           loop-i                       live_next, live_skip *, live_end * (Checks)
---                    tables at the start          swept_start *
---                    records at the start         mapped_here (Lists), then sweep_lent and sweep_start
---                    records                      sweep_cut, sweep_keep
---                    tables, one further on       sweep_table, then the invariant's third part (Tables)
---                    returns                      sweep_all (Tables), then vacuum_is (Logging)
+--   vacuum           loop-i                       live_next, live_skip, live_end * (Checks)
+--                    tables                       swept_start *, swept_next, swept_end (Tables)
+--                    returns                      vacuum_is (Logging)
 --   stored           loop-t, loop-i               count_start, count_next, count_done *, count_end * (Checks)
 --   create_table     returns                      table_none, table_refused, table_is (Logging)
 --   create_index     loop-i                       under_next *, under_not, under_end *
@@ -165,7 +165,7 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
 --   insert           keeps_insert                 from insert_sound, valued_insert; `check_row` gives AreValues
 --   update           keeps_update                 from update_sound, valued_update; `target_ok` gives the row's id
 --   delete           keeps_delete                 from delete_sound, valued_delete
---   vacuum           keeps_vacuum                 from vacuum_sound, valued_vacuum
+--   vacuum_table     keeps_vacuum                 from vacuum_sound, valued_vacuum
 --   create_index     first_sorted, keeps_index    from index_sound, fill_sorted, fill_covers
 --   drop_row         keeps_drop                   from drop_sound, valued_drop
 --   put_row          keeps_put                    from put_sound, valued_put, and what `put_row` requires

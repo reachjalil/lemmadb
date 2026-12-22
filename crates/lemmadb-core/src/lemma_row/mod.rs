@@ -237,9 +237,7 @@ fn push_length(out: &mut Vec<u8>, count: usize, more: u8) {
 
 /// It accepts only the bytes that `encode_row` writes.
 pub fn decode_row(bytes: &[u8]) -> Option<Vec<Value>> {
-    let [version, low, high, rest @ ..] = bytes else {
-        return None;
-    };
+    let [version, low, high, rest @ ..] = bytes else { return None };
     if *version != VERSION {
         return None;
     }
@@ -300,9 +298,7 @@ fn take_flag(input: &mut &[u8]) -> Option<Value> {
 }
 
 fn take_int(input: &mut &[u8]) -> Option<Value> {
-    let [a, b, c, d, e, f, g, h, rest @ ..] = *input else {
-        return None;
-    };
+    let [a, b, c, d, e, f, g, h, rest @ ..] = *input else { return None };
     *input = rest;
     Some(Value::Int(i64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h])))
 }

@@ -54,6 +54,7 @@ pub record Table : Type 0 where
 pub record Active : Type 0 where
   pub xid : ℕ
   pub repeatable : Bool
+  pub held : Bool
   pub failed : Bool
   pub snapshot : Snapshot
   pub ops : List ops-Op

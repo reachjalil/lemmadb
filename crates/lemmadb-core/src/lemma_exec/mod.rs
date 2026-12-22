@@ -218,11 +218,7 @@ pub fn top_k(rows: Vec<Vec<Value>>, column: usize, desc: bool, k: usize) -> Vec<
     if k >= rows.len() {
         return sort_by(rows, column, desc);
     }
-    if k <= NARROW {
-        top_narrow(rows, column, desc, k)
-    } else {
-        top_wide(rows, column, desc, k)
-    }
+    if k <= NARROW { top_narrow(rows, column, desc, k) } else { top_wide(rows, column, desc, k) }
 }
 
 /// Keeps the first `k` rows so far in one sorted buffer.
@@ -274,11 +270,7 @@ fn glue(l: &[Value], r: &[Value]) -> Vec<Value> {
 
 /// Compares a row's column with a key.
 fn against(row: &[Value], column: usize, key: &Value) -> u8 {
-    if column < row.len() {
-        compare(&row[column], key)
-    } else {
-        compare(&Value::Null, key)
-    }
+    if column < row.len() { compare(&row[column], key) } else { compare(&Value::Null, key) }
 }
 
 /// The nested loop's inner one. It needs no order.

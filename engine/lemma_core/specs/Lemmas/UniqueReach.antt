@@ -11,21 +11,21 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_core.specs.Engine use
     BUILDING, WRITING, abort, active_at, append_ops, begin, begun, changed_at, commit, commit_logged, create_index, create_table, delete, empty,
-    end_version, fail, fail_with, failed, insert, is_failed, leave, noted, oldest, ops_at, recover, settle, table_at, update, vacuum, with_locks,
+    end_version, fail, fail_with, failed, hold, holding, insert, is_failed, leave, noted, oldest, ops_at, recover, settle, table_at, update, vacuum, with_locks,
     with_new_row, with_new_version, with_tables
 from Rattle.lemma_core.specs.Lemmas.Cleaning use left, records_left, removed_by
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is, delete_story, insert_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use
-    After, Truth, abort_after, begin_after, by_option, commit_after, create_index_after, create_table_after, delete_after, insert_after, reach_good,
+    After, Truth, abort_after, begin_after, by_option, commit_after, create_index_after, create_table_after, delete_after, hold_after, insert_after, reach_good,
     reach_truth, the_swept, update_after, vacuum_after, versions_left
 from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Written
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use are_ops
 from Rattle.lemma_core.specs.Lemmas.Replay use Applies, Kept, kept, recover_keeps, with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use added_cell, width_low
-from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_at, all_changed, all_remove, all_set, state_begun, state_set
+from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_at, all_changed, all_remove, all_set, hold_cases, state_begun, state_set
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
     Locked, changed_shapes, index_row_shapes, index_shapes, locked_delete, locked_ends, locked_fewer, locked_insert, locked_update, plain_locked,
@@ -33,7 +33,7 @@ from Rattle.lemma_core.specs.Lemmas.UniqueTables use
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Shape, among_left, shapes
 from Rattle.lemma_core.specs.Ops use Words, ops_bytes
 from Rattle.lemma_core.specs.Sound use
-    Fits, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, inserts, recovers, start, updates
+    Fits, Reach, Sound, aborts, adds_index, adds_table, begins, cleans, commits, deletes, holds, inserts, recovers, start, updates
 from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, with_index
 from Rattle.lemma_core.types use Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Outcome, Put, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb
@@ -47,6 +47,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub data Step (db : Db) : Db → Type 0 where
   Begin : (repeatable : Bool) → Step db (begin repeatable db)
+  Hold : (xid : ℕ) (on : Bool) → Fits xid → Step db (hold xid on db).0
   Insert : (xid table : ℕ) (row : List Value) → Fits xid → Fits table → AreValues row → Step db (insert xid table row db).0
   Update : (xid table id : ℕ) (row : List Value) → Fits xid → Fits table → Fits id → AreValues row → Step db (update xid table id row db).0
   Delete : (xid table id : ℕ) → Fits xid → Fits table → Fits id → Step db (delete xid table id db).0
@@ -59,6 +60,7 @@ pub data Step (db : Db) : Db → Type 0 where
 
 pub step_reach : {db after : Db} → Step db after → Reach db → Reach after
 step_reach (Begin repeatable) = begins repeatable
+step_reach (Hold xid on a) = holds xid on a
 step_reach (Insert xid table row a b values) = inserts xid table row a b values
 step_reach (Update xid table id row a b c values) = updates xid table id row a b c values
 step_reach (Delete xid table id a b c) = deletes xid table id a b c
@@ -70,6 +72,7 @@ step_reach (CreateIndex table columns unique a few words) = adds_index table col
 
 pub step_after : (db after : Db) → Step db after → Reach db → After db after
 step_after db _ (Begin repeatable) reach = begin_after repeatable db (reach_truth db reach)
+step_after db _ (Hold xid on _) reach = hold_after xid on db (reach_truth db reach)
 step_after db _ (Insert xid table row _ fits values) reach = insert_after xid table row db fits values reach (reach_truth db reach)
 step_after db _ (Update xid table id row _ fits _ values) reach = update_after xid table id row db fits values reach (reach_truth db reach)
 step_after db _ (Delete xid table id _ fits _) reach = delete_after xid table id db fits reach (reach_truth db reach)
@@ -88,6 +91,7 @@ by_step P none_ some_ step = go
     go _ start = none_
     go _ (recovers bytes) = some_ bytes
     go _ (begins repeatable {db} before) = step db _ before (Begin repeatable) (go db before)
+    go _ (holds xid on {db} a before) = step db _ before (Hold xid on a) (go db before)
     go _ (inserts xid table row {db} a b values before) = step db _ before (Insert xid table row a b values) (go db before)
     go _ (updates xid table id row {db} a b c values before) = step db _ before (Update xid table id row a b c values) (go db before)
     go _ (deletes xid table id {db} a b c before) = step db _ before (Delete xid table id a b c) (go db before)
@@ -312,6 +316,12 @@ step_told db after reach step was = go after step
       rows = all_append RowsOnly db.active [ begun repeatable db ] was.0 (tt, tt);
       locked = λ t id v among x at_it running. was.1 t id v among x at_it (sym (state_begun db.status x) ∙ running);
     })
+    go _ (Hold xid on _) = hold_cases (Told db) xid on db (silent refl (fine db was))
+        λ at mine here _ _ _. silent refl (record {
+          same = refl;
+          rows = all_set RowsOnly db.active at (holding on db mine) was.0 (all_at RowsOnly db.active at mine here was.0);
+          locked = was.1;
+        })
     go _ (Insert xid table row _ fits values) = silent (insert_story db.log xid table row db values fits good story).same_log
         (insert_keeps (Fine promises) db.log keeps xid table row db good story (fine db was))
     go _ (Update xid table id row _ fits _ values) = silent (update_story db.log xid table id row db values fits good story).same_log

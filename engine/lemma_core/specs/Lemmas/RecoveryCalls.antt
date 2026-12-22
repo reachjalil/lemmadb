@@ -10,8 +10,8 @@ from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     LAST, Place, Spot, WRITING, abort, active_at, and_then, begin, change_versions, changed_at, commit, commit_logged,
-    delete, delete_at_place, did, end_version, ended, fail, fail_with, failed, if_free, insert, insert_at_place, is_failed, leave, lock_table,
-    logged, made, may_target, no_version, noted, ops_at, replace, settle, snapshot_for, snapshot_of, store, table_at, target, target_at, target_seen, undo, update,
+    delete, delete_at_place, did, end_version, ended, fail, fail_with, failed, if_free, insert, insert_at_place, is_failed, is_held, leave, lock_table,
+    logged, made, may_target, no_version, noted, ops_at, replace, settle, snapshot_for, snapshot_of, stays, store, table_at, target, target_at, target_seen, undo, update,
     update_at_place, vacuum, wait, waiting, with_active, with_locks, with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
@@ -129,7 +129,7 @@ mod _ (old : List ℕ) where
       go : (found : Option ℕ) → active_at xid db.active ≡ found → Post (Writing xid table) (writer_at found xid table db)
       go none _ = story
       go (some at) is = by_bool (is_failed at db) (λ failed_. rw failed_ story)
-          λ on. by_bool (leb (length db.tables) table) (λ high. rw (on, high) story)
+          λ on. by_bool (is_held at db || leb (length db.tables) table) (λ out. rw (on, out) story)
             λ low. rw (on, low) (lock (blocker xid table WRITING db.locks) (on_there at xid db is on) (grind only low))
         where
           lock : (found : Option ℕ) → At at xid db.active → table < length db.tables
@@ -299,7 +299,7 @@ mod _ (old : List ℕ) where
 
   snapshot_own : (at xid : ℕ) (db : Db) → At at xid db.active → (snapshot_of at db).own ≡ xid
   snapshot_own at xid db it = ap (λ found. (snapshot_for found db).own) it.here
-      ∙ by_bool it.mine.repeatable (λ is. rw is it.same) (λ isnt. rw isnt it.same)
+      ∙ by_bool (stays it.mine) (λ is. rw is it.same) (λ isnt. rw isnt it.same)
 
   pub record Aimed (xid table at id : ℕ) (from : Db) (spot : Spot) (db : Db) : Type 0 where
     pub same : db ≡ from

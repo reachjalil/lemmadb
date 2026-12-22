@@ -5,7 +5,7 @@ from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, insert,
+    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, hold, insert,
     recover, seen_rows, update, vacuum
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use Words
@@ -39,6 +39,7 @@ Fits n = n < 2 ^ 64
 pub data Reach : Db → Type 0 where
   start : Reach empty
   begins : (repeatable : Bool) {db : Db} → Reach db → Reach (begin repeatable db)
+  holds : (xid : ℕ) (on : Bool) {db : Db} → Fits xid → Reach db → Reach (hold xid on db).0
   inserts : (xid table : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → AreValues row
       → Reach db → Reach (insert xid table row db).0
   updates : (xid table id : ℕ) (row : List Value) {db : Db} → Fits xid → Fits table → Fits id

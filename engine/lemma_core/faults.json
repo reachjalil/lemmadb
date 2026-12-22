@@ -93,14 +93,14 @@
   {
     "name": "a repeatable read looks again for each statement",
     "file": "src/lib.rt",
-    "old": "        if !mine.repeatable {",
-    "new": "        if mine.xid > 0 {",
+    "old": "        if !mine.repeatable && !mine.held {\n",
+    "new": "        if !mine.held {\n",
     "breaks": "snapshot_of"
   },
   {
     "name": "read committed keeps its first snapshot",
     "file": "src/lib.rt",
-    "old": "        if !mine.repeatable {\n            return self.fresh_snapshot(mine.xid);\n        }\n",
+    "old": "        if !mine.repeatable && !mine.held {\n            return self.fresh_snapshot(mine.xid);\n        }\n",
     "new": "",
     "breaks": "snapshot_of"
   },
@@ -278,5 +278,110 @@
     "old": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique, tree });",
     "new": "fill(&tables[table].records, &columns, &mut tree);\n                tables[table].indexes.push(Keyed { columns, unique: false, tree });",
     "breaks": "apply"
+  },
+  {
+    "name": "get gives a row that the transaction can't see",
+    "file": "src/lib.rt",
+    "old": "        let seen = seen_version(&self.status, &self.snapshot_of(at), versions)?;\n",
+    "new": "        let _snapshot = self.snapshot_of(at);\n        let seen = versions.len() - 1;\n",
+    "breaks": "get"
+  },
+  {
+    "name": "a held snapshot is taken too late, at each read",
+    "file": "src/lib.rt",
+    "old": "        if !mine.repeatable && !mine.held {\n",
+    "new": "        if !mine.repeatable {\n",
+    "breaks": "snapshot_of"
+  },
+  {
+    "name": "holding goes back to the snapshot from the start",
+    "file": "src/lib.rt",
+    "old": "            let snapshot = self.fresh_snapshot(xid);\n            self.active[at].snapshot = snapshot;\n",
+    "new": "",
+    "breaks": "hold"
+  },
+  {
+    "name": "a second hold keeps the first snapshot",
+    "file": "src/lib.rt",
+    "old": "        if on {\n            let snapshot",
+    "new": "        if on && !self.active[at].held {\n            let snapshot",
+    "breaks": "hold"
+  },
+  {
+    "name": "a held snapshot misses the transaction's own changes",
+    "file": "src/lib.rt",
+    "old": "        Snapshot { own: mine.xid, next: mine.snapshot.next",
+    "new": "        let own = if mine.held { 0 } else { mine.xid };\n        Snapshot { own, next: mine.snapshot.next",
+    "breaks": "snapshot_of"
+  },
+  {
+    "name": "a held snapshot is never let go",
+    "file": "src/lib.rt",
+    "old": "        self.active[at].held = on;\n",
+    "new": "        self.active[at].held = true;\n",
+    "breaks": "hold"
+  },
+  {
+    "name": "a repeatable read takes a new snapshot when it holds",
+    "file": "src/lib.rt",
+    "old": "        if self.active[at].repeatable {\n            return Outcome::Done;\n        }\n",
+    "new": "",
+    "breaks": "hold"
+  },
+  {
+    "name": "a write goes on while a snapshot is held",
+    "file": "src/lib.rt",
+    "old": "        if self.active[at].held || table >= self.tables.len() {\n",
+    "new": "        if table >= self.tables.len() {\n",
+    "breaks": "writer"
+  },
+  {
+    "name": "vacuum ignores a held snapshot",
+    "file": "src/lib.rt",
+    "old": "if !mine.failed && (mine.repeatable || mine.held) {",
+    "new": "if !mine.failed && mine.repeatable {",
+    "breaks": "vacuum"
+  },
+  {
+    "name": "an idle transaction holds vacuum back",
+    "file": "src/lib.rt",
+    "old": "if !mine.failed && (mine.repeatable || mine.held) {",
+    "new": "if !mine.failed {",
+    "breaks": "vacuum"
+  },
+  {
+    "name": "an idle transaction holds vacuum back through another's snapshot",
+    "file": "src/lib.rt",
+    "old": "        if state(status, xid) == COMMITTED {\n            running.push(xid);",
+    "new": "        if state(status, xid) != ABORTED {\n            running.push(xid);",
+    "breaks": "waited_for"
+  },
+  {
+    "name": "vacuum forgets a change that committed after the snapshot",
+    "file": "src/lib.rt",
+    "old": "        if state(status, xid) == COMMITTED {\n            running.push(xid);",
+    "new": "        if state(status, xid) == ABORTED {\n            running.push(xid);",
+    "breaks": "waited_for"
+  },
+  {
+    "name": "vacuum drops a row that has one version left",
+    "file": "src/lib.rt",
+    "old": "        if chain.versions.len() > 0 {\n",
+    "new": "        if chain.versions.len() > 1 {\n",
+    "breaks": "vacuum_table"
+  },
+  {
+    "name": "vacuum counts only what the last row lost",
+    "file": "src/lib.rt",
+    "old": "        gone = add_counts(gone, more);\n        if chain",
+    "new": "        gone = more;\n        if chain",
+    "breaks": "vacuum_table"
+  },
+  {
+    "name": "vacuum leaves the first table out",
+    "file": "src/lib.rt",
+    "old": "'tables: for t in 0..self.tables.len() {\n            let more",
+    "new": "'tables: for t in 1..self.tables.len() {\n            let more",
+    "breaks": "vacuum"
   }
 ]

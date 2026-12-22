@@ -51,7 +51,7 @@ pub record Grown (a b : List Table) : Type 0 where
   pub longer : length a ≤ length b
   pub widths : (t : ℕ) → t < length a → (the a t).columns ≡ (the b t).columns
 
-width_is : (tables : List Table) (t : ℕ)
+pub width_is : (tables : List Table) (t : ℕ)
     → width tables t ≡ cond (ltb t (length tables)) (some (the tables t).columns) none
 width_is [] _ = grind only
 width_is (table ∷ _) zero = grind only
@@ -157,7 +157,7 @@ one_table op at change tables good low keeps apart here numbered = record {
       (λ isnt. rw (the_changed at t change tables low, isnt) (all t id));
 }
 
-drop_columns : (id : ℕ) (table : Table) → (drop_row id table).columns ≡ table.columns
+pub drop_columns : (id : ℕ) (table : Table) → (drop_row id table).columns ≡ table.columns
 drop_columns id table = go (find id (ids table.records))
   where
     go : (at : Option ℕ) → (drop_at id at table).columns ≡ table.columns
@@ -182,7 +182,7 @@ same_table at = grind
 other_table : (at t : ℕ) → at ≢ t → eqb at t ≡ false
 other_table at t differs = grind
 
-drop_next : (id : ℕ) (table : Table) → (drop_row id table).next_id ≡ table.next_id
+pub drop_next : (id : ℕ) (table : Table) → (drop_row id table).next_id ≡ table.next_id
 drop_next id table = go (find id (ids table.records))
   where
     go : (at : Option ℕ) → (drop_at id at table).next_id ≡ table.next_id

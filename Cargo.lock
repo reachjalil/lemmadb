@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "lemmadb"
+version = "0.1.0"
+dependencies = [
+ "lemmadb-core",
+]
+
+[[package]]
 name = "lemmadb-core"
 version = "0.1.0"

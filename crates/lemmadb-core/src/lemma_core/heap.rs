@@ -43,11 +43,7 @@ pub fn position(records: &[Record], id: u64) -> usize {
 
 pub fn find(records: &[Record], id: u64) -> Option<usize> {
     let at = position(records, id);
-    if at < records.len() && records[at].id == id {
-        Some(at)
-    } else {
-        None
-    }
+    if at < records.len() && records[at].id == id { Some(at) } else { None }
 }
 
 /// The version that the snapshot sees. The newest wins, though a sound heap has one at most.
@@ -63,11 +59,7 @@ pub fn seen_version(status: &[u8], snap: &Snapshot, versions: &[Version]) -> Opt
 }
 
 pub fn state(status: &[u8], xid: u64) -> u8 {
-    if xid < status.len() as u64 {
-        status[xid as usize]
-    } else {
-        RUNNING
-    }
+    if xid < status.len() as u64 { status[xid as usize] } else { RUNNING }
 }
 
 /// Whether `own` may end a version that it sees. PostgreSQL's first updater wins.

@@ -3,10 +3,11 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use Finished, Later, Taken, has, state
-from Rattle.lemma_core.specs.Engine use begin, begun, changed_at, failed, fresh_snapshot, noted, running
+from Rattle.lemma_core.specs.Engine use
+    active_at, begin, begun, changed_at, failed, fresh_snapshot, hold, holding, noted, running, with_active
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
 from Rattle.lemma_core.specs.Table use remove_at
-from Rattle.lemma_core.types use Active, Db, ops-Op as Op
+from Rattle.lemma_core.types use Active, Db, Done, NoTransaction, Outcome, ops-Op as Op
 from native.Bool use eqb, ltb
 from native.List use
     get_elem?, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set,
@@ -14,7 +15,7 @@ from native.List use
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
-from std.Option use some
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Lists
@@ -147,7 +148,6 @@ pub record IsActive (status : List ℕ) (mine : Active) : Type 0 where
   pub low : mine.xid < length status
   pub now : state status mine.xid ≡ cond mine.failed 2 0
   pub own : mine.snapshot.own ≡ mine.xid
-  pub next : mine.snapshot.next ≡ mine.xid
   pub taken :
       (before : List ℕ) × Taken before mine.snapshot.next mine.snapshot × Later before status
 
@@ -185,7 +185,28 @@ taken_now db own fine live = record {
     go xid (suc zero) is _ _ _ _ = inl is
     go xid (suc (suc s)) is _ _ _ most = inr omega
 
--- ---- Taking one out of the list
+-- ---- Finding one, and taking one out of the list
+
+pub active_there : (xid : ℕ) (active : List Active) (at : ℕ)
+    → active_at xid active ≡ some at
+    → (mine : Active) × (get_elem? active at ≡ some mine) × (mine.xid ≡ xid)
+active_there _ [] _ is = absurd cc
+active_there xid (first ∷ rest) at is =
+    by_bool (eqb first.xid xid)
+      (λ e. let here : at ≡ 0 = cc only (rw e at is) in (first, rw here refl, grind only e))
+      λ e. later_one (active_at xid rest) (active_there xid rest) (rw e at is)
+  where
+    There : List Active → ℕ → Type 0
+    There active at = (mine : Active) × (get_elem? active at ≡ some mine) × (mine.xid ≡ xid)
+
+    later_one : (found : Option ℕ)
+        → ((at : ℕ) → found ≡ some at → There rest at)
+        → (elim found [ none ↦ none | some i ↦ some (suc i) ]) ≡ some at
+        → There (first ∷ rest) at
+    later_one none _ is = absurd cc
+    later_one (some i) again is =
+        let next : at ≡ suc i = cc only is in
+        let (mine, there, same) = again i refl in (mine, rw next there, same)
 
 above_at : (n : ℕ) (active : List Active) (at : ℕ) (mine : Active)
     → AllAbove n (xids active)
@@ -310,7 +331,6 @@ active_later status after mine longer later now it = record {
   low = omega only (it.low, longer);
   now = now;
   own = it.own;
-  next = it.next;
   taken = (it.taken.0, it.taken.1, later_through it.taken.0 status after it.taken.2 later);
 }
 
@@ -389,7 +409,6 @@ begins_running repeatable db fine = record {
       low = omega longer;
       now = state_begun db.status (length db.status) ∙ unknown;
       own = refl;
-      next = refl;
       taken = (db.status, taken_now db (length db.status) fine λ _. unknown, later_begun db.status);
     }
 
@@ -490,7 +509,6 @@ fails_running status active at mine fine is unfailed =
         low = omega only (it.low, length-set status mine.xid 2);
         now = get_or-set_same status mine.xid 2 0 it.low;
         own = it.own;
-        next = it.next;
         taken = (it.taken.0, it.taken.1,
             later_through it.taken.0 status after it.taken.2
               (later_set status mine.xid 2 it.low (inl zero_now)));
@@ -525,9 +543,89 @@ notes_running status active at op fine = record {
           low = it.low;
           now = it.now;
           own = it.own;
-          next = it.next;
           taken = it.taken;
         })
         fine.each;
   listed = λ xid. ap (has xid) (running_noted active at op) ∙ fine.listed xid;
 }
+
+-- ---- A statement takes a snapshot, or lets it go
+
+pub running_set : (active : List Active) (at : ℕ) (mine other : Active)
+    → get_elem? active at ≡ some mine
+    → other.xid ≡ mine.xid
+    → other.failed ≡ mine.failed
+    → running (set active at other) ≡ running active
+running_set [] _ _ _ _ _ _ = refl
+running_set (first ∷ rest) zero mine other is same as_failed =
+    let here : first ≡ mine = cc only is in rw (here, same, as_failed) refl
+running_set (first ∷ rest) (suc at) mine other is same as_failed =
+    ap (λ others. cond first.failed others (first.xid ∷ others))
+      (running_set rest at mine other is same as_failed)
+
+pub holds_running : (at : ℕ) (mine : Active) (on : Bool) (db : Db)
+    → Running db.status db.active
+    → get_elem? db.active at ≡ some mine
+    → mine.failed ≡ false
+    → Running db.status (set db.active at (holding on db mine))
+holds_running at mine on db fine is lives = record {
+  first = fine.first;
+  known = fine.known;
+  ascending =
+      subst Ascending (sym (xids_set db.active at mine (holding on db mine) is refl)) fine.ascending;
+  each = all_set (IsActive db.status) db.active at (holding on db mine) fine.each (now on);
+  listed = λ xid.
+      ap (has xid) (running_set db.active at mine (holding on db mine) is refl refl)
+      ∙ fine.listed xid;
+}
+  where
+    it : IsActive db.status mine
+    it = all_at (IsActive db.status) db.active at mine is fine.each
+
+    zero_now : state db.status mine.xid ≡ 0
+    zero_now = rw lives at it.now
+
+    now : (on : Bool) → IsActive db.status (holding on db mine)
+    now true = record {
+      real = it.real;
+      low = it.low;
+      now = it.now;
+      own = refl;
+      taken = (db.status, taken_now db mine.xid fine λ _. zero_now, λ _ _. refl);
+    }
+    now false = record {
+      real = it.real;
+      low = it.low;
+      now = it.now;
+      own = it.own;
+      taken = it.taken;
+    }
+
+-- `hold` changes nothing, or this one transaction.
+pub hold_cases : (P : Db → Type 0) (xid : ℕ) (on : Bool) (db : Db)
+    → P db
+    → ((at : ℕ) (mine : Active)
+      → get_elem? db.active at ≡ some mine
+      → mine.xid ≡ xid
+      → mine.failed ≡ false
+      → mine.repeatable ≡ false
+      → P (with_active (set db.active at (holding on db mine)) db))
+    → P (hold xid on db).0
+hold_cases P xid on db same changes = place (active_at xid db.active) refl
+  where
+    takes : (at : ℕ) (mine : Active) (failed repeats : Bool)
+        → get_elem? db.active at ≡ some mine
+        → mine.xid ≡ xid
+        → mine.failed ≡ failed
+        → mine.repeatable ≡ repeats
+        → P (cond {A = Db × Outcome} failed (db, NoTransaction)
+            (cond repeats (db, Done) (with_active (set db.active at (holding on db mine)) db, Done))).0
+    takes _ _ true _ _ _ _ _ = same
+    takes _ _ false true _ _ _ _ = same
+    takes at mine false false here own lives looks = changes at mine here own lives looks
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → P (hold xid on db).0
+    place none is = rw is same
+    place (some at) is =
+        let (mine, here, own) = active_there xid db.active at is in
+        rw (is, here) (takes at mine mine.failed mine.repeatable here own refl refl)

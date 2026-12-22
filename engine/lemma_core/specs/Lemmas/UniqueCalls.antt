@@ -9,7 +9,7 @@ from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     LAST, Spot, WRITING, abort, active_at, and_then, commit, commit_logged, delete, delete_at_place, did, end_version, fail, fail_with, failed,
-    if_free, insert, insert_at_place, is_failed, leave, logged, may_target, no_version, ops_at, replace, settle, snapshot_of, store, table_at, target,
+    if_free, insert, insert_at_place, is_failed, is_held, leave, logged, may_target, no_version, ops_at, replace, settle, snapshot_of, store, table_at, target,
     target_at, target_seen, undo, update, update_at_place, wait, waiting, with_active, with_locks, with_new_version, with_waits, without_waiter,
     writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
@@ -107,7 +107,7 @@ mod _ (Inv : Db → Type 0) where
         go : (found : Option ℕ) → active_at xid db.active ≡ found → Gives Mine (writer_at found xid table db)
         go none _ = was
         go (some at) is = by_bool (is_failed at db) (λ failed_. rw failed_ was)
-            λ on. by_bool (leb (length db.tables) table) (λ high. rw (on, high) was)
+            λ on. by_bool (is_held at db || leb (length db.tables) table) (λ out. rw (on, out) was)
               λ low. rw (on, low) (lock (blocker xid table WRITING db.locks) refl (on_there at xid db is on))
           where
             lock : (found : Option ℕ) → blocker xid table WRITING db.locks ≡ found → At at xid db.active

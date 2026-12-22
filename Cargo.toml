@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
-repository = "https://github.com/lemmadb/lemmadb"
+repository = "https://github.com/reachjalil/lemmadb"
 homepage = "https://lemmadb.com"
 
 # A sum that doesn't fit stops the program instead of wrapping. Until the Rattle

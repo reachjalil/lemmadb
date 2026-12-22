@@ -21,11 +21,7 @@ pub struct Snapshot {
 
 /// An id past the end of `status` has not finished.
 fn state(status: &[u8], xid: u64) -> u8 {
-    if xid < status.len() as u64 {
-        status[xid as usize]
-    } else {
-        RUNNING
-    }
+    if xid < status.len() as u64 { status[xid as usize] } else { RUNNING }
 }
 
 fn has(xid: u64, ids: &[u64]) -> bool {

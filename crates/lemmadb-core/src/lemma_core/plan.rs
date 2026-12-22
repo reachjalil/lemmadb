@@ -103,11 +103,7 @@ fn early(db: &Db, at: usize, table: usize, keyed: &Keyed, pred: &Pred, limit: us
             }
         }
     }
-    if rows.len() >= limit || keyed.tree.len() <= most {
-        Some(rows)
-    } else {
-        None
-    }
+    if rows.len() >= limit || keyed.tree.len() <= most { Some(rows) } else { None }
 }
 
 /// `early`, if the order is one that an index has. Where no index fits the condition, what it gives is the

@@ -188,12 +188,17 @@ abbrev pub with_rows : Table → (next_id : ℕ) → List Record → List Keyed 
 with_rows table next_id records indexes =
     record { columns = table.columns; next_id = next_id; records = records; indexes = indexes }
 
+abbrev pub vacuum_table : (status : List ℕ) (horizon : ℕ) → Table → Table × ℕ
+vacuum_table status horizon table =
+    let left = vacuum_records status horizon table.records table.indexes in
+    (with_rows table table.next_id left.0 left.1, left.2)
+
 abbrev pub vacuum_tables : (status : List ℕ) (horizon : ℕ) → List Table → List Table × ℕ
 vacuum_tables _ _ [] = ([], 0)
 vacuum_tables status horizon (table ∷ rest) =
-    let first = vacuum_records status horizon table.records table.indexes in
+    let first = vacuum_table status horizon table in
     let others = vacuum_tables status horizon rest in
-    (with_rows table table.next_id first.0 first.1 ∷ others.0, first.2 + others.1)
+    (first.0 ∷ others.0, first.1 + others.1)
 
 -- ---- Building an index
 

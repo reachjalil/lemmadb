@@ -8,7 +8,7 @@ from Rattle.lemma_mvcc.specs.Lemmas.Seeing use never_changes
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
     Rows, active_at, changed_at, did, fail, fail_with, failed, fresh_snapshot, leave, noted, scan,
-    seen_rows, settle, snapshot_for, table_at, undo
+    seen_rows, settle, snapshot_for, stays, table_at, undo
 from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_rows_same
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Blind, Holds, IsTable, Through, rows_later
 from Rattle.lemma_core.specs.Lemmas.Running use
@@ -85,27 +85,6 @@ who_at xid (first ∷ rest) mine is =
         (0, ap some same, ap (λ (it : Active). it.xid) (sym same) ∙ grind only e))
       λ e. let (at, there, same) = who_at xid rest mine (rw e at is) in (suc at, there, same)
 
-pub active_there : (xid : ℕ) (active : List Active) (at : ℕ)
-    → active_at xid active ≡ some at
-    → (mine : Active) × (get_elem? active at ≡ some mine) × (mine.xid ≡ xid)
-active_there _ [] _ is = absurd cc
-active_there xid (first ∷ rest) at is =
-    by_bool (eqb first.xid xid)
-      (λ e. let here : at ≡ 0 = cc only (rw e at is) in (first, rw here refl, grind only e))
-      λ e. later_one (active_at xid rest) (active_there xid rest) (rw e at is)
-  where
-    There : List Active → ℕ → Type 0
-    There active at = (mine : Active) × (get_elem? active at ≡ some mine) × (mine.xid ≡ xid)
-
-    later_one : (found : Option ℕ)
-        → ((at : ℕ) → found ≡ some at → There rest at)
-        → (elim found [ none ↦ none | some i ↦ some (suc i) ]) ≡ some at
-        → There (first ∷ rest) at
-    later_one none _ is = absurd cc
-    later_one (some i) again is =
-        let next : at ≡ suc i = cc only is in
-        let (mine, there, same) = again i refl in (mine, rw next there, same)
-
 -- The others stay when one leaves, fails, notes something or comes.
 pub who_removed : (xid : ℕ) (active : List Active) (at : ℕ) (mine : Active)
     → get_elem? active at ≡ some mine
@@ -118,7 +97,7 @@ who_removed xid (first ∷ rest) zero mine is other =
 who_removed xid (first ∷ rest) (suc at) mine is other =
     ap (cond (eqb first.xid xid) (some first)) (who_removed xid rest at mine is other)
 
-who_changed : (xid : ℕ) (active : List Active) (at : ℕ) (mine : Active) (change : Active → Active)
+pub who_changed : (xid : ℕ) (active : List Active) (at : ℕ) (mine : Active) (change : Active → Active)
     → ((it : Active) → (change it).xid ≡ it.xid)
     → get_elem? active at ≡ some mine
     → mine.xid ≢ xid
@@ -131,7 +110,7 @@ who_changed xid (first ∷ rest) zero mine change keeps is other =
 who_changed xid (first ∷ rest) (suc at) mine change keeps is other =
     ap (cond (eqb first.xid xid) (some first)) (who_changed xid rest at mine change keeps is other)
 
-set_changes : (active : List Active) (at : ℕ) (mine : Active) (change : Active → Active)
+pub set_changes : (active : List Active) (at : ℕ) (mine : Active) (change : Active → Active)
     → get_elem? active at ≡ some mine
     → set active at (change mine) ≡ changed_at at change active
 set_changes [] _ _ _ _ = refl
@@ -211,7 +190,7 @@ pub record Kept (xid : ℕ) (db after : Db) : Type 0 where
   pub reads : (other : ℕ) (mine : Active)
       → other ≢ xid
       → who other db.active ≡ some mine
-      → mine.repeatable ≡ true
+      → stays mine ≡ true
       → (table : ℕ) (rows : Rows) → scan other table db ≡ some rows
       → scan other table after ≡ some rows
 
@@ -252,18 +231,18 @@ view_to mine table db rows unfailed low is =
     let on : leb (length db.tables) table ≡ false = grind only low in rw (unfailed, on) (ap some is)
 
 pub snapshot_held :
-    (mine : Active) (db : Db) → mine.repeatable ≡ true → snapshot_for (some mine) db ≡ held mine
+    (mine : Active) (db : Db) → stays mine ≡ true → snapshot_for (some mine) db ≡ held mine
 snapshot_held mine db again = rw again refl
 
 pub snapshot_new : (mine : Active) (db : Db)
-    → mine.repeatable ≡ false
+    → stays mine ≡ false
     → snapshot_for (some mine) db ≡ fresh_snapshot mine.xid db
 snapshot_new mine db new = rw new refl
 
 pub reads_by : (db after : Db) (other : ℕ) (mine : Active)
     → who other db.active ≡ some mine
     → who other after.active ≡ who other db.active
-    → mine.repeatable ≡ true
+    → stays mine ≡ true
     → ((table : ℕ)
         → mine.failed ≡ false
         → table < length db.tables

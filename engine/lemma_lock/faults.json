@@ -122,7 +122,7 @@
     "name": "one pass is thought enough",
     "file": "src/lib.rt",
     "old": "    let mut left = waits.len();",
-    "new": "    let mut left = if waits.len() > 0 { 1 } else { 0 };",
+    "new": "    let mut left: usize = if waits.len() > 0 { 1 } else { 0 };",
     "breaks": "reach"
   },
   {

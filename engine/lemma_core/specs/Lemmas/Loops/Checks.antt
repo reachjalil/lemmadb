@@ -1,12 +1,12 @@
 -- Loops that only read: the version that a snapshot sees, the unique checks, and the rows that a scan finds.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.specs use state, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, live_snapshots, matching, row_at, rows_found, seen_rows, snapshot_for, stored_in, stored_tables,
-    with_id
+    Rows, committed_of, live_snapshots, matching, row_at, rows_found, seen_rows, stays, stored_in,
+    stored_tables, waited_for, with_id
 from Rattle.lemma_core.specs.Heap use find, holds_key, ids, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, finish, pass, push, ran, stop, turn
@@ -16,10 +16,11 @@ from Rattle.lemma_core.specs.Table use
 from Rattle.lemma_core.types use
     Active, Db, Free, Keyed, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict,
     heap-Version as Version
+from native.Bool use eqb
 from native.List use drop, drop_of_length-le, get_elem?, length, length-map
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -331,7 +332,30 @@ mod _ (tables : List Table) where
     pub count_end : length tables ≤ t → Counted count t → count ≡ stored_tables tables
     count_end past is = omega (is, ap stored_tables (drop_of_length-le tables past))
 
--- ---- The snapshots that VACUUM collects
+-- ---- The ids that VACUUM waits for, and the snapshots that have them
+
+mod _ (status xids : List ℕ) where
+  among : List ℕ → List ℕ
+  among xids = committed_of status xids
+
+  abbrev pub Among : List ℕ → ℕ → Type 0
+  Among made i = made ++ committed_of status (drop i xids) ≡ committed_of status xids
+
+  mod _ (i : ℕ) (made : List ℕ) where
+    pub among_next : {xid : ℕ} → get_elem? xids i ≡ some xid → state status xid ≡ 1 → Among made i
+        → Among (made ++ [ xid ]) (i + 1)
+    unfolding among
+    among_next {xid} found done = push among xids i made (among xids) [ xid ] found (rw done refl)
+
+    pub among_skip : {xid : ℕ} → get_elem? xids i ≡ some xid → state status xid ≢ 1 → Among made i
+        → Among made (i + 1)
+    among_skip {xid} found undone is =
+        let not_done : eqb (state status xid) 1 ≡ false = grind only undone in
+        ap (λ l. made ++ l) (sym (ap (committed_of status) (turn xids i found) ∙ rw not_done refl)) ∙ is
+
+    pub among_end : length xids ≤ i → Among made i → made ≡ committed_of status xids
+    unfolding among
+    among_end past = finish among xids i made (among xids) past refl
 
 mod _ (db : Db) (active : List Active) where
   live : List Active → List Snapshot
@@ -341,15 +365,20 @@ mod _ (db : Db) (active : List Active) where
   Live made i = made ++ live_snapshots (drop i active) db ≡ live_snapshots active db
 
   mod _ (i : ℕ) (made : List Snapshot) where
-    pub live_next : {mine : Active} → get_elem? active i ≡ some mine → mine.failed ≡ false → Live made i
-        → Live (made ++ [ snapshot_for (some mine) db ]) (i + 1)
+    pub live_next : {mine : Active} → get_elem? active i ≡ some mine
+        → (mine.failed ≡ false) × ((mine.repeatable ≡ true) ⊎ (mine.held ≡ true)) → Live made i
+        → Live (made ++ [ waited_for db.status mine.snapshot ]) (i + 1)
     unfolding live
-    live_next {mine} found runs = push live active i made (live active) [ snapshot_for (some mine) db ] found (rw runs refl)
+    live_next {mine} found keeps =
+        let both : not mine.failed && stays mine ≡ true = grind only keeps in
+        push live active i made (live active) [ waited_for db.status mine.snapshot ] found (rw both refl)
 
-    pub live_skip : {mine : Active} → get_elem? active i ≡ some mine → mine.failed ≡ true → Live made i
+    pub live_skip : {mine : Active} → get_elem? active i ≡ some mine
+        → (mine.failed ≡ true) ⊎ ((mine.repeatable ≡ false) × (mine.held ≡ false)) → Live made i
         → Live made (i + 1)
-    live_skip found gone is =
-        ap (λ l. made ++ l) (sym (ap (λ l. live_snapshots l db) (turn active i found) ∙ rw gone refl)) ∙ is
+    live_skip {mine} found goes is =
+        let neither : not mine.failed && stays mine ≡ false = grind only goes in
+        ap (λ l. made ++ l) (sym (ap (λ l. live_snapshots l db) (turn active i found) ∙ rw neither refl)) ∙ is
 
     pub live_end : length active ≤ i → Live made i → made ≡ live_snapshots active db
     unfolding live
