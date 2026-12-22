@@ -14,6 +14,8 @@ use crate::Error;
 use crate::log::{Log, used};
 use crate::sql::Kept;
 use lemmadb_core::lemma_core::{Db, Outcome};
+use lemmadb_core::lemma_row::Value;
+use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +58,10 @@ struct Engine {
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
+    /// How often each row was updated since then, by its table and its number
+    updated: HashMap<(usize, u64), usize>,
+    /// How many old versions the next VACUUM has to step over, since it takes those of a row one by one
+    steps: usize,
     /// Why nobody can go on. What is stored is then unknown until the log is read again.
     broken: Option<Error>,
 }
@@ -67,6 +73,17 @@ impl Engine {
 
     fn sound(&self) -> Result<(), Error> {
         self.broken.clone().map_or(Ok(()), Err)
+    }
+
+    /// Whether it is time for a VACUUM.
+    fn is_due(&self) -> bool {
+        self.written > FEW.max(self.left / 2) || self.steps > STEPS * FEW.max(self.left)
+    }
+
+    /// Counts from here on, since there was a VACUUM.
+    fn count_anew(&mut self) {
+        (self.written, self.left, self.steps) = (0, self.db.stored(), 0);
+        self.updated.clear();
     }
 }
 
@@ -83,6 +100,8 @@ fn checked(engine: LockResult<MutexGuard<'_, Engine>>) -> MutexGuard<'_, Engine>
 
 /// VACUUM reads every row, so it waits until this many were written and as many as half of all.
 const FEW: usize = 1000;
+/// VACUUM can take this many steps over old versions in the time that it needs to read a row.
+const STEPS: usize = 20;
 
 impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
@@ -91,8 +110,19 @@ impl Store {
         let (good, rest) = (good as u64, used(&bytes[good..]));
         log.cut(good, rest)?;
         let left = db.stored();
-        let engine =
-            Engine { db, log: Some(log), base: 0, durable: good, open: 0, ends: 0, written: 0, left, broken: None };
+        let engine = Engine {
+            db,
+            log: Some(log),
+            base: 0,
+            durable: good,
+            open: 0,
+            ends: 0,
+            written: 0,
+            left,
+            updated: HashMap::new(),
+            steps: 0,
+            broken: None,
+        };
         let (engine, kept) = (Mutex::new(engine), Mutex::default());
         let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), failed: Condvar::new(), kept };
         Ok((store, Recovered { good, cut: rest.len() as u64 }))
@@ -132,9 +162,8 @@ impl Store {
             return Err(if is_old { error.into() } else { turn.break_with(error) });
         }
         engine.base = engine.end();
-        engine.left = db.stored();
-        engine.written = 0;
         engine.db = db;
+        engine.count_anew();
         engine.durable = engine.end();
         Ok(true)
     }
@@ -240,9 +269,23 @@ impl Turn<'_> {
         self.engine.as_mut().expect("a turn has the engine")
     }
 
-    /// Transactions begin and end through the turn, so that others hear of it. All else goes through this.
+    /// Transactions begin and end through the turn, so that others hear of it, and it counts the updates. All else
+    /// goes through this.
     pub fn db(&mut self) -> &mut Db {
         &mut self.engine_mut().db
+    }
+
+    /// Changes a row. The old version stays until the next VACUUM, and whoever looks for the row steps over it.
+    /// So a row that changes all the time, such as a counter, needs that VACUUM long before the others do.
+    pub fn update(&mut self, xid: u64, table: usize, id: u64, row: Vec<Value>) -> Outcome {
+        let engine = self.engine_mut();
+        let outcome = engine.db.update(xid, table, id, row);
+        if outcome == Outcome::Done {
+            let times = engine.updated.entry((table, id)).or_default();
+            engine.steps += *times;
+            *times += 1;
+        }
+        outcome
     }
 
     pub fn begin(&mut self, repeatable: bool) -> u64 {
@@ -274,18 +317,22 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
-        if engine.written > FEW.max(engine.left / 2) {
+        self.tidy();
+        self.store.ended.notify_all();
+    }
+
+    /// Runs a VACUUM if it is time for one.
+    pub fn tidy(&mut self) {
+        if self.engine().is_due() {
             self.vacuum();
         }
-        self.store.ended.notify_all();
     }
 
     /// Frees what nobody can see any more, and gives how many versions that were.
     pub fn vacuum(&mut self) -> usize {
         let engine = self.engine_mut();
         let gone = engine.db.vacuum();
-        engine.written = 0;
-        engine.left = engine.db.stored();
+        engine.count_anew();
         gone
     }
 
@@ -390,7 +437,6 @@ impl Drop for Turn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lemmadb_core::lemma_row::Value;
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
@@ -800,6 +846,32 @@ mod tests {
         assert_eq!(broken, 1, "only a flush that fails after the change leaves doubt");
     }
 
+    /// The most versions that are there while one row changes 5,000 times, with this many others that stay as they are
+    fn most_versions(others: i64) -> usize {
+        let store = open(&Shared::default());
+        let mut turn = store.enter().unwrap();
+        let xid = turn.begin(false);
+        for n in 0..=others {
+            assert!(matches!(turn.db().insert(xid, 0, vec![Value::Int(n)]), Outcome::Row(_)));
+        }
+        assert_eq!(turn.commit(xid, 0), Outcome::Done);
+        let most = (0..5000).map(|n| {
+            let xid = turn.begin(false);
+            assert_eq!(turn.update(xid, 0, 1, vec![Value::Int(n)]), Outcome::Done);
+            assert_eq!(turn.commit(xid, 1), Outcome::Done);
+            turn.db().stored()
+        });
+        most.max().unwrap()
+    }
+
+    #[test]
+    fn a_row_that_changes_all_the_time_gets_its_vacuum_early() {
+        // The time that both an update and a VACUUM take grows with the old versions of a row.
+        assert!(most_versions(0) < 250);
+        // With more rows a VACUUM takes longer, so it comes less often.
+        assert!((300..400).contains(&(most_versions(3000) - 3000)));
+    }
+
     #[test]
     fn opening_makes_durable_what_a_killed_program_had_only_written() {
         let disk = Shared::default();
@@ -826,7 +898,7 @@ mod tests {
         then(&store);
         let mut turn = store.enter().unwrap();
         let xid = turn.begin(false);
-        assert_eq!(turn.db().update(xid, 0, 2, vec![Value::Int(20)]), Outcome::Done);
+        assert_eq!(turn.update(xid, 0, 2, vec![Value::Int(20)]), Outcome::Done);
         assert_eq!(turn.db().delete(xid, 0, 3), Outcome::Done);
         assert_eq!(turn.commit(xid, 2), Outcome::Done);
         turn.finish().unwrap();
@@ -882,7 +954,7 @@ mod tests {
             for (id, change) in [(from, -1), (to, 1)] {
                 loop {
                     let balance = number(&turn.db().get(xid, 0, id).unwrap());
-                    match turn.db().update(xid, 0, id, vec![Value::Int(balance + change)]) {
+                    match turn.update(xid, 0, id, vec![Value::Int(balance + change)]) {
                         Outcome::Done => break,
                         Outcome::Blocked(_) => turn.wait(&Limits::default(), &mut None)?,
                         Outcome::Deadlock => {

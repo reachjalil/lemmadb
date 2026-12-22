@@ -12,6 +12,7 @@ use super::eval::{internal, is_null};
 use super::parse::{free_name, key_name, parse};
 use super::run::{Row, Transaction, Work, failure, key_text};
 use super::types::Type;
+use crate::store::Turn;
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{Value::Int, Value::Null, copy_row, copy_value, encode_row};
@@ -230,20 +231,22 @@ pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) ->
 
 /// Writes the counters that have moved. Every statement does this at its end, so a value is in the log before
 /// anyone can commit a row with it. It is a transaction of its own, so a ROLLBACK doesn't take it back.
-pub fn write_counters(db: &mut Db, kept: &mut Kept) -> Result<(), Error> {
+pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<(), Error> {
     for (table, column) in std::mem::take(&mut kept.counted) {
         let key = || vec![Int(table as i64), Int(column as i64)];
         let mut new = key();
         new.extend(kept.counters.get(&(table, column)).map(|next| Int(*next)));
-        let xid = db.begin(false);
-        let written = match db.index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop()) {
-            Some((id, _)) => db.update(xid, COUNTERS, id, new),
-            None => db.insert(xid, COUNTERS, new),
+        let xid = turn.db().begin(false);
+        let written = match turn.db().index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop()) {
+            Some((id, _)) => turn.update(xid, COUNTERS, id, new),
+            None => turn.db().insert(xid, COUNTERS, new),
         };
-        if !matches!((written, db.commit(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {
+        if !matches!((written, turn.db().commit(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {
             return Err(internal("a counter can't be written"));
         }
     }
+    // A long transaction can take many numbers from one counter, and none of its old versions is needed any more.
+    turn.tidy();
     Ok(())
 }
 
@@ -467,9 +470,9 @@ impl Work<'_> {
     /// Keeps a table from being dropped until this transaction ends, by writing its row in the catalog again. If
     /// another one is dropping it already, this waits and gives `false`, since the table may be gone now.
     fn hold(&mut self, name: &str) -> Result<bool, Error> {
-        let (db, xid) = (self.turn.db(), self.transaction.xid);
-        let Some((id, row)) = row_named(db, xid, name) else { return Ok(false) };
-        match db.update(xid, SCHEMA, id, row) {
+        let xid = self.transaction.xid;
+        let Some((id, row)) = row_named(self.turn.db(), xid, name) else { return Ok(false) };
+        match self.turn.update(xid, SCHEMA, id, row) {
             Outcome::Done => self.transaction.written += 1,
             Outcome::Blocked(_) => return self.wait().map(|_| false),
             other => return Err(failure(other)),
@@ -536,7 +539,7 @@ impl Work<'_> {
         }
         let (id, row) = row_named(self.turn.db(), xid, &table.name).ok_or_else(refused)?;
         let new = entry("table", &table.name, &table.name, number, Some(text_at(&row, 4).to_string()));
-        if self.turn.db().update(xid, SCHEMA, id, new) != Outcome::Done {
+        if self.turn.update(xid, SCHEMA, id, new) != Outcome::Done {
             return Err(refused());
         }
         // The counters go on where they are.
@@ -557,4 +560,21 @@ fn check_width(columns: &[Name]) -> Result<(), Error> {
         return Ok(());
     }
     Err(Error::new("54011", format!("cannot use more than {MOST_KEYS} columns in an index")))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Database;
+
+    #[test]
+    fn a_long_transaction_leaves_few_versions_of_a_counter() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (id serial, n int); BEGIN").unwrap();
+        for _ in 0..1000 {
+            me.run("INSERT INTO t (n) VALUES (1)").unwrap();
+        }
+        // The rows themselves are 1000.
+        assert!(db.store.enter().unwrap().db().stored() < 1300);
+    }
 }

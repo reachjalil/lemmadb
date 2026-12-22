@@ -466,7 +466,7 @@ impl<'a> Work<'a> {
         let answer = self.answer_to(ready);
         // After an error too, since the numbers that it has used are gone.
         let mut kept = self.kept();
-        write_counters(self.turn.db(), &mut kept)?;
+        write_counters(&mut self.turn, &mut kept)?;
         answer
     }
 
@@ -671,7 +671,7 @@ impl<'a> Work<'a> {
         let new = self.changed(table, set, &old, &both)?;
         insert.rules.check(&new)?;
         let taken = self.taken(table, &new, Some(id));
-        match self.turn.db().update(self.transaction.xid, table.number, id, copy_row(&new)) {
+        match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
                 self.wrote();
                 touched.insert(id);
@@ -728,7 +728,7 @@ impl<'a> Work<'a> {
             let outcome = if change.set.is_some() {
                 change.rules.check(&new)?;
                 taken = self.taken(table, &new, Some(id));
-                self.turn.db().update(xid, number, id, copy_row(&new))
+                self.turn.update(xid, number, id, copy_row(&new))
             } else {
                 self.turn.db().delete(xid, number, id)
             };
