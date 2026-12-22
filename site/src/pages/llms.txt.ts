@@ -58,7 +58,7 @@ The main theorem in words. "recover db.log" rebuilds a database from its log alo
 
 Words. A snapshot is what one transaction sees: the rows that had been committed when it looked. Snapshot isolation means that this view doesn't change while the transaction runs. Write skew is what it still allows: two transactions each check a rule, each change a different row, and together break the rule. A checksum is a number computed from bytes, to notice when they are damaged. An empty cache means that the checker checked everything again and took no earlier result on trust.
 
-How Rattle shows it. This function decides whether a transaction sees a version of a row. xmin is the transaction that inserted the version, and xmax the one that deleted it, or 0 if none did. A snapshot is the list of what had committed when the transaction looked.
+How Rattle shows it. This function decides whether a transaction sees a version of a row. xmin is the transaction that inserted the version, and xmax the one that deleted it, or 0 if none did. A snapshot says which transactions had ended when this one looked, and status says which of those had committed.
 
 \`\`\`rattle
 ${visible}

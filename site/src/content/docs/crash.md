@@ -5,7 +5,7 @@ part: Understand it
 order: 7
 ---
 
-Once a commit has been answered, it is on the disk. A crash of the program, a `kill -9` or a power cut can only take what hasn't been answered yet.
+Once a commit has been answered, it is on the disk. So as long as the disk keeps what it has confirmed, a crash of the program, a `kill -9` or a power cut can only take what hasn't been answered yet.
 
 ## One commit
 
