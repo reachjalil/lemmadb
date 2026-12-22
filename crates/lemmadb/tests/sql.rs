@@ -828,7 +828,6 @@ fn an_index_waits_for_those_who_write() {
     assert_eq!(waits(&mut other, drop_index, || drop(run(&mut me, "COMMIT"))), Ok("DROP INDEX".to_string()));
 }
 
-/// Money moves between accounts from four threads at once. In between and at the end, none is made or lost.
 /// An index can't be made for a table that is just being dropped, or the catalog would name it without a table.
 #[test]
 fn an_index_waits_for_a_drop_of_its_table() {
@@ -845,6 +844,7 @@ fn an_index_waits_for_a_drop_of_its_table() {
     assert_eq!(rows(&mut me, "SELECT kind, name FROM lemma_schema"), "table|t\nindex|t_a_idx");
 }
 
+/// Money moves between accounts from four threads at once. In between and at the end, none is made or lost.
 #[test]
 fn many_sessions_move_money_around() {
     let db = fresh();
