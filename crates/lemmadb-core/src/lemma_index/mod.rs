@@ -26,7 +26,8 @@ fn compare_ids(a: u64, b: u64) -> u8 {
     if b < a { 2 } else { 1 }
 }
 
-fn compare_bytes(a: &[u8], b: &[u8]) -> u8 {
+/// The same for two keys. Where one starts with the other, the longer is greater.
+pub fn compare_bytes(a: &[u8], b: &[u8]) -> u8 {
     let mut i = 0;
     'scan: while i < a.len() && i < b.len() {
         if a[i] < b[i] {
@@ -158,18 +159,65 @@ fn walk_pages(pages: &[Vec<Entry>], start: usize, place: usize, high: Option<&[u
     out
 }
 
-/// The first `limit` pairs of all pages.
-fn first_of(pages: &[Vec<Entry>], limit: usize) -> Vec<(Vec<u8>, u64)> {
-    let mut out = Vec::new();
-    'pages: for page in pages {
-        'page: for entry in page.as_slice() {
-            if out.len() >= limit {
-                return out;
-            }
-            out.push((entry.key.as_slice().to_vec(), entry.id));
+/// Appends the pairs with `low <= key < high` from place `from` of a page on, in order. False if the copy
+/// ends here, at `limit` or `high`.
+fn copy_page(
+    page: &[Entry],
+    from: usize,
+    low: &[u8],
+    high: &[u8],
+    limit: usize,
+    out: &mut Vec<(Vec<u8>, u64)>,
+) -> bool {
+    let mut i = from;
+    'copy: while i < page.len() {
+        if out.len() >= limit {
+            return false;
         }
+        if compare_bytes(&page[i].key, high) != 0 {
+            return false;
+        }
+        if compare_bytes(&page[i].key, low) != 0 {
+            out.push((page[i].key.as_slice().to_vec(), page[i].id));
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The copy from place `place` of page `start`, through the pages after it.
+fn copy_pages(
+    pages: &[Vec<Entry>],
+    start: usize,
+    place: usize,
+    low: &[u8],
+    high: &[u8],
+    limit: usize,
+) -> Vec<(Vec<u8>, u64)> {
+    let mut out = Vec::new();
+    let mut p = start;
+    let mut from = place;
+    'pages: while p < pages.len() {
+        if !copy_page(&pages[p], from, low, high, limit, &mut out) {
+            return out;
+        }
+        p += 1;
+        from = 0;
     }
     out
+}
+
+/// The place that is `count` pairs before place `i` of page `p`, or else the first place.
+fn step_back(pages: &[Vec<Entry>], p: usize, i: usize, count: usize) -> (usize, usize) {
+    let mut page = p;
+    let mut from = i;
+    let mut left = count;
+    'back: while from < left && page > 0 {
+        left -= from;
+        page -= 1;
+        from = pages[page].len();
+    }
+    (page, if from > left { from - left } else { 0 })
 }
 
 fn sizes_of(pages: &[Vec<Entry>]) -> Vec<usize> {
@@ -230,9 +278,25 @@ impl Index {
         walk_pages(&self.pages, p, from, high, limit)
     }
 
-    /// The first `limit` pairs, in order of (key, id).
-    pub fn first(&self, limit: usize) -> Vec<(Vec<u8>, u64)> {
-        first_of(&self.pages, limit)
+    /// The first `limit` pairs with `low <= key < high`, in order of (key, id).
+    pub fn first_in(&self, low: &[u8], high: &[u8], limit: usize) -> Vec<(Vec<u8>, u64)> {
+        if self.pages.len() == 0 {
+            return Vec::new();
+        }
+        let p = find_page(&self.pages, low, 0);
+        let from = find_in_page(&self.pages[p], low, 0);
+        copy_pages(&self.pages, p, from, low, high, limit)
+    }
+
+    /// The last `limit` pairs with `low <= key < high`, in the same order.
+    pub fn last_in(&self, low: &[u8], high: &[u8], limit: usize) -> Vec<(Vec<u8>, u64)> {
+        if self.pages.len() == 0 {
+            return Vec::new();
+        }
+        let p = find_page(&self.pages, high, 0);
+        let before = find_in_page(&self.pages[p], high, 0);
+        let (start, place) = step_back(&self.pages, p, before, limit);
+        copy_pages(&self.pages, start, place, low, high, limit)
     }
 
     pub fn len(&self) -> usize {

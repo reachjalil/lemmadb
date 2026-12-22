@@ -32,7 +32,7 @@ pub fn put_word(out: &mut Vec<u8>, word: u64)
     ensures { out.new ≡ out.old ++ specs.word_bytes word }
 {
     let mut left = word;
-    for k in 0..8 {
+    for k in 0..8usize {
         out.push((left % 256) as u8);
         left = left / 256;
     }

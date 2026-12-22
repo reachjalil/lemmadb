@@ -1,0 +1,345 @@
+-- A few entries at the start or the end of a range give the first rows of ORDER BY. `page_is` is the claim.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.specs use Each, Sorted as Sorted_rows, ahead, cell, sort, where_true
+from Rattle.lemma_exec.specs.Lemmas.Comparing use rows-ordered
+from Rattle.lemma_exec.specs.Lemmas.Stable use sort-sorted
+from Rattle.lemma_exec.specs.Lemmas.TopK use sort-length
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs use Above, Below, Pair, Sorted, before, cmp_bytes, cmp_nat, ends, first, inside, within
+from Rattle.lemma_index.specs.Lemmas.Order use bytes_answers, bytes_same, bytes_self, bytes_through, cmp_is
+from Rattle.lemma_index.specs.Lemmas.Sorting use Apart, below_of_apart, by_bool, sorted_parts
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.specs.Lemmas.Order use compare_back
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Heap use Ascending, ids
+from Rattle.lemma_core.specs.Lemmas.Bounding use bounds_hold
+from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.Ordering.Sorts use sort_again, sort_split, sort_turned
+from Rattle.lemma_core.specs.Lemmas.Ordering.Walking use
+    Counts, Good, all_good, at_entry, by_step, key_compare, walk_sorts
+from Rattle.lemma_core.specs.Lemmas.Planning use short_take
+from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
+from Rattle.lemma_core.specs.Plan use
+    AreConstants, bounds, entries_of, entry_with, in_order, ordered, page_of, same_key, skipped, ties, walked,
+    without_ids
+from Rattle.lemma_core.specs.Table use RecordsIn, key_of, same_bytes
+from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record
+from native.Bool use leb, ltb
+from native.List use drop, length, length-drop, take, take-append-drop, take-append_of_le
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The keys around one of them
+
+through_right : (g a b : List ℕ) → cmp_bytes g a ≡ 0 → cmp_bytes a b ≢ 2 → cmp_bytes g b ≡ 0
+through_right g a b less most = go (cmp_bytes a b) refl (bytes_answers a b) most
+  where
+    go : (c : ℕ) → cmp_bytes a b ≡ c → c < 3 → c ≢ 2 → cmp_bytes g b ≡ 0
+    go zero is _ _ = bytes_through g a b less is
+    go (suc zero) is _ _ = subst (λ k. cmp_bytes g k ≡ 0) (bytes_same a b is) less
+    go (suc (suc zero)) _ _ most = absurd (most refl)
+    go (suc (suc (suc _))) _ small _ = absurd omega
+
+through_left : (a g b : List ℕ) → cmp_bytes a g ≢ 2 → cmp_bytes g b ≡ 0 → cmp_bytes a b ≡ 0
+through_left a g b most less = go (cmp_bytes a g) refl (bytes_answers a g) most
+  where
+    go : (c : ℕ) → cmp_bytes a g ≡ c → c < 3 → c ≢ 2 → cmp_bytes a b ≡ 0
+    go zero is _ _ = bytes_through a g b is less
+    go (suc zero) is _ _ = subst (λ k. cmp_bytes k b ≡ 0) (sym (bytes_same a g is)) less
+    go (suc (suc zero)) _ _ most = absurd (most refl)
+    go (suc (suc (suc _))) _ small _ = absurd omega
+
+no_greater : (x y : Pair) → before x y ≡ true → cmp_bytes x.0 y.0 ≢ 2
+no_greater x y is more =
+    let order : first (cmp_bytes x.0 y.0) (cmp_nat x.1 y.1) ≡ 0 = sym (cmp_is x y) ∙ grind only is in
+    absurd (cc only (rw more at order))
+
+mod _ (g : List ℕ) where
+  abbrev Low : Pair → Type 0
+  Low entry = cmp_bytes entry.0 g ≢ 2
+
+  abbrev High : Pair → Type 0
+  High entry = cmp_bytes g entry.0 ≡ 0
+
+  abbrev From : Pair → Type 0
+  From entry = cmp_bytes g entry.0 ≢ 2
+
+  level_is : (key : List ℕ) → key ≡ g → cmp_bytes key g ≢ 2
+  level_is key same two = absurd (cc only (ap (λ k. cmp_bytes k g) same, bytes_self g, two))
+
+  group_low : (entries : List Pair) → Each Low (take (same_key g entries) entries)
+  group_low [] = tt
+  group_low (entry ∷ rest) = by_bool (same_bytes entry.0 g)
+      (λ is. rw is (level_is entry.0 ((same_bytes_iff entry.0 g).0 is), group_low rest)) λ isnt. rw isnt tt
+
+  above_from : (entry : Pair) (rest : List Pair) → Above entry rest → High entry → Each High rest
+  above_from _ [] _ _ = tt
+  above_from entry (next ∷ rest) above high =
+      (through_right g entry.0 next.0 high (no_greater entry next above.0), above_from entry rest above.1 high)
+
+  rest_high : (entries : List Pair) → Sorted entries → Each From entries
+      → Each High (drop (same_key g entries) entries)
+  rest_high [] _ _ = tt
+  rest_high (entry ∷ rest) sorted from = by_bool (same_bytes entry.0 g)
+      (λ is. rw is (rest_high rest sorted.1 from.1))
+      λ isnt.
+        let higher = go (cmp_bytes g entry.0) refl (bytes_answers g entry.0) from.0 isnt in
+        rw isnt (higher, above_from entry rest sorted.0 higher)
+    where
+      go : (c : ℕ) → cmp_bytes g entry.0 ≡ c → c < 3 → c ≢ 2 → same_bytes entry.0 g ≡ false → High entry
+      go zero is _ _ _ = is
+      go (suc zero) is _ _ isnt =
+          absurd (cc only (isnt, (same_bytes_iff entry.0 g).1 (sym (bytes_same g entry.0 is))))
+      go (suc (suc zero)) _ _ most _ = absurd (most refl)
+      go (suc (suc (suc _))) _ small _ _ = absurd omega
+
+below_low : (x : Pair) (front : List Pair) → Below x front → Each (Low x.0) front
+below_low _ [] _ = tt
+below_low x (y ∷ front) below = (no_greater y x below.0, below_low x front below.1)
+
+above_from_it : (x : Pair) (rest : List Pair) → Above x rest → Each (From x.0) rest
+above_from_it _ [] _ = tt
+above_from_it x (y ∷ rest) above = (no_greater x y above.0, above_from_it x rest above.1)
+
+each_any : {A : Type 0} {P : A → Type 0} → ((x : A) → P x) → (l : List A) → Each P l
+each_any _ [] = tt
+each_any holds (x ∷ l) = (holds x, each_any holds l)
+
+each_join : {A : Type 0} {P : A → Type 0} (s t : List A) → Each P s → Each P t → Each P (s ++ t)
+each_join [] _ _ more = more
+each_join (_ ∷ s) t front back = (front.0, each_join s t front.1 back)
+
+above_within : (low : List ℕ) (high : Option (List ℕ)) (x : Pair) (tree : List Pair) → Above x tree
+    → Above x (within low high tree)
+above_within _ _ _ [] _ = tt
+above_within low high x (y ∷ tree) above = by_bool (inside low high y.0)
+    (λ is. rw is (above.0, above_within low high x tree above.1))
+    λ out. rw out (above_within low high x tree above.1)
+
+sorted_within : (low : List ℕ) (high : Option (List ℕ)) (tree : List Pair) → Sorted tree
+    → Sorted (within low high tree)
+sorted_within _ _ [] _ = tt
+sorted_within low high (x ∷ tree) sorted = by_bool (inside low high x.0)
+    (λ is. rw is (above_within low high x tree sorted.0, sorted_within low high tree sorted.1))
+    λ out. rw out (sorted_within low high tree sorted.1)
+
+-- ---- What the walk gives for some of the entries
+
+mod _ (status : List ℕ) (snap : Snapshot) (records : List Record) (columns : List ℕ) (pred : Pred) where
+  abbrev W : List Pair → List (List Value)
+  W entries = walked status snap records columns pred entries
+
+  pub walked_join : (front back : List Pair) → W (front ++ back) ≡ W front ++ W back
+  walked_join [] _ = refl
+  walked_join (entry ∷ front) back =
+      by_step status snap columns pred entry (at_entry status snap records entry)
+        (λ _ _ _ steps. steps (W (front ++ back))
+          ∙ (λ i. cons_of steps (walked_join front back i))
+          ∙ ap (λ l. l ++ W back) (sym (steps (W front))))
+        λ steps. steps (W (front ++ back)) ∙ walked_join front back ∙ ap (λ l. l ++ W back) (sym (steps (W front)))
+    where
+      cons_of : {row : List Value} → ((rest : List (List Value))
+          → entry_with columns pred entry (at_entry status snap records entry) rest ≡ row ∷ rest)
+          → List (List Value) → List (List Value)
+      cons_of {row} _ l = row ∷ l
+
+  -- An entry outside of the bounds counts for nothing.
+  walked_within : AreConstants pred → Good status snap records → (tree : List Pair)
+      → W (within (bounds pred columns).0 (some (bounds pred columns).1) tree) ≡ W tree
+  walked_within _ _ [] = refl
+  walked_within good fine (entry ∷ tree) =
+      let rest = walked_within good fine tree in
+      by_bool (inside (bounds pred columns).0 (some (bounds pred columns).1) entry.0)
+        (λ is. rw is (ap (entry_with columns pred entry (at_entry status snap records entry)) rest))
+        λ out. rw out (rest ∙ by_step status snap columns pred entry (at_entry status snap records entry)
+          (λ row is counts _.
+            let held = bounds_hold pred row (fine entry row is) good counts.1 columns in
+            absurd (cc only (out, held,
+              ap (inside (bounds pred columns).0 (some (bounds pred columns).1)) counts.0)))
+          λ steps. sym (steps (W tree)))
+
+  walked_each : {P : List Value → Type 0} {Q : Pair → Type 0}
+      → ((entry : Pair) (row : List Value) → Q entry → at_entry status snap records entry ≡ some row
+        → Counts status snap columns pred entry row → P row)
+      → (entries : List Pair) → Each Q entries → Each P (W entries)
+  walked_each _ [] _ = tt
+  walked_each {P} {Q} holds (entry ∷ rest) all =
+      let others = walked_each {P = P} {Q = Q} holds rest all.1 in
+      by_step status snap columns pred entry (at_entry status snap records entry)
+        (λ row is counts steps. subst (Each P) (sym (steps (W rest))) (holds entry row all.0 is counts, others))
+        λ steps. subst (Each P) (sym (steps (W rest))) others
+
+  mod _ (column : ℕ) (orders : in_order pred column columns ≡ true) (fine : Good status snap records) where
+    abbrev Before : List (List Value) → List Value → Type 0
+    Before last row = Each (λ other. ahead column true other row ≡ true) last
+
+    -- The rows of the entries after the ties come after each one before them, and so first in the other direction.
+    last_apart : (front entries : List Pair) → Sorted (front ++ entries)
+        → Each (Before (W (drop (ties entries) entries))) (W (front ++ take (ties entries) entries))
+    last_apart front [] _ = each_any (λ _. tt) (W (front ++ []))
+    last_apart front (one ∷ more) sorted =
+        walked_each {P = Before (W later)} {Q = Low one.0}
+          (λ entry row low is counts. walked_each {P = λ other. ahead column true other row ≡ true} {Q = High one.0}
+            (λ after other high its both.
+              let less : cmp_bytes (key_of columns row) (key_of columns other) ≡ 0 =
+                (λ i. cmp_bytes (counts.0 i) (both.0 i)) ∙ through_left entry.0 one.0 after.0 low high in
+              let order = key_compare pred column columns orders row other (fine entry row is) (fine after other its)
+                    counts.1 both.1 in
+              grind only (less, order, compare_back (cell column row) (cell column other)))
+            later (rest_high one.0 (one ∷ more) parts.1
+              (λ two. absurd (cc only (bytes_self one.0, two)), above_from_it one more parts.1.0)))
+          (front ++ take (ties (one ∷ more)) (one ∷ more))
+          (each_join front (take (ties (one ∷ more)) (one ∷ more))
+            (below_low one front (below_of_apart front one more parts.2)) (group_low one.0 (one ∷ more)))
+      where
+        later : List Pair
+        later = drop (ties (one ∷ more)) (one ∷ more)
+
+        parts : Sorted front × Sorted (one ∷ more) × Apart front (one ∷ more)
+        parts = sorted_parts front (one ∷ more) sorted
+
+-- ---- A page
+
+sorted_front : {A : Type 0} (before : A → A → Bool) (s t : List A) → Sorted_rows before (s ++ t) → Sorted_rows before s
+sorted_front _ [] _ _ = tt
+sorted_front before (x ∷ s) t sorted = (front s sorted.0, sorted_front before s t sorted.1)
+  where
+    front : (s : List _) → Each (λ y. before y x ≡ false) (s ++ t) → Each (λ y. before y x ≡ false) s
+    front [] _ = tt
+    front (_ ∷ s) all = (all.0, front s all.1)
+
+mod _ (status : List ℕ) (snap : Snapshot) (records : List Record) (keyed : Keyed) (pred : Pred) (column : ℕ)
+    (orders : in_order pred column keyed.columns ≡ true) (good : AreConstants pred) (rises : Ascending (ids records))
+    (sorted : Sorted keyed.tree) (covered : RecordsIn keyed.columns keyed.tree records)
+    (ok : AreRows (seen_rows status snap records)) where
+  fine : Good status snap records
+  fine = all_good status snap records ok
+
+  abbrev There : List Pair
+  There = within (bounds pred keyed.columns).0 (some (bounds pred keyed.columns).1) keyed.tree
+
+  abbrev Rows_of : List Pair → List (List Value)
+  Rows_of entries = walked status snap records keyed.columns pred entries
+
+  abbrev pub Met : List (List Value)
+  Met = where_true pred (without_ids (seen_rows status snap records))
+
+  abbrev up : List Value → List Value → Bool
+  up = ahead column false
+
+  abbrev down : List Value → List Value → Bool
+  down = ahead column true
+
+  there_sorts : Rows_of There ≡ sort up Met
+  there_sorts =
+      walked_within status snap records keyed.columns pred good fine keyed.tree
+      ∙ walk_sorts status snap keyed.columns pred column orders records keyed.tree rises sorted covered ok
+
+  there_sorted : Sorted_rows up (Rows_of There)
+  there_sorted = subst (Sorted_rows up) (sym there_sorts) (sort-sorted up (rows-ordered column false) Met)
+
+  first_is : (limit most : ℕ) → (length (take most There) < most) ⊎ (limit ≤ length (Rows_of (take most There)))
+      → take limit (sort up (Rows_of (take most There))) ≡ take limit (sort up Met)
+  first_is limit most (inl short) =
+      ap (take limit) (ap (λ l. sort up (Rows_of l)) (short_take most There short)
+        ∙ sort_again up (Rows_of There) there_sorted ∙ there_sorts)
+  first_is limit most (inr full) =
+      let joins : Rows_of (take most There) ++ Rows_of (drop most There) ≡ Rows_of There =
+        sym (walked_join status snap records keyed.columns pred (take most There) (drop most There))
+        ∙ ap Rows_of (take-append-drop most There) in
+      let front = sorted_front up (Rows_of (take most There)) (Rows_of (drop most There))
+            (subst (Sorted_rows up) (sym joins) there_sorted) in
+      ap (take limit) (sort_again up (Rows_of (take most There)) front)
+      ∙ sym (take-append_of_le limit (Rows_of (take most There)) (Rows_of (drop most There)) full)
+      ∙ ap (take limit) (joins ∙ there_sorts)
+
+  turned : sort down (Rows_of There) ≡ sort down Met
+  turned = ap (sort down) there_sorts ∙ sort_turned down (rows-ordered column true) up
+      (λ x y less. grind only (less, compare_back (cell column x) (cell column y))) Met
+
+  last_whole : (limit most : ℕ) → length (ends most There) < most
+      → take limit (sort down (Rows_of (ends most There))) ≡ take limit (sort down Met)
+  last_whole limit most short =
+      let none_out : length There - most ≡ 0 = omega (length-drop (length There - most) There, short) in
+      ap (take limit) (ap (λ n. sort down (Rows_of (drop n There))) none_out ∙ turned)
+
+  last_is : (limit most : ℕ) → limit ≤ length (Rows_of (drop (ties (ends most There)) (ends most There)))
+      → take limit (sort down (Rows_of (drop (ties (ends most There)) (ends most There)))) ≡ take limit (sort down Met)
+  last_is limit most full =
+      sym (take-append_of_le limit (sort down rows) (sort down others) (omega (sort-length down rows, full)))
+      ∙ ap (take limit) (sym (sort_split down others rows apart) ∙ ap (sort down) all ∙ turned)
+    where
+      entries : List Pair
+      entries = ends most There
+
+      front : List Pair
+      front = take (length There - most) There
+
+      rows : List (List Value)
+      rows = Rows_of (drop (ties entries) entries)
+
+      others : List (List Value)
+      others = Rows_of (front ++ take (ties entries) entries)
+
+      whole : front ++ entries ≡ There
+      whole = take-append-drop (length There - most) There
+
+      apart : Each (λ row. Each (λ other. down other row ≡ true) rows) others
+      apart = last_apart status snap records keyed.columns pred column orders fine front entries
+          (subst Sorted (sym whole) (sorted_within (bounds pred keyed.columns).0 (some (bounds pred keyed.columns).1)
+            keyed.tree sorted))
+
+      all : others ++ rows ≡ Rows_of There
+      all =
+          sym (walked_join status snap records keyed.columns pred (front ++ take (ties entries) entries)
+            (drop (ties entries) entries))
+          ∙ ap Rows_of (append_assoc front (take (ties entries) entries) (drop (ties entries) entries)
+            ∙ ap (λ l. front ++ l) (take-append-drop (ties entries) entries) ∙ whole)
+
+  abbrev Entries : (desc : Bool) (most : ℕ) → List Pair
+  Entries desc most = entries_of desc most (bounds pred keyed.columns) keyed
+
+  abbrev Page : (desc : Bool) (most : ℕ) → List (List Value)
+  Page desc most = Rows_of (drop (skipped desc most (Entries desc most)) (Entries desc most))
+
+  enough_is : (desc : Bool) (limit most : ℕ)
+      → ltb (length (Entries desc most)) most || leb limit (length (Page desc most)) ≡ true
+      → take limit (sort (ahead column desc) (Page desc most)) ≡ take limit (sort (ahead column desc) Met)
+  enough_is false limit most enough = first_is limit most (by_bool (ltb (length (take most There)) most)
+      (λ is. inl (grind only is)) λ isnt. inr (grind only (isnt, enough)))
+  enough_is true limit most enough = by_bool (ltb (length (ends most There)) most)
+      (λ is.
+        let none_out : skipped true most (ends most There) ≡ 0 = rw is refl in
+        ap (λ n. take limit (sort down (Rows_of (drop n (ends most There))))) none_out
+        ∙ last_whole limit most (grind only is))
+      λ isnt.
+        let after : skipped true most (ends most There) ≡ ties (ends most There) = rw isnt refl in
+        let full : limit ≤ length (Rows_of (drop (ties (ends most There)) (ends most There))) =
+          subst (λ n. limit ≤ length (Rows_of (drop n (ends most There)))) after (grind only (isnt, enough)) in
+        ap (λ n. take limit (sort down (Rows_of (drop n (ends most There))))) after ∙ last_is limit most full
+
+-- If a page has an answer, it is the one that filtering and sorting all rows gives.
+pub page_is : (at table : ℕ) (keyed : Keyed) (pred : Pred) (column : ℕ) (desc : Bool) (limit most : ℕ) (db : Db)
+    → in_order pred column keyed.columns ≡ true → AreConstants pred → Ascending (ids (table_at table db).records)
+    → Sorted keyed.tree → RecordsIn keyed.columns keyed.tree (table_at table db).records
+    → AreRows (seen_rows db.status (snapshot_of at db) (table_at table db).records) → (rows : List (List Value))
+    → (page_of at table keyed pred column desc limit most db).0 ≡ some rows
+    → rows ≡ ordered pred column desc limit (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+page_is at table keyed pred column desc limit most db orders good rises sorted covered ok rows found =
+    by_bool (ltb (length entries) most || leb limit (length page_rows))
+      (λ enough. sym (cc only (rw enough at found))
+        ∙ enough_is db.status (snapshot_of at db) (table_at table db).records keyed pred column orders good rises sorted
+            covered ok desc limit most enough)
+      λ isnt. absurd (cc only (rw isnt at found))
+  where
+    entries : List Pair
+    entries = entries_of desc most (bounds pred keyed.columns) keyed
+
+    page_rows : List (List Value)
+    page_rows = walked db.status (snapshot_of at db) (table_at table db).records keyed.columns pred
+        (drop (skipped desc most entries) entries)

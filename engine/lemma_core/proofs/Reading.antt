@@ -1,0 +1,109 @@
+-- `lib.rt`: reading by an index
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.crate.proofs.Keeping use kept
+from Rattle.lemma_core.specs use
+    find, has_null, ids, ids_with, key_bytes, key_of, reader, rows_found, same_bytes, seen_version, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Loops use same_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use index_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use look_end, look_next, look_none, look_other, look_unseen
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use sound_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, counted
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.types use Table
+from native.List use get_elem?, length
+from std.Bool use false
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub impl-Db-index_scan-ids-preserved {𝓁} : needs.impl-Db-index_scan-ids-preserved-goal {𝓁}
+impl-Db-index_scan-ids-preserved known =
+    let status = known.args.self.now.status in
+    let records = known.element-value.value.records in
+    let columns = known.element-value-3.value.columns in
+    let key = known.key_bytes-bytes.result in
+    let found = known.ids_with-ids.result in
+    let snap = known.snapshot_of-snapshot.result in
+    let i = known.ids.i in
+    let rows = known.ids.rows in
+    let so_far = known.ids.invariant in
+    let id = known.element-value-4.value in
+    let read : get_elem? found i ≡ some id = grind only (known.element-value-4.is, known.deref-4.ensures.value) in
+    let finds : known.find.result ≡ find id (ids records) =
+          grind only (known.find.ensures.value, known.deref-3.ensures.value) in
+    rw (counted i _ _ known.ids-test.is known.len-2.range) (elim known.after-match-find.branch [
+      | inl way ↦
+          let it = way.element-value-5.value in
+          let place : find id (ids records) ≡ some way.in-Some.field-0 = sym finds ∙ way.in-Some.is in
+          let there : get_elem? records way.in-Some.field-0 ≡ some it =
+                grind only (way.element-value-5.is, way.deref-versions.ensures.value) in
+          let sees : way.seen_version.result ≡ seen_version status snap it.versions =
+                grind only (way.seen_version.ensures.value, way.deref-in-Some.ensures.value,
+                  way.deref-in-Some-2.ensures.value) in
+          rw way.rows-is (elim way.after-match-seen_version.branch [
+            | inl got ↦
+                let at = got.in-Some-seen_version.field-0 in
+                let v = got.element-value-6.value in
+                let seen : seen_version status snap it.versions ≡ some at = sym sees ∙ got.in-Some-seen_version.is in
+                let that : get_elem? it.versions at ≡ some v =
+                      grind only (got.element-value-6.is, got.deref-in-Some-3.ensures.value) in
+                let its_key : got.deref-in-Some-7.result.now ≡ key_of columns v.row =
+                      grind only (got.deref-in-Some-7.ensures.value, got.key_bytes.ensures.value,
+                        got.deref-in-Some-6.ensures.value, got.project.ensures.value, got.deref-in-Some-4.ensures.value,
+                        got.deref-in-Some-5.ensures.value) in
+                let same : got.same_bytes.result ≡ same_bytes (key_of columns v.row) key =
+                      same_is _ _ _ got.same_bytes.ensures.value
+                      ∙ (λ j. same_bytes (its_key j) (got.deref-in-Some-8.ensures.value j)) in
+                rw got.rows-is (elim got.if-same_bytes.branch [
+                  | inl hit ↦
+                      let row : hit.copy_row.result ≡ v.row =
+                            grind only (hit.copy_row.ensures.same, hit.deref-then-same_bytes-3.ensures.value,
+                              hit.element-value-8.is, hit.deref-then-same_bytes-2.ensures.value, that) in
+                      let its_id : hit.element-value-7.value ≡ id =
+                            grind only (hit.element-value-7.is, hit.deref-then-same_bytes.ensures.value, read) in
+                      let pushed : got.if-same_bytes.rows ≡ rows ++ [ (id, v.row) ] =
+                            hit.rows-is ∙ hit.push.ensures.value ∙ (λ j. rows ++ [ (its_id j, row j) ]) in
+                      rw pushed (look_next status snap records columns key found rows i read place there seen that
+                        (sym same ∙ hit.if-same_bytes.is) so_far)
+                  | inr other ↦ rw other.rows-is (look_other status snap records columns key found rows i read place there
+                      seen that (sym same ∙ other.if-same_bytes.is) so_far)
+                ])
+            | inr unseen ↦ rw unseen.rows-is (look_unseen status snap records columns key found rows i read place there
+                (sym sees ∙ unseen.in-None-seen_version.is) so_far)
+          ])
+      | inr way ↦ rw way.rows-is
+          (look_none status snap records columns key found rows i read (sym finds ∙ way.in-None.is) so_far)
+    ])
+
+pub impl-Db-index_scan-returns {𝓁} : needs.impl-Db-index_scan-returns-goal {𝓁}
+impl-Db-index_scan-returns known =
+    let args = known.args in
+    let db = args.self.now in
+    let key = args.key.now in
+    let its = known.element-value.value in
+    let keyed = known.element-value-3.value in
+    let at = known.in_ok-at.field-0 in
+    let here : table_at args.table db ≡ its =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-from.ensures.value)) in
+    let reads : some at ≡ reader args.xid args.table db = sym known.in_ok-at.is ∙ known.reader-at.ensures.value in
+    let inside : get_elem? its.indexes args.index ≡ some keyed =
+          grind only (known.element-value-3.is, known.deref-keyed.ensures.value) in
+    let long : length keyed.columns ≡ length key =
+          grind only (known.if-len-len.is, known.len-else-index-len.ensures.value, known.len-else-index-len-2.ensures.value,
+            known.element-value-2.is, known.deref.ensures.value, inside) in
+    let full : false ≡ has_null key = sym known.if-has_null.is ∙ known.has_null.ensures.value in
+    let ran = look_end db.status known.snapshot_of-snapshot.result its.records keyed.columns known.key_bytes-bytes.result
+          known.ids_with-ids.result known.ids.rows known.ids.i
+          (omega only (known.ids-test.is, known.len-2.ensures.value)) known.ids.invariant in
+    let rows : known.ids.rows ≡ rows_found db.status (snapshot_of at db) (table_at args.table db).records keyed.columns
+              (key_bytes key) (ids_with keyed.tree (key_bytes key)) =
+          grind only (ran, known.snapshot_of-snapshot.ensures.value, here, known.key_bytes-bytes.ensures.value,
+            known.ids_with-ids.ensures.value, known.deref-2.ensures.value) in
+    index_is args.xid args.table db reads args.index key
+      (ap (λ (it : Table). get_elem? it.indexes args.index) here ∙ inside) long known.ids.rows
+      (subst Sound (sym here) (sound_of (kept known.ranges-from.from-invariant))) full rows

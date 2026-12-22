@@ -294,9 +294,15 @@ fn check_index(db: &Db, model: &Model, xid: u64, table: usize, rows: &Rows, rng:
 }
 
 fn some_condition(rng: &mut Rng, index: Option<&Unique>, columns: usize, depth: u64) -> Pred {
-    // Half of the conditions pin every column of an index, so that the plan can use it.
+    // Half of the conditions say something of every column of an index, so that the plan can use it. That of the
+    // last one is often a range.
     if let Some(index) = index.filter(|_| rng.below(2) == 0) {
-        let pins = index.columns.iter().map(|c| Pred::Compare(*c, 0, rng.value()));
+        let last = index.columns.len() - 1;
+        let pins = index.columns.iter().enumerate().map(|(i, c)| match rng.below(12) {
+            0 => Pred::IsNull(*c),
+            1..=6 if i == last => Pred::Compare(*c, 1 + rng.below(5) as u8, rng.value()),
+            _ => Pred::Compare(*c, 0, rng.value()),
+        });
         let all = pins.reduce(|a, b| Pred::And(Box::new(a), Box::new(b))).unwrap();
         return if depth == 0 { all } else { Pred::And(Box::new(some_condition(rng, None, columns, depth - 1)), Box::new(all)) };
     }
@@ -531,16 +537,17 @@ fn random_histories_match_the_model() {
 /// Larger tables than the histories have, so that the start of an index isn't always enough.
 #[test]
 fn an_early_stop_gives_what_sorting_gives() {
-    let (mut rng, mut ways) = (Rng(77), [0; 2]);
-    for _ in 0..40 {
+    // How often it sorts, how often it stops early in a rising order, and how often in a falling one.
+    let (mut rng, mut ways) = (Rng(77), [0; 3]);
+    for _ in 0..60 {
         let mut db = Db::new();
         let table = db.create_table(2).unwrap();
         assert_eq!(db.create_index(table, vec![1, 0], false), Outcome::Done);
         assert_eq!(db.create_index(table, vec![0], false), Outcome::Done);
-        let spread = [4, 60, 5000][rng.below(3) as usize];
+        let (spread, others) = ([4, 60, 5000][rng.below(3) as usize], [3, 100][rng.below(2) as usize]);
         let mut row = |rng: &mut Rng| -> Row {
             let first = if rng.below(9) == 0 { Value::Null } else { Value::Int(rng.below(spread) as i64) };
-            vec![first, Value::Int(rng.below(100) as i64)]
+            vec![first, Value::Int(rng.below(others) as i64)]
         };
         let old = db.begin(true);
         let writer = db.begin(false);
@@ -555,21 +562,172 @@ fn an_early_stop_gives_what_sorting_gives() {
         let xid = db.begin(true);
         for (reader, commits) in [(writer, true), (xid, false), (old, false)] {
             let rows: Vec<Row> = db.scan(reader, table).unwrap().into_iter().map(|(_, row)| row).collect();
-            for _ in 0..12 {
-                let pred = Pred::Compare(1, 2 + rng.below(4) as u8, Value::Int([1, 10, 50, 99][rng.below(4) as usize]));
-                let (desc, limit) = (rng.below(4) == 0, rng.below(24) as usize);
+            for _ in 0..16 {
+                // A value or a range of the other column, a range of this one, or both.
+                let other = match rng.below(3) {
+                    0 => Pred::Compare(1, 0, Value::Int(rng.below(others) as i64)),
+                    _ => Pred::Compare(1, 2 + rng.below(4) as u8, Value::Int([1, 10, 50, 99][rng.below(4) as usize])),
+                };
+                let own = Pred::Compare(0, 1 + rng.below(5) as u8, Value::Int(rng.below(spread) as i64));
+                let pred = match rng.below(4) {
+                    0 | 1 => other,
+                    2 => own,
+                    _ => Pred::And(Box::new(own), Box::new(other)),
+                };
+                let most = [6, 24][rng.below(2) as usize];
+                let (desc, limit) = (rng.below(2) == 0, rng.below(most) as usize);
                 let mut want = sort_by(rows.iter().filter(|row| eval(&pred, row) == 1).map(|row| copy(row)).collect(), 0, desc);
                 want.truncate(limit);
                 let got = plan::query(&db, reader, table, &pred, 0, desc, limit).unwrap();
                 assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)));
-                ways[usize::from(plan::stops_early(&db, reader, table, &pred, 0, desc, limit))] += 1;
+                let early = plan::stops_early(&db, reader, table, &pred, 0, desc, limit);
+                ways[if early { 1 + usize::from(desc) } else { 0 }] += 1;
             }
             if commits {
                 assert_eq!(db.commit(reader), Outcome::Done);
             }
         }
     }
-    assert!(ways[0] > 200 && ways[1] > 200, "too few of a kind: {ways:?}");
+    println!("{ways:?}");
+    assert!(ways.iter().all(|n| *n > 200), "too few of a kind: {ways:?}");
+}
+
+fn not_null(column: usize) -> Pred {
+    Pred::Not(Box::new(Pred::IsNull(column)))
+}
+
+/// A condition on one column, and one that is true of just the rows between the bounds that it gives an index.
+fn on_column(rng: &mut Rng, column: usize, values: u64) -> (Pred, Pred) {
+    let value = if rng.below(12) == 0 { Value::Null } else { Value::Int(rng.below(values + 2) as i64 - 1) };
+    match rng.below(8) {
+        0 => (Pred::IsNull(column), Pred::IsNull(column)),
+        1 => (not_null(column), not_null(column)),
+        // Of `<>` an index knows only that it isn't true of a NULL.
+        2 if !matches!(value, Value::Null) => (Pred::Compare(column, 1, value), not_null(column)),
+        3 => (Pred::Compare(column, 0, lemma_row::copy_value(&value)), Pred::Compare(column, 0, value)),
+        _ => {
+            let op = 2 + rng.below(4) as u8;
+            (Pred::Compare(column, op, lemma_row::copy_value(&value)), Pred::Compare(column, op, value))
+        }
+    }
+}
+
+/// Whether one value is all that a condition leaves of its column.
+fn pins(pred: &Pred) -> bool {
+    matches!(pred, Pred::IsNull(_)) || matches!(pred, Pred::Compare(_, 0, value) if !matches!(value, Value::Null))
+}
+
+/// Each row has one version here, so an index has one entry for it. The entries that a query reads have to be
+/// just the ones that the condition leaves, however it is written.
+#[test]
+fn an_index_is_read_only_where_the_condition_can_be_true() {
+    // How often it takes the first index, the second, and neither.
+    let (mut rng, mut kinds) = (Rng(5), [0; 3]);
+    for _ in 0..40 {
+        let mut db = Db::new();
+        let table = db.create_table(4).unwrap();
+        let indexes = [vec![0, 1], vec![2]];
+        for columns in &indexes {
+            assert_eq!(db.create_index(table, columns.clone(), false), Outcome::Done);
+        }
+        let values = [4, 12, 30, 1000];
+        let xid = db.begin(false);
+        let mut rows: Vec<Row> = Vec::new();
+        for _ in 0..640 {
+            let row: Row = values.iter().map(|n| if rng.below(5) == 0 { Value::Null } else { Value::Int(rng.below(*n) as i64) }).collect();
+            assert!(matches!(db.insert(xid, table, copy(&row)), Outcome::Row(_)));
+            rows.push(row);
+        }
+        for _ in 0..100 {
+            // Up to two conditions on each column. One that has a value pinned has no other.
+            let mut parts: Vec<Vec<(Pred, Pred)>> = Vec::new();
+            for column in 0..3 {
+                let count = rng.below(3);
+                let mut own: Vec<_> = (0..count).map(|_| on_column(&mut rng, column, values[column])).collect();
+                if let Some(at) = own.iter().position(|(pred, _)| pins(pred)) {
+                    own = vec![own.swap_remove(at)];
+                }
+                parts.push(own);
+            }
+            // How many rows are between the bounds of each index. A column counts if all before it are pinned.
+            let (mut fewer, mut best, mut reads) = (640 / 32 + 64, None, 0);
+            for (i, columns) in indexes.iter().enumerate() {
+                let free = columns.iter().position(|c| !parts[*c].first().is_some_and(|(pred, _)| pins(pred)));
+                let used = &columns[..free.map_or(columns.len(), |at| at + 1)];
+                if used.iter().all(|c| parts[*c].is_empty()) {
+                    continue;
+                }
+                let between = |row: &&Row| used.iter().all(|c| parts[*c].iter().all(|(_, it)| eval(it, row) == 1));
+                let count = rows.iter().filter(between).count();
+                reads += count.min(fewer);
+                if count < fewer {
+                    (fewer, best) = (count, Some(i));
+                }
+            }
+            reads += if best.is_some() { fewer } else { rows.len() };
+            let mut all: Vec<Pred> = parts.into_iter().flatten().map(|(pred, _)| pred).collect();
+            all.push(Pred::Compare(3, 5, Value::Int(rng.below(400) as i64)));
+            while all.len() > 1 {
+                let a = all.swap_remove(rng.below(all.len() as u64) as usize);
+                let b = all.swap_remove(rng.below(all.len() as u64) as usize);
+                all.push(Pred::And(Box::new(a), Box::new(b)));
+            }
+            let (pred, desc, limit) = (&all[0], rng.below(2) == 0, rng.below(50) as usize);
+            let mut want = sort_by(rows.iter().filter(|row| eval(pred, row) == 1).map(|row| copy(row)).collect(), 3, desc);
+            want.truncate(limit);
+            let (got, counted) = plan::query_counted(&db, xid, table, pred, 3, desc, limit);
+            let got = got.unwrap();
+            assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)));
+            assert_eq!((plan::uses_index(&db, table, pred), counted), (best, reads));
+            kinds[best.unwrap_or(2)] += 1;
+        }
+    }
+    println!("{kinds:?}");
+    assert!(kinds.iter().all(|n| *n > 200), "too few of a kind: {kinds:?}");
+}
+
+/// How much a query reads that wants the first rows of an order. A try takes 8 entries more than LIMIT, as many
+/// at most from each index that the condition narrows, and then looks at the rows.
+#[test]
+fn an_early_stop_reads_little_and_gives_up_soon() {
+    let mut db = Db::new();
+    let table = db.create_table(3).unwrap();
+    for columns in [vec![1, 0], vec![0]] {
+        assert_eq!(db.create_index(table, columns, false), Outcome::Done);
+    }
+    let xid = db.begin(false);
+    for i in 0..12_800 {
+        let row = vec![Value::Int(i), Value::Int(i % 4), Value::Int(i % 100)];
+        assert!(matches!(db.insert(xid, table, row), Outcome::Row(_)));
+    }
+    let on = |column, op, value| Pred::Compare(column, op, Value::Int(value));
+    let and = |a, b| Pred::And(Box::new(a), Box::new(b));
+    for (what, pred, desc, limit, early, reads) in [
+        ("the first of all", on(2, 5, 0), false, 20, true, 28 * 2),
+        // The first of its entries could have others before it with the same key, so it isn't looked at.
+        ("the last of all", on(2, 5, 0), true, 20, true, 28 * 2 - 1),
+        ("the first after one", on(0, 4, 6000), false, 20, true, 28 * 3),
+        ("the last before one", on(0, 2, 6000), true, 20, true, 28 * 3 - 1),
+        ("the first of one kind", on(1, 0, 3), false, 20, true, 28 * 3),
+        ("the last of one kind", on(1, 0, 3), true, 20, true, 28 * 3 - 1),
+        ("the first of one kind after one", and(on(1, 0, 3), on(0, 5, 6000)), false, 20, true, 28 * 4),
+        ("a second try", on(2, 5, 50), false, 20, true, (28 + 112) * 2),
+        ("a third try", and(on(2, 4, 97), on(0, 5, 0)), false, 1, true, (9 + 36 + 144) * 3),
+        // So few are left that their ids are enough.
+        ("few rows", and(on(0, 5, 6000), on(0, 2, 6010)), false, 20, false, 10 + 10),
+        // 12800 / 128 + 64 is 164, so a try of 448 is too much.
+        ("no row", on(2, 5, 100), false, 20, false, (28 + 112) * 2 + 12_800),
+        ("no row from the end", on(2, 5, 100), true, 20, false, (28 + 112) * 2 - 2 + 12_800),
+        ("a limit that isn't worth a try", on(2, 5, 0), false, 156, false, 12_800),
+    ] {
+        let rows = db.scan(xid, table).unwrap().into_iter().map(|(_, row)| row);
+        let mut want = sort_by(rows.filter(|row| eval(&pred, row) == 1).collect(), 0, desc);
+        want.truncate(limit);
+        let (got, counted) = plan::query_counted(&db, xid, table, &pred, 0, desc, limit);
+        let got = got.unwrap();
+        assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)), "{what}");
+        assert_eq!((plan::stops_early(&db, xid, table, &pred, 0, desc, limit), counted), (early, reads), "{what}");
+    }
 }
 
 fn int(value: i64) -> Row {

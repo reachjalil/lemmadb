@@ -1,19 +1,20 @@
--- What a query means, with no word of indexes, and then how the code answers it.
+-- What a query means, with no word of indexes, and then how the code answers it and how much it reads.
 
-from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.lemma_exec.specs use ahead, sort, truth, where_true
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
-from Rattle.lemma_index.specs use Pair
+from Rattle.lemma_index.specs use Pair, cmp_bytes, ends, range, within
 from Rattle.lemma_mvcc.types use Snapshot
-from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Rows, index_scan, reader, row_at, scan, snapshot_of, table_at
+from Rattle.lemma_row.specs use IsValue
+from Rattle.lemma_row.types use Null, Value
+from Rattle.lemma_core.specs.Engine use Rows, keep, kept_by, reader, row_at, scan, seen_rows, snapshot_of, table_at
 from Rattle.lemma_core.specs.Heap use find, ids, seen_version
-from Rattle.lemma_core.specs.Table use has_null, key_of, same_bytes, versions_at
+from Rattle.lemma_core.specs.Table use is_null, key_bytes, key_of, same_bytes, versions_at
 from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, length, take
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], map, ◌∷◌
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
 abbrev pub without_ids : Rows → List (List Value)
@@ -30,68 +31,161 @@ query xid table pred column desc limit db = elim (scan xid table db) [
   | some rows ↦ some (ordered pred column desc limit rows)
 ]
 
-abbrev pub kept_where : Pred → Rows → Rows
-kept_where _ [] = []
-kept_where pred (it ∷ rest) =
-    cond (eqb (truth pred it.1) 1) (it ∷ kept_where pred rest) (kept_where pred rest)
+abbrev pub meets : Pred → List Value → Bool
+meets pred row = eqb (truth pred row) 1
 
--- Scan and filter, with the ids. This is the whole contract of `matching`.
+-- Scan and filter, and the whole contract of `matching`
 abbrev pub matching_rows : (xid table : ℕ) → Pred → Db → Option Rows
 matching_rows xid table pred db = elim (scan xid table db) [
   | none ↦ none
-  | some rows ↦ some (kept_where pred rows)
+  | some rows ↦ some (keep (meets pred) rows)
 ]
 
--- ---- The choice of an index
+-- What the code's types ensure of a condition's constants
+abbrev pub AreConstants : Pred → Type 0
+AreConstants (IsNull _) = Unit {0}
+AreConstants (Compare _ _ value) = IsValue value
+AreConstants (And left right) = AreConstants left × AreConstants right
+AreConstants (Or left right) = AreConstants left × AreConstants right
+AreConstants (Not inner) = AreConstants inner
+
+-- ---- What a condition says of the keys of an index
 
 abbrev pub first_some : {A : Type 0} → Option A → Option A → Option A
 first_some none other = other
 first_some (some x) _ = some x
 
-abbrev pub pinned : Pred → ℕ → Option Value
-pinned (IsNull _) _ = none
-pinned (Compare at op value) column = cond (eqb at column) (cond (eqb op 0) (some value) none) none
-pinned (And left right) column = first_some (pinned left column) (pinned right column)
-pinned (Or _ _) _ = none
-pinned (Not _) _ = none
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some none = false
+is_some (some _) = true
 
-abbrev pub before_key : Option Value → Option (List Value) → Option (List Value)
-before_key (some value) (some rest) = some (value ∷ rest)
-before_key _ _ = none
+abbrev pub fixed : Pred → (column : ℕ) → Option (List ℕ)
+fixed (IsNull at) column = cond (eqb at column) (some (key_bytes [ Null ])) none
+fixed (Compare at op value) column =
+    cond (eqb at column && eqb op 0 && not (is_null value)) (some (key_bytes [ value ])) none
+fixed (And left right) column = first_some (fixed left column) (fixed right column)
+fixed (Or _ _) _ = none
+fixed (Not _) _ = none
 
-abbrev pub key_for : Pred → List ℕ → Option (List Value)
-key_for _ [] = some []
-key_for pred (column ∷ rest) = before_key (pinned pred column) (key_for pred rest)
+abbrev pub nulls : ℕ → List ℕ
+nulls zero = []
+nulls (suc n) = 255 ∷ nulls n
 
-abbrev pub Choice : Type 0
-Choice = Option (ℕ × List Value)
+abbrev pub larger : (a b : List ℕ) → List ℕ
+larger a b = cond (eqb (cmp_bytes a b) 0) b a
 
-abbrev pub next_choice : Choice → Choice
-next_choice none = none
-next_choice (some it) = some (suc it.0, it.1)
+abbrev pub smaller : (a b : List ℕ) → List ℕ
+smaller a b = cond (eqb (cmp_bytes b a) 0) b a
 
-abbrev pub chosen : Pred → List Keyed → Choice
-chosen _ [] = none
-chosen pred (keyed ∷ rest) = elim (key_for pred keyed.columns) [
-  | some key ↦ some (0, key)
-  | none ↦ next_choice (chosen pred rest)
+abbrev pub floor : Pred → (column after : ℕ) → List ℕ
+floor (Compare at op value) column after = cond (eqb at column)
+    (cond (eqb op 4) (key_bytes [ value ] ++ nulls (after + 1)) (cond (eqb op 5) (key_bytes [ value ]) [])) []
+floor (And left right) column after = larger (floor left column after) (floor right column after)
+floor (IsNull _) _ _ = []
+floor (Or _ _) _ _ = []
+floor (Not _) _ _ = []
+
+abbrev pub is_null_test : Pred → (column : ℕ) → Bool
+is_null_test (IsNull at) column = eqb at column
+is_null_test (Compare _ _ _) _ = false
+is_null_test (And _ _) _ = false
+is_null_test (Or _ _) _ = false
+is_null_test (Not _) _ = false
+
+abbrev pub ceiling : Pred → (column after : ℕ) → List ℕ
+ceiling (Compare at op value) column after = cond (eqb at column)
+    (cond (is_null value) []
+      (cond (eqb op 2) (key_bytes [ value ])
+        (cond (eqb op 3) (key_bytes [ value ] ++ nulls (after + 1)) (nulls 1))))
+    (nulls (after + 2))
+ceiling (And left right) column after = smaller (ceiling left column after) (ceiling right column after)
+ceiling (Not inner) column after = cond (is_null_test inner column) (nulls 1) (nulls (after + 2))
+ceiling (IsNull _) _ after = nulls (after + 2)
+ceiling (Or _ _) _ after = nulls (after + 2)
+
+abbrev pub Bounds : Type 0
+Bounds = List ℕ × List ℕ
+
+abbrev pub both_after : List ℕ → Bounds → Bounds
+both_after front rest = (front ++ rest.0, front ++ rest.1)
+
+abbrev pub bounds : Pred → (columns : List ℕ) → Bounds
+bounds _ [] = ([], nulls 1)
+bounds pred (column ∷ rest) = elim (fixed pred column) [
+  | some bytes ↦ both_after bytes (bounds pred rest)
+  | none ↦ (floor pred column (length rest), ceiling pred column (length rest))
 ]
 
-abbrev pub choose : (table : ℕ) → Pred → Db → Choice
-choose table pred db = cond (leb (length db.tables) table) none (chosen pred (table_at table db).indexes)
+abbrev pub narrows : (low high : List ℕ) (columns : ℕ) → Bool
+narrows low high columns = ltb 0 (length low) || not (same_bytes high (nulls (columns + 1)))
 
--- ---- Stopping early in an index that has the order of the ORDER BY
+-- ---- Rows by id
 
-abbrev pub is_only : (column : ℕ) → List ℕ → Bool
-is_only column [ one ] = eqb one column
-is_only _ _ = false
+abbrev pub worth : (records : ℕ) → ℕ
+worth records = records / 32 + 64
 
-abbrev pub index_on : (column : ℕ) → List Keyed → Option ℕ
-index_on _ [] = none
-index_on column (keyed ∷ rest) = cond (is_only column keyed.columns) (some 0) (elim (index_on column rest) [
-  | none ↦ none
-  | some i ↦ some (suc i)
-])
+abbrev pub worth_trying : (records : ℕ) → ℕ
+worth_trying records = records / 128 + 64
+
+abbrev pub Few : Type 0
+Few = Option (ℕ × List ℕ)
+
+abbrev pub ids_between : Bounds → (most : ℕ) → Keyed → List ℕ
+ids_between its most keyed = range its.0 (some its.1) most keyed.tree
+
+-- From index `i` on, where `best` is the best of those before it
+abbrev pub few_from : Pred → (i most reads : ℕ) → Few → List Keyed → Few × ℕ
+few_from _ _ _ reads best [] = (best, reads)
+few_from pred i most reads best (keyed ∷ rest) =
+    let its = bounds pred keyed.columns in
+    cond (narrows its.0 its.1 (length keyed.columns))
+      (let found = ids_between its most keyed in
+       cond (ltb (length found) most)
+         (few_from pred (suc i) (length found) (reads + length found) (some (i, found)) rest)
+         (few_from pred (suc i) most (reads + length found) best rest))
+      (few_from pred (suc i) most reads best rest)
+
+abbrev pub fewest : Pred → (most : ℕ) → List Keyed → Few × ℕ
+fewest pred most indexes = few_from pred 0 most 0 none indexes
+
+abbrev pub put_id : ℕ → List ℕ → List ℕ
+put_id id [] = [ id ]
+put_id id (next ∷ rest) =
+    cond (ltb id next) (id ∷ next ∷ rest) (cond (eqb id next) (next ∷ rest) (next ∷ put_id id rest))
+
+abbrev pub rising : List ℕ → List ℕ
+rising [] = []
+rising (id ∷ rest) = put_id id (rising rest)
+
+abbrev pub rows_by : (at table : ℕ) → Pred → (found : List ℕ) → Db → Rows
+rows_by at table pred found db =
+    kept_by db.status (snapshot_of at db) (table_at table db).records (meets pred) found
+
+abbrev pub rows_all : (at table : ℕ) → Pred → Db → Rows
+rows_all at table pred db = keep (meets pred) (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+
+abbrev pub rows_few : Few × ℕ → (at table : ℕ) → Pred → Db → Rows × ℕ
+rows_few (some it, reads) at table pred db = (rows_by at table pred (rising it.1) db, reads + length (rising it.1))
+rows_few (none, reads) at table pred db = (rows_all at table pred db, reads + length (table_at table db).records)
+
+abbrev pub rows_met : (at table : ℕ) → Pred → Db → Rows × ℕ
+rows_met at table pred db =
+    let from = table_at table db in rows_few (fewest pred (worth (length from.records)) from.indexes) at table pred db
+
+-- ---- Rows in the order of an index
+
+abbrev pub in_order : Pred → (column : ℕ) → List ℕ → Bool
+in_order _ _ [] = false
+in_order pred column (one ∷ rest) =
+    cond (eqb (length rest) 0) (eqb one column) (is_some (fixed pred one) && in_order pred column rest)
+
+abbrev pub index_for : Pred → (column : ℕ) → List Keyed → Option ℕ
+index_for _ _ [] = none
+index_for pred column (keyed ∷ rest) =
+    cond (in_order pred column keyed.columns) (some 0) (elim (index_for pred column rest) [
+      | none ↦ none
+      | some i ↦ some (suc i)
+    ])
 
 -- The row counts here if its key is this entry's. An older version can have left other entries.
 abbrev pub entry_with : (columns : List ℕ) (pred : Pred) → Pair → Option (List Value) → List (List Value)
@@ -112,71 +206,120 @@ walked _ _ _ _ _ [] = []
 walked status snap records columns pred (entry ∷ rest) =
     entry_with columns pred entry (entry_row status snap records entry) (walked status snap records columns pred rest)
 
-abbrev pub if_enough : (limit most size : ℕ) → List (List Value) → Option (List (List Value))
-if_enough limit most size rows =
-    cond (leb limit (length rows) || leb size most) (some (take limit rows)) none
+abbrev pub walk : (at table : ℕ) (columns : List ℕ) (pred : Pred) → List Pair → Db → List (List Value)
+walk at table columns pred entries db =
+    walked db.status (snapshot_of at db) (table_at table db).records columns pred entries
 
-abbrev pub early : (at table : ℕ) → Keyed → Pred → (limit : ℕ) → Db → Option (List (List Value))
-early at table keyed pred limit db = if_enough limit (limit * 4 + 64) (length keyed.tree)
-    (walked db.status (snapshot_of at db) (table_at table db).records keyed.columns pred
-      (take (limit * 4 + 64) keyed.tree))
+abbrev pub same_key : (key : List ℕ) → List Pair → ℕ
+same_key _ [] = 0
+same_key key (entry ∷ rest) = cond (same_bytes entry.0 key) (suc (same_key key rest)) 0
 
-abbrev pub early_in : Option ℕ → (at table : ℕ) → Pred → (limit : ℕ) → Db → Option (List (List Value))
-early_in none _ _ _ _ _ = none
-early_in (some i) at table pred limit db = elim (get_elem? (table_at table db).indexes i) [
-  | none ↦ none
-  | some keyed ↦ early at table keyed pred limit db
+abbrev pub ties : List Pair → ℕ
+ties [] = 0
+ties (entry ∷ rest) = same_key entry.0 (entry ∷ rest)
+
+abbrev pub entries_of : (desc : Bool) (most : ℕ) → Bounds → Keyed → List Pair
+entries_of desc most its keyed =
+    let there = within its.0 (some its.1) keyed.tree in cond desc (ends most there) (take most there)
+
+abbrev pub skipped : (desc : Bool) (most : ℕ) → List Pair → ℕ
+skipped desc most entries = cond (desc && not (ltb (length entries) most)) (ties entries) 0
+
+abbrev pub page_of : (at table : ℕ) → Keyed → (pred : Pred) (column : ℕ) (desc : Bool) (limit most : ℕ) → Db
+    → Option (List (List Value)) × ℕ
+page_of at table keyed pred column desc limit most db =
+    let entries = entries_of desc most (bounds pred keyed.columns) keyed in
+    let from = skipped desc most entries in
+    let rows = walk at table keyed.columns pred (drop from entries) db in
+    ( cond (ltb (length entries) most || leb limit (length rows)) (some (take limit (sort (ahead column desc) rows))) none
+    , length entries + (length entries - from))
+
+abbrev pub page : (at table index : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit most : ℕ) → Db
+    → Option (List (List Value)) × ℕ
+page at table index pred column desc limit most db = elim (get_elem? (table_at table db).indexes index) [
+  | none ↦ (none, 0)
+  | some keyed ↦ page_of at table keyed pred column desc limit most db
 ]
 
-abbrev pub try_early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
-    → Option (List (List Value))
-try_early xid table pred column desc limit db = elim (reader xid table db) [
-  | none ↦ none
-  | some at ↦ cond (desc || ltb 4096 limit) none
-      (early_in (index_on column (table_at table db).indexes) at table pred limit db)
-]
+-- An answer, or else ids that all rows that meet the condition are among, or neither. And how much was read.
+abbrev pub Tried : Type 0
+Tried = Option (List (List Value)) × Option (List ℕ) × ℕ
 
-abbrev pub is_some : {A : Type 0} → Option A → Bool
-is_some none = false
-is_some (some _) = true
+-- One round: the ids if they are few, or else the page if it is enough, or else what comes after
+abbrev pub tried : Few × ℕ → Option (List (List Value)) × ℕ → (reads : ℕ) → (more : ℕ → Tried) → Tried
+tried (some it, read) _ reads _ = (none, some it.1, reads + read)
+tried (none, read) (some rows, paged) reads _ = (some rows, none, reads + read + paged)
+tried (none, read) (none, paged) reads more = more (reads + read + paged)
 
-abbrev pub stops_early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → Bool
-stops_early xid table pred column desc limit db = elim (choose table pred db) [
-  | some _ ↦ false
-  | none ↦ is_some (try_early xid table pred column desc limit db)
-]
+-- Each round reads four times as much. `fuel` is only there for the recursion to end.
+abbrev pub tries_from : (fuel at table index : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit most reads : ℕ)
+    → Db → Tried
+tries_from zero _ _ _ _ _ _ _ _ reads _ = (none, none, reads)
+tries_from (suc fuel) at table index pred column desc limit most reads db =
+    cond (ltb most (worth_trying (length (table_at table db).records)))
+      (tried (fewest pred most (table_at table db).indexes) (page at table index pred column desc limit most db) reads
+        λ reads. tries_from fuel at table index pred column desc limit (most * 4) reads db)
+      (none, none, reads)
+
+abbrev pub tries_in : Option ℕ → (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → Tried
+tries_in none _ _ _ _ _ _ _ = (none, none, 0)
+tries_in (some index) at table pred column desc limit db =
+    tries_from (worth_trying (length (table_at table db).records)) at table index pred column desc limit (limit + 8) 0 db
+
+abbrev pub tries : (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → Tried
+tries at table pred column desc limit db = cond (ltb 4096 limit) (none, none, 0)
+    (tries_in (index_for pred column (table_at table db).indexes) at table pred column desc limit db)
 
 -- ---- All of it
 
--- The rows that the code filters if it doesn't stop early
-abbrev pub candidates : (xid table : ℕ) → Pred → Db → Option Rows
-candidates xid table pred db = elim (choose table pred db) [
-  | some it ↦ index_scan xid table it.0 it.1 db
-  | none ↦ scan xid table db
-]
+abbrev pub sorted_rows : (column : ℕ) (desc : Bool) (limit reads : ℕ) → Rows × ℕ → Option (List (List Value)) × ℕ
+sorted_rows column desc limit reads it =
+    (some (take limit (sort (ahead column desc) (without_ids it.0))), reads + it.1)
 
-abbrev pub query_filtered : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
-    → Option (List (List Value))
-query_filtered xid table pred column desc limit db = elim (candidates xid table pred db) [
-  | none ↦ none
-  | some rows ↦ some (ordered pred column desc limit rows)
-]
+abbrev pub finished : Tried → (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value)) × ℕ
+finished (some rows, _, reads) _ _ _ _ _ _ _ = (some rows, reads)
+finished (none, some found, reads) at table pred column desc limit db =
+    sorted_rows column desc limit reads (rows_by at table pred (rising found) db, length (rising found))
+finished (none, none, reads) at table pred column desc limit db =
+    sorted_rows column desc limit reads (rows_met at table pred db)
 
-abbrev pub or_filtered : (early filtered : Option (List (List Value))) → Option (List (List Value))
-or_filtered none filtered = filtered
-or_filtered (some rows) _ = some rows
+abbrev pub run_at : (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value)) × ℕ
+run_at at table pred column desc limit db =
+    finished (tries at table pred column desc limit db) at table pred column desc limit db
 
+-- What the code gives, and how much it reads for it
 abbrev pub query_run : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
-    → Option (List (List Value))
-query_run xid table pred column desc limit db =
-    let filtered = query_filtered xid table pred column desc limit db in
-    elim (choose table pred db) [
-      | some _ ↦ filtered
-      | none ↦ or_filtered (try_early xid table pred column desc limit db) filtered
-    ]
+    → Option (List (List Value)) × ℕ
+query_run xid table pred column desc limit db = elim (reader xid table db) [
+  | none ↦ (none, 0)
+  | some at ↦ run_at at table pred column desc limit db
+]
+
+-- The entries that a query takes from indexes, and the rows that it looks at. Finding the place of each by
+-- halving isn't counted.
+abbrev pub reads : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → ℕ
+reads xid table pred column desc limit db = (query_run xid table pred column desc limit db).1
+
+abbrev pub matching_run : (xid table : ℕ) → Pred → Db → Option Rows
+matching_run xid table pred db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ some (rows_met at table pred db).0
+]
+
+-- ---- For EXPLAIN
+
+abbrev pub stops_early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db → Bool
+stops_early xid table pred column desc limit db = elim (reader xid table db) [
+  | none ↦ false
+  | some at ↦ is_some (tries at table pred column desc limit db).0
+]
 
 abbrev pub index_used : (table : ℕ) → Pred → Db → Option ℕ
-index_used table pred db = elim (choose table pred db) [
-  | some it ↦ cond (has_null it.1) none (some it.0)
-  | none ↦ none
-]
+index_used table pred db =
+    let from = table_at table db in
+    cond (leb (length db.tables) table) none (elim (fewest pred (worth (length from.records)) from.indexes).0 [
+      | none ↦ none
+      | some it ↦ some it.0
+    ])

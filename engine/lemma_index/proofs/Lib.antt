@@ -10,12 +10,13 @@ from Rattle.lemma_index.crate.needs use
     put_at-returns-clause-paged-goal
 from Rattle.lemma_index.specs.Lemmas.Changed use cut_done, put_done
 from Rattle.lemma_index.specs.Lemmas.Code use
-    bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, cut_empty, cut_keeps,
-    cut_small, each_push, empty_is, entry_by_id, entry_by_key, first_all, first_full, first_next, has_at_is,
-    has_at_none, has_is, in_page_high, in_page_low, in_pages_high, in_pages_low, insert_done, insert_longer,
-    insert_same, page_is, page_some, page_sorted, pages_bound, put_keeps, put_large, put_small, range_begins,
-    range_ends, range_goes_on, range_page, rank_bound, remove_done, remove_none, remove_shorter, split_is, sum_push,
-    walk_full, walk_next, walk_over, walk_past
+    bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, copy_ends, copy_full,
+    copy_next, copy_over, copy_past, copy_skip, cut_empty, cut_keeps, cut_small, each_push, empty_is, entry_by_id,
+    entry_by_key, first_begins, has_at_is, has_at_none, has_is, in_page_high, in_page_low, in_pages_high,
+    in_pages_low, insert_done, insert_longer, insert_same, last_begins, page_is, page_some, page_sorted,
+    pages_bound, put_keeps, put_large, put_small, range_begins, range_ends, range_goes_on, range_page, rank_bound,
+    remove_done, remove_none, remove_shorter, split_is, step_done, step_first, step_page, sum_push, walk_full,
+    walk_next, walk_over, walk_past
 from Rattle.lemma_index.specs.Lemmas.Paging use home_bound
 from native.List use length-map
 from std.Logic use inl, inr
@@ -27,7 +28,8 @@ pub ruleset default_tactic = (auto, length-map, home_bound,
     has_is, insert_same, insert_done, insert_longer, put_keeps, remove_none, remove_done, remove_shorter,
     cut_keeps, empty_is, walk_next, walk_past, walk_full, walk_over, range_begins, range_page,
     range_goes_on, range_ends, sum_push, each_push, contents_long,
-    first_full, first_all, first_next)
+    copy_next, copy_skip, copy_past, copy_full, copy_over, copy_ends, step_page, step_done, step_first,
+    first_begins, last_begins)
 
 pub put_at-returns-clause-contents {𝓁} : put_at-returns-clause-contents-goal {𝓁}
 put_at-returns-clause-contents known =

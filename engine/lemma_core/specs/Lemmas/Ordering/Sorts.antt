@@ -1,0 +1,59 @@
+-- What a sort does with a list that is sorted already, or sorted the other way.
+
+from Rattle.lemma_exec.specs use Each, Sorted, insert, sort
+from Rattle.lemma_exec.specs.Lemmas.Sorting use Order
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (before : A → A → Bool) where
+  in_front : (x : A) (l : List A) → Each (λ y. before y x ≡ false) l → insert before x l ≡ x ∷ l
+  in_front _ [] _ = refl
+  in_front x (y ∷ l) none_before = rw none_before.0 refl
+
+  pub sort_again : (l : List A) → Sorted before l → sort before l ≡ l
+  sort_again [] _ = refl
+  sort_again (x ∷ l) sorted = ap (insert before x) (sort_again l sorted.1) ∙ in_front x l sorted.0
+
+  each_insert : {P : A → Type 0} (x : A) (l : List A) → P x → Each P l → Each P (insert before x l)
+  each_insert x [] its _ = (its, tt)
+  each_insert x (y ∷ l) its all = by_bool (before y x)
+      (λ is. rw is (all.0, each_insert x l its all.1)) λ isnt. rw isnt (its, all)
+
+  pub each_sort : {P : A → Type 0} (l : List A) → Each P l → Each P (sort before l)
+  each_sort [] _ = tt
+  each_sort (x ∷ l) all = each_insert x (sort before l) all.0 (each_sort l all.1)
+
+  insert_past : (x : A) (front back : List A) → Each (λ y. before y x ≡ true) front
+      → insert before x (front ++ back) ≡ front ++ insert before x back
+  insert_past _ [] _ _ = refl
+  insert_past x (y ∷ front) back all = rw all.0 (ap (λ l. y ∷ l) (insert_past x front back all.1))
+
+  -- If each of the last ones comes before each of the first ones, they are sorted apart.
+  pub sort_split : (first last : List A) → Each (λ x. Each (λ y. before y x ≡ true) last) first
+      → sort before (first ++ last) ≡ sort before last ++ sort before first
+  sort_split [] last _ = sym (append-nil (sort before last))
+  sort_split (x ∷ first) last all =
+      ap (insert before x) (sort_split first last all.1)
+      ∙ insert_past x (sort before last) (sort before first) (each_sort last all.0)
+
+  mod _ (order : Order before) where
+    insert_swap : (x y : A) (l : List A) → before x y ≡ true
+        → insert before y (insert before x l) ≡ insert before x (insert before y l)
+    insert_swap x y [] less = grind (order.chain x y x, order.apart x)
+    insert_swap x y (z ∷ l) less =
+        grind (insert_swap x y l less, order.chain x y x, order.apart x, order.chain z x y, order.level x z y)
+
+    -- Elements that tie in one order tie in the other, so the sort before it changes nothing.
+    pub sort_turned : (other : A → A → Bool) → ((x y : A) → other x y ≡ true → before y x ≡ true)
+        → (l : List A) → sort before (sort other l) ≡ sort before l
+    sort_turned other turns [] = refl
+    sort_turned other turns (x ∷ l) =
+        inserted (sort other l) ∙ ap (insert before x) (sort_turned other turns l)
+      where
+        inserted : (l : List A) → sort before (insert other x l) ≡ insert before x (sort before l)
+        inserted [] = refl
+        inserted (y ∷ l) = by_bool (other y x)
+            (λ is. rw is (ap (insert before y) (inserted l) ∙ insert_swap x y (sort before l) (turns y x is)))
+            λ isnt. rw isnt refl

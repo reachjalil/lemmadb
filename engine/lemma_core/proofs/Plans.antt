@@ -1,0 +1,162 @@
+-- `plan.rt`: the goals that the default tactic leaves open
+from RattleGenerated.Prelude use ThisTarget
+mod Plans ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.core.specs.Traits.Cmp use Greater, nat_cmp
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_core.crate.proofs.Keeping use kept
+from Rattle.lemma_core.specs use Valued, fewest, index_for, table_at, worth_trying
+from Rattle.lemma_core.specs.Sound use Sound
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use sound_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
+from Rattle.lemma_core.specs.Lemmas.Loops.Once use In_order, once_end, once_rising
+from Rattle.lemma_core.specs.Lemmas.Loops.Plans use match_some, try_end, try_ids, try_in, try_next, try_page, try_start
+from Rattle.lemma_core.types use Table
+from native.Bool use ltb
+from native.List use length
+from std.Bool use false
+from std.List use Perm, ◌++◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub plan-joined-returns {𝓁} : needs.plan-joined-returns-goal {𝓁}
+plan-joined-returns known =
+    let front = known.args.front.now in
+    let back = known.args.back.now in
+    let first : known.borrow-extend_from_slice.new ≡ front =
+          equal_appends known.extend_from_slice.ensures.value ∙ ap (λ l. l ++ front) known.new-out.ensures.value in
+    equal_appends known.extend_from_slice-2.ensures.value ∙ ap (λ l. l ++ back) first
+
+at_most : (x y : ℕ) → nat_cmp x y ≢ Greater → x ≤ y
+at_most x y isnt = by_bool (ltb y x)
+    (λ is. let not_less : ltb x y ≡ false = grind only is in absurd (isnt (rw (not_less, is) refl)))
+    λ is. grind only is
+
+pub plan-rising-returns {𝓁} : needs.plan-rising-returns-goal {𝓁}
+plan-rising-returns known =
+    let given = known.args.ids in
+    let sorted = known.borrow-deref_mut.new in
+    let before : known.deref_mut.result.old ≡ given = grind only known.deref_mut.ensures.before in
+    let after : known.deref_mut.result.new ≡ sorted = grind only known.deref_mut.ensures.after in
+    let perm : Perm given sorted =
+          subst (λ l. Perm given l) after
+            (subst (λ l. Perm l known.deref_mut.result.new) before known.sort_unstable.ensures.permutes) in
+    let order : In_order sorted =
+          subst In_order after λ i j x y less here there.
+            at_most x y (known.sort_unstable.ensures.sorts i j x y less here there) in
+    once_end sorted known.loop-i.out known.loop-i.i (omega only (known.loop-i-test.is, known.len.ensures.value))
+      known.loop-i.invariant
+    ∙ once_rising sorted given perm order
+
+pub plan-matching-returns {𝓁} : needs.plan-matching-returns-goal {𝓁}
+plan-matching-returns known =
+    let args = known.args in
+    let db = args.db.now in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-_from.ensures.value)) in
+    let keeps = kept known.ranges-_from._from-invariant in
+    let good : Sound (table_at args.table db) = subst Sound (sym here) (sound_of keeps) in
+    let valued : Valued (table_at args.table db).records =
+          subst (λ (it : Table). Valued it.records) (sym here) keeps.valued in
+    match_some args.xid args.table args.pred.now db known.check_pred.ensures.value good valued
+      (sym known.in_ok-at.is ∙ known.reader-at.ensures.value) known.rows_met-rows.ensures.value
+
+pub plan-tries-more-init {𝓁} : needs.plan-tries-more-init-goal {𝓁}
+plan-tries-more-init known =
+    let args = known.args in
+    rw known.most.is
+      (try_start args.at args.table known.in-Some.field-0 args.pred.now args.column args.desc args.limit args.db.now)
+
+pub plan-tries-returns-in-Some {𝓁} : needs.plan-tries-returns-in-Some-goal {𝓁}
+plan-tries-returns-in-Some known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let index = known.in-Some.field-0 in
+    let most = known.more.most in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-from.ensures.value)) in
+    let enough : known.worth_trying-enough.result ≡ worth_trying (length (table_at args.table db).records) =
+          known.worth_trying-enough.ensures.value
+          ∙ ap worth_trying (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let chosen : some index ≡ index_for pred args.column (table_at args.table db).indexes =
+          sym known.in-Some.is ∙ known.index_for.ensures.value
+          ∙ ap (index_for pred args.column) (known.deref.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    let few : known.fewest-few.result ≡ fewest pred most (table_at args.table db).indexes =
+          known.fewest-few.ensures.value ∙ ap (fewest pred most) (known.deref-2.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    let found = known.in-Some-few.field-0 in
+    ap (λ n. (none, some found.1, n)) known.add_counts-reads.ensures.value
+    ∙ try_ids args.at args.table index pred args.column args.desc args.limit db most known.more.reads
+        (subst (λ n. most < n) enough known.more-test.is) known.more.invariant
+        ((λ j. (sym known.in-Some-few.is j, known.fewest-few.result.1)) ∙ few)
+    ∙ try_in args.at args.table pred args.column args.desc args.limit db known.if-limit-gt4096.is chosen
+
+pub plan-tries-returns-in-Some-2 {𝓁} : needs.plan-tries-returns-in-Some-2-goal {𝓁}
+plan-tries-returns-in-Some-2 known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let index = known.in-Some.field-0 in
+    let most = known.more.most in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-from.ensures.value)) in
+    let enough : known.worth_trying-enough.result ≡ worth_trying (length (table_at args.table db).records) =
+          known.worth_trying-enough.ensures.value
+          ∙ ap worth_trying (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let chosen : some index ≡ index_for pred args.column (table_at args.table db).indexes =
+          sym known.in-Some.is ∙ known.index_for.ensures.value
+          ∙ ap (index_for pred args.column) (known.deref.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    let few : known.fewest-few.result ≡ fewest pred most (table_at args.table db).indexes =
+          known.fewest-few.ensures.value ∙ ap (fewest pred most) (known.deref-2.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    let sum = known.add_counts-reads-2.ensures.value
+          ∙ ap (λ n. n + known.page-rows.result.1) known.add_counts-reads.ensures.value in
+    ap (λ n. (some known.in-Some-rows.field-0, none, n)) sum
+    ∙ try_page args.at args.table index pred args.column args.desc args.limit db most known.more.reads
+        (subst (λ n. most < n) enough known.more-test.is) known.more.invariant
+        ((λ j. (sym known.in-None-few.is j, known.fewest-few.result.1)) ∙ few)
+        ((λ j. (sym known.in-Some-rows.is j, known.page-rows.result.1)) ∙ known.page-rows.ensures.value)
+    ∙ try_in args.at args.table pred args.column args.desc args.limit db known.if-limit-gt4096.is chosen
+
+pub plan-tries-more-preserved {𝓁} : needs.plan-tries-more-preserved-goal {𝓁}
+plan-tries-more-preserved known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let most = known.more.most in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-from.ensures.value)) in
+    let enough : known.worth_trying-enough.result ≡ worth_trying (length (table_at args.table db).records) =
+          known.worth_trying-enough.ensures.value
+          ∙ ap worth_trying (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let few : known.fewest-few.result ≡ fewest pred most (table_at args.table db).indexes =
+          known.fewest-few.ensures.value ∙ ap (fewest pred most) (known.deref-2.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    let sum = known.add_counts-reads-2.ensures.value
+          ∙ ap (λ n. n + known.page-rows.result.1) known.add_counts-reads.ensures.value in
+    rw (known.most-2.is, sum)
+      (try_next args.at args.table known.in-Some.field-0 pred args.column args.desc args.limit db most known.more.reads
+        (subst (λ n. most < n) enough known.more-test.is) known.more.invariant
+        ((λ j. (sym known.in-None-few.is j, known.fewest-few.result.1)) ∙ few)
+        ((λ j. (sym known.in-None-rows.is j, known.page-rows.result.1)) ∙ known.page-rows.ensures.value))
+
+pub plan-tries-returns {𝓁} : needs.plan-tries-returns-goal {𝓁}
+plan-tries-returns known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let index = known.in-Some.field-0 in
+    let most = known.more.most in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-from.ensures.value)) in
+    let enough : known.worth_trying-enough.result ≡ worth_trying (length (table_at args.table db).records) =
+          known.worth_trying-enough.ensures.value
+          ∙ ap worth_trying (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let chosen : some index ≡ index_for pred args.column (table_at args.table db).indexes =
+          sym known.in-Some.is ∙ known.index_for.ensures.value
+          ∙ ap (index_for pred args.column) (known.deref.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here)) in
+    try_end args.at args.table index pred args.column args.desc args.limit db most known.more.reads
+      (subst (λ n. n ≤ most) enough known.more-test.is) known.more.invariant
+    ∙ try_in args.at args.table pred args.column args.desc args.limit db known.if-limit-gt4096.is chosen

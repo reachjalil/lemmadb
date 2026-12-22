@@ -1,0 +1,17 @@
+-- The invariant of `Table`, as the lemmas of `Ghosts` have it and as the goals do
+from RattleGenerated.Prelude use ThisTarget
+mod Keeping ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lemma_core.contracts {0} use Table-invariant-as-written
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps
+from Rattle.lemma_core.types use Table
+
+pub kept : {table : Table} → Table-invariant-as-written table → Keeps table
+kept its = record {
+  ascending = its.ascending; fresh = its.fresh; sorted = its.sorted; covered = its.covered; valued = its.valued
+}
+
+pub keeping : (table : Table) → Keeps table → Table-invariant-as-written table
+keeping _ its = record {
+  ascending = its.ascending; fresh = its.fresh; sorted = its.sorted; covered = its.covered; valued = its.valued
+}

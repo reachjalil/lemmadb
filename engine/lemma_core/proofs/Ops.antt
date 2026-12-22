@@ -1,0 +1,237 @@
+-- `heap.rt` and `ops.rt`
+from RattleGenerated.Prelude use ThisTarget
+mod Ops ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌, ℕ, ◌*◌, ◌+◌, ◌-◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.specs use first_words, word_bytes
+from Rattle.lemma_core.specs.Lemmas.Finding use row_here, row_missing, row_other
+from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use
+    Wrote, byte_end, encode_next, index_end, index_next, word_fits, word_next, wrote_gone, wrote_row, wrote_table
+from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use
+    ReadAt, columns_next, decode_stop, read_gone, read_gone_not, read_index, read_index_not, read_index_short,
+    read_other, read_put_not, read_row, read_row_short, read_short, read_size_not, read_table
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+from Rattle.lemma_row.specs use decode_row, encode_row
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from native.List use drop, drop-take, get_elem?, length, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Bool use true
+from std.Logic use inl, inr
+from std.Option use none, some
+from native.Bool use eqb
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- The bytes of a row, as the slice of them that the code takes
+row_part : (bytes : List ℕ) (at start word size : ℕ) → start ≡ at + 25 → size ≡ word
+    → drop start (take (start + size) bytes) ≡ take word (drop (at + 25) bytes)
+row_part bytes at start word size start_is size_is =
+    let long : start + size - start ≡ word = omega (start_is, size_is) in
+    drop-take start (start + size) bytes ∙ (λ j. take (long j) (drop (start_is j) bytes))
+
+pub heap-find-returns {𝓁} : needs.heap-find-returns-goal {𝓁}
+heap-find-returns known =
+    let id = known.args.id in
+    let records = known.args.records.now in
+    let at_is = known.position-at.ensures.value in
+    elim known.after-if-at-len.branch [
+      | inl way ↦
+          let there = subst (λ at. get_elem? records at ≡ some way.element-records.value) at_is way.element-records.is in
+          way.value-is ∙ ap some at_is ∙ sym (row_here id records way.element-records.value there way.if-id-id.is)
+      | inr way ↦ way.value-is ∙ sym (elim way.not-then-at-len.branch [
+          | inl past ↦ row_missing id records known.requires
+              (omega only (past.if-at-len.is, known.len.ensures.value, at_is))
+          | inr other ↦
+              let there = subst (λ at. get_elem? records at ≡ some other.element-records.value) at_is other.element-records.is in
+              row_other id records other.element-records.value known.requires there other.if-id-id.is
+        ])
+    ]
+
+-- ---- Words
+
+pub ops-word_at-overflow_mul-word {𝓁} : needs.ops-word_at-overflow_mul-word-goal {𝓁}
+ops-word_at-overflow_mul-word known =
+    let (_, so_far) = known.loop-k.invariant in
+    omega only (word_fits known.args.bytes.now known.args.at known.loop-k.k known.loop-k.word 0 so_far known.loop-k-test.is omega)
+
+pub ops-word_at-overflow_add-word {𝓁} : needs.ops-word_at-overflow_add-word-goal {𝓁}
+ops-word_at-overflow_add-word known =
+    let (_, so_far) = known.loop-k.invariant in
+    word_fits known.args.bytes.now known.args.at known.loop-k.k known.loop-k.word known.element-bytes.value so_far
+      known.loop-k-test.is known.ranges-bytes.value
+
+pub ops-word_at-loop-k-preserved {𝓁} : needs.ops-word_at-loop-k-preserved-goal {𝓁}
+ops-word_at-loop-k-preserved known =
+    let bytes = known.args.bytes.now in
+    let at = known.args.at in
+    let (room, so_far) = known.loop-k.invariant in
+    let read = subst (λ k. get_elem? bytes (at + k) ≡ some known.element-bytes.value) known.k.is known.element-bytes.is in
+    ( room
+    , rw (known.k.is, known.word.is)
+        (word_next bytes at known.loop-k.k known.loop-k.word so_far known.loop-k-test.is known.ranges-bytes.value read))
+
+pub ops-put_word-returns {𝓁} : needs.ops-put_word-returns-goal {𝓁}
+ops-put_word-returns known =
+    known.end-out ∙ byte_end (known.args.out.old ++ word_bytes known.args.word) known.loop-k.out known.loop-k.k
+      known.loop-k.left known.loop-k-test.is known.loop-k.invariant
+
+-- ---- What `put_op` writes
+
+pub ops-put_op-returns {𝓁} : needs.ops-put_op-returns-goal {𝓁}
+ops-put_op-returns known =
+    let old = known.args.out.old in
+    let new = known.args.out.new in
+    elim known.match-op.branch [
+      | inl way ↦
+          let columns = way.in-AddTable.field-0 in
+          let is : new ≡ (old ++ [ 1 ]) ++ word_bytes columns =
+                grind only (way.put_word.ensures.value, way.push.ensures.value) in
+          subst (λ op. Wrote old new true op) (sym way.in-AddTable.is)
+            (subst (λ new. Wrote old new true (AddTable columns)) (sym is) (wrote_table old columns))
+      | inr (inl way) ↦
+          let table = way.in-AddIndex.field-0 in
+          let unique = way.in-AddIndex.field-1 in
+          let columns = way.in-AddIndex.field-2 in
+          subst (λ op. Wrote old new true op) (sym way.in-AddIndex.is)
+            (subst (λ new. Wrote old new true (AddIndex table unique columns)) (sym way.end-out)
+              (index_end old table unique columns way.loop-i.i way.loop-i.out
+                (omega only (way.loop-i-test.is, way.len-in-AddIndex.ensures.value)) way.loop-i.invariant))
+      | inr (inr (inl way)) ↦
+          let bytes = way.in-Some.field-0 in
+          let table = way.in-Put.field-0 in
+          let id = way.in-Put.field-1 in
+          let row = way.in-Put.field-2 in
+          let encoded : some bytes ≡ encode_row row =
+                grind only (way.in-Some.is, way.encode_row-bytes.ensures.value, way.deref-in-Put.ensures.value) in
+          let size : way.borrow-put_word-in-Put-3.new
+              ≡ (((old ++ [ 3 ]) ++ word_bytes table) ++ word_bytes id) ++ word_bytes (length bytes) =
+                grind only (way.put_word-in-Put-3.ensures.value, way.put_word-in-Put-2.ensures.value,
+                  way.put_word-in-Put.ensures.value, way.push-in-Put.ensures.value, way.len-in-Put.ensures.value) in
+          let (clones, same, more) = way.extend_from_slice.ensures.value in
+          let all : new ≡ way.borrow-put_word-in-Put-3.new ++ bytes =
+                grind only (more, equal_clones way.deref-in-Put-2.result.now clones same, way.deref-in-Put-2.ensures.value) in
+          let is : new ≡ ((((old ++ [ 3 ]) ++ word_bytes table) ++ word_bytes id) ++ word_bytes (length bytes)) ++ bytes =
+                all ∙ ap (λ l. l ++ bytes) size in
+          subst (λ op. Wrote old new true op) (sym way.in-Put.is)
+            (subst (λ new. Wrote old new true (Put table id row)) (sym is) (wrote_row old table id row bytes encoded))
+      | inr (inr (inr way)) ↦
+          let table = way.in-Gone.field-0 in
+          let id = way.in-Gone.field-1 in
+          let is : new ≡ ((old ++ [ 4 ]) ++ word_bytes table) ++ word_bytes id =
+                grind only (way.put_word-in-Gone-2.ensures.value, way.put_word-in-Gone.ensures.value,
+                  way.push-in-Gone.ensures.value) in
+          subst (λ op. Wrote old new true op) (sym way.in-Gone.is)
+            (subst (λ new. Wrote old new true (Gone table id)) (sym is) (wrote_gone old table id))
+    ]
+
+-- ---- What `op_at` reads
+
+pub ops-op_at-returns-in_err-first {𝓁} : needs.ops-op_at-returns-in_err-first-goal {𝓁}
+ops-op_at-returns-in_err-first known =
+    let bytes = known.args.bytes.now in
+    let at = known.args.at in
+    let (_, tagged) = has_some bytes at (omega only (known.if-at-len.is, known.len.ensures.value)) in
+    read_short bytes at tagged (sym known.in_err-first.is ∙ known.word_at-first.ensures.value)
+
+pub ops-op_at-returns-then-bytes-gt1 {𝓁} : needs.ops-op_at-returns-then-bytes-gt1-goal {𝓁}
+ops-op_at-returns-then-bytes-gt1 known =
+    let bytes = known.args.bytes.now in
+    let at = known.args.at in
+    let first = sym known.in_ok-first.is ∙ known.word_at-first.ensures.value in
+    elim known.after-if-len-lt18-in_2.branch [
+      | inl way ↦ read_index_short bytes at known.element-bytes.is first known.in_2.is
+          (omega only (way.if-len-lt18.is, known.len-in_2.ensures.value))
+      | inr way ↦ read_index_not bytes at known.element-bytes.is first known.in_2.is way.element-bytes-2.is way.if-bytes-gt1.is
+    ]
+
+pub ops-op_at-returns-in_err-columns {𝓁} : needs.ops-op_at-returns-in_err-columns-goal {𝓁}
+ops-op_at-returns-in_err-columns known =
+    let first = sym known.in_ok-first.is ∙ known.word_at-first.ensures.value in
+    let count = sym known.in_ok-word_at.is ∙ known.word_at.ensures.value in
+    let columns = sym known.in_err-columns.is ∙ known.columns_at-columns.ensures.value
+          ∙ ap (λ n. first_words n (drop (known.args.at + 18) known.args.bytes.now)) known.count.is in
+    read_index known.args.bytes.now known.args.at known.element-bytes.is first known.in_2.is known.element-bytes-2.is none
+      known.if-bytes-gt1.is count columns
+
+pub ops-op_at-returns-in_err-id {𝓁} : needs.ops-op_at-returns-in_err-id-goal {𝓁}
+ops-op_at-returns-in_err-id known =
+    read_put_not known.args.bytes.now known.args.at known.element-bytes.is
+      (sym known.in_ok-first.is ∙ known.word_at-first.ensures.value) known.in_3.is
+      (sym known.in_err-id.is ∙ known.word_at-id.ensures.value)
+
+pub ops-op_at-returns-in_err-word_at-2 {𝓁} : needs.ops-op_at-returns-in_err-word_at-2-goal {𝓁}
+ops-op_at-returns-in_err-word_at-2 known =
+    read_size_not known.args.bytes.now known.args.at known.element-bytes.is
+      (sym known.in_ok-first.is ∙ known.word_at-first.ensures.value) known.in_3.is
+      (sym known.in_ok-id.is ∙ known.word_at-id.ensures.value)
+      (sym known.in_err-word_at-2.is ∙ known.word_at-in_3.ensures.value)
+
+pub ops-op_at-returns-then-len-size {𝓁} : needs.ops-op_at-returns-then-len-size-goal {𝓁}
+ops-op_at-returns-then-len-size known =
+    read_row_short known.args.bytes.now known.args.at known.element-bytes.is
+      (sym known.in_ok-first.is ∙ known.word_at-first.ensures.value) known.in_3.is
+      (sym known.in_ok-id.is ∙ known.word_at-id.ensures.value)
+      (sym known.in_ok-word_at-2.is ∙ known.word_at-in_3.ensures.value)
+      (omega only (known.if-len-size.is, known.len-in_3.ensures.value, known.start.is, known.size.is))
+
+pub ops-op_at-returns-in_err-row {𝓁} : needs.ops-op_at-returns-in_err-row-goal {𝓁}
+ops-op_at-returns-in_err-row known =
+    let bytes = known.args.bytes.now in
+    let at = known.args.at in
+    let first = sym known.in_ok-first.is ∙ known.word_at-first.ensures.value in
+    let id = sym known.in_ok-id.is ∙ known.word_at-id.ensures.value in
+    let size = sym known.in_ok-word_at-2.is ∙ known.word_at-in_3.ensures.value in
+    let fits : known.in_ok-word_at-2.field-0 ≤ length bytes - (at + 25) =
+          omega only (known.if-len-size.is, known.len-in_3.ensures.value, known.start.is, known.size.is) in
+    let part = row_part bytes at _ _ _ known.start.is known.size.is in
+    read_row bytes at known.element-bytes.is first known.in_3.is id size none fits
+      (sym known.in_err-row.is ∙ known.decode_row-row.ensures.value ∙ ap decode_row (known.index.ensures.value ∙ part))
+
+pub ops-op_at-returns-in_err-id-2 {𝓁} : needs.ops-op_at-returns-in_err-id-2-goal {𝓁}
+ops-op_at-returns-in_err-id-2 known =
+    read_gone_not known.args.bytes.now known.args.at known.element-bytes.is
+      (sym known.in_ok-first.is ∙ known.word_at-first.ensures.value) known.in_4.is
+      (sym known.in_err-id-2.is ∙ known.word_at-id-in_4.ensures.value)
+
+pub ops-op_at-returns {𝓁} : needs.ops-op_at-returns-goal {𝓁}
+ops-op_at-returns known =
+    let bytes = known.args.bytes.now in
+    let at = known.args.at in
+    let tagged = known.element-bytes.is in
+    let first = sym known.in_ok-first.is ∙ known.word_at-first.ensures.value in
+    elim known.match-bytes.branch [
+      | inl way ↦ subst (ReadAt bytes at) (sym way.value-is) (read_table bytes at tagged first way.in_1.is)
+      | inr (inl way) ↦
+          let count = sym way.in_ok-word_at.is ∙ way.word_at.ensures.value in
+          let columns = sym way.in_ok-columns.is ∙ way.columns_at-columns.ensures.value
+                ∙ ap (λ n. first_words n (drop (at + 18) bytes)) way.count.is in
+          let index = AddIndex known.in_ok-first.field-0 (eqb way.element-bytes-2.value 1) way.in_ok-columns.field-0 in
+          let read = read_index bytes at tagged first way.in_2.is way.element-bytes-2.is
+                (some way.in_ok-columns.field-0) way.if-bytes-gt1.is count columns in
+          subst (ReadAt bytes at) (sym (way.value-is ∙ ap (λ n. some (index, at + 18 + 8 * n)) way.count.is)) read
+      | inr (inr (inl way)) ↦
+          let id = sym way.in_ok-id.is ∙ way.word_at-id.ensures.value in
+          let size = sym way.in_ok-word_at-2.is ∙ way.word_at-in_3.ensures.value in
+          let fits : way.in_ok-word_at-2.field-0 ≤ length bytes - (at + 25) =
+                omega only (way.if-len-size.is, way.len-in_3.ensures.value, way.start.is, way.size.is) in
+          let part = row_part bytes at _ _ _ way.start.is way.size.is in
+          let row = sym way.in_ok-row.is ∙ way.decode_row-row.ensures.value ∙ ap decode_row (way.index.ensures.value ∙ part) in
+          let put = Put known.in_ok-first.field-0 way.in_ok-id.field-0 way.in_ok-row.field-0 in
+          let read = read_row bytes at tagged first way.in_3.is id size (some way.in_ok-row.field-0) fits row in
+          subst (ReadAt bytes at) (sym (way.value-is ∙ (λ j. some (put, way.start.is j + way.size.is j)))) read
+      | inr (inr (inr (inl way))) ↦
+          subst (ReadAt bytes at) (sym way.value-is)
+            (read_gone bytes at tagged first way.in_4.is (sym way.in_ok-id-2.is ∙ way.word_at-id-in_4.ensures.value))
+      | inr (inr (inr (inr way))) ↦
+          subst (ReadAt bytes at) (sym way.value-is)
+            (read_other bytes at tagged first (grind only way.in_default.is) (grind only way.in_default.is)
+              (grind only way.in_default.is) (grind only way.in_default.is))
+    ]
+
+pub ops-decode_ops-returns-in-None {𝓁} : needs.ops-decode_ops-returns-in-None-goal {𝓁}
+ops-decode_ops-returns-in-None known =
+    decode_stop known.args.bytes.now known.read.ops known.read.at
+      (omega only (known.read-test.is, known.len.ensures.value)) known.read.invariant
+      (subst (ReadAt known.args.bytes.now known.read.at) known.in-None.is known.op_at.ensures.value)

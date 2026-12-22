@@ -1,0 +1,317 @@
+-- A row that meets a condition has its key between the bounds that the condition gives for an index.
+-- `bounds_hold` is the claim.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.lemma_exec.specs use and3, compared, truth
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
+from Rattle.lemma_index.specs use cmp_bytes as tree_bytes, cmp_nat as tree_nat, first as tree_first, inside
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_key.specs use part, parts
+from Rattle.lemma_key.specs.Lemmas.Bytes use apart, tails
+from Rattle.lemma_key.specs.Lemmas.Order use key_no_prefix, key_order
+from Rattle.lemma_row.specs use AreValues, IsValue, cmp_bytes, cmp_nat, compare, first
+from Rattle.lemma_row.specs.Lemmas.Order use compare_equal, compare_total
+from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
+from Rattle.lemma_core.specs.Plan use
+    AreConstants, Bounds, bounds, ceiling, first_some, fixed, floor, nulls
+from Rattle.lemma_core.specs.Table use column, is_null, key_bytes, key_of, project
+from native.Bool use eqb
+from native.List use length, length-map
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The bytes of a key, one value after another
+
+abbrev pub joined : List Value → List ℕ
+joined [] = []
+joined (value ∷ rest) = part value ++ joined rest
+
+pub key_joined : (key : List Value) → key_bytes key ≡ joined key
+key_joined key =
+    let full : eqb (length key) (length (map (λ (_ : Value). false) key)) ≡ true =
+      grind only (length-map key λ (_ : Value). false) in
+    rw full (go key)
+  where
+    go : (key : List Value) → parts key (map (λ _. false) key) ≡ joined key
+    go [] = refl
+    go (value ∷ rest) = ap (λ l. part value ++ l) (go rest)
+
+pub same_front : (front x y : List ℕ) → cmp_bytes (front ++ x) (front ++ y) ≡ cmp_bytes x y
+same_front [] _ _ = refl
+same_front (byte ∷ front) x y =
+    let level : cmp_nat byte byte ≡ 1 = grind in rw level (same_front front x y)
+
+pub bytes_agree : (s t : List ℕ) → tree_bytes s t ≡ cmp_bytes s t
+bytes_agree [] [] = refl
+bytes_agree [] (_ ∷ _) = refl
+bytes_agree (_ ∷ _) [] = refl
+bytes_agree (a ∷ s) (b ∷ t) = ap (tree_first (tree_nat a b)) (bytes_agree s t)
+
+-- No value's bytes begin with another's, and they compare as the values do.
+mod _ (v w : Value) (ok : IsValue v) (good : IsValue w) where
+  alone : (v : Value) → part v ++ [] ≡ part v
+  alone v = append-nil (part v)
+
+  apart_unless : (s t : List ℕ) → ((more : List ℕ) → s ++ more ≡ t → more ≡ [])
+      → ((more : List ℕ) → t ++ more ≡ s → more ≡ []) → apart s t ≡ true
+  apart_unless [] [] _ _ = refl
+  apart_unless [] (b ∷ t) shorter _ = absurd (cc only (shorter (b ∷ t) refl))
+  apart_unless (a ∷ s) [] _ longer = absurd (cc only (longer (a ∷ s) refl))
+  apart_unless (a ∷ s) (b ∷ t) shorter longer = by_bool (eqb a b)
+      (λ is.
+        let same : a ≡ b = grind only is in
+        rw is (apart_unless s t (λ more is. shorter more λ i. same i ∷ is i)
+          λ more is. longer more λ i. sym same i ∷ is i))
+      λ isnt. rw isnt refl
+
+  values_apart : apart (part v) (part w) ≡ true
+  values_apart = apart_unless (part v) (part w)
+      (λ more is. key_no_prefix [ false ] [ v ] [ w ] (part v ++ []) (part w ++ []) more (ok, tt) (good, tt) refl refl
+        (ap (◌++ more) (alone v) ∙ is ∙ sym (alone w)))
+      λ more is. key_no_prefix [ false ] [ w ] [ v ] (part w ++ []) (part v ++ []) more (good, tt) (ok, tt) refl refl
+        (ap (◌++ more) (alone w) ∙ is ∙ sym (alone v))
+
+  first_end : (c : ℕ) → c < 3 → first c 1 ≡ c
+  first_end zero _ = refl
+  first_end (suc zero) _ = refl
+  first_end (suc (suc zero)) _ = refl
+  first_end (suc (suc (suc _))) small = absurd omega
+
+  values_order : cmp_bytes (part v) (part w) ≡ compare v w
+  values_order =
+      (λ i. cmp_bytes (sym (alone v) i) (sym (alone w) i))
+      ∙ key_order [ false ] [ v ] [ w ] (part v ++ []) (part w ++ []) (ok, tt) (good, tt) refl refl
+      ∙ first_end (compare v w) (compare_total v w)
+
+  pub value_first : (x y : List ℕ)
+      → cmp_bytes (part v ++ x) (part w ++ y) ≡ first (compare v w) (cmp_bytes x y)
+  value_first x y = tails (part v) (part w) x y values_apart ∙ ap (λ c. first c (cmp_bytes x y)) values_order
+
+-- ---- NULL is after every other value, and a row of more NULLs is after every key
+
+nulls_after : (key : List Value) (n : ℕ) → length key < n → cmp_bytes (joined key) (nulls n) ≡ 0
+nulls_after _ zero few = absurd omega
+nulls_after [] (suc _) _ = refl
+nulls_after (Null ∷ rest) (suc n) few = nulls_after rest n omega
+nulls_after (Flag _ ∷ _) (suc _) _ = refl
+nulls_after (Int _ ∷ _) (suc _) _ = refl
+nulls_after (Text _ ∷ _) (suc _) _ = refl
+
+before_null : (v : Value) (x y : List ℕ) → is_null v ≡ false → cmp_bytes (part v ++ x) (255 ∷ y) ≡ 0
+before_null Null _ _ is = absurd cc
+before_null (Flag _) _ _ _ = refl
+before_null (Int _) _ _ _ = refl
+before_null (Text _) _ _ _ = refl
+
+none_less : (s : List ℕ) → cmp_bytes s [] ≢ 0
+none_less [] is = absurd omega
+none_less (_ ∷ _) is = absurd omega
+
+null_is : (v : Value) → is_null v ≡ true → v ≡ Null
+null_is Null _ = refl
+null_is (Flag _) is = absurd cc
+null_is (Int _) is = absurd cc
+null_is (Text _) is = absurd cc
+
+-- ---- What a comparison says, if it is true
+
+both_true : (a b : ℕ) → and3 a b ≡ 1 → (a ≡ 1) × (b ≡ 1)
+both_true a b is = (grind, grind)
+
+no_nulls : (op : ℕ) (a b : Value) → compared op a b ≡ 1 → (is_null a ≡ false) × (is_null b ≡ false)
+no_nulls op a b is = (grind, grind)
+
+equal_true : (a b : Value) → compared 0 a b ≡ 1 → a ≡ b
+equal_true a b is = (compare_equal a b).0 grind
+
+less_true : (a b : Value) → compared 2 a b ≡ 1 → compare a b ≡ 0
+less_true a b is = grind
+
+most_true : (a b : Value) → compared 3 a b ≡ 1 → compare a b ≢ 2
+most_true a b is = grind
+
+greater_true : (a b : Value) → compared 4 a b ≡ 1 → compare a b ≡ 2
+greater_true a b is = grind
+
+least_true : (a b : Value) → compared 5 a b ≡ 1 → compare a b ≢ 0
+least_true a b is = grind
+
+mod _ (row : List Value) (at : ℕ) (ok : IsValue (column row at)) where
+  abbrev Its : (rest : List ℕ) → List ℕ
+  Its rest = part (column row at) ++ rest
+
+  -- The leading columns
+  pub fixed_holds : (pred : Pred) (bytes : List ℕ) → fixed pred at ≡ some bytes → truth pred row ≡ 1
+      → bytes ≡ part (column row at) ++ []
+  fixed_holds (IsNull here) bytes is meets = by_bool (eqb here at)
+      (λ same.
+        let there : here ≡ at = grind only same in
+        let null : is_null (column row at) ≡ true =
+          subst (λ i. is_null (column row i) ≡ true) there (grind) in
+        sym (cc only (rw same at is)) ∙ ap (λ v. part v ++ []) (sym (null_is (column row at) null)))
+      λ other. absurd (cc only (rw other at is))
+  fixed_holds (Compare here op value) bytes is meets = by_bool (eqb here at)
+      (λ same. by_bool (eqb op 0)
+        (λ equals.
+          let there : here ≡ at = grind only same in
+          let is_equal : op ≡ 0 = grind only equals in
+          let its : compared 0 (column row at) value ≡ 1 =
+            subst (λ i. compared 0 (column row i) value ≡ 1) there (rw is_equal at meets) in
+          let fits : is_null value ≡ false = (no_nulls 0 (column row at) value its).1 in
+          sym (cc only (rw (same, equals, fits) at is))
+          ∙ ap (λ v. part v ++ []) (sym (equal_true (column row at) value its)))
+        λ isnt. absurd (cc only (rw (same, isnt) at is)))
+      λ other. absurd (cc only (rw other at is))
+  fixed_holds (And left right) bytes is meets =
+      let sides = both_true (truth left row) (truth right row) meets in
+      either (fixed left at) (λ mine here. fixed_holds left mine here sides.0)
+        (λ is. fixed_holds right bytes is sides.1) is
+    where
+      either : (it : Option (List ℕ))
+          → ((mine : List ℕ) → it ≡ some mine → mine ≡ part (column row at) ++ [])
+          → (fixed right at ≡ some bytes → bytes ≡ part (column row at) ++ [])
+          → first_some it (fixed right at) ≡ some bytes → bytes ≡ part (column row at) ++ []
+      either none _ other is = other is
+      either (some mine) here _ is = let same : mine ≡ bytes = cc only is in sym same ∙ here mine refl
+  fixed_holds (Or _ _) _ is _ = absurd cc
+  fixed_holds (Not _) _ is _ = absurd cc
+
+  pub floor_holds : (pred : Pred) (after : ℕ) (rest : List ℕ) → AreConstants pred → truth pred row ≡ 1
+      → cmp_bytes (Its rest) (floor pred at after) ≢ 0
+  floor_holds (IsNull _) _ rest _ _ = none_less (Its rest)
+  floor_holds (Or _ _) _ rest _ _ = none_less (Its rest)
+  floor_holds (Not _) _ rest _ _ = none_less (Its rest)
+  floor_holds (And left right) after rest good meets =
+      let sides = both_true (truth left row) (truth right row) meets in
+      by_bool (eqb (cmp_bytes (floor left at after) (floor right at after)) 0)
+        (λ is. rw (bytes_agree (floor left at after) (floor right at after), is)
+          (floor_holds right after rest good.1 sides.1))
+        λ isnt. rw (bytes_agree (floor left at after) (floor right at after), isnt)
+          (floor_holds left after rest good.0 sides.0)
+  floor_holds (Compare here op value) after rest good meets = by_bool (eqb here at)
+      (λ same.
+        let there : here ≡ at = grind only same in
+        let its : compared op (column row at) value ≡ 1 =
+          subst (λ i. compared op (column row i) value ≡ 1) there meets in
+        by_bool (eqb op 4)
+          (λ is.
+            let op_is : op ≡ 4 = grind only is in
+            let more = greater_true (column row at) value (rw op_is at its) in
+            rw (same, is) (rw (append_assoc (part value) [] (nulls (after + 1)),
+                value_first (column row at) value ok good rest (nulls (after + 1)), more)
+              λ is. absurd omega))
+          λ isnt. by_bool (eqb op 5)
+            (λ is.
+              let op_is : op ≡ 5 = grind only is in
+              let least = least_true (column row at) value (rw op_is at its) in
+              rw (same, isnt, is) (rw (value_first (column row at) value ok good rest [])
+                (go (compare (column row at) value) least)))
+            λ nor. rw (same, isnt, nor) (none_less (Its rest)))
+      λ other. rw other (none_less (Its rest))
+    where
+      go : (c : ℕ) → c ≢ 0 → first c (cmp_bytes rest []) ≢ 0
+      go zero least = absurd (least refl)
+      go (suc zero) _ = none_less rest
+      go (suc (suc _)) _ = λ is. absurd omega
+
+  mod _ (after : List Value) where
+    open_end : cmp_bytes (Its (joined after)) (nulls (length after + 2)) ≡ 0
+    open_end = nulls_after (column row at ∷ after) (length after + 2) omega
+
+    pub ceiling_holds : (pred : Pred) → AreConstants pred → truth pred row ≡ 1
+        → cmp_bytes (Its (joined after)) (ceiling pred at (length after)) ≡ 0
+    ceiling_holds (IsNull _) _ _ = open_end
+    ceiling_holds (Or _ _) _ _ = open_end
+    ceiling_holds (Not (IsNull here)) _ meets = by_bool (eqb here at)
+        (λ same.
+          let there : here ≡ at = grind only same in
+          let full : is_null (column row at) ≡ false = subst (λ i. is_null (column row i) ≡ false) there grind in
+          rw same (before_null (column row at) (joined after) [] full))
+        λ other. rw other open_end
+    ceiling_holds (Not (Compare _ _ _)) _ _ = open_end
+    ceiling_holds (Not (And _ _)) _ _ = open_end
+    ceiling_holds (Not (Or _ _)) _ _ = open_end
+    ceiling_holds (Not (Not _)) _ _ = open_end
+    ceiling_holds (And left right) good meets =
+        let sides = both_true (truth left row) (truth right row) meets in
+        by_bool (eqb (cmp_bytes (ceiling right at (length after)) (ceiling left at (length after))) 0)
+          (λ is. rw (bytes_agree (ceiling right at (length after)) (ceiling left at (length after)), is)
+            (ceiling_holds right good.1 sides.1))
+          λ isnt. rw (bytes_agree (ceiling right at (length after)) (ceiling left at (length after)), isnt)
+            (ceiling_holds left good.0 sides.0)
+    ceiling_holds (Compare here op value) good meets = by_bool (eqb here at)
+        (λ same.
+          let there : here ≡ at = grind only same in
+          let its : compared op (column row at) value ≡ 1 =
+            subst (λ i. compared op (column row i) value ≡ 1) there meets in
+          let full = no_nulls op (column row at) value its in
+          by_bool (eqb op 2)
+            (λ is.
+              let op_is : op ≡ 2 = grind only is in
+              let less = less_true (column row at) value (rw op_is at its) in
+              rw (same, full.1, is)
+                (value_first (column row at) value ok good (joined after) [] ∙ rw less refl))
+            λ isnt. by_bool (eqb op 3)
+              (λ is.
+                let op_is : op ≡ 3 = grind only is in
+                let most = most_true (column row at) value (rw op_is at its) in
+                rw (same, full.1, isnt, is) (rw (append_assoc (part value) [] (nulls (length after + 1)))
+                  (value_first (column row at) value ok good (joined after) (nulls (length after + 1))
+                    ∙ rw (nulls_after after (length after + 1) omega)
+                        (go (compare (column row at) value) (compare_total (column row at) value) most))))
+              λ nor. rw (same, full.1, isnt, nor) (before_null (column row at) (joined after) [] full.0))
+        λ other. rw other open_end
+      where
+        go : (c : ℕ) → c < 3 → c ≢ 2 → first c 0 ≡ 0
+        go zero _ _ = refl
+        go (suc zero) _ _ = refl
+        go (suc (suc zero)) _ most = absurd (most refl)
+        go (suc (suc (suc _))) small _ = absurd omega
+
+-- ---- All columns of an index
+
+pub cell_value : (row : List Value) (at : ℕ) → AreValues row → IsValue (column row at)
+cell_value [] _ _ = tt
+cell_value (_ ∷ _) zero ok = ok.0
+cell_value (_ ∷ row) (suc at) ok = cell_value row at ok.1
+
+mod _ (pred : Pred) (row : List Value) (ok : AreValues row) (good : AreConstants pred) (meets : truth pred row ≡ 1) where
+  abbrev Between : List ℕ → Bounds → Type 0
+  Between key its = (cmp_bytes key its.0 ≢ 0) × (cmp_bytes key its.1 ≡ 0)
+
+  between : (columns : List ℕ) → Between (joined (project row columns)) (bounds pred columns)
+  between [] = (λ is. absurd omega, refl)
+  between (at ∷ columns) = go (fixed pred at) refl (between columns)
+    where
+      rest : List Value
+      rest = project row columns
+
+      Goal : Option (List ℕ) → Type 0
+      Goal it = Between (part (column row at) ++ joined rest) (elim it [
+        | some bytes ↦ (bytes ++ (bounds pred columns).0, bytes ++ (bounds pred columns).1)
+        | none ↦ (floor pred at (length columns), ceiling pred at (length columns))
+      ])
+
+      go : (it : Option (List ℕ)) → fixed pred at ≡ it → Between (joined rest) (bounds pred columns) → Goal it
+      go none _ _ =
+          ( floor_holds row at (cell_value row at ok) pred (length columns) (joined rest) good meets
+          , subst (λ n. cmp_bytes (part (column row at) ++ joined rest) (ceiling pred at n) ≡ 0)
+              (length-map columns (column row))
+              (ceiling_holds row at (cell_value row at ok) rest pred good meets))
+      go (some bytes) is others =
+          let its : bytes ≡ part (column row at) =
+            fixed_holds row at (cell_value row at ok) pred bytes is meets ∙ append-nil (part (column row at)) in
+          rw its
+            ( rw (same_front (part (column row at)) (joined rest) (bounds pred columns).0) others.0
+            , same_front (part (column row at)) (joined rest) (bounds pred columns).1 ∙ others.1)
+
+  pub bounds_hold : (columns : List ℕ)
+      → inside (bounds pred columns).0 (some (bounds pred columns).1) (key_of columns row) ≡ true
+  bounds_hold columns =
+      let its = between columns in
+      let same = λ (bytes : List ℕ). bytes_agree (key_of columns row) bytes
+            ∙ ap (λ k. cmp_bytes k bytes) (key_joined (project row columns)) in
+      grind only (same (bounds pred columns).0, same (bounds pred columns).1, its.0, its.1)

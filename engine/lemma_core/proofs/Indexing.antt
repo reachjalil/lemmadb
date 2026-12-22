@@ -1,0 +1,195 @@
+-- `lib.rt`: `create_index`
+from RattleGenerated.Prelude use ThisTarget
+mod Indexing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_core.specs use
+    BUILDING, all_under, append, create_index, fill, fill_unique, ops_bytes, table_at, with_index, with_locks, with_tables
+from Rattle.lemma_core.specs.Lemmas.Loops use under_end
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use first_sorted, keeps_index
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use append_keeps, index_built, index_refused, tree_plain, tree_unique
+from Rattle.lemma_core.types use AddIndex, BadInput, Db, Done, Table, ops-Op as Op
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub impl-Db-create_index-returns-then-not-append {𝓁} : needs.impl-Db-create_index-returns-then-not-append-goal {𝓁}
+impl-Db-create_index-returns-then-not-append known =
+    let args = known.args in
+    let db = args.self.old in
+    let table = args.table in
+    let columns = args.columns in
+    let unique = args.unique in
+    let its = known.element-value.value in
+    let there : get_elem? db.tables table ≡ some its =
+          grind only (known.element-value.is, known.deref-3.ensures.value) in
+    let some_ : length columns ≢ 0 = grind only (known.if-len-eq0.is, known.len-else-table-len.ensures.value) in
+    let under : true ≡ all_under its.columns columns =
+          under_end its.columns columns known.loop-i.i (omega only (known.loop-i-test.is, known.len-2.ensures.value))
+            (known.loop-i.invariant its there) in
+    let nobody : none ≡ blocker 0 table BUILDING db.locks = sym known.in-None.is ∙ known.try_lock.ensures.answer in
+    let free : known.borrow-release_all.new ≡ released 0 (tried 0 table BUILDING db.locks) =
+          known.release_all.ensures.value ∙ ap (released 0) known.try_lock.ensures.change in
+    let first = known.not-then-unique.tree in
+    let starts : (first, true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true) =
+          elim known.not-then-unique.branch [
+            | inl way ↦
+                (λ j. ((way.tree-is ∙ known.new-tree.ensures.value) j, true))
+                ∙ tree_plain table columns unique db there some_ under nobody way.if-unique.is
+            | inr way ↦
+                let filled : (first, true) ≡ fill_unique db.status its.records columns [] =
+                      grind only (way.tree-is, way.if-not-fill_unique.is, way.fill_unique.ensures.value,
+                        way.deref-then-unique.ensures.value, way.deref-then-unique-3.ensures.value,
+                        way.deref-then-unique-4.ensures.value, way.element-value.is, way.deref-then-unique-2.ensures.value,
+                        there, known.new-tree.ensures.value) in
+                tree_unique table columns unique db there some_ under nobody first way.if-unique.is filled
+          ] in
+    let (clones, same, more) = known.extend_from_slice.ensures.value in
+    let logged : known.borrow-extend_from_slice.new ≡ columns =
+          grind only (more, equal_clones known.deref-6.result.now clones same, known.deref-6.ensures.value,
+            known.new-logged.ensures.value) in
+    let given : known.deref-7.result.now ≡ [ AddIndex table unique columns ] =
+          known.deref-7.ensures.value ∙ known.push.ensures.value
+          ∙ (λ j. known.new-ops.ensures.value j ++ [ AddIndex table unique (logged j) ]) in
+    let payload = known.in-Some-encode_ops.field-0 in
+    let bytes : some payload ≡ ops_bytes [ AddIndex table unique columns ] =
+          sym known.in-Some-encode_ops.is ∙ known.encode_ops.ensures.value ∙ ap ops_bytes given in
+    let now = known.borrow-append.new in
+    let wrote : (now, false) ≡ append payload (with_locks (released 0 (tried 0 table BUILDING db.locks)) db) =
+          (λ j. (now, sym known.if-not-append.is j)) ∙ known.append.ensures.value
+          ∙ (λ j. append (known.deref-in-Some.ensures.value j) (with_locks (free j) db)) in
+    ap (λ now. (now, BadInput)) known.end-self
+    ∙ index_refused table columns unique db there some_ under nobody starts bytes now wrote
+
+pub impl-Db-create_index-invariant_of-deref_mut {𝓁} : needs.impl-Db-create_index-invariant_of-deref_mut-goal {𝓁}
+impl-Db-create_index-invariant_of-deref_mut known =
+    let args = known.args in
+    let db = args.self.old in
+    let table = args.table in
+    let columns = args.columns in
+    let unique = args.unique in
+    let its = known.element-value.value in
+    let there : get_elem? db.tables table ≡ some its =
+          grind only (known.element-value.is, known.deref-3.ensures.value) in
+    let some_ : length columns ≢ 0 = grind only (known.if-len-eq0.is, known.len-else-table-len.ensures.value) in
+    let under : true ≡ all_under its.columns columns =
+          under_end its.columns columns known.loop-i.i (omega only (known.loop-i-test.is, known.len-2.ensures.value))
+            (known.loop-i.invariant its there) in
+    let nobody : none ≡ blocker 0 table BUILDING db.locks = sym known.in-None.is ∙ known.try_lock.ensures.answer in
+    let free : known.borrow-release_all.new ≡ released 0 (tried 0 table BUILDING db.locks) =
+          known.release_all.ensures.value ∙ ap (released 0) known.try_lock.ensures.change in
+    let first = known.not-then-unique.tree in
+    let starts : (first, true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true) =
+          elim known.not-then-unique.branch [
+            | inl way ↦
+                (λ j. ((way.tree-is ∙ known.new-tree.ensures.value) j, true))
+                ∙ tree_plain table columns unique db there some_ under nobody way.if-unique.is
+            | inr way ↦
+                let filled : (first, true) ≡ fill_unique db.status its.records columns [] =
+                      grind only (way.tree-is, way.if-not-fill_unique.is, way.fill_unique.ensures.value,
+                        way.deref-then-unique.ensures.value, way.deref-then-unique-3.ensures.value,
+                        way.deref-then-unique-4.ensures.value, way.element-value.is, way.deref-then-unique-2.ensures.value,
+                        there, known.new-tree.ensures.value) in
+                tree_unique table columns unique db there some_ under nobody first way.if-unique.is filled
+          ] in
+    let (clones, same, more) = known.extend_from_slice.ensures.value in
+    let logged : known.borrow-extend_from_slice.new ≡ columns =
+          grind only (more, equal_clones known.deref-6.result.now clones same, known.deref-6.ensures.value,
+            known.new-logged.ensures.value) in
+    let given : known.deref-7.result.now ≡ [ AddIndex table unique columns ] =
+          known.deref-7.ensures.value ∙ known.push.ensures.value
+          ∙ (λ j. known.new-ops.ensures.value j ++ [ AddIndex table unique (logged j) ]) in
+    let payload = known.in-Some-encode_ops.field-0 in
+    let bytes : some payload ≡ ops_bytes [ AddIndex table unique columns ] =
+          sym known.in-Some-encode_ops.is ∙ known.encode_ops.ensures.value ∙ ap ops_bytes given in
+    let now = known.borrow-append.new in
+    let wrote : (now, true) ≡ append payload (with_locks (released 0 (tried 0 table BUILDING db.locks)) db) =
+          (λ j. (now, sym known.if-not-append.is j)) ∙ known.append.ensures.value
+          ∙ (λ j. append (known.deref-in-Some.ensures.value j) (with_locks (free j) db)) in
+    let unlocked = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+    let still : get_elem? now.tables table ≡ some its =
+          ap (λ tables. get_elem? tables table) (append_keeps payload unlocked now true wrote).0 ∙ there in
+    let later = known.element-value-2.value in
+    let one : later ≡ its = grind only (known.element-value-2.is, known.deref_mut.ensures.before, still) in
+    let tree : known.borrow-fill.new ≡ fill its.records columns first =
+          grind only (known.fill.ensures.value, known.deref-4.ensures.value, known.deref-5.ensures.value) in
+    let after : Table = record {
+          columns = later.columns; next_id = later.next_id; records = later.records; indexes = known.borrow-push-2.new
+        } in
+    let sorted : Sorted first = elim known.not-then-unique.branch [
+          | inl way ↦ subst Sorted (sym (way.tree-is ∙ known.new-tree.ensures.value)) tt
+          | inr way ↦ first_sorted db.status its.records columns first
+              (starts ∙ ap (λ b. cond b (fill_unique db.status its.records columns []) ([], true)) way.if-unique.is)
+        ] in
+    keeping after (keeps_index later after (kept known.invariant_of-value-2) columns unique first sorted
+      (grind only (known.push-2.ensures.value, tree, one)))
+
+pub impl-Db-create_index-returns {𝓁} : needs.impl-Db-create_index-returns-goal {𝓁}
+impl-Db-create_index-returns known =
+    let args = known.args in
+    let db = args.self.old in
+    let table = args.table in
+    let columns = args.columns in
+    let unique = args.unique in
+    let its = known.element-value.value in
+    let there : get_elem? db.tables table ≡ some its =
+          grind only (known.element-value.is, known.deref-3.ensures.value) in
+    let some_ : length columns ≢ 0 = grind only (known.if-len-eq0.is, known.len-else-table-len.ensures.value) in
+    let under : true ≡ all_under its.columns columns =
+          under_end its.columns columns known.loop-i.i (omega only (known.loop-i-test.is, known.len-2.ensures.value))
+            (known.loop-i.invariant its there) in
+    let nobody : none ≡ blocker 0 table BUILDING db.locks = sym known.in-None.is ∙ known.try_lock.ensures.answer in
+    let free : known.borrow-release_all.new ≡ released 0 (tried 0 table BUILDING db.locks) =
+          known.release_all.ensures.value ∙ ap (released 0) known.try_lock.ensures.change in
+    let first = known.not-then-unique.tree in
+    let starts : (first, true) ≡ cond unique (fill_unique db.status its.records columns []) ([], true) =
+          elim known.not-then-unique.branch [
+            | inl way ↦
+                (λ j. ((way.tree-is ∙ known.new-tree.ensures.value) j, true))
+                ∙ tree_plain table columns unique db there some_ under nobody way.if-unique.is
+            | inr way ↦
+                let filled : (first, true) ≡ fill_unique db.status its.records columns [] =
+                      grind only (way.tree-is, way.if-not-fill_unique.is, way.fill_unique.ensures.value,
+                        way.deref-then-unique.ensures.value, way.deref-then-unique-3.ensures.value,
+                        way.deref-then-unique-4.ensures.value, way.element-value.is, way.deref-then-unique-2.ensures.value,
+                        there, known.new-tree.ensures.value) in
+                tree_unique table columns unique db there some_ under nobody first way.if-unique.is filled
+          ] in
+    let (clones, same, more) = known.extend_from_slice.ensures.value in
+    let logged : known.borrow-extend_from_slice.new ≡ columns =
+          grind only (more, equal_clones known.deref-6.result.now clones same, known.deref-6.ensures.value,
+            known.new-logged.ensures.value) in
+    let given : known.deref-7.result.now ≡ [ AddIndex table unique columns ] =
+          known.deref-7.ensures.value ∙ known.push.ensures.value
+          ∙ (λ j. known.new-ops.ensures.value j ++ [ AddIndex table unique (logged j) ]) in
+    let payload = known.in-Some-encode_ops.field-0 in
+    let bytes : some payload ≡ ops_bytes [ AddIndex table unique columns ] =
+          sym known.in-Some-encode_ops.is ∙ known.encode_ops.ensures.value ∙ ap ops_bytes given in
+    let now = known.borrow-append.new in
+    let wrote : (now, true) ≡ append payload (with_locks (released 0 (tried 0 table BUILDING db.locks)) db) =
+          (λ j. (now, sym known.if-not-append.is j)) ∙ known.append.ensures.value
+          ∙ (λ j. append (known.deref-in-Some.ensures.value j) (with_locks (free j) db)) in
+    let unlocked = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+    let still : get_elem? now.tables table ≡ some its =
+          ap (λ tables. get_elem? tables table) (append_keeps payload unlocked now true wrote).0 ∙ there in
+    let later = known.element-value-2.value in
+    let one : later ≡ its = grind only (known.element-value-2.is, known.deref_mut.ensures.before, still) in
+    let tree : known.borrow-fill.new ≡ fill its.records columns first =
+          grind only (known.fill.ensures.value, known.deref-4.ensures.value, known.deref-5.ensures.value) in
+    let after : Table = record {
+          columns = later.columns; next_id = later.next_id; records = later.records; indexes = known.borrow-push-2.new
+        } in
+    let is : after ≡ with_index columns unique known.borrow-fill.new its =
+          grind only (known.push-2.ensures.value, one) in
+    let tables : known.borrow-deref_mut.new ≡ set now.tables table after =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    (λ j. ((known.end-self ∙ ap (λ tables. with_tables tables now) tables) j, Done))
+    ∙ index_built table columns unique db there some_ under nobody starts bytes now known.borrow-fill.new after wrote tree is

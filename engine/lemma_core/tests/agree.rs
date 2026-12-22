@@ -108,6 +108,8 @@ pub fn run(seed: u64, steps: usize) {
             let (column, desc, limit) = (random.below(columns as u64) as usize, random.below(4) == 0, random.below(4) as usize);
             let rows = plan::query(&db, xid, table, &pred, column, desc, limit);
             println!("query {xid} {table} {pred:?} {column} {desc} {limit}\t{rows:?}\t");
+            let (_, reads) = plan::query_counted(&db, xid, table, &pred, column, desc, limit);
+            println!("reads {xid} {table} {pred:?} {column} {desc} {limit}\t{reads:?}\t");
             let early = plan::stops_early(&db, xid, table, &pred, column, desc, limit);
             println!("stops_early {xid} {table} {pred:?} {column} {desc} {limit}\t{early:?}\t");
             println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));

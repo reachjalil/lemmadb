@@ -157,7 +157,7 @@
     {
       "name": "index_scan_complete",
       "file": "engine/lemma_core/specs/Lemmas/Scanning.antt",
-      "line": 299,
+      "line": 300,
       "statement": "pub index_scan_complete : (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)\n    → Reach db\n    → index_found xid table index key db ≡ some rows\n    → Answers xid table index key db rows",
       "comment": "An answer that the code finds through the index is what the full scan shows, less what doesn't match.",
       "under": []
@@ -165,7 +165,7 @@
     {
       "name": "index_scan_answers",
       "file": "engine/lemma_core/specs/Lemmas/Scanning.antt",
-      "line": 258,
+      "line": 259,
       "statement": "pub index_scan_answers : (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)\n    → index_scan xid table index key db ≡ some rows\n    → Answers xid table index key db rows",
       "comment": "",
       "under": []
@@ -173,7 +173,7 @@
     {
       "name": "answers_equal",
       "file": "engine/lemma_core/specs/Lemmas/Scanning.antt",
-      "line": 308,
+      "line": 309,
       "statement": "pub answers_equal :\n    (xid table index : ℕ) (key : List Value) (db : Db) (rows : Rows)\n    (it : Answers xid table index key db rows)\n    → has_null key ≡ false\n    → AreValues key\n    → AreRows it.all\n    → rows ≡ equal_rows it.keyed.columns key it.all",
       "comment": "In terms of values: SQL's `=` on every column, for a key with no NULL",
       "under": []
@@ -390,18 +390,42 @@
     {
       "name": "query_is",
       "file": "engine/lemma_core/specs/Lemmas/Ordering.antt",
-      "line": 226,
-      "statement": "pub query_is : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) → Reach db\n    → ((rows : Rows) → scan xid table db ≡ some rows → AreRows rows)\n    → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db",
+      "line": 166,
+      "statement": "  pub query_is : Reach db → AreConstants pred → ((at : ℕ) → AreRows (seen at))\n      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db",
       "comment": "What the code runs gives what a scan, a filter, a stable sort and `take` give, in every database that calls can reach.",
-      "under": []
+      "under": [
+        "mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where"
+      ]
     },
     {
       "name": "query_answers",
       "file": "engine/lemma_core/specs/Lemmas/Valuing.antt",
-      "line": 147,
-      "statement": "pub query_answers : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)\n    → Sound (table_at table db) → Valued (table_at table db).records\n    → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db",
+      "line": 144,
+      "statement": "  pub query_answers : (column : ℕ) (desc : Bool) (limit : ℕ)\n      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db",
       "comment": "",
-      "under": []
+      "under": [
+        "mod _ (xid table : ℕ) (pred : Pred) (db : Db) (good : AreConstants pred) (sound : Sound (table_at table db))\n    (ok : Valued (table_at table db).records) where"
+      ]
+    },
+    {
+      "name": "early_reads",
+      "file": "engine/lemma_core/specs/Lemmas/Reading.antt",
+      "line": 233,
+      "statement": "  pub early_reads : stops_early xid table pred column desc limit db ≡ true\n      → 3 * reads xid table pred column desc limit db ≤ (length its.indexes + 2) * (4 * worth_trying (length its.records))",
+      "comment": "A plan that stops early reads less than 1/90 of the table for each index, that of the order twice more, and 86 entries for each where the table is small.",
+      "under": [
+        "mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where"
+      ]
+    },
+    {
+      "name": "query_reads",
+      "file": "engine/lemma_core/specs/Lemmas/Reading.antt",
+      "line": 243,
+      "statement": "  pub query_reads : 3 * reads xid table pred column desc limit db\n      ≤ 3 * length its.records + 2 * ((length its.indexes + 2) * (4 * worth_trying (length its.records)))\n        + 6 * (length its.indexes * worth (length its.records))",
+      "comment": "And none reads much more than the table.",
+      "under": [
+        "mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where"
+      ]
     },
     {
       "name": "get_is",

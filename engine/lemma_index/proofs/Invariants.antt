@@ -2,11 +2,12 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lemma_index.crate.given use
-    compare_bytes-given, find_in_page-given, find_page-given, first_of-given, sizes_of-given, walk_page-given,
-    walk_pages-given
+    compare_bytes-given, copy_page-given, copy_pages-given, find_in_page-given, find_page-given, sizes_of-given,
+    step_back-given, walk_page-given, walk_pages-given
 from Rattle.lemma_index.specs use
-    Each, Pair, Paged, ahead, cmp_bytes, contents, left_from, pairs, point, rank, seen, starts_by, sum,
-    view, walk
+    Each, Pair, Paged, ahead, cmp_bytes, contents, copied, kept, left_from, pairs, point, rank, seen, starts_by,
+    sum, view, walk
+from Rattle.lemma_index.specs.Lemmas.Code use Stepping
 from Rattle.lemma_index.types use PAGE
 from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 
@@ -50,13 +51,26 @@ walk_pages = record {
   pages-measure = λ now. length now.pages - now.p;
 }
 
--- What is there, then the rest of this page, then the pages after it
-abbrev pub first_of {𝓁} : first_of-given {𝓁, _}
-first_of = record {
-  pages = λ now. (length now.out ≤ now.limit)
-      × (now.out ++ contents now.pages-iterator ≡ contents now.pages.now);
-  page = λ now. (length now.out ≤ now.limit)
-      × (now.out ++ (pairs now.page-iterator ++ contents now.pages-iterator) ≡ contents now.pages.now);
+-- The same two for pairs
+abbrev pub copy_page {𝓁} : copy_page-given {𝓁, _}
+copy_page = record {
+  copy = λ now. (rest : List Pair)
+      → kept now.out.old now.limit now.low.now now.high.now (drop now.i (pairs now.page.now) ++ rest)
+          ≡ kept now.args.out.old now.limit now.low.now now.high.now (drop now.from (pairs now.page.now) ++ rest);
+  copy-measure = λ now. length now.page - now.i;
+}
+
+abbrev pub copy_pages {𝓁} : copy_pages-given {𝓁, _}
+copy_pages = record {
+  pages = λ now. kept now.out now.limit now.low.now now.high.now (left_from (view now.pages.now) now.p now.from)
+      ≡ copied now.limit now.low.now now.high.now (left_from (view now.pages.now) now.start now.place);
+  pages-measure = λ now. length now.pages - now.p;
+}
+
+abbrev pub step_back {𝓁} : step_back-given {𝓁, _}
+step_back = record {
+  back = λ now. Stepping now.pages.now now.p now.i now.count now.page now.from now.left;
+  back-measure = λ now. now.page;
 }
 
 abbrev pub sizes_of {𝓁} : sizes_of-given {𝓁, _}

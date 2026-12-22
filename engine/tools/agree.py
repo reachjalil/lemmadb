@@ -152,7 +152,7 @@ HEAD = """-- Written by engine/tools/agree.py from calls that the code made. AnT
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
-from Rattle.lemma_core.specs.Plan use index_used, matching_rows, query, stops_early
+from Rattle.lemma_core.specs.Plan use index_used, matching_rows, query, reads, stops_early
 from Rattle.lemma_core.specs.Engine use
     abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, recover,
     scan, stored, update, vacuum

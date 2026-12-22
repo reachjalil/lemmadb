@@ -107,29 +107,29 @@
   {
     "name": "one id too many",
     "file": "src/lib.rt",
-    "old": "        if out.len() >= limit {\n            return false;",
-    "new": "        if out.len() > limit {\n            return false;",
+    "old": "        if out.len() >= limit {\n            return false;\n        }\n        if !is_under",
+    "new": "        if out.len() > limit {\n            return false;\n        }\n        if !is_under",
     "breaks": "walk_page: walks"
   },
   {
     "name": "walk ends with its first page",
     "file": "src/lib.rt",
-    "old": "        p += 1;\n        from = 0;",
-    "new": "        p = pages.len();\n        from = 0;",
+    "old": "        if !walk_page(&pages[p], from, high, limit, &mut out) {\n            return out;\n        }\n        p += 1;\n        from = 0;",
+    "new": "        if !walk_page(&pages[p], from, high, limit, &mut out) {\n            return out;\n        }\n        p = pages.len();\n        from = 0;",
     "breaks": "walk_pages"
   },
   {
     "name": "walk starts late in the next page",
     "file": "src/lib.rt",
-    "old": "        p += 1;\n        from = 0;",
-    "new": "        p += 1;",
+    "old": "        if !walk_page(&pages[p], from, high, limit, &mut out) {\n            return out;\n        }\n        p += 1;\n        from = 0;",
+    "new": "        if !walk_page(&pages[p], from, high, limit, &mut out) {\n            return out;\n        }\n        p += 1;",
     "breaks": "walk_pages"
   },
   {
     "name": "range skips id 0",
     "file": "src/lib.rt",
-    "old": "find_in_page(&self.pages[p], low, 0)",
-    "new": "find_in_page(&self.pages[p], low, 1)",
+    "old": "find_in_page(&self.pages[p], low, 0);\n        walk_pages(",
+    "new": "find_in_page(&self.pages[p], low, 1);\n        walk_pages(",
     "breaks": "Index::range"
   },
   {
@@ -161,10 +161,59 @@
     "breaks": "Index: counted"
   },
   {
-    "name": "the first pairs are one too many",
+    "name": "one pair too many",
     "file": "src/lib.rt",
-    "old": "            if out.len() >= limit {\n                return out;",
-    "new": "            if out.len() > limit {\n                return out;",
-    "breaks": "first_of"
+    "old": "        if out.len() >= limit {\n            return false;\n        }\n        if compare_bytes(&page[i].key, high) != 0 {",
+    "new": "        if out.len() > limit {\n            return false;\n        }\n        if compare_bytes(&page[i].key, high) != 0 {",
+    "breaks": "copy_page: copies"
+  },
+  {
+    "name": "pairs from before low",
+    "file": "src/lib.rt",
+    "old": "        if compare_bytes(&page[i].key, low) != 0 {\n",
+    "new": "        if true {\n",
+    "breaks": "copy_page: copies"
+  },
+  {
+    "name": "the pairs with the key low are left out",
+    "file": "src/lib.rt",
+    "old": "        if compare_bytes(&page[i].key, low) != 0 {\n",
+    "new": "        if compare_bytes(&page[i].key, low) == 2 {\n",
+    "breaks": "copy_page: copies"
+  },
+  {
+    "name": "the pairs with the key high are there too",
+    "file": "src/lib.rt",
+    "old": "        if compare_bytes(&page[i].key, high) != 0 {\n",
+    "new": "        if compare_bytes(&page[i].key, high) == 2 {\n",
+    "breaks": "copy_page: copies"
+  },
+  {
+    "name": "the copy ends with its first page",
+    "file": "src/lib.rt",
+    "old": "if !copy_page(&pages[p], from, low, high, limit, &mut out) {",
+    "new": "if !copy_page(&pages[p], from, low, high, limit, &mut out) || p + 1 > start {",
+    "breaks": "copy_pages"
+  },
+  {
+    "name": "the step back stops at a page's start",
+    "file": "src/lib.rt",
+    "old": "'back: while from < left && page > 0 {",
+    "new": "'back: while false && page > 0 {",
+    "breaks": "step_back: back"
+  },
+  {
+    "name": "the step back forgets what it has passed",
+    "file": "src/lib.rt",
+    "old": "        left -= from;\n",
+    "new": "",
+    "breaks": "step_back: back"
+  },
+  {
+    "name": "the last pairs start from low",
+    "file": "src/lib.rt",
+    "old": "let p = find_page(&self.pages, high, 0);\n        let before = find_in_page(&self.pages[p], high, 0);",
+    "new": "let p = find_page(&self.pages, low, 0);\n        let before = find_in_page(&self.pages[p], low, 0);",
+    "breaks": "Index::last_in"
   }
 ]

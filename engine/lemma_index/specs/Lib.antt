@@ -94,6 +94,10 @@ ids list = map (λ (it : Pair). it.1) list
 abbrev pub range : (low : List ℕ) (high : Option (List ℕ)) (limit : ℕ) → List Pair → List ℕ
 range low high limit list = take limit (ids (within low high list))
 
+-- The last `limit` of a list
+abbrev pub ends : {A : Type 0} (limit : ℕ) → List A → List A
+ends limit list = drop (length list - limit) list
+
 -- ---- Searching
 
 mod _ {A : Type 0} where
@@ -171,6 +175,10 @@ split_at pages p half =
 abbrev pub left_from : (pages : List (List Pair)) (p i : ℕ) → List Pair
 left_from pages p i = drop i (page_at pages p) ++ flat (drop (suc p) pages)
 
+-- How many pairs come before that place.
+abbrev pub count_before : (pages : List (List Pair)) (p i : ℕ) → ℕ
+count_before pages p i = length (flat (take p pages)) + i
+
 abbrev pub Paged : List (List Entry) → Type 0
 Paged pages = Sized PAGE (view pages)
 
@@ -178,6 +186,16 @@ Paged pages = Sized PAGE (view pages)
 
 abbrev pub ahead : (out : List ℕ) (limit : ℕ) (high : Option (List ℕ)) (rest : List Pair) → List ℕ
 ahead out limit high rest = out ++ walk (limit - length out) high rest
+
+-- The same for pairs. It passes over what is before `low`, and ends at the first key that isn't under `high`.
+abbrev pub copied : (limit : ℕ) (low high : List ℕ) → List Pair → List Pair
+copied zero _ _ _ = []
+copied (suc _) _ _ [] = []
+copied (suc n) low high (x ∷ rest) = cond (eqb (cmp_bytes x.0 high) 0)
+    (cond (eqb (cmp_bytes x.0 low) 0) (copied (suc n) low high rest) (x ∷ copied n low high rest)) []
+
+abbrev pub kept : (out : List Pair) (limit : ℕ) (low high : List ℕ) (rest : List Pair) → List Pair
+kept out limit low high rest = out ++ copied (limit - length out) low high rest
 
 abbrev pub sum : List ℕ → ℕ
 sum [] = 0

@@ -6,8 +6,10 @@ pub mod Running
 pub mod Cleaning
 pub mod Isolation
 pub mod Holding
+pub mod Bounding
 pub mod Planning
 pub mod Ordering
+pub mod Reading
 pub mod Valuing
 pub mod RecoveryCells
 pub mod RecoveryTables

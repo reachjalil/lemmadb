@@ -1,0 +1,191 @@
+-- `lib.rt`: building an index, and replay
+from RattleGenerated.Prelude use ThisTarget
+mod Building ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_core.specs use
+    all_under, apply, can_apply, drop_row, fill, find, has_null, ids, ids_with, key_of, position, project, put_row, raised, with_index
+from Rattle.lemma_index.specs use put
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_core.specs.Lemmas.Loops use under_end, under_next, under_not
+from Rattle.lemma_core.specs.Lemmas.Loops.Building use
+    applied, applied_none, can_next, counts_not, counts_null, dropped_is, dropped_none, fill_next, gone_end, gone_fits,
+    gone_nowhere, index_fits, index_nowhere, put_fits, put_is, put_nowhere, tree_put, tree_skip, tree_twice
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use place_fits
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_drop, keeps_index, keeps_put
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, Table
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from native.List use get_elem?, length
+from std.Bool use false, true
+from native.Bool use ltb
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Building an index
+
+pub fill_unique-returns-then-len-gt0 {𝓁} : needs.fill_unique-returns-then-len-gt0-goal {𝓁}
+fill_unique-returns-then-len-gt0 known =
+    let args = known.args in
+    let row = known.element-value.value.row in
+    let columns = args.columns.now in
+    let read : get_elem? known.element-records.value.versions known.loop-j.j ≡ some known.element-value.value =
+          grind only (known.element-value.is, known.deref-version.ensures.value) in
+    let key : known.project-key.result ≡ project row columns =
+          grind only (known.project-key.ensures.value, known.deref.ensures.value) in
+    let full : has_null (project row columns) ≡ false =
+          grind only (known.has_null.ensures.value, known.deref-2.ensures.value, known.if-not-has_null.is, key) in
+    let others : known.ids_with-others.result ≡ ids_with known.loop-j.tree (key_of columns row) =
+          grind only (known.ids_with-others.ensures.value, known.deref-in-TooLate-2.ensures.value,
+            known.key_bytes-bytes.ensures.value, known.deref-in-TooLate.ensures.value, key) in
+    let more : 0 < length (ids_with known.loop-j.tree (key_of columns row)) =
+          grind only (known.if-len-gt0.is, known.len-in-TooLate.ensures.value, others) in
+    ap (λ tree. (tree, false)) known.end-tree
+    ∙ tree_twice args.status.now args.records.now columns args.tree.old known.loop-i.i known.element-records.is
+        known.loop-j.tree known.loop-j.j read (known.loop-j.invariant _ known.element-records.is) full
+        (sym known.holds_key.ensures.value ∙ known.in-TooLate.is) more
+
+-- ---- Whether a frame can be replayed
+
+gone_is : (tables : List Table) (at id : ℕ) → ltb at (length tables) ≡ can_apply tables (Gone at id)
+gone_is [] at _ =
+    let no : ltb at 0 ≡ false = grind in no
+gone_is (_ ∷ rest) zero _ =
+    let yes : ltb 0 (suc (length rest)) ≡ true = grind in yes
+gone_is (_ ∷ rest) (suc at) id =
+    let same : ltb (suc at) (suc (length rest)) ≡ ltb at (length rest) = grind in same ∙ gone_is rest at id
+
+pub can_apply-returns {𝓁} : needs.can_apply-returns-goal {𝓁}
+can_apply-returns known =
+    let tables = known.args.tables.now in
+    elim known.match-op.branch [
+      | inl way ↦ way.value-is ∙ ap (can_apply tables) (sym way.in-AddTable.is)
+      | inr (inl way) ↦
+          let (its, there) = has_some tables way.in-AddIndex.field-0
+                (omega only (way.if-table-len.is, way.len.ensures.value)) in
+          way.value-is
+          ∙ under_end its.columns way.in-AddIndex.field-2 way.loop-i.i
+              (omega only (way.loop-i-test.is, way.len-in-AddIndex.ensures.value)) (way.loop-i.invariant its there)
+          ∙ index_fits tables way.in-AddIndex.field-0 there way.in-AddIndex.field-1 way.in-AddIndex.field-2
+          ∙ ap (can_apply tables) (sym way.in-AddIndex.is)
+      | inr (inr (inl way)) ↦
+          let at = way.in-Put.field-0 in
+          let id = way.in-Put.field-1 in
+          let row = way.in-Put.field-2 in
+          way.value-is ∙ elim way.after-if-table-len.branch [
+            | inl fits ↦ fits.value-is ∙ grind only (put_fits tables at fits.element-tables.is id row, fits.if-len-columns.is,
+                fits.len-then-table-len.ensures.value, fits.if-id-gt0.is, fits.if-id-lt18446744073709551615.is)
+            | inr bad ↦ bad.value-is ∙ elim bad.not-then-table-len.branch [
+                | inl past ↦ put_nowhere tables at (omega only (past.if-table-len-in-Put.is, way.len-in-Put.ensures.value)) id row
+                | inr (inl long) ↦ grind only (put_fits tables at long.element-tables.is id row, long.if-len-columns.is,
+                    long.len-then-table-len.ensures.value)
+                | inr (inr (inl low)) ↦ grind only (put_fits tables at low.element-tables.is id row, low.if-id-gt0.is)
+                | inr (inr (inr large)) ↦
+                    grind only (put_fits tables at large.element-tables.is id row, large.if-id-lt18446744073709551615.is)
+              ]
+          ] ∙ ap (can_apply tables) (sym way.in-Put.is)
+      | inr (inr (inr way)) ↦
+          let at = way.in-Gone.field-0 in
+          let id = way.in-Gone.field-1 in
+          way.value-is
+          ∙ ap (ltb at) way.len-in-Gone.ensures.value ∙ gone_is tables at id
+          ∙ ap (can_apply tables) (sym way.in-Gone.is)
+    ]
+
+-- ---- Replay
+
+pub apply-invariant_of-deref_mut {𝓁} : needs.apply-invariant_of-deref_mut-goal {𝓁}
+apply-invariant_of-deref_mut known =
+    let its = known.element-value-2.value in
+    let columns = known.in-AddIndex.field-2 in
+    let one : known.element-value.value ≡ its =
+          grind only (known.element-value.is, known.element-value-2.is, known.deref.ensures.value, known.deref_mut.ensures.before) in
+    let tree : known.borrow-fill.new ≡ fill its.records columns [] =
+          grind only (known.fill.ensures.value, known.new-tree.ensures.value, known.deref-then-table-len.ensures.value,
+            known.deref-then-table-len-2.ensures.value, one) in
+    let now : Table = record {
+          columns = its.columns; next_id = its.next_id; records = its.records;
+          indexes = known.borrow-push-then-table-len.new
+        } in
+    keeping now (keeps_index its now (kept known.invariant_of-value-2) columns known.in-AddIndex.field-1 [] tt
+      (grind only (known.push-then-table-len.ensures.value, tree)))
+
+pub drop_row-returns {𝓁} : needs.drop_row-returns-goal {𝓁}
+drop_row-returns known =
+    let args = known.args in
+    let id = args.id in
+    let table = args.table.old in
+    known.end-table ∙ elim known.after-match-find.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let gone = way.remove-gone.result in
+          let place : find id (ids table.records) ≡ some at =
+                grind only (known.find.ensures.value, known.deref.ensures.value, way.in-Some.is) in
+          let there : get_elem? table.records at ≡ some gone = way.remove-gone.ensures.value in
+          let (_, dropping) = way.loop-i.invariant in
+          let left = gone_end id gone.versions table.indexes way.loop-i.table-indexes way.loop-i.i
+                (omega only (way.loop-i-test.is, way.len.ensures.value)) dropping in
+          rw (way.table-records-is, way.table-indexes-is, way.remove-gone.ensures.rest)
+            (dropped_is id table at way.loop-i.table-indexes place there left)
+      | inr way ↦
+          let place : find id (ids table.records) ≡ none =
+                grind only (known.find.ensures.value, known.deref.ensures.value, way.in-None.is) in
+          rw (way.table-records-is, way.table-indexes-is) (dropped_none id table place)
+    ]
+
+pub drop_row-invariant_of-table {𝓁} : needs.drop_row-invariant_of-table-goal {𝓁}
+drop_row-invariant_of-table known =
+    let args = known.args in
+    let id = args.id in
+    let table = args.table.old in
+    let now : Table = record {
+          columns = table.columns; next_id = table.next_id;
+          records = known.after-match-find.table-records; indexes = known.after-match-find.table-indexes
+        } in
+    keeping now (keeps_drop table now (kept known.ranges.table-invariant) id (elim known.after-match-find.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let gone = way.remove-gone.result in
+          let place : find id (ids table.records) ≡ some at =
+                grind only (known.find.ensures.value, known.deref.ensures.value, way.in-Some.is) in
+          let (_, dropping) = way.loop-i.invariant in
+          let left = gone_end id gone.versions table.indexes way.loop-i.table-indexes way.loop-i.i
+                (omega only (way.loop-i-test.is, way.len.ensures.value)) dropping in
+          rw (way.table-records-is, way.table-indexes-is, way.remove-gone.ensures.rest)
+            (dropped_is id table at way.loop-i.table-indexes place way.remove-gone.ensures.value left)
+      | inr way ↦
+          let place : find id (ids table.records) ≡ none =
+                grind only (known.find.ensures.value, known.deref.ensures.value, way.in-None.is) in
+          rw (way.table-records-is, way.table-indexes-is) (dropped_none id table place)
+    ]))
+
+pub put_row-invariant_of-table {𝓁} : needs.put_row-invariant_of-table-goal {𝓁}
+put_row-invariant_of-table known =
+    let args = known.args in
+    let id = args.id in
+    let dropped = known.borrow-drop_row.new in
+    let row : known.args.row ≡ known.deref-2.result.now = grind only known.deref-2.ensures.value in
+    let good = subst AreValues (sym (grind only known.deref.ensures.value)) known.check_row.ensures.value in
+    let place : known.position-at.result ≡ position id (ids dropped.records) =
+          grind only (known.position-at.ensures.value, known.deref-3.ensures.value) in
+    let grown : known.after-if-next_id-id.table-next_id ≡ raised dropped.next_id id = elim known.after-if-next_id-id.branch [
+          | inl way ↦ grind only (way.table-next_id-is, way.if-next_id-id.is, way.if-id-lt18446744073709551615.is)
+          | inr way ↦ elim way.not-then-next_id-id.branch [
+              | inl low ↦ grind only (way.table-next_id-is, low.if-next_id-id.is)
+              | inr top ↦ grind only (way.table-next_id-is, top.if-id-lt18446744073709551615.is)
+            ]
+        ] in
+    let now : Table = record {
+          columns = dropped.columns; next_id = known.after-if-next_id-id.table-next_id;
+          records = known.borrow-insert.new; indexes = known.borrow-index_row.new
+        } in
+    keeping now (keeps_put args.table.old now (kept known.ranges.table-invariant) id args.row good
+      (omega only known.requires.small)
+      (grind only (known.insert.ensures.value, known.push.ensures.value, known.new-versions.ensures.value,
+        known.index_row.ensures.value, row,
+        put_is id args.row args.table.old dropped known.position-at.result known.after-if-next_id-id.table-next_id
+          known.drop_row.ensures.value place grown)))

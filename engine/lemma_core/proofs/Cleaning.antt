@@ -1,0 +1,134 @@
+-- `lib.rt`: VACUUM, what is stored, recovery, and reads by index
+from RattleGenerated.Prelude use ThisTarget
+mod Cleaning ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_core.specs use has_null, ids_with, key_bytes, append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows
+from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use index_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use count_next, count_start, live_end
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_vacuum, sound_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use recover_is, replay_bad, replay_cannot, replay_end, replay_refused, vacuum_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Sweeping, swept_end, swept_next, sweep_end
+from Rattle.lemma_core.types use Table
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from native.List use get_elem?, length, set
+from std.Bool use false
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ids_with-returns {𝓁} : needs.ids_with-returns-goal {𝓁}
+ids_with-returns known =
+    let (clones, same, more) = known.extend_from_slice.ensures.value in
+    let after : known.deref.result.now ≡ known.args.key.now ++ [ 0 ] =
+          grind only (known.deref.ensures.value, known.push.ensures.value, more,
+            equal_clones known.args.key.now clones same, known.new-after.ensures.value) in
+    grind only (known.range.ensures.value, after, known.len.ensures.count)
+
+pub vacuum_table-invariant_of-table {𝓁} : needs.vacuum_table-invariant_of-table-goal {𝓁}
+vacuum_table-invariant_of-table known =
+    let old = known.args.table.old in
+    let now : Table = record {
+          columns = old.columns; next_id = old.next_id;
+          records = known.records.table-records; indexes = known.records.table-indexes
+        } in
+    let (_, _, so_far) = known.records.invariant in
+    let status = known.args.status.now in
+    let horizon = known.args.horizon in
+    let done : known.records.records-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+    let left = sweep_end status horizon old.records old.indexes now.records now.indexes known.records.gone
+          (subst (λ rest. Sweeping status horizon old.records old.indexes now.records rest now.indexes known.records.gone)
+            done so_far) in
+    keeping now (keeps_vacuum old now (kept known.ranges.table-invariant) status horizon
+      (λ j. with_rows old old.next_id (left j).0 (left j).1))
+
+pub impl-Db-stored-loop-i-init {𝓁} : needs.impl-Db-stored-loop-i-init-goal {𝓁}
+impl-Db-stored-loop-i-init known _ found =
+    count_start known.args.self.now.tables known.loop-t.t known.loop-t.count found known.loop-t.invariant
+
+pub impl-Db-stored-loop-i-preserved {𝓁} : needs.impl-Db-stored-loop-i-preserved-goal {𝓁}
+impl-Db-stored-loop-i-preserved known it found =
+    let tables = known.args.self.now.tables in
+    let i = known.loop-i.i in
+    let there : get_elem? it.records i ≡ some known.element-value-3.value =
+          grind only (found, known.element-value-2.is, known.deref-2.ensures.value, known.element-value-3.is,
+            known.deref-3.ensures.value) in
+    let more : known.add_counts-count.result ≡ known.loop-i.count + length known.element-value-3.value.versions =
+          grind only (known.add_counts-count.ensures.value, known.len-3.ensures.value) in
+    rw (counted i _ _ known.loop-i-test.is known.len-2.range, more)
+      (count_next tables known.loop-t.t known.loop-i.count found i there (known.loop-i.invariant it found))
+
+pub impl-Db-vacuum-tables-preserved {𝓁} : needs.impl-Db-vacuum-tables-preserved-goal {𝓁}
+impl-Db-vacuum-tables-preserved known =
+    let db = known.args.self.old in
+    let low = known.horizon-oldest.result in
+    let tables = known.tables.self-tables in
+    let t = known.tables.t in
+    let its = known.element-value.value in
+    let now = known.borrow-vacuum_table.new in
+    let (_, so_far) = known.tables.invariant in
+    let there : get_elem? tables t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let is : (now, known.vacuum_table-more.result) ≡ vacuum_table db.status low its =
+          known.vacuum_table-more.ensures.value ∙ ap (λ status. vacuum_table status low its) known.deref-3.ensures.value in
+    let after : known.borrow-deref_mut.new ≡ set tables t now =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    ( refl
+    , rw (counted t _ _ known.tables-test.is known.len-3.range, after, known.add_counts-gone.ensures.value)
+        (swept_next db.status low db.tables tables t known.tables.gone now known.vacuum_table-more.result there is so_far))
+
+pub impl-Db-vacuum-returns {𝓁} : needs.impl-Db-vacuum-returns-goal {𝓁}
+impl-Db-vacuum-returns known =
+    let db = known.args.self.old in
+    let low = known.horizon-oldest.result in
+    let (_, so_far) = known.tables.invariant in
+    let all = live_end db db.active known.loop-i.i known.loop-i.snapshots
+          (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant in
+    let lowest : low ≡ horizon (live_snapshots db.active db) (length db.status) =
+          grind only (known.horizon-oldest.ensures.value, known.deref-2.ensures.value, known.len-2.ensures.value, all) in
+    let ended = swept_end db.status low db.tables known.tables.self-tables known.tables.t known.tables.gone
+          (omega only (known.tables-test.is, known.len-3.ensures.value)) so_far in
+    ap (λ now. (now, known.tables.gone)) known.end-self ∙ vacuum_is db known.tables.self-tables known.tables.gone low lowest ended
+
+pub impl-Db-recover-returns {𝓁} : needs.impl-Db-recover-returns-goal {𝓁}
+impl-Db-recover-returns known =
+    let log = known.args.log.now in
+    let payloads = known.recover-payloads.result.0 in
+    let i = known.frames.i in
+    let db = known.frames.db in
+    let so_far = known.frames.invariant in
+    let all : known.after-frames.db ≡ replay payloads fresh = elim known.after-frames.branch [
+          | inl way ↦
+              let read : get_elem? payloads i ≡ some way.element-value.value =
+                    grind only (way.element-value.is, way.deref.ensures.value) in
+              way.db-is ∙ replay_bad payloads i db read so_far
+                (sym way.in-None.is ∙ way.decode_ops-ops.ensures.value ∙ ap ops_of way.deref-2.ensures.value)
+          | inr (inl way) ↦
+              let payload = way.element-value.value in
+              let ops = way.in-Some.field-0 in
+              let read : get_elem? payloads i ≡ some payload =
+                    grind only (way.element-value.is, way.deref.ensures.value) in
+              let is : some ops ≡ ops_of payload =
+                    sym way.in-Some.is ∙ way.decode_ops-ops.ensures.value ∙ ap ops_of way.deref-2.ensures.value in
+              let can : way.can_apply_all.result ≡ can_apply_all db.tables ops =
+                    grind only (way.can_apply_all.ensures.value, way.deref-3.ensures.value, way.deref-4.ensures.value) in
+              way.db-is ∙ elim way.after-if-not-can_apply_all-2.branch [
+                | inl cannot ↦ cannot.db-is ∙ replay_cannot payloads i db read so_far is (sym cannot.if-not-can_apply_all.is ∙ can)
+                | inr full ↦
+                    let bytes : full.deref-else-not-can_apply_all-2.result.now ≡ payload =
+                          grind only (full.deref-else-not-can_apply_all-2.ensures.value, full.element-value-2.is,
+                            full.deref-else-not-can_apply_all.ensures.value, read) in
+                    full.db-is ∙ replay_refused payloads i db read so_far is (sym full.if-not-can_apply_all.is ∙ can)
+                      full.borrow-append.new
+                      ((λ j. (full.borrow-append.new, sym full.if-not-append.is j)) ∙ full.append.ensures.value
+                        ∙ ap (λ bytes. append bytes db) bytes)
+              ]
+          | inr (inr way) ↦
+              way.db-is ∙ replay_end payloads i db (omega only (way.frames-test.is, known.len.ensures.value)) so_far
+        ] in
+    ap (λ n. (known.after-frames.db, n)) known.len-good.ensures.value
+    ∙ recover_is log payloads known.recover-payloads.result.1 known.after-frames.db known.recover-payloads.ensures.value all

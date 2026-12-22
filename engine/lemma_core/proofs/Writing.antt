@@ -1,0 +1,191 @@
+-- `lib.rt`: `insert`, `update` and `delete`
+from RattleGenerated.Prelude use ThisTarget
+mod Writing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_core.specs use
+    end_version, ended, ids, index_row, made, new_table, noted, table_at, target, unique_allows, with_active,
+    with_new_row, with_new_version, with_rows, with_tables, with_versions, writer
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use target_ok
+from Rattle.lemma_core.specs.Lemmas.Loops.Changes use end_version_is, new_row_is, new_version_is, update_done
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_delete, keeps_insert, keeps_update
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, at_set
+from Rattle.lemma_core.types use
+    Done, Free, Put, Table, heap-Record as Record, heap-Version as Version
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use get_elem?, length, set
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub impl-Db-insert-invariant_of-into {𝓁} : needs.impl-Db-insert-invariant_of-into-goal {𝓁}
+impl-Db-insert-invariant_of-into known =
+    let xid = known.args.xid in
+    let row = known.args.row in
+    let its = known.element-value-4.value in
+    let same : known.element-value.value ≡ its =
+          grind only (known.element-value.is, known.element-value-4.is, known.deref.ensures.value,
+            known.deref_mut-into.ensures.before) in
+    let after : Table = record {
+          columns = its.columns; next_id = its.next_id + 1; records = known.borrow-push-3.new;
+          indexes = known.borrow-index_row.new
+        } in
+    let is : after ≡ with_rows its (its.next_id + 1)
+              (its.records ++ [ record { id = its.next_id; versions = [ made xid row ] } ])
+              (index_row its.next_id row its.indexes) =
+          grind only (known.push-3.ensures.value, known.push-2.ensures.value, known.new-versions.ensures.value,
+            known.index_row.ensures.value, known.deref-6.ensures.value) in
+    keeping after (keeps_insert its after (subst Keeps same (kept known.invariant_of-value)) xid row
+      (subst AreValues known.deref-5.ensures.value known.check_row.ensures.value) (is ∙ new_row_is xid row its))
+
+pub impl-Db-delete-invariant_of-deref_mut {𝓁} : needs.impl-Db-delete-invariant_of-deref_mut-goal {𝓁}
+impl-Db-delete-invariant_of-deref_mut known =
+    let args = known.args in
+    let (place, seen) = known.in-Ok-target.field-0 in
+    let mid = known.borrow-writer.new in
+    let later = known.borrow-target.new in
+    let its = known.element-value.value in
+    let it = known.element-value-2.value in
+    let v = known.element-value-3.value in
+    let spotted : (later, Ok (place, seen)) ≡ target known.in-Ok.field-0 args.xid args.table args.id mid =
+          (λ j. (later, sym known.in-Ok-target.is j)) ∙ known.target-2.ensures.value in
+    let aim = target_ok known.in-Ok.field-0 args.xid args.table args.id place seen mid later spotted in
+    let here : table_at args.table mid ≡ its =
+          at_or mid.tables args.table (new_table 0)
+            (grind only (known.element-value.is, known.deref_mut.ensures.before, aim.same)) in
+    let row : get_elem? (ids its.records) place ≡ some args.id =
+          subst (λ (its : Table). get_elem? (ids its.records) place ≡ some args.id) here aim.row in
+    let there : get_elem? its.records place ≡ some it =
+          grind only (known.element-value-2.is, known.deref_mut-2.ensures.before) in
+    let that : get_elem? it.versions seen ≡ some v =
+          grind only (known.element-value-3.is, known.deref_mut-3.ensures.before) in
+    let versions : known.borrow-deref_mut-3.new ≡ set it.versions seen (ended args.xid v) =
+          grind only (known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after, known.end-value) in
+    let records : known.borrow-deref_mut-2.new
+              ≡ set its.records place (with_versions it (set it.versions seen (ended args.xid v))) =
+          grind only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value-2, versions) in
+    let after : Table = record {
+          columns = its.columns; next_id = its.next_id; records = known.borrow-deref_mut-2.new; indexes = its.indexes
+        } in
+    keeping after (keeps_delete its after (kept known.invariant_of-value) args.xid args.id (place, seen) row
+      (ap (λ records. with_rows its its.next_id records its.indexes) records
+        ∙ end_version_is args.xid args.id place seen [] its there that))
+
+pub impl-Db-update-invariant_of-into {𝓁} : needs.impl-Db-update-invariant_of-into-goal {𝓁}
+impl-Db-update-invariant_of-into known =
+    let args = known.args in
+    let xid = args.xid in
+    let id = args.id in
+    let row = args.row in
+    let at = known.in-Ok.field-0 in
+    let (place, seen) = known.in-Ok-target.field-0 in
+    let mid = known.borrow-writer.new in
+    let later = known.borrow-target.new in
+    let its = known.element-value-3.value in
+    let it = known.element-value-5.value in
+    let v = known.element-value-6.value in
+    let spotted : (later, Ok (place, seen)) ≡ target at xid args.table id mid =
+          (λ j. (later, sym known.in-Ok-target.is j)) ∙ known.target-2.ensures.value in
+    let aim = target_ok at xid args.table id place seen mid later spotted in
+    let mid_there : get_elem? mid.tables args.table ≡ some its =
+          grind only (known.element-value-3.is, known.deref_mut-into.ensures.before, aim.same) in
+    let there : get_elem? its.records place ≡ some it =
+          grind only (known.element-value-5.is, known.deref_mut-2.ensures.before) in
+    let that : get_elem? it.versions seen ≡ some v =
+          grind only (known.element-value-6.is, known.deref_mut-3.ensures.before) in
+    let first : Record = with_versions it (set it.versions seen (ended xid v)) in
+    let versions : known.borrow-deref_mut-4.new ≡ set it.versions seen (ended xid v) =
+          grind only (known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after, known.end-value-3) in
+    let once : known.borrow-deref_mut-3.new ≡ set its.records place first =
+          grind only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value-4, versions) in
+    let next : known.element-value-7.value ≡ first =
+          grind only (known.element-value-7.is, known.deref_mut-4.ensures.before, once,
+            at_set its.records place first (at_fits its.records place there)) in
+    let twice : known.borrow-deref_mut-5.new ≡ set (set its.records place first) place
+              (with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ])) =
+          grind only (known.deref_mut-4.ensures.before, known.deref_mut-4.ensures.after, known.end-value-5, once,
+            known.push-2.ensures.value, next) in
+    let after : Table = record {
+          columns = its.columns; next_id = its.next_id; records = known.borrow-deref_mut-5.new;
+          indexes = known.borrow-index_row.new
+        } in
+    let indexes : known.borrow-index_row.new ≡ index_row id row its.indexes =
+          grind only (known.index_row.ensures.value, known.deref-6.ensures.value) in
+    let is : after ≡ with_new_version xid id row (place, seen) its =
+          (λ j. with_rows its its.next_id (twice j) (indexes j))
+          ∙ new_version_is xid id place seen row its there that first in
+    let same : known.element-value.value ≡ its =
+          grind only (known.element-value.is, known.deref.ensures.value, mid_there) in
+    let here : table_at args.table mid ≡ its = at_or mid.tables args.table (new_table 0) mid_there in
+    let named : get_elem? (ids its.records) place ≡ some id =
+          subst (λ (its : Table). get_elem? (ids its.records) place ≡ some id) here aim.row in
+    keeping after (keeps_update its after (subst Keeps same (kept known.invariant_of-value)) xid id row (place, seen)
+      (subst AreValues known.deref-5.ensures.value known.check_row.ensures.value) named is)
+
+pub impl-Db-update-returns {𝓁} : needs.impl-Db-update-returns-goal {𝓁}
+impl-Db-update-returns known =
+    let args = known.args in
+    let xid = args.xid in
+    let id = args.id in
+    let row = args.row in
+    let at = known.in-Ok.field-0 in
+    let (place, seen) = known.in-Ok-target.field-0 in
+    let mid = known.borrow-writer.new in
+    let later = known.borrow-target.new in
+    let its = known.element-value-3.value in
+    let it = known.element-value-5.value in
+    let v = known.element-value-6.value in
+    let spotted : (later, Ok (place, seen)) ≡ target at xid args.table id mid =
+          (λ j. (later, sym known.in-Ok-target.is j)) ∙ known.target-2.ensures.value in
+    let aim = target_ok at xid args.table id place seen mid later spotted in
+    let mid_there : get_elem? mid.tables args.table ≡ some its =
+          grind only (known.element-value-3.is, known.deref_mut-into.ensures.before, aim.same) in
+    let there : get_elem? its.records place ≡ some it =
+          grind only (known.element-value-5.is, known.deref_mut-2.ensures.before) in
+    let that : get_elem? it.versions seen ≡ some v =
+          grind only (known.element-value-6.is, known.deref_mut-3.ensures.before) in
+    let first : Record = with_versions it (set it.versions seen (ended xid v)) in
+    let versions : known.borrow-deref_mut-4.new ≡ set it.versions seen (ended xid v) =
+          grind only (known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after, known.end-value-3) in
+    let once : known.borrow-deref_mut-3.new ≡ set its.records place first =
+          grind only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value-4, versions) in
+    let next : known.element-value-7.value ≡ first =
+          grind only (known.element-value-7.is, known.deref_mut-4.ensures.before, once,
+            at_set its.records place first (at_fits its.records place there)) in
+    let twice : known.borrow-deref_mut-5.new ≡ set (set its.records place first) place
+              (with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ])) =
+          grind only (known.deref_mut-4.ensures.before, known.deref_mut-4.ensures.after, known.end-value-5, once,
+            known.push-2.ensures.value, next) in
+    let after : Table = record {
+          columns = its.columns; next_id = its.next_id; records = known.borrow-deref_mut-5.new;
+          indexes = known.borrow-index_row.new
+        } in
+    let indexes : known.borrow-index_row.new ≡ index_row id row its.indexes =
+          grind only (known.index_row.ensures.value, known.deref-6.ensures.value) in
+    let is : after ≡ with_new_version xid id row (place, seen) its =
+          (λ j. with_rows its its.next_id (twice j) (indexes j))
+          ∙ new_version_is xid id place seen row its there that first in
+    let writes : (mid, Ok at) ≡ writer xid args.table args.self.old =
+          (λ j. (mid, sym known.in-Ok.is j)) ∙ known.writer.ensures.value in
+    let wide : length row ≡ its.columns =
+          grind only (known.if-len-columns.is, known.len.ensures.value, known.element-value.is, known.deref.ensures.value,
+            mid_there) in
+    let later_there : get_elem? later.tables args.table ≡ some its =
+          grind only (known.element-value-3.is, known.deref_mut-into.ensures.before) in
+    let mine = known.element-value-4.value in
+    let runs : get_elem? later.active at ≡ some mine =
+          grind only (known.element-value-4.is, known.deref_mut.ensures.before) in
+    let free : Free ≡ unique_allows later.status xid its (some id) row =
+          grind only (known.in-Free.is, known.unique_allows.ensures.value, known.deref-2.ensures.value,
+            known.deref-4.ensures.value, known.element-value-2.is, known.deref-3.ensures.value, later_there) in
+    let tables : known.borrow-deref_mut.new ≡ set later.tables args.table after =
+          grind only (known.deref_mut-into.ensures.before, known.deref_mut-into.ensures.after, known.end-value,
+            known.end-into) in
+    let active : known.borrow-deref_mut-2.new ≡ set later.active at (noted (Put args.table id row) mine) =
+          grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value-2,
+            known.push.ensures.value, known.copy_row.ensures.same, known.deref-7.ensures.value) in
+    (λ j. ((known.end-self ∙ (λ k. with_active (active k) (with_tables (tables k) later))) j, Done))
+    ∙ update_done xid args.table id row args.self.old mid later writes mid_there wide spotted later_there after free runs is

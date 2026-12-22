@@ -372,11 +372,16 @@ seen_id status snap records id =
     let versions = versions_at records (find id (ids records)) in
     row_at versions (seen_version status snap versions)
 
+abbrev pub keep : (test : List Value → Bool) → Rows → Rows
+keep _ [] = []
+keep test (it ∷ rest) = cond (test it.1) (it ∷ keep test rest) (keep test rest)
+
+abbrev pub has_key : (columns key : List ℕ) → List Value → Bool
+has_key columns key row = same_bytes (key_of columns row) key
+
 -- The rows whose key is `key`. This is what an index scan has to give.
 abbrev pub matching : (columns key : List ℕ) → Rows → Rows
-matching _ _ [] = []
-matching columns key (it ∷ rest) =
-    cond (same_bytes (key_of columns it.1) key) (it ∷ matching columns key rest) (matching columns key rest)
+matching columns key = keep (has_key columns key)
 
 abbrev pub keyed_at : List Keyed → ℕ → Option Keyed
 keyed_at indexes i = get_elem? indexes i
@@ -397,13 +402,14 @@ index_scan xid table index key db = elim (reader xid table db) [
 ]
 
 -- How the code finds them: through the index, looking at every row again.
+abbrev pub kept_by : (status : List ℕ) → Snapshot → List Record → (test : List Value → Bool) → (found : List ℕ)
+    → Rows
+kept_by _ _ _ _ [] = []
+kept_by status snap records test (id ∷ rest) =
+    keep test (with_id id (seen_id status snap records id) []) ++ kept_by status snap records test rest
+
 abbrev pub rows_found : (status : List ℕ) → Snapshot → List Record → (columns key found : List ℕ) → Rows
-rows_found _ _ _ _ _ [] = []
-rows_found status snap records columns key (id ∷ rest) =
-    matching columns key (with_id id
-      (row_at (versions_at records (find id (ids records)))
-        (seen_version status snap (versions_at records (find id (ids records))))) [])
-    ++ rows_found status snap records columns key rest
+rows_found status snap records columns key = kept_by status snap records (has_key columns key)
 
 abbrev pub rows_through : (status : List ℕ) → Snapshot → Table → Keyed → (key : List Value) → Rows
 rows_through status snap table keyed key = cond (has_null key) []

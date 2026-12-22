@@ -1,0 +1,252 @@
+-- How much a query reads, as `reads` in `Plan.antt` counts it. `early_reads` is the claim for a plan that stops
+-- early, and `query_reads` the one for every query.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs use ids as entry_ids, within
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use reader, table_at
+from Rattle.lemma_core.specs.Plan use
+    Bounds, Few, Tried, bounds, entries_of, few_from, fewest, finished, ids_between, index_for, is_some, narrows,
+    page, page_of, put_id, reads, rising, rows_few, rows_met, run_at, stops_early, tried, tries, tries_from,
+    tries_in, worth, worth_trying
+from Rattle.lemma_core.types use Db, Keyed, Table
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, length-drop, length-take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+times_up : (k : ℕ) {a b : ℕ} → a ≤ b → k * a ≤ k * b
+times_up zero _ = omega
+times_up (suc k) less = omega (times_up k less, less)
+
+times_sum : (k a b : ℕ) → k * (a + b) ≡ k * a + k * b
+times_sum zero _ _ = omega
+times_sum (suc k) a b = omega (times_sum k a b)
+
+-- ---- One try
+
+few_reads : (pred : Pred) (i most reads : ℕ) (best : Few) (indexes : List Keyed)
+    → (few_from pred i most reads best indexes).1 ≤ reads + length indexes * most
+few_reads _ _ _ _ _ [] = omega
+few_reads pred i most reads best (keyed ∷ rest) =
+    by_bool (narrows its.0 its.1 (length keyed.columns))
+      (λ is. by_bool (ltb (length found) most)
+        (λ few. rw (is, few) (omega (few_reads pred (suc i) (length found) (reads + length found) (some (i, found)) rest,
+          times_up (length rest) short, short)))
+        λ many. rw (is, many) (omega (few_reads pred (suc i) most (reads + length found) best rest, short)))
+      λ isnt. rw isnt (omega (few_reads pred (suc i) most reads best rest))
+  where
+    its : Bounds
+    its = bounds pred keyed.columns
+
+    found : List ℕ
+    found = ids_between its most keyed
+
+    short : length found ≤ most
+    short = omega (length-take most (entry_ids (within its.0 (some its.1) keyed.tree)))
+
+entries_short : (desc : Bool) (most : ℕ) (its : Bounds) (keyed : Keyed) → length (entries_of desc most its keyed) ≤ most
+entries_short false most its keyed = omega (length-take most (within its.0 (some its.1) keyed.tree))
+entries_short true most its keyed =
+    let there = within its.0 (some its.1) keyed.tree in omega (length-drop (length there - most) there)
+
+-- ---- All tries. Each reads four times as many entries as the one before it, so together they read less than 4/3 of
+-- what the last one may.
+
+mod _ (at table index : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  abbrev paged_in : (most : ℕ) → Option Keyed → Option (List (List Value)) × ℕ
+  paged_in most it = elim it [ | none ↦ (none, 0) | some keyed ↦ page_of at table keyed pred column desc limit most db ]
+
+  page_reads : (most : ℕ) → (page at table index pred column desc limit most db).1 ≤ 2 * most
+  page_reads most = go (get_elem? (table_at table db).indexes index)
+    where
+      go : (it : Option Keyed) → (paged_in most it).1 ≤ 2 * most
+      go none = omega
+      go (some keyed) = omega (entries_short desc most (bounds pred keyed.columns) keyed)
+
+  -- An index in this order, and those that a condition narrows
+  abbrev Each_most : ℕ
+  Each_most = length (table_at table db).indexes + 2
+
+  abbrev Budget : ℕ
+  Budget = worth_trying (length (table_at table db).records)
+
+  tries_reads : (fuel most reads : ℕ)
+      → 3 * (tries_from fuel at table index pred column desc limit most reads db).2
+        ≤ 3 * reads + Each_most * (4 * Budget - most)
+  tries_reads zero _ _ = omega
+  tries_reads (suc fuel) most reads = by_bool (ltb most Budget)
+      (λ is.
+        let less : most < Budget = grind only is in
+        let split : 4 * Budget - most ≡ (4 * Budget - most * 4) + 3 * most = omega less in
+        let parts : Each_most * (4 * Budget - most) ≡ Each_most * (4 * Budget - most * 4) + Each_most * (3 * most) =
+          ap (λ n. Each_most * n) split ∙ times_sum Each_most (4 * Budget - most * 4) (3 * most) in
+        let three : Each_most * (3 * most) ≡ 3 * (Each_most * most) = grind in
+        let both : Each_most * most ≡ length (table_at table db).indexes * most + 2 * most = grind in
+        rw is (go (fewest pred most (table_at table db).indexes) (page at table index pred column desc limit most db)
+          (few_reads pred 0 most 0 none (table_at table db).indexes) (page_reads most)
+          (omega (parts, three, both))
+          λ read. omega (tries_reads fuel (most * 4) read)))
+      λ isnt. rw isnt omega
+    where
+      go : (few : Few × ℕ) (paged : Option (List (List Value)) × ℕ)
+          → few.1 ≤ 0 + length (table_at table db).indexes * most → paged.1 ≤ 2 * most
+          → 3 * (length (table_at table db).indexes * most + 2 * most) + Each_most * (4 * Budget - most * 4)
+            ≤ Each_most * (4 * Budget - most)
+          → ((read : ℕ) → 3 * (tries_from fuel at table index pred column desc limit (most * 4) read db).2
+            ≤ 3 * read + Each_most * (4 * Budget - most * 4))
+          → 3 * (tried few paged reads
+              λ read. tries_from fuel at table index pred column desc limit (most * 4) read db).2
+            ≤ 3 * reads + Each_most * (4 * Budget - most)
+      go (some _, _) _ few _ room _ = omega (few, room)
+      go (none, _) (some _, _) few paged room _ = omega (few, paged, room)
+      go (none, read) (none, more) few paged room rest = omega (few, paged, room, rest (reads + read + more))
+
+-- ---- The ids that come out are counted among what was read.
+
+abbrev Counted_ids : Option (List ℕ) → ℕ → Type 0
+Counted_ids none _ = Unit {0}
+Counted_ids (some found) reads = length found ≤ reads
+
+abbrev ids_of : Few → Option (List ℕ)
+ids_of none = none
+ids_of (some it) = some it.1
+
+counted_more : (it : Option (List ℕ)) {a b : ℕ} → a ≤ b → Counted_ids it a → Counted_ids it b
+counted_more none _ _ = tt
+counted_more (some _) more short = omega (more, short)
+
+few_counted : (pred : Pred) (i most reads : ℕ) (best : Few) (indexes : List Keyed) → Counted_ids (ids_of best) reads
+    → Counted_ids (ids_of (few_from pred i most reads best indexes).0) (few_from pred i most reads best indexes).1
+few_counted _ _ _ _ _ [] counted = counted
+few_counted pred i most reads best (keyed ∷ rest) counted =
+    let its = bounds pred keyed.columns in
+    let found = ids_between its most keyed in
+    by_bool (narrows its.0 its.1 (length keyed.columns))
+      (λ is. by_bool (ltb (length found) most)
+        (λ few. rw (is, few) (few_counted pred (suc i) (length found) (reads + length found) (some (i, found)) rest omega))
+        λ many. rw (is, many) (few_counted pred (suc i) most (reads + length found) best rest
+          (counted_more (ids_of best) omega counted)))
+      λ isnt. rw isnt (few_counted pred (suc i) most reads best rest counted)
+
+put_longer : (id : ℕ) (l : List ℕ) → length (put_id id l) ≤ suc (length l)
+put_longer _ [] = omega
+put_longer id (next ∷ l) = by_bool (ltb id next) (λ is. rw is omega)
+    λ isnt. by_bool (eqb id next) (λ is. rw (isnt, is) omega) λ other. rw (isnt, other) (omega (put_longer id l))
+
+rising_shorter : (l : List ℕ) → length (rising l) ≤ length l
+rising_shorter [] = omega
+rising_shorter (id ∷ l) = omega (put_longer id (rising l), rising_shorter l)
+
+-- ---- The whole query
+
+mod _ (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  abbrev Indexes : ℕ
+  Indexes = length (table_at table db).indexes
+
+  abbrev Records : ℕ
+  Records = length (table_at table db).records
+
+  abbrev Tries_most : ℕ
+  Tries_most = (Indexes + 2) * (4 * worth_trying Records)
+
+  abbrev Ids_most : ℕ
+  Ids_most = Indexes * worth Records
+
+  tries_counted : (fuel index most reads : ℕ)
+      → let it = tries_from fuel at table index pred column desc limit most reads db in Counted_ids it.1 it.2
+  tries_counted zero _ _ _ = tt
+  tries_counted (suc fuel) index most reads = by_bool (ltb most (worth_trying Records))
+      (λ is. rw is (go (fewest pred most (table_at table db).indexes) (page at table index pred column desc limit most db)
+        (few_counted pred 0 most 0 none (table_at table db).indexes tt) (tries_counted fuel index (most * 4))))
+      λ isnt. rw isnt tt
+    where
+      more : ℕ → Tried
+      more read = tries_from fuel at table index pred column desc limit (most * 4) read db
+
+      go : (few : Few × ℕ) (paged : Option (List (List Value)) × ℕ) → Counted_ids (ids_of few.0) few.1
+          → ((read : ℕ) → Counted_ids (more read).1 (more read).2)
+          → Counted_ids (tried few paged reads more).1 (tried few paged reads more).2
+      go (some _, _) _ short _ = omega short
+      go (none, _) (some _, _) _ _ = tt
+      go (none, read) (none, paged) _ rest = rest (reads + read + paged)
+
+  abbrev Tries_fit : Tried → Type 0
+  Tries_fit it = (3 * it.2 ≤ Tries_most) × Counted_ids it.1 it.2
+
+  tries_fit : Tries_fit (tries at table pred column desc limit db)
+  tries_fit = by_bool (ltb 4096 limit) (λ is. rw is (omega, tt))
+      λ isnt. rw isnt (go (index_for pred column (table_at table db).indexes))
+    where
+      go : (it : Option ℕ) → Tries_fit (tries_in it at table pred column desc limit db)
+      go none = (omega, tt)
+      go (some index) =
+          let budget = worth_trying Records in
+          let less : 4 * budget - (limit + 8) ≤ 4 * budget = omega in
+          ( omega (tries_reads at table index pred column desc limit db budget (limit + 8) 0, times_up (Indexes + 2) less)
+          , tries_counted budget index (limit + 8) 0)
+
+  met_reads : (rows_met at table pred db).1 ≤ Records + 2 * Ids_most
+  met_reads = go (fewest pred (worth Records) (table_at table db).indexes)
+      (few_reads pred 0 (worth Records) 0 none (table_at table db).indexes)
+      (few_counted pred 0 (worth Records) 0 none (table_at table db).indexes tt)
+    where
+      go : (few : Few × ℕ) → few.1 ≤ 0 + Ids_most → Counted_ids (ids_of few.0) few.1
+          → (rows_few few at table pred db).1 ≤ Records + 2 * Ids_most
+      go (some it, _) few short = omega (few, short, rising_shorter it.1)
+      go (none, _) few _ = omega few
+
+  run_reads : 3 * (run_at at table pred column desc limit db).1 ≤ 3 * Records + 2 * Tries_most + 6 * Ids_most
+  run_reads = go (tries at table pred column desc limit db) tries_fit
+    where
+      go : (it : Tried) → Tries_fit it
+          → 3 * (finished it at table pred column desc limit db).1 ≤ 3 * Records + 2 * Tries_most + 6 * Ids_most
+      go (some _, _, _) (fits, _) = omega fits
+      go (none, some found, _) (fits, short) = omega (fits, short, rising_shorter found)
+      go (none, none, _) (fits, _) = omega (fits, met_reads)
+
+  run_early : is_some (tries at table pred column desc limit db).0 ≡ true
+      → 3 * (run_at at table pred column desc limit db).1 ≤ Tries_most
+  run_early = go (tries at table pred column desc limit db) tries_fit
+    where
+      go : (it : Tried) → Tries_fit it → is_some it.0 ≡ true
+          → 3 * (finished it at table pred column desc limit db).1 ≤ Tries_most
+      go (some _, _, _) (fits, _) _ = fits
+      go (none, _, _) _ is = absurd cc
+
+mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  abbrev its : Table
+  its = table_at table db
+
+  abbrev ran : Option ℕ → Option (List (List Value)) × ℕ
+  ran it = elim it [ | none ↦ (none, 0) | some at ↦ run_at at table pred column desc limit db ]
+
+  abbrev stopped : Option ℕ → Bool
+  stopped it = elim it [ | none ↦ false | some at ↦ is_some (tries at table pred column desc limit db).0 ]
+
+  -- A plan that stops early reads less than 1/90 of the table for each index, that of the order twice more, and 86
+  -- entries for each where the table is small.
+  pub early_reads : stops_early xid table pred column desc limit db ≡ true
+      → 3 * reads xid table pred column desc limit db ≤ (length its.indexes + 2) * (4 * worth_trying (length its.records))
+  early_reads = go (reader xid table db)
+    where
+      go : (it : Option ℕ) → stopped it ≡ true
+          → 3 * (ran it).1 ≤ (length its.indexes + 2) * (4 * worth_trying (length its.records))
+      go none is = absurd cc
+      go (some at) is = run_early at table pred column desc limit db is
+
+  -- And none reads much more than the table.
+  pub query_reads : 3 * reads xid table pred column desc limit db
+      ≤ 3 * length its.records + 2 * ((length its.indexes + 2) * (4 * worth_trying (length its.records)))
+        + 6 * (length its.indexes * worth (length its.records))
+  query_reads = go (reader xid table db)
+    where
+      go : (it : Option ℕ) → 3 * (ran it).1
+          ≤ 3 * length its.records + 2 * ((length its.indexes + 2) * (4 * worth_trying (length its.records)))
+            + 6 * (length its.indexes * worth (length its.records))
+      go none = omega
+      go (some at) = run_reads at table pred column desc limit db

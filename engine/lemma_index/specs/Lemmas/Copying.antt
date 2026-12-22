@@ -1,0 +1,256 @@
+-- The first and the last pairs of a range. A copy from the right place gives what filtering all of the list
+-- and then `take` or `ends` give.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use
+    Above, Pair, Sized, Sorted, before, cmp_bytes, copied, count_before, ends, flat, home, inside,
+    kept, left_from, page_at, rank, under, within
+from Rattle.lemma_index.specs.Lemmas.Order use first_of_key
+from Rattle.lemma_index.specs.Lemmas.Paging use home_bound
+from Rattle.lemma_index.specs.Lemmas.Ranging use from_home, none_under, under_earlier
+from Rattle.lemma_index.specs.Lemmas.Searching use point_bound
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, sorted_parts
+from native.Bool use eqb, leb
+from native.List use
+    drop, length, length-append, length-drop, take, take-append-drop, take_of_length-le
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+ends_all : (limit : ℕ) (l : List Pair) → length l ≤ limit → ends limit l ≡ l
+ends_all limit l short = let none_out : length l - limit ≡ 0 = omega in rw none_out refl
+
+ends_past : (limit : ℕ) (y : Pair) (l : List Pair) → limit ≤ length l → ends limit (y ∷ l) ≡ ends limit l
+ends_past limit y l long =
+    let one_more : suc (length l) - limit ≡ suc (length l - limit) = omega in rw one_more refl
+
+mod _ (low high : List ℕ) where
+  abbrev among : List Pair → List Pair
+  among l = within low (some high) l
+
+  -- From a pair that isn't under `high` on, none is in the range.
+  none_after : (y : Pair) (l : List Pair) → Sorted (y ∷ l) → before y (high, 0) ≡ false → among (y ∷ l) ≡ []
+  none_after y l sorted past =
+      let over : under (some high) y.0 ≡ false = grind only (past, first_of_key high y) in
+      let out : inside low (some high) y.0 ≡ false = grind only over in
+      rw out (none_under low (some high) y l over sorted.0)
+
+  -- A copy filters, and ends early only where the filter would find no more.
+  pub copied_is : (limit : ℕ) (l : List Pair) → Sorted l
+      → copied limit low high l ≡ take limit (within low (some high) l)
+  copied_is zero _ _ = refl
+  copied_is (suc _) [] _ = refl
+  copied_is (suc n) (y ∷ l) sorted =
+      by_bool (eqb (cmp_bytes y.0 high) 0)
+        (λ is. by_bool (eqb (cmp_bytes y.0 low) 0)
+          (λ early. rw (is, early) (copied_is (suc n) l sorted.1))
+          λ isnt. rw (is, isnt) (ap (λ l. y ∷ l) (copied_is n l sorted.1)))
+        λ past.
+          let ends_here : copied (suc n) low high (y ∷ l) ≡ [] = rw past refl in
+          ends_here ∙ ap (take (suc n)) (sym (none_after y l sorted (first_of_key high y ∙ past)))
+
+  -- What comes before the place of (low, 0) isn't in the range.
+  pub from_low : (l : List Pair) → within low (some high) (drop (rank (low, 0) l) l) ≡ within low (some high) l
+  from_low [] = refl
+  from_low (y ∷ l) =
+      by_bool (before y (low, 0))
+        (λ early.
+          let out : inside low (some high) y.0 ≡ false = grind only (early, first_of_key low y) in
+          rw (early, out) (from_low l))
+        λ isnt. rw isnt refl
+
+  few : (l : List Pair) → Sorted l → length (among l) ≤ rank (high, 0) l
+  few [] _ = omega
+  few (y ∷ l) sorted =
+      by_bool (before y (high, 0))
+        (λ is. by_bool (inside low (some high) y.0)
+          (λ there. rw (is, there) (omega (few l sorted.1)))
+          λ out. rw (is, out) (omega (few l sorted.1)))
+        λ past. omega (ap length (none_after y l sorted past))
+
+  -- After a pair that isn't before `low`, each that is under `high` is in the range.
+  all_there : (y : Pair) (l : List Pair) → eqb (cmp_bytes y.0 low) 0 ≡ false → Above y l → Sorted l
+      → length (among l) ≡ rank (high, 0) l
+  all_there _ [] _ _ _ = refl
+  all_there y (z ∷ l) from above sorted =
+      by_bool (before z (high, 0))
+        (λ is.
+          let from_z : eqb (cmp_bytes z.0 low) 0 ≡ false =
+                by_bool (eqb (cmp_bytes z.0 low) 0)
+                  (λ is. absurd (grind only (from, under_earlier (some low) y z above.0 is))) λ isnt. isnt in
+          let there : inside low (some high) z.0 ≡ true = grind only (from_z, is, first_of_key high z) in
+          rw (is, there) (ap suc (all_there y l from above.1 sorted.1)))
+        λ past. rw past (ap length (none_after z l sorted past))
+
+  -- Few enough to be both the first and the last
+  all_of_them : (limit : ℕ) (l : List Pair) → length (among l) ≤ limit
+      → take limit (among l) ≡ ends limit (among l)
+  all_of_them limit l short = take_of_length-le (among l) short ∙ sym (ends_all limit (among l) short)
+
+  -- The last ones are those from `limit` places before the place of (high, 0) on.
+  pub from_back : (limit : ℕ) (l : List Pair) → Sorted l
+      → take limit (within low (some high) (drop (rank (high, 0) l - limit) l))
+        ≡ ends limit (within low (some high) l)
+  from_back limit [] _ =
+      let none_out : 0 - limit ≡ 0 = omega in
+      ap (λ n. take limit (among (drop n []))) none_out ∙ all_of_them limit [] omega
+  from_back limit (y ∷ l) sorted =
+      by_bool (before y (high, 0))
+        (λ is. by_bool (leb limit (rank (high, 0) l))
+          (λ long. more is (grind only long) (from_back limit l sorted.1))
+          λ short.
+            let count : rank (high, 0) (y ∷ l) ≡ suc (rank (high, 0) l) = rw is refl in
+            let less : rank (high, 0) l < limit = grind only short in
+            all (omega (count, less)))
+        λ past. all (rw past omega)
+    where
+      all : rank (high, 0) (y ∷ l) ≤ limit
+          → take limit (among (drop (rank (high, 0) (y ∷ l) - limit) (y ∷ l))) ≡ ends limit (among (y ∷ l))
+      all short =
+          let none_out : rank (high, 0) (y ∷ l) - limit ≡ 0 = omega in
+          ap (λ n. take limit (among (drop n (y ∷ l)))) none_out
+          ∙ all_of_them limit (y ∷ l) (omega (few (y ∷ l) sorted, short))
+
+      more : before y (high, 0) ≡ true → limit ≤ rank (high, 0) l
+          → take limit (among (drop (rank (high, 0) l - limit) l)) ≡ ends limit (among l)
+          → take limit (among (drop (rank (high, 0) (y ∷ l) - limit) (y ∷ l))) ≡ ends limit (among (y ∷ l))
+      more is long rest =
+          let one_more : suc (rank (high, 0) l) - limit ≡ suc (rank (high, 0) l - limit) = omega in
+          rw (is, one_more) (rest ∙ by_bool (eqb (cmp_bytes y.0 low) 0)
+            (λ early. let out : inside low (some high) y.0 ≡ false = grind only early in rw out refl)
+            λ from.
+              let there : inside low (some high) y.0 ≡ true = grind only (from, is, first_of_key high y) in
+              rw there (sym (ends_past limit y (among l) (omega (all_there y l from sorted.0 sorted.1, long)))))
+
+-- ---- Places in pages
+
+take_more : (pages : List (List Pair)) (p : ℕ) → p < length pages
+    → length (flat (take (suc p) pages)) ≡ length (flat (take p pages)) + length (page_at pages p)
+take_more [] _ short = absurd omega
+take_more (page ∷ pages) zero _ = omega (ap length (append-nil page))
+take_more (page ∷ pages) (suc p) short =
+    let rest = take_more pages p (omega only short) in
+    omega (length-append page (flat (take (suc p) pages)), length-append page (flat (take p pages)), rest)
+
+pub left_is : (pages : List (List Pair)) (p i : ℕ) → p < length pages → i ≤ length (page_at pages p)
+    → left_from pages p i ≡ drop (count_before pages p i) (flat pages)
+left_is [] _ _ short _ = absurd omega
+left_is (page ∷ pages) zero i _ inside_it =
+    let all : i ≡ 0 + i = omega in
+    sym (drop_front page (flat pages) i inside_it) ∙ ap (λ n. drop n (page ++ flat pages)) all
+  where
+    drop_front : (s t : List Pair) (i : ℕ) → i ≤ length s → drop i (s ++ t) ≡ drop i s ++ t
+    drop_front _ _ zero _ = refl
+    drop_front [] _ (suc _) long = absurd omega
+    drop_front (_ ∷ s) t (suc i) long = drop_front s t i (omega only long)
+left_is (page ∷ pages) (suc p) i short inside_it =
+    left_is pages p i (omega only short) inside_it
+    ∙ sym (passed page (flat pages) (count_before pages p i))
+    ∙ ap (λ n. drop n (page ++ flat pages)) (omega (length-append page (flat (take p pages))))
+  where
+    passed : (s t : List Pair) (n : ℕ) → drop (length s + n) (s ++ t) ≡ drop n t
+    passed [] t n = let all : 0 + n ≡ n = omega in ap (λ n. drop n t) all
+    passed (x ∷ s) t n =
+        let next : suc (length s) + n ≡ suc (length s + n) = omega in
+        ap (λ n. drop n (x ∷ s ++ t)) next ∙ passed s t n
+
+counted : (pages : List (List Pair)) (p i : ℕ) → p < length pages → i ≤ length (page_at pages p)
+    → count_before pages p i ≤ length (flat pages)
+counted [] _ _ short _ = absurd omega
+counted (page ∷ pages) zero i _ inside_it = omega (length-append page (flat pages), inside_it)
+counted (page ∷ pages) (suc p) i short inside_it =
+    omega (length-append page (flat pages), length-append page (flat (take p pages)),
+      counted pages p i (omega only short) inside_it)
+
+-- The place that the two searches find, as a number of pairs before it
+pub home_count : (x : Pair) (most : ℕ) (pages : List (List Pair)) → 0 < length pages → Sized most pages
+    → Sorted (flat pages)
+    → count_before pages (home x pages) (rank x (page_at pages (home x pages))) ≡ rank x (flat pages)
+home_count x most pages some_ sized sorted =
+    let p = home x pages in
+    let i = rank x (page_at pages p) in
+    let inside_it : p < length pages = home_bound x pages some_ in
+    let fits : i ≤ length (page_at pages p) = point_bound (λ y. before y x) (page_at pages p) in
+    let same = ap length (from_home x most pages some_ sized sorted ∙ left_is pages p i inside_it fits) in
+    omega (same, length-drop (rank x (flat pages)) (flat pages), length-drop (count_before pages p i) (flat pages),
+      counted pages p i inside_it fits, point_bound (λ y. before y x) (flat pages))
+
+-- One page back, with `left` pairs still to pass
+pub back_page : (pages : List (List Pair)) (p from left : ℕ) → suc p < length pages → from < left
+    → count_before pages p (length (page_at pages p)) - (left - from) ≡ count_before pages (suc p) from - left
+back_page pages p from left short more = omega (take_more pages p (omega only short), more)
+
+pub back_end : (pages : List (List Pair)) (p from left : ℕ) → left ≤ from
+    → count_before pages p (from - left) ≡ count_before pages p from - left
+back_end pages p from left enough = omega
+
+pub back_first : (pages : List (List Pair)) (from left : ℕ) → from ≤ left
+    → count_before pages 0 0 ≡ count_before pages 0 from - left
+back_first pages from left short = omega
+
+mod _ (low high : List ℕ) (limit most : ℕ) (pages : List (List Pair)) (some_ : 0 < length pages)
+    (sized : Sized most pages) (sorted : Sorted (flat pages)) where
+  sorted_left : (n : ℕ) → Sorted (drop n (flat pages))
+  sorted_left n =
+      (sorted_parts (take n (flat pages)) (drop n (flat pages))
+        (subst Sorted (sym (take-append-drop n (flat pages))) sorted)).1
+
+  pub first_is : copied limit low high (left_from pages (home (low, 0) pages)
+        (rank (low, 0) (page_at pages (home (low, 0) pages))))
+      ≡ take limit (within low (some high) (flat pages))
+  first_is =
+      ap (copied limit low high) (sym (from_home (low, 0) most pages some_ sized sorted))
+      ∙ copied_is low high limit (drop (rank (low, 0) (flat pages)) (flat pages)) (sorted_left (rank (low, 0) (flat pages)))
+      ∙ ap (take limit) (from_low low high (flat pages))
+
+  -- `p` and `i` are where `step_back` ends.
+  pub last_is : (p i : ℕ) → p < length pages → i ≤ length (page_at pages p)
+      → count_before pages p i
+        ≡ count_before pages (home (high, 0) pages) (rank (high, 0) (page_at pages (home (high, 0) pages))) - limit
+      → copied limit low high (left_from pages p i) ≡ ends limit (within low (some high) (flat pages))
+  last_is p i inside_it fits back =
+      let place : count_before pages p i ≡ rank (high, 0) (flat pages) - limit =
+            back ∙ ap (λ n. n - limit) (home_count (high, 0) most pages some_ sized sorted) in
+      ap (copied limit low high) (left_is pages p i inside_it fits ∙ ap (λ n. drop n (flat pages)) place)
+      ∙ copied_is low high limit (drop (rank (high, 0) (flat pages) - limit) (flat pages))
+          (sorted_left (rank (high, 0) (flat pages) - limit))
+      ∙ from_back low high limit (flat pages) sorted
+
+-- ---- One step of the copy, as the loops take it. `out` is what they have so far.
+
+mod _ (out : List Pair) (limit : ℕ) (low high : List ℕ) where
+  pub kept_start : (rest : List Pair) → kept [] limit low high rest ≡ copied limit low high rest
+  kept_start rest = let whole : limit - 0 ≡ limit = omega in ap (λ n. copied n low high rest) whole
+
+  pub kept_end : kept out limit low high [] ≡ out
+  kept_end = go (limit - length out)
+    where
+      go : (n : ℕ) → out ++ copied n low high [] ≡ out
+      go zero = append-nil out
+      go (suc _) = append-nil out
+
+  pub kept_full : (rest : List Pair) → limit ≤ length out → kept out limit low high rest ≡ out
+  kept_full rest full = let none_left : limit - length out ≡ 0 = omega in rw none_left (append-nil out)
+
+  mod _ (x : Pair) (rest : List Pair) where
+    pub kept_past : eqb (cmp_bytes x.0 high) 0 ≡ false → kept out limit low high (x ∷ rest) ≡ out
+    kept_past past = go (limit - length out)
+      where
+        go : (n : ℕ) → out ++ copied n low high (x ∷ rest) ≡ out
+        go zero = append-nil out
+        go (suc _) = rw past (append-nil out)
+
+    pub kept_skip : eqb (cmp_bytes x.0 high) 0 ≡ true → eqb (cmp_bytes x.0 low) 0 ≡ true
+        → kept out limit low high (x ∷ rest) ≡ kept out limit low high rest
+    kept_skip is early = go (limit - length out)
+      where
+        go : (n : ℕ) → out ++ copied n low high (x ∷ rest) ≡ out ++ copied n low high rest
+        go zero = refl
+        go (suc _) = rw (is, early) refl
+
+    pub kept_next : eqb (cmp_bytes x.0 high) 0 ≡ true → eqb (cmp_bytes x.0 low) 0 ≡ false → length out < limit
+        → kept out limit low high (x ∷ rest) ≡ kept (out ++ [ x ]) limit low high rest
+    kept_next is isnt room =
+        let one_more : limit - length out ≡ suc (limit - length (out ++ [ x ])) =
+              grind only (length-append out [ x ], room) in
+        rw one_more (rw (is, isnt) (sym (append_assoc out [ x ] _)))

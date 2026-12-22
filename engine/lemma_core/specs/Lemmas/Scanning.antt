@@ -12,8 +12,8 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, index_scan, matching, reader, row_at, rows_found, rows_through, rows_with, scan,
-    scan_keyed, seen_row, seen_rows, snapshot_of, table_at, with_id
+    Rows, has_key, index_scan, keep, kept_by, matching, reader, row_at, rows_through, rows_with, scan, scan_keyed,
+    seen_row, seen_rows, snapshot_of, table_at, with_id
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use
     above_through, find_above, ids_with_has, ids_with_rise, not_above, same_bytes_iff
@@ -32,23 +32,23 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
+mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) where
   -- What one row gives
-  abbrev given : ℕ → List Version → Rows
+  abbrev pub given : ℕ → List Version → Rows
   given id versions =
-      matching columns key (with_id id (row_at versions (seen_version status snap versions)) [])
+      keep test (with_id id (row_at versions (seen_version status snap versions)) [])
 
   abbrev looked_up : List Record → ℕ → List Version
   looked_up records id = versions_at records (find id (ids records))
 
   given_first : (id : ℕ) (row : Option (List Value)) (rest : Rows)
-      → matching columns key (with_id id row rest)
-        ≡ matching columns key (with_id id row []) ++ matching columns key rest
+      → keep test (with_id id row rest)
+        ≡ keep test (with_id id row []) ++ keep test rest
   given_first _ none _ = refl
   given_first _ (some row) _ =
-      by_bool (same_bytes (key_of columns row) key) (λ is. rw is refl) λ isnt. rw isnt refl
+      by_bool (test row) (λ is. rw is refl) λ isnt. rw isnt refl
 
-  nothing_there : (found : List ℕ) → rows_found status snap [] columns key found ≡ []
+  nothing_there : (found : List ℕ) → kept_by status snap [] test found ≡ []
   nothing_there [] = refl
   nothing_there (_ ∷ found) = nothing_there found
 
@@ -63,15 +63,15 @@ mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
 
   found_past : (it : Record) (records : List Record) (found : List ℕ)
       → AllAbove it.id found
-      → rows_found status snap (it ∷ records) columns key found
-        ≡ rows_found status snap records columns key found
+      → kept_by status snap (it ∷ records) test found
+        ≡ kept_by status snap records test found
   found_past _ _ [] _ = refl
   found_past it records (id ∷ found) above =
       let differs : eqb it.id id ≡ false = grind only above.0 in
       rw (look_past it records id differs, found_past it records found above.1) refl
 
   -- A row that is not found gives nothing.
-  abbrev Complete : List Record → List ℕ → Type 0
+  abbrev pub Complete : List Record → List ℕ → Type 0
   Complete [] _ = Unit {0}
   Complete (it ∷ records) found =
       (has_id it.id found ≡ false → given it.id it.versions ≡ []) × Complete records found
@@ -86,12 +86,12 @@ mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
         complete_after id records found above.1 all.1)
 
   -- Both lists rise, so they are read as in a merge.
-  merged : (records : List Record) (found : List ℕ)
+  pub merged : (records : List Record) (found : List ℕ)
       → Ascending (ids records)
       → Ascending found
       → Complete records found
-      → rows_found status snap records columns key found
-        ≡ matching columns key (seen_rows status snap records)
+      → kept_by status snap records test found
+        ≡ keep test (seen_rows status snap records)
   merged [] found _ _ _ = nothing_there found
   merged (it ∷ records) found rises climbs all =
       go (λ found. merged records found rises.1) found climbs all
@@ -99,15 +99,15 @@ mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
     where
       Rest : List ℕ → Type 0
       Rest found =
-          rows_found status snap records columns key found
-          ≡ matching columns key (seen_rows status snap records)
+          kept_by status snap records test found
+          ≡ keep test (seen_rows status snap records)
 
       go :
           ((found : List ℕ) → Ascending found → Complete records found → Rest found)
           → (found : List ℕ) → Ascending found
           → Complete (it ∷ records) found
-          → rows_found status snap (it ∷ records) columns key found
-            ≡ given it.id it.versions ++ matching columns key (seen_rows status snap records)
+          → kept_by status snap (it ∷ records) test found
+            ≡ given it.id it.versions ++ keep test (seen_rows status snap records)
       go again [] _ all = rw (all.0 refl) (again [] tt all.1)
       go again (id ∷ found) climbs all =
           by_bool (ltb id it.id)
@@ -137,11 +137,12 @@ mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
                   rw (all.0 (not_above it.id (id ∷ found) after))
                     (found_past it records (id ∷ found) after ∙ again (id ∷ found) climbs all.1)
 
+mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
   -- A version that the scan shows is one of the row's, so the index has its key.
   unseen : (tree : Tree) (id : ℕ) (versions : List Version)
       → VersionsIn columns tree id versions
       → has (key, id) tree ≡ false
-      → given id versions ≡ []
+      → given status snap (has_key columns key) id versions ≡ []
   unseen _ _ [] _ _ = refl
   unseen tree id (version ∷ rest) covered absent =
       split (seen_version status snap rest) (visible status snap version.xmin version.xmax)
@@ -161,7 +162,7 @@ mod _ (status : List ℕ) (snap : Snapshot) (columns key : List ℕ) where
 
   complete : (tree : Tree) (records : List Record)
       → RecordsIn columns tree records
-      → Complete records (ids_with tree key)
+      → Complete status snap (has_key columns key) records (ids_with tree key)
   complete _ [] _ = tt
   complete tree (it ∷ records) covered =
       (λ absent.
@@ -191,7 +192,7 @@ rows_through_is table sound i keyed found status snap key =
     let (sorted, covered) =
       at_index table.records table.indexes i keyed sound.sorted sound.covered found in
     ap (cond (has_null key) []) (
-      merged status snap keyed.columns (key_bytes key) table.records
+      merged status snap (has_key keyed.columns (key_bytes key)) table.records
         (ids_with keyed.tree (key_bytes key)) sound.ascending
         (ids_with_rise keyed.tree (key_bytes key) sorted)
         (complete status snap keyed.columns (key_bytes key) keyed.tree table.records covered))

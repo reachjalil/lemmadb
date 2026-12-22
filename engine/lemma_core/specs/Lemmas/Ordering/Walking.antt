@@ -7,39 +7,30 @@ from Rattle.lemma_exec.types use Pred
 from Rattle.lemma_index.specs use Above, Pair, Sorted, before, cmp_bytes, cmp_nat, first, has, same
 from Rattle.lemma_index.specs.Lemmas.Order use cmp_is, is_same, same_is
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, has_above
-from Rattle.lemma_key.specs.Lemmas.Order use key_order
-from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_key.specs use part
 from Rattle.lemma_mvcc.types use Snapshot
-from Rattle.lemma_row.specs use AreValues, IsValue, cmp_bytes as row_bytes, compare
+from Rattle.lemma_row.specs use AreValues, cmp_bytes as row_bytes, compare, first as row_first
 from Rattle.lemma_row.specs.Lemmas.Order use compare_back, compare_total
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use Rows, row_at, seen_row, seen_rows, with_id
-from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, newest, seen_version
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids, later, seen_version
+from Rattle.lemma_core.specs.Lemmas.Bounding use
+    bytes_agree, cell_value, fixed_holds, joined, key_joined, same_front, value_first
 from Rattle.lemma_core.specs.Lemmas.Finding use above_through, find_above, same_bytes_iff
+from Rattle.lemma_core.specs.Lemmas.Planning use first_good, seen_indexed
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
-from Rattle.lemma_core.specs.Plan use entry_row, entry_with, walked, without_ids
-from Rattle.lemma_core.specs.Table use RecordsIn, VersionsIn, key_of, same_bytes, versions_at
+from Rattle.lemma_core.specs.Plan use entry_row, entry_with, fixed, in_order, is_some, walked, without_ids
+from Rattle.lemma_core.specs.Table use RecordsIn, key_of, project, same_bytes, versions_at
 from Rattle.lemma_core.types use heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
-from std.Bool use Bool, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from native.List use length
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- ---- The order of one-column keys is the order of the column
-
-bytes_agree : (s t : List ℕ) → cmp_bytes s t ≡ row_bytes s t
-bytes_agree [] [] = refl
-bytes_agree [] (_ ∷ _) = refl
-bytes_agree (_ ∷ _) [] = refl
-bytes_agree (a ∷ s) (b ∷ t) = ap (first (cmp_nat a b)) (bytes_agree s t)
-
-first_end : (c : ℕ) → c < 3 → first c 1 ≡ c
-first_end zero _ = refl
-first_end (suc zero) _ = refl
-first_end (suc (suc zero)) _ = refl
-first_end (suc (suc (suc _))) small = absurd omega
+-- ---- Small facts of the order
 
 first_less : (a b : ℕ) → first a b ≡ 0 → (a ≡ 0) ⊎ (b ≡ 0)
 first_less zero _ _ = inl refl
@@ -52,27 +43,60 @@ above_has x y (z ∷ tree) above there =
     by_bool (same y z) (λ is. subst (λ e. before x e ≡ true) (sym (same_is y z is)) above.0)
       λ isnt. above_has x y tree above.1 (grind only (isnt, there))
 
-cell_value : (row : List Value) (column : ℕ) → AreValues row → IsValue (cell column row)
-cell_value [] _ _ = tt
-cell_value (_ ∷ _) zero ok = ok.0
-cell_value (_ ∷ row) (suc column) ok = cell_value row column ok.1
+-- ---- Among rows that meet the condition, the keys are in the order of the column
 
-mod _ (column : ℕ) where
-  abbrev key : List Value → List ℕ
-  key row = key_of [ column ] row
+mod _ (pred : Pred) (column : ℕ) where
+  joined_compare : (columns : List ℕ) → in_order pred column columns ≡ true → (r s : List Value) → AreValues r
+      → AreValues s → truth pred r ≡ 1 → truth pred s ≡ 1
+      → row_bytes (joined (project r columns)) (joined (project s columns)) ≡ compare (cell column r) (cell column s)
+  joined_compare [] is _ _ _ _ _ _ = absurd cc
+  joined_compare [ one ] is r s ok good _ _ =
+      let same_column : one ≡ column = grind only is in
+      value_first (cell one r) (cell one s) (cell_value r one ok) (cell_value s one good) [] []
+      ∙ first_end (compare (cell one r) (cell one s)) (compare_total (cell one r) (cell one s))
+      ∙ ap (λ i. compare (cell i r) (cell i s)) same_column
+    where
+      first_end : (c : ℕ) → c < 3 → row_first c 1 ≡ c
+      first_end zero _ = refl
+      first_end (suc zero) _ = refl
+      first_end (suc (suc zero)) _ = refl
+      first_end (suc (suc (suc _))) small = absurd omega
+  joined_compare (one ∷ two ∷ rest) is r s ok good meets_r meets_s =
+      let longer : eqb (length (two ∷ rest)) 0 ≡ false = grind in
+      go (fixed pred one) refl (rw longer at is) (joined_compare (two ∷ rest))
+    where
+      Rest : Type 0
+      Rest = in_order pred column (two ∷ rest) ≡ true → (r s : List Value) → AreValues r → AreValues s
+          → truth pred r ≡ 1 → truth pred s ≡ 1
+          → row_bytes (joined (project r (two ∷ rest))) (joined (project s (two ∷ rest)))
+            ≡ compare (cell column r) (cell column s)
 
-  key_compare : (r s : List Value) → AreValues r → AreValues s
-      → cmp_bytes (key r) (key s) ≡ compare (cell column r) (cell column s)
-  key_compare r s ok good =
-      bytes_agree (key r) (key s)
-      ∙ key_order [ false ] [ cell column r ] [ cell column s ] (key r) (key s)
-          (cell_value r column ok, tt) (cell_value s column good, tt) refl refl
-      ∙ first_end (compare (cell column r) (cell column s)) (compare_total (cell column r) (cell column s))
+      go : (it : Option (List ℕ)) → fixed pred one ≡ it → (is_some it && in_order pred column (two ∷ rest)) ≡ true
+          → Rest
+          → row_bytes (joined (project r (one ∷ two ∷ rest))) (joined (project s (one ∷ two ∷ rest)))
+            ≡ compare (cell column r) (cell column s)
+      go none _ is _ = absurd cc
+      go (some bytes) its is later_ones =
+          let mine = fixed_holds r one (cell_value r one ok) pred bytes its meets_r in
+          let other = fixed_holds s one (cell_value s one good) pred bytes its meets_s in
+          let level : part (cell one s) ≡ part (cell one r) =
+            sym (append-nil (part (cell one s))) ∙ sym other ∙ mine ∙ append-nil (part (cell one r)) in
+          ap (λ l. row_bytes (joined (project r (one ∷ two ∷ rest))) (l ++ joined (project s (two ∷ rest)))) level
+          ∙ same_front (part (cell one r)) (joined (project r (two ∷ rest))) (joined (project s (two ∷ rest)))
+          ∙ later_ones is r s ok good meets_r meets_s
+
+  pub key_compare : (columns : List ℕ) → in_order pred column columns ≡ true → (r s : List Value) → AreValues r
+      → AreValues s → truth pred r ≡ 1 → truth pred s ≡ 1
+      → cmp_bytes (key_of columns r) (key_of columns s) ≡ compare (cell column r) (cell column s)
+  key_compare columns is r s ok good meets_r meets_s =
+      bytes_agree (key_of columns r) (key_of columns s)
+      ∙ (λ i. row_bytes (key_joined (project r columns) i) (key_joined (project s columns) i))
+      ∙ joined_compare columns is r s ok good meets_r meets_s
 
 -- ---- One entry, with one more row in front of the others
 
 mod _ (status : List ℕ) (snap : Snapshot) where
-  abbrev at_entry : List Record → Pair → Option (List Value)
+  abbrev pub at_entry : List Record → Pair → Option (List Value)
   at_entry records entry = entry_row status snap records entry
 
   its_entry : (it : Record) (records : List Record) (entry : Pair) → eqb it.id entry.1 ≡ true
@@ -95,49 +119,27 @@ mod _ (status : List ℕ) (snap : Snapshot) where
       → at_entry records entry ≡ none
   no_entry records entry above = rw (find_above entry.1 (ids records) above) refl
 
-  abbrev Good : List Record → Type 0
+  abbrev pub Good : List Record → Type 0
   Good records = (entry : Pair) (row : List Value) → at_entry records entry ≡ some row → AreValues row
 
   -- What the entries lead to is among what the scan shows.
-  all_good : (records : List Record) → AreRows (seen_rows status snap records) → Good records
+  pub all_good : (records : List Record) → AreRows (seen_rows status snap records) → Good records
   all_good [] _ _ _ is = absurd cc
   all_good (it ∷ records) ok entry row is =
-      let both = apart (seen_row status snap it) ok in
+      let both = first_good it.id (seen_row status snap it) (seen_rows status snap records) ok in
       by_bool (eqb it.id entry.1)
         (λ here. both.0 row (sym (its_entry it records entry here) ∙ is))
         λ isnt. all_good records both.1 entry row (sym (other_entry it records entry isnt) ∙ is)
-    where
-      apart : (seen : Option (List Value)) → AreRows (with_id it.id seen (seen_rows status snap records))
-          → ((row : List Value) → seen ≡ some row → AreValues row) × AreRows (seen_rows status snap records)
-      apart none ok = (λ _ is. absurd cc, ok)
-      apart (some _) ok = (λ row is. subst AreValues (cc only is) ok.0, ok.1)
 
-  -- The index has the key of the version that the scan shows.
-  seen_indexed : (columns : List ℕ) (tree : List Pair) (id : ℕ) (versions : List Version) (row : List Value)
-      → VersionsIn columns tree id versions
-      → row_at versions (seen_version status snap versions) ≡ some row
-      → has (key_of columns row, id) tree ≡ true
-  seen_indexed _ _ _ [] _ _ is = absurd cc
-  seen_indexed columns tree id (version ∷ rest) row covered is =
-      split (seen_version status snap rest) (visible status snap version.xmin version.xmax)
-        (seen_indexed columns tree id rest row covered.1) is
-    where
-      split : (after : Option ℕ) (here : Bool)
-          → (row_at rest after ≡ some row → has (key_of columns row, id) tree ≡ true)
-          → row_at (version ∷ rest) (newest here after) ≡ some row
-          → has (key_of columns row, id) tree ≡ true
-      split none false _ is = absurd cc
-      split none true _ is =
-          let same_row : version.row ≡ row = cc only is in
-          subst (λ r. has (key_of columns r, id) tree ≡ true) same_row covered.0
-      split (some _) _ later is = later is
+  mod _ (columns : List ℕ) (pred : Pred) where
+    abbrev key : List Value → List ℕ
+    key row = key_of columns row
 
-  mod _ (column : ℕ) (pred : Pred) where
-    abbrev pub walk : List Record → List Pair → List (List Value)
-    walk records tree = walked status snap records [ column ] pred tree
+    abbrev walk : List Record → List Pair → List (List Value)
+    walk records tree = walked status snap records columns pred tree
 
-    abbrev step : Pair → Option (List Value) → List (List Value) → List (List Value)
-    step entry row rest = entry_with [ column ] pred entry row rest
+    abbrev pub step : Pair → Option (List Value) → List (List Value) → List (List Value)
+    step entry row rest = entry_with columns pred entry row rest
 
     abbrev Passed : Record → List Pair → Type 0
     Passed it tree = (entry : Pair) → has entry tree ≡ true → it.id ≡ entry.1
@@ -163,173 +165,175 @@ mod _ (status : List ℕ) (snap : Snapshot) where
             ∙ ap (step entry (at_entry records entry)) rest
 
     -- What an entry does: it counts a row that has its key and meets the condition, or nothing.
-    abbrev Counts : Pair → List Value → Type 0
-    Counts entry row = (key column row ≡ entry.0) × (truth pred row ≡ 1)
+    abbrev pub Counts : Pair → List Value → Type 0
+    Counts entry row = (key row ≡ entry.0) × (truth pred row ≡ 1)
 
-    by_step : {P : Type 0} (entry : Pair) (seen : Option (List Value))
+    pub by_step : {P : Type 0} (entry : Pair) (seen : Option (List Value))
         → ((row : List Value) → seen ≡ some row → Counts entry row
           → ((rest : List (List Value)) → step entry seen rest ≡ row ∷ rest) → P)
         → (((rest : List (List Value)) → step entry seen rest ≡ rest) → P) → P
     by_step entry none _ skip = skip λ _. refl
     by_step entry (some row) count skip =
-        by_bool (same_bytes (key column row) entry.0 && eqb (truth pred row) 1)
+        by_bool (same_bytes (key row) entry.0 && eqb (truth pred row) 1)
           (λ is. count row refl
-            ((same_bytes_iff (key column row) entry.0).0 (grind only is), grind only is) λ _. rw is refl)
+            ((same_bytes_iff (key row) entry.0).0 (grind only is), grind only is) λ _. rw is refl)
           λ isnt. skip λ _. rw isnt refl
 
-    abbrev put_row : List Value → List (List Value) → List (List Value)
-    put_row row rows = insert (ahead column false) row rows
+    mod _ (column : ℕ) (orders : in_order pred column columns ≡ true) where
+      abbrev put_row : List Value → List (List Value) → List (List Value)
+      put_row row rows = insert (ahead column false) row rows
 
-    not_ahead : (r s : List Value) → AreValues r → AreValues s
-        → cmp_bytes (key column r) (key column s) ≤ 1 → ahead column false s r ≡ false
-    not_ahead r s ok good less =
-        grind only (less, key_compare column r s ok good, compare_back (cell column r) (cell column s))
+      not_ahead : (r s : List Value) → AreValues r → AreValues s → truth pred r ≡ 1 → truth pred s ≡ 1
+          → cmp_bytes (key r) (key s) ≤ 1 → ahead column false s r ≡ false
+      not_ahead r s ok good meets_r meets_s less =
+          grind only (less, key_compare pred column columns orders r s ok good meets_r meets_s, compare_back (cell column r) (cell column s))
 
-    is_ahead : (r s : List Value) → AreValues r → AreValues s
-        → cmp_bytes (key column r) (key column s) ≡ 0 → ahead column false r s ≡ true
-    is_ahead r s ok good less = grind only (less, key_compare column r s ok good)
+      is_ahead : (r s : List Value) → AreValues r → AreValues s → truth pred r ≡ 1 → truth pred s ≡ 1
+          → cmp_bytes (key r) (key s) ≡ 0 → ahead column false r s ≡ true
+      is_ahead r s ok good meets_r meets_s less =
+          grind only (less, key_compare pred column columns orders r s ok good meets_r meets_s)
 
-    first_small : (a b : ℕ) → first a b ≡ 0 → a ≤ 1
-    first_small zero _ _ = omega
-    first_small (suc zero) _ _ = omega
-    first_small (suc (suc _)) _ is = absurd omega
+      first_small : (a b : ℕ) → first a b ≡ 0 → a ≤ 1
+      first_small zero _ _ = omega
+      first_small (suc zero) _ _ = omega
+      first_small (suc (suc _)) _ is = absurd omega
 
-    -- Nothing after its own entry comes before a row.
-    in_front : (row : List Value) (id : ℕ) (records : List Record) (tree : List Pair)
-        → AreValues row → Good records → Above (key column row, id) tree
-        → put_row row (walk records tree) ≡ row ∷ walk records tree
-    in_front _ _ _ [] _ _ _ = refl
-    in_front row id records (entry ∷ tree) ok good above =
-        by_step entry (at_entry records entry)
-          (λ other is counts steps.
-            let order : first (cmp_bytes (key column row) entry.0) (cmp_nat id entry.1) ≡ 0 =
-              sym (cmp_is (key column row, id) entry) ∙ grind only above.0 in
-            let less : cmp_bytes (key column row) (key column other) ≤ 1 =
-              rw counts.0 (first_small (cmp_bytes (key column row) entry.0) (cmp_nat id entry.1) order) in
-            let behind = not_ahead row other ok (good entry other is) less in
-            rw (steps (walk records tree)) (rw behind refl))
-          λ steps. rw (steps (walk records tree)) (in_front row id records tree ok good above.1)
+      -- Nothing after its own entry comes before a row.
+      in_front : (row : List Value) (id : ℕ) (records : List Record) (tree : List Pair)
+          → AreValues row → truth pred row ≡ 1 → Good records → Above (key row, id) tree
+          → put_row row (walk records tree) ≡ row ∷ walk records tree
+      in_front _ _ _ [] _ _ _ _ = refl
+      in_front row id records (entry ∷ tree) ok meets good above =
+          by_step entry (at_entry records entry)
+            (λ other is counts steps.
+              let order : first (cmp_bytes (key row) entry.0) (cmp_nat id entry.1) ≡ 0 =
+                sym (cmp_is (key row, id) entry) ∙ grind only above.0 in
+              let less : cmp_bytes (key row) (key other) ≤ 1 =
+                rw counts.0 (first_small (cmp_bytes (key row) entry.0) (cmp_nat id entry.1) order) in
+              let behind = not_ahead row other ok (good entry other is) meets counts.1 less in
+              rw (steps (walk records tree)) (rw behind refl))
+            λ steps. rw (steps (walk records tree)) (in_front row id records tree ok meets good above.1)
 
-    -- One more row in front of the others goes to its place among what the walk gives.
-    counted : (it : Record) (records : List Record) (row : List Value) (tree : List Pair)
-        → AllAbove it.id (ids records) → seen_row status snap it ≡ some row → truth pred row ≡ 1
-        → AreValues row → Good records → Sorted tree → has (key column row, it.id) tree ≡ true
-        → walk (it ∷ records) tree ≡ put_row row (walk records tree)
-    counted _ _ _ [] _ _ _ _ _ _ there = absurd cc
-    counted it records row (entry ∷ tree) above seen meets ok good sorted there =
-        by_bool (same mine entry) here
-          λ isnt.
-            let later : has mine tree ≡ true = grind only (isnt, there) in
-            past isnt later (counted it records row tree above seen meets ok good sorted.1 later)
-      where
-        mine : Pair
-        mine = (key column row, it.id)
+      -- One more row in front of the others goes to its place among what the walk gives.
+      counted : (it : Record) (records : List Record) (row : List Value) (tree : List Pair)
+          → AllAbove it.id (ids records) → seen_row status snap it ≡ some row → truth pred row ≡ 1
+          → AreValues row → Good records → Sorted tree → has (key row, it.id) tree ≡ true
+          → walk (it ∷ records) tree ≡ put_row row (walk records tree)
+      counted _ _ _ [] _ _ _ _ _ _ there = absurd cc
+      counted it records row (entry ∷ tree) above seen meets ok good sorted there =
+          by_bool (same mine entry) here
+            λ isnt.
+              let later : has mine tree ≡ true = grind only (isnt, there) in
+              past isnt later (counted it records row tree above seen meets ok good sorted.1 later)
+        where
+          mine : Pair
+          mine = (key row, it.id)
 
-        others : List (List Value)
-        others = walk records tree
+          others : List (List Value)
+          others = walk records tree
 
-        only_mine : (other : Pair) → it.id ≡ other.1 → (mine ≡ other → ⊥)
-            → (rest : List (List Value)) → step other (seen_row status snap it) rest ≡ rest
-        only_mine other same_id never rest =
-            ap (λ s. step other s rest) seen
-            ∙ by_step other (some row)
-                (λ found is counts _.
-                  let same_row : row ≡ found = cc only is in
-                  absurd (never λ i. ((ap (key column) same_row ∙ counts.0) i, same_id i)))
-                λ steps. steps rest
+          only_mine : (other : Pair) → it.id ≡ other.1 → (mine ≡ other → ⊥)
+              → (rest : List (List Value)) → step other (seen_row status snap it) rest ≡ rest
+          only_mine other same_id never rest =
+              ap (λ s. step other s rest) seen
+              ∙ by_step other (some row)
+                  (λ found is counts _.
+                    let same_row : row ≡ found = cc only is in
+                    absurd (never λ i. ((ap key same_row ∙ counts.0) i, same_id i)))
+                  λ steps. steps rest
 
-        here : same mine entry ≡ true
-            → walk (it ∷ records) (entry ∷ tree) ≡ put_row row (walk records (entry ∷ tree))
-        here is =
-            let equal : mine ≡ entry = same_is mine entry is in
-            let same_id : it.id ≡ entry.1 = ap (λ (e : Pair). e.1) equal in
-            let same_key : key column row ≡ entry.0 = ap (λ (e : Pair). e.0) equal in
-            let after : Above mine tree = subst (λ e. Above e tree) (sym equal) sorted.0 in
-            let gone = has_above mine tree after in
-            let absent = no_entry records entry (subst (λ id. AllAbove id (ids records)) same_id above) in
-            let fits = (same_bytes_iff (key column row) entry.0).1 same_key in
-            ap (λ s. step entry s (walk (it ∷ records) tree)) (its_entry it records entry (grind only same_id) ∙ seen)
-            ∙ rw (fits, meets) (ap (λ rows. row ∷ rows)
-                (passes it records tree above λ other in_tree its_id.
-                  only_mine other its_id λ is. absurd (cc only (ap (λ e. has e tree) is, gone, in_tree))))
-            ∙ sym (in_front row it.id records tree ok good after)
-            ∙ ap (λ s. put_row row (step entry s others)) (sym absent)
+          here : same mine entry ≡ true
+              → walk (it ∷ records) (entry ∷ tree) ≡ put_row row (walk records (entry ∷ tree))
+          here is =
+              let equal : mine ≡ entry = same_is mine entry is in
+              let same_id : it.id ≡ entry.1 = ap (λ (e : Pair). e.1) equal in
+              let same_key : key row ≡ entry.0 = ap (λ (e : Pair). e.0) equal in
+              let after : Above mine tree = subst (λ e. Above e tree) (sym equal) sorted.0 in
+              let gone = has_above mine tree after in
+              let absent = no_entry records entry (subst (λ id. AllAbove id (ids records)) same_id above) in
+              let fits = (same_bytes_iff (key row) entry.0).1 same_key in
+              ap (λ s. step entry s (walk (it ∷ records) tree)) (its_entry it records entry (grind only same_id) ∙ seen)
+              ∙ rw (fits, meets) (ap (λ rows. row ∷ rows)
+                  (passes it records tree above λ other in_tree its_id.
+                    only_mine other its_id λ is. absurd (cc only (ap (λ e. has e tree) is, gone, in_tree))))
+              ∙ sym (in_front row it.id records tree ok meets good after)
+              ∙ ap (λ s. put_row row (step entry s others)) (sym absent)
 
-        past : same mine entry ≡ false → has mine tree ≡ true
-            → walk (it ∷ records) tree ≡ put_row row (walk records tree)
-            → walk (it ∷ records) (entry ∷ tree) ≡ put_row row (walk records (entry ∷ tree))
-        past isnt later rest =
-            by_bool (eqb it.id entry.1)
-              (λ is.
-                let same_id : it.id ≡ entry.1 = grind only is in
-                let absent = no_entry records entry (subst (λ id. AllAbove id (ids records)) same_id above) in
-                ap (λ s. step entry s (walk (it ∷ records) tree)) (its_entry it records entry is)
-                ∙ only_mine entry same_id (λ equal. absurd (cc only (isnt, is_same mine entry equal)))
-                    (walk (it ∷ records) tree)
-                ∙ rest
-                ∙ ap (λ s. put_row row (step entry s others)) (sym absent))
-              λ other.
-                ap (λ s. step entry s (walk (it ∷ records) tree)) (other_entry it records entry other)
-                ∙ ap (step entry (at_entry records entry)) rest
-                ∙ by_step entry (at_entry records entry) (kept later)
-                    λ steps. steps (put_row row others) ∙ ap (put_row row) (sym (steps others))
-          where
-            kept : has mine tree ≡ true → (found : List Value) → at_entry records entry ≡ some found
-                → Counts entry found
-                → ((rest : List (List Value)) → step entry (at_entry records entry) rest ≡ found ∷ rest)
-                → step entry (at_entry records entry) (put_row row others)
-                  ≡ put_row row (step entry (at_entry records entry) others)
-            kept later found is counts steps =
-                let order : first (cmp_bytes entry.0 (key column row)) (cmp_nat entry.1 it.id) ≡ 0 =
-                  sym (cmp_is entry mine) ∙ grind only (above_has entry mine tree sorted.0 later) in
-                let less : cmp_bytes (key column found) (key column row) ≡ 0 =
-                  rw counts.0 (elim (first_less (cmp_bytes entry.0 (key column row)) (cmp_nat entry.1 it.id) order) [
-                    | inl it ↦ it
-                    | inr lower ↦
-                        let absent = no_entry records entry
-                              (above_through entry.1 it.id (ids records) (grind only lower) above) in
-                        absurd (cc only (absent, is))
-                  ]) in
-                let goes = is_ahead found row (good entry found is) ok less in
-                steps (put_row row others)
-                ∙ sym (rw (steps others) (rw goes refl))
+          past : same mine entry ≡ false → has mine tree ≡ true
+              → walk (it ∷ records) tree ≡ put_row row (walk records tree)
+              → walk (it ∷ records) (entry ∷ tree) ≡ put_row row (walk records (entry ∷ tree))
+          past isnt later rest =
+              by_bool (eqb it.id entry.1)
+                (λ is.
+                  let same_id : it.id ≡ entry.1 = grind only is in
+                  let absent = no_entry records entry (subst (λ id. AllAbove id (ids records)) same_id above) in
+                  ap (λ s. step entry s (walk (it ∷ records) tree)) (its_entry it records entry is)
+                  ∙ only_mine entry same_id (λ equal. absurd (cc only (isnt, is_same mine entry equal)))
+                      (walk (it ∷ records) tree)
+                  ∙ rest
+                  ∙ ap (λ s. put_row row (step entry s others)) (sym absent))
+                λ other.
+                  ap (λ s. step entry s (walk (it ∷ records) tree)) (other_entry it records entry other)
+                  ∙ ap (step entry (at_entry records entry)) rest
+                  ∙ by_step entry (at_entry records entry) (kept later)
+                      λ steps. steps (put_row row others) ∙ ap (put_row row) (sym (steps others))
+            where
+              kept : has mine tree ≡ true → (found : List Value) → at_entry records entry ≡ some found
+                  → Counts entry found
+                  → ((rest : List (List Value)) → step entry (at_entry records entry) rest ≡ found ∷ rest)
+                  → step entry (at_entry records entry) (put_row row others)
+                    ≡ put_row row (step entry (at_entry records entry) others)
+              kept later found is counts steps =
+                  let order : first (cmp_bytes entry.0 (key row)) (cmp_nat entry.1 it.id) ≡ 0 =
+                    sym (cmp_is entry mine) ∙ grind only (above_has entry mine tree sorted.0 later) in
+                  let less : cmp_bytes (key found) (key row) ≡ 0 =
+                    rw counts.0 (elim (first_less (cmp_bytes entry.0 (key row)) (cmp_nat entry.1 it.id) order) [
+                      | inl it ↦ it
+                      | inr lower ↦
+                          let absent = no_entry records entry
+                                (above_through entry.1 it.id (ids records) (grind only lower) above) in
+                          absurd (cc only (absent, is))
+                    ]) in
+                  let goes = is_ahead found row (good entry found is) ok counts.1 meets less in
+                  steps (put_row row others)
+                  ∙ sym (rw (steps others) (rw goes refl))
 
-    abbrev pub wanted : Rows → List (List Value)
-    wanted rows = sort (ahead column false) (where_true pred (without_ids rows))
+      abbrev pub wanted : Rows → List (List Value)
+      wanted rows = sort (ahead column false) (where_true pred (without_ids rows))
 
-    walk_none : (tree : List Pair) → walk [] tree ≡ []
-    walk_none [] = refl
-    walk_none (_ ∷ tree) = walk_none tree
+      walk_none : (tree : List Pair) → walk [] tree ≡ []
+      walk_none [] = refl
+      walk_none (_ ∷ tree) = walk_none tree
 
-    -- The sort puts in one row after another, from the last to the first, and so does the walk.
-    pub walk_sorts : (records : List Record) (tree : List Pair) → Ascending (ids records) → Sorted tree
-        → RecordsIn [ column ] tree records → AreRows (seen_rows status snap records)
-        → walk records tree ≡ wanted (seen_rows status snap records)
-    walk_sorts [] tree _ _ _ _ = walk_none tree
-    walk_sorts (it ∷ records) tree rises sorted covered ok =
-        by_seen (seen_row status snap it) refl ok (walk_sorts records tree rises.1 sorted covered.1)
-      where
-        others : Rows
-        others = seen_rows status snap records
+      -- The sort puts in one row after another, from the last to the first, and so does the walk.
+      pub walk_sorts : (records : List Record) (tree : List Pair) → Ascending (ids records) → Sorted tree
+          → RecordsIn columns tree records → AreRows (seen_rows status snap records)
+          → walk records tree ≡ wanted (seen_rows status snap records)
+      walk_sorts [] tree _ _ _ _ = walk_none tree
+      walk_sorts (it ∷ records) tree rises sorted covered ok =
+          by_seen (seen_row status snap it) refl ok (walk_sorts records tree rises.1 sorted covered.1)
+        where
+          others : Rows
+          others = seen_rows status snap records
 
-        by_seen : (seen : Option (List Value)) → seen_row status snap it ≡ seen
-            → AreRows (with_id it.id seen others)
-            → (AreRows others → walk records tree ≡ wanted others)
-            → walk (it ∷ records) tree ≡ wanted (with_id it.id seen others)
-        by_seen none seen ok rest =
-            passes it records tree rises.0 (λ entry _ _ more. ap (λ s. step entry s more) seen) ∙ rest ok
-        by_seen (some row) seen ok rest =
-            by_bool (eqb (truth pred row) 1)
-              (λ is.
-                counted it records row tree rises.0 seen (grind only is) ok.0 (all_good records ok.1) sorted
-                  (seen_indexed [ column ] tree it.id it.versions row covered.0 seen)
-                ∙ rw is (ap (put_row row) (rest ok.1)))
-              λ isnt.
-                passes it records tree rises.0
-                  (λ entry _ _ more. ap (λ s. step entry s more) seen
-                    ∙ by_step entry (some row)
-                        (λ found is counts _.
-                          let same_row : row ≡ found = cc only is in
-                          absurd (grind only (isnt, ap (truth pred) same_row, counts.1)))
-                        λ steps. steps more)
-                ∙ rw isnt (rest ok.1)
+          by_seen : (seen : Option (List Value)) → seen_row status snap it ≡ seen
+              → AreRows (with_id it.id seen others)
+              → (AreRows others → walk records tree ≡ wanted others)
+              → walk (it ∷ records) tree ≡ wanted (with_id it.id seen others)
+          by_seen none seen ok rest =
+              passes it records tree rises.0 (λ entry _ _ more. ap (λ s. step entry s more) seen) ∙ rest ok
+          by_seen (some row) seen ok rest =
+              by_bool (eqb (truth pred row) 1)
+                (λ is.
+                  counted it records row tree rises.0 seen (grind only is) ok.0 (all_good records ok.1) sorted
+                    (seen_indexed status snap columns tree it.id it.versions row covered.0 seen)
+                  ∙ rw is (ap (put_row row) (rest ok.1)))
+                λ isnt.
+                  passes it records tree rises.0
+                    (λ entry _ _ more. ap (λ s. step entry s more) seen
+                      ∙ by_step entry (some row)
+                          (λ found is counts _.
+                            let same_row : row ≡ found = cc only is in
+                            absurd (grind only (isnt, ap (truth pred) same_row, counts.1)))
+                          λ steps. steps more)
+                  ∙ rw isnt (rest ok.1)

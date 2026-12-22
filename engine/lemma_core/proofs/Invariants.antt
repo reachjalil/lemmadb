@@ -12,9 +12,10 @@ from Rattle.lemma_core.crate.given use
     impl-Db-create_index-given, impl-Db-index_scan-given, impl-Db-recover-given, impl-Db-scan-given,
     impl-Db-stored-given, impl-Db-vacuum-given, index_row-given, key_allows-given, key_bytes-given,
     ops-columns_at-given, ops-decode_ops-given, ops-encode_ops-given, ops-put_op-given, ops-put_word-given,
-    ops-word_at-given, plan-choose-given, plan-early-given, plan-index_on-given, plan-key_for-given,
-    plan-without_ids-given, project-given, record_holds-given, running-given, same_bytes-given,
-    unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given,
+    ops-word_at-given, plan-bounds-given, plan-fewest-given, plan-in_order-given, plan-index_for-given,
+    plan-rising-given, plan-rows_all-given, plan-rows_by-given, plan-ties-given, plan-tries-given, plan-walk-given,
+    plan-with_nulls-given, plan-without_ids-given, project-given, record_holds-given, running-given,
+    same_bytes-given, unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given,
     waited_for-given
 use Rattle.lemma_core.specs as specs
 from Rattle.lemma_core.specs.Lemmas.Loops use Forgetting, rising, shifted
@@ -24,7 +25,9 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
     Allowing, Among, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
 from Rattle.lemma_core.specs.Lemmas.Loops.Logging use Replayed, Replaying
-from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Choosing, Pinning, Seeking, Walking
+from Rattle.lemma_core.specs.Lemmas.Loops.Once use Once
+from Rattle.lemma_core.specs.Lemmas.Loops.Pages use Ordering_by, Seeking, Tying, Walking
+from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Bounding, Fewest, Keeping, Padding, Picking, Trying
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Sweeping, Swept, Unindexed
 from Rattle.lemma_row.specs use little_endian
 from Rattle.lemma_core.types use Table, heap-Record as Record
@@ -187,7 +190,7 @@ vacuum_table = record {
   records = λ now.
       (now.table.old.columns ≡ now.args.table.old.columns) × (now.table.old.next_id ≡ now.args.table.old.next_id)
       × Sweeping now.status.now now.args.horizon now.args.table.old.records now.args.table.old.indexes
-          now.table.old.records now.chain-iterator now.table.old.indexes now.gone;
+          now.table.old.records now.records-iterator now.table.old.indexes now.gone;
 }
 
 abbrev pub impl-Db-vacuum {𝓁} : impl-Db-vacuum-given {𝓁, _}
@@ -213,11 +216,11 @@ impl-Db-create_index = record {
       → specs.all_under its.columns (drop now.i now.columns) ≡ specs.all_under its.columns now.columns;
 }
 
--- Inside, frame `i` is in the log, and `op-iterator` is what is left of it.
+-- Inside, frame `i` is in the log, and `ops-iterator` is what is left of it.
 abbrev pub impl-Db-recover {𝓁} : impl-Db-recover-given {𝓁, _}
 impl-Db-recover = record {
   frames = λ now. Replayed now.payloads now.i now.db;
-  ops = λ now. Replaying now.payloads now.i now.db now.op-iterator × SmallIds now.op-iterator;
+  ops = λ now. Replaying now.payloads now.i now.db now.ops-iterator × SmallIds now.ops-iterator;
 }
 
 -- ---- lib.rt: building an index, and replay
@@ -267,26 +270,69 @@ size_of (And p q) = suc (size_of p + size_of q)
 size_of (Or p q) = suc (size_of p + size_of q)
 size_of (Not p) = suc (size_of p)
 
-abbrev pub plan-pinned-size : RefValue Pred → ℕ → ℕ
-plan-pinned-size pred _ = size_of pred.now
+abbrev pub plan-check_pred-size : RefValue Pred → ℕ
+plan-check_pred-size pred = size_of pred.now
 
-abbrev pub plan-key_for {𝓁} : plan-key_for-given {𝓁, _}
-plan-key_for = record { loop-i = λ now. Pinning now.pred.now now.columns.now now.key now.i; }
+abbrev pub plan-fixed-size : RefValue Pred → ℕ → ℕ
+plan-fixed-size pred _ = size_of pred.now
 
-abbrev pub plan-choose {𝓁} : plan-choose-given {𝓁, _}
-plan-choose = record { loop-i = λ now. Choosing now.pred.now now.indexes.now now.i; }
+abbrev pub plan-floor-size : RefValue Pred → ℕ → ℕ → ℕ
+plan-floor-size pred _ _ = size_of pred.now
+
+abbrev pub plan-ceiling-size : RefValue Pred → ℕ → ℕ → ℕ
+plan-ceiling-size pred _ _ = size_of pred.now
+
+abbrev pub plan-with_nulls {𝓁} : plan-with_nulls-given {𝓁, _}
+plan-with_nulls = record { loop-_i = λ now. Padding now.args.bytes now.count now.out now._i; }
+
+abbrev pub plan-bounds {𝓁} : plan-bounds-given {𝓁, _}
+plan-bounds = record { loop-i = λ now. Bounding now.pred.now now.columns.now now.front now.i; }
+
+abbrev pub plan-fewest {𝓁} : plan-fewest-given {𝓁, _}
+plan-fewest = record {
+  loop-i = λ now. Fewest now.pred.now now.most now.indexes.now now.best now.fewer now.reads now.i;
+}
+
+abbrev pub plan-rising {𝓁} : plan-rising-given {𝓁, _}
+plan-rising = record { loop-i = λ now. Once now.sorted now.out now.i; }
+
+abbrev pub plan-rows_by {𝓁} : plan-rows_by-given {𝓁, _}
+plan-rows_by = record {
+  loop-i = λ now.
+      Picking now.db.now.status now.snapshot (specs.meets now.pred.now) now.records.now now.ids.now now.rows now.i;
+}
+
+abbrev pub plan-rows_all {𝓁} : plan-rows_all-given {𝓁, _}
+plan-rows_all = record {
+  loop-i = λ now.
+      Keeping now.db.now.status now.snapshot (specs.meets now.pred.now) now.records.now now.rows now.i;
+}
+
+abbrev pub plan-in_order {𝓁} : plan-in_order-given {𝓁, _}
+plan-in_order = record { loop-i = λ now. Ordering_by now.pred.now now.column now.columns.now now.i; }
+
+abbrev pub plan-index_for {𝓁} : plan-index_for-given {𝓁, _}
+plan-index_for = record { loop-i = λ now. Seeking now.pred.now now.column now.indexes.now now.i; }
+
+abbrev pub plan-ties {𝓁} : plan-ties-given {𝓁, _}
+plan-ties = record { loop-i = λ now. Tying now.entries.now now.i; }
+
+abbrev pub plan-walk {𝓁} : plan-walk-given {𝓁, _}
+plan-walk = record {
+  loop-i = λ now.
+      Walking now.db.now.status now.snapshot now.records.now now.columns.now now.pred.now now.entries.now now.from
+        now.rows now.i;
+}
+
+-- `most` grows by at least one in each round, since it is never 0.
+abbrev pub plan-tries {𝓁} : plan-tries-given {𝓁, _}
+plan-tries = record {
+  more = λ now.
+      Trying now.at now.table now.index now.pred.now now.column now.desc now.limit now.db.now now.most now.reads;
+  more-measure = λ now. now.enough - now.most;
+}
 
 abbrev pub plan-without_ids {𝓁} : plan-without_ids-given {𝓁, _}
 plan-without_ids = record {
-  each = λ now. now.out ++ specs.without_ids now.pair-iterator ≡ specs.without_ids now.args.rows;
-}
-
-abbrev pub plan-index_on {𝓁} : plan-index_on-given {𝓁, _}
-plan-index_on = record { loop-i = λ now. Seeking now.column now.indexes.now now.i; }
-
-abbrev pub plan-early {𝓁} : plan-early-given {𝓁, _}
-plan-early = record {
-  loop-i = λ now.
-      Walking now.db.now.status now.snapshot now.records.now now.keyed.now.columns now.pred.now now.limit now.entries
-        now.rows now.i;
+  each = λ now. now.out ++ specs.without_ids now.each-iterator ≡ specs.without_ids now.args.rows;
 }

@@ -1,9 +1,12 @@
 -- The same facts for lists of entries, as the code's goals have them: an index gives
 -- `get_elem? xs i ≡ some v`, and `Vec` says `take` and `drop` at `i` and `i + 1`.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs use
-    Each, Pair, Paged, Sized, Sorted, ahead, before, cmp, cmp_bytes, cmp_nat, contents, cut, first, flat, has, has_at, home, left_from,
-    page_at, pair, pairs, point, put, range, rank, spliced, split_at, starts_by, sum, under, view, walk
+    Each, Pair, Paged, Sized, Sorted, ahead, before, cmp, cmp_bytes, cmp_nat, contents, copied, count_before,
+    cut, ends, first, flat, has, has_at, home, kept, left_from, page_at, pair, pairs, point, put, range, rank,
+    spliced, split_at, starts_by, sum, under, view, walk, within
+from Rattle.lemma_index.specs.Lemmas.Copying use
+    back_end, back_first, back_page, first_is, kept_end, kept_full, kept_next, kept_past, kept_skip, last_is
 from Rattle.lemma_index.specs.Lemmas.Order use bytes_answers, cmp_answers, cmp_flip, cmp_is, flip
 from Rattle.lemma_index.specs.Lemmas.Paging use
     add, add_flat, add_sized, added, cut_home, has_home, page_falls, pages_fall, put_home, remove,
@@ -18,7 +21,7 @@ from native.List use drop, drop_of_length-le, get_elem?, length, length-append, 
 from std.Bool use false, not, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Logic use ◌≢◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ {A B : Type 0} (f : A → B) where
@@ -512,21 +515,100 @@ pub contents_long : (page : List Entry) (rest : List (List Entry))
 contents_long page rest =
     length-append (pairs page) (contents rest) ∙ ap (λ n. n + length (contents rest)) (length-map page pair)
 
--- ---- The first pairs of all
+-- ---- `copy_page` and `copy_pages`, as above for pairs. The loop keeps `kept out limit low high (left_from ..)`.
 
-pub first_full : (out rest : List Pair) (limit : ℕ) → length out ≤ limit → limit ≤ length out
-    → out ≡ take limit (out ++ rest)
-first_full [] _ zero _ _ = refl
-first_full [] _ (suc _) _ long = absurd omega
-first_full (_ ∷ _) _ zero short _ = absurd omega
-first_full (x ∷ out) rest (suc limit) short long = ap (λ l. x ∷ l) (first_full out rest limit (omega short) (omega long))
+mod _ (out : List Pair) (limit : ℕ) (low high : List ℕ) (page : List Entry) (i : ℕ) (rest : List Pair) where
+  abbrev copying : List Pair → List Pair
+  copying l = kept out limit low high (l ++ rest)
 
-pub first_all : (out : List Pair) (limit : ℕ) → length out ≤ limit → out ≡ take limit (out ++ [])
-first_all [] zero _ = refl
-first_all [] (suc _) _ = refl
-first_all (_ ∷ _) zero short = absurd omega
-first_all (x ∷ out) (suc limit) short = ap (λ l. x ∷ l) (first_all out limit (omega short))
+  pub copy_next : {e : Entry} → get_elem? page i ≡ some e → cmp_bytes e.key high ≡ 0 → cmp_bytes e.key low ≢ 0
+      → length out < limit
+      → kept out limit low high (drop i (pairs page) ++ rest)
+          ≡ kept (out ++ (pair e ∷ [])) limit low high (drop (i + 1) (pairs page) ++ rest)
+  copy_next {e} found is from room =
+      ap copying (map_turn pair page i found)
+      ∙ kept_next out limit low high (pair e) _ (grind only is) (grind only from) room
 
-pub first_next : (out rest : List Pair) (it : Pair) → (out ++ [ it ]) ++ rest ≡ out ++ (it ∷ rest)
-first_next [] _ _ = refl
-first_next (x ∷ out) rest it = ap (λ l. x ∷ l) (first_next out rest it)
+  pub copy_skip : {e : Entry} → get_elem? page i ≡ some e → cmp_bytes e.key high ≡ 0 → cmp_bytes e.key low ≡ 0
+      → kept out limit low high (drop i (pairs page) ++ rest)
+          ≡ kept out limit low high (drop (i + 1) (pairs page) ++ rest)
+  copy_skip {e} found is early =
+      ap copying (map_turn pair page i found) ∙ kept_skip out limit low high (pair e) _ (grind only is) (grind only early)
+
+  pub copy_past : {e : Entry} → get_elem? page i ≡ some e → cmp_bytes e.key high ≢ 0
+      → kept out limit low high (drop i (pairs page) ++ rest) ≡ out
+  copy_past {e} found past =
+      ap copying (map_turn pair page i found) ∙ kept_past out limit low high (pair e) _ (grind only past)
+
+  pub copy_full : limit ≤ length out → kept out limit low high (drop i (pairs page) ++ rest) ≡ out
+  copy_full full = kept_full out limit low high _ full
+
+  pub copy_over : length page ≤ i
+      → kept out limit low high (drop i (pairs page) ++ rest) ≡ kept out limit low high rest
+  copy_over past =
+      let over : drop i (pairs page) ≡ [] =
+            drop_of_length-le (pairs page) (omega only (past, length-map page pair)) in
+      ap copying over
+
+pub copy_ends : (out : List Pair) (limit : ℕ) (low high : List ℕ) (pages : List (List Entry)) (p from : ℕ)
+    → length pages ≤ p → kept out limit low high (left_from (view pages) p from) ≡ out
+copy_ends out limit low high pages p from past =
+    ap (kept out limit low high) (left_end (view pages) p from (omega only (past, view_long pages)))
+    ∙ kept_end out limit low high
+
+-- ---- `step_back`
+
+mod _ (pages : List (List Entry)) where
+  abbrev pub Stepping : (p i count page from left : ℕ) → Type 0
+  Stepping p i count page from left =
+      (page < length pages) × (from ≤ length (page_at (view pages) page))
+      × (count_before (view pages) page from - left ≡ count_before (view pages) p i - count)
+
+  pub step_page : (p i count page from left : ℕ) {before : List Entry} → 0 < page → from < left
+      → get_elem? pages (page - 1) ≡ some before → Stepping p i count page from left
+      → Stepping p i count (page - 1) (length before) (left - from)
+  step_page p i count zero from left more _ _ _ = absurd omega
+  step_page p i count (suc page) from left {before} _ more found (inside_it, _, so_far) =
+      let same : suc page - 1 ≡ page = omega in
+      let wide : length (page_at (view pages) page) ≡ length before =
+            ap length (page_is pages page (ap (get_elem? pages) (sym same) ∙ found)) ∙ length-map before pair in
+      let there : suc page < length (view pages) = long_enough pages (suc page) inside_it in
+      let back = back_page (view pages) page from left there more in
+      subst (λ q. Stepping p i count q (length before) (left - from)) (sym same)
+        ( omega only inside_it, omega only wide
+        , ap (λ n. count_before (view pages) page n - (left - from)) (sym wide) ∙ back ∙ so_far)
+
+  -- Where the loop ends, `from` is enough or `page` is 0.
+  pub step_done : (p i count page from left : ℕ) → left < from → Stepping p i count page from left
+      → count_before (view pages) page (from - left) ≡ count_before (view pages) p i - count
+  step_done p i count page from left more (_, _, so_far) =
+      back_end (view pages) page from left (omega only more) ∙ so_far
+
+  pub step_first : (p i count page from left : ℕ) → from ≤ left → (left ≤ from) ⊎ (page ≡ 0)
+      → Stepping p i count page from left
+      → count_before (view pages) page 0 ≡ count_before (view pages) p i - count
+  step_first p i count page from left few (inl enough) (_, _, so_far) = omega (so_far, few, enough)
+  step_first p i count page from left few (inr none_) (_, _, so_far) =
+      (rw none_ (back_first (view pages) from left few)) ∙ so_far
+
+-- ---- `first_in` and `last_in`. `p` and `i` are the places that the two searches give.
+
+mod _ (low high : List ℕ) (limit : ℕ) (pages : List (List Entry)) (some_ : 0 < length pages) (paged : Paged pages)
+    (sorted : Sorted (contents pages)) (p i : ℕ) {page : List Entry} (found : get_elem? pages p ≡ some page) where
+  pub first_begins : p ≡ home (low, 0) (view pages) → i ≡ rank (low, 0) (pairs page)
+      → copied limit low high (left_from (view pages) p i) ≡ take limit (within low (some high) (contents pages))
+  first_begins home_is place_is =
+      sym (sym (first_is low high limit PAGE (view pages) (long_enough pages 0 some_) paged sorted)
+        ∙ (λ j. copied limit low high (left_from (view pages) (sym home_is j)
+              (the_place (low, 0) pages p i some_ paged sorted home_is found place_is j))))
+
+  -- `q` and `k` are where `step_back` ends.
+  pub last_begins : (q k : ℕ) → p ≡ home (high, 0) (view pages) → i ≡ rank (high, 0) (pairs page)
+      → count_before (view pages) q k ≡ count_before (view pages) p i - limit
+      → q < length pages → k ≤ length (page_at (view pages) q)
+      → copied limit low high (left_from (view pages) q k) ≡ ends limit (within low (some high) (contents pages))
+  last_begins q k home_is place_is back inside_it fits =
+      last_is low high limit PAGE (view pages) (long_enough pages 0 some_) paged sorted q k
+        (long_enough pages q inside_it) fits
+        (back ∙ λ j. count_before (view pages) (home_is j)
+          (sym (the_place (high, 0) pages p i some_ paged sorted home_is found place_is) j) - limit)

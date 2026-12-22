@@ -29,7 +29,7 @@ pub fn word_at(bytes: &[u8], at: usize) -> Option<u64> {
 
 pub fn put_word(out: &mut Vec<u8>, word: u64) {
     let mut left = word;
-    for k in 0..8 {
+    for k in 0..8usize {
         out.push((left % 256) as u8);
         left = left / 256;
     }

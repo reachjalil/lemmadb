@@ -1,39 +1,37 @@
--- Stopping early in an index gives what a full scan, a filter, a stable sort and `take` give.
--- `query_is` is the claim, and `walked_all` is why.
+-- Whatever a query reads, it gives what a full scan, a filter, a stable sort and `take` give.
+-- `query_is` is the claim.
+pub mod Pages
+pub mod Sorts
 pub mod Walking
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌≤◌
-from Rattle.lemma_exec.specs use ahead, sort, truth, where_true
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Rattle.lemma_exec.specs use ahead, sort
 from Rattle.lemma_exec.types use Pred
-from Rattle.lemma_index.specs use Pair, Sorted
+from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Rows, reader, scan, seen_rows, snapshot_of, table_at
-from Rattle.lemma_core.specs.Heap use ids
-from Rattle.lemma_core.specs.Lemmas.Ordering.Walking use walk_sorts
-from Rattle.lemma_core.specs.Lemmas.Planning use filtered_is
+from Rattle.lemma_core.specs.Engine use Rows, reader, seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Ordering.Pages use page_is
+from Rattle.lemma_core.specs.Lemmas.Planning use Enough, by_ids, fewest_enough, kept_is, rows_met_is
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
 from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
 from Rattle.lemma_core.specs.Plan use
-    Choice, choose, early, early_in, entry_row, entry_with, index_on, is_only, or_filtered, ordered,
-    query, query_filtered, query_run, try_early, walked, without_ids
+    AreConstants, Few, Tried, fewest, finished, in_order, index_for, ordered, page, query, query_run, rising,
+    rows_all, rows_by, rows_met, run_at, tried, tries, tries_from, tries_in, without_ids, worth_trying
 from Rattle.lemma_core.specs.Sound use AllSorted, AllSound, Reach, Sound
-from Rattle.lemma_core.specs.Table use Covered, RecordsIn, key_of, new_table, same_bytes
+from Rattle.lemma_core.specs.Table use Covered, RecordsIn, new_table
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record
-from native.Bool use eqb, leb, ltb
-from native.List use
-    drop, get_elem?, get_or, length, take, take-append-drop, take-append_of_le, take_of_length-le
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use ltb
+from native.List use get_elem?, get_or, length, take
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
 -- ---- One of the tables, and one of its indexes
 
-indexed_at : (records : List Record) (indexes : List Keyed) (i : ℕ) (keyed : Keyed)
+pub indexed_at : (records : List Record) (indexes : List Keyed) (i : ℕ) (keyed : Keyed)
     → AllSorted indexes → Covered records indexes → get_elem? indexes i ≡ some keyed
     → Sorted keyed.tree × RecordsIn keyed.columns keyed.tree records
 indexed_at _ [] _ _ _ _ found = absurd cc
@@ -48,183 +46,123 @@ sound_at _ [] _ = new_sound 0
 sound_at zero (_ ∷ _) sound = sound.0
 sound_at (suc i) (_ ∷ tables) sound = sound_at i tables sound.1
 
--- ---- Every entry of the index, in order
-
-pub walked_all : (status : List ℕ) (snap : Snapshot) (table : Table) (i : ℕ) (keyed : Keyed) (column : ℕ)
-    (pred : Pred) → Sound table → get_elem? table.indexes i ≡ some keyed → keyed.columns ≡ [ column ]
-    → AreRows (seen_rows status snap table.records)
-    → walked status snap table.records keyed.columns pred keyed.tree
-      ≡ sort (ahead column false) (where_true pred (without_ids (seen_rows status snap table.records)))
-walked_all status snap table i keyed column pred sound there only_one ok =
-    let its = indexed_at table.records table.indexes i keyed sound.sorted sound.covered there in
-    let covered = subst (λ columns. RecordsIn columns keyed.tree table.records) only_one its.1 in
-    ap (λ columns. walked status snap table.records columns pred keyed.tree) only_one
-    ∙ walk_sorts status snap column pred table.records keyed.tree sound.ascending its.0 covered ok
-
--- ---- The first entries give the start of what all of them give
-
-walked_join : (status : List ℕ) (snap : Snapshot) (records : List Record) (columns : List ℕ) (pred : Pred)
-    (front back : List Pair)
-    → walked status snap records columns pred (front ++ back)
-      ≡ walked status snap records columns pred front ++ walked status snap records columns pred back
-walked_join _ _ _ _ _ [] _ = refl
-walked_join status snap records columns pred (entry ∷ front) back =
-    ap (entry_with columns pred entry (entry_row status snap records entry))
-      (walked_join status snap records columns pred front back)
-    ∙ before (entry_row status snap records entry)
-        (walked status snap records columns pred front) (walked status snap records columns pred back)
-  where
-    before : (row : Option (List Value)) (some_rows more : List (List Value))
-        → entry_with columns pred entry row (some_rows ++ more)
-          ≡ entry_with columns pred entry row some_rows ++ more
-    before none _ _ = refl
-    before (some row) _ _ = by_bool (same_bytes (key_of columns row) entry.0 && eqb (truth pred row) 1)
-        (λ is. rw is refl) λ isnt. rw isnt refl
-
-pub walked_prefix : (status : List ℕ) (snap : Snapshot) (records : List Record) (columns : List ℕ)
-    (pred : Pred) (most : ℕ) (tree : List Pair)
-    → walked status snap records columns pred tree
-      ≡ walked status snap records columns pred (take most tree)
-        ++ walked status snap records columns pred (drop most tree)
-walked_prefix status snap records columns pred most tree =
-    ap (walked status snap records columns pred) (sym (take-append-drop most tree))
-    ∙ walked_join status snap records columns pred (take most tree) (drop most tree)
-
-pub walked_take : (status : List ℕ) (snap : Snapshot) (records : List Record) (columns : List ℕ)
-    (pred : Pred) (limit most : ℕ) (tree : List Pair)
-    → (limit ≤ length (walked status snap records columns pred (take most tree))) ⊎ (length tree ≤ most)
-    → take limit (walked status snap records columns pred (take most tree))
-      ≡ take limit (walked status snap records columns pred tree)
-walked_take status snap records columns pred limit most tree (inl full) =
-    sym (ap (take limit) (walked_prefix status snap records columns pred most tree)
-      ∙ take-append_of_le limit (walked status snap records columns pred (take most tree))
-          (walked status snap records columns pred (drop most tree)) full)
-walked_take status snap records columns pred limit most tree (inr all) =
-    ap (λ it. take limit (walked status snap records columns pred it)) (take_of_length-le tree all)
-
-pub early_is : (at table i : ℕ) (keyed : Keyed) (pred : Pred) (column limit : ℕ) (db : Db)
-    (rows : List (List Value)) → Sound (table_at table db)
-    → get_elem? (table_at table db).indexes i ≡ some keyed → keyed.columns ≡ [ column ]
-    → AreRows (seen_rows db.status (snapshot_of at db) (table_at table db).records)
-    → early at table keyed pred limit db ≡ some rows
-    → rows ≡ ordered pred column false limit
-        (seen_rows db.status (snapshot_of at db) (table_at table db).records)
-early_is at table i keyed pred column limit db rows sound there only_one ok found =
-    by_bool (leb limit (length first_rows) || leb (length keyed.tree) (limit * 4 + 64))
-      (λ enough.
-        sym (cc only (rw enough at found))
-        ∙ walked_take db.status (snapshot_of at db) (table_at table db).records keyed.columns pred limit
-            (limit * 4 + 64) keyed.tree (sides enough)
-        ∙ ap (take limit)
-            (walked_all db.status (snapshot_of at db) (table_at table db) i keyed column pred
-              sound there only_one ok))
-      λ isnt. absurd (cc only (rw isnt at found))
-  where
-    first_rows : List (List Value)
-    first_rows = walked db.status (snapshot_of at db) (table_at table db).records keyed.columns pred
-        (take (limit * 4 + 64) keyed.tree)
-
-    sides : (leb limit (length first_rows) || leb (length keyed.tree) (limit * 4 + 64)) ≡ true
-        → (limit ≤ length first_rows) ⊎ (length keyed.tree ≤ limit * 4 + 64)
-    sides enough = by_bool (leb limit (length first_rows)) (λ is. inl (grind only is))
-        λ isnt. inr (grind only (isnt, enough))
-
--- ---- The index that the code takes
-
-only_is : (column : ℕ) (columns : List ℕ) → is_only column columns ≡ true → columns ≡ [ column ]
-only_is _ [] is = absurd cc
-only_is column [ one ] is = ap (λ it. [ it ]) (grind only is)
-only_is _ (_ ∷ _ ∷ _) is = absurd cc
-
-index_on_is : (column : ℕ) (indexes : List Keyed) (i : ℕ) → index_on column indexes ≡ some i
-    → (keyed : Keyed) × (get_elem? indexes i ≡ some keyed) × (keyed.columns ≡ [ column ])
-index_on_is _ [] _ found = absurd cc
-index_on_is column (keyed ∷ indexes) i found =
-    by_bool (is_only column keyed.columns)
+-- The index that has the order is there.
+pub index_for_is : (pred : Pred) (column : ℕ) (indexes : List Keyed) (i : ℕ) → index_for pred column indexes ≡ some i
+    → (keyed : Keyed) × (get_elem? indexes i ≡ some keyed) × (in_order pred column keyed.columns ≡ true)
+index_for_is _ _ [] _ found = absurd cc
+index_for_is pred column (keyed ∷ indexes) i found =
+    by_bool (in_order pred column keyed.columns)
       (λ is.
         let here : i ≡ 0 = cc only (rw is at found) in
-        (keyed, rw here refl, only_is column keyed.columns is))
-      λ isnt. past (index_on column indexes) (index_on_is column indexes) (rw isnt at found)
+        (keyed, rw here refl, is))
+      λ isnt. past (index_for pred column indexes) (index_for_is pred column indexes) (rw isnt at found)
   where
     past : (later : Option ℕ)
         → ((j : ℕ) → later ≡ some j
-          → (its : Keyed) × (get_elem? indexes j ≡ some its) × (its.columns ≡ [ column ]))
+          → (its : Keyed) × (get_elem? indexes j ≡ some its) × (in_order pred column its.columns ≡ true))
         → elim later [ none ↦ none | some j ↦ some (suc j) ] ≡ some i
-        → (its : Keyed) × (get_elem? (keyed ∷ indexes) i ≡ some its) × (its.columns ≡ [ column ])
+        → (its : Keyed) × (get_elem? (keyed ∷ indexes) i ≡ some its) × (in_order pred column its.columns ≡ true)
     past none _ is = absurd cc
     past (some j) rest is =
         let place : i ≡ suc j = cc only is in
         let its = rest j refl in
         (its.0, rw place its.1, its.2)
 
+-- ---- One transaction, and one table
+
+mod _ (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) (good : AreConstants pred)
+    (sound : Sound (table_at table db))
+    (ok : AreRows (seen_rows db.status (snapshot_of at db) (table_at table db).records)) where
+  abbrev pub Answer : List (List Value)
+  Answer = ordered pred column desc limit (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+
+  abbrev Few_enough : Option (List ℕ) → Type 0
+  Few_enough it = elim it [ | none ↦ Unit {0} | some found ↦ Enough at table pred db good sound ok (some (0, found)) ]
+
+  -- An answer is right, and ids are enough for one.
+  abbrev Right : Tried → Type 0
+  Right it = elim it.0 [ | some rows ↦ rows ≡ Answer | none ↦ Few_enough it.1 ]
+
+  tried_right : (few : Few × ℕ) (paged : Option (List (List Value)) × ℕ) (reads : ℕ) (more : ℕ → Tried)
+      → Enough at table pred db good sound ok few.0
+      → ((rows : List (List Value)) → paged.0 ≡ some rows → rows ≡ Answer)
+      → ((reads : ℕ) → Right (more reads)) → Right (tried few paged reads more)
+  tried_right (some _, _) _ _ _ enough _ _ = enough
+  tried_right (none, _) (some rows, _) _ _ _ answers _ = answers rows refl
+  tried_right (none, read) (none, paged) reads _ _ _ rest = rest (reads + read + paged)
+
+  mod _ (index : ℕ) (keyed : Keyed) (there : get_elem? (table_at table db).indexes index ≡ some keyed)
+      (orders : in_order pred column keyed.columns ≡ true) where
+    page_right : (most : ℕ) (rows : List (List Value))
+        → (page at table index pred column desc limit most db).0 ≡ some rows → rows ≡ Answer
+    page_right most rows found =
+        let its = indexed_at (table_at table db).records (table_at table db).indexes index keyed sound.sorted
+              sound.covered there in
+        page_is at table keyed pred column desc limit most db orders good sound.ascending its.0 its.1 ok rows
+          (rw there at found)
+
+    tries_right : (fuel most reads : ℕ)
+        → Right (tries_from fuel at table index pred column desc limit most reads db)
+    tries_right zero _ _ = tt
+    tries_right (suc fuel) most reads = by_bool (ltb most (worth_trying (length (table_at table db).records)))
+        (λ is. rw is (tried_right (fewest pred most (table_at table db).indexes)
+          (page at table index pred column desc limit most db) reads
+          (λ reads. tries_from fuel at table index pred column desc limit (most * 4) reads db)
+          (fewest_enough at table pred db good sound ok most) (page_right most) (tries_right fuel (most * 4))))
+        λ isnt. rw isnt tt
+
+  all_right : Right (tries at table pred column desc limit db)
+  all_right = by_bool (ltb 4096 limit) (λ is. rw is tt)
+      λ isnt. rw isnt (go (index_for pred column (table_at table db).indexes) refl)
+    where
+      go : (it : Option ℕ) → index_for pred column (table_at table db).indexes ≡ it
+          → Right (tries_in it at table pred column desc limit db)
+      go none _ = tt
+      go (some index) is =
+          let its = index_for_is pred column (table_at table db).indexes index is in
+          tries_right index its.0 its.1 its.2 (worth_trying (length (table_at table db).records)) (limit + 8) 0
+
+  sorts_all : (rows : Rows) → rows ≡ rows_all at table pred db
+      → take limit (sort (ahead column desc) (without_ids rows)) ≡ Answer
+  sorts_all rows is =
+      ap (λ l. take limit (sort (ahead column desc) l)) (ap without_ids is
+        ∙ kept_is pred (seen_rows db.status (snapshot_of at db) (table_at table db).records))
+
+  pub run_is : (run_at at table pred column desc limit db).0 ≡ some Answer
+  run_is = go (tries at table pred column desc limit db) all_right
+    where
+      go : (it : Tried) → Right it → (finished it at table pred column desc limit db).0 ≡ some Answer
+      go (some _, _, _) right = ap some right
+      go (none, some found, _) right =
+          ap some (sorts_all (rows_by at table pred (rising found) db) (by_ids at table pred db good sound ok 0 found right))
+      go (none, none, _) _ = ap some (sorts_all (rows_met at table pred db).0 (rows_met_is at table pred db good sound ok))
+
 -- ---- All of `query`
 
-mod _ (xid table : ℕ) (pred : Pred) (column limit : ℕ) (db : Db) (sound : Sound (table_at table db))
-    (ok : (rows : Rows) → scan xid table db ≡ some rows → AreRows rows) where
+mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
   abbrev seen : ℕ → Rows
   seen at = seen_rows db.status (snapshot_of at db) (table_at table db).records
 
+  abbrev ran : Option ℕ → Option (List (List Value)) × ℕ
+  ran it = elim it [ | none ↦ (none, 0) | some at ↦ run_at at table pred column desc limit db ]
+
   abbrev shown : Option ℕ → Option Rows
-  shown it = elim it [ none ↦ none | some at ↦ some (seen at) ]
+  shown it = elim it [ | none ↦ none | some at ↦ some (seen at) ]
 
-  abbrev answer : Bool → Option Rows → Option (List (List Value))
-  answer desc rows = elim rows [ none ↦ none | some rows ↦ some (ordered pred column desc limit rows) ]
-
-  by_index : (at : ℕ) (index : Option ℕ) (rows : List (List Value)) → reader xid table db ≡ some at
-      → index_on column (table_at table db).indexes ≡ index
-      → early_in index at table pred limit db ≡ some rows
-      → some rows ≡ answer false (shown (some at))
-  by_index _ none _ _ _ found = absurd cc
-  by_index at (some i) rows reads is found =
-      let its = index_on_is column (table_at table db).indexes i is in
-      ap some (early_is at table i its.0 pred column limit db rows sound its.1 its.2
-        (ok (seen at) (ap shown reads))
-        (rw its.1 at found))
-
-  by_reader : (desc : Bool) (it : Option ℕ) (rows : List (List Value)) → reader xid table db ≡ it
-      → elim it [
-          | none ↦ none
-          | some at ↦ cond (desc || ltb 4096 limit) none
-              (early_in (index_on column (table_at table db).indexes) at table pred limit db)
-        ] ≡ some rows
-      → some rows ≡ answer desc (shown it)
-  by_reader _ none _ _ found = absurd cc
-  by_reader true (some _) _ _ found = absurd cc
-  by_reader false (some at) rows reads found =
-      by_bool (ltb 4096 limit) (λ is. absurd (cc only (rw is at found)))
-        λ isnt. by_index at (index_on column (table_at table db).indexes) rows reads refl (rw isnt at found)
-
-  -- What `try_early` gives, if it gives anything, is the answer.
-  try_early_is : (desc : Bool) (rows : List (List Value))
-      → try_early xid table pred column desc limit db ≡ some rows
-      → some rows ≡ query xid table pred column desc limit db
-  try_early_is desc rows found = by_reader desc (reader xid table db) rows refl found
+  abbrev answered : Option Rows → Option (List (List Value))
+  answered rows = elim rows [ | none ↦ none | some rows ↦ some (ordered pred column desc limit rows) ]
 
   -- One sound table is enough for its queries.
-  pub query_sound : (desc : Bool)
-      → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db
-  query_sound desc = by_choice (choose table pred db)
+  pub query_sound : AreConstants pred → Sound (table_at table db) → ((at : ℕ) → AreRows (seen at))
+      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db
+  query_sound good sound ok = go (reader xid table db)
     where
-      filtered : Option (List (List Value))
-      filtered = query_filtered xid table pred column desc limit db
+      go : (it : Option ℕ) → (ran it).0 ≡ answered (shown it)
+      go none = refl
+      go (some at) = run_is at table pred column desc limit db good sound (ok at)
 
-      by_early : (it : Option (List (List Value))) → try_early xid table pred column desc limit db ≡ it
-          → or_filtered it filtered ≡ query xid table pred column desc limit db
-      by_early none _ = filtered_is xid table pred column desc limit db
-      by_early (some rows) is = try_early_is desc rows is
-
-      by_choice : (it : Choice)
-          → elim it [
-              | some _ ↦ filtered
-              | none ↦ or_filtered (try_early xid table pred column desc limit db) filtered
-            ] ≡ query xid table pred column desc limit db
-      by_choice (some _) = filtered_is xid table pred column desc limit db
-      by_choice none = by_early (try_early xid table pred column desc limit db) refl
-
--- What the code runs gives what a scan, a filter, a stable sort and `take` give, in every database that
--- calls can reach.
-pub query_is : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) → Reach db
-    → ((rows : Rows) → scan xid table db ≡ some rows → AreRows rows)
-    → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db
-query_is xid table pred column desc limit db reached ok =
-    query_sound xid table pred column limit db (sound_at table db.tables (reach_sound db reached)) ok desc
+  -- What the code runs gives what a scan, a filter, a stable sort and `take` give, in every database that
+  -- calls can reach.
+  pub query_is : Reach db → AreConstants pred → ((at : ℕ) → AreRows (seen at))
+      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db
+  query_is reached good ok = query_sound good (sound_at table db.tables (reach_sound db reached)) ok

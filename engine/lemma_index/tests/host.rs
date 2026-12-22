@@ -59,8 +59,12 @@ impl Both {
     }
 
     fn range(&mut self, low: &[u8], high: Option<&[u8]>, limit: usize) {
-        let first: Vec<_> = self.model.iter().take(limit).cloned().collect();
-        assert_eq!(self.index().first(limit), first, "first {limit}");
+        // The pairs themselves, from both ends. No key here is over this one.
+        let top = high.unwrap_or(&[255; 9]);
+        let pairs: Vec<Pair> = self.model.iter().filter(|(key, _)| low <= &key[..] && &key[..] < top).cloned().collect();
+        let few = limit.min(pairs.len());
+        assert_eq!(self.index().first_in(low, top, limit), pairs[..few], "first {low:?} {top:?} {limit}");
+        assert_eq!(self.index().last_in(low, top, limit), pairs[pairs.len() - few..], "last {low:?} {top:?} {limit}");
         let got = self.index().range(low, high, limit);
         assert_eq!(got, self.expected(low, high, limit), "range {low:?} {high:?} {limit}");
         self.operations += 1;

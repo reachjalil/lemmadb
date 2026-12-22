@@ -1,9 +1,10 @@
 -- A loop over indices reads a list from the front: what is left at `i` is `drop i`.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use changed_at
 from Rattle.lemma_core.specs.Table use changed, insert_at, remove_at
 from Rattle.lemma_core.types use Table
+from native.Nat use mod-eq_of_lt
 from native.List use
     drop, drop_left, drop_of_length-le, get_elem?, get_or, length, length-append, length-drop, length-map,
     length-take_of_le, set, take, take_left, take_of_length-le
@@ -13,6 +14,10 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 next_is : (i : ℕ) → suc i ≡ i + 1
 next_is i = omega
+
+-- A counter below a length is far from the end of `usize`.
+pub counted : (i n space : ℕ) → i < n → n < space → (i + 1) % space ≡ i + 1
+counted i n space more fits = mod-eq_of_lt omega
 
 mod _ {A : Type 0} where
   turn_at : (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → drop i l ≡ x ∷ drop (suc i) l

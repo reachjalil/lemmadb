@@ -24,14 +24,14 @@ keys_rise high y z is low = go (cmp_bytes y.0 z.0) refl
     go (suc zero) equal = ap (λ s. cmp_bytes s high) (bytes_same y.0 z.0 equal) ∙ low
     go (suc (suc n)) more = absurd (grind only (is, cmp_is y z, more))
 
-under_earlier : (high : Option (List ℕ)) (y z : Pair) → before y z ≡ true
+pub under_earlier : (high : Option (List ℕ)) (y z : Pair) → before y z ≡ true
     → under high z.0 ≡ true → under high y.0 ≡ true
 under_earlier none _ _ _ _ = refl
 under_earlier (some high) y z is low =
     grind only (keys_rise high y z is (grind only low))
 
 -- Once a key is not under `high`, no later one is.
-none_under : (low : List ℕ) (high : Option (List ℕ)) (y : Pair) (l : List Pair)
+pub none_under : (low : List ℕ) (high : Option (List ℕ)) (y : Pair) (l : List Pair)
     → under high y.0 ≡ false → Above y l → within low high l ≡ []
 none_under _ _ _ [] _ _ = refl
 none_under low high y (z ∷ l) past above =
@@ -109,6 +109,19 @@ rank_above x [] (y ∷ t) above = rw (before_not_after x y above.0) refl
 rank_above x (y ∷ s) t above =
     by_bool (before y x) (λ is. rw is (rank_above x s t above)) λ isnt. rw isnt refl
 
+-- What is left from the place of `x` in its home page is what is left from its place in all of them.
+pub from_home : (x : Pair) (most : ℕ) (pages : List (List Pair)) → 0 < length pages → Sized most pages
+    → Sorted (flat pages)
+    → drop (rank x (flat pages)) (flat pages) ≡ left_from pages (home x pages) (rank x (page_at pages (home x pages)))
+from_home x most pages some_ sized sorted =
+    let p = home x pages in
+    let page = page_at pages p in
+    let front = flat (take p pages) in
+    let back = flat (drop (suc p) pages) in
+    ap (λ l. drop (rank x l) l) (flat_at pages p (home_bound x pages some_))
+    ∙ rank_below x front (page ++ back) (home_after x most pages sized sorted)
+    ∙ rank_above x page back (home_before x most pages sized sorted)
+
 -- So `range` starts at that place of the home page, and goes on through the pages after it.
 pub range_from_home : (low : List ℕ) (high : Option (List ℕ)) (limit most : ℕ)
     (pages : List (List Pair)) → 0 < length pages → Sized most pages → Sorted (flat pages)
@@ -116,16 +129,8 @@ pub range_from_home : (low : List ℕ) (high : Option (List ℕ)) (limit most : 
         ≡ walk limit high
             (left_from pages (home (low, 0) pages) (rank (low, 0) (page_at pages (home (low, 0) pages))))
 range_from_home low high limit most pages some_ sized sorted =
-    let x : Pair = (low, 0) in
-    let p = home x pages in
-    let page = page_at pages p in
-    let front = flat (take p pages) in
-    let back = flat (drop (suc p) pages) in
     range_is_walk low high limit (flat pages) sorted
-    ∙ ap (λ l. walk limit high (drop (rank x l) l)) (flat_at pages p (home_bound x pages some_))
-    ∙ ap (walk limit high)
-        (rank_below x front (page ++ back) (home_after x most pages sized sorted)
-          ∙ rank_above x page back (home_before x most pages sized sorted))
+    ∙ ap (walk limit high) (from_home (low, 0) most pages some_ sized sorted)
 
 -- From the end of one page, a walk goes on at the start of the next.
 pub left_next : (pages : List (List Pair)) (p : ℕ)

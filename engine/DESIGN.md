@@ -82,13 +82,22 @@ They share plain types, since Rattle's types can't be shared freely.
 The contract of `query` says scan, filter, sort and take, and nothing about indexes. The code
 may be faster, as long as nobody can tell from the answer:
 
-1. **Equality.** If the condition fixes every column of an index, as in `a = 1 AND b = 2`, only
-   the rows with that key are read, and the whole condition is checked again on them.
-2. **Early stop.** For `ORDER BY a LIMIT k`, ascending and with `k` up to 4096, an index on `a`
-   has the order already. Its first `4k + 64` entries are read, and if they hold `k` rows, that
-   is the answer. If not, the table is read after all. So a condition that few rows meet costs
-   little more than without the index.
-3. **Top-k.** Otherwise one pass keeps the best `k` rows instead of sorting all.
+1. **Bounds.** What a condition says of the columns of an index gives the first key that a row
+   can have, and the first one past them all. `a = 1 AND b > 2` gives both for an index on
+   `a, b`. Leading columns count while `=` or `IS NULL` gives each of them one value, and then one
+   more column with `<`, `<=`, `>`, `>=` or `IS NOT NULL`. The whole condition is checked again on
+   each row.
+2. **Rows by id.** The index with the fewest entries between its bounds gives the ids to look up.
+   In a table of `n` rows at most `n / 32 + 64` ids are worth it, since one costs about as much as
+   ten rows of a full scan. Past that the whole table is read.
+3. **Early stop.** For `ORDER BY a LIMIT k`, with `k` up to 4096, an index whose last column is `a`
+   has the order already, if the condition gives one value to each column before it. `DESC` reads
+   the same entries from the end. A first try takes `k + 8` entries, and each one after it four
+   times as many. If the rows don't come, it gives up before a try of `n / 128 + 64`.
+4. **Top-k.** Otherwise one pass keeps the best `k` rows instead of sorting all.
+
+`Lemmas/Reading.antt` bounds what a plan reads, counted in index entries and rows: with `i` indexes,
+an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 
 ## How a claim is checked
 

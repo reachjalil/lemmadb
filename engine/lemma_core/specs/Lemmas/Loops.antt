@@ -9,6 +9,8 @@ pub mod Decoding
 pub mod Ghosts
 pub mod Lists
 pub mod Logging
+pub mod Once
+pub mod Pages
 pub mod Plans
 pub mod Tables
 

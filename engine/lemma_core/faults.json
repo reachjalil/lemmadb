@@ -212,65 +212,254 @@
   {
     "name": "an OR pins a column",
     "file": "src/plan.rt",
-    "old": "        _ => None,\n    }\n}\n\n/// The key",
-    "new": "        Pred::Or(left, _right) => pinned(left, column),\n        _ => None,\n    }\n}\n\n/// The key",
-    "breaks": "pinned"
+    "old": "        _ => None,\n    }\n}\n\n/// With more",
+    "new": "        Pred::Or(left, _right) => fixed(left, column),\n        _ => None,\n    }\n}\n\n/// With more",
+    "breaks": "fixed"
   },
   {
     "name": "any comparison pins a column",
     "file": "src/plan.rt",
-    "old": "if *at == column && *op == EQUALS {",
-    "new": "if *at == column && *op >= EQUALS {",
-    "breaks": "pinned"
+    "old": "if *at == column && *op == EQUAL &&",
+    "new": "if *at == column && *op >= EQUAL &&",
+    "breaks": "fixed"
   },
   {
     "name": "the other column is pinned",
     "file": "src/plan.rt",
-    "old": "if *at == column && *op == EQUALS {",
-    "new": "if *at != column && *op == EQUALS {",
-    "breaks": "pinned"
+    "old": "if *at == column && *op == EQUAL &&",
+    "new": "if *at != column && *op == EQUAL &&",
+    "breaks": "fixed"
+  },
+  {
+    "name": "a range after a value starts at the value",
+    "file": "src/plan.rt",
+    "old": "GREATER => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "new": "GREATER => key_bytes(from_ref(value)),",
+    "breaks": "floor"
+  },
+  {
+    "name": "a range from a value on starts after it",
+    "file": "src/plan.rt",
+    "old": "AT_LEAST => key_bytes(from_ref(value)),",
+    "new": "AT_LEAST => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "breaks": "floor"
+  },
+  {
+    "name": "a range after a value starts at a NULL in the next column",
+    "file": "src/plan.rt",
+    "old": "GREATER => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "new": "GREATER => with_nulls(key_bytes(from_ref(value)), after),",
+    "breaks": "floor"
+  },
+  {
+    "name": "an OR starts where its sides do",
+    "file": "src/plan.rt",
+    "old": "Pred::And(left, right) => larger(",
+    "new": "Pred::And(left, right) | Pred::Or(left, right) => larger(",
+    "breaks": "floor"
+  },
+  {
+    "name": "a range before a value ends after it",
+    "file": "src/plan.rt",
+    "old": "LESS => key_bytes(from_ref(value)),",
+    "new": "LESS => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "breaks": "ceiling"
+  },
+  {
+    "name": "a range up to a value ends before it",
+    "file": "src/plan.rt",
+    "old": "AT_MOST => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "new": "AT_MOST => key_bytes(from_ref(value)),",
+    "breaks": "ceiling"
+  },
+  {
+    "name": "a range up to a value ends at a NULL in the next column",
+    "file": "src/plan.rt",
+    "old": "AT_MOST => with_nulls(key_bytes(from_ref(value)), after + 1),",
+    "new": "AT_MOST => with_nulls(key_bytes(from_ref(value)), after),",
+    "breaks": "ceiling"
+  },
+  {
+    "name": "a range has the NULLs at its end",
+    "file": "src/plan.rt",
+    "old": "                _ => with_nulls(Vec::new(), 1),",
+    "new": "                _ => with_nulls(Vec::new(), after + 2),",
+    "breaks": "ceiling"
+  },
+  {
+    "name": "a comparison with NULL has rows",
+    "file": "src/plan.rt",
+    "old": "            if is_null(value) {\n                return Vec::new();",
+    "new": "            if is_null(value) {\n                return with_nulls(Vec::new(), after + 2);",
+    "breaks": "ceiling"
+  },
+  {
+    "name": "a NOT leaves out the NULLs of another column",
+    "file": "src/plan.rt",
+    "old": "Pred::IsNull(at) => *at == column,",
+    "new": "Pred::IsNull(at) => *at != column,",
+    "breaks": "is_null_test"
+  },
+  {
+    "name": "the lower of two starts counts",
+    "file": "src/plan.rt",
+    "old": "if compare_bytes(&a, &b) == 0 { b } else { a }",
+    "new": "if compare_bytes(&a, &b) == 0 { a } else { b }",
+    "breaks": "larger"
+  },
+  {
+    "name": "the higher of two ends counts",
+    "file": "src/plan.rt",
+    "old": "if compare_bytes(&b, &a) == 0 { b } else { a }",
+    "new": "if compare_bytes(&b, &a) == 0 { a } else { b }",
+    "breaks": "smaller"
+  },
+  {
+    "name": "a range forgets the pinned columns at its end",
+    "file": "src/plan.rt",
+    "old": "return (joined(&front, &low), joined(&front, &high));",
+    "new": "return (joined(&front, &low), high);",
+    "breaks": "bounds"
+  },
+  {
+    "name": "a range forgets the pinned columns at its start",
+    "file": "src/plan.rt",
+    "old": "return (joined(&front, &low), joined(&front, &high));",
+    "new": "return (low, joined(&front, &high));",
+    "breaks": "bounds"
+  },
+  {
+    "name": "a value in every column has no end",
+    "file": "src/plan.rt",
+    "old": "let high = joined(&front, &[NULL]);",
+    "new": "let high = with_nulls(Vec::new(), 1);",
+    "breaks": "bounds"
+  },
+  {
+    "name": "an index that the condition doesn't narrow is read",
+    "file": "src/plan.rt",
+    "old": "&with_nulls(Vec::new(), columns + 1))",
+    "new": "&with_nulls(Vec::new(), columns))",
+    "breaks": "narrows"
+  },
+  {
+    "name": "the last index is taken and not the best",
+    "file": "src/plan.rt",
+    "old": "                fewer = ids.len();\n",
+    "new": "                fewer = most;\n",
+    "breaks": "fewest"
+  },
+  {
+    "name": "the start of a long range passes for all of it",
+    "file": "src/plan.rt",
+    "old": "if ids.len() < fewer {",
+    "new": "if ids.len() <= fewer {",
+    "breaks": "fewest"
+  },
+  {
+    "name": "too many ids are looked up",
+    "file": "src/plan.rt",
+    "old": "records / 32 + 64",
+    "new": "records / 32 + 640",
+    "breaks": "worth"
+  },
+  {
+    "name": "the ids keep the order of the index",
+    "file": "src/plan.rt",
+    "old": "    sorted.sort_unstable();\n",
+    "new": "",
+    "breaks": "rising"
+  },
+  {
+    "name": "a row is given once for each of its versions",
+    "file": "src/plan.rt",
+    "old": "if i == 0 || sorted[i - 1] != sorted[i] {",
+    "new": "if i < sorted.len() {",
+    "breaks": "rising"
   },
   {
     "name": "the rows from an index are not filtered",
     "file": "src/plan.rt",
-    "old": "    Some(top_k(filter(without_ids(rows), pred), column, desc, limit))",
-    "new": "    if uses_index(db, table, pred).is_some() {\n        return Some(top_k(without_ids(rows), column, desc, limit));\n    }\n    Some(top_k(filter(without_ids(rows), pred), column, desc, limit))",
-    "breaks": "query"
+    "old": "if eval(pred, &versions[seen].row) == 1 {",
+    "new": "if eval(pred, &versions[seen].row) < 3 {",
+    "breaks": "rows_by"
+  },
+  {
+    "name": "matching gives every candidate",
+    "file": "src/plan.rt",
+    "old": "if eval(pred, &records[i].versions[seen].row) == 1 {",
+    "new": "if eval(pred, &records[i].versions[seen].row) < 3 {",
+    "breaks": "rows_all"
+  },
+  {
+    "name": "an early stop uses an index on more columns",
+    "file": "src/plan.rt",
+    "old": "        if i + 1 == columns.len() {\n",
+    "new": "        if i < columns.len() {\n",
+    "breaks": "in_order"
+  },
+  {
+    "name": "an order needs no value in the columns before it",
+    "file": "src/plan.rt",
+    "old": "if fixed(pred, columns[i]).is_none() {",
+    "new": "if fixed(pred, columns[i]).is_some() {",
+    "breaks": "in_order"
   },
   {
     "name": "an early stop trusts an entry that an old version left",
     "file": "src/plan.rt",
-    "old": "if same_bytes(&key_bytes(&project(row, &keyed.columns)), &entries[i].0) && eval(pred, row) == 1 {",
+    "old": "if same_bytes(&key_bytes(&project(row, columns)), &entries[i].0) && eval(pred, row) == 1 {",
     "new": "if entries[i].0.len() > 0 && eval(pred, row) == 1 {",
-    "breaks": "early"
+    "breaks": "walk"
   },
   {
     "name": "an early stop ignores the condition",
     "file": "src/plan.rt",
     "old": "&entries[i].0) && eval(pred, row) == 1 {",
     "new": "&entries[i].0) && eval(pred, row) != 9 {",
-    "breaks": "early"
-  },
-  {
-    "name": "an early stop gives up too late",
-    "file": "src/plan.rt",
-    "old": "    if rows.len() >= limit || keyed.tree.len() <= most { Some(rows) } else { None }",
-    "new": "    if rows.len() >= limit || rows.len() > 0 || keyed.tree.len() <= most { Some(rows) } else { None }",
-    "breaks": "early"
+    "breaks": "walk"
   },
   {
     "name": "an early stop serves the wrong direction",
     "file": "src/plan.rt",
-    "old": "    if desc || limit > SHORT {",
-    "new": "    if limit > SHORT {",
-    "breaks": "try_early"
+    "old": "let entries = if desc {",
+    "new": "let entries = if !desc {",
+    "breaks": "page"
   },
   {
-    "name": "an early stop uses an index on more columns",
+    "name": "the first of the last entries counts though it may tie",
     "file": "src/plan.rt",
-    "old": "indexes[i].columns.len() == 1 && indexes[i].columns[0] == column",
-    "new": "indexes[i].columns.len() >= 1 && indexes[i].columns[0] == column",
-    "breaks": "index_on"
+    "old": "let from = if desc && !whole {",
+    "new": "let from = if desc && !whole && limit > SHORT {",
+    "breaks": "page"
+  },
+  {
+    "name": "an early stop gives up too late",
+    "file": "src/plan.rt",
+    "old": "if whole || rows.len() >= limit {",
+    "new": "if whole || rows.len() >= limit || rows.len() > 0 {",
+    "breaks": "page"
+  },
+  {
+    "name": "a page that is cut off passes for all there is",
+    "file": "src/plan.rt",
+    "old": "let whole = entries.len() < most;",
+    "new": "let whole = entries.len() <= most;",
+    "breaks": "page"
+  },
+  {
+    "name": "the search for a start goes on too long",
+    "file": "src/plan.rt",
+    "old": "let enough = worth_trying(from.records.len());",
+    "new": "let enough = worth(from.records.len());",
+    "breaks": "tries"
+  },
+  {
+    "name": "a second try reads eight times as much",
+    "file": "src/plan.rt",
+    "old": "most *= 4;",
+    "new": "most *= 8;",
+    "breaks": "tries"
   },
   {
     "name": "a unique index isn't unique after recovery",
@@ -383,12 +572,5 @@
     "old": "'tables: for t in 0..self.tables.len() {\n            let more",
     "new": "'tables: for t in 1..self.tables.len() {\n            let more",
     "breaks": "vacuum"
-  },
-  {
-    "name": "matching gives every candidate",
-    "file": "src/plan.rt",
-    "old": "        if eval(pred, &pair.1) == 1 {\n            kept.push(pair);",
-    "new": "        if eval(pred, &pair.1) < 3 {\n            kept.push(pair);",
-    "breaks": "matching"
   }
 ]

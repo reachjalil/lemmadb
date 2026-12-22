@@ -66,6 +66,10 @@ pub f-GOAL {𝓁} : needs.f-GOAL-goal {𝓁}
 f-GOAL known = …
 ```
 
+- First put the crate's own lemmas into `default_tactic`, stated over the values that the code has.
+  In `lemma_core` this closed 79 of 138 goals without an answer.
+- Many answers go into files of their own beside `Lib.antt`, which has to name them again with
+  `pub from … use`, before its first definition.
 - `known` has the facts under the names that the compiler prints: `known.STEP.ensures.value` or the
   name of the clause, `known.loop-i.invariant`, `known.element-xs.is`. After an `if` or a `match`,
   take `known.if-….branch` apart with `elim`. Under a `let` that needs a written type.

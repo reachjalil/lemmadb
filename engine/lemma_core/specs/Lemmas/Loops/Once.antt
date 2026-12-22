@@ -1,0 +1,203 @@
+-- `rising` in `plan.rt`: a sorted list without what it repeats is what the contract gives.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use has as has_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
+from Rattle.lemma_core.specs.Lemmas.Finding use not_above
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, turn
+from Rattle.lemma_core.specs.Lemmas.Planning use rising_has, rising_rises
+from Rattle.lemma_core.specs.Plan use rising
+from native.Bool use eqb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, Perm, [], append-nil, append_assoc, mem-cons_of_mem, mem-cons_self, ◌++◌, ◌∷◌
+use std.List.Perm
+from std.Logic use inl, inr, ◌≢◌, ◌↔◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `rising`: a sorted list without what it repeats
+
+abbrev pub once_after : ℕ → List ℕ → List ℕ
+once_after _ [] = []
+once_after last (id ∷ rest) = cond (eqb last id) (once_after id rest) (id ∷ once_after id rest)
+
+abbrev pub once : List ℕ → List ℕ
+once [] = []
+once (id ∷ rest) = id ∷ once_after id rest
+
+abbrev pub once_from : List ℕ → ℕ → List ℕ
+once_from l zero = once l
+once_from l (suc i) = once_after (get_or l i 0) (drop (suc i) l)
+
+mod _ (l : List ℕ) where
+  abbrev pub Once : List ℕ → ℕ → Type 0
+  Once out i = out ++ once_from l i ≡ once l
+
+  mod _ (out : List ℕ) (i : ℕ) {id : ℕ} (found : get_elem? l i ≡ some id) (so_far : Once out i) where
+    here_is : get_or l i 0 ≡ id
+    here_is = at_or l i 0 found
+
+    after_is : drop (suc i) l ≡ drop (i + 1) l
+    after_is = let next : suc i ≡ i + 1 = omega in ap (λ n. drop n l) next
+
+    next_from : once_from l (i + 1) ≡ once_after id (drop (i + 1) l)
+    next_from =
+        let next : i + 1 ≡ suc i = omega in
+        ap (once_from l) next ∙ (λ j. once_after (here_is j) (after_is j))
+
+    pub once_new : (i ≡ 0) ⊎ ((last : ℕ) → get_elem? l (i - 1) ≡ some last → last ≢ id) → Once (out ++ [ id ]) (i + 1)
+    once_new new =
+        append_assoc out [ id ] (once_from l (i + 1)) ∙ ap (λ l. out ++ id ∷ l) next_from
+        ∙ ap (λ l. out ++ l) (sym (go i found new)) ∙ so_far
+      where
+        go : (i : ℕ) → get_elem? l i ≡ some id
+            → (i ≡ 0) ⊎ ((last : ℕ) → get_elem? l (i - 1) ≡ some last → last ≢ id)
+            → once_from l i ≡ id ∷ once_after id (drop (i + 1) l)
+        go zero found _ = ap once (turn l 0 found)
+        go (suc i) _ (inl is) = absurd omega
+        go (suc i) found (inr apart) =
+            let last = before_it l i found in
+            let same : suc i - 1 ≡ i = omega in
+            let other : eqb (get_or l i 0) id ≡ false =
+              grind only (apart (get_or l i 0) (ap (get_elem? l) same ∙ last)) in
+            ap (once_after (get_or l i 0)) (turn l (suc i) found) ∙ rw other refl
+          where
+            before_it : (l : List ℕ) (i : ℕ) → get_elem? l (suc i) ≡ some id → get_elem? l i ≡ some (get_or l i 0)
+            before_it [] _ found = absurd cc
+            before_it (_ ∷ _) zero _ = refl
+            before_it (_ ∷ l) (suc i) found = before_it l i found
+
+    pub once_same : 0 < i → get_elem? l (i - 1) ≡ some id → Once out (i + 1)
+    once_same more last = ap (λ l. out ++ l) (next_from ∙ sym (go i more found last)) ∙ so_far
+      where
+        go : (i : ℕ) → 0 < i → get_elem? l i ≡ some id → get_elem? l (i - 1) ≡ some id
+            → once_from l i ≡ once_after id (drop (i + 1) l)
+        go zero none_ _ _ = absurd omega
+        go (suc i) _ found last =
+            let same : suc i - 1 ≡ i = omega in
+            let equal : get_or l i 0 ≡ id = at_or l i 0 (sym (ap (get_elem? l) same) ∙ last) in
+            let level : eqb (get_or l i 0) id ≡ true = grind only equal in
+            ap (once_after (get_or l i 0)) (turn l (suc i) found) ∙ rw level refl
+
+  pub once_end : (out : List ℕ) (i : ℕ) → length l ≤ i → Once out i → out ≡ once l
+  once_end out i past is = sym (ap (λ l. out ++ l) (over l i past) ∙ append-nil out) ∙ is
+    where
+      over : (l : List ℕ) (i : ℕ) → length l ≤ i → once_from l i ≡ []
+      over [] zero _ = refl
+      over (_ ∷ _) zero past = absurd omega
+      over l (suc i) past = ap (once_after (get_or l i 0)) (drop_of_length-le l past)
+
+abbrev From : ℕ → List ℕ → Type 0
+From _ [] = Unit {0}
+From n (id ∷ rest) = (n ≤ id) × From n rest
+
+abbrev Rises : List ℕ → Type 0
+Rises [] = Unit {0}
+Rises (id ∷ rest) = From id rest × Rises rest
+
+-- What `sort_unstable` says, for numbers
+abbrev pub In_order : List ℕ → Type 0
+In_order l = (i j x y : ℕ) → i < j → get_elem? l i ≡ some x → get_elem? l j ≡ some y → x ≤ y
+
+rises_all : (l : List ℕ) → In_order l → Rises l
+rises_all [] _ = tt
+rises_all (x ∷ l) order =
+    (go l λ j y there. order 0 (suc j) x y omega refl there
+    , rises_all l λ i j x y less here there. order (suc i) (suc j) x y omega here there)
+  where
+    go : (l : List ℕ) → ((j y : ℕ) → get_elem? l j ≡ some y → x ≤ y) → From x l
+    go [] _ = tt
+    go (y ∷ l) least = (least 0 y refl, go l λ j y there. least (suc j) y there)
+
+once_above : (last : ℕ) (l : List ℕ) → From last l → Rises l
+    → AllAbove last (once_after last l) × Ascending (once_after last l)
+once_above _ [] _ _ = (tt, tt)
+once_above last (id ∷ l) from rises = go (once_above id l rises.0 rises.1) (eqb last id) refl
+  where
+    through : (l : List ℕ) → last < id → AllAbove id l → AllAbove last l
+    through [] _ _ = tt
+    through (_ ∷ l) less above = (omega above.0, through l less above.1)
+
+    go : AllAbove id (once_after id l) × Ascending (once_after id l) → (same : Bool) → eqb last id ≡ same
+        → AllAbove last (cond same (once_after id l) (id ∷ once_after id l))
+          × Ascending (cond same (once_after id l) (id ∷ once_after id l))
+    go later true is =
+        let equal : id ≡ last = grind only is in
+        (subst (λ n. AllAbove n (once_after id l)) equal later.0, later.1)
+    go later false isnt =
+        let less : last < id = grind only (isnt, from.0) in
+        ((less, through (once_after id l) less later.0), later)
+
+once_has : (n last : ℕ) (l : List ℕ) → has_id n (last ∷ once_after last l) ≡ has_id n (last ∷ l)
+once_has _ _ [] = refl
+once_has n last (id ∷ l) = go (eqb last id) refl (once_has n id l)
+  where
+    go : (same : Bool) → eqb last id ≡ same → has_id n (id ∷ once_after id l) ≡ has_id n (id ∷ l)
+        → has_id n (last ∷ cond same (once_after id l) (id ∷ once_after id l)) ≡ has_id n (last ∷ id ∷ l)
+    go true is rest = grind only (is, rest)
+    go false isnt rest = grind only (isnt, rest)
+
+-- Two rising lists with the same members are the same list.
+rising_same : (a b : List ℕ) → Ascending a → Ascending b → ((n : ℕ) → has_id n a ≡ has_id n b) → a ≡ b
+rising_same [] [] _ _ _ = refl
+rising_same [] (y ∷ b) _ _ same = absurd (grind only (same y))
+rising_same (x ∷ a) [] _ _ same = absurd (grind only (same x))
+rising_same (x ∷ a) (y ∷ b) up rises same =
+    λ i. first i ∷ rising_same a b up.1 rises.1 rest i
+  where
+    above_of : (n m : ℕ) (l : List ℕ) → n < m → AllAbove m l → has_id n (m ∷ l) ≡ false
+    above_of n m l less above = grind only (less, not_above n l (through l above))
+      where
+        through : (l : List ℕ) → AllAbove m l → AllAbove n l
+        through [] _ = tt
+        through (_ ∷ l) above = (omega above.0, through l above.1)
+
+    first : x ≡ y
+    first = go (ltb x y) (ltb y x) refl refl
+      where
+        go : (less more : Bool) → ltb x y ≡ less → ltb y x ≡ more → x ≡ y
+        go true _ is _ = absurd (grind only (same x, above_of x y b (grind only is) rises.0))
+        go false true _ is = absurd (grind only (same y, above_of y x a (grind only is) up.0))
+        go false false is isnt = grind only (is, isnt)
+
+    rest : (n : ℕ) → has_id n a ≡ has_id n b
+    rest n = grind only (same n, first, not_above x a up.0, not_above y b rises.0)
+
+mem_has : (n : ℕ) (l : List ℕ) → Mem n l ↔ (has_id n l ≡ true)
+mem_has n [] = (λ there. absurd (grind only there), λ is. absurd cc)
+mem_has n (id ∷ l) =
+    ( λ there. grind (mem_has n l)
+    , λ is. by_bool (eqb n id)
+        (λ same. subst (λ m. Mem n (m ∷ l)) (grind only same) mem-cons_self)
+        λ other. mem-cons_of_mem id ((mem_has n l).1 (grind only (is, other))))
+
+-- So the loop's list is the one that the contract gives, whatever the sort did with ties.
+pub once_rising : (sorted given : List ℕ) → Perm given sorted → In_order sorted → once sorted ≡ rising given
+once_rising sorted given perm order =
+    rising_same (once sorted) (rising given) (rises sorted (rises_all sorted order)) (rising_rises given)
+      λ n. members n sorted ∙ through n ∙ sym (rising_has n given)
+  where
+    rises : (l : List ℕ) → Rises l → Ascending (once l)
+    rises [] _ = tt
+    rises (x ∷ l) up = once_above x l up.0 up.1
+
+    members : (n : ℕ) (l : List ℕ) → has_id n (once l) ≡ has_id n l
+    members _ [] = refl
+    members n (x ∷ l) = once_has n x l
+
+    through : (n : ℕ) → has_id n sorted ≡ has_id n given
+    through n = go (has_id n sorted) (has_id n given) refl refl
+      where
+        there : has_id n sorted ≡ true → has_id n given ≡ true
+        there is = (mem_has n given).0 ((Perm.mem_iff perm).1 ((mem_has n sorted).1 is))
+
+        back : has_id n given ≡ true → has_id n sorted ≡ true
+        back is = (mem_has n sorted).0 ((Perm.mem_iff perm).0 ((mem_has n given).1 is))
+
+        go : (a b : Bool) → has_id n sorted ≡ a → has_id n given ≡ b → a ≡ b
+        go true true _ _ = refl
+        go false false _ _ = refl
+        go true false is isnt = sym (there is) ∙ isnt
+        go false true isnt is = sym isnt ∙ back is

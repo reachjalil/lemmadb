@@ -8,12 +8,13 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, Spot, changed_at, end_version, ended, made, no_version, reader, row_at, scan, seen_rows, snapshot_of,
-    table_at, with_id, with_new_row, with_new_version
+    Spot, changed_at, end_version, ended, made, no_version, row_at, seen_rows, snapshot_of, table_at, with_id,
+    with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
 from Rattle.lemma_core.specs.Lemmas.Ordering use query_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
-from Rattle.lemma_core.specs.Plan use query, query_run
+from Rattle.lemma_core.specs.Lemmas.Planning use matching_is
+from Rattle.lemma_core.specs.Plan use AreConstants, matching_rows, matching_run, query, query_run
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use
     Valued, VersionsValued, alone, drop_at, drop_row, insert_at, put_row, remove_at, unindex_row, vacuum_record,
@@ -21,10 +22,10 @@ from Rattle.lemma_core.specs.Table use
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use subst, ◌≡◌
+from std.Path use ◌≡◌
 
 -- ---- The versions of one row
 
@@ -130,22 +131,16 @@ valued_seen _ _ [] _ = tt
 valued_seen status snap (it ∷ rest) ok = seen_valued (seen_version status snap it.versions) it.versions it.id
     (seen_rows status snap rest) ok.0 (valued_seen status snap rest ok.1)
 
--- ---- So `query` meets its contract, from what each table keeps
+-- ---- So `matching` and `query` meet their contracts, from what each table keeps
 
-scan_valued : (xid table : ℕ) (db : Db) → Valued (table_at table db).records → (rows : Rows)
-    → scan xid table db ≡ some rows → AreRows rows
-scan_valued xid table db ok rows found = go (reader xid table db) found
-  where
-    seen : ℕ → Rows
-    seen at = seen_rows db.status (snapshot_of at db) (table_at table db).records
+mod _ (xid table : ℕ) (pred : Pred) (db : Db) (good : AreConstants pred) (sound : Sound (table_at table db))
+    (ok : Valued (table_at table db).records) where
+  seen_ok : (at : ℕ) → AreRows (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+  seen_ok at = valued_seen db.status (snapshot_of at db) (table_at table db).records ok
 
-    go : (at : Option ℕ) → elim at [ | none ↦ none | some at ↦ some (seen at) ] ≡ some rows → AreRows rows
-    go none is = absurd cc
-    go (some at) is = let same : seen at ≡ rows = cc only is in
-        subst AreRows same (valued_seen db.status (snapshot_of at db) (table_at table db).records ok)
+  pub matching_answers : matching_run xid table pred db ≡ matching_rows xid table pred db
+  matching_answers = matching_is xid table pred db good sound seen_ok
 
-pub query_answers : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
-    → Sound (table_at table db) → Valued (table_at table db).records
-    → query_run xid table pred column desc limit db ≡ query xid table pred column desc limit db
-query_answers xid table pred column desc limit db sound ok =
-    query_sound xid table pred column limit db sound (scan_valued xid table db ok) desc
+  pub query_answers : (column : ℕ) (desc : Bool) (limit : ℕ)
+      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db
+  query_answers column desc limit = query_sound xid table pred column desc limit db good sound seen_ok

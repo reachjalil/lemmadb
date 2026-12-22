@@ -1,0 +1,188 @@
+-- `lib.rt`: keys, and one table
+from RattleGenerated.Prelude use ThisTarget
+mod Rows ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.specs use find, has_null, ids, is_own, key_of, project, same_bytes, unindex_row
+from Rattle.lemma_core.specs.Lemmas.Loops use project_null, project_there, running_next, running_skip, same_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
+    any_next, hold_next, hold_other, id_next, id_none, id_own, id_stop, place_fits, unique_next, unique_skip,
+    unique_stop
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use clean_cut, clean_keep, clean_row, index_done, unindex_done
+from Rattle.lemma_core.types use heap-Record as Record
+from native.List use drop, get_elem?, take
+from std.Bool use false, not, true, ◌&&◌
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- ---- Unique checks
+
+pub unique_allows-returns-else-verdict {𝓁} : needs.unique_allows-returns-else-verdict-goal {𝓁}
+unique_allows-returns-else-verdict known =
+    let args = known.args in
+    let keyed = known.element-value.value in
+    let found : get_elem? args.table.now.indexes known.indexes.i ≡ some keyed =
+          grind only (known.element-value.is, known.deref-keyed.ensures.value) in
+    let key : known.project-key.result ≡ project args.row.now keyed.columns =
+          grind only (known.project-key.ensures.value, known.deref.ensures.value) in
+    let asked : keyed.unique && not (has_null (project args.row.now keyed.columns)) ≡ true =
+          grind only (known.if-unique.is, known.if-not-has_null.is, known.has_null.ensures.value,
+          known.deref-then-unique.ensures.value, key) in
+    let answer = known.key_allows-verdict.ensures.value ∙ grind only (known.deref-then-not-has_null.ensures.value,
+          known.deref-then-not-has_null-2.ensures.value, known.deref-then-not-has_null-3.ensures.value,
+          known.key_bytes.ensures.value, key) in
+    answer ∙ unique_stop args.status.now args.own args.table.now args.id args.row.now known.indexes.i found asked
+      (grind only (known.in_default.is, answer)) known.indexes.invariant
+
+pub unique_allows-indexes-preserved {𝓁} : needs.unique_allows-indexes-preserved-goal {𝓁}
+unique_allows-indexes-preserved known =
+    let args = known.args in
+    let i = known.indexes.i in
+    let keyed = known.element-value.value in
+    let found : get_elem? args.table.now.indexes i ≡ some keyed =
+          grind only (known.element-value.is, known.deref-keyed.ensures.value) in
+    let key : known.project-key.result ≡ project args.row.now keyed.columns =
+          grind only (known.project-key.ensures.value, known.deref.ensures.value) in
+    let skip = λ (skips : keyed.unique && not (has_null (project args.row.now keyed.columns)) ≡ false).
+          unique_skip args.status.now args.own args.table.now args.id args.row.now i found skips known.indexes.invariant in
+    rw (counted i _ _ known.indexes-test.is known.len.range) (elim known.after-if-unique.branch [
+      | inl way ↦
+          let asked : keyed.unique && not (has_null (project args.row.now keyed.columns)) ≡ true =
+                grind only (way.if-unique.is, way.if-not-has_null.is, way.has_null.ensures.value,
+                way.deref-then-unique.ensures.value, key) in
+          let answer = sym way.in-Free.is ∙ way.key_allows-verdict.ensures.value ∙ grind only
+                (way.deref-then-not-has_null.ensures.value, way.deref-then-not-has_null-2.ensures.value,
+                  way.deref-then-not-has_null-3.ensures.value, way.key_bytes.ensures.value, key) in
+          unique_next args.status.now args.own args.table.now args.id args.row.now i found asked (sym answer)
+            known.indexes.invariant
+      | inr way ↦ skip (elim way.not-then-unique.branch [
+          | inl many ↦ grind only many.if-unique.is
+          | inr null ↦ grind only (null.if-unique.is, null.if-not-has_null.is, null.has_null.ensures.value,
+              null.deref-then-unique.ensures.value, key)
+        ])
+    ])
+
+pub key_allows-returns-else-verdict {𝓁} : needs.key_allows-returns-else-verdict-goal {𝓁}
+key_allows-returns-else-verdict known =
+    let args = known.args in
+    let records = args.table.now.records in
+    let other = known.element-value.value in
+    let row = known.element-value-2.value in
+    let read : get_elem? known.ids_with-ids.result known.ids.i ≡ some other =
+          grind only (known.element-value.is, known.deref-then-not-own_row-2.ensures.value) in
+    let place : find other (ids records) ≡ some known.in-Some-find.field-0 =
+          grind only (known.find.ensures.value, known.deref-then-not-own_row.ensures.value, known.in-Some-find.is) in
+    let there : get_elem? records known.in-Some-find.field-0 ≡ some row =
+          grind only (known.element-value-2.is, known.deref-in-Some.ensures.value) in
+    let not_own : is_own args.id other ≡ false = elim known.match-id.branch [
+          | inl way ↦ grind only (way.in-Some.is, way.own_row.is, way.own_row-is, way.element-value.is,
+              way.deref.ensures.value, read, known.if-not-own_row.is)
+          | inr way ↦ grind only way.in-None.is
+        ] in
+    let answer = known.record_holds-verdict.ensures.value ∙ grind only known.deref-in-Some-2.ensures.value in
+    answer ∙ id_stop args.status.now args.own records args.id args.columns.now args.key.now known.ids_with-ids.result
+      known.ids.i read not_own place there (grind only (known.in_default.is, answer)) known.ids.invariant
+    ∙ grind only known.ids_with-ids.ensures.value
+
+pub key_allows-ids-preserved {𝓁} : needs.key_allows-ids-preserved-goal {𝓁}
+key_allows-ids-preserved known =
+    let args = known.args in
+    let status = args.status.now in
+    let records = args.table.now.records in
+    let columns = args.columns.now in
+    let key = args.key.now in
+    let i = known.ids.i in
+    let all = known.ids_with-ids.result in
+    let so_far = known.ids.invariant in
+    rw (counted i _ _ known.ids-test.is known.len.range) (elim known.if-not-own_row.branch [
+      | inl way ↦
+          let other = way.element-value.value in
+          let read : get_elem? all i ≡ some other =
+                grind only (way.element-value.is, way.deref-then-not-own_row-2.ensures.value) in
+          let not_own : is_own args.id other ≡ false = elim known.match-id.branch [
+                | inl it ↦ grind only (it.in-Some.is, it.own_row.is, it.own_row-is, it.element-value.is,
+                    it.deref.ensures.value, read, way.if-not-own_row.is)
+                | inr it ↦ grind only it.in-None.is
+              ] in
+          elim way.after-match-find.branch [
+            | inl it ↦
+                let place : find other (ids records) ≡ some it.in-Some-find.field-0 =
+                      grind only (way.find.ensures.value, way.deref-then-not-own_row.ensures.value, it.in-Some-find.is) in
+                let there : get_elem? records it.in-Some-find.field-0 ≡ some it.element-value-2.value =
+                      grind only (it.element-value-2.is, it.deref-in-Some.ensures.value) in
+                id_next status args.own records args.id columns key all i read not_own place there
+                  (grind only (it.record_holds-verdict.ensures.value, it.deref-in-Some-2.ensures.value, it.in-Free.is))
+                  so_far
+            | inr it ↦ id_none status args.own records args.id columns key all i read not_own
+                (grind only (way.find.ensures.value, way.deref-then-not-own_row.ensures.value, it.in-None-find.is)) so_far
+          ]
+      | inr way ↦ elim known.match-id.branch [
+          | inl it ↦
+              let read : get_elem? all i ≡ some it.element-value.value =
+                    grind only (it.element-value.is, it.deref.ensures.value) in
+              id_own status args.own records args.id columns key all i read
+                (grind only (it.in-Some.is, it.own_row.is, it.own_row-is, way.if-not-own_row.is)) so_far
+          | inr it ↦ absurd (grind only (it.own_row-is, way.if-not-own_row.is))
+        ]
+    ])
+
+-- ---- Keeping indexes
+
+pub index_row-returns {𝓁} : needs.index_row-returns-goal {𝓁}
+index_row-returns known =
+    let old = known.args.indexes.old in
+    known.end-indexes ∙ index_done known.args.id known.args.row.now old known.loop-i.indexes known.loop-i.i
+      (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant
+
+pub unindex_row-returns {𝓁} : needs.unindex_row-returns-goal {𝓁}
+unindex_row-returns known =
+    let old = known.args.indexes.old in
+    known.end-indexes ∙ unindex_done known.args.id known.args.gone.now known.args.left.now old known.loop-i.indexes
+      known.loop-i.i (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant
+
+-- ---- Cleaning up
+
+pub vacuum_record-versions-preserved {𝓁} : needs.vacuum_record-versions-preserved-goal {𝓁}
+vacuum_record-versions-preserved known =
+    let args = known.args in
+    let old = args.chain.old in
+    let versions = known.versions.chain-versions in
+    let indexes = known.versions.indexes in
+    let i = known.versions.i in
+    let gone = known.versions.gone in
+    let v = known.element-value.value in
+    let (same, so_far) = known.versions.invariant in
+    let found : get_elem? versions i ≡ some v =
+          grind only (known.element-value.is, known.deref-version.ensures.value) in
+    let dead = known.removable.ensures.value in
+    ( same
+    , elim known.if-removable.branch [
+        | inl way ↦
+            let after = take i versions ++ drop (i + 1) versions in
+            let rest : way.borrow-remove.new ≡ after = way.remove-version.ensures.rest in
+            let row : way.remove-version.result ≡ v = grind only (way.remove-version.ensures.value, found) in
+            let left : way.borrow-unindex_row.new ≡ unindex_row old.id v.row after indexes =
+                  grind only (way.unindex_row.ensures.value, way.deref.ensures.value, way.deref-then-removable.ensures.value,
+                    rest, row) in
+            let cut = clean_cut args.status.now args.horizon old.id old.versions args.indexes.old versions indexes i gone
+                  found so_far (sym dead ∙ way.if-removable.is) in
+            rw (way.chain-versions-is, way.indexes-is, way.i-is, way.gone-is, way.gone.is, rest, left) cut
+        | inr way ↦
+            rw (way.chain-versions-is, way.indexes-is, way.i-is, way.gone-is, way.i.is)
+              (clean_keep args.status.now args.horizon old.id old.versions args.indexes.old versions indexes i gone found
+                so_far (sym dead ∙ way.if-removable.is))
+      ])
+
+pub vacuum_record-returns {𝓁} : needs.vacuum_record-returns-goal {𝓁}
+vacuum_record-returns known =
+    let args = known.args in
+    let (same, so_far) = known.versions.invariant in
+    let now : Record = record { id = args.chain.old.id; versions = known.versions.chain-versions } in
+    rw (known.end-chain, known.end-indexes)
+      (clean_row args.status.now args.horizon args.chain.old now args.indexes.old known.versions.indexes known.versions.i
+        known.versions.gone same (omega only (known.versions-test.is, known.len.ensures.value)) so_far)
+
