@@ -39,7 +39,7 @@ Four theorems say what recovery gives, for any database that calls of the engine
 
 - `durable`: from its whole log, you get exactly the committed rows.
 - `crash`: if the log stops inside the frame of a commit, at whatever byte, you get what was committed before it. With the last byte of the frame, you get what is committed after it.
-- `cut`: if the log is cut at any byte at all, you get the rows that were committed at some moment before, and never a mixture.
+- `cut`: if the log is cut at any byte that was written since the last start, you get the rows that were committed at some moment, and never a mixture. Of a cut in the older part it says that you get the whole frames before it, and nothing of another.
 - `behind`: bytes behind the log change nothing, unless they begin with a frame that is whole and valid. Zeros never do.
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
