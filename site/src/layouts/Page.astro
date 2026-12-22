@@ -17,6 +17,22 @@ const nav = [
   ['What is checked', '/#checked'],
 ];
 const full = bare ? title : `${title} · LemmaDB`;
+// What other sites show beside a link to a page. scripts/cards.mjs makes the pictures.
+const cards = {
+  home: 'A database core small enough to read, with a design checked by machine. Under it are the bytes of a log that stopped at byte 190: two commits are whole, and the third is torn.',
+};
+const card: keyof typeof cards = 'home';
+const picture = new URL(`/cards/${card}.png`, Astro.site).href;
+// What a page is, in the words of schema.org, for search engines
+const things = path === '/' ? [
+  { '@type': 'WebSite', name: 'LemmaDB', url: canonical },
+  {
+    '@type': 'SoftwareSourceCode', name: 'LemmaDB', description, url: canonical, image: picture,
+    codeRepository: 'https://github.com/reachjalil/lemmadb', programmingLanguage: ['Rattle', 'Rust'],
+    license: 'https://www.apache.org/licenses/LICENSE-2.0', creativeWorkStatus: 'Research preview',
+  },
+] : [];
+const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': things }).replaceAll('<', '\\u003c');
 ---
 <!doctype html>
 <html lang="en">
@@ -26,7 +42,9 @@ const full = bare ? title : `${title} · LemmaDB`;
     <title>{full}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preload" href={text} as="font" type="font/woff2" crossorigin />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="For language models" />
     <meta property="og:type" content="website" />
@@ -34,8 +52,15 @@ const full = bare ? title : `${title} · LemmaDB`;
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={picture} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={cards[card]} />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f1317" media="(prefers-color-scheme: dark)" />
+    {things.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
   </head>
   <body>
     <a class="skip" href="#main">Skip to the text</a>
