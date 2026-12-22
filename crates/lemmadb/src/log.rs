@@ -38,7 +38,7 @@ pub trait Log: Send {
 ///
 /// | File | What it is |
 /// |---|---|
-/// | `log` | The log |
+/// | `log` | The log. A file of this name that doesn't start like one is refused, and stays as it is. |
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
@@ -51,6 +51,9 @@ pub struct Folder {
     // The lock ends when this file is closed.
     _lock: File,
 }
+
+/// The engine starts each commit with these bytes, and so the log.
+const START: &[u8] = b"LMW1";
 
 impl Folder {
     /// Opens the folder, and makes it if it isn't there. A second program gets `WouldBlock`.
@@ -69,12 +72,13 @@ impl Folder {
             }
             TryLockError::Error(error) => about(&path)(error),
         })?;
+        let file = open(&path.join("log"))?;
+        check(&file).map_err(about(&path.join("log")))?;
         let draft = path.join("log.new");
         match fs::remove_file(&draft) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(about(&draft)(error)),
             _ => {}
         }
-        let file = open(&path.join("log"))?;
         flush(&path)?;
         Ok(Folder { path, len: file.metadata()?.len(), file, _lock: lock })
     }
@@ -87,6 +91,17 @@ fn about(path: &Path) -> impl FnOnce(io::Error) -> io::Error {
 
 fn open(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(about(path))
+}
+
+/// Refuses a file that is somebody else's, or so damaged that a person should look at it.
+fn check(log: &File) -> io::Result<()> {
+    let mut start = Vec::new();
+    log.take(START.len() as u64).read_to_end(&mut start)?;
+    // A crash in the first write can leave less than that.
+    if START.starts_with(&start) {
+        return Ok(());
+    }
+    Err(io::Error::new(ErrorKind::InvalidData, "this file isn't a log of LemmaDB"))
 }
 
 /// Writes a file that wasn't there and flushes it, or leaves none.
@@ -225,27 +240,27 @@ mod tests {
     fn one_program_at_a_time_has_a_folder() {
         let place = Place::new("lock");
         let (mut first, _) = place.open(0);
-        first.append(b"one").unwrap();
+        first.append(b"LMW1 one").unwrap();
         fs::write(place.0.join("log.new"), "the first program may be writing this").unwrap();
         let error = Folder::open(&place.0).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
         assert!(place.has("log.new").is_some(), "the second one touched what isn't its own");
-        first.append(b"two").unwrap();
+        first.append(b" two").unwrap();
         drop(first);
-        assert_eq!(place.open(6).1, b"onetwo");
+        assert_eq!(place.open(12).1, b"LMW1 one two");
         assert_eq!(place.has("log.new"), None);
     }
 
     #[test]
     fn what_is_cut_off_is_kept() {
         let place = Place::new("cut");
-        place.open(0).0.append(b"good, bad").unwrap();
+        place.open(0).0.append(b"LMW1, bad").unwrap();
         place.open(4).0.append(b" and new").unwrap();
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         place.open(8);
         assert_eq!(place.has("log.cut-1").unwrap(), b", bad");
         assert_eq!(place.has("log.cut-2").unwrap(), b" new");
-        assert_eq!(place.open(8).1, b"good and");
+        assert_eq!(place.open(8).1, b"LMW1 and");
         assert_eq!(place.has("log.cut-3"), None);
     }
 
@@ -264,11 +279,27 @@ mod tests {
         folder.append(b" and longer").unwrap();
         assert_eq!(place.has("log").unwrap(), b"shorter and longer");
         fs::remove_dir(place.0.join("log.new")).unwrap();
-        folder.replace(b"new").unwrap();
+        folder.replace(b"LMW1 new").unwrap();
         folder.append(b"er").unwrap();
         drop(folder);
-        assert_eq!(place.open(5).1, b"newer");
+        assert_eq!(place.open(10).1, b"LMW1 newer");
         assert_eq!(place.has("log.new"), None);
+    }
+
+    #[test]
+    fn a_file_that_is_no_log_stays_as_it_is() {
+        let place = Place::new("other");
+        fs::write(place.0.join("log"), "notes").unwrap();
+        let error = Folder::open(&place.0).err().unwrap().to_string();
+        assert!(error.ends_with("/log: this file isn't a log of LemmaDB"), "{error}");
+        assert_eq!(place.has("log").unwrap(), b"notes");
+        // A crash in the first write of a real log leaves less than a whole commit.
+        let mut db = lemmadb_core::lemma_core::Db::new();
+        db.create_table(1).unwrap();
+        for length in [0, 1, 4, 5] {
+            fs::write(place.0.join("log"), &db.log()[..length]).unwrap();
+            Folder::open(&place.0).unwrap();
+        }
     }
 
     #[test]

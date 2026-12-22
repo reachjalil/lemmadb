@@ -562,7 +562,7 @@
       "area": "storage",
       "label": "tested",
       "says": "A log with one wrong byte, or without its end, opens with the history up to there.",
-      "means": "For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, and its bytes are kept in a file of their own for a person to look at.",
+      "means": "For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, which can be most of the rows after a VACUUM, and its bytes are kept in a file of their own for a person to look at. A file that doesn't even start like a log is refused and stays as it is.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
