@@ -361,6 +361,11 @@ def run(name, check, env):
             "outcome": f"failed: {problem}" if problem else "passed", **more, "reads": digest(check.reads)}
 
 
+def needs_newer_python(name, version_info):
+    """The fault tally uses Counter.total() and the SQL client uses union types."""
+    return version_info < (3, 10) and name in ("faults", "protocol", "sql-scripts", "sql-random")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checks", nargs="*", metavar="CHECK")
@@ -376,6 +381,10 @@ def main():
     env, failed = programs(), False
     options.out.mkdir(parents=True, exist_ok=True)
     for name in options.checks or [it for it in CHECKS if it != "rattle"]:
+        if needs_newer_python(name, sys.version_info):
+            print(f"{name}: not run, needs Python 3.10 or later")
+            failed = True
+            continue
         try:
             result = run(name, CHECKS[name], env)
         except (OSError, subprocess.CalledProcessError) as error:

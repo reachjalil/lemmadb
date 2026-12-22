@@ -34,8 +34,8 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed, 2026-12-22 |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | passed, 2026-12-22 |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | passed, 2026-12-22 |
-| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 135 tests | passed, 2026-12-22, **about older sources** |
-| crashes | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | | **no result** |
+| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 138 tests | passed, 2026-12-22 |
+| [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed, 2026-12-22 |
 | sql-scripts | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | | **no result** |
 | sql-random | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | | **no result** |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 19 tests | passed, 2026-12-22 |
@@ -170,7 +170,7 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
-| **Nobody gets an answer before everything that it rests on has been flushed.**<br>COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
+| **Nobody gets an answer before everything that it rests on has been flushed.**<br>COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.**<br>On a simulated disk that is full after any number of bytes, for one session and for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **A log with one wrong byte, or without its end, opens with the history up to there.**<br>For every byte of a small log, with each other value and with a cut before it; every commit after that place is lost, and its bytes are kept in a file of their own for a person to look at. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |
 | **A shorter log takes the place of the old one as a whole or not at all, and has the same rows.**<br>On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |
@@ -178,8 +178,8 @@ Its authors stand by its answers on x86-64 Linux only, and this run used a diffe
 | **The operating system and the disk keep what they were told to flush.**<br>LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits, and nobody has tested this by cutting the power. | trusted |  |
 | **A database can't be larger than memory.**<br>All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more. | missing |  |
 | **There is no replication, no tool for backups and no way back to an earlier moment.**<br>A database is one folder on one machine, and what happens to that disk happens to it. | missing |  |
-| **A program that was killed had kept every commit that it acknowledged, and each of them whole.**<br>Killed at random moments, alone and with four sessions that move money at once, and then opened again; the operating system keeps what a killed program wrote, so this says nothing about a power cut. | tested | Tests: crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
-| **Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.**<br>For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, and once more while the start after that cleans up; the log was in memory. | tested | Tests: crashes (**no result**), [crash.rs](../crates/lemmadb/tests/crash.rs) |
+| **A program that was killed had kept every commit that it acknowledged, and each of them whole.**<br>Killed at random moments, alone and with four sessions that move money at once, and then opened again; the operating system keeps what a killed program wrote, so this says nothing about a power cut. | tested | Tests: [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
+| **Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.**<br>For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, and once more while the start after that cleans up; the log was in memory. | tested | Tests: [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 
 ## Protocol
 
@@ -207,7 +207,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 24 minutes in total.
+`rattle`, and `table.py` writes this page from the results. These checks took 25 minutes in total.
 They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
