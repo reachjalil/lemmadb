@@ -835,6 +835,16 @@ fn prepared_statements_are_one_transaction_until_the_next_sync() {
     assert!(me.execute(&all, &[]).is_err_and(|error| error.message == "cached plan must not change result type"));
 }
 
+/// A driver can send the zone of its machine as it connects. It isn't turned away, but gets to know the real one.
+#[test]
+fn there_is_only_one_time_zone() {
+    let db = fresh();
+    let mut me = db.connect();
+    me.configure("TimeZone", "Europe/Berlin").unwrap();
+    assert_eq!(rows(&mut me, "SHOW timezone"), "UTC");
+    assert_eq!(rows(&mut me, "SELECT '2024-07-01 12:00:00+02'::timestamptz"), "2024-07-01 10:00:00+00");
+}
+
 #[test]
 fn a_setting_belongs_to_its_session() {
     let db = fresh();
@@ -846,6 +856,10 @@ fn a_setting_belongs_to_its_session() {
     assert_eq!(rows(&mut me, "SHOW application_name"), "mine");
     run(&mut me, "SET default_transaction_isolation = 'repeatable read'");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "repeatable read");
+    run(&mut me, "RESET ALL");
+    assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
+    // A setting that LemmaDB couldn't follow is refused, since tables only have one schema and one time zone.
+    assert!(error(&mut me, "SET search_path = tenant").starts_with("22023 invalid value for parameter"));
     assert_eq!(
         error(&mut me, "SET timezone = 'Mars/Base'"),
         "22023 invalid value for parameter \"TimeZone\": \"Mars/Base\""

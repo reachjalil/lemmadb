@@ -27,7 +27,11 @@ const SETTINGS: [(&str, &str, &str); 24] = [
     ("is_superuser", "off", "!"),
     ("lock_timeout", "0", ""),
     ("max_identifier_length", "63", "!"),
-    ("search_path", "\"$user\", public", "*"),
+    (
+        "search_path",
+        "\"$user\", public",
+        "$user, public=\"$user\", public|public|public, pg_catalog|pg_catalog, public",
+    ),
     ("server_encoding", "UTF8", "!"),
     ("server_version", SERVER_VERSION, "!"),
     ("server_version_num", "180000", "!"),
@@ -115,8 +119,12 @@ impl Settings {
         self.now.get(name).map_or(first, |value| value)
     }
 
-    /// Changes a setting, or takes it back to what it was at the start.
+    /// Changes a setting, or takes it back to what it was at the start. RESET ALL does so with each.
     pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
+        if (name, value) == ("all", None) {
+            self.now = self.start.clone();
+            return Ok(());
+        }
         let entry = entry(name)?;
         let value = value.map(|value| accepted(entry, value)).transpose()?;
         match value.or_else(|| self.start.get(entry.0).cloned()) {

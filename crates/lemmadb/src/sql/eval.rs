@@ -423,11 +423,11 @@ fn is_like(text: &str, pattern: &str) -> Result<bool, Error> {
                 continue;
             }
             Some('_') => text.next().is_some(),
-            Some('\\') => {
-                let message = "LIKE pattern must not end with escape character";
-                let wanted = pattern.next().ok_or_else(|| Error::new("22025", message))?;
-                text.next() == Some(wanted)
-            }
+            Some('\\') => match (text.next(), pattern.next()) {
+                (None, _) => false,
+                (_, None) => return Err(Error::new("22025", "LIKE pattern must not end with escape character")),
+                (found, wanted) => found == wanted,
+            },
             Some(wanted) => text.next() == Some(wanted),
             None if text.next().is_none() => return Ok(true),
             None => false,

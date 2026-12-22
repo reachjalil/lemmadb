@@ -182,6 +182,9 @@ fn open(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, Inpu
             let columns = columns_of(&table);
             (name, Reads::Table(table), columns)
         }
+        From::Call(name, _) if name.text != "generate_series" => {
+            return Err(Error::unsupported("a function other than generate_series in FROM").at(name.at));
+        }
         From::Call(name, args) => {
             let mut binder = Binder::new(before, &mut work.context, "functions in FROM");
             let args = args.iter().map(|arg| binder.expr(arg)).collect::<Result<Vec<Typed>, _>>()?;
@@ -760,7 +763,6 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
         Total::Greatest => min_max(rows, first).1,
         Total::Sum(Type::Float8) | Total::Average => {
             let numbers: Vec<f64> = known().filter_map(|row| as_float(&row[first])).collect();
-            // The first number begins the sum, so that -0 stays what it is.
             let Some(sum) = numbers.iter().copied().reduce(|sum, next| sum + next) else { return Ok(Value::Null) };
             if sum.is_infinite() && numbers.iter().all(|number| number.is_finite()) {
                 return Err(Error::new("22003", "value out of range: overflow"));

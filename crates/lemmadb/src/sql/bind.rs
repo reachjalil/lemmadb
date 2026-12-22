@@ -213,7 +213,7 @@ fn settle_decimals(args: &mut [Typed]) -> Result<(), Error> {
 }
 
 fn no_numeric(at: usize) -> Error {
-    let hint = "A number with a point is a numeric in PostgreSQL. Write 1.5::float8 for a double precision.";
+    let hint = "A number with a point or of more than 64 bits is a numeric. Write 1.5::float8 for a double precision.";
     Error::unsupported("the type numeric").hint(hint).at(at)
 }
 

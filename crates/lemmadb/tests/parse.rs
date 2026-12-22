@@ -36,7 +36,7 @@ fn one_statement_has_many_spellings() {
         ("ABORT WORK", "ROLLBACK"),
         ("SET TIME ZONE 'UTC'", "SET timezone TO 'UTC'"),
         ("SET SESSION a.b = 1, x, 'Y', -2.5", "SET \"a.b\" = '1, x, Y, -2.5'"),
-        ("SET LOCAL work_mem TO DEFAULT", "RESET work_mem"),
+        ("SET SESSION work_mem TO DEFAULT", "RESET work_mem"),
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
         (
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",

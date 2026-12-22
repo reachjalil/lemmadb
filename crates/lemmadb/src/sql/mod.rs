@@ -241,10 +241,13 @@ impl Connection {
     }
 
     /// A setting that the client asks for as it connects. RESET goes back to this one.
+    ///
+    /// Some drivers always ask for the time zone of their machine. The server tells every client the zone that it
+    /// has, so they learn that it is UTC, and there is no reason to turn them away.
     pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
-        self.settings.set(name, Some(value))?;
+        let result = self.settings.set(name, Some(value));
         self.settings.keep();
-        Ok(())
+        if name.eq_ignore_ascii_case("timezone") { Ok(()) } else { result }
     }
 
     fn check_state(&self, statement: &Statement) -> Result<(), Error> {

@@ -387,9 +387,10 @@ impl Parser<'_> {
         self.expect("set")?;
         let at = self.at();
         let default = self.eat("session characteristics as");
-        if !default {
-            self.eat("session|local");
+        if !default && self.is("local") {
+            return self.refuse("SET LOCAL");
         }
+        self.eat("session");
         self.without("authorization|constraints|role")?;
         if default || self.is("transaction") {
             self.expect("transaction")?;
