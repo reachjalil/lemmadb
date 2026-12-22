@@ -33,7 +33,7 @@ async function home() {
     return `<i class="${state}">${byte.toString(16).padStart(2, '0')}</i>`;
   });
   return `
-    <h1>A database engine written in Rattle,<br>with its design checked by machine</h1>
+    <h1 class="long">A PostgreSQL-compatible database, with its core<br>in Rattle and its design checked by machine</h1>
     <div class="bytes">${cells.join('')}</div>
     <footer><span>A log stopped at byte ${at}. The commits that are whole come back.</span><span>lemmadb.com</span></footer>`;
 }
@@ -88,19 +88,35 @@ async function paper() {
     <footer><span>A paper: how it works, and what is proved about it.</span><span>lemmadb.com</span></footer>`;
 }
 
+/** What a text says about itself in its first lines */
+const about = (path) => Object.fromEntries([...readFileSync(join(site, path), 'utf8').split('\n---\n')[0].matchAll(/^(\w+): (.+)$/gm)].map((it) => it.slice(1)));
+
+/** The pages of the documentation, by part */
+function docs() {
+  const pages = readdirSync(join(site, 'src/content/docs')).map((file) => about(`src/content/docs/${file}`)).sort((a, b) => a.order - b.order);
+  const parts = [...new Set(pages.map((it) => it.part))].map((part) =>
+    `<section><h2>${part}</h2>${pages.filter((it) => it.part === part).map((it) => `<p>${it.title}</p>`).join('')}</section>`);
+  return `
+    <h1>Documentation</h1>
+    <div class="contents">${parts.join('')}</div>
+    <footer><span>Install it, use it, check its proofs and change it.</span><span>lemmadb.com</span></footer>`;
+}
+
 /** The title of a note, and what it is about */
 const note = (name) => () => {
-  const text = readFileSync(join(site, `src/pages/notes/${name}.mdx`), 'utf8');
-  const [title, description] = ['title', 'description'].map((key) => text.match(new RegExp(`^${key}: (.+)$`, 'm'))[1]);
+  const { title, description } = about(`src/pages/notes/${name}.mdx`);
   return `
     <div class="note"><h1>${title}</h1><p>${description}</p></div>
     <footer><span>A note</span><span>lemmadb.com</span></footer>`;
 };
 const notes = readdirSync(join(site, 'src/pages/notes')).filter((it) => it.endsWith('.mdx')).map((it) => it.slice(0, -4));
 
-const cards = { home, proofs, play, paper, ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
+const cards = { home, proofs, play, paper, docs, ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
 
-const page = (body) => `<!doctype html>
+/** Where a picture calls LemmaDB compatible, it says how far. */
+const status = { home: 'Research preview. PostgreSQL’s protocol, part of its SQL' };
+
+const page = (name, body) => `<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="${pathToFileURL(join(site, 'src/styles/site.css'))}">
 <style>
@@ -112,6 +128,7 @@ const page = (body) => `<!doctype html>
   header small, footer { font-size: 25px; line-height: 1.3; font-weight: 400; letter-spacing: 0; color: var(--soft); }
   footer span:last-child { color: var(--ink); font-weight: 500; }
   h1 { font-size: 65px; line-height: 1.12; }
+  h1.long { font-size: 53px; line-height: 1.17; }
   /* 344 bytes are 8 rows of 43. */
   .bytes { display: grid; grid-template-columns: repeat(43, 25px); font: 15px/29px var(--mono); }
   .bytes i { font-style: normal; text-align: center; }
@@ -129,12 +146,15 @@ const page = (body) => `<!doctype html>
   .sessions td + td { text-align: right; }
   .formula { font-size: 47px; display: flex; align-items: center; justify-content: space-between; border-block: 1px solid var(--line); padding: 34px 0; }
   .formula .box { font-size: 40px; }
+  .contents { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 45px; font-size: 26px; line-height: 1.25; }
+  .contents h2 { font-size: 26px; padding-bottom: 10px; border-bottom: 1px solid var(--ink); margin-bottom: 14px; }
+  .contents p { margin-top: 11px; }
   .note { border-block: 1px solid var(--line); padding: 40px 0 38px; }
   .note h1 { text-wrap: balance; }
   .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
-<header><span>LemmaDB <span class="box"></span></span><small>Research preview</small></header>
+<header><span>LemmaDB <span class="box"></span></span><small>${status[name] ?? 'Research preview'}</small></header>
 ${body}`;
 
 const folder = mkdtempSync(join(tmpdir(), 'lemmadb-cards-'));
@@ -143,7 +163,7 @@ mkdirSync(join(site, 'public/cards'), { recursive: true });
 async function print(name) {
   const html = join(folder, `${name}.html`);
   const shot = join(folder, `${name}.png`);
-  writeFileSync(html, page(await cards[name]()));
+  writeFileSync(html, page(name, await cards[name]()));
   const run = spawnSync(chrome, [
     '--headless=new', '--hide-scrollbars', '--force-device-scale-factor=1', '--allow-file-access-from-files',
     '--no-first-run', '--disable-default-apps', '--disable-extensions', '--disable-background-networking',

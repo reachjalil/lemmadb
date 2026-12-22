@@ -83,7 +83,7 @@ const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
   tbody td { display: grid; grid-template-columns: 1fr 3.4rem; align-items: center; }
   /* The line in the middle is the same speed. Each thin one is twice as much as the one before it. */
   .plot {
-    position: relative; align-self: stretch; min-height: 1.9rem;
+    position: relative; align-self: stretch; min-height: 1.9rem; forced-color-adjust: none;
     background:
       linear-gradient(var(--ink), var(--ink)) center / 1px 100% no-repeat,
       repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--step));
