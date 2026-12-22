@@ -9,10 +9,10 @@ const lines = count(all.rattle);
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
 const durable = quoted('engine/lemma_core/specs/Lemmas/Recovery.antt', 'durable : committed (recover db.log).0 ≡ committed db');
 const theorems = [
-  ['A crash loses at most the commit that was being written.', 'It comes back whole or not at all, and every earlier commit is there.'],
+  ['A crash while a commit is being written leaves all of it or none of it.', 'Every commit before it is there.'],
   ['The log can stop at any byte.', 'What recovery gives is a state that was once committed, never a mixture.'],
   ['A REPEATABLE READ transaction reads one state that never changes.', 'However many others commit, delete or clean up meanwhile.'],
-  ['Nobody reads a row that isn’t committed.', 'And no scan shows two versions of one row.'],
+  ['Every row that a transaction reads is its own or a committed one.', 'And no scan shows two versions of one row.'],
   ['An index finds exactly the rows that a full scan finds.', 'In every database that calls can reach.'],
   ['The answer to a query doesn’t depend on its plan.', 'An index or an early stop changes the time and nothing else.'],
   ['The bytes of an index key sort as the rows do.', 'For any mix of ascending and descending columns.'],
@@ -39,8 +39,8 @@ const theorems = [
           <div><dt>seconds to check them all</dt><dd>{check.seconds}</dd></div>
         </dl>
         <p class="status">
-          <b>Research preview.</b> The design is proved. The code is tested, and the Rattle compiler hasn’t accepted it
-          yet. Version 0.1 is being built, and the source opens with it.
+          <b>Research preview.</b> Theorems about the design are proved. The code is tested, and the Rattle compiler hasn’t
+          accepted it yet. Version 0.1 is being built, and the source opens with it.
         </p>
       </div>
       <aside class="entry" aria-label="What a lemma is">
