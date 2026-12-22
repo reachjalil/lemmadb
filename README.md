@@ -19,6 +19,20 @@ middle of another, and recovers. It needs Rust 1.85 and Python 3, or only Docker
 > The box in the name is the sign that ends a proof. It stays open until the Rattle compiler has
 > accepted the code itself, which hasn't happened yet.
 
+## New to databases, proofs or Rattle?
+
+You don't need to be technical. Paste this into Claude, or whichever assistant you use:
+
+```text
+Read https://lemmadb.com/llms.txt and teach me what LemmaDB is. I'm not a programmer.
+Start with one everyday example, such as moving money between two accounts when the power fails.
+Then explain what a proof adds that a test can't, and what has not been proved yet.
+Use short steps, and ask me one question after each step to see if I followed.
+If you can't open the page, tell me and don't guess.
+```
+
+There are [two more on the site](https://lemmadb.com/#learn), one of them to learn Rattle.
+
 ## The theorem
 
 A database promises that a crash doesn't lose what you committed. Here that promise is a line of

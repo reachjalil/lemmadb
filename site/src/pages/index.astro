@@ -2,8 +2,9 @@
 import Cut from '../components/Cut.astro';
 import Parts from '../components/Parts.astro';
 import check from '../data/check.json';
+import Prompts from '../components/Prompts.astro';
 import Page from '../layouts/Page.astro';
-import { all, count, quoted, rattle, wasmSent } from '../lib/facts';
+import { all, code, count, quoted, rattle, wasmSent } from '../lib/facts';
 
 const lines = count(all.rattle);
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
@@ -39,8 +40,8 @@ const theorems = [
           <div><dt>seconds to check them all</dt><dd>{check.seconds}</dd></div>
         </dl>
         <p class="status">
-          <b>Research preview.</b> Theorems about the design are proved. The code is tested, and the Rattle compiler hasn’t
-          accepted it yet. Version 0.1 is being built, and the source opens with it.
+          <b>Research preview.</b> Theorems about the design are proved. {code.short} Version 0.1 is being built, and the
+          source opens with it.
         </p>
       </div>
       <aside class="entry" aria-label="What a lemma is">
@@ -51,6 +52,41 @@ const theorems = [
       </aside>
     </section>
     <div class="first"><Cut /></div>
+
+    <section class="section" id="plain">
+      <h2>In plain words</h2>
+      <div class="columns">
+        <div class="stack">
+          <h3>What a database engine does</h3>
+          <p>
+            It’s the part that remembers. You move 30 from Ada to Bo, and the power fails halfway. Afterwards either both
+            accounts changed or neither did. Figure 1 lets you cause that failure yourself.
+          </p>
+        </div>
+        <div class="stack">
+          <h3>What a proof adds</h3>
+          <p>
+            A test tries the failures that someone thought of. A proof covers every one that the rules allow, as a proof
+            about triangles covers every triangle. Here a program checks each step of it.
+          </p>
+        </div>
+        <div class="stack">
+          <h3>What you can do with it</h3>
+          <p>
+            Break Figure 1 and watch it recover. Learn how databases work from one small enough to read. Learn Rattle from
+            a real program. When the source opens, change it with a coding agent and let the checker judge the result.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="learn">
+      <h2>Learn it with your assistant</h2>
+      <div class="prose">
+        <p>You don’t need to be technical. Copy one of these into Claude, or whichever assistant you use.</p>
+      </div>
+      <Prompts />
+    </section>
 
     <section class="section" id="theorem">
       <h2>“Committed” as a theorem</h2>
@@ -137,15 +173,14 @@ const theorems = [
       <h2>What that doesn’t say</h2>
       <div class="prose">
         <p>
-          A proof covers only the piece it names. The theorems are about the design. That the code follows the design is
-          tested, and the Rattle compiler, which could prove it, has not accepted the engine yet. So the box in our name is
-          open. We will fill it when that has happened, and not before.
+          A proof covers only the piece it names. The theorems are about the design. {code.short}{' '}
+          {code.all ? 'So the box in our name is filled.' : 'So the box in our name is open. We will fill it when the compiler has accepted every part, and not before.'}
         </p>
       </div>
       <div class="scroll">
         <table class="words">
           <tbody>
-            <tr><th scope="row"><span class="box full"></span> Proved code</th><td>The Rattle compiler accepted the function against its contract.</td><td>Nothing yet</td></tr>
+            <tr><th scope="row"><span class="box full"></span> Proved code</th><td>The Rattle compiler accepted the function against its contract.</td><td>{code.covers}</td></tr>
             <tr><th scope="row"><span class="box"></span> Proved design</th><td>The checker accepted the theorem. The code isn’t covered.</td><td>The list above</td></tr>
             <tr><th scope="row"><span class="box test"></span> Tested</th><td>Compared with PostgreSQL, random tests, planted bugs, crash tests.</td><td>The engine’s code</td></tr>
             <tr><th scope="row"><span class="box trust"></span> Trusted</th><td>Taken as given.</td><td>Rattle and its checker, the Rust around the engine, the operating system, the processor and the disk</td></tr>

@@ -1,0 +1,50 @@
+---
+// Prompts with a button that copies them. Without a script the text is still there to select.
+import { prompts } from '../data/prompts';
+---
+<div class="prompts">
+  {prompts.map((it, i) => (
+    <article>
+      <header>
+        <h3 id={`prompt-${i}`}>{it.title}</h3>
+        <button type="button" aria-label={`Copy the prompt “${it.title}”`} hidden>Copy</button>
+      </header>
+      <p class="soft small">{it.whom}</p>
+      <pre tabindex="0" aria-labelledby={`prompt-${i}`}><code>{it.text}</code></pre>
+    </article>
+  ))}
+  <p class="hidden" role="status"></p>
+</div>
+
+<script>
+  const says = document.querySelector<HTMLElement>('.prompts [role=status]')!;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.prompts button')) {
+    const text = button.closest('article')!.querySelector('code')!;
+    button.hidden = false;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text.textContent!);
+        button.textContent = 'Copied';
+        says.textContent = 'Copied. Paste it into your assistant.';
+      } catch {
+        // The browser said no, so the text is selected for the reader to copy.
+        getSelection()!.selectAllChildren(text);
+        button.textContent = 'Selected';
+        says.textContent = 'The prompt is selected. Copy it with your keyboard.';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; says.textContent = ''; }, 2500);
+    });
+  }
+</script>
+
+<style>
+  .prompts { display: grid; gap: 1.8rem 2.2rem; margin-top: 1.6rem; }
+  article { min-width: 0; display: flex; flex-direction: column; }
+  @media (width >= 56rem) { .prompts { grid-template-columns: repeat(3, 1fr); } }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+  pre { white-space: pre-line; font: 0.88rem/1.5 var(--text); margin-top: 0.6rem; flex: 1; overflow-wrap: anywhere; }
+  pre code { font: inherit; white-space: inherit; }
+  button { font: 0.86rem/1 var(--text); color: var(--ink); background: none; border: 1px solid var(--soft); border-radius: 3px; padding: 0.4rem 0.75rem; min-width: 4.9rem; cursor: pointer; }
+  button:hover { border-color: var(--proof); color: var(--proof); }
+  .hidden { position: absolute; clip-path: inset(50%); }
+</style>
