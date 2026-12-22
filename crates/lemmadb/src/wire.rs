@@ -31,8 +31,8 @@ const LARGEST_ROW: usize = 1 << 30;
 const LARGEST_FIRST: usize = 10_000;
 /// How long a client may take until it has said who it is
 const PATIENCE: Duration = Duration::from_secs(10);
-/// The stack of a client's thread. The deepest statement takes about 4 MiB in a debug build and 1 MiB in a
-/// release build. Only what is used takes memory.
+/// The stack of a client's thread, well above what a statement may need by the parser's limits. Only what is
+/// used takes memory.
 const STACK: usize = 16 << 20;
 /// Answers go out when the client waits for them, and before that once there are this many bytes.
 const ENOUGH: usize = 64 << 10;

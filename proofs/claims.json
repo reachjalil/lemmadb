@@ -699,7 +699,7 @@
       "says": "Broken messages end the connection that sent them, and the server goes on for the others.",
       "means": "For a conversation cut off after each of its bytes and for thousands with random bytes changed. It isn't said that a client which wants to do harm can't, since one long query or one full memory is felt by everybody.",
       "theorems": [],
-      "tests": ["crates/lemmadb/tests/wire.rs"]
+      "tests": ["crates/lemmadb/src/wire/tests.rs", "crates/lemmadb/tests/wire.rs"]
     }
   ],
   "gaps": [
