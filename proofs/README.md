@@ -23,8 +23,8 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
 | rattle | Does the Rattle compiler accept the engine's code against its contracts? | | **no result** |
-| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,213 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `3866b2b`, 2026-12-22 |
-| [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 166 files | passed at `95b30ac`, 2026-12-22 |
+| [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,213 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `f681ced`, 2026-12-22 |
+| [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 166 files | passed at `f681ced`, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines? | 11 files | passed at `95b30ac`, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 62 tests, 5 left out as slow | passed at `759126c`, 2026-12-22 |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 28,021,866 histories, 6 moves | passed at `759126c`, 2026-12-22 |
@@ -209,7 +209,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 14 minutes in total.
+`rattle`, and `table.py` writes this page from the results. These checks took 12 minutes in total.
 They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
