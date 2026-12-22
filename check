@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every check of this repository, in one command. CI runs this script too.
 #
-#   ./check                   formatting, lints, tests, generated code and documents. Under a minute
+#   ./check                   formatting, lints, tests, generated code and documents. About a minute
 #   ./check engine [CRATE..]  the engine's own tests, and a ninth of the planted bugs. A few minutes
 #   ./check bugs [CRATE..]    every planted bug, which the tests have to catch. Ten minutes or more
 #                             With --part 2/4 first, only the second of every four

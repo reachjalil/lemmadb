@@ -39,7 +39,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 4. Run the checks:
 
 ```sh
-./check             # always: formatting, lints, tests, generated code, documents. Under a minute
+./check             # always: formatting, lints, tests, generated code, documents. About a minute
 ./check postgres    # after a change to what SQL does. Needs PostgreSQL 18
 ./check engine      # after a change in engine/: its own tests, and some planted bugs
 ./check bugs CRATE  # every planted bug of that crate
