@@ -1,7 +1,8 @@
 //! The whole database in a web page, with two sessions. It runs at <https://lemmadb.com/play>.
 //!
 //! The page puts text in [`input`], calls [`run`], and reads the answer as JSON from [`text`]
-//! and [`length`]. `site/src/lib/play.ts` is the other side.
+//! and [`length`]. `site/src/lib/play.ts` is the other side. As in `lemmadb-web`, no name may be one of the C
+//! library's.
 
 use lemmadb::log::Memory;
 use lemmadb::sql::Status;
@@ -72,7 +73,7 @@ pub extern "C" fn run(session: usize, now: f64) {
 
 /// Kills the program. Only the first bytes of the log are left, and a new program starts from them.
 #[unsafe(no_mangle)]
-pub extern "C" fn kill(bytes: usize) {
+pub extern "C" fn crash(bytes: usize) {
     PAGE.with_borrow_mut(|page| {
         let mut log = page.db.log_bytes().unwrap_or_default();
         log.truncate(bytes);

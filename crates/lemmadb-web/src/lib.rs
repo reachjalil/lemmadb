@@ -2,6 +2,9 @@
 //!
 //! The page passes numbers in, and gets a number back or reads a longer answer as JSON text from
 //! [`text`] and [`length`]. `site/src/lib/engine.ts` is the other side.
+//!
+//! The names that the page calls are the names of these functions for the linker too. So none may be a name of
+//! the C library, such as `read`: on Linux, Rust's own library would call ours in its place.
 
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_key::encode_key;
@@ -109,7 +112,7 @@ pub extern "C" fn update(xid: u32, id: u32, number: i32) -> bool {
 
 /// What a scan by this transaction shows in the row, or NaN if it doesn't show the row.
 #[unsafe(no_mangle)]
-pub extern "C" fn read(xid: u32, id: u32) -> f64 {
+pub extern "C" fn read_row(xid: u32, id: u32) -> f64 {
     let rows = DB.with_borrow(|db| db.scan(xid.into(), 0)).unwrap_or_default();
     match rows.iter().find(|row| row.0 == id.into()) {
         Some((_, row)) => match row[0] {
@@ -126,7 +129,7 @@ pub extern "C" fn commit(xid: u32) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn abort(xid: u32) -> bool {
+pub extern "C" fn roll_back(xid: u32) -> bool {
     DB.with_borrow_mut(|db| db.abort(xid.into())) == Outcome::Done
 }
 

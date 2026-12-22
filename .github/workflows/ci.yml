@@ -37,11 +37,13 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: ./check
-      - name: The oldest Rust that Cargo.toml promises
+      - name: The oldest Rust that Cargo.toml promises, and the newest there is
         run: |
           oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
-          rustup toolchain install "$oldest" --profile minimal
-          cargo "+$oldest" check --workspace
+          for version in "$oldest" stable; do
+            rustup toolchain install "$version" --profile minimal
+            cargo "+$version" check --workspace --all-targets
+          done
 
   postgres:
     if: github.event_name != 'push' || !github.event.repository.private

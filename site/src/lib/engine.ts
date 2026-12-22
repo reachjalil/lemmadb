@@ -40,9 +40,9 @@ export async function start(wasm: BufferSource | Response): Promise<Engine> {
     begin(repeatable: boolean): number;
     insert(xid: number, number: number): number;
     update(xid: number, row: number, number: number): number;
-    read(xid: number, row: number): number;
+    read_row(xid: number, row: number): number;
     commit(xid: number): number;
-    abort(xid: number): number;
+    roll_back(xid: number): number;
     vacuum(): number;
     stored(): number;
   };
@@ -56,11 +56,11 @@ export async function start(wasm: BufferSource | Response): Promise<Engine> {
     insert: (xid, number) => it.insert(xid, number),
     update: (xid, row, number) => it.update(xid, row, number) === 1,
     read: (xid, row) => {
-      const number = it.read(xid, row);
+      const number = it.read_row(xid, row);
       return Number.isNaN(number) ? undefined : number;
     },
     commit: (xid) => it.commit(xid) === 1,
-    abort: (xid) => it.abort(xid) === 1,
+    abort: (xid) => it.roll_back(xid) === 1,
     vacuum: () => it.vacuum(),
     stored: () => it.stored(),
   };

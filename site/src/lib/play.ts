@@ -37,7 +37,7 @@ export async function start(wasm: BufferSource | Response): Promise<Play> {
     text(): number;
     length(): number;
     run(session: number, now: number): void;
-    kill(bytes: number): void;
+    crash(bytes: number): void;
     commits(): void;
   };
   const answer = () => JSON.parse(new TextDecoder().decode(new Uint8Array(it.memory.buffer, it.text(), it.length())));
@@ -49,7 +49,7 @@ export async function start(wasm: BufferSource | Response): Promise<Play> {
       it.run(session, Date.now());
       return answer();
     },
-    kill: (bytes) => (it.kill(bytes), answer()),
+    kill: (bytes) => (it.crash(bytes), answer()),
     commits: () => (it.commits(), answer()),
   };
 }
