@@ -93,6 +93,9 @@ export const faster = pairs.filter((one) => one.ratio > near);
 export const unsure = faster.filter(({ mine, other }) => Math.min(...mine.per_second_by_round) <= Math.max(...other.per_second_by_round));
 export const slower = pairs.filter((one) => one.ratio < 1 / near);
 
+/** Whether it was a virtual machine in a data center, which shares its hardware. The kernels there have their names in them. */
+export const rented = !!latest && /github|azure|aws|gcp/i.test(`${latest.machine.name} ${latest.machine.system}`);
+
 /** One digit after the point below ten, and none above. A run doesn't say more than that. */
 export const digits = (n: number) => (n < 9.95 ? n.toFixed(1) : Math.round(n).toLocaleString('en-US'));
 export const time = (us: number) =>

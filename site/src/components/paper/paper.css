@@ -216,9 +216,10 @@ mtable.tml-jot > mtr > mtd { padding-block: 0.6ex; }
   .snapshots:not(:has(.still)) .stored { grid-column: 2; }
   .snapshots .stored::before { content: 'Versions stored: '; }
 
-  .speed tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+  .speed tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 0.35rem; border-bottom: 1px solid var(--line); }
   .speed tr:last-child { border-color: var(--ink); }
-  .speed tr > * { border-bottom: 0 !important; }
+  .speed tr > * { border-bottom: 0 !important; padding-right: 0; }
+  .speed thead tr:last-child th { font-size: 0.78rem; }
   .speed thead tr:first-child { border: 0; }
   .speed thead td { display: none; }
   .speed [colspan] { grid-column: span 2; }

@@ -5,7 +5,7 @@ import Amounts from '../components/charts/Amounts.astro';
 import Spread from '../components/charts/Spread.astro';
 import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
-import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
+import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, rented, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
 import { count } from '../lib/facts';
 import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
@@ -91,8 +91,6 @@ const program = [
 const { machine, versions } = it;
 const memoryOf = `${Math.round(machine.memory_bytes / 2 ** 30)} GiB`;
 const busy = it.load.before[0] > machine.cores / 4;
-// The kernels of these data centers have their names in them.
-const rented = /github|azure|aws|gcp/i.test(`${machine.name} ${machine.system}`);
 const settings = Object.entries(it.settings).flatMap(([system, of]) =>
   typeof of === 'string' ? [] : [[system, Object.entries(of).filter(([name]) => !name.includes(' ')).map(([name, value]) => `${name} = ${value}`)] as const]);
 const script = 'benchmarks/run.py';
