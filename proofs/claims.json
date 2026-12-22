@@ -299,7 +299,7 @@
       "area": "operators",
       "label": "proved-code",
       "says": "The code of WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max gives the rows and numbers that its contracts say.",
-      "means": "For any rows and any condition of the engine. That a SELECT becomes the right calls is up to the Rust around it, which is tested.",
+      "means": "For any rows and any condition of the engine. That a SELECT becomes the right calls is up to the Rust around it, which is tested. It joins the tables of a SELECT by itself, with an index or a hash table.",
       "theorems": [],
       "tests": ["rattle-faults"],
       "crates": ["lemma_exec"]
@@ -348,7 +348,7 @@
       "area": "operators",
       "label": "proved-design",
       "says": "An equality join may look for partners in a sorted copy of the right side without its NULLs.",
-      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column. That the code gives the same rows is its contract.",
+      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column. That the code gives the same rows is its contract. A SELECT doesn't use this join, since it can have several equations.",
       "theorems": [
         {"name": "joined-sorted", "file": "engine/lemma_exec/specs/Lemmas/Joining.antt"}
       ],
@@ -866,7 +866,7 @@
       "area": "protocol",
       "label": "tested",
       "says": "A client can stop its statement, or give it a time limit.",
-      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows, but reading the rows of one table is a single step, and so are generate_series, a join by = and a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit, and nothing stops VACUUM, CREATE INDEX or DROP INDEX once they have begun their work.",
+      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows, but reading the rows of one table is a single step, and so are generate_series and a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit, and nothing stops VACUUM, CREATE INDEX or DROP INDEX once they have begun their work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/wire.rs", "protocol"]
     },

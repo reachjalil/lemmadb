@@ -11,7 +11,7 @@ use super::run::{Row, Work};
 use super::types::{Type, to_float};
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
-use lemmadb_core::lemma_exec::{Pred, count_sum, join_eq, min_max, sort_by, top_k};
+use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
 use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -21,10 +21,10 @@ use std::sync::Arc;
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
 
-/// Up to this many rows on the left, a join looks each of them up in an index.
+/// Up to this many rows on the left, a join looks for the partners of each one in an index.
 const LOOKUPS: usize = 1000;
 
-/// A join that has to look at more pairs of rows than this would keep all other sessions waiting for minutes.
+/// A join that looks at more pairs of rows than this would keep all other sessions waiting for minutes.
 const MOST_PAIRS: usize = 1_000_000_000;
 
 /// A query whose names and types are settled.
@@ -482,24 +482,22 @@ fn in_bounds<'c, 'q>(
     (key, rest)
 }
 
-/// The index whose columns all have to equal something that is known from the columns before `first`, and
-/// those values. A unique one is best, and then the one with the most columns.
-fn index_for<'t>(table: &'t Table, conditions: &[&Condition], first: usize) -> Option<(&'t Index, Vec<Exp>)> {
-    let value_of = |column: usize| {
-        conditions.iter().find_map(|condition| match &condition.exp {
-            Exp::Call(Op::Compare(Binary::Equal), args) => match &args[..] {
-                [Exp::Column(at), value] if *at == column && is_before(value, first) => Some(value.clone()),
-                [value, Exp::Column(at)] if *at == column && is_before(value, first) => Some(value.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
+/// The two sides of an equation, if one uses only the columns before this one and the other only those from it on
+fn sides(exp: &Exp, first: usize) -> Option<(&Exp, &Exp)> {
+    let Exp::Call(Op::Compare(Binary::Equal), args) = exp else { return None };
+    match &args[..] {
+        [one, other] | [other, one] if is_before(one, first) && is_behind(other, first) => Some((one, other)),
+        _ => None,
+    }
+}
+
+/// The columns of a table that have to equal something that is known from the columns before `first`, and what
+fn given(conditions: &[&Condition], first: usize) -> Vec<(usize, Exp)> {
+    let column = |it: &&Condition| match sides(&it.exp, first)? {
+        (value, Exp::Column(at)) => Some((at - first, value.clone())),
+        _ => None,
     };
-    let fits = |index: &'t Index| {
-        let key = index.columns.iter().map(|column| value_of(first + column)).collect::<Option<Vec<_>>>()?;
-        Some((index, key))
-    };
-    table.indexes.iter().filter_map(fits).max_by_key(|(index, _)| (index.unique, index.columns.len()))
+    conditions.iter().filter_map(column).collect()
 }
 
 /// `(a = 1)`, or `((a = 1) AND (b = 2))`
@@ -534,18 +532,26 @@ fn list<T: Display>(all: &[T]) -> String {
     all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// Whether a lookup in the index sees to this condition, for a table whose columns begin at `first`
-fn is_in_key(condition: &Condition, index: &Index, first: usize) -> bool {
-    matches!(&condition.exp, Exp::Call(Op::Compare(Binary::Equal), args) if match &args[..] {
-        [Exp::Column(at), value] | [value, Exp::Column(at)] => {
-            *at >= first && index.columns.contains(&(at - first)) && is_before(value, first)
-        }
-        _ => false,
-    })
-}
-
 fn too_many() -> Error {
     Error::new("54000", format!("a query can't make more than {MOST_ROWS} rows at once in LemmaDB"))
+}
+
+/// The values that expressions give for a row, as a key of a hash table. `None` if one is NULL, which equals nothing
+fn key_of(exps: &[Exp], row: &[Value]) -> Result<Option<Vec<u8>>, Error> {
+    let values = exps.iter().map(|exp| exp.eval(row)).collect::<Result<Row, _>>()?;
+    Ok(if values.iter().any(is_null) { None } else { encode_row(&values) })
+}
+
+/// Refuses a join before it begins, by the number of pairs that it would look at. If `is_all`, each makes a row.
+fn check_pairs(count: usize, is_all: bool) -> Result<(), Error> {
+    if is_all && count > MOST_ROWS {
+        return Err(too_many());
+    }
+    if count > MOST_PAIRS {
+        let message = format!("a join can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
+        return Err(Error::new("54000", message).hint("A condition such as a.x = b.y makes it fast."));
+    }
+    Ok(())
 }
 
 impl Work<'_> {
@@ -626,13 +632,15 @@ impl Work<'_> {
             return self.read(query, at, &alone);
         }
         let plan = self.plan.as_mut().map(mem::take);
-        let mut way = self.way(query, at, &left, &tests, &alone, &both)?;
-        let tests = if way.is_lookup() { &tests } else { &both };
+        let (equal, rest): (Vec<_>, Vec<_>) = both.iter().partition(|it| sides(&it.exp, first).is_some());
+        let mut way = self.way(query, at, &left, &tests, &alone, &equal)?;
+        check_pairs(way.pairs(left.len()), rest.is_empty() && after.is_empty())?;
+        let tests = if let Way::Lookup(..) = way { &tests } else { &rest };
         let mut rows = Vec::new();
         for (number, mut row) in left.into_iter().enumerate() {
             self.limits.check()?;
             let mut is_found = false;
-            for other in way.matches(self, number, &row)? {
+            for other in way.matches(self, number) {
                 self.limits.check()?;
                 row.truncate(first);
                 row.extend(other.iter().map(copy_value));
@@ -655,12 +663,12 @@ impl Work<'_> {
             }
         }
         if let Some(left) = plan {
-            self.join_step(left, &way, input.is_left, &both, &after);
+            self.join_step(left, &way, input.is_left, &equal, &rest, &after);
         }
         Ok(rows)
     }
 
-    /// Chooses how to find the rows that match one on the left.
+    /// Chooses how to find the rows that could match one on the left.
     fn way<'t>(
         &mut self,
         query: &'t Query,
@@ -668,75 +676,94 @@ impl Work<'_> {
         left: &[Row],
         tests: &[&Condition],
         alone: &[&Condition],
-        both: &[&Condition],
+        equal: &[&Condition],
     ) -> Result<Way<'t>, Error> {
         let first = query.sources[at].first;
+        let given = given(tests, first);
         if let Reads::Table(table) = &query.inputs[at].from
-            && left.len() <= LOOKUPS
-            && let Some((index, key)) = index_for(table, tests, first)
-            && !key.iter().all(Exp::is_fixed)
+            && let Some((index, preds)) = self.lookups(table, &given, left)?
         {
             self.step(|| {
-                let parts = tests.iter().partition(|it| is_in_key(it, index, first));
-                scan_lines(table, &query.sources[at].name, Some(index), parts)
+                let has_value = |at: &&usize| given.iter().any(|(it, _)| it == *at);
+                let key: Vec<usize> = index.columns.iter().take_while(has_value).map(|at| first + at).collect();
+                let is_key = |it: &&&Condition| {
+                    sides(&it.exp, first).is_some_and(|(_, it)| matches!(it, Exp::Column(at) if key.contains(at)))
+                };
+                scan_lines(table, &query.sources[at].name, Some(index), tests.iter().partition(is_key))
             });
-            return Ok(Way::Lookup(table, index, key, Vec::new()));
+            return Ok(Way::Lookup(table, preds, Vec::new()));
         }
-        let mut right = self.read(query, at, alone)?;
-        let equal = both.iter().find_map(|condition| match &condition.exp {
-            Exp::Call(Op::Compare(Binary::Equal), args) => match &args[..] {
-                [one, other] if is_before(one, first) && is_behind(other, first) => Some((one, other, condition)),
-                [other, one] if is_before(one, first) && is_behind(other, first) => Some((one, other, condition)),
-                _ => None,
-            },
-            _ => None,
-        });
-        let Some((left_key, right_key, condition)) = equal else {
-            if left.len().saturating_mul(right.len()) > MOST_PAIRS {
-                let message = format!("a join can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
-                return Err(Error::new("54000", message).hint("A condition such as a.x = b.y makes it fast."));
-            }
+        let right = self.read(query, at, alone)?;
+        if equal.is_empty() {
             return Ok(Way::All(right));
-        };
-        // The rows on the left stay where they are, and only their numbers and keys take part.
-        let mut probe = Vec::new();
-        for (number, row) in left.iter().enumerate() {
-            probe.push(vec![Value::Int(number as i64), left_key.eval(row)?]);
         }
-        // Those on the right have their key behind them.
-        let right_key = shifted(right_key, first);
-        for row in &mut right {
-            row.push(right_key.eval(row)?);
-        }
-        let last = query.sources[at].columns.len();
-        if pairs(probe.iter().map(|row| &row[1..]), right.iter().map(|row| &row[last..])) > MOST_ROWS {
-            return Err(too_many());
-        }
-        let mut found: Vec<Vec<Row>> = left.iter().map(|_| Vec::new()).collect();
-        for mut pair in join_eq(&probe, &right, 1, last) {
-            pair.pop();
-            let row = pair.split_off(2);
-            if let Value::Int(number) = pair[0] {
-                found[number as usize].push(row);
+        let equal = equal.iter().filter_map(|it| sides(&it.exp, first));
+        let (keys, own): (Vec<Exp>, Vec<Exp>) = equal.map(|(one, own)| (one.clone(), shifted(own, first))).unzip();
+        let (mut places, mut groups) = (HashMap::new(), vec![Vec::new()]);
+        for row in right {
+            self.limits.check()?;
+            let Some(key) = key_of(&own, &row)? else { continue };
+            let place = *places.entry(key).or_insert(groups.len());
+            if place == groups.len() {
+                groups.push(Vec::new());
             }
+            groups[place].push(row);
         }
-        Ok(Way::Equal(found, condition.text.to_string()))
+        let mut found = Vec::new();
+        for row in left {
+            self.limits.check()?;
+            found.push(key_of(&keys, row)?.and_then(|key| places.get(&key).copied()).unwrap_or(0));
+        }
+        Ok(Way::Equal(groups, found))
+    }
+
+    /// What to ask the engine for, for each row on the left, and an index that it uses for that. `None` if there are
+    /// too many, or if it would read the whole table for one of them.
+    fn lookups<'t>(
+        &mut self,
+        table: &'t Table,
+        given: &[(usize, Exp)],
+        left: &[Row],
+    ) -> Result<Option<(&'t Index, Vec<Pred>)>, Error> {
+        if left.len() > LOOKUPS || given.iter().all(|(_, value)| value.is_fixed()) {
+            return Ok(None);
+        }
+        let begins = |index: &&Index| given.iter().any(|(column, _)| index.columns.first() == Some(column));
+        let mut number = table.indexes.iter().find(begins).map(|index| index.number);
+        let mut preds = Vec::new();
+        for row in left {
+            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row)?));
+            let all = all_preds(given.iter().map(equal).collect::<Result<_, Error>>()?, true);
+            number = all.as_ref().and_then(|pred| plan::uses_index(self.turn.db(), table.number, pred));
+            let (Some(pred), Some(_)) = (all, number) else { return Ok(None) };
+            preds.push(pred);
+        }
+        let index = table.indexes.iter().find(|index| Some(index.number) == number);
+        Ok(index.map(|index| (index, preds)))
     }
 
     /// Puts the step for a join on top of what EXPLAIN has for its two sides.
-    fn join_step(&mut self, left: Vec<String>, way: &Way, is_left: bool, both: &[&Condition], after: &[&Condition]) {
+    fn join_step(
+        &mut self,
+        left: Vec<String>,
+        way: &Way,
+        is_left: bool,
+        equal: &[&Condition],
+        rest: &[&Condition],
+        after: &[&Condition],
+    ) {
         let right = self.plan.take().unwrap_or_default();
-        let kind = if is_left { " Left Join" } else { "" };
-        let mut lines = match way {
-            Way::Equal(_, text) if is_left => vec!["Merge Left Join".to_string(), format!("  Merge Cond: ({text})")],
-            Way::Equal(_, text) => vec!["Merge Join".to_string(), format!("  Merge Cond: ({text})")],
-            _ => vec![format!("Nested Loop{kind}")],
+        let kind = match (way, is_left) {
+            (Way::Equal(..), true) => "Hash Left Join",
+            (Way::Equal(..), false) => "Hash Join",
+            (_, true) => "Nested Loop Left Join",
+            (_, false) => "Nested Loop",
         };
-        if let Way::Equal(_, text) = way {
-            let rest: Vec<&Condition> = both.iter().copied().filter(|it| it.text.to_string() != *text).collect();
-            lines.extend(line("Join Filter", &rest));
-        } else if !way.is_lookup() {
-            lines.extend(line("Join Filter", both));
+        let mut lines = vec![kind.to_string()];
+        // With an index, its own step has them.
+        if !matches!(way, Way::Lookup(..)) {
+            lines.extend(line("Hash Cond", equal));
+            lines.extend(line("Join Filter", rest));
         }
         lines.extend(line("Filter", after));
         lines.extend(under(left));
@@ -745,41 +772,40 @@ impl Work<'_> {
     }
 }
 
-/// How a join finds the rows that match one on the left.
+/// How a join finds the rows that could match one on the left.
 enum Way<'t> {
-    /// An index has them, for the key that these expressions give. The rows are those of the last look.
-    Lookup(&'t Table, &'t Index, Vec<Exp>, Vec<Row>),
-    /// The engine has joined by one condition, whose text this is. The list has the matches of each row.
-    Equal(Vec<Vec<Row>>, String),
+    /// The engine finds them through an index, by what is asked here for each row on the left. The rows are those
+    /// that it found last.
+    Lookup(&'t Table, Vec<Pred>, Vec<Row>),
+    /// A hash table has put those together that equal the same, and this has the group for each row on the left. The
+    /// first group is for a row that nothing equals.
+    Equal(Vec<Vec<Row>>, Vec<usize>),
     /// Any row could match.
     All(Vec<Row>),
 }
 
 impl Way<'_> {
-    fn is_lookup(&self) -> bool {
-        matches!(self, Way::Lookup(..))
+    /// How many pairs of rows there are to look at, if that is known before
+    fn pairs(&self, left: usize) -> usize {
+        match self {
+            Way::Lookup(..) => 0,
+            Way::Equal(groups, found) => found.iter().map(|place| groups[*place].len()).sum(),
+            Way::All(rows) => left.saturating_mul(rows.len()),
+        }
     }
 
-    fn matches(&mut self, work: &mut Work, number: usize, row: &Row) -> Result<&[Row], Error> {
-        Ok(match self {
-            Way::Lookup(table, index, key, found) => {
-                let key = key.iter().map(|exp| exp.eval(row)).collect::<Result<Vec<_>, _>>()?;
-                let xid = work.transaction.xid;
-                let rows = work.turn.db().index_scan(xid, table.number, index.number, &key);
+    /// The rows that could match the one on the left with this number
+    fn matches(&mut self, work: &mut Work, number: usize) -> &[Row] {
+        match self {
+            Way::Lookup(table, preds, found) => {
+                let rows = plan::matching(work.turn.db(), work.transaction.xid, table.number, &preds[number]);
                 *found = rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect();
                 found
             }
-            Way::Equal(found, _) => &found[number],
+            Way::Equal(groups, found) => &groups[found[number]],
             Way::All(rows) => rows,
-        })
+        }
     }
-}
-
-/// How many pairs of a left and a right row have the same key
-fn pairs<'r>(left: impl Iterator<Item = &'r [Value]>, right: impl Iterator<Item = &'r [Value]>) -> usize {
-    let mut counts = HashMap::new();
-    right.filter(|key| !is_null(&key[0])).for_each(|key| *counts.entry(encode_row(key)).or_insert(0) += 1);
-    left.filter_map(|key| counts.get(&encode_row(key))).sum()
 }
 
 /// The same expression for rows that begin with this column

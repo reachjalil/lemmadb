@@ -55,7 +55,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. `OR`, `LIKE` and an `IN` with several values don't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`.
-- To join. The join has to give a value with `=` for each column of the index. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
+- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
@@ -96,7 +96,7 @@ SELECT country, count(*) AS cities, sum(people) AS people
 EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 ```
 
-Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by an equation with one of them on each side, such as `c.country = co.code`. For any other condition, LemmaDB compares each row of one side with each row of the other.
+Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
 
 ## Transactions
 
@@ -322,7 +322,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | What one transaction writes | 64 MiB |
 | A text that an expression makes | 64 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Pairs of rows that a join compares, if no equation joins its tables | 1 billion |
+| Pairs of rows that the equations of a join leave | 1 billion |
 | Columns of a table | 1600, as in PostgreSQL |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |

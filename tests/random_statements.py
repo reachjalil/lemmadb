@@ -486,8 +486,11 @@ class Writer:
         if self.some(0.15):
             return self.equation(before, here)
         left, right = self.rng.choice(pairs)
-        more = f" AND {self.comparison(0)}" if self.some(0.3) else ""
-        return f"{left} {'=' if self.some(0.8) else self.rng.choice(COMPARED)} {right}{more}"
+        text = f"{left} {'=' if self.some(0.8) else self.rng.choice(COMPARED)} {right}"
+        while self.some(0.3):
+            left, right = self.rng.choice(pairs)
+            text += f" AND {right} = {left}"
+        return text + (f" AND {self.comparison(0)}" if self.some(0.3) else "")
 
     def equation(self, before, here):
         """An expression over the tables before that has to be equal to one over this table."""

@@ -507,8 +507,23 @@ fn a_join_of_too_many_rows_is_refused() {
     assert_eq!(rows(&mut me, &format!("{count} a.a = b.b + 1")), "39999");
     let refused = "54000 a query can't make more than 10000000 rows at once in LemmaDB";
     assert_eq!(error(&mut me, &format!("{count} a.a % 2 = b.b % 2")), refused);
+    assert_eq!(error(&mut me, &format!("{count} a.a = b.b LEFT JOIN generate_series(1, 9000) c ON true")), refused);
     let refused = "54000 a join can't look at more than 1000000000 pairs of rows in LemmaDB";
     assert_eq!(error(&mut me, &format!("{count} a.a < b.b")), refused);
+    assert_eq!(error(&mut me, &format!("{count} a.a % 1 = b.b % 1 AND a.a < b.b")), refused);
+}
+
+/// One equation alone has far more pairs here than a join may look at.
+#[test]
+fn a_join_takes_all_equations_together() {
+    let db = fresh();
+    let mut me = db.connect();
+    let (a, b) = ("generate_series(1, 100000) a", "generate_series(1, 100000) b");
+    let both = "a.a % 10 = b.b % 10 AND a.a / 10 = b.b / 10";
+    assert_eq!(rows(&mut me, &format!("SELECT count(*), sum(b.b - a.a) FROM {a} JOIN {b} ON {both}")), "100000|0");
+    assert_eq!(rows(&mut me, &format!("SELECT count(*) FROM {a}, {b} WHERE {both} AND a.a > b.b - 1")), "100000");
+    let odd = format!("SELECT count(*), count(b.b) FROM {a} LEFT JOIN {b} ON {both} AND a.a % 2 = 1");
+    assert_eq!(rows(&mut me, &odd), "100000|50000");
 }
 
 /// Each level of `replace` makes a text a thousand times as long. This stops before it takes the memory.
@@ -579,6 +594,15 @@ fn explain_tells_which_index_is_used() {
              Index Cond: (q.owner = p.id)",
         ),
         (
+            "SELECT 1 FROM person p LEFT JOIN pet q ON q.name = p.name AND p.age + 1 = length(q.kind) AND q.owner < p.id",
+            "Hash Left Join\n  Hash Cond: ((q.name = p.name) AND (p.age + 1 = length(q.kind)))\n  \
+             Join Filter: (q.owner < p.id)\n  ->  Seq Scan on person p\n  ->  Seq Scan on pet q",
+        ),
+        (
+            "SELECT 1 FROM person p JOIN pet q ON q.owner < p.id",
+            "Nested Loop\n  Join Filter: (q.owner < p.id)\n  ->  Seq Scan on person p\n  ->  Seq Scan on pet q",
+        ),
+        (
             "DELETE FROM person WHERE id = 1 AND age > 3",
             "Delete on person\n  ->  Index Scan using person_pkey on person\n        Index Cond: (id = 1)\n        \
              Filter: (age > 3)",
@@ -627,6 +651,35 @@ fn a_range_is_read_through_an_index() {
             "UPDATE event SET tenant = 11 WHERE id BETWEEN 5 AND 6 RETURNING id",
             "Update on event\n  ->  Index Scan using event_pkey on event\n        Index Cond: (id BETWEEN 5 AND 6)",
             "5\n6",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
+        assert_eq!(rows(&mut me, sql), found, "{sql}");
+    }
+}
+
+/// It helps a join if it begins with columns that have equations, and if these leave few rows for each on the left.
+#[test]
+fn a_join_uses_an_index_that_begins_with_its_columns() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE line (tenant int, number int, place int, PRIMARY KEY (tenant, number, place))");
+    run(&mut me, "INSERT INTO line SELECT n % 2, n / 10, n % 10 FROM generate_series(0, 9999) AS n");
+    for (sql, plan, found) in [
+        (
+            "SELECT count(*), sum(b.place) FROM line a JOIN line b ON a.tenant = b.tenant AND b.number = a.number \
+             AND b.place > a.place WHERE a.place = 3 AND a.number < 100",
+            "Aggregate\n  ->  Nested Loop\n        ->  Seq Scan on line a\n              \
+             Filter: ((a.place = 3) AND (a.number < 100))\n        ->  Index Scan using line_pkey on line b\n              \
+             Index Cond: ((a.tenant = b.tenant) AND (b.number = a.number))\n              Filter: (b.place > a.place)",
+            "300|2100",
+        ),
+        (
+            "SELECT count(*), sum(b.place) FROM line a JOIN line b ON a.tenant = b.tenant AND b.place = a.place + 2 \
+             WHERE a.number = 7",
+            "Aggregate\n  ->  Hash Join\n        Hash Cond: ((a.tenant = b.tenant) AND (b.place = a.place + 2))\n        \
+             ->  Seq Scan on line a\n              Filter: (a.number = 7)\n        ->  Seq Scan on line b",
+            "8000|44000",
         ),
     ] {
         assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");

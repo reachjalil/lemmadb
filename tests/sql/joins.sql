@@ -28,6 +28,20 @@ SELECT a.id, b.id FROM author a CROSS JOIN author b WHERE a.id < b.id AND b.id <
 SELECT early.title, late.title FROM book early JOIN book late ON early.author = late.author AND early.year < late.year;
 SELECT x.id, y.id FROM book x JOIN book y ON x.year + 2 >= y.year AND x.year < y.year;
 
+-- Several equations between two tables, all of which have to hold.
+CREATE TABLE seat (hall text, line int, place smallint, price int);
+CREATE TABLE ticket (hall text, line bigint, place int, who text);
+CREATE INDEX ON ticket (hall, line);
+INSERT INTO seat VALUES ('A', 1, 1, 10), ('A', 1, 2, 10), ('A', 2, 1, 8), ('B', 1, 1, 7), (NULL, 1, 1, 1), ('B', NULL, 2, 5);
+INSERT INTO ticket VALUES ('A', 1, 2, 'Ann'), ('A', 2, 1, 'Bob'), ('A', 2, 2, 'Cid'), ('B', 1, 1, 'Dan'), ('B', 1, 1, 'Eve'),
+  (NULL, 1, 1, 'Fay'), ('B', NULL, 2, 'Gus');
+SELECT who, price FROM seat s JOIN ticket t ON s.hall = t.hall AND t.line = s.line AND s.place = t.place ORDER BY who;
+SELECT who, price FROM ticket t JOIN seat s ON s.hall = t.hall AND t.line = s.line AND s.place = t.place ORDER BY who;
+SELECT who, price FROM ticket t LEFT JOIN seat s ON s.hall = t.hall AND t.line + 1 = s.line * 2 AND price > 7 ORDER BY who, price;
+SELECT s.hall, s.line, who FROM seat s LEFT JOIN ticket t ON s.hall = t.hall AND t.line = s.line AND s.hall = 'B' AND who < 'E'
+  ORDER BY s.hall, s.line, s.place;
+SELECT count(*) FROM seat s, ticket t WHERE s.hall = t.hall AND t.line = s.line AND s.price::float8 = t.place + 6::float8;
+
 -- Three tables, from left to right.
 CREATE TABLE prize (book int, prize text);
 INSERT INTO prize VALUES (12, 'Formentor'), (12, 'Second'), (10, 'None');
