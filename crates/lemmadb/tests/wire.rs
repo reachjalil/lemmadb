@@ -366,6 +366,21 @@ fn lemmadb_has_room_for_100_clients() {
     assert!(is_in);
 }
 
+/// Such an error can also be a moment without memory, and it is no reason to leave those who are connected.
+#[test]
+fn lemmadb_goes_on_after_an_accept_that_fails() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let same = listener.try_clone().unwrap();
+    // Now `accept` fails whenever nobody is there.
+    listener.set_nonblocking(true).unwrap();
+    let server = thread::spawn(move || lemmadb::wire::serve(&Database::memory(), listener));
+    thread::sleep(Duration::from_millis(100));
+    assert!(!server.is_finished());
+    same.set_nonblocking(false).unwrap();
+    assert_eq!(Client::connect(address).query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+}
+
 // ---- Simple queries
 
 #[test]

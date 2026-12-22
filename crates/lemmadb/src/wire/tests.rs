@@ -69,6 +69,16 @@ fn usual_messages() -> Vec<Vec<u8>> {
     ]
 }
 
+#[test]
+fn only_a_lost_listener_ends_the_server() {
+    let (not_a_socket, no_buffers, aborted) = if cfg!(target_os = "macos") { (38, 55, 53) } else { (88, 105, 103) };
+    let is_gone = |number| is_gone(&io::Error::from_raw_os_error(number));
+    // EBADF, EINVAL
+    assert!([9, 22, not_a_socket].into_iter().all(is_gone));
+    // EPERM of a firewall, EINTR, ENOMEM, ENFILE, EMFILE
+    assert!(![1, 4, 12, 23, 24, no_buffers, aborted].into_iter().any(is_gone));
+}
+
 /// Numbers that look random and are the same in every run
 struct Random(u64);
 
