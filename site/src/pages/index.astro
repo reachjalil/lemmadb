@@ -168,6 +168,7 @@ const theorems = [
           <li><span class="box" role="img" aria-label="Proved design"></span><div><b>{says}</b> {more}</div></li>
         ))}
       </ul>
+      <p class="more"><a href="/proofs">All claims, each with its theorem or test and what it doesn’t say</a></p>
     </section>
 
     <section class="section" id="words">
@@ -241,6 +242,7 @@ What the log gives back:
   .theorems li { display: grid; grid-template-columns: 1.4rem 1fr; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
   .theorems b { font-weight: 600; }
   @media (width >= 60rem) { .theorems { grid-template-columns: 1fr 1fr; } }
+  .more { margin-top: 1.2rem; }
   .words { margin-top: 1.6rem; min-width: 40rem; }
   .words td:first-of-type { width: 44%; }
   .words th { white-space: nowrap; }

@@ -1,0 +1,254 @@
+---
+// Every claim that we make, with what stands behind it. All of it comes from proofs/ in the repository.
+import { existsSync, readFileSync } from 'node:fs';
+import Standing from '../components/charts/Standing.astro';
+import Page from '../layouts/Page.astro';
+import { code, count } from '../lib/facts';
+import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, results, sample, source, statements, typeset, web } from '../lib/results';
+
+const said: Record<Label, string> = {
+  'proved-code':
+    `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short}`,
+  'proved-design':
+    'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
+  tested:
+    'The code gave the right answers for the inputs that were tried. We compare it with PostgreSQL, run random histories, plant bugs and cause crashes. An input that nobody tried can still go wrong.',
+  trusted:
+    'Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. If one of them is wrong, what rests on it can be wrong too.',
+  missing: 'LemmaDB doesn’t do this.',
+};
+
+// One theorem in pieces, for a reader who has never seen one. Together they are its exact text.
+const pieces = [
+  ['recover_again :', 'This is the theorem’s name.'],
+  ['(bytes : List ℕ) →', 'For every list of numbers, and so for the bytes of any file, damaged or not,'],
+  ['recover (recover bytes).0.log', 'recovering from the log that a recovery left'],
+  ['≡', 'gives the same as'],
+  ['recover bytes', 'recovering once.'],
+];
+const example = 'engine/lemma_core/specs/Lemmas/Replay.antt';
+const lines = readFileSync(`../${example}`, 'utf8').split('\n');
+const at = lines.indexOf(`pub ${pieces.map(([code]) => code).join(' ')}`) + 1;
+if (!at) throw new Error(`${example} no longer has the theorem that the page explains`);
+
+const theorem = ({ name, file }: { name: string; file: string }) => {
+  const it = statements.find((each) => each.name === name && each.file === file);
+  if (!it) throw new Error(`proofs/statements.json has no ${name} of ${file}. Run proofs/table.py`);
+  return { ...it, ...source(it) };
+};
+/** Between the names of a list: commas, and an "and" before the last */
+const between = (i: number, length: number) => (i === 0 ? '' : i === length - 1 ? ' and ' : ', ');
+
+/** Links from a claim to the results of its tests, or to the tests themselves */
+const known = (test: string) => test.includes('/') || results.some((it) => it.check === test);
+const waiting = [...new Set(claims.flatMap((it) => it.tests))].filter((it) => !known(it));
+const tests = (claim: Claim) =>
+  claim.tests.filter(known).map((it) =>
+    it.includes('/') ? `<a href="${web(it)}"><code>${it.split('/').at(-1)}</code></a>` : `<a href="#check-${it}">${names[it] ?? it}</a>`,
+  ).join(', ') || 'no result yet';
+
+// What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
+const sentences: Record<string, string> = {
+  rattle: 'It accepted {crates accepted} of the engine’s crates. In the others {open goals} steps are still open.',
+  theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
+  sources: 'None of {files} files has one.',
+  generated: 'All {files} files are.',
+  host: '{tests} tests in {crates} crates passed.',
+  histories: 'It held in all {histories} histories of up to {moves} moves.',
+  faults: 'They noticed {caught} of {planted}.',
+  agree: '{calls} calls of {functions} functions gave what the contracts say.',
+  'agree-parts': '{calls} calls of {functions} functions gave what the contracts say.',
+  postgres: '{answers} answers were the same. {after a crash} of them came after a crash, and {blocked or refused} were a wait or an error.',
+  'postgres-operators': '{queries} queries gave the same {rows} rows.',
+  'postgres-locks': 'All {pairs of modes} pairs of modes do.',
+};
+const counted = ({ check, counts }: Result) => {
+  const n = (key: string) => (typeof counts[key] === 'number' ? count(counts[key]) : undefined);
+  const keys = [...(sentences[check] ?? '').matchAll(/{([^}]+)}/g)].map(([, key]) => key);
+  return keys.length && keys.every(n)
+    ? sentences[check].replace(/(\. )?{([^}]+)}/g, (_, stop, key) => (stop ?? '') + (n(key) === '0' ? (stop ? 'None' : 'none') : n(key)))
+    : Object.keys(counts).filter(n).map((key) => `${n(key)} ${key}`).join(', ');
+};
+const machines = [...new Set(results.map((it) => it.machine))];
+const time = (seconds: number) => {
+  const [n, unit] = seconds < 120 ? [Math.ceil(seconds), 'second'] : [Math.round(seconds / 60), 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+const used = ({ versions: { rustc, postgresql, rattle }, machine }: Result) => [
+  rustc && `rustc ${rustc}`,
+  postgresql && `PostgreSQL ${postgresql}`,
+  rattle && `the checker of Rattle ${rattle.replace(/^(\w{7})\w+/, '$1')}`,
+  machines.length > 1 && machine,
+].filter(Boolean).map((it) => `, ${it}`).join('');
+const proof = results.find((it) => it.check === 'theorems');
+const title = 'What is proved, and what is only tested';
+---
+<Page title={title} description="Each claim that LemmaDB makes about itself, with the exact theorem or test behind it, and what it doesn’t say.">
+  <div class="wrap">
+    <div class="prose head">
+      <h1>{title}</h1>
+      <p class="lead">
+        Each claim that LemmaDB makes about itself is on this page, with what stands behind it and what it doesn’t say.
+      </p>
+      <p>
+        The page is made from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
+      </p>
+      {sample && <p class="made-up"><b>Made-up data.</b> This is a trial of the page, and its numbers mean nothing.</p>}
+
+      <h2 id="words">Five words</h2>
+      <dl>
+        {Object.entries(labels).map(([label, [name, box]]) => (
+          <>
+            <dt><span class={box} aria-hidden="true"></span> {name}</dt>
+            <dd>{said[label as Label]}</dd>
+          </>
+        ))}
+      </dl>
+      <p>
+        The gap between the first two is the one to keep in mind. A design can be right while the code does something
+        else. Until the compiler accepts the code, only tests connect the two.
+      </p>
+
+      <h2 id="standing">Where things stand</h2>
+    </div>
+    <Standing figure={1} />
+
+    <div class="prose">
+      <h2 id="claims">The claims</h2>
+      <p>
+        Under a proved claim you can open its theorem, exactly as the checker read it. Here is how to read one.
+      </p>
+      <figure class="reading">
+        <table>
+          <tbody>
+            {pieces.map(([code, says]) => <tr><td><code>{code}</code></td><td>{says}</td></tr>)}
+          </tbody>
+        </table>
+        <figcaption>
+          <b>Figure 2. A theorem, piece by piece.</b> The left side is one line of
+          <a href={web(example, at)}>{example.split('/').at(-1)}</a>. The arrow says “then”. The proof follows it in the file.
+        </figcaption>
+      </figure>
+    </div>
+    {byArea.map((area) => (
+      <section aria-labelledby={area.id}>
+        <h3 id={area.id}>{area.name}</h3>
+        <ul>
+          {area.claims.map((claim) => (
+            <li id={claim.id}>
+              <span class={labels[claim.label][1]} role="img" aria-label={labels[claim.label][0]} title={labels[claim.label][0]}></span>
+              <div>
+                <p><b set:html={typeset(claim.says)} /></p>
+                {claim.means && <p set:html={typeset(claim.means)} />}
+                {claim.crates && <p class="small">The Rattle compiler accepted the code of <code>{claim.crates.join(', ')}</code>.</p>}
+                {claim.theorems.length > 0 ? (
+                  <details>
+                    <summary>
+                      {claim.theorems.length > 1 ? 'Theorems ' : 'Theorem '}
+                      {claim.theorems.map(({ name }, i, all) => <>{between(i, all.length)}<code>{name}</code></>)}
+                    </summary>
+                    {claim.theorems.map(theorem).map((it) => (
+                      <div class="theorem">
+                        {it.comment && <p set:html={typeset(it.comment)} />}
+                        <pre tabindex="0"><code>{[...it.under, it.statement].join('\n')}</code></pre>
+                        <p class="small"><a href={it.href}><Fragment set:html={it.file.replaceAll('/', '/<wbr>')} />, line {it.line}</a></p>
+                      </div>
+                    ))}
+                    {claim.tests.length > 0 && <p class="small">That the code does the same is tested: <Fragment set:html={tests(claim)} />.</p>}
+                  </details>
+                ) : claim.tests.length > 0 && <p class="small">Tests: <Fragment set:html={tests(claim)} /></p>}
+              </div>
+              <a class="here" href={`#${claim.id}`} aria-label={`Link to this claim, ${claim.id}`}>#<span>{claim.id}</span></a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))}
+
+    <div class="prose">
+      <h2 id="checks">What the checks said</h2>
+      <p>
+        Each check is a command that anyone can run, and this is what it said last.
+        {machines.length === 1 && <>All of them ran on one machine, which had other work to do: {machines[0]}.</>}
+      </p>
+      {proof && !/Linux x86_64/.test(proof.machine) && (
+        <p>The proof checker’s authors stand by its answers on x86-64 Linux only, and here it ran on another machine.</p>
+      )}
+    </div>
+    <ul class="checks">
+      {results.map((it) => (
+        <li id={`check-${it.check}`}>
+          <h3 set:html={typeset(it.asks)} />
+          <p>{counted(it)}</p>
+          {it.outcome.startsWith('failed') && <p class="lost"><b>It {it.outcome}</b></p>}
+          <p class="command"><code>{it.command}</code></p>
+          <p class="small soft">
+            {day(it.date)}, {time(it.seconds)}, commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{used(it)}.
+            {old.has(it.check) && <span class="lost">What it reads has changed since.</span>}
+          </p>
+        </li>
+      ))}
+    </ul>
+    {waiting.length > 0 && <p class="small soft">No result yet: {waiting.map((it) => names[it] ?? it).join(', ')}.</p>}
+
+    <div class="prose">
+      <h2 id="gaps">Known gaps</h2>
+      <ul>{gaps.map((it) => <li set:html={typeset(it)} />)}</ul>
+
+      <h2 id="run">Check it yourself</h2>
+      {existsSync('../check') ? (
+        <>
+          <p>One command runs all of these checks in a copy of <a href={web('')}>the repository</a>.</p>
+          <pre><code>./check all</code></pre>
+        </>
+      ) : (
+        <>
+          <p>One command runs all of these checks in a copy of the repository and writes this list again.</p>
+          <pre><code>python3 proofs/record.py && python3 proofs/table.py</code></pre>
+        </>
+      )}
+    </div>
+  </div>
+</Page>
+
+<style>
+  .head { padding-top: clamp(2rem, 5vw, 4.2rem); }
+  .head h1 + p { margin-top: 1.5rem; }
+  .made-up { border-left: 3px solid var(--lost); padding-left: 0.9rem; }
+  dl { display: grid; grid-template-columns: 11.5rem 1fr; gap: 0.9rem 0; }
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  @media (width < 40rem) { dl { grid-template-columns: 1fr; gap: 0.2rem; } dd { margin-bottom: 0.7rem; } }
+
+  .reading { margin-top: 1.6rem; }
+  .reading td { border: 0; padding-block: 0.28rem; }
+  .reading code { font-size: 0.86rem; }
+  @media (width < 40rem) { .reading td { display: block; padding-block: 0; } .reading td:last-child { padding-bottom: 0.7rem; } }
+
+  /* The words of a claim are as wide as the text of the page. The mark and the link stand beside them. */
+  section { max-width: calc(var(--measure) + 12.4rem); margin-top: 2.4rem; }
+  section ul, .checks { list-style: none; padding: 0; }
+  section ul { margin-top: 0.7rem; border-top: 1px solid var(--ink); }
+  section li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr) 11rem; align-items: baseline; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
+  .here { font: 0.78rem var(--mono); color: var(--soft); text-decoration: none; text-align: right; }
+  .here:hover { text-decoration: underline; }
+  @media (width < 48rem) { section li { grid-template-columns: 1.4rem minmax(0, 1fr) 1.6rem; } .here span { display: none; } }
+  section li p { font-size: 0.95rem; }
+  section li p:first-child { font-size: 1rem; }
+  li div > * + * { margin-top: 0.35rem; }
+  summary { cursor: pointer; font-size: 0.86rem; width: fit-content; }
+  summary code { font-size: 0.78rem; }
+  .theorem { margin-top: 0.9rem; font-size: 0.95rem; }
+  .theorem > * + * { margin-top: 0.4rem; }
+  .theorem + p { margin-top: 0.9rem; }
+  /* A bar in the margin marks the claim that a link led to. */
+  li:target { box-shadow: -0.65rem 0 var(--paper), calc(-0.65rem - 3px) 0 var(--ink); }
+
+  .checks { max-width: var(--measure); margin-top: 1.4rem; border-top: 1px solid var(--ink); }
+  .checks li { padding-block: 1.1rem; border-bottom: 1px solid var(--line); }
+  .checks h3 { font-size: 1rem; text-wrap: pretty; }
+  .checks li > * + * { margin-top: 0.35rem; }
+  .command { line-height: 1.4; }
+  .command code { font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lost { color: var(--lost); }
+</style>

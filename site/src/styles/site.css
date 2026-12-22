@@ -108,7 +108,7 @@ td:last-child, th:last-child { padding-right: 0; }
 .box.full { background: var(--proof); }
 .box.test { border-color: var(--test); background: repeating-linear-gradient(135deg, var(--test) 0 1.5px, transparent 1.5px 4px); }
 .box.trust { border: 0.13em dotted var(--soft); }
-.box.none { border-color: transparent; border-bottom-color: var(--soft); }
+.box.none { border-width: 0 0 0.13em; border-color: var(--soft); }
 
 /* Sections of a page */
 .section { margin-top: 4.5rem; border-top: 1px solid var(--line); padding-top: 1.6rem; }
