@@ -39,7 +39,7 @@ isn't.
 | Does it answer as PostgreSQL does? | `./check postgres`, with PostgreSQL 18 beside it |
 | Do the tests notice when the engine is wrong? | `./check bugs` plants over 200 bugs, and all have to be caught |
 | Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
-| Does the engine's code still keep its contracts? | The Rattle compiler. After a change in `engine/` we run it before the change is merged, since few machines can |
+| Does the engine's code still keep its contracts? | The Rattle compiler. GitHub's machine asks it about each pull request that changes `engine/`, in the workflow `rattle` |
 | Is it worth having, and can the next reader follow it? | A person who reads it |
 
 Run the checks for your change on your own machine. If you can't run one, say so when you send the change, since CI

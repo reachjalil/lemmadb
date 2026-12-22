@@ -188,7 +188,7 @@ flowchart LR
 today. First come these three:
 
 1. Version 0.1, and more of PostgreSQL's SQL.
-2. One whole program with the engine in it that the Rattle compiler verifies, and its verdict on each change to the engine.
+2. One whole program with the engine in it that the Rattle compiler verifies.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and

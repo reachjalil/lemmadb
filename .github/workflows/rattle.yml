@@ -1,0 +1,68 @@
+# Asks the Rattle compiler whether the engine's code keeps its contracts, on a machine that isn't ours. Every claim that
+# is called proved code rests on this. Then it plants bugs in the code, one at a time, and the compiler has to refuse
+# each. Both leave a file like those in proofs/results. In a private repository a push runs nothing, as in ci.yml.
+name: rattle
+
+on:
+  push:
+    branches: [main]
+    paths: [engine/lemma_*/**, engine/tools/setup-compiler.sh, engine/tools/verify.py, proofs/record.py, .github/workflows/rattle.yml]
+  pull_request:
+    paths: [engine/lemma_*/**, engine/tools/setup-compiler.sh, engine/tools/verify.py, proofs/record.py, .github/workflows/rattle.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: rattle-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compiler:
+    if: github.event_name != 'push' || !github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        # The planted bugs take an hour, so a pull request leaves them out.
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["rattle"]' || '["rattle", "rattle-faults"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: compiler
+        run: |
+          engine/tools/setup-compiler.sh
+          echo "key=$(engine/tools/setup-compiler.sh --key)" >> "$GITHUB_OUTPUT"
+          echo "build --disk_cache=$HOME/.cache/lemma-bazel/steps" >> ~/.bazelrc
+          echo "common --repository_cache=$HOME/.cache/lemma-bazel/downloads" >> ~/.bazelrc
+      # Rattle's own logic and library take ten minutes, and never change. This keeps them, and nothing else: the
+      # compiler hasn't seen the engine yet, so it checks all of that from nothing each time.
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/lemma-bazel
+          key: ${{ steps.compiler.outputs.key }}
+      - name: Build Rattle's own logic and library
+        working-directory: .local/rattle/rattle
+        run: bazel build --jobs=2 --color=no --curses=no //library/std //tests/programs/cat
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/lemma-bazel
+          key: ${{ steps.compiler.outputs.key }}
+      - name: Ask the compiler
+        run: RATTLE=$PWD/.local/rattle python3 proofs/record.py ${{ matrix.check }} --out target/record
+      - if: always()
+        run: cat target/record/*.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.check }}
+          path: target/record/*.json

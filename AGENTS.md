@@ -96,9 +96,9 @@ So don't write that the database is proved. The engine's code is. The SQL, the f
 tested, and so is the program that Rust's compiler makes of all this.
 
 **A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and
-`./check` says so for each claim, until the compiler has accepted it again. It runs only on x86-64 Linux, and building it takes
-hours. If you can't run it, say so in the pull request, and we run it before the change is merged. Never change a label or a
-claim to get around that.
+`./check` says so for each claim, until the compiler has accepted it again. GitHub's machine asks it about each pull request
+that changes the engine, in the workflow `rattle`, and keeps the new record there as a file `rattle.json` for `proofs/results/`.
+Never change a label or a claim to get around that.
 
 A new claim goes into `proofs/claims.json`, with its condition and what it rests on. Numbers come from `proofs/results/`,
 or from a measurement that the text names.

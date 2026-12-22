@@ -95,7 +95,14 @@ The first `ok` is right. A definition can say anything, and the changed one is s
 
 ## Check the code too
 
-The Rattle compiler reads the code of the engine with its contracts, and refuses it if a single one can't be proved. It runs only on x86-64 Linux with AVX2, and you have to build it first. Rattle's authors say that this takes four to six hours on 12 cores with 32 GB of memory. After that, the engine takes minutes. [`docs/run.md`](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) has the commands, and [`rattle.json`](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/rattle.json) has our run, with the compiler's checksum and what it said.
+The Rattle compiler reads the code of the engine with its contracts, and refuses it if a single one can't be proved. GitHub's machine asks it after each change to the engine, and [shows what it said](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml). You can ask it yourself on x86-64 Linux with AVX2 and 16 GB of memory, with `bazel` from [Bazelisk](https://bazel.build/install/bazelisk):
+
+```sh
+engine/tools/setup-compiler.sh
+RATTLE=.local/rattle python3 proofs/record.py rattle
+```
+
+This takes a quarter of an hour on four cores, and nearly all of that goes into Rattle's own logic, once. The engine takes two minutes. Rattle's authors publish no compiler to download, so the script gets [our build](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149) of their source. You can [build your own](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) and use that. [`rattle.json`](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/rattle.json) has the last record, with the compiler's checksum and what it said.
 
 What it says is about the source of the engine. Three things stay open:
 

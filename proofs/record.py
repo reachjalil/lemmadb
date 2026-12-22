@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the checks that this project quotes, and keep what each of them said.
 
-usage: record.py [CHECK...] [--out FOLDER]      all checks but `rattle` by default
+usage: record.py [CHECK...] [--out FOLDER]      all checks but those of the Rattle compiler by default
        record.py --list
 
 Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, the commit, date,
@@ -11,8 +11,9 @@ writes nothing. table.py then says that there is no result, or that the one ther
 ANTT is the proof checker, RATTLE a checkout of the pinned Rattle repository, and PG_BIN the folder
 of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all of them Python.
 
-`rattle` asks the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it built. It is
-the only check that can make anything proved-code, and it keeps the verdict on each crate.
+`rattle` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
+engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
+and it keeps the verdict on each crate.
 """
 import argparse
 import hashlib
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -110,6 +112,17 @@ def rattle(out, tmp):
     return {"crates accepted": sum(it["accepted"] for it in crates), "open goals": sum(it["open_goals"] or 0 for it in crates)}
 
 
+def refused(_, tmp):
+    """How the compiler refused each planted bug. It counts only if the function that has the bug can't be proved."""
+    said = json.loads((tmp / "rattle/faults.json").read_text())
+    if missed := [name for name, it in said.items() if not it["verdict"].startswith("refused")]:
+        raise Wrong(f"{len(missed)} planted bugs weren't refused: {', '.join(missed)}")
+    planted = sum(len(json.loads(path.read_text())) for path in ROOT.glob("engine/lemma_*/faults.json"))
+    if len(said) != planted:
+        raise Wrong(f"{len(said)} of {planted} bugs were planted")
+    return {"planted": planted, **Counter(it["verdict"] for it in said.values())}
+
+
 def sources(out, _):
     return {"files": number(r"^(\d+) source files have no word", out)}
 
@@ -191,6 +204,10 @@ CHECKS = {
         "Does the Rattle compiler accept the engine's code against its contracts?",
         ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only goals proof"], rattle,
         CRATE, ("compiler", "rattle"), verdicts),
+    "rattle-faults": Check(
+        "Does the Rattle compiler refuse each bug that is planted in the engine's code?",
+        ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only faults"], refused,
+        [*CRATE, "engine/lemma_*/faults.json"], ("compiler", "rattle")),
     "theorems": Check(
         "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
         ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),
@@ -341,6 +358,8 @@ def run(name, check, env):
         "machine": machine(),
         "versions": versions,
     }
+    if "GITHUB_RUN_ID" in env:  # Everybody can read there what the check printed.
+        result["run"] = "{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format(**env)
     counts, more, problem, start = {}, {}, None, time.monotonic()
     with tempfile.TemporaryDirectory(prefix="lemma-record.") as tmp:
         said = ""
@@ -382,7 +401,7 @@ def main():
         parser.error(f"no such check: {', '.join(sorted(unknown))}")
     env, failed = programs(), False
     options.out.mkdir(parents=True, exist_ok=True)
-    for name in options.checks or [it for it in CHECKS if it != "rattle"]:
+    for name in options.checks or [it for it in CHECKS if not it.startswith("rattle")]:
         if needs_newer_python(name, sys.version_info):
             print(f"{name}: not run, needs Python 3.10 or later")
             failed = True

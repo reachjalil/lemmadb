@@ -95,27 +95,36 @@ have built yourself. The file should end with `"verdict": "accepted"`.
 
 ## Check the code
 
-The Rattle compiler proves that the engine's code keeps its contracts. It runs only on x86-64 Linux with AVX2, and it has to
-be built first. Rattle's authors say that this takes four to six hours on 12 cores with 32 GB of memory:
+The Rattle compiler proves that the engine's code keeps its contracts. GitHub's machine asks it after each change to the
+engine, and [shows what it said](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml). To ask it yourself, you
+need x86-64 Linux with AVX2, 16 GB of memory, Python, and `bazel` from
+[Bazelisk](https://bazel.build/install/bazelisk):
+
+```sh
+engine/tools/setup-compiler.sh
+RATTLE=.local/rattle python3 proofs/record.py rattle
+```
+
+The first command gets Rattle's source and its compiler into `.local/rattle`. The second takes a quarter of an hour on four
+cores. Nearly all of that goes into Rattle's own logic and library, once, and two minutes into the engine.
+`proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what it said. All
+eight should be accepted, with no goal left open.
+
+**Whose compiler is that?** Rattle's authors publish the source and no program. So the script gets
+[a build of ours](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149), made with their own script from the commit
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`, and compares its checksum. If you'd rather trust your own, build it, which takes four
+to six hours on 12 cores with 32 GB of memory by their account, and name it:
 
 ```sh
 git clone https://github.com/anthropics/rattle && cd rattle
 git checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
 (cd antt && rustup target add x86_64-unknown-linux-musl) && rattle/bootstrap.sh
+cd ../lemmadb && RATTLE_COMPILER=../rattle/rattle/build/rattle engine/tools/setup-compiler.sh
 ```
-
-Then, in the folder of LemmaDB, with `bazel` from [Bazelisk](https://bazel.build/install/bazelisk):
-
-```sh
-RATTLE=path/to/rattle python3 proofs/record.py rattle
-```
-
-It takes minutes. `proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what
-it said. All eight should be accepted, with no goal left open.
 
 To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
-to refuse every one:
+to refuse every one. This takes about an hour:
 
 ```sh
-python3 engine/tools/verify.py --rattle path/to/rattle --out new-folder --only faults
+RATTLE=.local/rattle python3 proofs/record.py rattle-faults
 ```

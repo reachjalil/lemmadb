@@ -24,6 +24,7 @@ The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_r
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
 | [rattle](results/rattle.json) | Does the Rattle compiler accept the engine's code against its contracts? | 8 crates accepted, 0 open goals | passed at `ed112e4`, 2026-12-22 |
+| rattle-faults | Does the Rattle compiler refuse each bug that is planted in the engine's code? | | **no result** |
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 127 files, 3,217 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | passed at `43188e7`, 2026-12-22 |
 | [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 166 files | passed at `43188e7`, 2026-12-22 |
 | [generated](results/generated.json) | Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines? | 11 files | passed at `95b30ac`, 2026-12-22 |
@@ -230,10 +231,10 @@ time in the record of `rattle` can be that of a second run.
 engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py
 ```
 
-The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but
-`rattle`, and `table.py` writes this page from the results. These checks took 22 minutes in total.
-They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `record.py rattle` needs x86-64 Linux with AVX2, and
-in `RATTLE` a checkout of Rattle with its compiler built, which takes hours.
+The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
+two, and `table.py` writes this page from the results. All checks above took 22 minutes in total. They need
+Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64 Linux with AVX2
+and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
 less time, and writes nothing here.
 

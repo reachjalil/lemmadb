@@ -253,7 +253,8 @@ def goals(run, crates):
             found[crate] = None
         else:
             functions = len({function for function, _ in found[crate]})
-            run.say(f"- {crate}: {len(found[crate])} open in {functions} functions ({seconds:.0f} s)")
+            said = f"{len(found[crate])} open in {functions} functions" if functions else "none"
+            run.say(f"- {crate}: {said} ({seconds:.0f} s)")
     (run.out / "goals.json").write_text(json.dumps(found, indent=1))
     return found
 

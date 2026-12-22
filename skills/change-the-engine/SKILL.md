@@ -28,8 +28,10 @@ python3 engine/tools/generate.py            # writes crates/lemmadb-core
 ```
 
 `./check` now says of each proved-code claim that the Rattle compiler hasn't accepted the code as it is. That's right, since any
-change in `engine/` makes its record old. On x86-64 Linux with the compiler built, `python3 proofs/record.py rattle` asks it
-again. Without one, say so in the pull request. An open goal then comes back to you with its text.
+change in `engine/` makes its record old. In a pull request GitHub's machine asks it again, in the workflow `rattle`. An open goal
+comes back in its log with its text. If all is accepted, put the file `rattle.json` of that run into `proofs/results/` and run
+`python3 proofs/table.py`. On x86-64 Linux you can do the same yourself, with
+[two commands](../../docs/run.md#check-the-code).
 
 ## Example: IS NOT DISTINCT FROM
 

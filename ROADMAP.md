@@ -19,7 +19,6 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **One whole program that is verified.** The engine is a library, and Rattle's authors advise to rely on a library's
   contracts only from a program that is verified itself. It shall say in one contract what the theorems and the code say
   together: whatever calls were made, recovery from the log gives back every committed row.
-- **The compiler's verdict on each change**, on a machine that everybody can watch, as it is with the proof checker today.
 - **Locks on rows**, for `SELECT .. FOR UPDATE`, with the theorem that a lock changes nothing that anyone sees.
 - **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.

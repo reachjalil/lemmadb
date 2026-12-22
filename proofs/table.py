@@ -154,7 +154,9 @@ def compiler(results):
         which = f"all {every} crates of the engine" if len(code) == every else f"{len(code)} of the {every} crates of the engine"
         return (f"The Rattle compiler has accepted the code of {which}: {', '.join(code)}.\n"
                 "[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in\n"
-                "`engine/`, and any change there makes it old. The first three [gaps](#known-gaps) say what it doesn't cover.")
+                "`engine/`, and any change there makes it old. The first three [gaps](#known-gaps) say what it doesn't cover."
+                + (f"\nThe compiler ran on GitHub's machine, which shows [all that it printed]({run})."
+                   if (run := results["rattle"].get("run")) else ""))
     return ("Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on\n"
             "x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.")
 
@@ -187,7 +189,7 @@ def page(said, lines, results):
                 "Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an",
                 "x86-64 Linux machine reads every theorem after each [change to the engine](../.github/workflows/engine.yml).",
             ]
-    if "rattle" in results:
+    if "rattle" in results and "run" not in results["rattle"]:
         text += ["", "Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So the",
                  "time in the record of `rattle` can be that of a second run."]
     for name in AREAS:
@@ -196,10 +198,10 @@ def page(said, lines, results):
         *text, "", "## Known gaps", "", *(f"- {gap}" for gap in said["gaps"]),
         "", "## Check it all", "", "```sh",
         "engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py", "```", "",
-        "The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but",
-        f"`rattle`, and `table.py` writes this page from the results. These checks took {minutes:.0f} minutes in total.",
-        "They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `record.py rattle` needs x86-64 Linux with AVX2, and",
-        "in `RATTLE` a checkout of Rattle with its compiler built, which takes hours.",
+        "The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first",
+        f"two, and `table.py` writes this page from the results. All checks above took {minutes:.0f} minutes in total. They need",
+        "Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64 Linux with AVX2",
+        "and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands.",
         "`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in",
         "less time, and writes nothing here.", "",
         "`table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a",
