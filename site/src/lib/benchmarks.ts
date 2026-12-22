@@ -1,5 +1,5 @@
 /** What benchmarks/ measured, read while the site is built. Without a result there is no page about it. */
-import { folder } from './results';
+import { folder } from './results.ts';
 
 export type System = 'LemmaDB' | 'PostgreSQL' | 'SQLite';
 /** Over the protocol, or as a library inside one program */
@@ -60,6 +60,31 @@ export const reports = folder('benchmarks/results')
   })
   .sort((a, b) => b.started.localeCompare(a.started));
 export const latest: Report | undefined = reports[0];
+
+/** The kinds of work, in an order for reading */
+export const work: Record<string, [name: string, says: string]> = {
+  insert: ['Insert a row', 'one commit for each'],
+  transfer: ['Move money', 'two updates and a commit'],
+  read: ['Read a row by its key', 'one row of the table'],
+  'first-ten': ['First ten in order', 'from an index on the name'],
+};
+export interface Pair {
+  mine: Speed;
+  other: Speed;
+  /** How much LemmaDB did in a second, as a multiple of what the other one did */
+  ratio: number;
+}
+/** What LemmaDB did, beside the same work of each other database */
+export const pairs: Pair[] = Object.keys(work).flatMap((kind) => {
+  const same = latest?.speed.filter((one) => one.work === kind) ?? [];
+  return same.filter((mine) => mine.database === 'LemmaDB').sort((a, b) => a.clients - b.clients).flatMap((mine) =>
+    same.filter((other) => other !== mine && other.through === mine.through && other.clients === mine.clients)
+      .map((other) => ({ mine, other, ratio: mine.per_second / other.per_second })));
+});
+/** Runs of the same thing differ by a few percent, so up to this multiple two databases count as equally fast. */
+export const near = 1.1;
+export const faster = pairs.filter((one) => one.ratio > near);
+export const slower = pairs.filter((one) => one.ratio < 1 / near);
 
 export const median = (of: number[]) => [...of].sort((a, b) => a - b)[of.length >> 1];
 

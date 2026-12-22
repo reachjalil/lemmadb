@@ -1,16 +1,14 @@
 ---
 // How much LemmaDB does in a second beside another database, as a ratio. Left of the line it does less.
-import { type Speed, times } from '../../lib/benchmarks';
+import { type Pair, times } from '../../lib/benchmarks';
 
-interface Pair {
+interface Named extends Pair {
   name: string;
   clients: string;
-  mine: Speed;
-  other: Speed;
 }
 interface Props {
   figure: number;
-  pairs: Pair[];
+  pairs: Named[];
 }
 const { figure, pairs } = Astro.props;
 const others = [...new Set(pairs.map((it) => it.other.database))];
@@ -18,12 +16,11 @@ const rows = [...new Set(pairs.map((it) => `${it.name}|${it.clients}`))].map((ke
   const [name, clients] = key.split('|');
   return { name, clients, pairs: others.map((other) => pairs.find((it) => it.name === name && it.clients === clients && it.other.database === other)) };
 });
-const ratio = ({ mine, other }: Pair) => mine.per_second / other.per_second;
 // The axis goes as far to the left as to the right, in steps of twice as much. A long one has a line at every second step.
-const far = Math.max(1, Math.ceil(Math.max(...pairs.map((it) => Math.abs(Math.log2(ratio(it)))))));
+const far = Math.max(1, Math.ceil(Math.max(...pairs.map((it) => Math.abs(Math.log2(it.ratio))))));
 const lines = far > 4 ? 2 : 1;
 const reach = Math.ceil(far / lines) * lines;
-const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
+const place = (it: Pair) => 50 + (Math.log2(it.ratio) / reach) * 50;
 ---
 <figure class="versus" style={`--step: ${(50 / reach) * lines}%`}>
   <table style={`--others: ${others.length}`}>
@@ -47,7 +44,7 @@ const place = (it: Pair) => 50 + (Math.log2(ratio(it)) / reach) * 50;
                     <i class="line" style={`left: ${Math.min(place(it), 50).toFixed(2)}%; right: ${(100 - Math.max(place(it), 50)).toFixed(2)}%`}></i>
                     <i class="dot" style={`left: ${place(it).toFixed(2)}%`}></i>
                   </span>
-                  <span class="value">{times(ratio(it))}</span>
+                  <span class="value">{times(it.ratio)}</span>
                 </>
               )}
             </td>

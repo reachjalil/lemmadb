@@ -18,6 +18,9 @@ import { start } from '../src/lib/engine.ts';
 import { start as open } from '../src/lib/play.ts';
 
 const site = fileURLToPath(new URL('..', import.meta.url));
+process.chdir(site); // What reads the results looks for them from here.
+const { claims, day, labels, sample } = await import('../src/lib/results.ts');
+const { faster, latest, pairs, slower, work } = await import('../src/lib/benchmarks.ts');
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const wide = 1200;
 const high = 630;
@@ -47,9 +50,7 @@ async function home() {
 }
 
 /** Every claim as a mark, by what stands behind it. The empty row belongs to it. */
-async function proofs() {
-  process.chdir(site);
-  const { claims, labels } = await import('../src/lib/results.ts');
+function proofs() {
   const rows = Object.entries(labels).map(([label, [name, box]]) => ({ name, box, many: claims.filter((it) => it.label === label).length }));
   return {
     says: `What is proved, and what is only tested. One mark for each claim: ${rows.map((it) => `${it.name.toLowerCase()} ${it.many || 'none'}`).join(', ')}.`,
@@ -57,6 +58,24 @@ async function proofs() {
       <h1>What is proved,<br>and what is only tested</h1>
       <dl>${rows.map((it) => `<dt>${it.name}</dt><dd>${`<i class="${it.box}"></i>`.repeat(it.many) || 'none yet'}</dd>`).join('')}</dl>`,
     foot: 'One mark for each claim that the page lists.',
+  };
+}
+
+/** LemmaDB's speed as a multiple of the others', with a mark for each number of clients, as Figure 1 of the page has it */
+function benchmarks() {
+  const far = Math.max(1, ...pairs.map((it) => Math.abs(Math.log2(it.ratio))));
+  const others = [...new Set(pairs.map((it) => it.other.database))];
+  const clients = [...new Set(pairs.map((it) => it.mine.clients))].sort((a, b) => a - b);
+  const mark = (it) => `<i class="n${clients.indexOf(it.mine.clients)}" style="left: ${(50 + (Math.log2(it.ratio) / far) * 48).toFixed(1)}%"></i>`;
+  const rows = Object.entries(work).map(([kind, [name]]) =>
+    `<span>${name}</span>${others.map((other) => `<p>${pairs.filter((it) => it.mine.work === kind && it.other.database === other).map(mark).join('')}</p>`).join('')}`);
+  return {
+    says: `Speed and size, beside PostgreSQL and SQLite. On ${day(latest.started)} LemmaDB did more in a second than the other database in ${faster.length} of ` +
+      `${pairs.length} comparisons, and less in ${slower.length}.`,
+    body: `
+      <h1>Speed and size, beside<br>PostgreSQL and SQLite</h1>
+      <div class="versus"><span></span>${others.map((it) => `<b>Beside ${it}</b>`).join('')}${rows.join('')}</div>`,
+    foot: `Left of the line LemmaDB is slower. &nbsp; ${clients.map((n, i) => `<i class="n${i}"></i> ${n} ${n === 1 ? 'client' : 'clients'}`).join(' &nbsp; ')}`,
   };
 }
 
@@ -127,7 +146,7 @@ const note = (name) => () => {
 };
 const notes = readdirSync(join(site, 'src/pages/notes')).filter((it) => it.endsWith('.mdx')).map((it) => it.slice(0, -4));
 
-const cards = { home, proofs, play, paper, ...(existsSync(join(site, 'src/content/docs')) && { docs }), ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
+const cards = { home, proofs, play, paper, ...(latest && !sample && { benchmarks }), ...(existsSync(join(site, 'src/content/docs')) && { docs }), ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
 
 const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
 <meta charset="utf-8">
@@ -164,6 +183,12 @@ const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
   .contents p { margin-top: 11px; }
   .note { border-block: 1px solid var(--line); padding: 40px 0 38px; }
   .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
+  .versus { display: grid; grid-template-columns: 250px 1fr 1fr; gap: 0 56px; font-size: 25px; line-height: 46px; }
+  .versus b { font-weight: 500; border-bottom: 1px solid var(--ink); text-align: center; }
+  .versus p { position: relative; background: linear-gradient(var(--ink), var(--ink)) center / 1px 100% no-repeat; }
+  .n0, .n1 { width: 17px; height: 17px; border: 3px solid var(--ink); border-radius: 50%; background: var(--paper); display: inline-block; }
+  .n1 { background: var(--ink); }
+  .versus i { position: absolute; top: 50%; transform: translate(-50%, -50%); }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
 <header><span>LemmaDB <span class="box"></span></span><small>${status}</small></header>

@@ -5,7 +5,7 @@ import Amounts from '../components/charts/Amounts.astro';
 import Spread from '../components/charts/Spread.astro';
 import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
-import { type Once, type Speed, type System, type Through, bytes, digits, latest, median, rate, reports, time, times } from '../lib/benchmarks';
+import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, reports, slower, time, times, work } from '../lib/benchmarks';
 import { count } from '../lib/facts';
 import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
@@ -13,13 +13,7 @@ import { commit, day, sample, web } from '../lib/results';
 export const getStaticPaths = () => (latest ? [{ params: { benchmarks: 'benchmarks' } }] : []);
 
 const it = latest!;
-const work: Record<string, [name: string, says: string]> = {
-  insert: ['Insert a row', 'one commit for each'],
-  transfer: ['Move money', 'two updates and a commit'],
-  read: ['Read a row by its key', 'one row of the table'],
-  'first-ten': ['First ten in order', 'from an index on the name'],
-};
-const kinds = Object.keys(work).filter((kind) => it.speed.some((one) => one.work === kind));
+const kinds = new Set(it.speed.map((one) => one.work));
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 const clients = (n: number) => many(n, 'client');
 const sides: Through[] = ['server', 'library'];
@@ -30,20 +24,6 @@ const both = <T,>(make: (side: Through) => T[]) => Object.fromEntries(sides.map(
 
 // ---- Speed
 
-const pairs = kinds.flatMap((kind) =>
-  it.speed
-    .filter((one) => one.work === kind && one.database === 'LemmaDB')
-    .flatMap((mine) =>
-      it.speed
-        .filter((one) => one.work === kind && one.through === mine.through && one.clients === mine.clients && one !== mine)
-        .map((other) => ({ kind, name: work[kind][0], clients: clients(mine.clients), mine, other })),
-    ),
-).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || a.mine.clients - b.mine.clients);
-const ratio = ({ mine, other }: (typeof pairs)[number]) => mine.per_second / other.per_second;
-// Runs of the same thing differ by a few percent.
-const near = 1.1;
-const faster = pairs.filter((one) => ratio(one) > near);
-const slower = pairs.filter((one) => ratio(one) < 1 / near);
 const same = pairs.length - faster.length - slower.length;
 
 const step = (time: number) => 2 ** Math.max(Math.floor(Math.log2(Math.max(time, 1))) - 6, 0);
@@ -125,11 +105,11 @@ const percent = (share: number) => `${digits(share * 100)} percent`;
 // ---- Where LemmaDB loses, in anything that the figures show. A reason stands only beside what it can explain,
 // and the rest is listed without one.
 
-const isRead = (one: (typeof pairs)[number]) => one.kind === 'read' || one.kind === 'first-ten';
+const isRead = ({ mine }: Pair) => mine.work === 'read' || mine.work === 'first-ten';
 const manyReads = slower.filter((one) => isRead(one) && one.mine.clients > 1);
 const oneCommits = slower.filter((one) => !isRead(one) && one.mine.clients === 1);
 const manyCommits = slower.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'PostgreSQL');
-const which = (one: (typeof pairs)[number]) => `${one.name.toLowerCase()} with ${one.clients}`;
+const which = ({ mine }: Pair) => `${work[mine.work][0].toLowerCase()} with ${clients(mine.clients)}`;
 /** Beside whom LemmaDB needs over a tenth more, and how many times as much */
 const more = (of: [System, number][], word: string) => {
   const mine = of.find(([system]) => system === 'LemmaDB')?.[1] ?? 0;
@@ -143,10 +123,10 @@ const fills = moreOnce((one) => one.memory_filled_bytes, 'much');
 const longer = pairs.filter(({ mine, other }) => mine.median_us > near * other.median_us || mine.p99_us > near * other.p99_us)
   .filter((one) => !slower.includes(one));
 const inTurn = longer.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'SQLite');
-const took = ({ mine, other }: (typeof pairs)[number]) =>
+const took = ({ mine, other }: Pair) =>
   `the median ${times(mine.median_us / other.median_us)} and p99 ${times(mine.p99_us / other.p99_us)} as long as ${other.database}`;
 const unexplained = [
-  ...slower.filter((one) => ![manyReads, oneCommits, manyCommits].some((of) => of.includes(one))).map((one) => `${which(one)} (${times(ratio(one))} the speed of ${one.other.database})`),
+  ...slower.filter((one) => ![manyReads, oneCommits, manyCommits].some((of) => of.includes(one))).map((one) => `${which(one)} (${times(one.ratio)} the speed of ${one.other.database})`),
   ...longer.filter((one) => !inTurn.includes(one)).map((one) => `${which(one)} (${took(one)})`),
   ...moreOnce((one) => median(one.new_seconds), 'long').map((it) => `the start with nothing (${it})`),
   ...moreOnce((one) => one.memory_new_bytes, 'much').map((it) => `the memory when new (${it})`),
@@ -184,7 +164,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       </p>
     </div>
     <div class="figure">
-      <Versus figure={1} pairs={pairs} />
+      <Versus figure={1} pairs={pairs.map((one) => ({ ...one, name: work[one.mine.work][0], clients: clients(one.mine.clients) }))} />
     </div>
     <div class="prose">
       {loses && (
@@ -269,7 +249,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       </p>
     </div>
     <div class="figure">
-      <Amounts figure={3} title="Commits in a second." rows={['insert', 'transfer'].filter((kind) => kinds.includes(kind)).map(speeds)}>
+      <Amounts figure={3} title="Commits in a second." rows={['insert', 'transfer'].filter((kind) => kinds.has(kind)).map(speeds)}>
         Longer is better.
       </Amounts>
     </div>
@@ -285,7 +265,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       <Spread figure={4} title="How long one read by key took." rows={alone('read')}>One client, on a logarithmic scale as in Figure 2.</Spread>
     </div>
     <div class="figure">
-      <Amounts figure={5} title="Reads in a second." rows={['read', 'first-ten'].filter((kind) => kinds.includes(kind)).map(speeds)}>
+      <Amounts figure={5} title="Reads in a second." rows={['read', 'first-ten'].filter((kind) => kinds.has(kind)).map(speeds)}>
         Longer is better.
       </Amounts>
     </div>
