@@ -69,7 +69,7 @@ const sentences: Record<string, string> = {
   tests: '{tests} tests passed.',
   crashes: 'All {tests} crash tests passed.',
   'sql-scripts': 'All {scripts} scripts showed the same. One more has what LemmaDB does otherwise on purpose, and isn’t counted.',
-  'sql-random': 'All {answers} answers were the same. {errors} of them were errors and {waits} were waits, and LemmaDB was killed {crashes} times in between.',
+  'sql-random': 'Each answer was the same, {errors} errors among them. Where several rows could fail, the error of any of them was right. LemmaDB was killed {crashes} times in between.',
   protocol: 'It passed {tests} tests. Those that only LemmaDB has to pass were left out.',
 };
 const counted = ({ check, counts }: Result) => {
