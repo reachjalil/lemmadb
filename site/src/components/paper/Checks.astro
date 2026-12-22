@@ -17,6 +17,7 @@ const lines: [name: string, says: (n: Record<string, string>) => string][] = [
   ['postgres-operators', (n) => `${n.queries} random queries gave PostgreSQL’s rows`],
   ['postgres-locks', (n) => `All ${n['pairs of modes']} pairs of lock modes conflict or don’t, as in PostgreSQL`],
   ['tests', (n) => `${n.tests} tests of the Rust around the engine passed`],
+  ['crashes', (n) => `${n.tests} tests passed in which the program is killed or runs out of room`],
   ['sql-scripts', (n) => `${n.scripts} scripts of SQL showed the same in psql as with PostgreSQL`],
   ['sql-random', (n) => `${n.answers} answers to random SQL were those of PostgreSQL, through ${n.crashes} crashes`],
   ['protocol', (n) => `${n.tests} tests of the protocol passed with PostgreSQL in LemmaDB’s place`],
