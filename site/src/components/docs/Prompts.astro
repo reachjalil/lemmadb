@@ -1,0 +1,31 @@
+---
+// The tasks of PROMPTS.md, each with a button that copies it. src/scripts/docs.ts adds the buttons.
+import { prompts } from '../../lib/docs';
+---
+<ol class="prompts">
+  {prompts.map((it) => (
+    <li>
+      <details>
+        <summary><Fragment set:html={it.html} /> <small class="soft">{it.where}</small></summary>
+        <pre data-language="text"><code>{it.text.replace(/(?<!\n)\n(?!\n)/g, ' ')}</code></pre>
+      </details>
+    </li>
+  ))}
+</ol>
+
+<style>
+  .prompts { list-style: none; padding: 0; border-top: 1px solid var(--ink); }
+  li { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); }
+  .prompts li + li { margin: 0; }
+  details { grid-area: 1 / 1 / 2 / 3; }
+  summary { padding: 0.5rem 4rem 0.5rem 0; cursor: pointer; }
+  pre code { font: inherit; }
+  small { margin-left: 0.4rem; white-space: nowrap; }
+  @media (width < 40rem) { small { display: block; margin-left: 0.87rem; } }
+  pre { font: 0.92rem/1.55 var(--text); white-space: pre-wrap; margin-bottom: 1rem; }
+  li > :global(button) {
+    grid-area: 1 / 2; align-self: start; font: 0.86rem/1.6 var(--text); color: var(--soft); background: none; border: 0;
+    padding: 0.6rem 0 0.5rem 0.9rem; cursor: pointer;
+  }
+  li > :global(button:hover) { color: var(--proof); text-decoration: underline; }
+</style>

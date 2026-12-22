@@ -1,0 +1,20 @@
+---
+import Cut from '../../components/Cut.astro';
+import Layers from '../../components/docs/Layers.astro';
+import Loop from '../../components/docs/Loop.astro';
+import Prompts from '../../components/docs/Prompts.astro';
+import Docs from '../../layouts/Docs.astro';
+import { type Doc, docs, pieces } from '../../lib/docs';
+
+export const getStaticPaths = () => docs.map((doc) => ({ params: { slug: doc.id }, props: { doc } }));
+const { doc } = Astro.props as { doc: Doc };
+// A code block in the language `figure-cut` stands for the first of these, and so on.
+const figures: Record<string, any> = { cut: Cut, layers: Layers, loop: Loop, prompts: Prompts };
+---
+<Docs doc={doc} title={doc.data.title} description={doc.data.description}>
+  {pieces(doc).map((piece) => {
+    if (typeof piece === 'string') return <Fragment set:html={piece} />;
+    const Figure = figures[piece.figure];
+    return <Figure />;
+  })}
+</Docs>

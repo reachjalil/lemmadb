@@ -1,0 +1,49 @@
+---
+// The parts of LemmaDB, and which way a statement and its bytes go.
+---
+<figure class="layers">
+  <div class="grid">
+    <p class="who left">psql and drivers</p>
+    <p class="who right">your program</p>
+    <i class="left"></i>
+    <i class="right long"></i>
+    <div class="part left"><b>wire <span class="box test"></span></b> PostgreSQL’s protocol</div>
+    <i class="left"></i>
+    <div class="part wide"><b>sql <span class="box test"></span></b> text to words, to a statement, to calls of the engine</div>
+    <i class="wide"></i>
+    <div class="part wide"><b>store <span class="box test"></span></b> sessions take turns, and nobody gets an answer before the log is durable</div>
+    <i class="left"><span>calls</span></i>
+    <i class="right"><span>bytes</span></i>
+    <div class="part left core"><b>lemmadb-core <span class="box"></span> <span class="box test"></span></b> rows, snapshots, locks, indexes, queries, the log’s bytes, recovery</div>
+    <div class="part right"><b>log <span class="box test"></span></b> a folder, memory, or a place of your own</div>
+    <i class="right"></i>
+    <p class="who right">disk</p>
+  </div>
+  <figcaption>
+    <b>Figure 1. The parts.</b> A statement comes from the top, and the bytes of its commit leave at the bottom right.
+    <span class="key"><span class="box"></span> The design is proved.</span>
+    <span class="key"><span class="box test"></span> The code is tested.</span>
+  </figcaption>
+</figure>
+
+<style>
+  .layers { margin-block: 1.8rem; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.4rem; font-size: 0.86rem; line-height: 1.4; }
+  .left { grid-column: 1; }
+  .right { grid-column: 2; }
+  .wide { grid-column: 1 / -1; }
+  .who { text-align: center; font-style: italic; }
+  .part { border: 1px solid var(--ink); padding: 0.55rem 0.8rem 0.6rem; }
+  .part b { display: block; font: 600 0.86rem/1.5 var(--mono); }
+  .part .box { margin-left: 0.2rem; }
+  .core { border-color: var(--proof); }
+  /* An arrow down, with a word beside it */
+  i { justify-self: center; position: relative; width: 1px; min-height: 1.5rem; background: var(--ink); margin-block: 0.15rem; }
+  i::after {
+    content: ''; position: absolute; bottom: 0; left: -3px; width: 7px; height: 7px;
+    border: solid var(--ink); border-width: 0 1px 1px 0; rotate: 45deg;
+  }
+  i span { position: absolute; left: 0.8rem; top: 0; font-size: 0.8rem; color: var(--soft); }
+  .long { grid-row: 2 / 5; }
+  .key { white-space: nowrap; margin-left: 0.4rem; }
+</style>

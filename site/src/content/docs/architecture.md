@@ -1,0 +1,181 @@
+---
+title: Architecture
+description: The parts of LemmaDB, what one statement does, what is kept where, and the log to the byte.
+part: Understand it
+order: 6
+---
+
+LemmaDB is one program, or a library inside your own. The whole database is in memory. What each transaction changed goes into a log in a folder, and when the database is opened again, it reads that log from the start.
+
+```figure-layers
+psql and drivers        your program
+       |                      |
+     wire                     |        PostgreSQL's protocol
+       |                      |
+      sql <-------------------+        text to words, to a statement, to calls of the engine
+       |
+     store                             sessions take turns, and nobody gets an answer before the log is durable
+       |            \
+  lemmadb-core      log                the engine | a folder, memory, or a place of your own
+                      |
+                     disk
+```
+
+## The engine
+
+The engine is the part whose design is proved. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and a theorem about it needs no words about the world outside.
+
+It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Each function has a contract, which says what it gives for which input. The engine has eight parts:
+
+| Part | What it does | Lines of Rattle |
+|---|---|---:|
+| `lemma_row` | Values, their order, and a row as bytes | {{lines of row}} |
+| `lemma_key` | Index keys, whose bytes sort as the rows do | {{lines of key}} |
+| `lemma_mvcc` | Snapshots: which version of a row a transaction sees | {{lines of mvcc}} |
+| `lemma_lock` | Table locks, and finding a deadlock | {{lines of lock}} |
+| `lemma_index` | A sorted index in pages of up to 128 entries | {{lines of index}} |
+| `lemma_wal` | The frames of the log, their checksum, and reading them after a crash | {{lines of wal}} |
+| `lemma_exec` | Filter, sort, join and aggregates | {{lines of exec}} |
+| `lemma_core` | Tables, transactions and queries, made of the other seven | {{lines of core}} |
+
+In the repository, [`engine/`](https://github.com/reachjalil/lemmadb/tree/main/engine) has each part with its contracts, its definitions and its theorems. `crates/lemmadb-core` is the same code without the contracts, made by a script, so `cargo build` needs nothing but Rust.
+
+## Around the engine
+
+Everything else is ordinary Rust in [`crates/lemmadb`](https://github.com/reachjalil/lemmadb/tree/main/crates/lemmadb). It has no contracts. It is tested, and the theorems don't cover it.
+
+| Part | What it does |
+|---|---|
+| `wire` | Speaks PostgreSQL's protocol, with one thread for each client |
+| `sql` | Reads SQL, looks up tables and types, and turns each statement into calls of the engine |
+| `store` | Lets the sessions share one engine, and holds back each answer until the log is durable |
+| `log` | Puts the log's bytes on disk |
+
+## What one statement does
+
+Take `UPDATE account SET balance = balance - 30 WHERE id = 1`, sent by `psql`.
+
+1. **Read it.** `wire` takes the message from the socket. `sql` cuts the text into words, reads the statement, and looks up the table, the columns and their types. A mistake ends it here, with PostgreSQL's error code and the place in the text.
+2. **Take a turn.** The engine does one thing at a time, so a session takes its turn for each statement. It lets go while it waits for another transaction or for the disk.
+3. **Find the rows.** The transaction has a snapshot, which says whose changes it sees. Here the index of the primary key leads to the row. Where no index helps, the engine reads the whole table.
+4. **Write new versions.** The engine keeps the old version of the row for those who can still see it, and adds the new one behind it. If another open transaction has changed the row, this one waits.
+5. **Commit.** The engine appends one frame with all that the transaction did to its log, and from then on others see the new version. `store` writes the frame to the disk and waits until the disk says that it is there. Only then does the client hear `UPDATE 1`.
+
+Without a `BEGIN`, a statement is a transaction of its own and all five steps happen. After a `BEGIN`, step 5 waits for the `COMMIT`.
+
+## What is kept where
+
+**In memory** are the versions of all rows, the indexes, the locks and a copy of the log. So the data has to fit in memory.
+
+**In the folder** are up to four kinds of file:
+
+| File | What it is |
+|---|---|
+| `log` | The database: what each transaction did, in the order of their commits |
+| `lock` | An empty file that the running program holds, so that a second one can't open the folder |
+| `log.new` | A shorter log that isn't finished yet. The next start deletes it |
+| `log.cut-1` | Bytes from the end of a log that were no whole commit, kept for a person to look at. The next ones go to `log.cut-2` |
+
+There are no other files. Indexes aren't stored, and are built again when the log is read.
+
+## The log, byte by byte
+
+The log is a row of frames, one for each transaction that changed something. In the head of a frame, each number has its highest byte first:
+
+| Offset | Bytes | What |
+|---:|---:|---|
+| 0 | 4 | `LMW1`, which is `4c 4d 57 31` |
+| 4 | 4 | How many bytes the payload has, up to 64 MiB |
+| 8 | 8 | The number of the frame: 1, 2, 3 and so on |
+| 16 | 4 | A checksum, CRC-32C, of the length, the number and the payload |
+| 20 | | The payload |
+
+Whoever opens the log takes the frames 1, 2, 3 and so on, up to the first byte that isn't part of a whole and valid next frame. [What survives a crash](/docs/crash) says what follows from that.
+
+The payload says what the transaction did, one operation behind the other. From here on, each number takes eight bytes with the lowest first, unless the table says something else.
+
+| First byte | What it does | What follows |
+|---:|---|---|
+| 1 | Makes a table | How many columns it has |
+| 2 | Makes an index | The table, one byte that is 1 if the index is unique, how many columns it has, and which ones |
+| 3 | Puts a row in a table | The table, the row's id, how many bytes the row has, and those bytes |
+| 4 | Removes a row | The table and the row's id |
+
+Tables and columns are counted from 0, and rows from 1. `INSERT` and `UPDATE` both put a row, since only the row that is there afterwards matters.
+
+A row starts with one byte that says 1, the version of this format. Two bytes say how many columns there are, lowest first. Then comes one bit for each column, rounded up to whole bytes, which is set if the column is `NULL`. Each other column follows with a byte for its kind and its value:
+
+| Kind | Value |
+|---:|---|
+| 1 | True or false, in one byte |
+| 4 | A whole number, in eight bytes |
+| 9 | A string of bytes: its length in groups of seven bits, the lowest first, and then the bytes |
+
+Each row has exactly one form: the reader refuses all that the writer doesn't write.
+
+## One commit, byte by byte
+
+Here is a commit that put one row in a table. `lemmadb inspect` lists the frames of a log, and `hexdump` shows the bytes of the last one.
+
+```console run
+$ lemmadb shop -c "CREATE TABLE item (id int, name text)"
+This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
+CREATE TABLE
+$ lemmadb shop -c "INSERT INTO item VALUES (7, 'lamp')"
+INSERT 0 1
+$ lemmadb inspect shop
+  commit      offset       bytes  what it did
+       1           0          29  add a table with room for 5 columns
+       2          29          46  add a unique index on columns [1] of the catalog
+       3          75          46  add an index on columns [2] of the catalog
+       4         121          29  add a table with room for 3 columns
+       5         150          54  add a unique index on columns [0, 1] of the counters
+       6         204          29  add a table with room for 2 columns
+       7         233         120  CREATE TABLE item (id integer, name text)
+       8         353          64  write 1 row of item
+The good part of the log ends at byte 417 of 417.
+$ tail -c 64 shop/log | hexdump -C
+00000000  4c 4d 57 31 00 00 00 2c  00 00 00 00 00 00 00 08  |LMW1...,........|
+00000010  4e 91 c7 86 03 02 00 00  00 00 00 00 00 01 00 00  |N...............|
+00000020  00 00 00 00 00 13 00 00  00 00 00 00 00 01 02 00  |................|
+00000030  00 04 07 00 00 00 00 00  00 00 09 04 6c 61 6d 70  |............lamp|
+00000040
+```
+
+From the first byte to the last, they say:
+
+| Hex | What it says |
+|---|---|
+| `4c 4d 57 31` | `LMW1`, a frame begins |
+| `00 00 00 2c` | Its payload has 44 bytes |
+| `00 00 00 00 00 00 00 08` | It is frame 8 |
+| `4e 91 c7 86` | The checksum |
+| `03` | Put a row |
+| `02 00 00 00 00 00 00 00` | in table 2 |
+| `01 00 00 00 00 00 00 00` | under the id 1. |
+| `13 00 00 00 00 00 00 00` | The row has 19 bytes |
+| `01` | in version 1 of the format. |
+| `02 00` | It has two columns, |
+| `00` | and neither is `NULL`. |
+| `04 07 00 00 00 00 00 00 00` | The first is the whole number 7, |
+| `09 04 6c 61 6d 70` | and the second is a string of 4 bytes, `lamp` |
+
+Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog. For each table and index it has a row with the text of its definition, which you can read with `SELECT * FROM lemma_schema`. Table 1 has the counters of `serial` and identity columns.
+
+## The log gets shorter
+
+Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back and compares each row with the database, and only then puts it in the place of the old one. This happens by itself, and `VACUUM` does it at once.
+
+## How SQL's types are kept
+
+The engine knows only true and false, whole numbers and strings of bytes, and it sorts them. Each type of SQL is kept as one of these, in a way that keeps its order. So a new type needs no change of the engine.
+
+| Type | Kept as |
+|---|---|
+| `boolean` | True or false |
+| `smallint`, `integer`, `bigint` | A whole number |
+| `double precision` | A whole number, made of its bits so that the order is right |
+| `text`, `varchar`, `bytea` | Its bytes |
+| `uuid` | Its 16 bytes |
+| `date` | Days since the beginning of 2000 |
+| `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |

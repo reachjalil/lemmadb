@@ -1,0 +1,53 @@
+---
+// How a change gets into LemmaDB: an agent writes it, programs judge it, and a person reads it.
+---
+<figure class="loop">
+  <div class="grid">
+    <div class="part"><b>You</b> say what you want: the statement, and what is special about it</div>
+    <i class="down"></i>
+    <div class="part"><b>The agent</b> reads the core, writes the tests, and then the change</div>
+    <i class="down"></i>
+    <div class="part">
+      <b>The judges</b>
+      <ul>
+        <li><span class="box test"></span> PostgreSQL: does it give the same answer?</li>
+        <li><span class="box"></span> The proof checker: does each theorem still follow?</li>
+        <li><span class="box test"></span> A crash at any byte: is each commit there, and whole?</li>
+        <li><span class="box test"></span> Planted bugs: would the tests notice one?</li>
+      </ul>
+    </div>
+    <i class="down"><span>all say yes</span></i>
+    <div class="part"><b>You</b> read the change, and what its tests and theorems say</div>
+    <div class="back"><span>one says no, and why</span></div>
+  </div>
+  <figcaption>
+    <b>Figure 1. The loop.</b> The agent goes round until each judge says yes. You are needed at both ends.
+    <span class="key"><span class="box"></span> Judges the design.</span>
+    <span class="key"><span class="box test"></span> Judges the code.</span>
+  </figcaption>
+</figure>
+
+<style>
+  .loop { margin-block: 1.8rem; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; font-size: 0.92rem; line-height: 1.4; }
+  .grid > * { grid-column: 1; }
+  .part { border: 1px solid var(--ink); padding: 0.55rem 0.85rem 0.65rem; }
+  .part b { font-weight: 600; }
+  .part ul { list-style: none; padding: 0; margin-top: 0.35rem; }
+  li { display: grid; grid-template-columns: 1.35rem 1fr; padding-block: 0.12rem; }
+  li .box { margin-top: 0.22rem; }
+  .down { justify-self: center; position: relative; width: 1px; min-height: 1.5rem; background: var(--ink); margin-block: 0.15rem; }
+  .down::after, .back::before {
+    content: ''; position: absolute; width: 7px; height: 7px; border: solid var(--ink); border-width: 0 1px 1px 0;
+  }
+  .down::after { bottom: 0; left: -3px; rotate: 45deg; }
+  .down span { position: absolute; left: 0.8rem; top: 0.1rem; white-space: nowrap; font-size: 0.86rem; font-style: normal; color: var(--soft); }
+  /* From the judges back up to the agent */
+  .grid > .back {
+    grid-area: 3 / 2 / 6 / 3; position: relative; width: 2.2rem; margin: 1.3rem 0 3rem 0.4rem;
+    border: solid var(--lost); border-width: 1px 1px 1px 0; color: var(--lost);
+  }
+  .back::before { border-color: var(--lost); left: 0; top: -4px; rotate: 135deg; }
+  .back span { position: absolute; left: 100%; top: 50%; translate: 0 -50%; width: 5rem; padding-left: 0.6rem; font-size: 0.86rem; line-height: 1.3; }
+  .key { white-space: nowrap; margin-left: 0.4rem; }
+</style>

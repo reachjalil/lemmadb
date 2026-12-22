@@ -1,0 +1,318 @@
+---
+title: Supported SQL
+description: The statements, types, operators, functions and settings that work, what is missing, and where LemmaDB answers unlike PostgreSQL.
+part: Use it
+order: 3
+---
+
+LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused by its name, with the error code `0A000`:
+
+```console run
+$ lemmadb try -c "SELECT 1 UNION SELECT 2"
+This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
+ERROR:  UNION is not supported by LemmaDB yet
+LINE 1: SELECT 1 UNION SELECT 2
+                 ^
+```
+
+So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
+
+Another script runs each example on this page and compares what comes out.
+
+## Tables and indexes
+
+```sql run
+CREATE TABLE country (
+  code varchar(2) PRIMARY KEY,
+  name text NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS city (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  country varchar(2),
+  people int DEFAULT 0 CHECK (people >= 0),
+  added timestamptz DEFAULT now(),
+  UNIQUE (country, name)
+);
+CREATE INDEX ON city (country, people);
+CREATE UNIQUE INDEX IF NOT EXISTS city_name ON city (name, country);
+DROP INDEX city_name;
+```
+
+| Constraint | What works |
+|---|---|
+| `PRIMARY KEY`, `UNIQUE` | On one column or several, with a name or without. `NULL` is no duplicate of another `NULL` |
+| `NOT NULL` | As in PostgreSQL |
+| `CHECK` | On a column or on the table. The condition can use each column of the row |
+| `DEFAULT` | Any expression without columns |
+| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK` |
+
+`CREATE TABLE` and `DROP TABLE` are part of the transaction they are in, so a `ROLLBACK` undoes them.
+
+An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
+
+- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one.
+- To begin with the first rows of an order. The query has to have `ORDER BY` with one column, and a `LIMIT`.
+- To join. The join has to give a value with `=` for each column of the index.
+
+Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
+
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name and the text of each definition. PostgreSQL's own catalog, `pg_catalog`, isn't there.
+
+## Changing rows
+
+```sql run
+INSERT INTO country VALUES ('NO', 'Norway'), ('IT', 'Italy');
+INSERT INTO city (name, country, people)
+  VALUES ('Oslo', 'NO', 709000), ('Rome', 'IT', DEFAULT)
+  RETURNING id, people;
+INSERT INTO city (name) SELECT 'Town ' || n FROM generate_series(1, 3) AS n;
+INSERT INTO country VALUES ('IT', 'Italia') ON CONFLICT DO NOTHING;
+INSERT INTO country VALUES ('IT', 'Italia')
+  ON CONFLICT (code) DO UPDATE SET name = excluded.name;
+UPDATE city AS c SET people = people + 1, added = DEFAULT
+  WHERE c.country = 'NO' RETURNING *;
+DELETE FROM city WHERE name LIKE 'Town%';
+```
+
+`ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too.
+
+## Queries
+
+```sql run
+SELECT DISTINCT country FROM city WHERE people > 0
+  ORDER BY country DESC NULLS LAST LIMIT 10 OFFSET 0;
+SELECT c.name, co.name AS country
+  FROM city c
+  LEFT JOIN country co ON co.code = c.country
+  ORDER BY 2, 1 FETCH FIRST 5 ROWS ONLY;
+SELECT country, count(*) AS cities, sum(people) AS people
+  FROM city
+  GROUP BY country
+  HAVING count(*) > 0
+  ORDER BY people DESC;
+EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
+```
+
+Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by an equation with one of them on each side, such as `c.country = co.code`. For any other condition, LemmaDB compares each row of one side with each row of the other.
+
+## Transactions
+
+```sql run
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+COMMIT;
+START TRANSACTION;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+ROLLBACK;
+VACUUM;
+```
+
+| Level | What a statement sees | What can still happen |
+|---|---|---|
+| `READ COMMITTED`, if you don't say | What was committed when the statement began, and the transaction's own changes | Two reads in one transaction can differ |
+| `REPEATABLE READ` | What was committed when the transaction's first statement began, and its own changes | Write skew: two transactions each read what the other one changes, and both commit |
+| `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL | |
+| `SERIALIZABLE` | It is refused, since the engine can't keep its promise | |
+
+`REPEATABLE READ` is what the literature calls snapshot isolation. If such a transaction wants to change a row that another one has changed since its snapshot, it fails with `40001` and has to start over. When two transactions wait for each other, one of them fails with `40P01`.
+
+After an error, a transaction only takes `ROLLBACK`, as in PostgreSQL.
+
+`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, so you don't have to.
+
+## Types
+
+| Type | Also written | Values |
+|---|---|---|
+| `boolean` | `bool` | true and false |
+| `smallint` | `int2` | Whole numbers of 16 bits |
+| `integer` | `int`, `int4` | Whole numbers of 32 bits |
+| `bigint` | `int8` | Whole numbers of 64 bits |
+| `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, `Infinity` and `-Infinity` |
+| `text` | | Characters in UTF-8 |
+| `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
+| `bytea` | | Bytes |
+| `uuid` | | 16 bytes |
+| `date` | | Days, from 4713 BC to 5874897, and `infinity` |
+| `timestamp` | `timestamp without time zone` | A day and a time, to the microsecond |
+| `timestamptz` | `timestamp with time zone` | The same, as a moment. It is always shown in UTC |
+| `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
+
+| Example | Result |
+|---|---|
+| `'yes'::boolean` | `t` |
+| `CAST('42' AS integer)` | `42` |
+| `0.1::float8 + 0.2::float8` | `0.30000000000000004` |
+| `'abcdef'::varchar(3)` | `abc` |
+| `'\xDEADBEEF'::bytea` | `\xdeadbeef` |
+| `'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid` | `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11` |
+| `date '2026-12-22' + 10` | `2027-01-01` |
+| `date '2026-12-22' - date '2026-01-01'` | `355` |
+| `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
+| `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
+
+## Operators
+
+| Example | Result |
+|---|---|
+| `7 / 2` | `3` |
+| `-7 % 3` | `-1` |
+| `7 / 2::float8` | `3.5` |
+| `'Lemma' \|\| 'DB'` | `LemmaDB` |
+| `1 < 2 AND NOT 2 <> 2` | `t` |
+| `5 BETWEEN 1 AND 10` | `t` |
+| `'b' IN ('a', 'b')` | `t` |
+| `'Banana' LIKE 'B_n%'` | `t` |
+| `'Banana' ILIKE '%AN%'` | `t` |
+| `NULL IS NULL` | `t` |
+| `(1 > 2) IS NOT TRUE` | `t` |
+| `1 IS DISTINCT FROM NULL` | `t` |
+| `CASE WHEN 1 > 2 THEN 'more' ELSE 'less' END` | `less` |
+
+`NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression.
+
+## Functions
+
+| Function | Example | Result |
+|---|---|---|
+| `abs` | `abs(-5)` | `5` |
+| `mod` | `mod(17, 5)` | `2` |
+| `floor`, `ceil`, `ceiling` | `ceil(1.2::float8)` | `2` |
+| `round` | `round(2.5::float8)` | `2` |
+| `sqrt` | `sqrt(2::float8)` | `1.4142135623730951` |
+| `power`, `pow` | `power(2, 10)` | `1024` |
+| `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
+| `coalesce` | `coalesce(NULL, 'default')` | `default` |
+| `nullif` | `nullif('', '')` | `NULL` |
+| `length`, `char_length`, `character_length` | `length('Zürich')` | `6` |
+| `octet_length` | `octet_length('Zürich')` | `7` |
+| `lower`, `upper` | `upper('oslo')` | `OSLO` |
+| `left`, `right` | `right('LemmaDB', 2)` | `DB` |
+| `substring`, `substr` | `substring('LemmaDB', 1, 5)` | `Lemma` |
+| `strpos` | `strpos('LemmaDB', 'DB')` | `6` |
+| `replace` | `replace('a-b-c', '-', '+')` | `a+b+c` |
+| `trim` | `trim(LEADING 'x' FROM 'xxhixx')` | `hixx` |
+| `btrim`, `ltrim`, `rtrim` | `btrim('xxhixx', 'x')` | `hi` |
+| `concat` | `concat('a', NULL, 1)` | `a1` |
+| `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
+| `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
+| `current_date` | `current_date > '2026-01-01'` | `t` |
+| `pg_typeof` | `pg_typeof(1::bigint)` | `bigint` |
+| `current_schema` | `current_schema()` | `public` |
+| `current_database`, `current_catalog` | `current_database()` | `lemmadb` |
+| `current_user`, `session_user` | `current_user` | `lemmadb` |
+| `version` | `version() LIKE '%LemmaDB%'` | `t` |
+
+These take many rows and give one value. `DISTINCT` works inside of each:
+
+| Function | What it gives |
+|---|---|
+| `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
+| `sum(x)` | The sum: a `bigint` for whole numbers, a `double precision` for `double precision` |
+| `avg(x)` | The mean of `double precision` values. For whole numbers write `avg(x::float8)` |
+| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
+| `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
+| `string_agg(x, ', ')` | The texts, one behind the other, in no certain order |
+
+`generate_series(first, last)` and `generate_series(first, last, step)` give rows of whole numbers, and only stand in `FROM`.
+
+## Settings
+
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists every setting. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
+
+| Setting | What it takes |
+|---|---|
+| `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
+| `application_name` | Anything. Nothing depends on it |
+| `search_path` | `public`, also with `pg_catalog` or `"$user"` |
+| `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
+| `TimeZone` | `UTC`. A driver that asks for another one as it connects is told that it is `UTC` |
+| `client_encoding` | `UTF8` |
+| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
+| `synchronous_commit` | PostgreSQL's values. A commit waits for the disk with each of them |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | `0`, which means no limit |
+
+```sql run
+SET default_transaction_isolation = 'repeatable read';
+SHOW transaction_isolation;
+RESET default_transaction_isolation;
+SET search_path TO public;
+SET client_min_messages TO warning;
+SET TIME ZONE 'UTC';
+SHOW ALL;
+RESET ALL;
+```
+
+## What is missing
+
+Each of these is refused by name:
+
+| Refused | What to do instead |
+|---|---|
+| `ALTER TABLE city ADD COLUMN mayor text` | Make a new table, copy the rows with `INSERT … SELECT`, and drop the old one |
+| `SELECT * FROM (SELECT 1) AS one` | Use a join, or two statements in one `REPEATABLE READ` transaction |
+| `SELECT * FROM city WHERE id IN (SELECT 1)` | A join |
+| `WITH big AS (SELECT 1) SELECT * FROM big` | The same |
+| `SELECT 1 UNION SELECT 2` | Two statements |
+| `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
+| `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
+| `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
+| `SELECT * FROM city JOIN country USING (name)` | `ON` |
+| `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
+| `UPDATE city SET people = 0 FROM country` | Look up the keys first |
+| `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
+| `COPY city FROM STDIN` | `INSERT` with many rows |
+| `TRUNCATE city` | `DELETE FROM city` |
+| `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
+| `CREATE TABLE a (b int REFERENCES city (id))` | Check it in your transaction |
+| `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
+| `CREATE TABLE a (b numeric)` | `bigint` for money in cents, or `double precision` |
+| `SELECT 1.5 + 1` | `1.5::float8 + 1`, since a number with a point is a `numeric` |
+| `SELECT avg(people) FROM city` | `avg(people::float8)`, since a mean of whole numbers is one too |
+| `CREATE TABLE a (b jsonb)` | `text` |
+| `CREATE TABLE a (b int[])` | A second table |
+| `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
+| `SELECT extract(year FROM added) FROM city` | `left(added::text, 4)::int` |
+| `SELECT position('s' IN name) FROM city` | `strpos(name, 's')` |
+| `SELECT substring(name FROM 2) FROM city` | `substring(name, 2)` |
+| `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `sum(CASE WHEN people > 0 THEN 1 ELSE 0 END)` |
+| `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
+| `BEGIN READ ONLY` | `BEGIN` |
+| `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
+| `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
+
+There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
+
+A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`.
+
+## Differences from PostgreSQL
+
+These run, and do something else than in PostgreSQL:
+
+| What | In PostgreSQL | In LemmaDB |
+|---|---|---|
+| The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
+| `lower`, `upper`, `ILIKE` | They know the letters of all languages | They know the letters from A to Z |
+| `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
+| `CREATE INDEX` and `DROP INDEX` after a `BEGIN` | Work | Are refused, but you can make an index on a table that the same transaction has made |
+| `DROP TABLE` while another transaction reads the table | Waits for it | Doesn't wait. The other one gets an error if it reads the table again |
+| A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
+| Two transactions that wait for each other | One of them fails after a second | The one that began to wait last fails at once |
+| `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
+| `EXPLAIN` | Has costs, unless you write `COSTS OFF` | Never has costs, and its plans are LemmaDB's own |
+
+Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ.
+
+## Limits
+
+| What | How much |
+|---|---|
+| All data together | What fits in memory |
+| What one transaction writes | 64 MB |
+| A text that an expression makes | 64 MB |
+| Rows that one query holds at once | 10 million |
+| Columns of a table | 1600, as in PostgreSQL |
+| Columns of an index | 32, as in PostgreSQL |
+| Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |
+| Expressions inside each other | 200 deep |
+| Statements at work at the same time | One. The others wait for their turn |

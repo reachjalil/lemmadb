@@ -1,0 +1,69 @@
+---
+title: What survives a crash
+description: When a commit is safe, what a crash can take, and what to do about a full disk, a damaged log and a backup.
+part: Understand it
+order: 7
+---
+
+Once a commit has been answered, it is on the disk. A crash of the program, a `kill -9` or a power cut can only take what hasn't been answered yet.
+
+## One commit
+
+| The program stops | Was `COMMIT` answered? | After the restart |
+|---|---|---|
+| before the commit | No | Nothing of the transaction is there |
+| while the commit is written | No | All of the transaction is there, or nothing of it |
+| after the answer | Yes | All of the transaction is there |
+
+In the second case you can't know which of the two it is without a look. That is so with every database: the commit may have been stored a moment before the answer got lost. So when a connection breaks in the middle of a commit, ask for the rows before you send the transaction again.
+
+Try it on the log of four commits:
+
+```figure-cut
+4c 4d 57 31 …  commit 1, whole   →  its rows are there
+4c 4d 57 31 …  commit 2, whole   →  its rows are there
+4c 4d 57 31 …  commit 3, torn    →  cut off: nothing of it is there
+```
+
+## Why an answer waits for the disk
+
+A commit is one frame at the end of the log. LemmaDB writes the frame, and then asks the system to flush it to the disk itself. The answer leaves when the flush has come back. No setting turns this off: `SET synchronous_commit = off` is taken, and changes nothing.
+
+- **Commits share a flush.** Those that arrive while the disk is busy go out together with the next flush. So a hundred sessions don't need a hundred flushes.
+- **Reads wait too.** A `SELECT` can see a commit that is still on its way to the disk. Its answer is held back until that commit is stored, so nobody is told of something that a crash could take back.
+
+## What is proved about it, and what isn't
+
+Three theorems say what recovery gives, for any database that calls of the engine can make:
+
+- `durable`: from its whole log, you get exactly the committed rows.
+- `crash`: if the log stops inside the frame of a commit, at whatever byte, you get what was committed before it. With the last byte of the frame, you get what is committed after it.
+- `cut`: if the log is cut at any byte at all, you get the rows that were committed at some moment before, and never a mixture.
+
+Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
+
+They are about the design of the engine. {{proved code}} Among the tests are a log that stops at each of its bytes, and programs that are killed while they write.
+
+The theorems speak of a log that ends too early. A power cut can also leave a gap in the last write, with later bytes on the disk and earlier ones not. Then it is the checksum that has to notice.
+
+The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help. Nobody has tested LemmaDB by cutting the power yet.
+
+## A full disk
+
+When a write to the log fails, nobody can know how much of it reached the disk. So LemmaDB doesn't guess and stops there. The commit gets an error which says that it is unknown whether the transaction was committed. Each statement after it gets an error too, with the code `53100` for a full disk and `58030` for other trouble. Make room, and start the program again. All that had been answered is there.
+
+The shorter log that LemmaDB writes from time to time is another matter. It needs room for a second log, and if there is none, the old one stays and the work goes on.
+
+## A damaged log
+
+When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. It cuts off what comes behind it, keeps those bytes in the file `log.cut-1`, and says how many there were.
+
+After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So if the message at the start names more bytes than your last commits could have, take it as damage and go to a backup.
+
+The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose.
+
+## Backups
+
+The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, and with any tool that copies a file. The copy may end in the middle of a commit, and then it has all the commits before that one. To use it, put it into an empty folder under the name `log`, and open that folder.
+
+Keep the folder on a disk of the machine itself. On a network drive the lock and the flush may not do what they promise.

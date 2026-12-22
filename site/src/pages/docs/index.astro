@@ -1,0 +1,23 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { grouped } from '../../lib/docs';
+
+const description = 'How to install LemmaDB, use it, check its proofs and change it.';
+---
+<Docs title="Documentation" description={description}>
+  {grouped.map(({ part, pages }) => (
+    <h2>{part}</h2>
+    <dl>
+      {pages.map((doc) => (
+        <dt><a href={`/docs/${doc.id}`}>{doc.data.title}</a></dt>
+        <dd>{doc.data.description}</dd>
+      ))}
+    </dl>
+  ))}
+</Docs>
+
+<style>
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  dd + dt { margin-top: 0.8rem; }
+</style>

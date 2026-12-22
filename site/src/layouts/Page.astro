@@ -25,6 +25,7 @@ const nav = [
   ['What is proved', '/proofs'],
   ['The paper', '/paper'],
   ...(latest ? [['Benchmarks', '/benchmarks']] : []),
+  ['Docs', '/docs'],
   ['Notes', '/notes'],
 ];
 const full = bare ? title : `${title} · LemmaDB`;
@@ -77,6 +78,7 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#161614" media="(prefers-color-scheme: dark)" />
     {things.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
+    <slot name="head" />
   </head>
   <body>
     <a class="skip" href="#main">Skip to the text</a>

@@ -1,0 +1,206 @@
+---
+title: Use it as a library
+description: Run LemmaDB inside a Rust program, without a server. Sessions, parameters, answers and errors, and a log of your own.
+part: Use it
+order: 5
+source: true
+---
+
+LemmaDB is a Rust library first, and its program is a thin layer over it. Inside your own program there is no server to start and no connection that can break.
+
+## Add it to your program
+
+It isn't on crates.io yet, so take it from the repository:
+
+```toml
+[dependencies]
+lemmadb = { git = "https://github.com/reachjalil/lemmadb" }
+```
+
+It brings no other package with it. Here is a whole program:
+
+```rust run
+use lemmadb::Database;
+
+fn main() -> Result<(), lemmadb::Error> {
+    let db = Database::open("visits")?;
+    let mut me = db.connect();
+    me.run("CREATE TABLE IF NOT EXISTS visit (at timestamptz DEFAULT now())")?;
+    me.run("INSERT INTO visit DEFAULT VALUES")?;
+    let answers = me.run("SELECT count(*) FROM visit")?;
+    println!("This is visit {}", answers[0].text(0, 0).unwrap_or_default());
+    Ok(())
+}
+```
+
+```text
+This is visit 1
+```
+
+Run it again, and it is visit 2. `Database::open` takes a folder, and makes it if it isn't there. Only one program at a time can have it open. `Database::memory()` is for tests: it keeps its log in memory and is gone at the end.
+
+## Sessions
+
+`db.connect()` gives a `Connection`, which is one session with its own transactions. A `Database` can be cloned cheaply, and all clones are the same database. So give each thread a clone or a reference, and let it connect for itself.
+
+`run` takes one statement or several, with semicolons between them. Without a `BEGIN`, those in one call are one transaction together, as in PostgreSQL. When it returns, whatever it committed is on the disk.
+
+```rust run
+use lemmadb::Database;
+
+fn main() -> Result<(), lemmadb::Error> {
+    let db = Database::memory();
+    let (mut ada, mut bo) = (db.connect(), db.connect());
+    ada.run("CREATE TABLE note (id int PRIMARY KEY, text text)")?;
+
+    ada.run("BEGIN; INSERT INTO note VALUES (1, 'not yet')")?;
+    let before = bo.run("SELECT * FROM note")?;
+    ada.run("COMMIT")?;
+    let after = bo.run("SELECT * FROM note")?;
+    println!("Bo saw {} notes", before[0].rows.len());
+    println!("Bo sees {} note", after[0].rows.len());
+    Ok(())
+}
+```
+
+```text
+Bo saw 0 notes
+Bo sees 1 note
+```
+
+A statement that needs a row which another open transaction has changed waits until that one ends. So don't let one thread hold two sessions that change the same rows. It would wait for itself.
+
+## Values and parameters
+
+Don't put values into the text of a statement. Write `$1`, `$2` and so on, prepare it once, and give the values each time:
+
+```rust run
+use lemmadb::{Database, Value};
+
+fn main() -> Result<(), lemmadb::Error> {
+    let db = Database::memory();
+    let mut me = db.connect();
+    me.run("CREATE TABLE account (name text PRIMARY KEY, balance int)")?;
+
+    let insert = me.prepare("INSERT INTO account VALUES ($1, $2)", &[])?;
+    for (name, balance) in [("Ada", 100), ("Bo'; DROP TABLE account", 7)] {
+        let values = [Value::Text(name.into()), Value::Int(balance)];
+        me.execute(&insert, &values)?;
+    }
+    me.sync()?;
+
+    let answer = &me.run("SELECT * FROM account ORDER BY balance")?[0];
+    for row in 0..answer.rows.len() {
+        println!("{:?} has {:?}", answer.text(row, 0), answer.text(row, 1));
+    }
+    Ok(())
+}
+```
+
+```text
+Some("Bo'; DROP TABLE account") has Some("7")
+Some("Ada") has Some("100")
+```
+
+`execute` starts a transaction if none is open, and `sync` commits it. Until `sync` has returned, what `execute` did isn't safe.
+
+`prepare` settles the types. They are in `insert.params`, and `insert.columns` has the names and types of the columns that will come back. A `Value` is how the engine keeps something: `Null`, `Flag`, `Int` or `Text`. [Architecture](/docs/architecture#how-sqls-types-are-kept) has the table of what each type is kept as, and `Type::parse` and `Type::print` go from PostgreSQL's text to a value and back.
+
+## Answers
+
+Each statement gives an `Answer`:
+
+| Field | What it has |
+|---|---|
+| `tag` | What was done, in PostgreSQL's words, such as `INSERT 0 1` |
+| `columns` | The name and the type of each column, or `None` for a statement that gives no rows |
+| `rows` | The rows, each with one `Value` for each column |
+| `notices` | Messages for a person, such as that a table was there already |
+
+`answer.text(row, column)` gives one value as PostgreSQL would print it, and `None` for `NULL`.
+
+## Errors
+
+An `Error` has the parts that PostgreSQL's errors have: `code`, `message`, `detail`, `hint`, and in `at` the byte in the text where the trouble is. Decide by the `code`, since a message can change.
+
+Two of them mean that nothing is wrong and that the transaction should run again from its beginning:
+
+| Code | What happened |
+|---|---|
+| `40001` | Another transaction changed the same row first, under `REPEATABLE READ` |
+| `40P01` | Two transactions waited for each other, and this one gave way |
+
+After `53100` or `58030` the log couldn't be written. The database takes no more work then, until you open it again. [What survives a crash](/docs/crash#a-full-disk) says why.
+
+## A log of your own
+
+The engine makes bytes and stores nothing. What stores them is a `Log`, and `Database::on` takes yours. That is how LemmaDB can live in a place that has no folder, or send each commit to a second machine before anybody hears of it.
+
+```rust from=crates/lemmadb/src/log.rs
+pub trait Log: Send {
+    …
+    fn read(&mut self) -> io::Result<Vec<u8>>;
+    …
+    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
+    …
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
+    …
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()>;
+}
+```
+
+| Call | What it has to do |
+|---|---|
+| `read` | Give back all that is stored. It is called before anything else, and again if `replace` fails |
+| `cut` | Keep the first `good` bytes and drop the rest, and see to it that those are durable |
+| `append` | Add bytes at the end, and return once they are durable |
+| `replace` | Put another log in place of this one, so that a crash leaves one or the other |
+
+"Durable" is your word here. LemmaDB answers a commit as soon as `append` returns, so what `append` promises is what your users get. If `append` fails, the database takes no more work until it is opened again, since nobody can know then what is stored. If `replace` fails, it reads the log at once, and goes on if that is still the old one.
+
+This one shows what goes through it, and otherwise keeps everything in memory:
+
+```rust run
+use lemmadb::Database;
+use lemmadb::log::{Log, Memory};
+use std::io;
+
+struct Loud(Memory);
+
+impl Log for Loud {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        self.0.read()
+    }
+    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
+        self.0.cut(good, rest)
+    }
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        println!("a commit of {} bytes", bytes.len());
+        self.0.append(bytes)
+    }
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.replace(bytes)
+    }
+}
+
+fn main() -> Result<(), lemmadb::Error> {
+    let db = Database::on(Loud(Memory::default()))?;
+    let mut me = db.connect();
+    me.run("CREATE TABLE note (text text)")?;
+    me.run("INSERT INTO note VALUES ('one')")?;
+    me.run("SELECT * FROM note")?;
+    me.run("BEGIN; INSERT INTO note VALUES ('two'), ('three'); COMMIT")?;
+    Ok(())
+}
+```
+
+```text
+a commit of 204 bytes
+a commit of 137 bytes
+a commit of 54 bytes
+a commit of 90 bytes
+```
+
+## The interface can still change
+
+This is version {{version}}. Until 1.0, a new version may change these names and types.

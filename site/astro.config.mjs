@@ -8,5 +8,7 @@ export default defineConfig({
   build: { format: 'file' },
   // Removes only white space that nobody would see.
   compressHTML: true,
+  // A color means something here, so code has none.
+  markdown: { syntaxHighlight: false },
   integrations: [mdx(), sitemap()],
 });

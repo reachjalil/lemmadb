@@ -1,0 +1,117 @@
+---
+title: Connect
+description: Start the server and connect to it with psql or with a driver for your language, and see which parts of PostgreSQL's protocol work.
+part: Use it
+order: 4
+---
+
+`lemmadb serve` speaks PostgreSQL's protocol, version 3. So `psql` and the usual drivers can connect, and you need nothing new in your program.
+
+## Start the server
+
+```console run terminal=1
+$ lemmadb serve shop
+This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
+LemmaDB {{version}} listens on 127.0.0.1:5432. It is safe to stop it at any moment.
+```
+
+It serves one database, the one in the folder `shop`, to up to 100 clients at once. `--listen 127.0.0.1:6000` takes another port. To stop it, press Ctrl-C. That is safe at any moment, as is a `kill`, since a commit is on the disk before its client hears of it.
+
+## Only from this machine
+
+There are no passwords yet and no TLS. Whoever can reach the server can read and change everything. That is why it listens on `127.0.0.1`, which only programs on the same machine can reach, and refuses any other address:
+
+```console run terminal=2
+$ lemmadb serve other --listen 0.0.0.0:5432
+lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and there are no passwords and no TLS yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container.
+```
+
+If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
+
+## With psql
+
+```console run terminal=2
+$ psql -h 127.0.0.1 shop
+psql (…, server 18.0 (LemmaDB {{version}}))
+Type "help" for help.
+shop=> CREATE TABLE item (id serial PRIMARY KEY, name text, cents bigint);
+CREATE TABLE
+shop=> INSERT INTO item (name, cents) VALUES ('lamp', 1950), ('chair', 8900);
+INSERT 0 2
+shop=> SELECT name, cents FROM item ORDER BY cents DESC;
+ name  | cents
+-------+-------
+ chair |  8900
+ lamp  |  1950
+(2 rows)
+shop=> \q
+```
+
+Any user name and any database name will do. They are taken and not looked at.
+
+`\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
+
+## With a driver
+
+The address is the one that you would use for PostgreSQL:
+
+```text
+postgresql://you@127.0.0.1:5432/shop
+```
+
+We have run test programs with two drivers, `pgx` 5 for Go and `tokio-postgres` for Rust. They make a table, send values of most types as parameters, prepare statements, and cause errors to see what comes back. In Go, reading the table from above looks like this:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func main() {
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, "postgresql://you@127.0.0.1:5432/shop")
+	if err != nil {
+		panic(err)
+	}
+	sql := "SELECT name, cents FROM item WHERE cents < $1"
+	rows, _ := db.Query(ctx, sql, 5000)
+	var name string
+	var cents int64
+	_, err = pgx.ForEachRow(rows, []any{&name, &cents}, func() error {
+		fmt.Println(name, cents)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+}
+```
+
+```text
+lamp 1950
+```
+
+Drivers for other languages speak the same protocol. If one of them fails, [we want to know](/docs/contributing).
+
+Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don't work yet. Among them are graphical clients and most tools that make a schema for you.
+
+## What works of the protocol
+
+| Part | Does it work? |
+|---|---|
+| Simple queries | Yes, also with several statements in one text |
+| Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
+| Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
+| Errors | With code, message, detail, hint and place |
+| Encoding | UTF-8 only |
+| Protocol version | 3.0 to 3.2 |
+| Cancelling a query | Not yet. The request is taken, and the query runs to its end |
+| `COPY`, `LISTEN` and `NOTIFY` | Not yet |
+| Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
+| Replication | No |
+
+A message can have 64 MiB, and a connection can keep 1000 prepared statements.
