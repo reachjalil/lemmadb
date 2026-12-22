@@ -36,6 +36,9 @@ NATIVE = {"nat", "char", "string"}
 SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
 CODE = ["engine/lemma_*/src/*.rt", "engine/tools/strip.py"]
 CRATE = ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel"]
+# The database around the engine, and what the tests of its SQL have in common
+PROGRAM = ["Cargo.*", "crates/lemmadb/Cargo.toml", "crates/lemmadb/src/**/*", "crates/lemmadb-core/src/**/*.rs"]
+SERVERS = ["tests/servers.py", "tests/client.py"]
 
 
 class Check(NamedTuple):
@@ -163,6 +166,24 @@ def locks(out, _):
     return {"pairs of modes": number(r"agrees with host.rs on all (\d+) pairs", out)}
 
 
+def tests(out, _):
+    return {"tests": sum(map(int, find(r"^test result: ok\. (\d+) passed; 0 failed", out)))}
+
+
+def scripts(out, _):
+    return {"scripts": number(r"^all (\d+) scripts give the same", out)}
+
+
+def random_sql(out, _):
+    kinds = [(int(n), what, outcome) for n, what, outcome in find(r"^ *(\d+) (\w+) (\w+)$", out)]
+    return {
+        "answers": number(r"^(\d+) answers are the same", out),
+        "errors": sum(n for n, _, outcome in kinds if outcome not in ("fine", "waits")),
+        "waits": sum(n for n, _, outcome in kinds if outcome == "waits"),
+        "crashes": sum(n for n, what, _ in kinds if what == "crash"),
+    }
+
+
 CHECKS = {
     "rattle": Check(
         "Does the Rattle compiler accept the engine's code against its contracts?",
@@ -211,6 +232,26 @@ CHECKS = {
         "Do the same table locks conflict as in PostgreSQL?",
         ["engine/lemma_lock/tests/postgres_locks.sh"], locks,
         ["engine/lemma_lock/src/*.rt", "engine/lemma_lock/tests/*"], ("postgresql",)),
+    "tests": Check(
+        "Does the Rust around the engine pass its tests?",
+        ["cargo test --workspace"], tests,
+        ["Cargo.*", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt"], ("rustc",)),
+    "sql-scripts": Check(
+        "Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL?",
+        # First PostgreSQL has to give the answers again that are kept beside the scripts.
+        ["cp -R tests/sql tests/differences.sql tests/compare.py tests/servers.py tests/client.py {tmp}",
+         "python3 {tmp}/compare.py --postgres", "diff -r tests/sql {tmp}/sql",
+         "diff tests/differences.postgresql.out {tmp}/differences.postgresql.out",
+         "python3 tests/compare.py"], scripts,
+        [*PROGRAM, *SERVERS, "tests/compare.py", "tests/sql/*", "tests/differences.*"], ("rustc", "postgresql", "python")),
+    "sql-random": Check(
+        "Do random statements get PostgreSQL's answers, with crashes and with several sessions at once?",
+        ["python3 tests/random_sql.py --seed 1 --rounds 400 --seconds 3600"], random_sql,
+        [*PROGRAM, *SERVERS, "tests/answers.py", "tests/random_*.py"], ("rustc", "postgresql", "python")),
+    "protocol": Check(
+        "Does PostgreSQL pass the tests of LemmaDB's protocol too?",
+        ["python3 tests/with_postgres.py cargo test --package lemmadb --test wire -- --skip lemmadb"], tests,
+        [*SERVERS, "tests/with_postgres.py", "crates/lemmadb/tests/wire.rs"], ("rustc", "postgresql", "python")),
 }
 
 
@@ -259,12 +300,12 @@ def machine():
     return f"{chip}, {cores} cores, {int(memory) / 2**30:.0f} GiB, {system} {platform.machine()}"
 
 
-def commit():
-    """The commit that is checked, which has to be what is here. A copy without git says it in a file."""
+def commit(reads):
+    """The commit that is checked, which has to have these files as they are. A copy without git says it in a file."""
     if (mark := ROOT / ".source-commit").is_file():
         return mark.read_text().strip()
-    if output("git", "status", "--porcelain", "--", "engine", "crates/lemmadb-core", cwd=ROOT):
-        raise SystemExit("Commit the changes in engine/ and crates/lemmadb-core first.")
+    if changed := output("git", "status", "--porcelain", "--", *(f":(glob){it}" for it in reads), cwd=ROOT):
+        raise SystemExit(f"Commit these first, since the check reads them:\n{changed}")
     return output("git", "rev-parse", "HEAD", cwd=ROOT)
 
 
@@ -285,7 +326,7 @@ def run(name, check, env):
         "check": name,
         "asks": check.asks,
         "command": " && ".join(it.format(**place) for it in check.commands),
-        "commit": commit(),
+        "commit": commit(check.reads),
         "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": machine(),
         "versions": versions,

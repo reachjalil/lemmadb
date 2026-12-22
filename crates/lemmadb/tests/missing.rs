@@ -2,24 +2,26 @@
 //!
 //! Once something here works, this test fails, and the claim has to change with it.
 
-use lemmadb::sql::parse::parse;
+use lemmadb::Database;
 
 const MISSING: &str = "
 SELECT 1::numeric
+SELECT 0.1
+SELECT avg(a) FROM t
 SELECT 1::real
-CREATE TABLE t (a char(3))
-CREATE TABLE t (a interval)
-CREATE TABLE t (a time)
-CREATE TABLE t (a json)
-CREATE TABLE t (a jsonb)
-CREATE TABLE t (a int[])
+CREATE TABLE n (a char(3))
+CREATE TABLE n (a interval)
+CREATE TABLE n (a time)
+CREATE TABLE n (a json)
+CREATE TABLE n (a jsonb)
+CREATE TABLE n (a int[])
 CREATE TYPE mood AS ENUM ('fine')
 BEGIN ISOLATION LEVEL SERIALIZABLE
 SAVEPOINT s
 SELECT * FROM t FOR UPDATE
 LOCK TABLE t
-CREATE TABLE t (a int REFERENCES u (b))
-CREATE TABLE t (a int, FOREIGN KEY (a) REFERENCES u (b))
+CREATE TABLE n (a int REFERENCES u (a))
+CREATE TABLE n (a int, FOREIGN KEY (a) REFERENCES u (a))
 ALTER TABLE t ADD COLUMN b int
 TRUNCATE t
 CREATE VIEW v AS SELECT 1
@@ -47,8 +49,10 @@ LISTEN news
 
 #[test]
 fn what_is_missing_is_refused_by_its_name() {
+    let mut me = Database::memory().connect();
+    me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY)").unwrap();
     for sql in MISSING.trim().lines() {
-        let Err(error) = parse(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
+        let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");
         assert!(error.message.ends_with(" is not supported by LemmaDB yet"), "{sql}: {error}");
         assert!(error.at.is_some(), "{sql}: {error} doesn't say where");
