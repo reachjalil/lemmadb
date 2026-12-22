@@ -589,6 +589,69 @@
       "means": "All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more.",
       "theorems": [],
       "tests": []
+    },
+    {
+      "id": "sql-serializable",
+      "area": "sql",
+      "label": "missing",
+      "says": "SERIALIZABLE is refused, and so are FOR UPDATE, LOCK TABLE and savepoints.",
+      "means": "The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-schemas",
+      "area": "sql",
+      "label": "missing",
+      "says": "There are no foreign keys, views, functions, triggers, schemas, users or permissions, and no ALTER TABLE.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; what a table was made with is what it has until it is dropped.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-queries",
+      "area": "sql",
+      "label": "missing",
+      "says": "There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000; an inner, cross or LEFT join, GROUP BY, HAVING and DISTINCT are read.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-catalog",
+      "area": "sql",
+      "label": "missing",
+      "says": "There is no pg_catalog and no information_schema, so tools that read them don't work.",
+      "means": "That includes \\d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "protocol-secure",
+      "area": "protocol",
+      "label": "missing",
+      "says": "There are no passwords and no TLS.",
+      "means": "So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything.",
+      "theorems": [],
+      "tests": []
+    },
+    {
+      "id": "protocol-copy",
+      "area": "protocol",
+      "label": "missing",
+      "says": "There is no COPY, LISTEN or replication, and a query can't be cancelled.",
+      "means": "The first three are refused by name; a request to cancel is taken and does nothing, so the query runs to its end.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "storage-copies",
+      "area": "storage",
+      "label": "missing",
+      "says": "There is no replication, no tool for backups and no way back to an earlier moment.",
+      "means": "A database is one folder on one machine, and what happens to that disk happens to it.",
+      "theorems": [],
+      "tests": []
     }
   ],
   "gaps": [
