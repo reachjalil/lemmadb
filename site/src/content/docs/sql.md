@@ -304,6 +304,7 @@ These run, and do something else than in PostgreSQL:
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
 | Two transactions that wait for each other | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Others already wait for its row | Others don't, so one that comes later can go first |
+| `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF` | Never has costs, and its plans are LemmaDB's own |

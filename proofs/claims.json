@@ -759,8 +759,8 @@
       "id": "sql-answers",
       "area": "sql",
       "label": "tested",
-      "says": "The SQL that LemmaDB has gives PostgreSQL 18's answers, down to the words of its errors.",
-      "means": "For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose.",
+      "says": "In every test, the SQL that LemmaDB has gave PostgreSQL 18's answers, down to the words of its errors.",
+      "means": "For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. If several rows of a random statement could fail, the error of any of them was right. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose.",
       "theorems": [],
       "tests": ["sql-scripts", "sql-random", "tests/differences.sql"]
     },
@@ -768,8 +768,8 @@
       "id": "sql-sessions",
       "area": "waiting",
       "label": "tested",
-      "says": "Sessions that get in each other's way wait, go on or fail at the same statements as in PostgreSQL 18.",
-      "means": "For random schedules of two or three sessions on one small table, under READ COMMITTED and REPEATABLE READ, deadlocks included. Each counts up to the first point where both can be right and differ, such as two sessions that wait for the same one. Two cases in which LemmaDB is known to do otherwise are left out, and the documentation names them among the differences.",
+      "says": "In random tests, sessions that got in each other's way waited, went on or failed at the same statements as in PostgreSQL 18.",
+      "means": "For two or three sessions that read and change the rows of one small table, under READ COMMITTED and REPEATABLE READ, with deadlocks, for which PostgreSQL looked after 10 milliseconds instead of a second. Each test counts only up to the first point where both can be right and differ, such as two sessions that wait for the same one, or where one of three cases comes up in which LemmaDB is known to do otherwise. The documentation has these among its differences.",
       "theorems": [],
       "tests": ["sql-random", "tests/random_schedules.py"]
     }
