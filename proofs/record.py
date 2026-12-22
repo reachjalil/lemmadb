@@ -195,11 +195,11 @@ CHECKS = {
         "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
         ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),
     "sources": Check(
-        "Is every source free of the words that let a proof leave something out?",
+        "Is every source of the proofs and of the engine free of the words that let a proof leave something out?",
         ["python3 engine/tools/verify.py --prepare-only"], sources,
         [*CRATE, "engine/*/faults.json"], ("python",)),
     "generated": Check(
-        "Is crates/lemmadb-core the same code as engine/, with only the contracts removed?",
+        "Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines?",
         ["python3 engine/tools/generate.py --check"], generated,
         [*CODE, "engine/tools/generate.py", "crates/lemmadb-core/src/lemma_*/*.rs", "rustfmt.toml"], ("rustfmt", "python")),
     "host": Check(

@@ -162,7 +162,7 @@ def page(said, lines, results):
     text = [
         "<!-- Written by proofs/table.py from claims.json and results/. Change those, and run it again. -->",
         "", "# What is known about LemmaDB, and how", "",
-        "LemmaDB is a research preview. This is the one list of what the project says about itself: each claim in a",
+        "LemmaDB is a research preview. This is the list of what the project claims about itself: each claim in a",
         "sentence, the exact condition for it, and what it rests on.",
         "", "## Five words", "", "| Word | Meaning | Claims |", "|---|---|---|",
         *(f"| {label} | {meaning} | {count[label]} |" for label, meaning in LABELS.items()),
@@ -178,7 +178,7 @@ def page(said, lines, results):
             "characters and strings by itself, which no proof covers.",
         ]
         if "Linux x86_64" not in proof["machine"]:
-            text.append("Its authors stand by its answers on x86-64 Linux only, and this run used a different machine.")
+            text.append("Its authors have tested it well on x86-64 Linux only, and this run used a different machine.")
     for name in AREAS:
         text += area(name, [it for it in claims if it["area"] == name], lines, results)
     return "\n".join([
