@@ -296,7 +296,7 @@ These run, and do something else than in PostgreSQL:
 | `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`. Anything else is an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN` | Work | Are refused, but you can make an index on a table that the same transaction has made |
-| `DROP TABLE` while another transaction reads the table | Waits for it | Doesn't wait. The other one gets an error if it reads the table again |
+| `DROP TABLE` while another transaction reads the table | Waits for it | Doesn't wait. Under `REPEATABLE READ` the other one goes on with the old rows, and under `READ COMMITTED` it gets an error if it reads the table again |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
 | Two transactions that wait for each other | One of them fails after a second | The one that began to wait last fails at once |
 | `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
