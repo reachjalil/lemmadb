@@ -417,6 +417,39 @@ fn all_preds(mut all: Vec<Pred>, and: bool) -> Option<Pred> {
     Some(both(Box::new(left), Box::new(right)))
 }
 
+/// What a condition says of a column: `Some(true)` if it gives the column one value, `Some(false)` if it limits it.
+/// The engine reads the same in it, to find the bounds of an index.
+fn limit(pred: &Pred, column: usize) -> Option<bool> {
+    match pred {
+        Pred::Compare(at, 0, _) | Pred::IsNull(at) if *at == column => Some(true),
+        Pred::Compare(at, 2.., _) if *at == column => Some(false),
+        Pred::Not(inner) if matches!(**inner, Pred::IsNull(at) if at == column) => Some(false),
+        Pred::And(left, right) => limit(left, column).max(limit(right, column)),
+        _ => None,
+    }
+}
+
+/// The conditions that the bounds of an index come from, and the others. Each column with one value counts, and the
+/// limits of the first one without.
+fn in_bounds<'c, 'q>(
+    index: Option<&Index>,
+    conditions: &[&'c Condition<'q>],
+    first: usize,
+) -> (Vec<&'c Condition<'q>>, Vec<&'c Condition<'q>>) {
+    let (mut key, mut rest) = (Vec::new(), conditions.to_vec());
+    for column in index.map_or(&[][..], |index| &index.columns) {
+        let says = |it: &&Condition| pred(&shifted(&it.exp, first)).and_then(|pred| limit(&pred, *column));
+        let has_value = rest.iter().any(|it| says(it) == Some(true));
+        let (more, others): (Vec<_>, Vec<_>) = rest.iter().partition(|it| says(it) == Some(has_value));
+        key.extend(more);
+        rest = others;
+        if !has_value {
+            break;
+        }
+    }
+    (key, rest)
+}
+
 /// The index whose columns all have to equal something that is known from the columns before `first`, and
 /// those values. A unique one is best, and then the one with the most columns.
 fn index_for<'t>(table: &'t Table, conditions: &[&Condition], first: usize) -> Option<(&'t Index, Vec<Exp>)> {
@@ -453,16 +486,15 @@ fn scan_lines(
     table: &Table,
     name: &str,
     index: Option<&Index>,
-    key: &[&Condition],
-    rest: &[&Condition],
+    (key, rest): (Vec<&Condition>, Vec<&Condition>),
 ) -> Vec<String> {
     let label = if name == table.name { name.to_string() } else { format!("{} {name}", table.name) };
     let mut lines = vec![match index {
         Some(index) => format!("Index Scan using {} on {label}", index.name),
         None => format!("Seq Scan on {label}"),
     }];
-    lines.extend(line("Index Cond", key));
-    lines.extend(line("Filter", rest));
+    lines.extend(line("Index Cond", &key));
+    lines.extend(line("Filter", &rest));
     lines
 }
 
@@ -470,11 +502,11 @@ fn list<T: Display>(all: &[T]) -> String {
     all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// Whether the index already sees to this condition
-fn is_in_key(condition: &Condition, index: &Index, first: usize, before: usize) -> bool {
+/// Whether a lookup in the index sees to this condition, for a table whose columns begin at `first`
+fn is_in_key(condition: &Condition, index: &Index, first: usize) -> bool {
     matches!(&condition.exp, Exp::Call(Op::Compare(Binary::Equal), args) if match &args[..] {
         [Exp::Column(at), value] | [value, Exp::Column(at)] => {
-            *at >= first && index.columns.contains(&(at - first)) && is_before(value, before)
+            *at >= first && index.columns.contains(&(at - first)) && is_before(value, first)
         }
         _ => false,
     })
@@ -485,7 +517,8 @@ fn too_many() -> Error {
 }
 
 impl Work<'_> {
-    /// The rows of one table that meet conditions about it alone, through an index if one fits.
+    /// The rows of one table that meet conditions about it alone. The engine looks at the conditions that it has
+    /// words for, and uses an index if one helps.
     pub fn fetch(
         &mut self,
         table: &Table,
@@ -494,25 +527,24 @@ impl Work<'_> {
         first: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let xid = self.transaction.xid;
-        let index = index_for(table, conditions, first).filter(|(_, key)| key.iter().all(Exp::is_fixed));
-        let rows = match &index {
-            Some((index, key)) => {
-                let key = key.iter().map(|exp| exp.eval(&[])).collect::<Result<Vec<_>, _>>()?;
-                self.turn.db().index_scan(xid, table.number, index.number, &key)
+        let (mut known, mut others) = (Vec::new(), Vec::new());
+        for exp in conditions.iter().map(|condition| shifted(&condition.exp, first)) {
+            match pred(&exp) {
+                Some(pred) => known.push(pred),
+                None => others.push(exp),
             }
+        }
+        let known = all_preds(known, true);
+        let rows = match &known {
+            Some(pred) => plan::matching(self.turn.db(), xid, table.number, pred),
             None => self.turn.db().scan(xid, table.number),
         };
-        self.step(|| {
-            let is_key = |it: &&&Condition| index.as_ref().is_some_and(|(at, _)| is_in_key(it, at, first, 0));
-            let (key, rest): (Vec<_>, Vec<_>) = conditions.iter().partition(is_key);
-            scan_lines(table, name, index.as_ref().map(|(index, _)| *index), &key, &rest)
-        });
-        let mut kept = rows.unwrap_or_default();
-        if !conditions.is_empty() {
-            let alone: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
-            kept = kept_rows(kept, &alone)?;
+        if self.plan.is_some() {
+            let number = known.and_then(|pred| plan::uses_index(self.turn.db(), table.number, &pred));
+            let index = table.indexes.iter().find(|index| Some(index.number) == number);
+            self.step(|| scan_lines(table, name, index, in_bounds(index, conditions, first)));
         }
-        Ok(kept)
+        kept_rows(rows.unwrap_or_default(), &others)
     }
 
     /// The rows of a query, before anything is grouped
@@ -609,8 +641,8 @@ impl Work<'_> {
             && !key.iter().all(Exp::is_fixed)
         {
             self.step(|| {
-                let (key, rest): (Vec<_>, Vec<_>) = tests.iter().partition(|it| is_in_key(it, index, first, first));
-                scan_lines(table, &query.sources[at].name, Some(index), &key, &rest)
+                let parts = tests.iter().partition(|it| is_in_key(it, index, first));
+                scan_lines(table, &query.sources[at].name, Some(index), parts)
             });
             return Ok(Way::Lookup(table, index, key));
         }
@@ -872,26 +904,27 @@ impl Work<'_> {
         let (xid, number, down) = (self.transaction.xid, table.number, *descending);
         let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
         if self.plan.is_some() {
-            let index = plan::uses_index(self.turn.db(), number, &pred);
             let is_early = plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
-            self.plan_step(query, table, index, is_early, column);
+            let used = plan::uses_index(self.turn.db(), number, &pred);
+            let has_order = |index: &Index| {
+                let (last, before) = index.columns.split_last()?;
+                Some(*last == column && before.iter().all(|at| limit(&pred, *at) == Some(true)))
+            };
+            let is_it = |it: &&Index| if is_early { has_order(it) == Some(true) } else { Some(it.number) == used };
+            let index = table.indexes.iter().find(is_it);
+            let conditions: Vec<&Condition> = query.conditions.iter().collect();
+            self.step(|| {
+                let mut lines = scan_lines(table, &query.sources[0].name, index, in_bounds(index, &conditions, 0));
+                if is_early && down {
+                    lines[0] = lines[0].replacen("Scan", "Scan Backward", 1);
+                }
+                lines
+            });
+            if !is_early {
+                self.sort_step(query);
+            }
         }
         Some(rows)
-    }
-
-    /// What EXPLAIN shows for `by_plan`
-    fn plan_step(&mut self, query: &Query, table: &Table, index: Option<usize>, is_early: bool, column: usize) {
-        let index = if is_early {
-            table.indexes.iter().find(|index| index.columns == [column])
-        } else {
-            index.and_then(|number| table.indexes.iter().find(|index| index.number == number))
-        };
-        let is_key = |it: &&Condition| !is_early && index.is_some_and(|index| is_in_key(it, index, 0, 0));
-        let (key, rest): (Vec<_>, Vec<_>) = query.conditions.iter().partition(is_key);
-        self.step(|| scan_lines(table, &query.sources[0].name, index, &key, &rest));
-        if !is_early {
-            self.sort_step(query);
-        }
     }
 
     fn sort_step(&mut self, query: &Query) {

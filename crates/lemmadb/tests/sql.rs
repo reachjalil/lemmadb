@@ -533,6 +533,51 @@ fn explain_tells_which_index_is_used() {
     assert_eq!(rows(&mut me, "SELECT count(*) FROM person"), "4");
 }
 
+/// The engine decides whether a range is worth an index, so this needs enough rows.
+#[test]
+fn a_range_is_read_through_an_index() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int, at int)");
+    run(&mut me, "CREATE INDEX by_at ON event (tenant, at)");
+    run(&mut me, "INSERT INTO event SELECT n, n % 10, n * 7 % 5003 FROM generate_series(1, 5000) AS n");
+    for (sql, plan, found) in [
+        (
+            "SELECT id FROM event WHERE id > 4998",
+            "Index Scan using event_pkey on event\n  Index Cond: (id > 4998)",
+            "4999\n5000",
+        ),
+        (
+            "SELECT id, at FROM event WHERE at <= 60 AND tenant = 3 AND id % 2 = 1",
+            "Index Scan using by_at on event\n  Index Cond: ((tenant = 3) AND (at <= 60))\n  Filter: (id % 2 = 1)",
+            "3|21\n723|58\n1433|25\n2863|29\n4293|33",
+        ),
+        (
+            "SELECT id FROM event WHERE id > 10 AND tenant IS NULL",
+            "Index Scan using by_at on event\n  Index Cond: (tenant IS NULL)\n  Filter: (id > 10)",
+            "",
+        ),
+        (
+            "SELECT count(*) FROM event WHERE id < 4000",
+            "Aggregate\n  ->  Seq Scan on event\n        Filter: (id < 4000)",
+            "3999",
+        ),
+        (
+            "SELECT at FROM event WHERE tenant = 3 ORDER BY at DESC LIMIT 2",
+            "Limit\n  ->  Index Scan Backward using by_at on event\n        Index Cond: (tenant = 3)",
+            "4999\n4995",
+        ),
+        (
+            "UPDATE event SET tenant = 11 WHERE id BETWEEN 5 AND 6 RETURNING id",
+            "Update on event\n  ->  Index Scan using event_pkey on event\n        Index Cond: (id BETWEEN 5 AND 6)",
+            "5\n6",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
+        assert_eq!(rows(&mut me, sql), found, "{sql}");
+    }
+}
+
 // ---- One transaction
 
 #[test]
