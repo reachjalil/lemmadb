@@ -17,9 +17,9 @@ const theorems = [
   ['A REPEATABLE READ transaction reads one state that never changes.', 'However many others commit, delete or clean up meanwhile.'],
   ['Every row that a transaction reads is its own or a committed one.', 'And no scan shows two versions of one row.'],
   ['An index finds exactly the rows that a full scan finds.', 'In every database that calls can reach.'],
-  ['The answer to a query doesn’t depend on its plan.', 'An index or an early stop changes the time and nothing else.'],
+  ['The answer to a query on one table doesn’t depend on its plan.', 'An index or an early stop changes the time and nothing else.'],
   ['The bytes of an index key sort as the rows do.', 'For any mix of ascending and descending columns.'],
-  ['A deadlock is reported exactly when there is one.', 'A cycle among the waiting transactions, no more and no less.'],
+  ['A deadlock is reported exactly when waits form a circle.', 'Among the waits that the engine has written down, no more and no less.'],
 ];
 ---
 <Page

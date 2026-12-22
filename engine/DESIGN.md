@@ -115,5 +115,6 @@ an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
    stays open, and plants the bugs again. Only this could make a claim proved-code, and there is no
    such result yet.
 
-`proofs/record.py` runs the first three and keeps the results. Run it again after a change to the
-engine: `proofs/table.py --check` fails while a result is about other sources.
+`./check engine`, `./check bugs`, `./check proofs` and `./check postgres` run the first three for a
+quick answer. `proofs/record.py` runs them in full and keeps the results. Run it again after a change
+to the engine: `proofs/table.py --check` fails while a result is about other sources.

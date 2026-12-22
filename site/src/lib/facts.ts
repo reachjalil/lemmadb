@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
 import names from '../data/parts.json';
+import { old } from './results.ts';
 
 const root = join(process.cwd(), '..');
 
@@ -49,10 +50,11 @@ export function quoted(file: string, line: string): string {
   return line;
 }
 
-/** The Rattle compiler's verdict on the code, from proofs/results/rattle.json. Until that file is there, nothing is proved code.
+/** The Rattle compiler's verdict on the code, from proofs/results/rattle.json. Until that file is there, nothing is proved code,
+ *  and neither is anything once the engine has changed since.
  *  It holds { "commit", "rattle", "date", "log", "crates": { "lemma_row": { "accepted": true, "open_goals": 0 }, … } }. */
 const verdict = join(root, 'proofs/results/rattle.json');
-const crates: Record<string, { accepted: boolean; open_goals: number }> = existsSync(verdict)
+const crates: Record<string, { accepted: boolean; open_goals: number }> = existsSync(verdict) && !old.has('rattle')
   ? JSON.parse(readFileSync(verdict, 'utf8')).crates
   : {};
 for (const name of Object.keys(crates)) {
