@@ -19,7 +19,7 @@ const lines: [name: string, says: (n: Record<string, string>) => string][] = [
   ['tests', (n) => `${n.tests} tests of the Rust around the engine passed`],
   ['crashes', (n) => `${n.tests} tests passed in which the program is killed, its log is cut, or its disk is full or slow`],
   ['sql-scripts', (n) => `${n.scripts} scripts of SQL showed the same in psql as with PostgreSQL`],
-  ['sql-random', (n) => `${n.answers} answers to random SQL were those of PostgreSQL, through ${n.crashes} crashes`],
+  ['sql-random', (n) => `${n.answers} answers to random SQL were those of PostgreSQL, with LemmaDB killed ${n.crashes} times in between`],
   ['protocol', (n) => `${n.tests} tests of the protocol passed with PostgreSQL in LemmaDB’s place`],
 ];
 const found = lines.flatMap(([name, says]) => {
