@@ -96,9 +96,10 @@ const settings = Object.entries(it.settings).flatMap(([system, of]) =>
 const script = 'benchmarks/run.py';
 const title = 'Speed and size, beside PostgreSQL and SQLite';
 const failures = it.speed.filter((one) => one.failures > 0);
-// How far the slowest and the fastest round of the same work lie apart, as a share of the middle one
-const apart = it.speed.map((one) => (Math.max(...one.per_second_by_round) - Math.min(...one.per_second_by_round)) / one.per_second);
-const percent = (share: number) => `${digits(share * 100)} percent`;
+// How many times as much the fastest round did as the slowest one of the same work, from the least to the most
+const apart = it.speed.map((one) => ({ one, low: Math.min(...one.per_second_by_round), high: Math.max(...one.per_second_by_round) }))
+  .sort((a, b) => a.high / a.low - b.high / b.low);
+const furthest = apart[apart.length - 1];
 
 // ---- Where LemmaDB loses, in anything that the figures show. A reason stands only beside what it can explain,
 // and the rest is listed without one.
@@ -122,7 +123,7 @@ const longer = pairs.filter(({ mine, other }) => mine.median_us > near * other.m
   .filter((one) => !slower.includes(one));
 const inTurn = longer.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'SQLite');
 const took = ({ mine, other }: Pair) =>
-  `the median ${times(mine.median_us / other.median_us)} and p99 ${times(mine.p99_us / other.p99_us)} as long as ${other.database}`;
+  `the median ${times(mine.median_us / other.median_us)} and p99 ${times(mine.p99_us / other.p99_us)} as long as ${other.database}’s`;
 const unexplained = [
   ...slower.filter((one) => ![manyReads, oneCommits, manyCommits].some((of) => of.includes(one))).map((one) => `${which(one)} (${times(one.ratio)} the speed of ${one.other.database})`),
   ...longer.filter((one) => !inTurn.includes(one)).map((one) => `${which(one)} (${took(one)})`),
@@ -319,9 +320,11 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       </p>
       {it.arguments.rounds > 1 && (
         <p>
-          Each speed is that of the middle round, so that a single slow one doesn’t change it. The slowest and the fastest round
-          of the same work lay {percent(median(apart))} apart in the middle case and {percent(Math.max(...apart))} at most, so a
-          small difference between two databases says little.
+          Each speed is that of the middle round, so that a single slow one doesn’t change it. The fastest round of the same work
+          did {times(median(apart.map(({ low, high }) => high / low)))} as much as the slowest in the middle case. The furthest apart
+          were {furthest.one.database}’s, for {work[furthest.one.work][0].toLowerCase()} with {clients(furthest.one.clients)}{' '}
+          {furthest.one.through === 'server' ? 'through a server' : 'inside one program'}: {rate(furthest.low)} and {rate(furthest.high)}{' '}
+          in a second. So a small difference between two databases says little.
         </p>
       )}
       <ul>
