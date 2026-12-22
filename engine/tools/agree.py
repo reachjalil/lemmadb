@@ -210,7 +210,7 @@ PARTS_HEAD = """-- Written by engine/tools/agree.py from calls that the code mad
 from Rattle.lemma_exec.specs use
     ahead, count_of, fits_i64, joined, largest, smallest, sort, sum_of, total_of, truth, where_true
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
-from Rattle.lemma_index.specs use Pair, cut, has, put, range
+from Rattle.lemma_index.specs use Pair, cut, ends, has, put, range, within
 from Rattle.lemma_key.specs use encode_key
 from Rattle.lemma_lock.specs use blocker, conflicts, deadlock, released, tried
 from Rattle.lemma_lock.types use Held
@@ -242,8 +242,11 @@ index_insert it pairs = (not (has it pairs), put it pairs)
 abbrev index_remove : Pair → List Pair → Bool × List Pair
 index_remove it pairs = (has it pairs, cut it pairs)
 
-abbrev index_first : ℕ → List Pair → List Pair
-index_first limit pairs = take limit pairs
+abbrev index_first : List ℕ → List ℕ → ℕ → List Pair → List Pair
+index_first low high limit pairs = take limit (within low (some high) pairs)
+
+abbrev index_last : List ℕ → List ℕ → ℕ → List Pair → List Pair
+index_last low high limit pairs = ends limit (within low (some high) pairs)
 
 abbrev index_range : List ℕ → Option (List ℕ) → ℕ → List Pair → List ℕ
 index_range = range

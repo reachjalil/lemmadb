@@ -130,10 +130,11 @@ fn index(r: &mut Random) {
         let (key, id) = r.pair();
         index.insert(key, id);
     }
-    let (before, mut there) = (format!("{index:?}"), index.first(1000));
+    // No key is as long as this end.
+    let (before, mut there) = (format!("{index:?}"), index.first_in(&[], &[255; 9], 1000));
     let (key, id) = if there.is_empty() || r.below(2) == 0 { r.pair() } else { there.swap_remove(r.below(there.len() as u64) as usize) };
     let limit = r.below(20) as usize;
-    match r.below(4) {
+    match r.below(5) {
         0 => {
             let is_new = index.insert(key.clone(), id);
             println!("index_insert $1 $2\t{:?}\t{before}\t{:?}", (key, id), (is_new, index));
@@ -142,7 +143,14 @@ fn index(r: &mut Random) {
             let was_there = index.remove(&key, id);
             println!("index_remove $1 $2\t{:?}\t{before}\t{:?}", (key, id), (was_there, index));
         }
-        2 => println!("index_first $1 $2\t{limit}\t{before}\t{:?}", index.first(limit)),
+        2 => {
+            let high = r.pair().0;
+            println!("index_first $1 $2 $3 $4\t{key:?}\t{high:?}\t{limit}\t{before}\t{:?}", index.first_in(&key, &high, limit));
+        }
+        3 => {
+            let high = r.pair().0;
+            println!("index_last $1 $2 $3 $4\t{key:?}\t{high:?}\t{limit}\t{before}\t{:?}", index.last_in(&key, &high, limit));
+        }
         _ => {
             let high = (r.below(3) > 0).then(|| r.pair().0);
             println!("index_range $1 $2 $3 $4\t{key:?}\t{high:?}\t{limit}\t{before}\t{:?}", index.range(&key, high.as_deref(), limit));
