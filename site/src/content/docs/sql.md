@@ -296,6 +296,8 @@ These run, and do something else than in PostgreSQL:
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | `lower`, `upper`, `ILIKE` | They know the letters of all languages | They know the letters from A to Z |
 | `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
+| `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
+| A comma in `FROM`, and a `JOIN` after it | What stands before the comma is joined last, so the `ON` can't name it | The comma is a `CROSS JOIN`, so the `ON` can name it |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`. Anything else is an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN` | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `DROP TABLE` while another transaction reads the table | Waits for it | Doesn't wait. Under `REPEATABLE READ` the other one goes on with the old rows, and under `READ COMMITTED` it gets an error if it reads the table again |
