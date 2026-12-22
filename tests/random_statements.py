@@ -49,6 +49,7 @@ class Table:
         self.name = name
         self.columns = []  # Pairs of a name and a type
         self.keys = []  # Lists of the columns that are unique together
+        self.indexes = []  # The same for the other indexes
         self.counted = set()  # Columns that the database numbers
         # Whether PostgreSQL still has the rows in the order in which they were inserted.
         self.in_order = True
@@ -236,8 +237,7 @@ class Writer:
         key = self.rng.sample(names, self.rng.randint(1, min(2, len(names))))
         unique = self.some(0.25)
         # If this fails the key isn't there. Then the statements are only more careful than they need to be.
-        if unique:
-            table.keys.append(key)
+        (table.keys if unique else table.indexes).append(key)
         return Step(f"CREATE {'UNIQUE ' if unique else ''}INDEX ON {table.name} ({', '.join(key)})", loose=True)
 
     # ---- Statements
@@ -293,17 +293,37 @@ class Writer:
         return Step(f"INSERT INTO {table.name} ({', '.join(name for name, _ in columns)}) SELECT {items}"
                     f" FROM {source.name} WHERE {self.condition(1)} ORDER BY {order}")
 
-    def filter(self):
-        if self.some(0.35):
+    def filter(self, table):
+        if self.some(0.3):
             return f" WHERE a = {self.rng.randint(1, 15)}"
+        if self.some(0.3):
+            return self.bounds(self.indexed(table))
         return f" WHERE {self.condition()}" if self.some(0.8) else ""
+
+    def indexed(self, table):
+        """The columns of an index, or any others."""
+        indexes = table.keys + table.indexes
+        if not indexes or self.some(0.2):
+            return self.rng.sample(table.columns, min(2, len(table.columns)))
+        kinds = dict(table.columns)
+        return [(name, kinds[name]) for name in self.rng.choice(indexes)]
+
+    def bounds(self, columns):
+        """What an index over these columns can look up: a value for each of the first, and then a range."""
+        rng = self.rng
+        fixed = rng.randint(0, len(columns))
+        parts = [f"{name} = {self.literal(kind, 0.03, settled=True)}" for name, kind in columns[:fixed]]
+        for name, kind in columns[fixed:fixed + 1]:
+            signs = rng.sample(["<", "<=", ">", ">="], rng.randint(0, 2))
+            parts += [f"{name} {sign} {self.literal(kind, 0.03, settled=True)}" for sign in signs]
+        return f" WHERE {' AND '.join(parts)}" if parts else ""
 
     def update(self):
         rng = self.rng
         table = rng.choice(self.tables)
         self.scope = table.columns
         name, kind = rng.choice(table.columns)
-        where = self.filter()
+        where = self.filter(table)
         unique = any(name in key for key in table.keys)
         if unique and not table.in_order and " WHERE a = " not in where:
             value = self.literal(kind, settled=True)  # The same for every row, so the order of the rows doesn't matter
@@ -318,7 +338,7 @@ class Writer:
     def delete(self):
         table = self.rng.choice(self.tables)
         self.scope = table.columns
-        step = Step(f"DELETE FROM {table.name}{self.filter()}{self.returning()}", loose=not table.in_order)
+        step = Step(f"DELETE FROM {table.name}{self.filter(table)}{self.returning()}", loose=not table.in_order)
         table.in_order = False
         return step
 
@@ -334,7 +354,7 @@ class Writer:
         table = rng.choice(self.tables)
         self.scope = table.columns
         items = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 2)) for _ in range(rng.randint(1, 3))]
-        where, order, keys, limit = self.filter(), "", (), ""
+        where, order, keys, limit = self.filter(table), "", (), ""
         special = rng.choice(["", "limit", "limit", "item", "item", "where"])
         if special == "item":
             items.append(self.risky())
@@ -347,6 +367,20 @@ class Writer:
         distinct = "DISTINCT " if self.some(0.15) else ""
         return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
                     loose=not table.in_order)
+
+    def select_range(self):
+        """Columns as they are, between bounds and in an order that an index can give."""
+        rng = self.rng
+        table = rng.choice(self.tables)
+        columns, down = self.indexed(table), self.some(0.5)
+        words = []
+        for name, _ in columns:
+            words.append(name + (" DESC" if down != self.some(0.1) else ""))
+            words[-1] += rng.choice(["", "", "", "", " NULLS FIRST", " NULLS LAST"])
+        limit = f" LIMIT {rng.randint(0, 5)}" if self.some(0.7) else ""
+        limit += f" OFFSET {rng.randint(0, 3)}" if self.some(0.2) else ""
+        return Step(f"SELECT {', '.join(name for name, _ in columns)} FROM {table.name}{self.bounds(columns)}"
+                    f" ORDER BY {', '.join(words)}{limit}", keys=tuple(range(len(columns))))
 
     def everything(self, table):
         return Step(f"SELECT * FROM {table.name}")
@@ -375,7 +409,7 @@ class Writer:
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
-        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter()}{by}{having}{order}{limit}", keys=keys)
+        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}{by}{having}{order}{limit}", keys=keys)
 
     def select_join(self):
         rng = self.rng
@@ -403,15 +437,26 @@ class Writer:
         pairs = [(left, right) for left, a in before for right, b in here if a == b or (a in WHOLE and b in WHOLE)]
         if not pairs or self.some(0.1):
             return self.condition(1)
+        if self.some(0.15):
+            return self.equation(before, here)
         left, right = self.rng.choice(pairs)
         more = f" AND {self.comparison(0)}" if self.some(0.3) else ""
         return f"{left} {'=' if self.some(0.8) else self.rng.choice(COMPARED)} {right}{more}"
+
+    def equation(self, before, here):
+        """An expression over the tables before that has to be equal to one over this table."""
+        both, sides = self.scope, []
+        kind = self.rng.choice(here)[1]
+        for self.scope in (before, here):
+            sides.append(self.safe(kind, 1))
+        self.scope = both
+        return " = ".join(sides)
 
     # ---- A script
 
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
-        ways += [self.select_groups] * 3 + [self.select_join] * 3
+        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3
         extended = self.some(0.35)
         self.params = [] if extended else None
         step = self.rng.choice(ways)()
