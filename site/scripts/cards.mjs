@@ -31,12 +31,24 @@ async function home() {
     return `<i class="${state}">${byte.toString(16).padStart(2, '0')}</i>`;
   });
   return `
-    <h1>A database core small enough to read,<br>with a design checked by machine</h1>
+    <h1>A database engine written in Rattle,<br>with its design checked by machine</h1>
     <div class="bytes">${cells.join('')}</div>
     <footer><span>A log stopped at byte ${at}. The commits that are whole come back.</span><span>lemmadb.com</span></footer>`;
 }
 
-const cards = { home };
+/** Every claim as a box, by what stands behind it. The empty row belongs to it. */
+async function proofs() {
+  process.chdir(site);
+  const { claims, labels } = await import('../src/lib/results.ts');
+  const rows = Object.entries(labels).map(([label, [name, box]]) =>
+    `<dt>${name}</dt><dd>${`<i class="${box}"></i>`.repeat(claims.filter((it) => it.label === label).length)}</dd>`);
+  return `
+    <h1>What is proved,<br>and what is only tested</h1>
+    <dl>${rows.join('')}</dl>
+    <footer><span>One box for each claim that LemmaDB makes about itself.</span><span>lemmadb.com</span></footer>`;
+}
+
+const cards = { home, proofs };
 
 const page = (body) => `<!doctype html>
 <meta charset="utf-8">
@@ -46,10 +58,10 @@ const page = (body) => `<!doctype html>
   html { font-size: 18px; }
   body { width: ${wide}px; height: ${high}px; padding: 50px 62px 46px; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
   header, footer { display: flex; justify-content: space-between; align-items: baseline; }
-  header { font-size: 37px; font-weight: 600; letter-spacing: -0.01em; }
+  header { font-size: 37px; font-weight: 500; letter-spacing: -0.01em; }
   header small, footer { font-size: 25px; line-height: 1.3; font-weight: 400; letter-spacing: 0; color: var(--soft); }
-  footer span:last-child { color: var(--ink); font-weight: 600; }
-  h1 { font-size: 64px; line-height: 1.08; }
+  footer span:last-child { color: var(--ink); font-weight: 500; }
+  h1 { font-size: 65px; line-height: 1.12; }
   /* 344 bytes are 8 rows of 43. */
   .bytes { display: grid; grid-template-columns: repeat(43, 25px); font: 15px/29px var(--mono); }
   .bytes i { font-style: normal; text-align: center; }
@@ -57,6 +69,8 @@ const page = (body) => `<!doctype html>
   .kept.c1 { background: color-mix(in oklab, var(--proof-wash), var(--proof) 14%); }
   .torn { background: var(--lost-wash); color: var(--lost); }
   .never { color: var(--soft); opacity: 0.42; }
+  dl { display: grid; grid-template-columns: 230px 1fr; font-size: 25px; line-height: 1.5; }
+  dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 21px; }
 </style>
 <header><span>LemmaDB <span class="box"></span></span><small>Research preview</small></header>
 ${body}`;

@@ -19,11 +19,12 @@ const nav = [
   ['Notes', '/notes'],
 ];
 const full = bare ? title : `${title} · LemmaDB`;
-// What other sites show beside a link to a page. scripts/cards.mjs makes the pictures.
-const cards = {
-  home: 'A database core small enough to read, with a design checked by machine. Under it are the bytes of a log that stopped at byte 190: two commits are whole, and the third is torn.',
+// What other sites show beside a link to a page, by the first word of its path. scripts/cards.mjs makes the pictures.
+const cards: Record<string, string> = {
+  home: 'A database engine written in Rattle, with its design checked by machine. Under it are the bytes of a log that stopped at byte 190: two commits are whole, and the third is torn.',
+  proofs: 'What is proved, and what is only tested. One box for each claim, in five rows: proved code, proved design, tested, trusted, not supported yet.',
 };
-const card: keyof typeof cards = 'home';
+const card = Object.hasOwn(cards, path.split('/')[1]) ? path.split('/')[1] : 'home';
 const picture = new URL(`/cards/${card}.png`, Astro.site).href;
 // What a page is, in the words of schema.org, for search engines
 const things = path === '/' ? [
