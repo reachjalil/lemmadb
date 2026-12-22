@@ -1,6 +1,6 @@
 # LemmaDB □
 
-**A very small PostgreSQL-compatible database, with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
+**A very small, open-source, PostgreSQL-compatible database, with its core written in [Rattle](https://github.com/anthropics/rattle) and its design checked by machine.
 It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-compatible-as-far-as-it-goes).**
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.

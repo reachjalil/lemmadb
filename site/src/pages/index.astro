@@ -4,6 +4,7 @@ import Parts from '../components/Parts.astro';
 import Prompts from '../components/Prompts.astro';
 import Page from '../layouts/Page.astro';
 import checked from '../../../proofs/results/theorems.json';
+import { contributing, isOpen, repository } from '../lib/repository';
 import { all, code, count, quoted, rattle, wasmSent } from '../lib/facts';
 
 const lines = count(all.rattle);
@@ -23,13 +24,13 @@ const theorems = [
 ---
 <Page
   bare
-  title="LemmaDB: a PostgreSQL-compatible database in Rattle"
+  title="LemmaDB: a PostgreSQL-compatible database with a machine-checked design"
   description="A small PostgreSQL-compatible database for psql and everyday SQL. Its core is written in Rattle, Anthropic’s new language for programs that carry proofs, and its design is checked by machine. Research preview."
 >
   <div class="wrap">
     <section class="hero">
       <div class="stack open">
-        <h1>A PostgreSQL-compatible database, with its core in Rattle and its design checked by machine</h1>
+        <h1>A PostgreSQL-compatible database with a machine-checked design</h1>
         <p class="lead">
           <a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic’s new Rust-like language in which a
           program carries a proof of what it does. LemmaDB puts it to work on the core of a small
@@ -42,8 +43,7 @@ const theorems = [
           <div><dt>seconds to check them all</dt><dd>{checked.seconds}</dd></div>
         </dl>
         <p class="status">
-          <b>Research preview.</b> Theorems about the design are proved. {code.short} Version 0.1 is being built, and the
-          source opens with it.
+          <b>Research preview.</b> Theorems about the design are proved. {code.short} {isOpen ? 'It is open source.' : 'It becomes open source with version 0.1.'}
         </p>
         <p class="actions">
           <a class="button" href="/play">Try it in your browser</a>
@@ -226,7 +226,7 @@ const theorems = [
             It builds the engine from its Rattle source, commits a transfer, crashes in the middle of another, and shows
             what is left. It runs on Linux and on a Mac, with Rust or with nothing but Docker.
           </p>
-          <p class="soft">The repository opens with version 0.1. Until then, Figure 1 runs the same engine.</p>
+          {!isOpen && <p class="soft">The repository opens with version 0.1. Until then, Figure 1 runs the same engine.</p>}
         </div>
         <pre tabindex="0" aria-label="The end of what the demo prints"><code>Start to move 50 more, and crash halfway:
   begin rr                 begin 3
@@ -236,6 +236,20 @@ const theorems = [
 What the log gives back:
   begin rr                 begin 2
   scan 2 0                 rows 1,i1,i50 2,i2,i50</code></pre>
+      </div>
+    </section>
+
+    <section class="section" id="open">
+      <h2>{isOpen ? 'Open source, and open to you' : 'Open source with version 0.1'}</h2>
+      <div class="prose">
+        <p>
+          The engine, its proofs, the tests and this site {isOpen ? 'are' : 'will be'} on GitHub under the Apache License 2.0.
+          You can help without knowing how to write a proof: make it lose a committed row, plant a bug that our tests
+          miss, or add a piece of PostgreSQL’s SQL that you need.
+        </p>
+        {isOpen
+          ? <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>How to contribute</a></p>
+          : <p>Want to help before then? Write to <a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a>.</p>}
       </div>
     </section>
   </div>

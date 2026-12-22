@@ -2,7 +2,10 @@
 import { existsSync } from 'node:fs';
 import '../styles/site.css';
 import text from '../fonts/lemma-text.woff2?url';
+import GitHub from '../components/GitHub.astro';
+import Invite from '../components/Invite.astro';
 import { latest } from '../lib/benchmarks';
+import { isOpen, repository } from '../lib/repository';
 
 interface Props {
   title: string;
@@ -39,7 +42,7 @@ const picture = new URL(`/cards/${card}.png`, Astro.site).href;
 const home = new URL('/', Astro.site).href;
 const license = 'https://www.apache.org/licenses/LICENSE-2.0';
 const software = {
-  '@type': 'SoftwareSourceCode', name: 'LemmaDB', url: home, codeRepository: 'https://github.com/reachjalil/lemmadb',
+  '@type': 'SoftwareSourceCode', name: 'LemmaDB', url: home, ...(isOpen && { codeRepository: repository }),
   programmingLanguage: ['Rattle', 'Rust'], license, creativeWorkStatus: 'Research preview',
 };
 const article = first === 'paper' ? 'ScholarlyArticle' : second && { docs: 'TechArticle', notes: 'Article' }[first];
@@ -87,6 +90,7 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
         <a class="brand" href="/">LemmaDB <span class="box" aria-hidden="true"></span></a>
         <nav aria-label="Main">
           {nav.map(([name, to]) => <a href={to} aria-current={to === path ? 'page' : undefined}>{name}</a>)}
+          <GitHub />
         </nav>
       </div>
     </header>
@@ -94,14 +98,16 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <footer class="foot">
       <div class="wrap">
         <p>
-          LemmaDB is a research preview under the Apache License 2.0. It isn’t affiliated with the PostgreSQL project or
+          {isOpen ? 'LemmaDB is open source under the Apache License 2.0, and a research preview.' : 'LemmaDB is a research preview. It will be open source under the Apache License 2.0.'} It isn’t affiliated with the PostgreSQL project or
           with Anthropic.
         </p>
         <ul>
+          {isOpen && <li><a href={repository}>GitHub</a></li>}
           <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
           <li><a href="/llms.txt">llms.txt</a></li>
         </ul>
       </div>
     </footer>
+    <Invite />
   </body>
 </html>
