@@ -4,15 +4,17 @@
 usage: table.py             writes both
        table.py --check     writes nothing, and fails if something doesn't fit
 
-It doesn't fit if a named theorem isn't in its file, if a named result or test isn't there, if a
-result didn't pass or is about other sources than those here, or if one of the two files is out of
-date. So no number and no statement in them is typed by hand, or grows old without a word.
+It doesn't fit if a named theorem isn't in its file or stands only in a comment, if a named result or
+test isn't there, if a result didn't pass or is about other sources than those here, or if one of the
+two files is out of date. So no number and no statement in them is typed by hand, or grows old without
+a word.
 
 A claim is proved-code only if it names its "crates", and the Rattle compiler accepted each of them.
 """
 import json
 import re
 import sys
+from functools import cache
 from pathlib import Path
 
 from record import CHECKS, FINE, RESULTS, ROOT, digest, recorded_command
@@ -34,16 +36,47 @@ LABELS = {
 
 # ---- Statements, as they stand in the source
 
+# The checker's own rule for comments. Inside {- … -} only these two marks count, and they nest.
+INSIDE = re.compile(r"\{-|-\}|[^{-]+|.", re.S)
+OUTSIDE = re.compile(r'''\{-|(?<![^ \n(){}⦃⦄.;,@"»])--[^\n]*|"(?:\\.|[^"\\\n])*"|[^{"-]+|.''', re.S)
+
+
+def without_comments(text):
+    """The text with blanks in place of its comments, so that all the rest keeps its line and column."""
+    kept, depth, at = [], 0, 0
+    while at < len(text):
+        piece = (INSIDE if depth else OUTSIDE).match(text, at)[0]
+        step = {"{-": 1, "-}": -1}.get(piece, 0)
+        is_comment = depth or step or piece.startswith("--")
+        kept.append(re.sub(r"[^\n]", " ", piece) if is_comment else piece)
+        depth, at = depth + step, at + len(piece)
+    return "".join(kept)
+
+
+@cache
+def source(file):
+    """The lines of a file, and the same lines without comments."""
+    text = (ROOT / file).read_text()
+    return text.split("\n"), without_comments(text).split("\n")
+
+
 def indent(line):
     return len(line) - len(line.lstrip(" "))
 
 
+def places(lines, name):
+    """The lines on which something of this name begins that has a type"""
+    begins = re.compile(rf" *(?:pub )?{re.escape(name)}(?= :|$)")
+    return [at for at, line in enumerate(lines[:-1])
+            if begins.match(line.rstrip()) and (" :" in line or lines[at + 1].lstrip().startswith(":"))]
+
+
 def statement(file, name):
     """A theorem's own text, its place, the comment above it, and the parameters that it stands under."""
-    lines = (ROOT / file).read_text().splitlines()
-    begins = re.compile(rf" *(?:pub )?{re.escape(name)}(?= :|$)")
-    starts = [at for at, line in enumerate(lines[:-1])
-              if begins.match(line) and (" :" in line or lines[at + 1].lstrip().startswith(":"))]
+    lines, code = source(file)
+    starts = places(code, name)
+    if not starts and places(lines, name):
+        raise SystemExit(f"{file} has {name} only in a comment, which the proof checker doesn't read")
     if len(starts) != 1:
         raise SystemExit(f"{file} has {len(starts)} theorems named {name}")
     start = starts[0]
@@ -56,9 +89,9 @@ def statement(file, name):
     # A theorem in a block has the parameters of every block around it.
     under = []
     for at in range(start - 1, -1, -1):
-        if depth and lines[at].strip() and indent(lines[at]) < depth:
-            depth = indent(lines[at])
-            last = next(it for it in range(at, start) if lines[it].endswith("where"))
+        if depth and code[at].strip() and indent(code[at]) < depth:
+            depth = indent(code[at])
+            last = next(it for it in range(at, start) if code[it].rstrip().endswith("where"))
             under.insert(0, "\n".join(lines[at:last + 1]))
     return {"name": name, "file": file, "line": start + 1, "statement": "\n".join(lines[start:end]),
             "comment": " ".join(it.strip().removeprefix("-- ") for it in lines[top:start]), "under": under}
