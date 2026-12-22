@@ -235,9 +235,10 @@ impl Turn<'_> {
         let store = self.store;
         let end = self.engine().end();
         while self.engine().durable < end {
-            // Whether a commit that waited for a failed flush is stored, nobody can say before the next start.
-            let unknown = |error: Error| error.detail("Whether this transaction was committed is unknown.");
-            self.engine().sound().map_err(unknown)?;
+            if let Err(error) = self.engine().sound() {
+                // Nobody can say before the next start which of the commits that waited are stored.
+                return Err(error.detail("Whether this transaction was committed is unknown."));
+            }
             match self.engine_mut().log.take() {
                 Some(log) => self.flush(log),
                 None => self.sleep(&store.flushed),
