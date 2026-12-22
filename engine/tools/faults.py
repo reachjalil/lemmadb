@@ -31,13 +31,13 @@ def test(engine, crate, seconds):
     except subprocess.TimeoutExpired:
         os.killpg(run.pid, signal.SIGKILL)
         run.communicate()
-        return "caught, since the tests never end"
+        return "caught by a test that never ends"
     if run.returncode == 0:
         return "SURVIVED"
     if "test result: FAILED" in out:
         return "caught"
     # host.sh names the crate once it has compiled. A stack overflow ends the tests without a result.
-    return "caught, since the tests crash" if f"== {crate}\n" in out else "BAD: does not compile: " + err[:300]
+    return "caught by a crash" if f"== {crate}\n" in out else "BAD: does not compile: " + err[:300]
 
 
 def plant(crate, fault, seconds):

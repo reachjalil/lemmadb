@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Run the checks that this project quotes, and keep what each of them said.
+
+usage: record.py [CHECK...] [--out FOLDER]      all checks by default
+       record.py --list
+
+Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, the commit, date,
+machine and versions, what was counted, the seconds and the outcome. A check that can't run here
+writes nothing. table.py then says that there is no result, or that the one there is out of date.
+
+ANTT is the proof checker, RATTLE a checkout of the pinned Rattle repository, and PG_BIN the folder
+of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all of them Python.
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "proofs/results"
+CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core"
+# The checker's own arithmetic. No proof covers it, so nothing else may be added without a word.
+NATIVE = {"nat", "char", "string"}
+SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
+CODE = ["engine/lemma_*/src/*.rt", "engine/tools/strip.py"]
+
+
+class Check(NamedTuple):
+    asks: str  # the question, for the table
+    commands: list  # run at the top of the repository, with {tmp} for a new folder
+    count: Callable  # what they printed, and that folder, to numbers. It raises Wrong
+    reads: list  # the files that the answer depends on
+    uses: tuple  # the programs whose version matters
+
+
+class Wrong(Exception):
+    """The commands succeeded, but didn't say what they have to say."""
+
+
+def find(pattern, text):
+    found = re.findall(pattern, text, re.M)
+    if not found:
+        raise Wrong(f"nothing in the output is like {pattern!r}")
+    return found
+
+
+def number(pattern, text):
+    return int(find(pattern, text)[-1].replace(",", ""))
+
+
+def theorems(_, tmp):
+    """The checker's own report. A result from its cache, an axiom or a hole would count for nothing."""
+    report = json.loads((tmp / "report.json").read_text())
+    modules, trust = report["modules"], report["trust"]
+    # lemmas.sh adds a file for each crate that only names the others.
+    ours = [it for it in modules if it["library"] == "Rattle" and it["name"].count(".") > 1]
+    counts = {
+        "files": len(ours),
+        "declarations": sum(it["counts"]["admitted"] for it in ours),
+        "library files": sum(it["library"] != "Rattle" for it in modules),
+        "library declarations": sum(it["counts"]["admitted"] for it in modules if it["library"] != "Rattle"),
+        "axioms": len(trust["assumed"]) + sum(it["counts"]["axioms"] for it in modules),
+        "holes": sum(it["holes"]["goals"] for it in modules),
+        "taken from a cache": sum(not it["kernel_checked"] or it["came"] != "elaborated" for it in modules),
+        "files left out": report["sums"]["files_that_are_no_modules"],
+    }
+    if report["verdict"] != "accepted" or any(it["verdict"] != "accepted" for it in modules):
+        raise Wrong(f"the checker's verdict is {report['verdict']}")
+    if any(counts[it] for it in ("axioms", "holes", "taken from a cache", "files left out")):
+        raise Wrong(f"something was left open: {counts}")
+    if len(ours) != digest(SPECS)["files"]:
+        raise Wrong(f"{len(ours)} files were checked, and there are {digest(SPECS)['files']}")
+    if set(trust["native_extensions"]) - NATIVE or trust["native_warnings"]:
+        raise Wrong(f"the checker computed with {trust['native_extensions']}, {trust['native_warnings']}")
+    counts["declarations by crate"] = {
+        crate: sum(it["counts"]["admitted"] for it in ours if it["name"].split(".")[1] == crate) for crate in CRATES.split()}
+    return counts
+
+
+def sources(out, _):
+    return {"files": number(r"^(\d+) source files have no word", out)}
+
+
+def generated(out, _):
+    return {"files": number(r"^(\d+) generated files match", out)}
+
+
+def host(out, _):
+    found = find(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored", out)
+    if len(found) != len(CRATES.split()):
+        raise Wrong(f"{len(found)} crates gave a result")
+    passed, slow = (sum(int(it[i]) for it in found) for i in (0, 1))
+    return {"crates": len(found), "tests": passed, "left out as slow": slow}
+
+
+def histories(out, _):
+    count, moves = find(r"^(\d+) histories of up to (\d+) moves keep the index unique", out)[0]
+    return {"histories": int(count), "moves": int(moves)}
+
+
+def faults(out, _):
+    planted, said = find(r"^(\d+) faults planted: (.*)", out)[0]
+    kinds = {kind: int(n) for n, kind in re.findall(r"(\d+) ([^,]+)", said)}
+    crash, endless = "caught by a crash", "caught by a test that never ends"
+    counts = {"planted": int(planted), "caught": sum(kinds.values()), crash: kinds.get(crash, 0), endless: kinds.get(endless, 0)}
+    if set(kinds) - {"caught", crash, endless} or counts["planted"] != counts["caught"]:
+        raise Wrong(f"not every planted bug was caught: {said}")
+    return counts
+
+
+def agree(out, _):
+    kinds = find(r"^ *\d+ (\w+)", out)
+    return {"calls": number(r"^(\d+) calls agree", out), "functions": len(set(kinds))}
+
+
+def postgres(out, _):
+    return {
+        "answers": number(r"^(\d+) answers match", out),
+        "after a crash": number(r"^(\d+) of them came after a crash", out),
+        "through an index after a crash": number(r"after a crash, (\d+) of those", out),
+        "blocked or refused": sum(int(n) for n, _ in find(r"^ *(\d+) \w[\w ]*: (blocked|conflict|duplicate|deadlock)$", out)),
+    }
+
+
+def operators(out, _):
+    queries, rows, differ = find(r": (\d+) queries \(.*\), (\d+) rows, (\d+) differ$", out)[0]
+    if differ != "0":
+        raise Wrong(f"{differ} queries differ")
+    return {"queries": int(queries), "rows": int(rows)}
+
+
+def locks(out, _):
+    return {"pairs of modes": number(r"agrees with host.rs on all (\d+) pairs", out)}
+
+
+CHECKS = {
+    "theorems": Check(
+        "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
+        ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),
+    "sources": Check(
+        "Is every source free of the words that let a proof leave something out?",
+        ["python3 engine/tools/verify.py --prepare-only"], sources,
+        ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel", "engine/*/faults.json"], ("python",)),
+    "generated": Check(
+        "Is crates/lemmadb-core the same code as engine/, with only the contracts removed?",
+        ["python3 engine/tools/generate.py --check"], generated,
+        [*CODE, "engine/tools/generate.py", "crates/lemmadb-core/src/lemma_*/*.rs", "rustfmt.toml"], ("rustfmt", "python")),
+    "host": Check(
+        "Does the engine's code pass its tests, with overflow checks on?",
+        [f"engine/tools/host.sh {CRATES}"], host, [*CODE, "engine/*/tests/host.rs"], ("rustc",)),
+    "histories": Check(
+        "Does a unique index hold in every short history of two transactions?",
+        ["env LEMMA_MOVES=6 LEMMA_HOST_ARGS='--ignored --nocapture longer' engine/tools/host.sh lemma_core"], histories,
+        [*CODE, "engine/lemma_core/tests/host.rs"], ("rustc",)),
+    "faults": Check(
+        "Do the tests notice each bug that was planted in the code?",
+        [f"python3 engine/tools/faults.py {CRATES}"], faults,
+        [*CODE, "engine/*/tests/host.rs", "engine/*/faults.json"], ("rustc", "python")),
+    "agree": Check(
+        "Do the contracts say what the engine does, on random histories?",
+        ["python3 engine/tools/agree.py --rounds 24 --steps 40"], agree,
+        [*CODE, *SPECS, "engine/lemma_core/tests/agree.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
+    "agree-parts": Check(
+        "Do the contracts of the smaller crates say what their code does, on random calls?",
+        ["python3 engine/tools/agree.py --parts --rounds 24 --steps 60"], agree,
+        [*CODE, *SPECS, "engine/tools/agree_parts.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
+    "postgres": Check(
+        "Does the engine answer as PostgreSQL does, with several transactions at once and after crashes?",
+        ["engine/tools/shell.sh {tmp}/shell",
+         "python3 engine/lemma_core/tests/postgres.py {tmp}/shell --rounds 20 --steps 500"], postgres,
+        [*CODE, "engine/lemma_core/tests/postgres.py"], ("rustc", "postgresql", "python")),
+    "postgres-operators": Check(
+        "Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows?",
+        ["python3 engine/lemma_exec/tests/postgres_ops.py --rounds 3000"], operators,
+        [*CODE, "engine/lemma_exec/tests/postgres_ops.py", "engine/lemma_exec/tests/ops.rs"], ("rustc", "postgresql", "python")),
+    "postgres-locks": Check(
+        "Do the same table locks conflict as in PostgreSQL?",
+        ["engine/lemma_lock/tests/postgres_locks.sh"], locks,
+        ["engine/lemma_lock/src/*.rt", "engine/lemma_lock/tests/*"], ("postgresql",)),
+}
+
+
+def output(*words, **more):
+    return subprocess.run([str(it) for it in words], capture_output=True, text=True, check=True, **more).stdout.strip()
+
+
+def programs():
+    """Where the proof checker, Rattle and PostgreSQL are, for this script and all that it runs."""
+    found = dict(os.environ)
+    found.setdefault("ANTT", str(ROOT / ".local/bin/checker"))
+    found.setdefault("RATTLE", str(ROOT / ".local/rattle-src"))
+    folders = ["/opt/homebrew/opt/postgresql@18/bin", "/usr/lib/postgresql/18/bin"]
+    found.setdefault("PG_BIN", next((it for it in folders if Path(it, "postgres").exists()), folders[-1]))
+    return found
+
+
+def version(name, env):
+    if name == "python":
+        return platform.python_version()
+    if name == "antt":
+        return output(env["ANTT"], "--version")
+    if name == "rattle":
+        git = ["git", "--no-optional-locks", "-C", env["RATTLE"]]
+        changed = output(*git, "status", "--porcelain").split()[1::2]
+        return output(*git, "rev-parse", "HEAD") + (f", with changes in {' '.join(changed)}" if changed else "")
+    if name == "postgresql":
+        return output(Path(env["PG_BIN"], "postgres"), "--version").split()[2]
+    return output(name, "--version", cwd=ROOT).split()[1]
+
+
+def machine():
+    """The kind of machine, and nothing that names this one."""
+    if platform.system() == "Darwin":
+        chip, cores, memory = output("sysctl", "-n", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize").splitlines()
+        system = "macOS " + platform.mac_ver()[0]
+    else:
+        about = Path("/proc/cpuinfo").read_text()
+        chip = (re.findall(r"model name\s*: (.*)", about) or [platform.machine()])[0]
+        cores, memory = os.cpu_count(), os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        system = "Linux"
+    return f"{chip}, {cores} cores, {int(memory) / 2**30:.0f} GiB, {system} {platform.machine()}"
+
+
+def digest(reads):
+    """One hash for all files that a check depends on, so that an old result is known as such."""
+    paths = sorted({path for glob in reads for path in ROOT.glob(glob) if path.is_file()})
+    every = hashlib.sha256()
+    for path in paths:
+        every.update(f"{path.relative_to(ROOT)} {hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return {"files": len(paths), "sha256": every.hexdigest()}
+
+
+def run(name, check, env):
+    """Runs one check and gives its result, whether it passed or not."""
+    versions = {it: version(it, env) for it in check.uses}
+    result = {
+        "check": name,
+        "asks": check.asks,
+        "command": " && ".join(it.format(tmp="/tmp") for it in check.commands),
+        "commit": output("git", "rev-parse", "HEAD", cwd=ROOT),
+        "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "machine": machine(),
+        "versions": versions,
+    }
+    counts, problem, start = {}, None, time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="lemma-record.") as tmp:
+        said = ""
+        for command in check.commands:
+            done = subprocess.run(shlex.split(command.format(tmp=tmp)), cwd=ROOT, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            said += done.stdout
+            if done.returncode:
+                problem = f"{shlex.split(command)[0]} ended with status {done.returncode}"
+                break
+        seconds = time.monotonic() - start
+        try:
+            counts = counts if problem else check.count(said, Path(tmp))
+        except Wrong as error:
+            problem = str(error)
+    if problem:
+        print(said[-4000:])
+    return {**result, "counts": counts, "seconds": round(seconds, 1),
+            "outcome": f"failed: {problem}" if problem else "passed", "reads": digest(check.reads)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("checks", nargs="*", metavar="CHECK")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--out", type=Path, default=RESULTS)
+    options = parser.parse_args()
+    if options.list:
+        for name, check in CHECKS.items():
+            print(f"{name:20} {check.asks}")
+        return
+    if unknown := set(options.checks) - set(CHECKS):
+        parser.error(f"no such check: {', '.join(sorted(unknown))}")
+    # A result names a commit, so that commit has to be what was checked.
+    if output("git", "status", "--porcelain", "--", "engine", "crates/lemmadb-core", cwd=ROOT):
+        raise SystemExit("Commit the changes in engine/ and crates/lemmadb-core first.")
+    env, failed = programs(), False
+    options.out.mkdir(parents=True, exist_ok=True)
+    for name in options.checks or CHECKS:
+        try:
+            result = run(name, CHECKS[name], env)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"{name}: not run, since a program that it needs isn't here: {error}")
+            failed = True
+            continue
+        (options.out / f"{name}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+        print(f"{name}: {result['outcome']} in {result['seconds']} s, {result['counts']}", flush=True)
+        failed |= result["outcome"] != "passed"
+    raise SystemExit(failed)
+
+
+if __name__ == "__main__":
+    main()

@@ -48,15 +48,19 @@ CONTRACT = re.compile(r"returns\b|\S+-(init|preserved)\b")
 
 
 def stage(folder):
-    """Copies the crates into the compiler's own Bazel module. Only labels change."""
+    """Copies the crates into the compiler's own Bazel module, and counts the sources that it searched."""
+    searched = 0
     for crate in CRATES + [SHELL]:
         shutil.copytree(ENGINE / crate, folder / crate, ignore=shutil.ignore_patterns("tests"))
         build = folder / crate / "BUILD.bazel"
         build.write_text(build.read_text().replace("@rattle//", "//").replace("//engine/", f"//{folder.name}/"))
         for path in sorted((folder / crate).rglob("*")):
-            found = crate != SHELL and path.is_file() and re.search(SHORTCUTS.get(path.suffix, r"(?!)"), path.read_text())
-            if found:
+            if crate == SHELL or path.suffix not in SHORTCUTS:
+                continue
+            searched += 1
+            if found := re.search(SHORTCUTS[path.suffix], path.read_text()):
                 raise SystemExit(f"{path.relative_to(folder)} has `{found[0]}`, which lets a build prove less")
+    return searched
 
 
 def plant(folder, crate, fault):
@@ -132,7 +136,7 @@ def prepare_only():
     with tempfile.TemporaryDirectory(prefix="lemma-stage.") as name:
         folder = Path(name) / STAGED
         folder.mkdir()
-        stage(folder)
+        print(f"{stage(folder)} source files have no word that lets a build prove less")
         for crate in CRATES:
             for fault in faults_of(crate):
                 path, text = plant(folder, crate, fault)
