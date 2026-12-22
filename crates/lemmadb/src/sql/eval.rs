@@ -202,9 +202,7 @@ impl Op {
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
             (Op::Most(greatest), _) => most(greatest, args),
-            (Op::Concat, _) => {
-                Text(args.iter().flat_map(|arg| if let Text(text) = arg { &text[..] } else { &[] }).copied().collect())
-            }
+            (Op::Concat, _) => join(args)?,
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
@@ -216,7 +214,7 @@ impl Op {
             (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
-            (Op::Join, [Text(a), Text(b)]) => Text([&a[..], b].concat()),
+            (Op::Join, _) => join(args)?,
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..])?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
@@ -297,7 +295,12 @@ impl Op {
             }
             (Op::Replace, [Text(old), Text(new)]) => {
                 let (old, new) = (check_text(old)?, check_text(new)?);
-                Text(if old.is_empty() { text.into() } else { text.replace(old, new).into() })
+                if old.is_empty() {
+                    return Ok(Text(text.into()));
+                }
+                let count = text.matches(old).count();
+                check_size((text.len() - count * old.len()).saturating_add(new.len().saturating_mul(count)))?;
+                Text(text.replace(old, new).into())
             }
             (Op::Find, [Text(part)]) => {
                 Int(text.find(check_text(part)?).map_or(0, |at| text[..at].chars().count() as i64 + 1))
@@ -305,6 +308,25 @@ impl Op {
             _ => return Err(internal("an operation got a text")),
         })
     }
+}
+
+/// The most bytes of a text that an expression makes. A transaction couldn't write a larger one either.
+const LARGEST: usize = 64 << 20;
+
+/// Refuses a text that gets too large before it takes up the memory.
+pub fn check_size(bytes: usize) -> Result<(), Error> {
+    match bytes {
+        ..=LARGEST => Ok(()),
+        _ => Err(Error::new("54000", "an expression can't make a text of more than 64 MB in LemmaDB")),
+    }
+}
+
+/// The texts one behind the other, without the NULLs
+fn join(args: &[Value]) -> Result<Value, Error> {
+    let texts = args.iter().filter_map(|arg| if let Value::Text(text) = arg { Some(&text[..]) } else { None });
+    let texts: Vec<&[u8]> = texts.collect();
+    check_size(texts.iter().map(|text| text.len()).sum())?;
+    Ok(Value::Text(texts.concat()))
 }
 
 /// NULLs don't count here, unless there is nothing else.

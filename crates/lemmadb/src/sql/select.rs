@@ -6,7 +6,7 @@
 use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Order, Select};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label};
 use super::catalog::{Index, Table};
-use super::eval::{Exp, Op, is_null, is_true};
+use super::eval::{Exp, Op, check_size, is_null, is_true};
 use super::run::{Row, Work};
 use super::types::{Type, to_float};
 use crate::{Column, Error, Value};
@@ -780,6 +780,7 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
                         (Some(text), Value::Text(between)) => text.extend([between, &next[..]].concat()),
                         (Some(text), _) => text.extend(next),
                     }
+                    check_size(text.as_ref().map_or(0, Vec::len))?;
                 }
             }
             text.map_or(Value::Null, Value::Text)

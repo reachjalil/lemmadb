@@ -441,6 +441,36 @@ fn numbers_stay_in_their_type_or_are_refused() {
 
 /// The code and the text of each are PostgreSQL's.
 #[test]
+fn functions_work_on_texts() {
+    let db = fresh();
+    let mut me = db.connect();
+    let trimmed =
+        "SELECT trim(' a '), trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING FROM 'b '), trim(BOTH 'xy' FROM 'yxcxy')";
+    assert_eq!(rows(&mut me, trimmed), "a|axx|b|c");
+    assert_eq!(rows(&mut me, "SELECT 'a' || 'b' || 1, concat('a', NULL, 1, true), 'a' || NULL"), "ab1|a1t|");
+    assert_eq!(
+        rows(&mut me, "SELECT upper('abc'), left('abc', 2), right('abc', -1), substring('abc', 2, 1)"),
+        "ABC|ab|bc|b"
+    );
+    assert_eq!(rows(&mut me, "SELECT length('\u{e4}'), octet_length('\u{e4}'), strpos('abc', 'c')"), "1|2|3");
+    assert_eq!(rows(&mut me, "SELECT replace('banana', 'an', 'o'), 'a%c' LIKE 'a\\%c', 'abc' LIKE '_b%'"), "booa|t|t");
+    assert_eq!(rows(&mut me, "SELECT current_user, current_schema, current_database()"), "lemmadb|public|lemmadb");
+}
+
+/// Each level of `replace` makes a text a thousand times as long. This stops before it takes the memory.
+#[test]
+fn an_expression_cannot_use_up_the_memory() {
+    let db = fresh();
+    let mut me = db.connect();
+    let thousand = "a".repeat(1000);
+    let million = format!("replace('{thousand}', 'a', '{thousand}')");
+    let refused = "54000 an expression can't make a text of more than 64 MB in LemmaDB";
+    assert_eq!(rows(&mut me, &format!("SELECT length({million})")), "1000000");
+    assert_eq!(error(&mut me, &format!("SELECT length(replace({million}, 'a', '{thousand}'))")), refused);
+    assert_eq!(error(&mut me, &format!("SELECT string_agg({million}, '') FROM generate_series(1, 70)")), refused);
+}
+
+#[test]
 fn what_makes_no_sense_is_refused_by_name() {
     let db = fresh();
     let mut me = pets(&db);

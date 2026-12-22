@@ -465,6 +465,7 @@ impl Random {
             "array",
             "extract",
             "current_date",
+            "trim",
             "interval",
             "A",
             "a b",

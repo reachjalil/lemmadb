@@ -70,7 +70,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key s
 
 /// Where a value could stand
 const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extract (|grouping (|localtime|\
-    localtimestamp|normalize (|overlay (|position (|row (|some (|system_user|treat (|trim (|user";
+    localtimestamp|normalize (|overlay (|position (|row (|some (|system_user|treat (|user";
 
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
@@ -106,7 +106,7 @@ pub fn parse_expr(sql: &str) -> Result<Expr, Error> {
 
 /// Whether a call of a function with this name needs quotes, because the word has a grammar of its own
 pub(super) fn is_special(name: &str) -> bool {
-    VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
+    name == "trim" || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
 }
 
 /// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
@@ -1212,6 +1212,9 @@ impl Parser<'_> {
             return self.node(at, Node::Cast(literal, kind));
         }
         self.without(VALUES)?;
+        if self.is("trim (") {
+            return self.trim();
+        }
         if self.is(BARE) && !self.is("current_schema (") {
             let name = self.take_name(Class::Reserved)?;
             if self.is("(") && name.text == "current_timestamp" {
@@ -1239,6 +1242,24 @@ impl Parser<'_> {
         }
         self.columns.push(name.clone());
         self.node(at, Node::Column(table, name))
+    }
+
+    /// `trim(LEADING 'x' FROM name)`, which is `ltrim(name, 'x')` for PostgreSQL too
+    fn trim(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("trim (")?;
+        let name = match self.phrase("leading|trailing|both") {
+            Some("leading") => "ltrim",
+            Some("trailing") => "rtrim",
+            _ => "btrim",
+        };
+        self.eat("leading|trailing|both");
+        let characters = if self.is("from") { Vec::new() } else { self.list(Self::expr)? };
+        let mut args = if self.eat("from") { self.list(Self::expr)? } else { Vec::new() };
+        args.extend(characters);
+        self.expect(")")?;
+        let name = Name { text: name.to_string(), at };
+        self.node(at, Node::Call(Call { name, args, star: false, distinct: false }))
     }
 
     fn call(&mut self, name: Name) -> Parsed<Expr> {
