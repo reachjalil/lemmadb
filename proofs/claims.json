@@ -593,7 +593,7 @@
       "area": "storage",
       "label": "tested",
       "says": "Only one program at a time can open the folder of a database.",
-      "means": "A second one gets an error and changes nothing; it rests on the operating system's file locks, which some network file systems don't have.",
+      "means": "A second one gets an error and changes nothing. Only lemmadb inspect reads the log all the same, and it changes nothing either. This rests on the operating system's file locks, which some network file systems don't have.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/log.rs"]
     },
@@ -710,7 +710,7 @@
       "area": "protocol",
       "label": "tested",
       "says": "A client can stop its statement, or give it a time limit.",
-      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows, but reading the rows of one table is a single step, and so are a join by = and a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit.",
+      "means": "For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows, but reading the rows of one table is a single step, and so are generate_series, a join by = and a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit, and nothing stops VACUUM, CREATE INDEX or DROP INDEX once they have begun their work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/wire.rs", "protocol"]
     },
