@@ -364,7 +364,8 @@ class Writer:
             order, keys = self.order(len(items), everything=special == "limit")
         if special == "limit":
             limit = f" LIMIT {rng.randint(0, 6)}" + (f" OFFSET {rng.randint(0, 3)}" if self.some(0.3) else "")
-        distinct = "DISTINCT " if self.some(0.15) else ""
+        # If all rows are the same, PostgreSQL may stop at the first, and never see one that can fail.
+        distinct = "DISTINCT " if special != "where" and self.some(0.15) else ""
         return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
                     loose=not table.in_order)
 
@@ -409,7 +410,8 @@ class Writer:
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
-        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}{by}{having}{order}{limit}", keys=keys)
+        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}{by}{having}{order}{limit}",
+                    keys=keys)
 
     def select_join(self):
         rng = self.rng

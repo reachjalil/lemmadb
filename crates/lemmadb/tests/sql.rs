@@ -716,6 +716,10 @@ fn on_conflict_does_not_reach_beyond_its_snapshot() {
     assert_eq!(new, conflict);
     let changed = after("UPDATE t SET a = 'w' WHERE id = 1", "INSERT INTO t VALUES (1) ON CONFLICT (id) DO NOTHING");
     assert_eq!(changed, conflict);
+    // The snapshot still has the row that is gone, beside the new one with its key.
+    let update = "INSERT INTO t VALUES (3) ON CONFLICT (id) DO UPDATE SET a = 'n' WHERE t.a = 'm'";
+    let two = after("DELETE FROM t WHERE id = 3", &format!("INSERT INTO t VALUES (3, 'm'); {update}"));
+    assert_eq!(two, conflict);
 }
 
 /// Each checks that both accounts together have enough, and takes from another one. REPEATABLE READ allows

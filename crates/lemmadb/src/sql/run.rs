@@ -610,6 +610,13 @@ impl<'a> Work<'a> {
                     self.wait_or_fail(blocked, table, row, None, Some(index))?;
                     indexes = all.clone();
                 }
+                // It has the key itself. If it still sees a row that lost the key since its snapshot, it can't say which
+                // of the two is its own.
+                (Outcome::Blocked(_), _)
+                    if conflict.update.is_some() && holder(db, xid, table, index, row, Some(id)).is_some() =>
+                {
+                    return Err(failure(Outcome::Conflict));
+                }
                 (Outcome::Blocked(_), _) => return Ok(Some((id, seen))),
                 (Outcome::Duplicate, Some((same, now))) if same == id && compare_rows(&now, &seen) == 1 => {
                     return Ok(Some((id, seen)));

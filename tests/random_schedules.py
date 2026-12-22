@@ -38,8 +38,8 @@ class Event:
 
 
 class Undetermined(Exception):
-    """Two sessions wait for the same thing, and SQL doesn't say who gets it. Or one waits for a row that is only
-    taken in PostgreSQL."""
+    """From here on both can be right and differ. Two sessions may wait for the same thing, and SQL doesn't say who
+    gets it."""
 
 
 def reading(rng, k):
@@ -175,35 +175,46 @@ class Schedule:
         for sql in START:
             side.client.rows(sql)
         sessions = [side.server.connect() for _ in range(self.count)]
+        asked = [[] for _ in sessions]  # What each one has sent, from its last BEGIN on
         try:
             for number, (turn, event) in enumerate(zip(turns, events)):
                 if event.skipped:
                     continue
                 sessions[turn.session].send(turn.sql)
-                found = self.check(sessions, number, turn, event)
+                asked[turn.session] = ([] if "BEGIN" in turn.sql else asked[turn.session]) + [turn.sql]
+                found = self.check(sessions, asked, number, turn, events)
                 if found:
                     return found
+        except Undetermined:
+            pass
         finally:
             for session in sessions:
                 session.close()
         return None
 
-    def check(self, sessions, number, turn, event):
+    def check(self, sessions, asked, number, turn, events):
         """What LemmaDB does otherwise after this turn, or None."""
-        where = f"at {'ABC'[turn.session]}: {turn.sql}\n"
+        event, where = events[number], f"at {'ABC'[turn.session]}: {turn.sql}\n"
         for session, theirs in event.answers.items():
-            name, wanted = "ABC"[session], theirs[-1].outcome
+            name, wanted, sent = "ABC"[session], theirs[-1].outcome, asked[session]
             try:
                 ours = sessions[session].answers(10)
             except Lost as error:
                 said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB lets it wait: {error}"
                 return Difference(number, wanted, "waits", where + said)
             if not same(turn, theirs, ours):
+                # If a session has put a row where it still sees an old one, only PostgreSQL knows which is its own.
+                if "REPEATABLE" in sent[0] and "DO UPDATE" in sent[-1] and ours[-1].outcome == "40001":
+                    raise Undetermined
                 said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
                 return Difference(number, wanted, ours[-1].outcome, where + said)
         for session in sorted(event.waiting):
             if sessions[session].answered(0.02 if session == turn.session else 0):
                 ours = sessions[session].found
+                # It doesn't have to wait for one key if another one decides already that there is nothing to do.
+                later = next((it.answers[session] for it in events[number:] if session in it.answers), ours)
+                if "DO NOTHING" in asked[session][-1] and same(turn, later, ours):
+                    raise Undetermined
                 said = f"PostgreSQL lets {'ABC'[session]} wait\nLemmaDB says to it\n{text(ours)}"
                 return Difference(number, "waits", ours[-1].outcome, where + said)
         return None
