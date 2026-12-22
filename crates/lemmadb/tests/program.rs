@@ -160,6 +160,36 @@ fn wrong_arguments_are_refused() {
     assert!(status == 1 && complaint.contains("No such file or directory"), "{complaint}");
 }
 
+/// A new database is made without a question, so a mistake must not count as the name of its folder.
+#[test]
+fn an_option_or_a_command_is_no_folder() {
+    let path = folder("mistakes");
+    fs::create_dir(&path).unwrap();
+    for args in [
+        &["serve", "--anyone"][..],
+        &["serve", "--listen"],
+        &["serve", "-p"],
+        &["serve", "help"],
+        &["serve", "", "--listen", "127.0.0.1:0"],
+        &["inspect"],
+        &["inspect", "--help"],
+        &["help"],
+        &["version"],
+        &["help", "-c", "SELECT 1"],
+        &["--data", "-c", "SELECT 1"],
+        &[""],
+    ] {
+        let mut child = program(args).current_dir(&path).stdin(Stdio::null()).spawn().unwrap();
+        let status = end_of(&mut child);
+        let complaint = String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap();
+        assert_eq!(status, Some(2), "{args:?}: {complaint}");
+        assert!(complaint.contains("lemmadb serve FOLDER"), "{args:?}: {complaint}");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0, "{args:?} left something behind");
+    }
+    let done = program(&["./help", "-c", "SELECT 1"]).current_dir(&path).stdin(Stdio::null()).output().unwrap();
+    assert!(done.status.success() && path.join("help/log").exists());
+}
+
 #[test]
 fn a_server_is_for_this_machine_only() {
     let path = folder("public");

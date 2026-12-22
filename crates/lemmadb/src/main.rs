@@ -32,6 +32,7 @@ don't keep data in it that matters.
   lemmadb --version
   lemmadb --help
 
+For a folder with the name of a command, such as help, write ./help.
 Each statement commits by itself, unless a BEGIN comes before it. `lemmadb serve --help`
 says more about the server.
 ";
@@ -64,12 +65,12 @@ fn main() -> ExitCode {
         [] | ["--help" | "-h"] => print(HELP),
         ["--version" | "-V"] => print(&format!("lemmadb {VERSION}\n")),
         ["serve"] | ["serve", "--help" | "-h"] => print(SERVE_HELP),
-        ["serve", folder] => serve(folder, "127.0.0.1:5432", false),
-        ["serve", folder, "--listen", address] => serve(folder, address, false),
-        ["serve", folder, "--listen", address, "--anyone"] => serve(folder, address, true),
-        ["inspect", folder] => inspect(folder),
-        [folder] if !folder.starts_with('-') => start_shell(folder, None),
-        [folder, "-c", sql] => start_shell(folder, Some(sql)),
+        ["serve", folder] if is_folder(folder) => serve(folder, "127.0.0.1:5432", false),
+        ["serve", folder, "--listen", address] if is_folder(folder) => serve(folder, address, false),
+        ["serve", folder, "--listen", address, "--anyone"] if is_folder(folder) => serve(folder, address, true),
+        ["inspect", folder] if is_folder(folder) => inspect(folder),
+        [folder] if is_folder(folder) => start_shell(folder, None),
+        [folder, "-c", sql] if is_folder(folder) => start_shell(folder, Some(sql)),
         _ => {
             let help = if words[0] == "serve" { SERVE_HELP } else { HELP };
             complain(&format!("lemmadb: can't make sense of these arguments\n\n{}", help.trim_end()));
@@ -84,6 +85,12 @@ fn main() -> ExitCode {
         Err(error) => complain(&format!("lemmadb: {error}")),
     }
     ExitCode::FAILURE
+}
+
+/// Whether a word can stand for a folder. A new database is made without a question, so an option or a command in
+/// that place is a mistake. `./help` is the folder with that name.
+fn is_folder(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with('-') && !["serve", "inspect", "help", "version"].contains(&word)
 }
 
 fn print(text: &str) -> io::Result<bool> {
