@@ -40,11 +40,11 @@ The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_r
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 7 tests | passed at `134b9b6`, 2026-12-22 |
 | [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 20 scripts | passed at `7056ef7`, 2026-12-22 |
 | [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 13,634 answers, 2,329 errors, 161 waits, 90 crashes | passed at `a0acf67`, 2026-12-22 |
-| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 1,805 passed, 1,587 unsupported, 419 with another SQLSTATE, 108 with another output | counted at `39cc943`, 2026-12-22 |
+| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 1,805 passed, 1,587 unsupported, 419 with another SQLSTATE, 108 with another output | counted at `2f4e8ce`, 2026-12-22 |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | passed at `a0acf67`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. The checks ran on AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64 and INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64. A declaration is a definition or a theorem.
+since then. The checks ran on AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64 and AMD Ryzen 9 3900X 12-Core Processor, 24 cores, 12 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
