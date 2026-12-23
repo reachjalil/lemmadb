@@ -64,7 +64,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING` and `ON CONFLICT` |
+| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement runs at a time |
@@ -154,7 +154,8 @@ compiler's own questions. Only the Rattle compiler can check those, and it has.
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
 
 One of the tests is Jepsen's. We [ran its open-source list-append test](tests/jepsen/README.md#results) against one server,
-and its checker found nothing that `READ COMMITTED` or `REPEATABLE READ` rules out. No server crashed in those runs.
+and its checker found nothing that `READ COMMITTED` or `REPEATABLE READ` rules out. We ran it ourselves, and it leaves out
+crashes. Jepsen's authors haven't tested LemmaDB.
 
 One small program puts both to work, [`lemma_restart`](engine/DESIGN.md#one-whole-program). It takes any bytes for a list of
 calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database

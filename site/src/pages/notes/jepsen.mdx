@@ -1,0 +1,105 @@
+---
+layout: ../../layouts/Note.astro
+title: We ran Jepsen’s open-source test, and here are the results
+description: Sixteen clients read and write the same few lists, and a checker looks for answers that can’t all be true.
+date: 2026-12-23
+order: 4
+---
+import run from '../../../../tests/jepsen/results/lemmadb.json';
+import postgres from '../../../../tests/jepsen/results/postgresql.json';
+import slower from '../../../../tests/jepsen/results/postgresql-two-minutes.json';
+import skew from '../../../../tests/jepsen/results/postgresql-write-skew.json';
+import snapshot from '../../../../tests/jepsen/results/mistake-snapshot.json';
+import updater from '../../../../tests/jepsen/results/mistake-lost-update.json';
+import rollback from '../../../../tests/jepsen/results/mistake-rollback.json';
+import { count } from '../../lib/facts';
+import { repository } from '../../lib/repository';
+
+export const total = (it, what) => it.results.reduce((sum, one) => sum + (one.answers[what] ?? 0), 0);
+export const level = (one) => one.isolation.replace('-', ' ').toUpperCase();
+export const how = { upsert: 'INSERT … ON CONFLICT', insert: 'UPDATE, else INSERT' };
+export const noticed = (it) => `${it.results.filter((one) => one.valid === false).length} of ${it.results.length}`;
+export const folder = `${repository}/tree/main/tests/jepsen`;
+
+[Jepsen](https://jepsen.io) is known for finding databases that break their promises. Its tools are open source, so we
+pointed them at one LemmaDB server. **In four runs of three minutes, {count(total(run, 'ok'))} transactions were committed,
+and the checker found no answer that their isolation level rules out.**
+
+We ran this ourselves. Jepsen’s authors haven’t tested, reviewed or endorsed LemmaDB. And these runs leave out crashes:
+nobody killed the server or cut its power. More about that below.
+
+## What the test does
+
+Sixteen clients send transactions at the same time, through PostgreSQL’s driver for Java. A transaction reads lists and
+appends numbers to them. Only a few lists are in use at a time, so the clients get in each other’s way a lot.
+
+Each number is appended once. So a list tells in which order its numbers came, and who had seen what. From that, Jepsen’s
+checker [Elle](https://github.com/jepsen-io/elle) works out which transaction has to come before which. If that goes
+around in a circle that the isolation level doesn’t allow, something went wrong. A second checker, which we wrote, looks at
+each read. It has to show every append that was confirmed before its transaction began.
+
+## The results
+
+<div class="scroll">
+<table>
+  <thead><tr><th>Isolation level</th><th>How a list gets its first number</th><th class="number">Committed</th><th class="number">Refused</th><th>Found</th></tr></thead>
+  <tbody>
+    {run.results.map((one) => <tr><td>{level(one)}</td><td>{how[one.writes]}</td><td class="number">{count(one.answers.ok)}</td><td class="number">{count(one.answers.fail)}</td><td>{one.valid === true ? 'Nothing' : 'Something'}</td></tr>)}
+  </tbody>
+</table>
+</div>
+
+A refused transaction changed nothing, and its client was told so. Most of them had met another client’s write to the same
+row. The others were stopped to end a deadlock. PostgreSQL refuses transactions for the same reasons, and a program has to
+try again. PostgreSQL {postgres.server.match(/\d+\.\d+/)[0]} got
+the same four runs on the same kind of machine. Nothing was found there at `REPEATABLE READ`. At `READ COMMITTED` there is no
+answer, because Elle ran out of its 20 seconds. With two minutes, in <a href={slower.run}>an earlier set</a>, it found nothing
+in any of the four. In another set it ran out of two minutes as well.
+
+## Can this test fail?
+
+A test that always passes says nothing. So we planted three bugs in copies of LemmaDB’s engine, one at a time, and ran it
+again.
+
+<div class="scroll">
+<table>
+  <thead><tr><th>The bug</th><th>Runs that noticed it</th></tr></thead>
+  <tbody>
+    <tr><td>A <code>REPEATABLE READ</code> transaction takes a new snapshot for each statement</td><td>{noticed(snapshot)}</td></tr>
+    <tr><td>A transaction that was rolled back counts as committed</td><td>{noticed(rollback)}</td></tr>
+    <tr><td>Whoever updates a row last wins, and the other update is lost</td><td>{noticed(updater)}</td></tr>
+  </tbody>
+</table>
+</div>
+
+With the first bug, one transaction read the same list twice. It got <code>[1]</code>, and then <code>[1, 2]</code>. At
+`REPEATABLE READ` that can’t be.
+
+The last bug shows in one kind of run only. The others don’t depend on that line. At `READ COMMITTED` a statement that had to
+wait looks again with a new snapshot anyway, and an upsert looks for such a change by itself first.
+
+We also told Elle to forbid something that `REPEATABLE READ` allows. That is write skew: two transactions each read what the
+other one is about to change. It found that in {noticed(skew)} runs, in PostgreSQL. LemmaDB’s `REPEATABLE READ` allows it as
+well. Only `SERIALIZABLE` rules it out, and LemmaDB doesn’t have that level yet. It refuses it with an error.
+
+## What this doesn’t show
+
+- **Crashes.** The server ran without a break, on one machine. [Other tests](/docs/crash) kill it and cut the
+  power on a simulated disk.
+- **Other SQL.** These transactions read and write single rows. There are no foreign keys here, no searches over many rows
+  and no change of a table.
+- **That there are no bugs.** The checker looked at what happened in these twelve minutes, and at nothing else.
+
+## Run it yourself
+
+<a href={folder}>This folder</a> has the test, these results and every answer that a client of LemmaDB got. GitHub’s machines
+made <a href={run.run}>the runs</a> from commit <a href={`${repository}/commit/${run.commit}`}>{run.commit.slice(0, 7)}</a>. They
+are marked as failed there, because of the two on PostgreSQL without an answer. With Java 21, Leiningen, Rust and Python you
+can repeat them:
+
+```sh
+python3 tests/jepsen/run.py --seconds 180
+```
+
+The guide in that folder also tells about three earlier sets of runs. LemmaDB’s were valid in each of them. If you find an
+answer that can’t be true, please tell us.
