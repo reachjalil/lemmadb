@@ -377,7 +377,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Memory for the rows that a query makes, beside those that it reads. All rows of a subquery or a `UNION` count | 1 GiB |
+| Memory for the rows that a query makes, beside those that it reads. What a `UNION` or an `IN (SELECT …)` gives counts in any case | 1 GiB |
 | Pairs of rows that the equations of a join leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
