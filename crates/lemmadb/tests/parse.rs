@@ -75,6 +75,13 @@ fn one_statement_has_many_spellings() {
         // Only the last one without ALL has to look for rows that are equal.
         ("SELECT 1 UNION ALL SELECT 2 UNION SELECT 3", "SELECT 1 UNION SELECT 2 UNION SELECT 3"),
         ("SELECT 1 UNION SELECT 2 UNION ALL SELECT 3", "(SELECT 1 UNION SELECT 2) UNION ALL SELECT 3"),
+        (
+            "SELECT 1 INTERSECT ALL SELECT 2 INTERSECT SELECT 3",
+            "SELECT 1 INTERSECT SELECT 2 INTERSECT DISTINCT SELECT 3",
+        ),
+        ("SELECT 1 EXCEPT ALL SELECT 2 EXCEPT SELECT 3", "(SELECT 1 EXCEPT ALL SELECT 2) EXCEPT SELECT 3"),
+        ("SELECT 1 EXCEPT SELECT 2 UNION SELECT 3", "(SELECT 1 EXCEPT SELECT 2) UNION SELECT 3"),
+        ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", "SELECT 1 UNION (SELECT 2 INTERSECT SELECT 3)"),
         ("SELECT ((SELECT 1) UNION SELECT 2) + 1", "SELECT (SELECT 1 UNION SELECT 2) + 1"),
         ("SELECT a IN ((SELECT 1) UNION SELECT 2)", "SELECT a IN (SELECT 1 UNION SELECT 2)"),
         ("SELECT * FROM (((SELECT 1)) UNION SELECT 2) AS x", "SELECT * FROM (SELECT 1 UNION SELECT 2) AS x"),
@@ -261,6 +268,7 @@ SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c)
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
 (SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
+((SELECT 1) EXCEPT ALL (SELECT 2)) UNION ALL ((SELECT 3) INTERSECT ALL (SELECT 4) INTERSECT ALL (SELECT 5))
 SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"('year', a), \"select\"(a), \"exists\"(a), \"position\"(a, 'b')";
     for sql in statements.lines() {
         // Only the words of the program are written in capitals here, and `TRUE` in the tree is a flag.
@@ -386,8 +394,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
-        ("SELECT 1 INTERSECT SELECT 2", 9, "INTERSECT"),
-        ("SELECT * FROM ((SELECT 1) EXCEPT SELECT 2) AS x", 26, "EXCEPT"),
         ("SELECT * FROM ((SELECT 1) AS x JOIN t ON true)", 26, "a join in parentheses"),
         ("SELECT * FROM (((t JOIN u ON true)))", 14, "a join in parentheses"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
@@ -608,7 +614,8 @@ impl Random {
         if self.below(5) == 0 {
             let mut parts = vec![self.select()];
             parts.extend(self.some(1, Random::select));
-            let source = Source { from: From::Union(parts, self.flag()), alias: None };
+            let kind = self.one_of(&[SetKind::Union, SetKind::Intersect, SetKind::Except]);
+            let source = Source { from: From::Set(kind, self.flag(), parts), alias: None };
             let items = vec![Item::All(Name { text: "*".to_string(), at: 0 })];
             let limit = self.maybe(|random| random.expr(1));
             return Select {

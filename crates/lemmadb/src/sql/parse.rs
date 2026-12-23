@@ -81,8 +81,8 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     text search|transform|trigger|trusted|type|unlogged|user|view";
 
 /// Behind something that could have ended there
-const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key share|\
-    for no key update|for share|for update|foreign key|full|include (|inherits (|initially|intersect|\
+const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
+    for no key update|for share|for update|foreign key|full|include (|inherits (|initially|\
     lateral|natural|no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
     partition|references|right|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ordinality|with ties|within group|without oids";
@@ -856,21 +856,9 @@ impl Parser<'_> {
         self.whole(select)
     }
 
-    /// The query that begins with this one, with others behind UNION, an order and limits
+    /// The query that begins with this one, with others behind UNION and the like, an order and limits
     fn whole(&mut self, first: Select) -> Parsed<Select> {
-        // UNION without ALL takes equal rows out of all that is before it, so only the last one has to do so.
-        let (mut parts, mut merged) = (vec![first], 0);
-        let at = self.at();
-        while let Some(words) = self.phrase("union all|union distinct|union") {
-            self.eat(words);
-            parts.push(self.inside(Self::part)?);
-            merged = if words == "union all" { merged } else { parts.len() };
-        }
-        let mut rest = parts.split_off(merged);
-        if merged > 0 {
-            rest.insert(0, self.union(parts, false, at)?);
-        }
-        let mut select = if rest.len() > 1 { self.union(rest, true, at)? } else { rest.remove(0) };
+        let mut select = self.sets(first, false)?;
         if self.begins("order by")? {
             let order = self.list(Self::order)?;
             once(select.order.is_empty(), "ORDER BY", order[0].expr.at)?;
@@ -878,6 +866,36 @@ impl Parser<'_> {
         }
         self.limits(&mut select)?;
         Ok(select)
+    }
+
+    /// This query and those behind it, put together from left to right. INTERSECT binds more tightly than the others.
+    fn sets(&mut self, first: Select, is_tight: bool) -> Parsed<Select> {
+        let at = self.at();
+        let mut parts = vec![if is_tight { first } else { self.sets(first, true)? }];
+        let mut last = None;
+        while let Some(word) = self.phrase(if is_tight { "intersect" } else { "union|except" }) {
+            self.eat(word);
+            let is_all = self.eat("all");
+            if !is_all {
+                self.eat("distinct");
+            }
+            let kind = match word {
+                "union" => SetKind::Union,
+                "except" => SetKind::Except,
+                _ => SetKind::Intersect,
+            };
+            // Without ALL, UNION and INTERSECT leave each row once, also of what others have put together before.
+            let goes_on = |before| before == (kind, is_all) || before == (kind, true) && kind != SetKind::Except;
+            if let Some(before) = last.filter(|before| !goes_on(*before)) {
+                parts = vec![self.set_of(before, parts, at)?];
+            }
+            last = Some((kind, is_all));
+            let outer = mem::take(&mut self.height);
+            let part = self.inside(Self::part)?;
+            parts.push(if is_tight { part } else { self.sets(part, true)? });
+            self.height = self.height.max(outer);
+        }
+        if let Some(last) = last { self.set_of(last, parts, at) } else { Ok(parts.remove(0)) }
     }
 
     /// What stands behind UNION
@@ -890,10 +908,10 @@ impl Parser<'_> {
         Ok(select)
     }
 
-    fn union(&mut self, parts: Vec<Select>, is_all: bool, at: usize) -> Parsed<Select> {
+    fn set_of(&mut self, (kind, is_all): (SetKind, bool), parts: Vec<Select>, at: usize) -> Parsed<Select> {
         self.height += 10;
         self.check_depth()?;
-        let source = Source { from: From::Union(parts, is_all), alias: None };
+        let source = Source { from: From::Set(kind, is_all, parts), alias: None };
         let items = vec![Item::All(Name { text: "*".to_string(), at })];
         Ok(Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() })
     }

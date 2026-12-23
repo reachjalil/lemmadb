@@ -111,16 +111,17 @@ SELECT avg(c.cities::float8)
 
 LemmaDB runs such a query once, before it reads the tables of the statement around it. So it can't use a column of that statement, which PostgreSQL calls a correlated subquery. Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
-`UNION ALL` gives the rows of several queries, and `UNION` gives equal ones only once:
+`UNION` gives the rows of several queries, `INTERSECT` those that are in both of two, and `EXCEPT` those of the first that aren't in the second:
 
 ```sql run
 SELECT name FROM city UNION SELECT name FROM country ORDER BY name;
+SELECT code FROM country EXCEPT SELECT country FROM city;
 SELECT count(*) FROM (
   (SELECT people FROM city ORDER BY id LIMIT 1) UNION ALL SELECT 0
 ) AS x;
 ```
 
-An `ORDER BY` or a `LIMIT` at the end is for all rows together. Put a query in parentheses to give it its own.
+Each of them gives equal rows only once. With `ALL` behind it, `UNION` gives all rows, and a row in one query of the other two stands for a single one in the other. `INTERSECT` binds more tightly than the others. An `ORDER BY` or a `LIMIT` at the end is for all rows together. Put a query in parentheses to give it its own.
 
 ## Transactions
 
@@ -301,8 +302,6 @@ Each of these is refused by name:
 | `SELECT code, (SELECT count(*) FROM city WHERE country = c.code) FROM country c` | `SELECT c.code, count(city.id) FROM country c LEFT JOIN city ON city.country = c.code GROUP BY c.code` |
 | `SELECT * FROM city WHERE id = ANY (SELECT 1)` | `IN` |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
-| `SELECT country FROM city INTERSECT SELECT code FROM country` | `SELECT DISTINCT country FROM city WHERE country IN (SELECT code FROM country)` |
-| `SELECT code FROM country EXCEPT SELECT country FROM city` | `SELECT code FROM country WHERE code NOT IN (SELECT country FROM city WHERE country IS NOT NULL)` |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
@@ -377,7 +376,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Memory for the rows that a query makes, beside those that it reads. What a `UNION` or an `IN (SELECT …)` gives counts in any case | 1 GiB |
+| Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION` or in an `IN` gives counts in any case | 1 GiB |
 | Pairs of rows that the equations of a join leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |

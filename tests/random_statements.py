@@ -30,7 +30,7 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
-UNION = [" UNION ", " UNION ALL "]
+SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
 FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
@@ -117,7 +117,7 @@ class Writer:
         text = f"SELECT {distinct}{name} FROM {table.name}{self.filter(table)}{by}{order}{limit}"
         self.scope = outer
         if not one and self.some(0.2):
-            text = f"({text}){self.rng.choice(UNION)}SELECT {self.literal(kinds[0])}"
+            text = f"({text}){self.rng.choice(SETS)}SELECT {self.literal(kinds[0])}"
         return f"({text})"
 
     # ---- Expressions that can't fail
@@ -537,20 +537,21 @@ class Writer:
         outer, self.scope = self.scope, table.columns
         text = f"SELECT * FROM {table.name}{self.filter(table)}"
         if self.some(0.4):
-            text += f"{self.rng.choice(UNION)}SELECT * FROM {table.name}{self.filter(table)}"
+            text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
         self.scope = outer
         return f"({text})"
 
-    def select_union(self):
-        """The rows of some queries. Their columns can have types that have to become one."""
+    def select_sets(self):
+        """What UNION and the like make of some queries. Their columns can have types that have to become one."""
         rng = self.rng
         kinds = [rng.choice(list(VALUES)) for _ in range(rng.randint(1, 3))]
         text = ""
         for _ in range(rng.choice([2, 2, 3, 4])):
-            table = rng.choice(self.tables)
-            self.scope = table.columns
-            text += rng.choice(UNION) if text else ""
-            items = [self.beside(kind) for kind in kinds]
+            text += rng.choice(SETS) if text else ""
+            if not text or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
+                table = rng.choice(self.tables)
+                self.scope = table.columns
+                items = [self.beside(kind) for kind in kinds]
             one = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
             text += f"({one})" if self.some(0.2) else one
         order, keys = self.order(len(kinds), everything=True) if self.some(0.5) else ("", ())
@@ -592,7 +593,7 @@ class Writer:
 
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
-        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_union] * 2
+        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True

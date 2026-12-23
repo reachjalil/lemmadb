@@ -183,7 +183,7 @@ impl Display for Delete {
 
 impl Display for Select {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        if self.is_union() {
+        if self.is_set() {
             self.from[0].source.fmt(out)?;
         } else {
             self.fmt_one(out)?;
@@ -232,11 +232,21 @@ impl Display for Source {
             From::Table(name) => write!(out, "{name}{}", clause("AS", &self.alias)),
             From::Call(name, args) => write!(out, "{name}({}){}", list(args), clause("AS", &self.alias)),
             From::Query(name, select) => write!(out, "({select}) AS {name}"),
-            From::Union(parts, is_all) => {
+            From::Set(kind, is_all, parts) => {
                 let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();
-                out.write_str(&parts.join(if *is_all { " UNION ALL " } else { " UNION " }))
+                out.write_str(&parts.join(&format!(" {kind}{} ", when(*is_all, " ALL"))))
             }
         }
+    }
+}
+
+impl Display for SetKind {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        out.write_str(match self {
+            SetKind::Union => "UNION",
+            SetKind::Intersect => "INTERSECT",
+            SetKind::Except => "EXCEPT",
+        })
     }
 }
 
