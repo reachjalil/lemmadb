@@ -363,8 +363,9 @@ shown_as {P} {file} seen (file', is', shows) is none_ shown =
     let same : file' ≡ file = some_inj (sym is' ∙ is) in
     subst P (sym (shows_now file seen none_ shown)) (subst (λ f. NoneLost f.changes → P (now f)) same shows none_)
 
--- A program was killed while it wrote a commit, or after it had cleaned up behind one that failed. The next start reads
--- the log as it was, and behind it a first part of the new bytes, or something that begins with the mark.
+-- A program was killed while it wrote a commit, or after it had cleaned up behind one that failed. If no flush of the
+-- file has failed, the next start reads the log as it was, and behind it a first part of the new bytes, or something
+-- that begins with the mark.
 pub killed_commit : {whole room first : ℕ} {log bytes seen : List ℕ} {before after : Folder} {outcome : Outcome}
     {file : File} → first ≢ 0 → Shows (Resting (whole, log)) before
     → Runs (appends (length log) room (first ∷ bytes)) before outcome after
@@ -571,8 +572,8 @@ pub reads_all : {folder : Folder} {file : File} {seen : List ℕ} → folder.log
     → Shows (λ b. b ≡ seen) folder
 reads_all {file} {seen} is shown = (file, is, λ none_. sym (shows_now file seen none_ shown))
 
--- A program was killed in the middle of a start, wherever that was. The next start reads the same bytes, or the same
--- log and nothing behind it but what begins with the mark.
+-- A program was killed in the middle of a start, wherever that was. If no flush of the file has failed, the next start
+-- reads the same bytes, or the same log and nothing behind it but what begins with the mark.
 pub killed_start : {whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome} {file file' : File}
     → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen
     → Runs (starts (some seen) good) before outcome after

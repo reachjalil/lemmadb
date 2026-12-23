@@ -95,8 +95,8 @@ nothing_made_up {after} {file} ps q qs fits_ps fits_qs r runs is none_ shown =
           ∙ ap (λ r. r.0) (bad_tail ps (MARK ∷ more) fits_ps (mark_ends (suc (length ps)) more)) ∙ sym (append-nil ps))
     ]
 
--- A start was killed, wherever that was. The next one finds the same bytes, or exactly the commits that this one had
--- kept.
+-- A start was killed, wherever that was. If no flush of this file has ever failed, the next one finds the same bytes, or
+-- exactly the commits that this one had kept.
 pub killed_in_start : {whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome}
     {file file' : File} (ps : List (List ℕ)) → Fits ps → take good (log_in seen) ≡ frames 1 ps
     → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen

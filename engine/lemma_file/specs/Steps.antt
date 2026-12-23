@@ -4,6 +4,11 @@
 -- The Rust that does this is tested, and nothing here proves that it does the same. In between it also looks at the
 -- files, to see whether another program writes to them, and stops if one does. For the disk that is as if it had been
 -- killed there.
+--
+-- One thing comes before all of this and isn't in here. If the folder is new, a power cut could take it as a whole. So
+-- the program makes it, and any missing ones above it, and flushes the name of each before it puts anything into it
+-- (`make` in log.rs). It flushes the folder's own name at every start, since an earlier one can have been killed before
+-- it did.
 
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.lemma_file.specs.Disk use

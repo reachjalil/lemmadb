@@ -314,7 +314,8 @@ pub found_again : {folder : Folder} {may : List Kept} {is_open : Bool} → Reach
     → (found : Option (List ℕ)) → Finds folder found → AnyOf (λ it. Gives it found) may
 found_again {folder} r = sound_gives {folder = folder} (sound r)
 
--- One of these logs is safe in the file with the name `log`. So a start always has one that it can go on from.
+-- If there is a file with the name `log`, one of these logs is safe in it. So a start always has one that it can go on
+-- from.
 pub one_is_safe : {folder : Folder} {may : List Kept} {is_open : Bool} {file : File} → Reached folder may is_open
     → folder.log ≡ some file → AnyOf (λ it. Safe it file) may
 one_is_safe {may} r is = subst (Each may) is (sound r).1
