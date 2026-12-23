@@ -597,8 +597,8 @@ impl Typed {
 
     /// The same as this column of a query's rows. What has no type yet stays as it is, and gets one from the
     /// column that it goes into.
-    pub fn of_query(self, column: usize) -> Typed {
-        if self.kind == Unknown { self } else { Typed { exp: Exp::Column(column), ..self } }
+    pub fn of_query(&self, column: usize) -> Typed {
+        if self.kind == Unknown { self.clone() } else { Typed { exp: Exp::Column(column), ..*self } }
     }
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.

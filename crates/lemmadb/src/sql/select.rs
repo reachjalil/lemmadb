@@ -361,7 +361,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         settle(&mut binder, &mut outputs[..shown])?;
     }
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
-    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
     let (mut aggregates, places) = (binder.aggregates, binder.places);
     let texts =
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
@@ -401,11 +401,11 @@ pub fn column(name: &str, kind: Type) -> Column {
 pub fn rename<'c>(
     columns: impl ExactSizeIterator<Item = &'c mut String>,
     names: &[Name],
-    what: &str,
+    what: impl Fn() -> String,
 ) -> Result<(), Error> {
     if names.len() > columns.len() {
         let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
-        return Err(Error::new("42P10", format!("{what} has {counts}")));
+        return Err(Error::new("42P10", format!("{} has {counts}", what())));
     }
     columns.zip(names).for_each(|(column, name)| column.clone_from(&name.text));
     Ok(())
@@ -523,7 +523,7 @@ pub fn outputs(binder: &mut Binder, items: &[Item]) -> Result<Vec<(String, Typed
 /// Makes a text of each entry that has no type. As in PostgreSQL that comes last, so what the rest of the query says
 /// about a parameter goes first.
 pub fn settle(binder: &mut Binder, outputs: &mut [(String, Typed)]) -> Result<(), Error> {
-    outputs.iter_mut().try_for_each(|(_, it)| {
+    outputs.iter_mut().filter(|(_, it)| it.kind == Type::Unknown).try_for_each(|(_, it)| {
         *it = binder.settled(it.clone())?;
         Ok(())
     })

@@ -106,7 +106,7 @@ impl Work<'_> {
             (self.context.outside, self.context.barred) = before;
             let known = &mut self.context.with[place];
             let labels = query.columns.iter_mut().map(|column| &mut column.name);
-            rename(labels, &it.columns, &title(&it.name)).map_err(|error| error.at(it.name.at))?;
+            rename(labels, &it.columns, || title(&it.name)).map_err(|error| error.at(it.name.at))?;
             let own = mem::replace(&mut known.columns, query.columns.clone());
             let is_used = known.state == State::Barred(TWICE);
             known.state = State::Ready;
@@ -125,7 +125,7 @@ impl Work<'_> {
             column.kind = Type::Text;
         }
         let labels = it.columns.iter_mut().map(|column| &mut column.name);
-        rename(labels, &it.names, &title(&it.name)).map_err(|error| error.at(it.name.at))
+        rename(labels, &it.names, || title(&it.name)).map_err(|error| error.at(it.name.at))
     }
 
     /// Reads a part of a query where no recursive query around it can use itself, if there is a reason for that.

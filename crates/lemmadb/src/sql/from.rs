@@ -435,7 +435,7 @@ impl Tables {
             (None, Reads::Query(_)) if !matches!(source.from, From::Table(_)) => ("", Some(own.to_string())),
             (None, _) => (own, None),
         };
-        rename(columns.iter_mut().map(|column| &mut column.name), names, &format!("table \"{name}\""))?;
+        rename(columns.iter_mut().map(|column| &mut column.name), names, || format!("table \"{name}\""))?;
         let is_table = alias.is_none() && matches!(from, Reads::Table(_));
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
@@ -453,8 +453,8 @@ impl Tables {
     fn hide(&mut self, start: usize, alias: &Name, names: &[Name]) -> Result<(), Error> {
         let inside = &mut self.sources[start..];
         let mut columns: Vec<Field> = inside.iter().flat_map(Source::seen).cloned().collect();
-        let what = format!("join expression \"{}\"", alias.text);
-        rename(columns.iter_mut().map(|column| &mut column.name), names, &what)?;
+        let what = || format!("join expression \"{}\"", alias.text);
+        rename(columns.iter_mut().map(|column| &mut column.name), names, what)?;
         for source in inside {
             source.columns.iter_mut().for_each(|column| column.is_merged = true);
             if !source.name.is_empty() {

@@ -271,8 +271,10 @@ impl Connection {
 
     /// Keeps notices that no answer has, for the next answer or for the error that comes instead.
     fn tell(&mut self, notices: Vec<Error>) {
-        self.notices.extend(notices);
-        self.settings.filter(&mut self.notices);
+        if !notices.is_empty() {
+            self.notices.extend(notices);
+            self.settings.filter(&mut self.notices);
+        }
     }
 
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
