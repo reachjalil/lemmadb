@@ -37,7 +37,8 @@ leaves it as it is. It can't VACUUM while there is one. If `ALTER TABLE` gave a 
   integers. A prepared statement goes on reading its dates in the order that it began with.
 - **Settings**: `IntervalStyle`, which some drivers set as they connect, and `work_mem`, up to which a query keeps the
   answers of its subqueries. There is no type `interval` yet, and sorts and joins stay in memory whatever `work_mem` says.
-- **Memory**: a row takes only the room that it needs, and the pages of an index with rising keys stay full.
+- **Memory**: a row takes only the room that it needs, and the pages of an index with rising keys stay full. The 100,000
+  accounts of [the benchmark](https://lemmadb.com/benchmarks) take 44 MB now, and took 64 MB in 0.1.0.
 - **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
   transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
   its updates it takes a second now.
