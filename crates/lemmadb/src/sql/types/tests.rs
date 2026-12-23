@@ -424,10 +424,16 @@ fn any_bytes() {
             }
             match received {
                 Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
+                // The catalog looks this number up.
+                Ok(value) if kind.is_reg() => {
+                    let number = u32::from_be_bytes(bytes.try_into().unwrap());
+                    assert!(same(&value, &Value::Text(number.to_string().into())));
+                }
                 // Two zeros become one, and all NaNs do.
                 Ok(value) if kind == NUMERIC || kind.is_float() => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
+                Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }
@@ -473,7 +479,7 @@ fn arrays_sort_by_their_entries() {
     let mut dice = Dice(8);
     let texts =
         ["", "a", "b", "ab", "a\u{1}", "\u{1}", "NULL", "null", "{", "}", ",", "\"", "\\", " ", "a b", "é", "\u{ffff}"];
-    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown) {
+    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
@@ -485,6 +491,8 @@ fn arrays_sort_by_their_entries() {
                 &["1", "1.0", "1.00", "-1", "0", "0.0", "1e20", "NaN", "-Infinity"]
             }
             Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
+            Type::Oid => &["0", "1", "2", "255", "256", "4294967295"],
+            Type::Letter => &texts[..14],
             _ => &texts,
         };
         let values: Vec<Value> = words.iter().map(|word| kind.parse(word).unwrap()).collect();

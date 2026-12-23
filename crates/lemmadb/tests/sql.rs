@@ -43,10 +43,12 @@ fn reopened(db: &Database) -> Database {
     Database::on(Memory(db.log_bytes().unwrap())).unwrap()
 }
 
-/// The definition of each table and index, and all rows
+/// The definition of each table and index, all rows, and the numbers in PostgreSQL's catalog
 fn content(db: &Database) -> Vec<String> {
     let mut me = db.connect();
-    let mut all = Vec::new();
+    let numbers = "SELECT oid, relname FROM pg_class UNION ALL SELECT oid, conname FROM pg_constraint \
+                   UNION ALL SELECT oid, adbin FROM pg_attrdef ORDER BY 1, 2";
+    let mut all = vec![rows(&mut me, numbers)];
     for (table, indexes) in me.tables().unwrap() {
         all.push(table.to_string());
         all.extend(indexes.iter().map(|index| index.to_string()));
@@ -208,6 +210,46 @@ fn the_catalog_is_a_table_with_the_text_of_each_statement() {
     let refused = "42501 permission denied: \"lemma_schema\" is a system catalog";
     assert_eq!(error(&mut me, "DELETE FROM lemma_schema"), refused);
     assert_eq!(error(&mut me, "DROP TABLE lemma_schema"), refused);
+}
+
+#[test]
+fn a_number_in_the_catalog_follows_from_the_name() {
+    let db = fresh();
+    let mut me = db.connect();
+    let make = "CREATE TABLE city (id int PRIMARY KEY, name text)";
+    let mut numbers = |sql: &str| {
+        run(&mut me, sql);
+        rows(&mut me, "SELECT relname, oid FROM pg_class WHERE relnamespace = 'public'::regnamespace ORDER BY 1")
+    };
+    // Programs can have kept these, so a later version has to give the same.
+    let first = "city|230998338\ncity_pkey|833231901";
+    assert_eq!(numbers(make), first);
+    // This writes all rows into another table of the engine.
+    assert_eq!(numbers("ALTER TABLE city ADD COLUMN people int NOT NULL DEFAULT 0"), first);
+    assert_eq!(numbers(&format!("DROP TABLE city; {make}")), first);
+    assert!(!numbers("ALTER TABLE city RENAME TO town").contains("230998338"));
+    assert_eq!(numbers("ALTER TABLE town RENAME TO city"), first);
+}
+
+#[test]
+fn the_catalog_shows_what_its_transaction_sees() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    let (count, name) = ("SELECT count(*) FROM pg_attribute WHERE attrelid >= 16384", "SELECT to_regclass('new')");
+    let seen = |who: &mut Connection| (rows(who, count), rows(who, name));
+    let (none, one) = (("0".to_string(), String::new()), ("2".to_string(), "new".to_string()));
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(seen(&mut other), none);
+    run(&mut me, "BEGIN; CREATE TABLE new (a int, b text)");
+    assert_eq!((seen(&mut me), seen(&mut other), seen(&mut db.connect())), (one.clone(), none.clone(), none.clone()));
+    run(&mut me, "COMMIT");
+    assert_eq!((seen(&mut me), seen(&mut other), seen(&mut db.connect())), (one.clone(), none.clone(), one.clone()));
+    run(&mut other, "COMMIT");
+    assert_eq!(seen(&mut other), one);
+    run(&mut me, "BEGIN; DROP TABLE new");
+    assert_eq!((seen(&mut me), seen(&mut other)), (none, one.clone()));
+    run(&mut me, "ROLLBACK");
+    assert_eq!(seen(&mut me), one);
 }
 
 #[test]
@@ -1439,32 +1481,35 @@ fn only_a_query_of_the_catalog_can_fail_and_leave_the_transaction_open() {
         status
     };
     for sql in [
-        "SELECT relname FROM pg_catalog.pg_class",
-        "/* names */ select 'into; ', c.relname FROM t JOIN PG_CATALOG.pg_class c ON true; ;",
-        "SELECT count(*) FROM information_schema.tables WHERE table_name = 'into'",
-        "SELECT 1 FROM (SELECT relname FROM pg_catalog.pg_class) AS c",
+        "SELECT tablename FROM pg_catalog.pg_stats",
+        "/* names */ select 'into; ', c.tablename FROM t JOIN PG_CATALOG.pg_stats c ON true; ;",
+        "SELECT count(*) FROM information_schema.user_mappings WHERE foreign_server_name = 'into'",
+        "SELECT 1 FROM (SELECT tablename FROM pg_stats) AS c",
+        "SELECT tablename FROM \"pg_catalog\".\"pg_stats\"",
+        "SELECT pg_catalog.pg_stat_get_numscans(1)",
+        "SELECT relname FROM pg_class TABLESAMPLE SYSTEM (10)",
     ] {
         assert_eq!(status(sql), Status::Open, "{sql}");
     }
     for sql in [
-        "SELECT relname FROM pg_class",
+        "SELECT nothing FROM pg_class",
+        "SELECT * FROM pg_nothing",
         "SELECT * FROM other.t",
         "SELECT 'x FROM pg_catalog.pg_class', * FROM other.t",
         "SELECT relname, FROM pg_catalog.pg_class",
         "SELECT relname INTO names FROM pg_catalog.pg_class",
-        "SELECT pg_catalog.pg_get_userbyid(10)",
-        "SELECT relname FROM pg_catalog.pg_class; INSERT INTO t VALUES (2)",
-        "INSERT INTO t VALUES (2); SELECT relname FROM pg_catalog.pg_class",
-        "INSERT INTO t SELECT oid FROM pg_catalog.pg_class",
-        "WITH gone AS (DELETE FROM t) SELECT relname FROM pg_catalog.pg_class",
+        "SELECT tablename FROM pg_catalog.pg_stats; INSERT INTO t VALUES (2)",
+        "INSERT INTO t VALUES (2); SELECT tablename FROM pg_catalog.pg_stats",
+        "INSERT INTO t SELECT 1 FROM pg_catalog.pg_stats",
+        "WITH gone AS (DELETE FROM t) SELECT tablename FROM pg_catalog.pg_stats",
     ] {
         assert_eq!(status(sql), Status::Failed, "{sql}");
     }
     // Without a BEGIN there is nothing to keep, and one that has failed stays as it is.
-    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert!(me.run("SELECT tablename FROM pg_catalog.pg_stats").is_err());
     assert_eq!(me.status(), Status::Idle);
     assert!(me.run("BEGIN; SELECT 1 / 0").is_err());
-    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert!(me.run("SELECT tablename FROM pg_catalog.pg_stats").is_err());
     assert_eq!(me.status(), Status::Failed);
 }
 

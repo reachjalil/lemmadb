@@ -106,6 +106,29 @@ pub fn like_escape(pattern: &str, sign: &str) -> Result<String, Error> {
     Ok(all)
 }
 
+/// A regular expression as a pattern for LIKE, if it only has characters that stand for themselves, `.` and `.*`,
+/// perhaps between `^(` and `)$`. With those psql and many other programs ask the catalog for names.
+pub fn simple_pattern(regex: &str) -> Result<String, Error> {
+    let refused = || Error::unsupported(format!("the regular expression \"{regex}\""));
+    let (start, rest) = regex.strip_prefix('^').map_or(("%", regex), |rest| ("", rest));
+    let (end, rest) = rest.strip_suffix('$').map_or(("%", rest), |rest| ("", rest));
+    let rest = rest.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).unwrap_or(rest);
+    let (mut pattern, mut letters) = (start.to_string(), rest.chars().peekable());
+    while let Some(letter) = letters.next() {
+        let own = match letter {
+            '.' if letters.next_if_eq(&'*').is_some() => '%',
+            '.' => '_',
+            '\\' => letters.next().filter(char::is_ascii_punctuation).ok_or_else(refused)?,
+            '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '*' | '+' | '?' | '|' => return Err(refused()),
+            _ => letter,
+        };
+        // What stands for itself is marked, so that LIKE takes it so.
+        pattern.extend((letter != '.' && matches!(own, '%' | '_' | '\\')).then_some('\\'));
+        pattern.push(own);
+    }
+    Ok(pattern + end)
+}
+
 /// What a `bytea` has at a place, or the `bytea` with something new there: a byte, or a bit if `bits` is 1
 pub fn at_place(bytes: &[u8], bits: usize, place: i64, new: &[Value]) -> Result<Value, Error> {
     let last = (bytes.len() * 8 / bits) as i64 - 1;

@@ -81,6 +81,30 @@ SETTINGS = {
     "default_tablespace": ["''", "pg_default", "other"],
     "role": ["postgres", "'none'", "other"],
 }
+# Questions about all tables, as tools ask them
+CATALOG = [
+    """SELECT c.relname, c.relkind, c.relchecks, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+    a.atthasdef, a.attidentity, a.attlen, a.attbyval, a.attalign, a.attstorage, a.attcollation, a.attndims
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+    WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+    AND (c.relkind <> 'i' OR a.atttypid NOT IN ('name'::regtype, 2275))""",
+    """SELECT i.relname, i.oid::regclass::text, x.indrelid::regclass::text, x.indisunique, x.indisprimary, x.indnkeyatts,
+    x.indoption, x.indclass, x.indcollation, pg_get_indexdef(i.oid), pg_get_indexdef(i.oid, 1, true)
+    FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid WHERE i.relnamespace = 'public'::regnamespace""",
+    """SELECT c.relname, CASE WHEN contype <> 'n' THEN conname END, contype, cardinality(conkey), conindid::regclass::text,
+    CASE WHEN contype <> 'c' THEN pg_get_constraintdef(o.oid) END
+    FROM pg_constraint o LEFT JOIN pg_class c ON c.oid = o.conrelid WHERE connamespace = 'public'::regnamespace""",
+    """SELECT t.oid, t.typname, t.typlen, t.typelem, t.typarray, t.typinput, t.typcategory, e.typname
+    FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem WHERE t.oid IN (SELECT atttypid FROM pg_attribute
+    WHERE attnum > 0 AND attrelid IN (SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace))""",
+    """SELECT seqrelid::regclass::text, seqtypid::regtype::text, seqstart, seqincrement, seqmax, seqmin, seqcycle, deptype,
+    refobjid::regclass::text, attname FROM pg_sequence LEFT JOIN pg_depend ON classid = 'pg_class'::regclass
+    AND objid = seqrelid AND refobjsubid > 0 LEFT JOIN pg_attribute ON attrelid = refobjid AND attnum = refobjsubid""",
+    """SELECT i.relname, o.conname, deptype FROM pg_depend JOIN pg_class i ON i.oid = objid JOIN pg_constraint o ON o.oid = refobjid
+    WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
+    "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
+    "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
+]
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
 
@@ -1345,6 +1369,12 @@ class Writer:
         front = self.rng.choice(["", "", *(f"{alias}." for alias, _ in tables)])
         return f"SELECT {front}{name} FROM {', '.join(f'{table.name} {alias}' for alias, table in tables)} LIMIT 0"
 
+    def catalog(self):
+        """What the catalog says about all tables. The numbers there differ between two databases, a dropped column keeps
+        its number in PostgreSQL, and the name of a NOT NULL stays there if the column gets another one. An index
+        has a name as a cstring there."""
+        return Step(self.rng.choice(CATALOG))
+
     def hidden(self):
         """A statement while a table is only found if its schema is in front of its name"""
         for table in self.tables:
@@ -1461,9 +1491,11 @@ class Writer:
                 steps.append(self.aside())
             elif choice < 0.23:
                 steps += self.hidden()
+            elif choice < 0.25:
+                steps.append(self.catalog())
             else:
                 steps += self.statement()
-        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
+        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables] + [self.catalog()]
         for step in steps:
             if step.params is None and self.some(0.3):
                 step.params = []

@@ -549,7 +549,7 @@ impl Expr {
         show(self);
         let parts: Vec<&mut Expr> = match &mut self.node {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
-            Node::Cast(one, _) | Node::InQuery(one, ..) => vec![one],
+            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::Collate(one, _) => vec![one],
             Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) => vec![one, two],
             Node::Like(one, two, ..) | Node::Any(_, one, two, _) => vec![one, two],
             Node::Between(one, two, three, _) => vec![one, two, three],
@@ -610,6 +610,8 @@ pub enum Node {
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
+    /// `COLLATE "C"`. Every text has that order here, so it changes nothing.
+    Collate(Box<Expr>, Name),
     Call(Box<Call>),
     /// `(SELECT ...)` as a value
     Query(Box<Select>),
@@ -687,6 +689,8 @@ pub enum Binary {
     Within,
     /// `&&`
     Overlaps,
+    /// `~`, with a `!` in front if the first flag is set, and with a `*` behind it if the second one is
+    Match(bool, bool),
     /// `+`, `&` and all others that calculate
     Math(Math),
 }

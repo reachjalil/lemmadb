@@ -14,7 +14,7 @@ SELECT * FROM generate_series(1.5, 3)
 SELECT 1::money
 CREATE TABLE n (a bpchar UNIQUE)
 CREATE TABLE n (a bit(3))
-CREATE TABLE n (a \"char\")
+CREATE TABLE n (a regclass)
 CREATE TABLE n (a interval PRIMARY KEY)
 CREATE TABLE n (a interval day to second)
 CREATE TABLE n (a interval(3))
@@ -105,7 +105,7 @@ SELECT width_bucket(5, '{1,3}'::int[])
 SELECT width_bucket(5, '{1,3}')
 SELECT 1 FROM t WHERE generate_subscripts('{1}'::int[], 1) = 1
 INSERT INTO t (a.b) VALUES (1)
-SELECT 1 OPERATOR(pg_catalog.+) 2
+SELECT 1 OPERATOR(mine.+) 2
 SELECT a.t.a.b FROM t
 SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
@@ -119,8 +119,8 @@ INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
 UPDATE t SET a = 1 RETURNING old.a, new.a
 UPDATE t SET a = 1 RETURNING old
 DELETE FROM t RETURNING WITH (old AS o) o.a
-SELECT * FROM pg_class
-SELECT * FROM pg_catalog.pg_class
+SELECT * FROM pg_stats
+SELECT * FROM pg_catalog.pg_stats
 SELECT * FROM information_schema.tables
 COPY t FROM STDIN
 LISTEN news

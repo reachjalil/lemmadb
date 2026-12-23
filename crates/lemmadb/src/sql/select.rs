@@ -12,6 +12,7 @@ use super::from::{Tables, add, name_of, use_all};
 use super::run::{Row, Work};
 use super::sequence::Phase;
 use super::subquery::{Args, Stack};
+use super::system::System;
 use super::types::array::Array;
 use super::types::interval::Interval;
 use super::types::{Type, numeric, to_float};
@@ -185,6 +186,8 @@ enum Others<'t> {
 
 pub enum Reads {
     Table(Arc<Table>),
+    /// A table of PostgreSQL's catalog
+    System(&'static System),
     /// The rows of the query of a WITH with this number. With the flag, these are only the ones of its last round, for
     /// the recursive query itself.
     With(usize, bool),
@@ -201,7 +204,7 @@ pub enum Reads {
 impl Reads {
     fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         match self {
-            Reads::Table(_) => false,
+            Reads::Table(_) | Reads::System(_) => false,
             // A recursive query has other rows in each round, as if they were random.
             Reads::With(_, is_last) => *is_last && test(&Exp::Call(Op::Random, Vec::new())),
             Reads::Call(calls, _) => calls.iter().any(|call| call.has(&test)),
@@ -1151,6 +1154,10 @@ impl Work<'_> {
             Reads::Table(table) => {
                 let rows = self.fetch(table, label, conditions, *first, most)?;
                 return Ok(rows.into_iter().map(|(_, row)| row).collect());
+            }
+            Reads::System(system) => {
+                scan("Seq");
+                self.kept_rows(self.system_rows(system)?, |row| row, &alone(), most)
             }
             Reads::Call(calls, is_counted) => {
                 scan("Function");

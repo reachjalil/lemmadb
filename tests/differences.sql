@@ -25,11 +25,11 @@ SELECT 'someday'::date;
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
 SELECT '294277-01-01 00:00:00'::timestamp;
 
--- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
--- sends such a query whenever somebody presses Tab, and shows nothing of it.
+-- Some of PostgreSQL's catalog is missing. If a query of that is refused, an open transaction stays open, unlike after
+-- any other error. psql sends such a query for some words behind which somebody presses Tab, and shows nothing of it.
 BEGIN;
 INSERT INTO much VALUES (3, 3);
-SELECT relname FROM pg_catalog.pg_class WHERE relname = 'much';
+SELECT tablename FROM pg_catalog.pg_stats WHERE tablename = 'much';
 COMMIT;
 SELECT count(*) FROM much;
 
@@ -54,18 +54,27 @@ SELECT 1 / (small - 1) > 0 AND false AS no FROM much WHERE small = 1;
 SELECT false AND 1 / (small - 1) > 0 AS no FROM much WHERE small = 1;
 SELECT small FROM much WHERE 1 / (small - 1) > 0 AND false;
 
--- PostgreSQL has a type for the names of types. Here they are texts.
-SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
+-- The number of a table follows from its name, so it changes with RENAME.
+CREATE TABLE before AS SELECT 'much'::regclass::oid AS number;
+ALTER TABLE much RENAME TO little;
+SELECT 'little'::regclass::oid = number AS same FROM before;
+ALTER TABLE little RENAME TO much;
+SELECT 'much'::regclass::oid = number AS same FROM before;
+
+-- The catalog has a check as it was written, without the casts and the parentheses that PostgreSQL adds.
+CREATE TABLE priced (price numeric(6, 2), CONSTRAINT sane CHECK (price > 0 AND price < 1000));
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'sane';
+
+-- A superuser of PostgreSQL can change the catalog.
+INSERT INTO pg_am (amname) VALUES ('mine');
+UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;
 
--- Nobody can connect to a template here, and pg_database says so. Its columns with the types oid, xid, "char" and
--- aclitem are missing.
+-- Nobody can connect to a template here, and pg_database says so.
 SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datname;
-SELECT oid FROM pg_database WHERE datname = 'postgres';
-SELECT d.datdba FROM pg_database AS d WHERE datname = 'postgres';
 
 -- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
 -- if that was the wrong one, that client is in there. Its connection ends with the next statement.

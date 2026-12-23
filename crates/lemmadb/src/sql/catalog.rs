@@ -13,6 +13,7 @@ use super::eval::internal;
 use super::parse::parse;
 use super::run::Row;
 use super::sequence::{Given, Sequence};
+use super::system::Listing;
 use crate::store::Turn;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -26,8 +27,6 @@ pub const SCHEMA: usize = 0;
 pub const SCHEMA_NAME: &str = "lemma_schema";
 const SCHEMA_SQL: &str = "CREATE TABLE lemma_schema (kind text NOT NULL, name text NOT NULL, \
     parent text NOT NULL, number bigint NOT NULL, sql text)";
-/// The hint for whoever asks PostgreSQL's catalog. Commands of psql such as \d do, and then their user sees this.
-pub const SCHEMA_HINT: &str = "SELECT * FROM lemma_schema shows the tables and indexes.";
 /// The indexes of that table: on the name, which is unique, and on the table that a row belongs to
 const BY_NAME: usize = 0;
 const BY_PARENT: usize = 1;
@@ -47,6 +46,8 @@ pub type State = (i64, bool);
 pub struct Kept {
     /// Tables by the rows of the catalog that define them, so that no text is read twice
     pub tables: HashMap<Vec<u8>, Arc<Table>>,
+    /// All of them as they are since this position in the log
+    pub listing: Option<(u64, Arc<Listing>)>,
     /// The counters that were used
     pub counters: HashMap<Counter, State>,
     /// Those that have moved since they were written to the log. There the second part of a state has a row of its own, at
@@ -167,6 +168,21 @@ impl Kept {
             rows.push((0, entry("index", "lemma_schema_parent", name, BY_PARENT, Some(index_on("parent", "")))));
         }
         if rows.is_empty() { Ok(None) } else { self.read(&rows).map(Some) }
+    }
+
+    /// All tables that this transaction sees. `last` says when a definition was changed last, if it sees them as that has
+    /// left them, and then the next one gets the same.
+    pub fn listing(&mut self, db: &Db, xid: u64, last: Option<u64>) -> Result<Arc<Listing>, Error> {
+        if let Some((_, listing)) = self.listing.as_ref().filter(|(at, _)| Some(*at) == last) {
+            return Ok(listing.clone());
+        }
+        let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
+        rows.retain(|(_, row)| text_at(row, 0) == "table");
+        rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
+        let tables = rows.iter().map(|(_, row)| self.table(db, xid, text_at(row, 1)));
+        let listing = Arc::new(Listing::new(tables.filter_map(Result::transpose).collect::<Result<_, _>>()?));
+        self.listing = last.map(|last| (last, listing.clone()));
+        Ok(listing)
     }
 
     /// The table that these rows of the catalog define, its own first

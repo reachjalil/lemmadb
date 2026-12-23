@@ -4,7 +4,6 @@
 
 use super::ast::*;
 use super::bind::short_name;
-use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::sequence::check_counts;
@@ -39,10 +38,11 @@ pub(super) const MULTIPLY: u8 = 9;
 const POWER: u8 = 10;
 /// AT TIME ZONE
 const ZONE: u8 = 11;
-pub(super) const SIGN: u8 = 12;
-pub(super) const CAST: u8 = 13;
+pub(super) const COLLATE: u8 = 12;
+pub(super) const SIGN: u8 = 13;
+pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 24] = [
+static OPERATORS: [(&str, Binary, u8); 28] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -56,6 +56,10 @@ static OPERATORS: [(&str, Binary, u8); 24] = [
     ("@>", Binary::Contains, OTHER),
     ("<@", Binary::Within, OTHER),
     ("&&", Binary::Overlaps, OTHER),
+    ("~", Binary::Match(false, false), OTHER),
+    ("!~", Binary::Match(true, false), OTHER),
+    ("~*", Binary::Match(false, true), OTHER),
+    ("!~*", Binary::Match(true, true), OTHER),
     ("&", Binary::Math(Math::And), OTHER),
     ("|", Binary::Math(Math::Or), OTHER),
     ("#", Binary::Math(Math::Xor), OTHER),
@@ -133,11 +137,11 @@ const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_arra
 pub(super) const BARE: &str =
     "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "\"char\"|aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int2vector|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
-    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
-    point|polygon|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
-    regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
+const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
+    inet|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
+    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
+    point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
+    regprocedure|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";
 
 /// The fields that an interval can have
@@ -155,8 +159,11 @@ const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 /// Where types and functions can be. Nobody can make one, so there is none in `public`.
 const OWN: &str = "pg_catalog|public";
 
-/// The schemas with PostgreSQL's catalog
-pub(super) const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
+/// Where tables can be: those that somebody has made, and the two schemas of the catalog
+pub(super) const SCHEMAS: &str = "public|pg_catalog|information_schema";
+
+/// The names of the order that every text has here
+const ORDERS: [&str; 4] = ["C", "POSIX", "default", "ucs_basic"];
 
 const LONG_TYPES: [&str; 3] = ["character varying", "char varying", "double precision"];
 
@@ -187,30 +194,16 @@ pub(super) fn parse_with_notices(sql: &str, notices: &mut Vec<Error>) -> Result<
     statements
 }
 
-/// Whether this error refused one SELECT from PostgreSQL's catalog and nothing else
-pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
-    let (words, bad) = words(sql);
-    let mut text = String::from(" ");
-    for word in &words {
-        // What is in quotes can look like a key word.
-        text += if matches!(word.kind, Kind::Word | Kind::Sign | Kind::End) { &word.text } else { "?" };
-        text += " ";
-    }
-    let text = text.trim_end_matches([' ', ';']);
-    let has = |phrase: &str| text.contains(&format!(" {phrase} "));
-    let asks = CATALOGS.iter().any(|name| has(&format!("from {name} .")) || has(&format!("join {name} .")));
-    // SELECT INTO makes a table.
-    error.code == "0A000" && bad.is_none() && text.starts_with(" select ") && asks && !has("into") && !has(";")
+/// The type that a text names, as a cast to `regtype` reads it
+pub(super) fn kind_of(text: &str) -> Result<Type, Error> {
+    let mut parser = Parser::new(text);
+    let kind = parser.kind().map_err(|error| *error)?;
+    if parser.word(0).kind == Kind::End { Ok(kind) } else { Err(*parser.unexpected()) }
 }
 
-/// Whether a function takes the name of a sequence as its first argument
-pub fn asks_sequence(function: &str) -> bool {
-    matches!(function, "currval" | "nextval" | "setval")
-}
-
-/// The name of a relation in another text, as in `nextval('public."Numbers"')`, which stands at this place. PostgreSQL
-/// doesn't read it as SQL: without quotes every sign but a dot and a blank belongs to it.
-pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
+/// The names in a text such as `public."Order Item"`. PostgreSQL doesn't read it as SQL: without quotes every sign but a dot
+/// and a blank belongs to one.
+pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
     let mut is_quoted = false;
     let parts = text.split(|sign| {
         is_quoted ^= sign == '"';
@@ -221,13 +214,40 @@ pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
         let inner = part.strip_prefix('"').map(|part| part.strip_suffix('"').unwrap_or_default());
         let is_whole = inner.map_or(!part.contains(|sign: char| sign.is_ascii_whitespace()), |_| true);
         let name = inner.map_or(part.to_ascii_lowercase(), |inner| inner.replace("\"\"", "\""));
-        let wrong = || Error::new("42602", "invalid name syntax").at(at);
-        (is_whole && !name.is_empty()).then(|| Name::new(clip(&name, LONGEST), at)).ok_or_else(wrong)
+        (is_whole && !name.is_empty()).then(|| clip(&name, LONGEST).to_string())
     };
-    match &parts.map(name).collect::<Result<Vec<_>, _>>()?[..] {
-        [name] => Ok(name.clone()),
+    parts.map(name).collect()
+}
+
+/// Whether this error refused one SELECT from PostgreSQL's catalog and nothing else
+pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
+    let (words, bad) = words(sql);
+    let is = |word: &Word, own: &[&str]| matches!(word.kind, Kind::Word | Kind::Sign) && own.contains(&&word.text[..]);
+    let ending = words.iter().rev().take_while(|word| word.kind == Kind::End || is(word, &[";"])).count();
+    let words = &words[..words.len() - ending];
+    // All names of the catalog begin alike, those of its functions too.
+    let is_its = |word: &Word| matches!(word.kind, Kind::Word | Kind::Quoted) && is_catalog_name(&word.text);
+    // SELECT INTO makes a table, and a WITH can have a change in it.
+    let changes = |word| is(word, &["into", "insert", "update", "delete", "merge", ";"]);
+    let begins = words.first().is_some_and(|word| is(word, &["select", "with"]));
+    error.code == "0A000" && bad.is_none() && begins && words.iter().any(is_its) && !words.iter().any(changes)
+}
+
+fn is_catalog_name(name: &str) -> bool {
+    name.starts_with("pg_") || name == "information_schema"
+}
+
+/// Whether a function takes the name of a sequence as its first argument
+pub fn asks_sequence(function: &str) -> bool {
+    matches!(function, "currval" | "nextval" | "setval")
+}
+
+/// The name of a relation in another text, as in `nextval('public."Numbers"')`, which stands at this place
+pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
+    match &names_in(text).ok_or_else(|| Error::new("42602", "invalid name syntax").at(at))?[..] {
+        [name] => Ok(Name::new(name, at)),
         [schema, name] => {
-            let name = name.clone().of(schema.clone());
+            let name = Name::new(name, at).of(Name::new(schema, at));
             let none = || Error::new("42P01", format!("relation \"{}\" does not exist", name.shown())).at(at);
             if name.is_in("public") { Ok(name) } else { Err(none()) }
         }
@@ -400,9 +420,7 @@ impl<'a> Parser<'a> {
             return Ok(name);
         }
         if schemas.split('|').all(|schema| schema != name.text) {
-            let error = Error::unsupported("a schema other than public").at(name.at);
-            let is_catalog = CATALOGS.contains(&&name.text[..]);
-            return stop(if is_catalog { error.hint(SCHEMA_HINT) } else { error });
+            return stop(Error::unsupported("a schema other than public").at(name.at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
     }
@@ -1289,7 +1307,7 @@ impl Parser<'_> {
         let brackets = if self.is("[|array") { "[]" } else { "" };
         let (shown, is_there) = (name.shown() + brackets, !name.is_in("public"));
         let name = if name.text == "char" && !is_word { "\"char\"" } else { &name.text };
-        let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name);
+        let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name.trim_matches('"'));
         let Some(kind) = Type::named(name).filter(is_it) else {
             if is_there && TYPES.split('|').any(|other| other == name) {
                 return stop(Error::unsupported(format!("the type {name}")).at(at));
@@ -1633,10 +1651,7 @@ impl Parser<'_> {
         } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
             From::Call(self.called()?, self.eat("with ordinality"))
         } else {
-            // The only one of the catalog that is there
-            let is_catalog = [self.word(0), self.word(2)].map(|word| &word.text[..]) == ["pg_catalog", "pg_database"];
-            let schema = if is_catalog { "pg_catalog" } else { "public" };
-            let table = self.name_in(schema, Class::Name)?;
+            let table = self.name_in(SCHEMAS, Class::Name)?;
             // With the tables that inherit from it, of which there are none here
             self.eat("*");
             From::Table(table)
@@ -1914,21 +1929,34 @@ impl Parser<'_> {
         }
     }
 
+    /// The word that could be an operator, and how many words it takes to say it: psql writes `=` as
+    /// `OPERATOR(pg_catalog.=)`.
+    fn sign(&self) -> (&Word<'_>, usize) {
+        let is_long = self.is("operator ( pg_catalog .") && self.is_sign(5, ")");
+        if is_long { (self.word(4), 6) } else { (self.word(0), 1) }
+    }
+
     fn next_operator(&self) -> Option<&'static (&'static str, Binary, u8)> {
-        let word = self.word(0);
+        let word = self.sign().0;
         OPERATORS.iter().find(|entry| entry.0 == word.text && word.kind != Kind::Quoted)
     }
 
     /// How tightly the operator that comes next binds, or 0 if there is none
     fn level(&self) -> Parsed<u8> {
-        if let Some(entry) = self.next_operator() {
-            return Ok(entry.2);
+        let (word, size) = self.sign();
+        let is_like = word.kind == Kind::Sign && matches!(&word.text[..], "~~" | "~~*" | "!~~" | "!~~*");
+        match self.next_operator() {
+            // In the long form, all of them bind alike.
+            Some(entry) if size == 1 => return Ok(entry.2),
+            None if !is_like => {}
+            _ => return Ok(OTHER),
         }
-        self.without("collate|operator (|overlaps|similar to|not similar to")?;
-        let others = "::|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|not between|\
-            not in|not like|not ilike";
+        self.without("operator (|overlaps|similar to|not similar to")?;
+        let others = "::|collate|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|\
+            not between|not in|not like|not ilike";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
+            Some("collate") => COLLATE,
             Some("at time zone" | "at local") => ZONE,
             Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
@@ -1945,6 +1973,7 @@ impl Parser<'_> {
             MATCH => self.matching(left),
             CAST => self.cast_behind(left),
             ZONE => self.zone_behind(left),
+            COLLATE => self.collate(left),
             OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
@@ -1970,8 +1999,8 @@ impl Parser<'_> {
     fn binary(&mut self, left: Expr, level: u8) -> Parsed<Expr> {
         let at = self.at();
         let entry = self.next_operator().expect("the level says that one comes next");
-        self.next += 1;
-        if level == COMPARE
+        self.next += self.sign().1;
+        if entry.2 == COMPARE
             && let Some(word) = self.phrase("any|some|all")
         {
             self.next += 1;
@@ -2005,6 +2034,16 @@ impl Parser<'_> {
             vec![self.operators(ZONE + 1)?, value]
         };
         self.function(Name::special("timezone", at), args)
+    }
+
+    fn collate(&mut self, left: Expr) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("collate")?;
+        let name = self.name_in("pg_catalog", Class::Name)?;
+        if !ORDERS.contains(&&name.text[..]) {
+            return stop(Error::unsupported(format!("the collation \"{}\"", name.text)).at(name.at));
+        }
+        self.node(at, Node::Collate(Box::new(left), name))
     }
 
     /// IS and what can be behind it
@@ -2085,8 +2124,9 @@ impl Parser<'_> {
 
     /// `a ~~ b`, which is `a LIKE b` as a dump has it. With a `!` it is NOT LIKE, and with a `*` it is ILIKE.
     fn like_sign(&mut self, left: Expr) -> Parsed<Expr> {
-        let (at, not, any_case) = (self.at(), self.is("!~~|!~~*"), self.is("~~*|!~~*"));
-        self.next += 1;
+        let (at, (word, size)) = (self.at(), self.sign());
+        let (not, any_case) = (word.text.starts_with('!'), word.text.ends_with('*'));
+        self.next += size;
         let pattern = Box::new(self.operators(OTHER + 1)?);
         self.node(at, Node::Like(Box::new(left), pattern, not, any_case))
     }

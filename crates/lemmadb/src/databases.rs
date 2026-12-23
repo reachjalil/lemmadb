@@ -29,7 +29,7 @@ use std::time::Duration;
 use std::{fs, ptr, thread};
 
 /// The database that is always there. Tools connect to it to make another one.
-const ALWAYS: &str = "postgres";
+pub const ALWAYS: &str = "postgres";
 /// Those that PostgreSQL copies for a new one. Here they are only names.
 const TEMPLATES: [&str; 2] = ["template0", "template1"];
 /// What CREATE DATABASE may ask for, since every database here is like that. An owner has to be the session's user.

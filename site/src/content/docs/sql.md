@@ -72,7 +72,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Of PostgreSQL's own catalog, `pg_catalog`, there is only `pg_database`, the list of [all databases](/docs/connect#several-databases).
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
 ## Changing tables
 
@@ -570,6 +570,36 @@ These give many rows, and only stand in `FROM`:
 | `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
 | `generate_subscripts(array, 1)` | The numbers that the entries of an array have. The second argument is the dimension, and with `true` behind it they come backwards |
 
+## The catalog
+
+Drivers, ORMs and tools for schemas ask PostgreSQL's catalog what tables there are. LemmaDB makes the rows of it from its own definitions, as the transaction sees them:
+
+```sql run
+SELECT attname, format_type(atttypid, atttypmod), attnotnull
+FROM pg_attribute WHERE attrelid = 'city'::regclass AND attnum > 0
+ORDER BY attnum;
+
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid = 'city'::regclass ORDER BY conname;
+```
+
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+
+`information_schema` is missing, and so are some tables of `pg_catalog`, such as `pg_roles` and `pg_settings`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
+
+A name gives the number of a table with `'city'::regclass`, and a number gives the name with `number::regclass`. `regtype`, `regnamespace`, `regrole` and `regproc` do the same for types, schemas, users and functions. A table can't have a column of these types, but `oid`, `name` and `"char"` are types like any other.
+
+| Function | Example | Result |
+|---|---|---|
+| `format_type` | `format_type(1043, 24)` | `character varying(20)` |
+| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef` | `pg_get_indexdef(0)` | `NULL` |
+| `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
+| `pg_table_is_visible`, `pg_type_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
+| `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
+| `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
+| `obj_description`, `col_description`, `shobj_description` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `pg_is_in_recovery` | `pg_is_in_recovery()` | `f` |
+
 ## Settings
 
 `SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`, and by a `ROLLBACK TO` a savepoint from before. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
@@ -682,7 +712,7 @@ Each of these is refused by name:
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
+| `SELECT * FROM information_schema.tables` | `SELECT * FROM pg_tables` |
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
@@ -722,12 +752,15 @@ These run, and do something else than in PostgreSQL:
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
 | `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
-| A `SELECT` from `information_schema`, or from `pg_catalog` apart from `pg_database`, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
+| The number of a table, an index or a constraint in the catalog, its `oid` | Is the next free one, and stays the same after a `RENAME` | Follows from the name. So it is the same after a restart, a `VACUUM` or an `ALTER TABLE`, and also if a table is dropped and made again. A `RENAME` gives another one |
+| A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
+| A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |
+| `INSERT INTO pg_class` and other changes of the catalog | A superuser can make them | Are refused with `42501` |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
 | An error in a row or a column that the rest of the statement doesn't use, such as one of a query in `FROM` or in a `WITH`, or of a table that is joined with an empty one | Often isn't met, since only what is used is worked out | Ends the statement, unless it is on the right side of a join, an `INTERSECT` or an `EXCEPT` that has no rows on its left |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
-| `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.

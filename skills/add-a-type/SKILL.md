@@ -19,7 +19,9 @@ comparison. Only a key and an index are refused. If no image does any of that, k
 SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname = 'time';
 ```
 
-   Its array, `time[]`, is there with that line, and needs nothing else.
+   Its array, `time[]`, is there with that line, and needs nothing else. Then add `| 1083` and `| 1183` to `pg_type` in
+   `sql/system.txt`, and the number of its `btree` operator class to `pg_opclass`. `python3 tests/system.py` fills in the
+   rest, and queries of PostgreSQL's catalog find the type.
 
 3. **Fill in** `parse`, `print`, `receive`, `send`, `range` and `out_of_range`. The compiler asks only for `parse`
    and `receive`, since the others end with an arm for all other types.

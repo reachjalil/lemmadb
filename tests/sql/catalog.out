@@ -1,0 +1,622 @@
+-- What tools ask PostgreSQL's catalog before they do anything. The numbers of tables differ between two databases, so
+-- nothing here shows one.
+CREATE TABLE customer (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email varchar(120) NOT NULL UNIQUE, name text NOT NULL DEFAULT 'it''s me', balance numeric(12, 2) DEFAULT 0, active boolean DEFAULT true, made timestamptz(3) DEFAULT now(), tags text[] DEFAULT '{}', code char(3), old int DEFAULT NULL);
+CREATE TABLE "Order Item" ("Order" int, item bigint, n smallint NOT NULL CHECK (n > 0), price double precision, PRIMARY KEY ("Order", item), CONSTRAINT sane CHECK (item > 0 AND n < 100));
+CREATE INDEX customer_name_idx ON customer (name, code);
+SELECT n.nspname, c.relname, c.relkind, c.relpersistence, c.relhasindex, c.relnatts, c.relchecks, c.relispartition, c.relreplident, c.reloptions, pg_get_userbyid(c.relowner), a.amname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_am a ON a.oid = c.relam WHERE n.nspname = 'public' AND c.relkind IN ('r', 'i') ORDER BY c.relname COLLATE "C";
+ nspname |      relname       | relkind | relpersistence | relhasindex | relnatts | relchecks | relispartition | relreplident | reloptions | pg_get_userbyid | amname 
+---------+--------------------+---------+----------------+-------------+----------+-----------+----------------+--------------+------------+-----------------+--------
+ public  | Order Item         | r       | p              | t           |        4 |         2 | f              | d            |            | postgres        | heap
+ public  | Order Item_pkey    | i       | p              | f           |        2 |         0 | f              | n            |            | postgres        | btree
+ public  | customer           | r       | p              | t           |        9 |         0 | f              | d            |            | postgres        | heap
+ public  | customer_email_key | i       | p              | f           |        1 |         0 | f              | n            |            | postgres        | btree
+ public  | customer_name_idx  | i       | p              | f           |        2 |         0 | f              | n            |            | postgres        | btree
+ public  | customer_pkey      | i       | p              | f           |        1 |         0 | f              | n            |            | postgres        | btree
+(6 rows)
+
+SELECT c.relname FROM pg_catalog.pg_class c, pg_catalog.pg_namespace n WHERE c.relnamespace = n.oid AND n.nspname = 'pg_catalog' AND c.relname IN ('pg_class', 'pg_tables', 'pg_nothing') ORDER BY 1;
+  relname  
+-----------
+ pg_class
+ pg_tables
+(2 rows)
+
+SELECT pg_class.relname, pg_catalog.pg_class.relkind FROM pg_catalog.pg_class WHERE pg_catalog.pg_class.relkind = ANY (ARRAY['r', 'v']) AND pg_table_is_visible(pg_class.oid) AND relnamespace <> 'pg_catalog'::regnamespace ORDER BY pg_class.relname;
+  relname   | relkind 
+------------+---------
+ Order Item | r
+ customer   | r
+(2 rows)
+
+-- The columns, with their types and defaults
+SELECT a.attnum, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef, a.attidentity, a.attgenerated, a.attisdropped, pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a LEFT JOIN pg_attrdef d ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE a.attrelid = 'customer'::regclass AND a.attnum > 0 ORDER BY a.attnum;
+ attnum | attname |         format_type         | attnotnull | atthasdef | attidentity | attgenerated | attisdropped |   pg_get_expr    
+--------+---------+-----------------------------+------------+-----------+-------------+--------------+--------------+------------------
+      1 | id      | integer                     | t          | f         | a           |              | f            | 
+      2 | email   | character varying(120)      | t          | f         |             |              | f            | 
+      3 | name    | text                        | t          | t         |             |              | f            | 'it''s me'::text
+      4 | balance | numeric(12,2)               | f          | t         |             |              | f            | 0
+      5 | active  | boolean                     | f          | t         |             |              | f            | true
+      6 | made    | timestamp(3) with time zone | f          | t         |             |              | f            | now()
+      7 | tags    | text[]                      | f          | t         |             |              | f            | '{}'::text[]
+      8 | code    | character(3)                | f          | f         |             |              | f            | 
+      9 | old     | integer                     | f          | f         |             |              | f            | 
+(9 rows)
+
+SELECT attname, atttypid, atttypid::regtype, atttypid::regtype::text, attlen, atttypmod, attndims, attbyval, attalign, attstorage, attcollation, attislocal, attinhcount FROM pg_attribute WHERE attrelid = '"Order Item"'::regclass AND attnum > 0 UNION ALL SELECT attname, atttypid, atttypid::regtype, atttypid::regtype::text, attlen, atttypmod, attndims, attbyval, attalign, attstorage, attcollation, attislocal, attinhcount FROM pg_attribute WHERE attrelid = 'public.customer'::regclass AND attnum > 0 ORDER BY 1;
+ attname | atttypid |         atttypid         |         atttypid         | attlen | atttypmod | attndims | attbyval | attalign | attstorage | attcollation | attislocal | attinhcount 
+---------+----------+--------------------------+--------------------------+--------+-----------+----------+----------+----------+------------+--------------+------------+-------------
+ Order   |       23 | integer                  | integer                  |      4 |        -1 |        0 | t        | i        | p          |            0 | t          |           0
+ active  |       16 | boolean                  | boolean                  |      1 |        -1 |        0 | t        | c        | p          |            0 | t          |           0
+ balance |     1700 | numeric                  | numeric                  |     -1 |    786438 |        0 | f        | i        | m          |            0 | t          |           0
+ code    |     1042 | character                | character                |     -1 |         7 |        0 | f        | i        | x          |          100 | t          |           0
+ email   |     1043 | character varying        | character varying        |     -1 |       124 |        0 | f        | i        | x          |          100 | t          |           0
+ id      |       23 | integer                  | integer                  |      4 |        -1 |        0 | t        | i        | p          |            0 | t          |           0
+ item    |       20 | bigint                   | bigint                   |      8 |        -1 |        0 | t        | d        | p          |            0 | t          |           0
+ made    |     1184 | timestamp with time zone | timestamp with time zone |      8 |         3 |        0 | t        | d        | p          |            0 | t          |           0
+ n       |       21 | smallint                 | smallint                 |      2 |        -1 |        0 | t        | s        | p          |            0 | t          |           0
+ name    |       25 | text                     | text                     |     -1 |        -1 |        0 | f        | i        | x          |          100 | t          |           0
+ old     |       23 | integer                  | integer                  |      4 |        -1 |        0 | t        | i        | p          |            0 | t          |           0
+ price   |      701 | double precision         | double precision         |      8 |        -1 |        0 | t        | d        | p          |            0 | t          |           0
+ tags    |     1009 | text[]                   | text[]                   |     -1 |        -1 |        1 | f        | i        | x          |          100 | t          |           0
+(13 rows)
+
+SELECT a.attname, (SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef) AS "default", (SELECT collname FROM pg_collation c WHERE c.oid = a.attcollation AND a.attcollation <> 0) AS collation FROM pg_attribute a WHERE a.attrelid = 'customer'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;
+ attname |     default      | collation 
+---------+------------------+-----------
+ id      |                  | 
+ email   |                  | default
+ name    | 'it''s me'::text | default
+ balance | 0                | 
+ active  | true             | 
+ made    | now()            | 
+ tags    | '{}'::text[]     | default
+ code    |                  | default
+ old     |                  | 
+(9 rows)
+
+SELECT c.relname, a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid WHERE c.relkind = 'i' AND c.relnamespace = 'public'::regnamespace ORDER BY 1, a.attnum;
+      relname       | attname 
+--------------------+---------
+ Order Item_pkey    | Order
+ Order Item_pkey    | item
+ customer_email_key | email
+ customer_name_idx  | name
+ customer_name_idx  | code
+ customer_pkey      | id
+(6 rows)
+
+-- Indexes and constraints
+SELECT indexrelid::regclass, indrelid::regclass, indnatts, indnkeyatts, indisunique, indisprimary, indisvalid, indkey, indoption, indclass, indcollation, indexprs IS NULL, indpred IS NULL FROM pg_index WHERE indrelid IN ('customer'::regclass, '"Order Item"'::regclass) ORDER BY indexrelid::regclass::text;
+     indexrelid     |   indrelid   | indnatts | indnkeyatts | indisunique | indisprimary | indisvalid | indkey | indoption |  indclass  | indcollation | ?column? | ?column? 
+--------------------+--------------+----------+-------------+-------------+--------------+------------+--------+-----------+------------+--------------+----------+----------
+ "Order Item_pkey"  | "Order Item" |        2 |           2 | t           | t            | t          | 1 2    | 0 0       | 1978 3124  | 0 0          | t        | t
+ customer_email_key | customer     |        1 |           1 | t           | f            | t          | 2      | 0         | 3126       | 100          | t        | t
+ customer_name_idx  | customer     |        2 |           2 | f           | f            | t          | 3 8    | 0 0       | 3126 10004 | 100 100      | t        | t
+ customer_pkey      | customer     |        1 |           1 | t           | t            | t          | 1      | 0         | 1978       | 0            | t        | t
+(4 rows)
+
+SELECT pg_get_indexdef(i.indexrelid), pg_get_indexdef(i.indexrelid, 0, true), pg_get_indexdef(i.indexrelid, 1, false), pg_get_indexdef(i.indexrelid, 2, true), pg_get_indexdef(i.indexrelid, 3, true) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = 'public'::regnamespace ORDER BY c.relname;
+                                     pg_get_indexdef                                      |                                  pg_get_indexdef                                  | pg_get_indexdef | pg_get_indexdef | pg_get_indexdef 
+------------------------------------------------------------------------------------------+-----------------------------------------------------------------------------------+-----------------+-----------------+-----------------
+ CREATE UNIQUE INDEX "Order Item_pkey" ON public."Order Item" USING btree ("Order", item) | CREATE UNIQUE INDEX "Order Item_pkey" ON "Order Item" USING btree ("Order", item) | "Order"         | item            | 
+ CREATE UNIQUE INDEX customer_email_key ON public.customer USING btree (email)            | CREATE UNIQUE INDEX customer_email_key ON customer USING btree (email)            | email           |                 | 
+ CREATE INDEX customer_name_idx ON public.customer USING btree (name, code)               | CREATE INDEX customer_name_idx ON customer USING btree (name, code)               | name            | code            | 
+ CREATE UNIQUE INDEX customer_pkey ON public.customer USING btree (id)                    | CREATE UNIQUE INDEX customer_pkey ON customer USING btree (id)                    | id              |                 | 
+(4 rows)
+
+SELECT i.relname, a.attname, x.indkey[0], x.indkey[1], a.attnum = ANY (x.indkey) FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = x.indkey[0] WHERE t.relname = 'customer' ORDER BY 1;
+      relname       | attname | indkey | indkey | ?column? 
+--------------------+---------+--------+--------+----------
+ customer_email_key | email   |      2 |        | t
+ customer_name_idx  | name    |      3 |      8 | t
+ customer_pkey      | id      |      1 |        | t
+(3 rows)
+
+SELECT conrelid::regclass, conname, contype, condeferrable, convalidated, conkey, confrelid, pg_get_constraintdef(oid), pg_get_constraintdef(oid, true) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND conrelid = 'customer'::regclass ORDER BY conname;
+ conrelid |         conname         | contype | condeferrable | convalidated | conkey | confrelid | pg_get_constraintdef | pg_get_constraintdef 
+----------+-------------------------+---------+---------------+--------------+--------+-----------+----------------------+----------------------
+ customer | customer_email_key      | u       | f             | t            | {2}    |         0 | UNIQUE (email)       | UNIQUE (email)
+ customer | customer_email_not_null | n       | f             | t            | {2}    |         0 | NOT NULL email       | NOT NULL email
+ customer | customer_id_not_null    | n       | f             | t            | {1}    |         0 | NOT NULL id          | NOT NULL id
+ customer | customer_name_not_null  | n       | f             | t            | {3}    |         0 | NOT NULL name        | NOT NULL name
+ customer | customer_pkey           | p       | f             | t            | {1}    |         0 | PRIMARY KEY (id)     | PRIMARY KEY (id)
+(5 rows)
+
+SELECT conname, contype, conkey, pg_get_constraintdef(oid, true), conindid::regclass, confkey FROM pg_constraint WHERE conrelid = '"Order Item"'::regclass ORDER BY 1;
+          conname          | contype | conkey |     pg_get_constraintdef     |     conindid      | confkey 
+---------------------------+---------+--------+------------------------------+-------------------+---------
+ Order Item_Order_not_null | n       | {1}    | NOT NULL "Order"             | -                 | 
+ Order Item_item_not_null  | n       | {2}    | NOT NULL item                | -                 | 
+ Order Item_n_check        | c       | {3}    | CHECK (n > 0)                | -                 | 
+ Order Item_n_not_null     | n       | {3}    | NOT NULL n                   | -                 | 
+ Order Item_pkey           | p       | {1,2}  | PRIMARY KEY ("Order", item)  | "Order Item_pkey" | 
+ sane                      | c       | {2,3}  | CHECK (item > 0 AND n < 100) | -                 | 
+(6 rows)
+
+SELECT * FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname;
+ schemaname | tablename  |     indexname      | tablespace |                                         indexdef                                         
+------------+------------+--------------------+------------+------------------------------------------------------------------------------------------
+ public     | Order Item | Order Item_pkey    |            | CREATE UNIQUE INDEX "Order Item_pkey" ON public."Order Item" USING btree ("Order", item)
+ public     | customer   | customer_email_key |            | CREATE UNIQUE INDEX customer_email_key ON public.customer USING btree (email)
+ public     | customer   | customer_name_idx  |            | CREATE INDEX customer_name_idx ON public.customer USING btree (name, code)
+ public     | customer   | customer_pkey      |            | CREATE UNIQUE INDEX customer_pkey ON public.customer USING btree (id)
+(4 rows)
+
+SELECT * FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
+ schemaname | tablename  | tableowner | tablespace | hasindexes | hasrules | hastriggers | rowsecurity 
+------------+------------+------------+------------+------------+----------+-------------+-------------
+ public     | Order Item | postgres   |            | t          | f        | f           | f
+ public     | customer   | postgres   |            | t          | f        | f           | f
+(2 rows)
+
+-- Types keep PostgreSQL's numbers.
+SELECT oid, typname, typlen, typtype, typcategory, typispreferred, typdelim, typelem, typarray, typinput, typinput::oid, typnotnull, typbasetype, typtypmod, typcollation FROM pg_type WHERE typname IN ('int4', '_int4', 'text', '_text', 'varchar', 'bpchar', 'bool', 'numeric', 'timestamptz', 'uuid', 'bytea', 'oid', 'name', 'char', 'int2vector', 'regclass') ORDER BY oid;
+ oid  |   typname   | typlen | typtype | typcategory | typispreferred | typdelim | typelem | typarray |    typinput    | typinput | typnotnull | typbasetype | typtypmod | typcollation 
+------+-------------+--------+---------+-------------+----------------+----------+---------+----------+----------------+----------+------------+-------------+-----------+--------------
+   16 | bool        |      1 | b       | B           | t              | ,        |       0 |     1000 | boolin         |     1242 | f          |           0 |        -1 |            0
+   17 | bytea       |     -1 | b       | U           | f              | ,        |       0 |     1001 | byteain        |     1244 | f          |           0 |        -1 |            0
+   18 | char        |      1 | b       | Z           | f              | ,        |       0 |     1002 | charin         |     1245 | f          |           0 |        -1 |            0
+   19 | name        |     64 | b       | S           | f              | ,        |      18 |     1003 | namein         |       34 | f          |           0 |        -1 |          950
+   22 | int2vector  |     -1 | b       | A           | f              | ,        |      21 |     1006 | int2vectorin   |       40 | f          |           0 |        -1 |            0
+   23 | int4        |      4 | b       | N           | f              | ,        |       0 |     1007 | int4in         |       42 | f          |           0 |        -1 |            0
+   25 | text        |     -1 | b       | S           | t              | ,        |       0 |     1009 | textin         |       46 | f          |           0 |        -1 |          100
+   26 | oid         |      4 | b       | N           | t              | ,        |       0 |     1028 | oidin          |     1798 | f          |           0 |        -1 |            0
+ 1007 | _int4       |     -1 | b       | A           | f              | ,        |      23 |        0 | array_in       |      750 | f          |           0 |        -1 |            0
+ 1009 | _text       |     -1 | b       | A           | f              | ,        |      25 |        0 | array_in       |      750 | f          |           0 |        -1 |          100
+ 1042 | bpchar      |     -1 | b       | S           | f              | ,        |       0 |     1014 | bpcharin       |     1044 | f          |           0 |        -1 |          100
+ 1043 | varchar     |     -1 | b       | S           | f              | ,        |       0 |     1015 | varcharin      |     1046 | f          |           0 |        -1 |          100
+ 1184 | timestamptz |      8 | b       | D           | t              | ,        |       0 |     1185 | timestamptz_in |     1150 | f          |           0 |        -1 |            0
+ 1700 | numeric     |     -1 | b       | N           | f              | ,        |       0 |     1231 | numeric_in     |     1701 | f          |           0 |        -1 |            0
+ 2205 | regclass    |      4 | b       | N           | f              | ,        |       0 |     2210 | regclassin     |     2218 | f          |           0 |        -1 |            0
+ 2950 | uuid        |     16 | b       | U           | f              | ,        |       0 |     2951 | uuid_in        |     2952 | f          |           0 |        -1 |            0
+(16 rows)
+
+SELECT t.typname, e.typname, t.typarray::regtype, t.typelem::regtype FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem WHERE t.oid IN (23, 1007, 1043, 1015, 1002) ORDER BY t.oid;
+ typname  | typname |      typarray       |      typelem      
+----------+---------+---------------------+-------------------
+ int4     |         | integer[]           | -
+ _char    | char    | -                   | "char"
+ _int4    | int4    | -                   | integer
+ _varchar | varchar | -                   | character varying
+ varchar  |         | character varying[] | -
+(5 rows)
+
+SELECT typinput = 'array_in'::regproc, typinput OPERATOR(pg_catalog.=) 'pg_catalog.array_in'::regproc, typname FROM pg_type WHERE oid IN (25, 1009) ORDER BY oid;
+ ?column? | ?column? | typname 
+----------+----------+---------
+ f        | f        | text
+ t        | t        | _text
+(2 rows)
+
+SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' ORDER BY nspname;
+      nspname       
+--------------------
+ information_schema
+ public
+(2 rows)
+
+SELECT nspname FROM pg_namespace WHERE nspname OPERATOR(pg_catalog.~) '^(pub.*)$' COLLATE pg_catalog.default;
+ nspname 
+---------
+ public
+(1 row)
+
+SELECT amname, amtype, amhandler FROM pg_am WHERE amname IN ('heap', 'btree') ORDER BY 1;
+ amname | amtype |      amhandler       
+--------+--------+----------------------
+ btree  | i      | bthandler
+ heap   | t      | heap_tableam_handler
+(2 rows)
+
+SELECT collname, collprovider, collencoding FROM pg_collation WHERE collname IN ('default', 'C', 'POSIX') ORDER BY oid;
+ collname | collprovider | collencoding 
+----------+--------------+--------------
+ default  | d            |           -1
+ C        | c            |           -1
+ POSIX    | c            |           -1
+(3 rows)
+
+SELECT count(*) FROM pg_inherits;
+ count 
+-------
+     0
+(1 row)
+
+SELECT (SELECT count(*) FROM pg_trigger), (SELECT count(*) FROM pg_policy), (SELECT count(*) FROM pg_enum), (SELECT count(*) FROM pg_foreign_table), (SELECT count(*) FROM pg_partitioned_table), (SELECT count(*) FROM pg_statistic_ext), (SELECT count(*) FROM pg_publication), (SELECT count(*) FROM pg_matviews);
+ count | count | count | count | count | count | count | count 
+-------+-------+-------+-------+-------+-------+-------+-------
+     0 |     0 |     0 |     0 |     0 |     0 |     0 |     0
+(1 row)
+
+-- A number and what has it
+SELECT 'customer'::regclass, 'public.customer'::regclass, 'pg_catalog.pg_class'::regclass, '"Order Item"'::regclass, 'customer_pkey'::regclass, 'pg_class'::regclass::oid, 'pg_class'::regclass::int, 1259::regclass, 1259::oid::regclass, 0::regclass, '-'::regclass, '1259'::regclass, 4000000000::regclass;
+ regclass | regclass | regclass |   regclass   |   regclass    | oid  | int4 | regclass | regclass | regclass | regclass | regclass |  regclass  
+----------+----------+----------+--------------+---------------+------+------+----------+----------+----------+----------+----------+------------
+ customer | customer | pg_class | "Order Item" | customer_pkey | 1259 | 1259 | pg_class | pg_class | -        | -        | pg_class | 4000000000
+(1 row)
+
+SELECT 'customer'::regclass::oid = c.oid, c.oid::regclass, c.oid::regclass::text, c.oid = 'customer'::regclass, 'customer'::regclass IN (c.oid), c.oid::int > 0 FROM pg_class c WHERE relname = 'customer';
+ ?column? |   oid    |   oid    | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ t        | customer | customer | t        | t        | t
+(1 row)
+
+SELECT 'int4'::regtype, 'integer'::regtype::oid, 'varchar'::regtype, 'text[]'::regtype, 'int4[]'::regtype::oid, 1043::regtype, 'pg_catalog.bool'::regtype, 'timestamp with time zone'::regtype, 'numeric(10,2)'::regtype, '"char"'::regtype, 0::regtype;
+ regtype | oid |      regtype      | regtype | oid  |      regtype      | regtype |         regtype          | regtype | regtype | regtype 
+---------+-----+-------------------+---------+------+-------------------+---------+--------------------------+---------+---------+---------
+ integer |  23 | character varying | text[]  | 1007 | character varying | boolean | timestamp with time zone | numeric | "char"  | -
+(1 row)
+
+SELECT 'public'::regnamespace, 'pg_catalog'::regnamespace::oid, 'postgres'::regrole, 'postgres'::regrole::oid, 'array_in'::regproc, 'pg_catalog.int4in'::regproc::oid;
+ regnamespace | oid | regrole  | oid | regproc  | oid 
+--------------+-----+----------+-----+----------+-----
+ public       |  11 | postgres |  10 | array_in |  42
+(1 row)
+
+SELECT to_regclass('customer'), to_regclass('nothing'), to_regclass('public.customer')::text, to_regclass(NULL), to_regtype('int8'), to_regtype('nothing'), to_regnamespace('nothing'), to_regrole('nobody');
+ to_regclass | to_regclass | to_regclass | to_regclass | to_regtype | to_regtype | to_regnamespace | to_regrole 
+-------------+-------------+-------------+-------------+------------+------------+-----------------+------------
+ customer    |             | customer    |             | bigint     |            |                 | 
+(1 row)
+
+SELECT pg_typeof('customer'::regclass), pg_typeof(1::oid), pg_typeof(relname), pg_typeof(relkind), pg_typeof(pg_typeof(1)) FROM pg_class WHERE relname = 'customer';
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------
+ regclass  | oid       | name      | "char"    | regtype
+(1 row)
+
+SELECT 'nothing'::regclass;
+ERROR:  42P01: relation "nothing" does not exist
+LINE 1: SELECT 'nothing'::regclass;
+               ^
+SELECT 'other.nothing'::regclass;
+ERROR:  42P01: relation "other.nothing" does not exist
+LINE 1: SELECT 'other.nothing'::regclass;
+               ^
+SELECT 'public.nothing'::regclass;
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: SELECT 'public.nothing'::regclass;
+               ^
+SELECT 'a.b.c'::regclass;
+ERROR:  0A000: cross-database references are not implemented: "a.b.c"
+LINE 1: SELECT 'a.b.c'::regclass;
+               ^
+SELECT 'nothing'::regtype;
+ERROR:  42704: type "nothing" does not exist
+LINE 1: SELECT 'nothing'::regtype;
+               ^
+SELECT 'nothing'::regnamespace;
+ERROR:  3F000: schema "nothing" does not exist
+LINE 1: SELECT 'nothing'::regnamespace;
+               ^
+SELECT 'nobody'::regrole;
+ERROR:  42704: role "nobody" does not exist
+LINE 1: SELECT 'nobody'::regrole;
+               ^
+SELECT 'nothing'::regproc;
+ERROR:  42883: function "nothing" does not exist
+LINE 1: SELECT 'nothing'::regproc;
+               ^
+SELECT '4294967295'::oid, 4294967295::oid, ' 7 '::oid;
+    oid     |    oid     | oid 
+------------+------------+-----
+ 4294967295 | 4294967295 |   7
+(1 row)
+
+SELECT '4294967296'::oid;
+ERROR:  22003: value "4294967296" is out of range for type oid
+LINE 1: SELECT '4294967296'::oid;
+               ^
+SELECT 4294967296::oid;
+ERROR:  22003: OID out of range
+SELECT 'x'::oid;
+ERROR:  22P02: invalid input syntax for type oid: "x"
+LINE 1: SELECT 'x'::oid;
+               ^
+SELECT -1::oid;
+ERROR:  42883: operator does not exist: - oid
+LINE 1: SELECT -1::oid;
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+SELECT 1::oid = 1, 1::oid < 2::bigint, 1::oid IN (1, 2), 5::oid::text || '!', max(oid) = 1259, count(DISTINCT oid) FROM pg_class WHERE oid = 1259;
+ ?column? | ?column? | ?column? | ?column? | ?column? | count 
+----------+----------+----------+----------+----------+-------
+ t        | t        | t        | 5!       | t        |     1
+(1 row)
+
+SELECT 1::oid + 1;
+ERROR:  42883: operator does not exist: oid + integer
+LINE 1: SELECT 1::oid + 1;
+                      ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'a'::"char", ''::"char", 'abc'::"char", 'r'::"char" = 'r', 'r'::"char" = 'r'::text, 'r'::"char" IN ('r', 'v'), 'x'::"char"::text || 'y', '\101'::"char";
+ char | char | char | ?column? | ?column? | ?column? | ?column? | char 
+------+------+------+----------+----------+----------+----------+------
+ a    |      | a    | t        | t        | t        | xy       | A
+(1 row)
+
+SELECT 'a_name'::name, length('a_name'::name), 'a_name'::name = 'a_name', 'a_name'::name LIKE 'a%', 'a_name'::name || '!';
+  name  | length | ?column? | ?column? | ?column? 
+--------+--------+----------+----------+----------
+ a_name |      6 | t        | t        | a_name!
+(1 row)
+
+SELECT '1 2 3'::int2vector, '1 2'::oidvector, ('1 2 3'::int2vector)[0], ''::int2vector, 2 = ANY ('1 2 3'::int2vector);
+ int2vector | oidvector | int2vector | int2vector | ?column? 
+------------+-----------+------------+------------+----------
+ 1 2 3      | 1 2       |          1 |            | t
+(1 row)
+
+-- Functions
+SELECT format_type(23, NULL), format_type(1043, 68), format_type(1700, 655366), format_type(1015, 24), format_type(1042, NULL), format_type(1042, -1), format_type(1042, 5), format_type(1184, 3), format_type(0, NULL), format_type(NULL, 1), format_type(999999, NULL), format_type(18, NULL), format_type(22, NULL);
+ format_type |      format_type      |  format_type  |       format_type       | format_type | format_type | format_type  |         format_type         | format_type | format_type | format_type | format_type | format_type 
+-------------+-----------------------+---------------+-------------------------+-------------+-------------+--------------+-----------------------------+-------------+-------------+-------------+-------------+-------------
+ integer     | character varying(64) | numeric(10,2) | character varying(20)[] | character   | bpchar      | character(1) | timestamp(3) with time zone | -           |             | ???         | "char"      | int2vector
+(1 row)
+
+SELECT pg_get_userbyid(10), pg_get_userbyid(12345), pg_get_constraintdef(1), pg_get_indexdef(1), pg_get_indexdef('customer'::regclass), pg_table_is_visible('customer'::regclass), pg_table_is_visible('pg_class'::regclass), pg_table_is_visible(1), pg_type_is_visible(23), pg_type_is_visible(1);
+ pg_get_userbyid |   pg_get_userbyid   | pg_get_constraintdef | pg_get_indexdef | pg_get_indexdef | pg_table_is_visible | pg_table_is_visible | pg_table_is_visible | pg_type_is_visible | pg_type_is_visible 
+-----------------+---------------------+----------------------+-----------------+-----------------+---------------------+---------------------+---------------------+--------------------+--------------------
+ postgres        | unknown (OID=12345) |                      |                 |                 | t                   | t                   |                     | t                  | 
+(1 row)
+
+SELECT current_schemas(false), current_schemas(true), (current_schemas(true))[1], pg_is_in_recovery(), 'public' = ANY (current_schemas(false));
+ current_schemas |   current_schemas   | current_schemas | pg_is_in_recovery | ?column? 
+-----------------+---------------------+-----------------+-------------------+----------
+ {public}        | {pg_catalog,public} | pg_catalog      | f                 | t
+(1 row)
+
+SELECT obj_description('customer'::regclass, 'pg_class'), obj_description('customer'::regclass), col_description('customer'::regclass, 1), shobj_description(10, 'pg_authid');
+ obj_description | obj_description | col_description | shobj_description 
+-----------------+-----------------+-----------------+-------------------
+                 |                 |                 | 
+(1 row)
+
+-- Without `public` in the path, a name needs its schema.
+SET search_path TO '';
+SELECT 'public.customer'::regclass, 'public.customer'::regclass::text, pg_table_is_visible('public.customer'::regclass), pg_table_is_visible('pg_class'::regclass), current_schemas(false), current_schemas(true), pg_get_indexdef('public.customer_pkey'::regclass, 0, true);
+    regclass     |      text       | pg_table_is_visible | pg_table_is_visible | current_schemas | current_schemas |                            pg_get_indexdef                            
+-----------------+-----------------+---------------------+---------------------+-----------------+-----------------+-----------------------------------------------------------------------
+ public.customer | public.customer | f                   | t                   | {}              | {pg_catalog}    | CREATE UNIQUE INDEX customer_pkey ON public.customer USING btree (id)
+(1 row)
+
+SELECT 'customer'::regclass;
+ERROR:  42P01: relation "customer" does not exist
+LINE 1: SELECT 'customer'::regclass;
+               ^
+RESET search_path;
+-- A transaction sees its own tables, and nobody sees those of a transaction that is rolled back.
+BEGIN;
+CREATE TABLE new (id int PRIMARY KEY, a text);
+ALTER TABLE new ADD COLUMN b int NOT NULL DEFAULT 5;
+SELECT relname, relnatts FROM pg_class WHERE relname LIKE 'new%' ORDER BY 1;
+ relname  | relnatts 
+----------+----------
+ new      |        3
+ new_pkey |        1
+(2 rows)
+
+SELECT attname, attnotnull, atthasdef FROM pg_attribute WHERE attrelid = 'new'::regclass AND attnum > 0 ORDER BY attnum;
+ attname | attnotnull | atthasdef 
+---------+------------+-----------
+ id      | t          | f
+ a       | f          | f
+ b       | t          | t
+(3 rows)
+
+DROP TABLE "Order Item";
+SELECT count(*) FROM pg_class WHERE relname LIKE 'Order Item%';
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+SELECT relname FROM pg_class WHERE relname LIKE 'new%' OR relname LIKE 'Order Item%' ORDER BY 1;
+     relname     
+-----------------
+ Order Item
+ Order Item_pkey
+(2 rows)
+
+-- As parameters
+PREPARE columns (text) AS SELECT attname FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 ORDER BY attnum;
+EXECUTE columns('"Order Item"');
+ attname 
+---------
+ Order
+ item
+ n
+ price
+(4 rows)
+
+EXECUTE columns('nothing');
+ERROR:  42P01: relation "nothing" does not exist
+PREPARE named (regclass, "char"[], name) AS SELECT relname FROM pg_class WHERE oid = $1 AND relkind = ANY ($2) AND relname = $3;
+EXECUTE named('customer', '{r,v}', 'customer');
+ relname  
+----------
+ customer
+(1 row)
+
+-- A name that the catalog lacks
+SELECT relnothing FROM pg_class;
+ERROR:  42703: column "relnothing" does not exist
+LINE 1: SELECT relnothing FROM pg_class;
+               ^
+SELECT * FROM pg_nothing;
+ERROR:  42P01: relation "pg_nothing" does not exist
+LINE 1: SELECT * FROM pg_nothing;
+                      ^
+SELECT * FROM public.pg_class;
+ERROR:  42P01: relation "public.pg_class" does not exist
+LINE 1: SELECT * FROM public.pg_class;
+                      ^
+SELECT * FROM information_schema.nothing;
+ERROR:  42P01: relation "information_schema.nothing" does not exist
+LINE 1: SELECT * FROM information_schema.nothing;
+                      ^
+-- An order can be asked for. All texts have that of the locale C here.
+CREATE TABLE words (word text, other varchar(9));
+INSERT INTO words VALUES ('b', 'B'), ('A', 'a'), ('a', 'A'), ('B', 'b');
+SELECT word COLLATE "C" AS word FROM words ORDER BY word COLLATE "C";
+ word 
+------
+ A
+ B
+ a
+ b
+(4 rows)
+
+SELECT word FROM words WHERE word COLLATE "C" < 'a' COLLATE "C" ORDER BY other COLLATE "POSIX" DESC;
+ word 
+------
+ B
+ A
+(2 rows)
+
+SELECT 1 COLLATE "C";
+ERROR:  42804: collations are not supported by type integer
+LINE 1: SELECT 1 COLLATE "C";
+                 ^
+SELECT 'a' ~ '^a$', 'a' !~ '^a$', 'A' ~* '^(a)$', 'A' !~* 'b', 'pg_x' ~ '^pg_', 'pgx' ~ '^pg_', 'abc' ~ 'b', 'abc' ~ 'a.*c$', 'abc' ~ 'c.', 'a.c' ~ 'a\.c', 'abc' ~ 'a\.c', NULL ~ 'a';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | t        | f        | t        | t        | f        | t        | f        | 
+(1 row)
+
+SELECT 1 ~ 'a';
+ERROR:  42883: operator does not exist: integer ~ unknown
+LINE 1: SELECT 1 ~ 'a';
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 2 OPERATOR(pg_catalog.*) 3 OPERATOR(pg_catalog.+) 1, 1 OPERATOR(pg_catalog.=) ANY (ARRAY[1, 2]), 'abc' OPERATOR(pg_catalog.~~) 'a%';
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+        7 | t        | t
+(1 row)
+
+-- Sequences, also those behind columns
+CREATE SEQUENCE ticket AS int INCREMENT 5 MINVALUE 10 MAXVALUE 1000 CYCLE;
+CREATE TABLE counted (id serial PRIMARY KEY, big bigserial, small smallint GENERATED BY DEFAULT AS IDENTITY (START WITH 7),
+  "Number" int DEFAULT nextval('ticket'), own int);
+CREATE SEQUENCE owned OWNED BY counted.own;
+SELECT relname, relkind, relam, relnatts, relreplident, relhasindex, relchecks FROM pg_class WHERE relkind = 'S' ORDER BY 1;
+      relname      | relkind | relam | relnatts | relreplident | relhasindex | relchecks 
+-------------------+---------+-------+----------+--------------+-------------+-----------
+ counted_big_seq   | S       |     0 |        3 | n            | f           |         0
+ counted_id_seq    | S       |     0 |        3 | n            | f           |         0
+ counted_small_seq | S       |     0 |        3 | n            | f           |         0
+ customer_id_seq   | S       |     0 |        3 | n            | f           |         0
+ owned             | S       |     0 |        3 | n            | f           |         0
+ ticket            | S       |     0 |        3 | n            | f           |         0
+(6 rows)
+
+SELECT attrelid::regclass, attname, attnum, atttypid::regtype, attnotnull, atthasdef, attidentity FROM pg_attribute
+  WHERE attrelid IN ('ticket'::regclass, 'counted_id_seq'::regclass) AND attnum > 0 ORDER BY attrelid::regclass::text, 3;
+    attrelid    |  attname   | attnum | atttypid | attnotnull | atthasdef | attidentity 
+----------------+------------+--------+----------+------------+-----------+-------------
+ counted_id_seq | last_value |      1 | bigint   | t          | f         | 
+ counted_id_seq | log_cnt    |      2 | bigint   | t          | f         | 
+ counted_id_seq | is_called  |      3 | boolean  | t          | f         | 
+ ticket         | last_value |      1 | bigint   | t          | f         | 
+ ticket         | log_cnt    |      2 | bigint   | t          | f         | 
+ ticket         | is_called  |      3 | boolean  | t          | f         | 
+(6 rows)
+
+SELECT seqrelid::regclass, seqtypid::regtype, seqstart, seqincrement, seqmax, seqmin, seqcache, seqcycle FROM pg_sequence ORDER BY seqrelid::regclass::text;
+     seqrelid      | seqtypid | seqstart | seqincrement |       seqmax        | seqmin | seqcache | seqcycle 
+-------------------+----------+----------+--------------+---------------------+--------+----------+----------
+ counted_big_seq   | bigint   |        1 |            1 | 9223372036854775807 |      1 |        1 | f
+ counted_id_seq    | integer  |        1 |            1 |          2147483647 |      1 |        1 | f
+ counted_small_seq | smallint |        7 |            1 |               32767 |      1 |        1 | f
+ customer_id_seq   | integer  |        1 |            1 |          2147483647 |      1 |        1 | f
+ owned             | bigint   |        1 |            1 | 9223372036854775807 |      1 |        1 | f
+ ticket            | integer  |       10 |            5 |                1000 |     10 |        1 | t
+(6 rows)
+
+SELECT objid::regclass, objsubid, refobjid::regclass, attname, deptype FROM pg_depend JOIN pg_attribute ON attrelid = refobjid
+  AND attnum = refobjsubid WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_class'::regclass
+  AND objid IN (SELECT seqrelid FROM pg_sequence) ORDER BY objid::regclass::text;
+       objid       | objsubid | refobjid | attname | deptype 
+-------------------+----------+----------+---------+---------
+ counted_big_seq   |        0 | counted  | big     | a
+ counted_id_seq    |        0 | counted  | id      | a
+ counted_small_seq |        0 | counted  | small   | i
+ customer_id_seq   |        0 | customer | id      | i
+ owned             |        0 | counted  | own     | a
+(5 rows)
+
+SELECT objid::regclass, conname, deptype FROM pg_depend JOIN pg_constraint ON oid = refobjid
+  WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid = 'counted'::regclass;
+    objid     |   conname    | deptype 
+--------------+--------------+---------
+ counted_pkey | counted_pkey | i
+(1 row)
+
+SELECT attname, atthasdef, attidentity, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JOIN pg_attrdef
+  ON adrelid = attrelid AND adnum = attnum WHERE attrelid = 'counted'::regclass AND attnum > 0 ORDER BY attnum;
+ attname | atthasdef | attidentity |             pg_get_expr              
+---------+-----------+-------------+--------------------------------------
+ id      | t         |             | nextval('counted_id_seq'::regclass)
+ big     | t         |             | nextval('counted_big_seq'::regclass)
+ small   | f         | d           | 
+ Number  | t         |             | nextval('ticket'::regclass)
+ own     | f         |             | 
+(5 rows)
+
+ALTER SEQUENCE counted_id_seq RENAME TO "Its Numbers";
+ALTER TABLE counted DROP COLUMN own;
+SELECT relname FROM pg_class WHERE relkind = 'S' ORDER BY 1;
+      relname      
+-------------------
+ Its Numbers
+ counted_big_seq
+ counted_small_seq
+ customer_id_seq
+ ticket
+(5 rows)
+
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'counted'::regclass ORDER BY adnum;
+             pg_get_expr              
+--------------------------------------
+ nextval('"Its Numbers"'::regclass)
+ nextval('counted_big_seq'::regclass)
+ nextval('ticket'::regclass)
+(3 rows)
+
+SET search_path = '';
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'public.counted'::regclass ORDER BY adnum;
+                 pg_get_expr                 
+---------------------------------------------
+ nextval('public."Its Numbers"'::regclass)
+ nextval('public.counted_big_seq'::regclass)
+ nextval('public.ticket'::regclass)
+(3 rows)
+
+SELECT 'public."Its Numbers"'::regclass, to_regclass('ticket'), 'public.ticket'::regclass;
+       regclass       | to_regclass |   regclass    
+----------------------+-------------+---------------
+ public."Its Numbers" |             | public.ticket
+(1 row)
+
+RESET search_path;
+-- A default that is no more than a NULL is none, and one that has to be made fit the column is.
+CREATE TABLE nulls (a int DEFAULT NULL, b varchar(5) DEFAULT NULL, c varchar DEFAULT NULL::varchar, d varchar(5) DEFAULT NULL::varchar(5),
+  e numeric(5, 2) DEFAULT NULL, f bigint DEFAULT NULL::int, g timestamptz(3) DEFAULT NULL, h char DEFAULT NULL, i text[] DEFAULT NULL);
+SELECT attname, atthasdef, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JOIN pg_attrdef
+  ON adrelid = attrelid AND adnum = attnum WHERE attrelid = 'nulls'::regclass AND attnum > 0 ORDER BY attnum;
+ attname | atthasdef |          pg_get_expr           
+---------+-----------+--------------------------------
+ a       | f         | 
+ b       | t         | NULL::character varying
+ c       | f         | 
+ d       | t         | NULL::character varying(5)
+ e       | t         | NULL::numeric
+ f       | t         | NULL::integer
+ g       | t         | NULL::timestamp with time zone
+ h       | t         | NULL::bpchar
+ i       | f         | 
+(9 rows)
+

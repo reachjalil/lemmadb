@@ -2,7 +2,7 @@
 
 use super::ast::*;
 use super::lex::{Class, class};
-use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OR, OTHER, SERIALS, SIGN, is_special};
+use super::parse::{AND, BARE, CAST, COLLATE, COMPARE, IS, MATCH, NOT, OR, OTHER, SERIALS, SIGN, is_special};
 use super::types::{Math, Type};
 use std::fmt::{Display, Formatter, Result};
 
@@ -486,6 +486,7 @@ fn level(expr: &Expr) -> u8 {
         Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
         Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
+        Node::Collate(..) => COLLATE,
         Node::Cast(..) => CAST,
         _ => u8::MAX,
     }
@@ -517,6 +518,7 @@ impl Display for Expr {
                 write!(out, "{}{}", if *math == Math::Not { "~" } else { "-" }, Operand(inner, CAST))
             }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
+            Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
             Node::Binary(operator, left, right) => {
                 let (text, level) = operator.written();
                 let (before, behind) = match level {

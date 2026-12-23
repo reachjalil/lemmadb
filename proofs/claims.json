@@ -1024,11 +1024,20 @@
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
     {
+      "id": "sql-catalog-rows",
+      "area": "sql",
+      "label": "tested",
+      "says": "What pg_catalog says about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
+      "means": "For the tables of pg_catalog that LemmaDB has, with all of their columns, and for the questions in the test's script; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds.",
+      "theorems": [],
+      "tests": ["tests/sql/catalog.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
       "id": "sql-catalog",
       "area": "sql",
       "label": "missing",
-      "says": "Of pg_catalog there is only pg_database, and there is no information_schema, so tools that read them don't work.",
-      "means": "That includes \\d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself.",
+      "says": "There is no information_schema, and pg_catalog lacks some tables, so tools that read those don't work.",
+      "means": "That includes \\d in psql; the shell of the lemmadb program shows tables by itself.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

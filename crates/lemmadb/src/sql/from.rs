@@ -5,16 +5,16 @@
 //! an outer join that can be missing, or a FULL JOIN stands behind a comma, they are joined by a query of their own. The
 //! names don't notice any of that: each column knows what it is in a row of all inputs.
 
-use super::ast::{self, Binary, From, Join, JoinKind, Name, On, Select, Statement};
+use super::ast::{self, Binary, From, Join, JoinKind, Name, On};
 use super::bind::{Binder, Field, Source, Typed, fields, plain};
 use super::eval::{Exp, Op, internal};
-use super::parse::parse;
 use super::run::Work;
 use super::select::{
     Condition, Input, MOST_COLUMNS, Query, Reads, Use, bind, column, columns_of, conditions, is_behind,
 };
 use super::select::{kinds_of, labelled, rename, set, sides, values};
 use super::subquery::{Args, Scope, handed};
+use super::system::system;
 use super::types::Type;
 use crate::{Column, Error};
 use std::mem;
@@ -126,38 +126,16 @@ fn check_full(conditions: &[Condition], first: usize) -> Result<(), Error> {
     Err(Error::new("0A000", "FULL JOIN is only supported with merge-joinable or hash-joinable join conditions"))
 }
 
-/// What `pg_database` is, where tools look for a name before they make it. It has those of PostgreSQL's columns whose
-/// types are there. Nobody can connect to a template here.
-fn databases(work: &Work) -> Result<Select, Error> {
-    let login = &work.context.login;
-    // The shell and the library know of no other one.
-    let alone = || Ok([login.database.clone()].into());
-    let mut rows = "('template0', true), ('template1', true)".to_string();
-    for name in login.seat.as_ref().map_or_else(alone, |seat| seat.databases())? {
-        rows += &format!(", ('{}', false)", name.replace('\'', "''"));
-    }
-    let sql = format!(
-        "SELECT name::name AS datname, 6 AS encoding, is_template AS datistemplate, NOT is_template AS datallowconn, \
-         false AS dathasloginevt, -1 AS datconnlimit, 'C' AS datcollate, 'C' AS datctype, NULL AS datlocale, \
-         NULL AS daticurules, NULL AS datcollversion FROM (VALUES {rows}) AS it (name, is_template)"
-    );
-    match parse(&sql)?.pop() {
-        Some((_, Statement::Select(select))) => Ok(*select),
-        _ => Err(internal("the list of databases is no query")),
-    }
-}
-
 /// What an entry of FROM reads, with its own name and its columns
 fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&'f str, Reads, Vec<Column>), Error> {
     Ok(match from {
-        From::Table(name) => match work.named(name)? {
-            Some((from, columns)) => (&name.text, from, columns),
-            None if name.text == "pg_database" && !name.is_in("public") => {
-                let query = bind(work, &databases(work)?, false)?.0;
-                let columns = query.columns.clone();
-                (&name.text, Reads::Query(Box::new(query)), columns)
+        From::Table(name) => match (work.named(name)?, system(name)) {
+            (Some((from, columns)), _) => (&name.text, from, columns),
+            (None, Some(system)) => {
+                work.list()?;
+                (&name.text, Reads::System(system), system.columns.clone())
             }
-            None => {
+            (None, None) => {
                 let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
                 let columns = columns_of(&table);
                 let from = match &table.sequence {
@@ -430,18 +408,24 @@ impl Tables {
         let ((own, from, mut columns), scope) = work.scoped(scope, |work| reads(work, from, alias.as_ref()))?;
         self.sources = if is_open { scope.sources } else { scope.barred };
         let (name, hidden) = match (alias, &from) {
-            (Some(alias), Reads::Table(_) | Reads::With(..)) => (&alias.text[..], Some(own.to_string())),
+            (Some(alias), Reads::Table(_) | Reads::System(_) | Reads::With(..)) => {
+                (&alias.text[..], Some(own.to_string()))
+            }
             (Some(alias), _) => (&alias.text[..], None),
-            (None, Reads::Query(_)) if !matches!(source.from, From::Table(_)) => ("", Some(own.to_string())),
+            (None, Reads::Query(_)) => ("", Some(own.to_string())),
             (None, _) => (own, None),
         };
         rename(columns.iter_mut().map(|column| &mut column.name), names, || format!("table \"{name}\""))?;
-        let is_table = alias.is_none() && matches!(from, Reads::Table(_));
+        let schema = match &from {
+            Reads::Table(_) if alias.is_none() => "public",
+            Reads::System(system) if alias.is_none() => system.names().0,
+            _ => "",
+        };
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
-        let source = Source { name: name.to_string(), hidden, is_table, key, columns: fields(columns, first) };
+        let source = Source { name: name.to_string(), hidden, schema, key, columns: fields(columns, first) };
         let label = match from {
-            Reads::Table(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
+            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
             _ => source.shown().to_string(),
         };
         self.inputs.push(Input::new(from, label, first, kinds, scope.args));

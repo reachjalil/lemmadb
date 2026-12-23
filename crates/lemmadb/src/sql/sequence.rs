@@ -40,7 +40,7 @@ pub struct Sequence {
     pub counter: Counter,
     range: Range,
     /// The table and the column that it is dropped with, if it has an entry of its own
-    owner: Option<(Name, Name)>,
+    pub owner: Option<(Name, Name)>,
 }
 
 /// The numbers that a session has got: the last one of each sequence, and which sequence was the latest
@@ -214,6 +214,12 @@ impl Sequence {
         CreateSequence { name: Name::new(&self.name, 0), if_not_exists: false, options }
     }
 
+    /// Its type, its start, its step, its greatest and its least number, and whether it begins again after the last one
+    pub fn range(&self) -> (Type, [i64; 4], bool) {
+        let Range { kind, by, least, most, start, cycles } = self.range;
+        (kind, [start, by, most, least], cycles)
+    }
+
     /// The number that comes after this state
     fn next(&self, (next, is_fresh): State) -> Result<i64, Error> {
         let Range { by, least, most, cycles, .. } = self.range;
@@ -311,7 +317,7 @@ impl ColumnDef {
 }
 
 /// `nextval` of this sequence, as a default
-fn next_of(name: &str) -> Expr {
+pub fn next_of(name: &str) -> Expr {
     let args = vec![Expr { at: 0, node: Node::Text(Name::known(name).to_string()) }];
     let call = Call::new(Name::new("nextval", 0), args);
     Expr { at: 0, node: Node::Call(Box::new(call)) }
@@ -598,7 +604,7 @@ impl Work<'_> {
         let Some((table, column)) = owner else { return Ok(None) };
         let found = self.table(&table).map_err(unplaced)?;
         if found.number == SCHEMA {
-            return Err(is_catalog());
+            return Err(is_catalog(&found.name));
         }
         if found.sequence.is_some() {
             let error = Error::new("42809", format!("sequence cannot be owned by relation \"{}\"", found.name));

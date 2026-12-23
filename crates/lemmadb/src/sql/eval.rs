@@ -12,12 +12,13 @@ use super::sequence::Ask;
 use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
-use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
+use super::system::Fact;
+use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
 use super::types::interval::Interval;
 use super::types::{
-    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, numeric,
-    to_float,
+    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, number_in,
+    numeric, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -189,6 +190,8 @@ pub enum Op {
     QuoteText,
     /// `like_escape`
     Escape,
+    /// A regular expression as a pattern for LIKE
+    Simple,
     Encode,
     Decode,
     /// `convert_from` and `convert_to`
@@ -214,6 +217,8 @@ pub enum Op {
     Schema,
     /// A function on a sequence. `sequence` puts the place of that among those of the statement before the arguments.
     Count(Ask),
+    /// What the catalog says about something
+    System(Fact),
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
@@ -291,11 +296,12 @@ impl Exp {
         let Exp::Call(op, args) = &self else { return self };
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
-        // What these give goes by the settings that the session has when the statement runs.
+        // What these give goes by the settings that the session has when the statement runs, or by its definitions.
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
         let has_style = match op {
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
             Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
+            Op::System(_) => true,
             _ => false,
         };
         if has_style {
@@ -400,10 +406,12 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        if let Op::Count(ask) = self {
-            return room.work.count(ask, values);
-        }
-        let value = self.apply(values, &room.work.limits, room.work.context.style.get())?;
+        let value = match self {
+            Op::Count(ask) => room.work.count(ask, values)?,
+            Op::System(fact) => room.work.asked(fact, values)?,
+            Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
+            _ => self.apply(values, &room.work.limits, room.work.context.style.get())?,
+        };
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
@@ -592,6 +600,7 @@ impl Op {
             (Op::QuoteName, []) => Text(quoted_name(text).into()),
             (Op::QuoteText, []) => Text(quoted_text(text).into()),
             (Op::Escape, [Text(sign)]) => Text(like_escape(text, check_text(sign)?)?.into()),
+            (Op::Simple, []) => Text(simple_pattern(text)?.into()),
             (Op::Decode, [Text(name)]) => Text(encoding(check_text(name)?)?.2(text)?),
             (Op::Translate, [Text(old), Text(new)]) => {
                 Text(translate(text, check_text(old)?, check_text(new)?)?.into())
@@ -795,10 +804,11 @@ fn holds(how: Binary, order: u8) -> bool {
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
-    use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric};
+    use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric, Oid};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
+        _ if to.each().is_reg() => Err(internal("a name wasn't looked up")),
         (_, Type::Array(_), Type::Array(_)) => {
             let (from, to) = (from.each(), to.each());
             Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, style))?.keep(to))
@@ -809,6 +819,10 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
         _ if to.is_text() => text(Value::Text(from.print_in(value, style).unwrap_or_default().into())),
         (Value::Text(_), ..) if from.is_text() => to.parse_in(&from.print(value).unwrap_or_default(), style),
+        (Value::Text(kept), ..) if from.is_reg() => cast(&Value::Int(number_in(kept).into()), Oid, to, asked, style),
+        // These two have the same bits, so a negative integer is another name of a large oid.
+        (Value::Int(it), Int2 | Int4, Oid) => Ok(Value::Int((*it as u32).into())),
+        (Value::Int(it), Oid, Int4) => Ok(Value::Int((*it as i32).into())),
         (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
         (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),

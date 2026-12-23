@@ -13,18 +13,20 @@ use super::run::Work;
 use super::select::{self, Query};
 use super::sequence::{Ask, Phase};
 use super::subquery::{Args, Asks, Scope, from_outside};
+use super::system::Fact;
 use super::types::array::{Array, DEEPEST, too_deep};
-use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float};
+use super::types::{Math, NAMES, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number};
 use super::with::WithQuery;
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
 use Slot::{Entry, List, Of, Whole};
 use Type::{
-    Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Interval, Numeric, Text, Timestamp, Timestamptz,
-    Unknown, Uuid, Varchar,
+    Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Interval, Letter, Numeric, Oid, Regclass, Text,
+    Timestamp, Timestamptz, Unknown, Uuid, Varchar,
 };
 use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::{iter, mem};
@@ -53,6 +55,11 @@ impl Login {
     /// its name, and then this says so.
     pub fn settle(&self, closes: bool) -> Result<Option<Error>, Error> {
         self.seat.as_ref().map_or(Ok(None), |seat| seat.settle(closes))
+    }
+
+    /// The names of all databases that a client can connect to. The shell and the library know of no other one.
+    pub fn databases(&self) -> Result<BTreeSet<String>, Error> {
+        self.seat.as_ref().map_or_else(|| Ok([self.database.clone()].into()), |seat| seat.databases())
     }
 }
 
@@ -139,8 +146,8 @@ pub struct Source {
     pub name: String,
     /// The table's own name, where an alias hides it, or what messages call something that has no name
     pub hidden: Option<String>,
-    /// Whether it is a table under its own name. Only then a schema can stand in front of that.
-    pub is_table: bool,
+    /// The schema that can stand in front of its name, which is none if it has an alias
+    pub schema: &'static str,
     /// The columns of its primary key
     pub key: Vec<usize>,
     pub columns: Vec<Field>,
@@ -178,7 +185,7 @@ impl Source {
 
     /// Whether this name in front of a column means it
     pub fn is(&self, name: &Name) -> bool {
-        self.name == name.text && (name.schema.is_none() || self.is_table && name.is_in("public"))
+        self.name == name.text && name.schema.as_ref().is_none_or(|schema| schema == self.schema)
     }
 
     /// Its name in a message
@@ -253,12 +260,14 @@ const FUNCTIONS: &[Function] = &[
     ("character_length", &[Text], Int4, Op::Length),
     ("chr", &[Int4], Text, Op::Chr),
     ("clock_timestamp", &[], TIMESTAMPTZ, Op::Clock),
+    ("col_description", &[Oid, Int4], Text, Op::System(Fact::Nothing)),
     ("convert_from", &[Bytea, Type::Name], Text, Op::Convert),
     ("convert_to", &[Text, Type::Name], Bytea, Op::Convert),
     ("current_catalog", &[], Type::Name, Op::Known),
     ("current_database", &[], Type::Name, Op::Known),
     ("current_date", &[], Date, Op::Known),
     ("current_schema", &[], Type::Name, Op::Schema),
+    ("current_schemas", &[Bool], NAMES, Op::System(Fact::Path)),
     ("current_setting", &[Text], Text, Op::Setting),
     ("current_setting", &[Text, Bool], Text, Op::Setting),
     ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
@@ -278,6 +287,7 @@ const FUNCTIONS: &[Function] = &[
     ("extract", &[Text, TIMESTAMP], NUMERIC, Op::Extract(TIMESTAMP)),
     ("extract", &[Text, TIMESTAMPTZ], NUMERIC, Op::Extract(TIMESTAMPTZ)),
     ("extract", &[Text, Interval], NUMERIC, Op::Extract(Interval)),
+    ("format_type", &[Oid, Int4], Text, Op::System(Fact::Type)),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
     ("generate_series", &[Int4, Int4], Int4, Op::Series),
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
@@ -313,6 +323,8 @@ const FUNCTIONS: &[Function] = &[
     ("md5", &[Bytea], Text, Op::Md5),
     ("nextval", &[Text], Int8, Op::Count(Ask::Next)),
     ("now", &[], TIMESTAMPTZ, Op::Known),
+    ("obj_description", &[Oid], Text, Op::System(Fact::Nothing)),
+    ("obj_description", &[Oid, Type::Name], Text, Op::System(Fact::Nothing)),
     ("octet_length", &[Text], Int4, Op::Size(1)),
     ("octet_length", &[Char(None)], Int4, Op::Size(1)),
     ("octet_length", &[Bytea], Int4, Op::Size(1)),
@@ -321,7 +333,17 @@ const FUNCTIONS: &[Function] = &[
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("pg_get_constraintdef", &[Oid], Text, Op::System(Fact::Constraint)),
+    ("pg_get_constraintdef", &[Oid, Bool], Text, Op::System(Fact::Constraint)),
+    ("pg_get_expr", &[Text, Oid], Text, Op::System(Fact::Itself)),
+    ("pg_get_expr", &[Text, Oid, Bool], Text, Op::System(Fact::Itself)),
+    ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
+    ("pg_get_indexdef", &[Oid, Int4, Bool], Text, Op::System(Fact::Index)),
     ("pg_get_serial_sequence", &[Text, Text], Text, Op::Count(Ask::Behind)),
+    ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
+    ("pg_is_in_recovery", &[], Bool, Op::Known),
+    ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Regclass))),
+    ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Type::Regtype))),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
@@ -352,6 +374,7 @@ const FUNCTIONS: &[Function] = &[
     ("sha256", &[Bytea], Bytea, Op::Sha(256)),
     ("sha384", &[Bytea], Bytea, Op::Sha(384)),
     ("sha512", &[Bytea], Bytea, Op::Sha(512)),
+    ("shobj_description", &[Oid, Type::Name], Text, Op::System(Fact::Nothing)),
     ("split_part", &[Text, Text, Int4], Text, Op::Split),
     ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("statement_timestamp", &[], TIMESTAMPTZ, Op::Known),
@@ -373,6 +396,11 @@ const FUNCTIONS: &[Function] = &[
     ("timezone", &[Text, TIMESTAMPTZ], TIMESTAMP, Op::Zone(TIMESTAMPTZ)),
     ("to_hex", &[Int4], Text, Op::Hex(Int4)),
     ("to_hex", &[Int8], Text, Op::Hex(Int8)),
+    ("to_regclass", &[Text], Regclass, Op::System(Fact::Number(Regclass))),
+    ("to_regnamespace", &[Text], Type::Regnamespace, Op::System(Fact::Number(Type::Regnamespace))),
+    ("to_regproc", &[Text], Type::Regproc, Op::System(Fact::Number(Type::Regproc))),
+    ("to_regrole", &[Text], Type::Regrole, Op::System(Fact::Number(Type::Regrole))),
+    ("to_regtype", &[Text], Type::Regtype, Op::System(Fact::Number(Type::Regtype))),
     ("transaction_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("translate", &[Text, Text, Text], Text, Op::Translate),
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
@@ -502,7 +530,12 @@ fn is_missing(name: &str) -> bool {
         && !OTHERS.contains(&name)
         && !is_on_arrays(name)
         && !is_aggregate(name)
-        && include_str!("functions.txt").split_whitespace().any(|other| other == name)
+        && is_function(name)
+}
+
+/// Whether PostgreSQL has a function of this name
+pub fn is_function(name: &str) -> bool {
+    include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
 
 /// The type that a call such as `date(added)` is a cast to. No word of the grammar can be called.
@@ -515,6 +548,11 @@ fn each(from: Type, to: Type) -> (Type, Type) {
     from.element().zip(to.element()).unwrap_or((from, to))
 }
 
+/// Whether the values are numbers from the catalog
+fn is_key(kind: Type) -> bool {
+    kind == Oid || kind.is_reg()
+}
+
 /// Whether PostgreSQL makes the second type of the first one without being asked
 fn widens(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
@@ -522,8 +560,9 @@ fn widens(from: Type, to: Type) -> bool {
         let place = |kind: Type| order.iter().position(|it| *it == kind.plain());
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
-    let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float4, Float8]) || goes(&[Date, TIMESTAMP, TIMESTAMPTZ])
+    let is_same = from == to || from.is_text() && to.is_text() && to != Letter;
+    let is_for_key = is_key(to) && (INTEGERS.contains(&from) || from == Oid || is_key(from) && to == Oid);
+    is_same || is_for_key || goes(&[Int2, Int4, Int8, NUMERIC, Float4, Float8]) || goes(&[Date, TIMESTAMP, TIMESTAMPTZ])
 }
 
 /// The operators on times: the types of both sides, and that of the result
@@ -556,6 +595,7 @@ fn common(one: Type, other: Type) -> Option<Type> {
     match (one.plain(), other.plain()) {
         (one, other) if one == other => Some(one),
         (Type::Array(_), _) | (_, Type::Array(_)) => None,
+        (one, other) if is_key(one) || is_key(other) => (widens(one, Oid) && widens(other, Oid)).then_some(Oid),
         (Varchar(_), Char(_)) | (Char(_), Varchar(_)) => Some(Char(None)),
         (one, other) if one.is_text() && other.is_text() => Some(Text),
         (Float4, other) | (other, Float4) if other.is_number() => Some(Float8),
@@ -567,13 +607,15 @@ fn common(one: Type, other: Type) -> Option<Type> {
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
-    widens(from, to) || to.is_text() || from.is_number() && to.is_number() || from.is_time() && to.is_time()
+    let is_alike = from.is_number() && to.is_number() || from.is_time() && to.is_time();
+    let is_shown = to.is_text() && (to != Letter || from.is_text());
+    widens(from, to) || is_alike || is_shown || is_key(from) && matches!(to, Int4 | Int8)
 }
 
 /// Whether an explicit cast is possible
 fn can_cast(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
-    can_store(from, to) || from.is_text() || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+    can_store(from, to) || from.is_text() && from != Letter || matches!((from, to), (Int4, Bool) | (Bool, Int4))
 }
 
 /// How many parts all copies of a statement can have together. An operand that is compared with more than one value
@@ -870,12 +912,32 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             other => other,
         };
-        Ok(Typed::new(exp, kind, it.at))
+        self.looked_up(Typed::new(exp, kind, it.at))
+    }
+
+    /// A value of a type such as `regclass` comes as a text, and here it gets the number that the catalog has for it.
+    fn looked_up(&mut self, it: Typed) -> Result<Typed, Error> {
+        let (kind, from) = (it.kind, it.kind.outside());
+        if from == kind { Ok(it) } else { self.recast(Typed { kind: from, ..it }, kind, true) }
+    }
+
+    /// A cast that is known to be possible. One that asks the catalog is done at once if it can be.
+    fn recast(&mut self, it: Typed, kind: Type, asked: bool) -> Result<Typed, Error> {
+        let (is_known, at) = (matches!(it.exp, Exp::Const(_)), it.at);
+        if !kind.each().is_reg() || it.kind == kind {
+            return Ok(it.cast(kind, asked));
+        }
+        self.work.list()?;
+        let it = it.cast(kind, asked);
+        let exp =
+            if is_known { Exp::value(it.exp.eval(&[], self.work).map_err(|error| error.at(at))?) } else { it.exp };
+        Ok(Typed { exp, ..it })
     }
 
     pub fn convert(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
         self.work.context.converts |= it.kind != kind && !matches!((it.kind, kind), (Int2 | Int4, Int4 | Int8));
-        Ok(self.settle(it, kind)?.cast(kind, false))
+        let it = self.settle(it, kind)?;
+        self.recast(it, kind, false)
     }
 
     /// A value on its way into a column. `what` is "expression", or "default expression" for its definition.
@@ -899,7 +961,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             let error = Error::new("42804", format!("parameter ${number} of type {types}"));
             return Err(error.hint("You will need to rewrite or cast the expression.").at(it.at));
         }
-        Ok(self.convert(it, kind)?.exp)
+        // A name is looked up once the statement runs, as if a client had sent it.
+        Ok(self.convert(it, kind.outside())?.exp)
     }
 
     /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
@@ -953,6 +1016,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::At(array, all) => self.part(array, all, at),
             Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
+            Node::Collate(inner, _) => self.collate(inner, at),
             Node::Call(call) => self.single(call, at),
             _ => self.test(expr),
         }
@@ -1033,6 +1097,16 @@ impl<'a, 'w> Binder<'a, 'w> {
         let high = self.expr(high)?;
         let second = self.binary(second, inner, high, at)?;
         Ok(Exp::Call(op, vec![first.exp, second.exp]))
+    }
+
+    /// It changes nothing about a text, and nothing else can have it.
+    fn collate(&mut self, inner: &Expr, at: usize) -> Result<Typed, Error> {
+        let it = self.expr(inner)?;
+        if it.kind != Unknown && !it.kind.each().is_text() {
+            let message = format!("collations are not supported by type {}", it.kind.name());
+            return Err(Error::new("42804", message).at(at));
+        }
+        self.settled(it)
     }
 
     fn like(&mut self, [text, pattern]: [&Expr; 2], not: bool, any_case: bool, at: usize) -> Result<Exp, Error> {
@@ -1121,7 +1195,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let value = self.work.context.values.as_ref().and_then(|values| values.get(number - 1));
         let exp = value.map_or(Exp::Param(number - 1), |value| Exp::value(copy_value(value)));
-        Ok(Typed::new(exp, params[number - 1], at))
+        let it = Typed::new(exp, params[number - 1], at);
+        self.looked_up(it)
     }
 
     fn column(&mut self, table: Option<&Name>, name: &Name) -> Result<Typed, Error> {
@@ -1181,11 +1256,6 @@ impl<'a, 'w> Binder<'a, 'w> {
         let has_table = if table.is_some() { has(first) } else { !seen.is_empty() };
         if has_table && is_system(&name.text) {
             return Error::unsupported(format!("the system column {}", name.text));
-        }
-        let has_names = |source: &&Source| source.columns.iter().any(|column| column.name == "datname");
-        if has_table && (name.text == "oid" || name.text.starts_with("dat")) && seen.iter().any(has_names) {
-            let error = Error::unsupported(format!("the column {} of pg_database", name.text));
-            return error.hint("SELECT datname FROM pg_database shows the databases.");
         }
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
@@ -1297,6 +1367,14 @@ impl<'a, 'w> Binder<'a, 'w> {
         let sign = how.written().0;
         match how {
             Binary::Concat => self.join(left, right, at),
+            Binary::Match(not, any_case) => {
+                let ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case)));
+                let (mut args, (.., op)) = self.choose(ways.to_vec(), sign, vec![left, right], at)?;
+                let pattern = args.pop().map(|pattern| Exp::Call(Op::Simple, vec![pattern]).known());
+                args.extend(pattern);
+                let exp = Exp::Call(op, args);
+                Ok(Typed::new(if not { Exp::Call(Op::Not, vec![exp]) } else { exp }, Bool, at))
+            }
             Binary::Contains | Binary::Within | Binary::Overlaps => self.contains(how, left, right, at),
             Binary::Math(math) if is_sign(sign) => self.bits(math, sign, left, right, at),
             Binary::Math(math) => self.math(math, sign, left, right, at),
@@ -1334,6 +1412,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let is_open = |it: &Typed| it.kind == Unknown || it.kind.is_text();
         let kind = match (left.kind, right.kind) {
+            // PostgreSQL has no `||` for this one, and two others that would do.
+            (Letter, _) | (_, Letter) if is_open(&left) && is_open(&right) => {
+                return Err(unclear_operator(&format!("{} ", left.kind.name()), "||", right.kind.name(), at));
+            }
             (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
             _ if is_open(&left) || is_open(&right) => Text,
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
@@ -1461,13 +1543,15 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn cast_to(&mut self, inner: Typed, kind: Type, at: usize) -> Result<Typed, Error> {
         let inner = self.settle(inner, kind)?;
         if !can_cast(inner.kind, kind) {
-            if matches!((inner.kind, kind), (Bytea, Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bytea)) {
-                return Err(Error::unsupported("a cast between bytea and an integer").at(at));
+            if let (it @ (Bytea | Letter), Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, it @ (Bytea | Letter)) =
+                (inner.kind, kind)
+            {
+                return Err(Error::unsupported(format!("a cast between {} and an integer", it.name())).at(at));
             }
             let message = format!("cannot cast type {} to {}", inner.kind.name(), kind.name());
             return Err(Error::new("42846", message).at(at));
         }
-        Ok(Typed { at, ..inner.cast(kind, true) })
+        Ok(Typed { at, ..self.recast(inner, kind, true)? })
     }
 
     /// `ARRAY[1, 2]`. A cast of it is a cast of each entry to this type, and an empty one needs that.
@@ -1652,7 +1736,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             return self.cast_to(args.into_iter().next().expect("one argument"), kind, at);
         }
         if let ("pg_typeof", [it]) = (name, &args[..]) {
-            return Ok(Typed::new(Exp::value(Value::Text(it.kind.name().into())), Text, at));
+            return Ok(Typed::new(Exp::value(named_number(it.kind.oid(), it.kind.name())), Type::Regtype, at));
         }
         let on = |(_, math, count, kinds): &'static (_, Math, usize, &[Type])| {
             kinds.iter().map(|kind| (vec![*kind; *count], *kind, Op::Math(*math, *kind)))
@@ -1662,6 +1746,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
         let (args, (_, kind, op)) = self.choose(own.chain(numbers).collect(), shown, args, at)?;
+        if let Op::System(_) = op {
+            self.work.list()?;
+        }
         Ok(match op {
             // The day is that of the session's zone.
             Op::Known if kind.is_time() => Typed::new(Exp::value(self.known(name)), TIMESTAMPTZ, at).cast(kind, false),
@@ -1731,6 +1818,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             // There are no such locks. Pools call this for each connection that comes back to them.
             "pg_advisory_unlock_all" => Value::Text("".into()),
+            "pg_is_in_recovery" => Value::Flag(false),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
             _ => Value::Text(login.user.clone().into()),
         }
@@ -1749,7 +1837,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind.plain() == **kind).count();
             (exact, wanted.iter().filter(|kind| matches!(**kind, Text | Float8 | TIMESTAMPTZ)).count())
         };
-        let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
+        // A text can be the name of a table, for a function that wants one.
+        let names = |from: Type, to| from.is_text() && to == Regclass;
+        let fits = |(arg, to): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *to) || names(arg.kind, *to);
         ways.retain(|(wanted, ..)| wanted.len() == args.len() && args.iter().zip(wanted).all(fits));
         let best = ways.iter().map(|(wanted, ..)| score(wanted)).max();
         ways.retain(|(wanted, ..)| Some(score(wanted)) == best);
@@ -1922,7 +2012,12 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             })?,
         };
     }
-    Ok(if matches!(kind, Unknown | Varchar(_)) { Text } else { kind })
+    Ok(match kind {
+        Unknown | Varchar(_) => Text,
+        // Of these, only the number counts.
+        _ if kind.is_reg() => Oid,
+        _ => kind,
+    })
 }
 
 /// The operation that compares with each value of a set
@@ -2007,6 +2102,7 @@ pub fn start(expr: &Expr) -> usize {
         | Node::Between(left, ..)
         | Node::Like(left, ..)
         | Node::At(left, _)
+        | Node::Collate(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
         _ => expr.at,
     }
@@ -2024,6 +2120,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         // A subquery is called like its column.
         Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),
+        Node::Collate(inner, _) => return name_of(inner, names),
         Node::Case(_, _, Some(last)) => (last, "case"),
         Node::Case(..) => return Some(("case", false)),
         _ => return None,
@@ -2043,9 +2140,10 @@ pub fn short_name(kind: Type) -> &'static str {
         Float8 => "float8",
         Varchar(_) => "varchar",
         Char(_) => "bpchar",
+        Letter => "char",
         Timestamp(_) => "timestamp",
         Timestamptz(_) => "timestamptz",
-        Type::Array(_) => short_name(kind.each()),
+        Type::Array(_) if !kind.is_vector() => short_name(kind.each()),
         _ => kind.name(),
     }
 }

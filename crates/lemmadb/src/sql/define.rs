@@ -14,7 +14,7 @@ use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, sort
 use super::compact;
 use super::eval::{Exp, Op, internal, is_null};
 use super::lex::{LONGEST, clip};
-use super::parse::CATALOGS;
+use super::parse::SCHEMAS;
 use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
 use super::sequence::{cannot_open, check_counts, not_for};
@@ -123,6 +123,14 @@ fn check_not_system(name: &Name) -> Result<(), Error> {
     if is_system(&name.text) {
         let message = format!("column name \"{}\" conflicts with a system column name", name.text);
         return Err(Error::new("42701", message));
+    }
+    Ok(())
+}
+
+/// The number of something in the catalog follows from its name, so a table that kept one would be wrong after a RENAME.
+fn check_kind(name: &Name, kind: Type) -> Result<(), Error> {
+    if kind.each().is_reg() || kind.is_vector() {
+        return Err(Error::unsupported(format!("a column of type {kind}")).at(name.at));
     }
     Ok(())
 }
@@ -563,7 +571,7 @@ pub fn schema(statement: &Statement) -> Result<Answer, Error> {
     };
     let mut answer = tagged("DROP SCHEMA", None);
     for name in &drop.names {
-        if name.text == "public" || CATALOGS.contains(&&name.text[..]) {
+        if SCHEMAS.split('|').any(|own| own == name.text) {
             return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
         }
         let none = Error::new("3F000", format!("schema \"{}\" does not exist", name.text));
@@ -690,6 +698,7 @@ impl Work<'_> {
     /// Adds a column to a definition. The sequence of one that counts gets its name, and with options it also gets an
     /// entry in the catalog.
     fn push_column(&mut self, table: &mut Table, column: &ColumnDef) -> Result<(), Error> {
+        check_kind(&column.name, column.kind)?;
         let mut new = ColumnDef { options: Vec::new(), label: None, ..column.clone() };
         if column.identity.is_some() {
             let kind = (!column.options.is_empty()).then_some(Counting::As(column.kind));
@@ -722,7 +731,7 @@ impl Work<'_> {
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
         let name = self.sought(&create.table);
         if name == SCHEMA_NAME {
-            return Err(is_catalog());
+            return Err(is_catalog(SCHEMA_NAME));
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
@@ -781,7 +790,7 @@ impl Work<'_> {
         for (own, name) in self.once(&drop.names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
-                return Err(is_catalog());
+                return Err(is_catalog(SCHEMA_NAME));
             }
             self.unfold_named(name, "")?;
             let rows = self.claim(name, true)?;
@@ -808,7 +817,7 @@ impl Work<'_> {
         for (own, name) in self.once(names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
-                return Err(is_catalog());
+                return Err(is_catalog(SCHEMA_NAME));
             }
             let entries = self.claim(name, true)?;
             if entries.first().is_none_or(|(_, row)| sort_of(row) != "table") {
@@ -924,7 +933,7 @@ impl Work<'_> {
     pub fn alter(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
         let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));
         if name == SCHEMA_NAME {
-            return Err(is_catalog());
+            return Err(is_catalog(SCHEMA_NAME));
         }
         self.unfold_named(name, "")?;
         let Some((old, entries)) = self.close(name)? else {
@@ -1219,6 +1228,7 @@ impl Work<'_> {
 
     /// The value for a column with another type, from a row of the old table
     fn bind_cast(&mut self, old: &Table, name: &Name, kind: Type, using: Option<&Expr>) -> Result<Exp, Error> {
+        check_kind(name, kind)?;
         let sources = [source(old, None, 0)];
         let mut binder = Binder::new(&sources, self, CASTS);
         // PostgreSQL reads what stands behind USING before it looks for the column.

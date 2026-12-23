@@ -6,13 +6,12 @@
 
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
-use super::catalog::{
-    Counter, Index, Kept, Known, SCHEMA_HINT, SCHEMA_NAME, Table, number_at, rows_of, write_counters,
-};
+use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
 use super::eval::{Exp, Op, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
+use super::system::{self, Listing};
 use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
@@ -154,6 +153,8 @@ pub struct Work<'a> {
     /// Its subqueries, with PostgreSQL's word for each
     pub subplans: RefCell<Vec<(&'static str, Rc<Sub>)>>,
     pub queries: Queries,
+    /// All tables, once a part of the statement has asked for them
+    pub listing: Option<Arc<Listing>>,
 }
 
 /// A statement whose names and types are settled.
@@ -257,9 +258,10 @@ pub fn failure(outcome: Outcome) -> Error {
 
 /// The error for a table that isn't there
 fn no_relation(name: &Name) -> Error {
-    let error = if name.text.starts_with("pg_") && name.schema.is_none() {
-        // PostgreSQL finds its catalog without the schema, and all names in it begin like this.
-        Error::unsupported(format!("the catalog table {}", name.text)).hint(SCHEMA_HINT)
+    let error = if system::is_missing(name) {
+        Error::unsupported(format!("the catalog table {}", name.shown()))
+    } else if system::system(name).is_some() {
+        is_catalog(&name.text)
     } else {
         Error::new("42P01", format!("relation \"{}\" does not exist", name.shown()))
     };
@@ -267,8 +269,8 @@ fn no_relation(name: &Name) -> Error {
 }
 
 /// The error for a statement that would change the catalog itself
-pub fn is_catalog() -> Error {
-    Error::new("42501", format!("permission denied: \"{SCHEMA_NAME}\" is a system catalog"))
+pub fn is_catalog(name: &str) -> Error {
+    Error::new("42501", format!("permission denied: \"{name}\" is a system catalog"))
 }
 
 /// The rows of a unique index that have the key of this row, other than the row itself
@@ -362,6 +364,7 @@ impl<'a> Work<'a> {
             plan: RefCell::default(),
             subplans: RefCell::default(),
             queries: Queries::default(),
+            listing: None,
         }
     }
 
@@ -404,6 +407,17 @@ impl<'a> Work<'a> {
             self.known.since(last).insert(name.text.clone(), table.clone());
         }
         Ok(table)
+    }
+
+    /// Has to come before anything asks PostgreSQL's catalog.
+    pub fn list(&mut self) -> Result<(), Error> {
+        if self.listing.is_none() {
+            let view = self.transaction.view();
+            self.turn.read_definition(view);
+            let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
+            self.listing = Some(self.kept().listing(self.turn.view(), view.0, last)?);
+        }
+        Ok(())
     }
 
     /// Comes before each use of a table. See [`Seat::settle`](crate::databases::Seat::settle).
@@ -525,7 +539,7 @@ impl<'a> Work<'a> {
     /// The table that a statement writes to
     fn target(&mut self, name: &Name) -> Result<Rules, Error> {
         if name.text == SCHEMA_NAME {
-            return Err(is_catalog());
+            return Err(is_catalog(SCHEMA_NAME));
         }
         let rows = self.claim(self.sought(name), false)?;
         let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
@@ -695,7 +709,7 @@ impl<'a> Work<'a> {
         let is_lost = index.is_none() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
         let excluded = source(table, None, table.columns.len());
-        let excluded = Source { name: "excluded".to_string(), is_table: false, ..excluded };
+        let excluded = Source { name: "excluded".to_string(), schema: "", ..excluded };
         let sources = [source(table, alias, 0), excluded];
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
@@ -1332,8 +1346,9 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
 pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
     let hidden = alias.map(|_| table.name.clone());
+    let schema = if alias.is_none() { "public" } else { "" };
     let (key, columns) = (table.key().to_vec(), fields(columns_of(table), first));
-    Source { name, hidden, is_table: alias.is_none(), key, columns }
+    Source { name, hidden, schema, key, columns }
 }
 
 /// The place of a column that a statement writes to

@@ -189,6 +189,7 @@ postgres() {
   step "PostgreSQL's recorded answers" recorded_answers
   step "LemmaDB's answers" python3 tests/compare.py
   step "names of functions" python3 tests/functions.py --check
+  step "columns of the catalog" python3 tests/system.py --check
   step "random SQL" python3 tests/random_sql.py --seconds 30
   step "databases" python3 tests/databases.py
   step "files of pg_dump" python3 tests/dumps.py

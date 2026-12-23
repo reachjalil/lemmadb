@@ -37,6 +37,12 @@ of those before it, from 0.1.0 on.
 - **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
   after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
   `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.
+- **The catalog** that tools ask before they do anything: `pg_class`, `pg_attribute`, `pg_type`, `pg_index`,
+  `pg_constraint`, `pg_attrdef`, `pg_namespace` and the smaller ones beside them, with the columns that PostgreSQL 18 has
+  and the rows that a transaction sees. `'city'::regclass` and its kind, and functions such as `format_type`,
+  `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
+  the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
+- **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,
@@ -44,7 +50,8 @@ of those before it, from 0.1.0 on.
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,
   `reverse`, `trim`, `string_agg` and `LIKE` take a `bytea` too.
 - **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
-  written as `~~` and `~~*`, which is what `pg_dump` does.
+  written as `~~` and `~~*`, which is what `pg_dump` does. An operator can stand in `OPERATOR(pg_catalog.=)`, and
+  `COLLATE "C"` asks for the order that every text has. `~` takes the simple patterns that tools send, such as `^pg_`.
 - **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
   column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
 - **Time zones**: a session has the zone that its client asks for, or that `SET TIME ZONE 'Europe/Oslo'` names. 0.2.0

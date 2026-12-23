@@ -1278,24 +1278,19 @@ fn an_error_in_a_message_fails_the_open_transaction() {
     assert_eq!(client.query("SELECT id FROM opened"), ["T id:23", "C SELECT 0", "Z I"]);
 }
 
-/// What `psql` 18 sends without a word if somebody presses Tab behind `SELECT * FROM sh`, `UPDATE shop SET ` and `SHOW `
-const TABS: [&str; 3] = [
-    "SELECT c.relname, NULL::pg_catalog.text FROM pg_catalog.pg_class c WHERE c.relkind IN ('r', 'S', 'v', 'm', 'f', \
-     'p') AND (c.relname) LIKE 'sh%' AND pg_catalog.pg_table_is_visible(c.oid) AND c.relnamespace <> (SELECT oid FROM \
-     pg_catalog.pg_namespace WHERE nspname = 'pg_catalog')\nUNION ALL\nSELECT NULL::pg_catalog.text, n.nspname FROM \
-     pg_catalog.pg_namespace n WHERE n.nspname LIKE 'sh%' AND n.nspname NOT LIKE E'pg\\\\_%'\nLIMIT 1000",
-    "SELECT a.attname, NULL::pg_catalog.text FROM pg_catalog.pg_attribute a, pg_catalog.pg_class c WHERE c.oid = \
-     a.attrelid and a.attnum > 0 and not a.attisdropped AND (a.attname) LIKE '%' AND c.relname = 'shop' AND \
-     pg_catalog.pg_table_is_visible(c.oid)\nLIMIT 1000",
-    "SELECT pg_catalog.lower(name) FROM pg_catalog.pg_settings  WHERE pg_catalog.lower(name) LIKE \
-     pg_catalog.lower('%')\nLIMIT 1000",
+/// What LemmaDB refuses as it reads the text, and as it looks for a table and for a function. `psql` sends such a
+/// query for each Tab and shows nothing of it.
+const REFUSED: [&str; 3] = [
+    "SELECT relname FROM pg_catalog.pg_class TABLESAMPLE SYSTEM (10)",
+    "SELECT tablename FROM pg_catalog.pg_stats",
+    "SELECT pg_catalog.pg_stat_get_numscans(oid) FROM pg_class",
 ];
 
 #[test]
 fn lemmadb_leaves_a_transaction_open_behind_a_query_of_the_catalog() {
     let mut client = Client::connect(server());
     client.query("CREATE TABLE shop (id int)");
-    for sql in TABS {
+    for sql in REFUSED {
         let bound = [bind("p", "s", &[], &[], &[]), describe(b'P', "p"), execute("p", 0), close(b'P', "p")].concat();
         for asked in [
             query(sql),
@@ -1305,8 +1300,7 @@ fn lemmadb_leaves_a_transaction_open_behind_a_query_of_the_catalog() {
         ] {
             client.query("BEGIN; INSERT INTO shop VALUES (1)");
             let answers = client.ask(&[asked]);
-            let refused = "E ERROR 0A000 a schema other than public is not supported by LemmaDB yet @";
-            assert!(answers[0].starts_with(refused), "{answers:?}");
+            assert!(answers[0].starts_with("E ERROR 0A000"), "{answers:?}");
             assert_eq!(answers[1..], ["Z T"], "{sql}");
             assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
         }
@@ -1333,7 +1327,7 @@ fn lemmadb_fails_a_transaction_that_lacks_what_was_behind_a_query_of_the_catalog
     ] {
         client.query("BEGIN");
         client.ask(&[bind("before", "insert", &[], &[], &[]), sync()]);
-        let answers = client.ask(&[parse("", TABS[0], &[]), rest, sync()]);
+        let answers = client.ask(&[parse("", REFUSED[0], &[]), rest, sync()]);
         assert!(answers[0].starts_with("E ERROR 0A000"), "{answers:?}");
         assert_eq!(answers[1..], ["Z E"]);
         assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);

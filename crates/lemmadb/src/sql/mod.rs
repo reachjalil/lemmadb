@@ -23,6 +23,7 @@
 //! | `compact` | A shorter log, with only what is still there |
 //! | `savepoint` | SAVEPOINT, ROLLBACK TO and RELEASE |
 //! | `settings` | SET and SHOW |
+//! | `system` | PostgreSQL's catalog, made from this one |
 
 mod arrays;
 pub mod ast;
@@ -43,6 +44,7 @@ mod sequence;
 mod settings;
 mod subquery;
 mod sums;
+mod system;
 mod text;
 pub mod types;
 mod with;
@@ -245,7 +247,7 @@ impl Connection {
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
             let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
-            each(self.step(statement, call).map_err(|error| self.failed(error))?);
+            each(self.step(statement, call).map_err(|error| self.refused(sql, error))?);
         }
         Ok(())
     }
@@ -256,17 +258,20 @@ impl Connection {
         self.came = now();
     }
 
-    /// The statements of a text. If it can't be read, an open transaction fails as after any error, unless the text is
-    /// a query of PostgreSQL's catalog. `psql` sends one for each Tab and shows nothing of it, so nobody would know why
-    /// the transaction is lost. It changes nothing, so the transaction lacks nothing without it.
+    /// The statements of a text
     fn read(&mut self, sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
         self.notices.clear();
         let statements = parse::parse_with_notices(sql, &mut self.notices);
         self.settings.filter(&mut self.notices);
-        statements.map_err(|error| {
-            let goes_on = self.state == State::Open && parse::is_catalog_query(sql, &error);
-            if goes_on { error } else { self.failed(error) }
-        })
+        statements.map_err(|error| self.refused(sql, error))
+    }
+
+    /// Ends the transaction after this error as `failed` does, unless the text is a query of PostgreSQL's catalog that
+    /// LemmaDB refuses. `psql` sends one for each Tab and shows nothing of it, so nobody would know why the transaction
+    /// is lost. It changes nothing, so the transaction lacks nothing without it.
+    fn refused(&mut self, sql: &str, error: Error) -> Error {
+        let goes_on = self.state == State::Open && parse::is_catalog_query(sql, &error);
+        if goes_on { error } else { self.failed(error) }
     }
 
     /// Keeps notices that no answer has, for the next answer or for the error that comes instead.
@@ -292,7 +297,7 @@ impl Connection {
         let last = statements.pop().map(|(_, statement)| statement);
         let prepared =
             if statements.is_empty() { last.map(|it| self.describe(it, params)) } else { Some(Err(several)) };
-        prepared.transpose().map_err(|error| self.failed(error))
+        prepared.transpose().map_err(|error| self.refused(sql, error))
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
@@ -322,7 +327,7 @@ impl Connection {
                 if columns.is_err() {
                     turn.rest_on_all();
                 }
-                self.keep(&mut turn, transaction, columns.is_ok())?;
+                self.keep(&mut turn, transaction, is_whole_after(&statement, &columns))?;
                 turn.answer()?;
             }
             columns?
@@ -838,7 +843,7 @@ impl Connection {
         let Work { mut turn, transaction, known, context, notices, .. } = work;
         self.known = known;
         // EXPLAIN runs a query too, but only to say how.
-        if !matches!(statement, Statement::Explain(_)) {
+        if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
             self.settings = context.settings.into_inner();
         }
         // An answer has them already, and an error leaves them.
@@ -854,7 +859,7 @@ impl Connection {
             if answer.is_err() {
                 turn.rest_on_all();
             }
-            self.keep(&mut turn, transaction, answer.is_ok())?;
+            self.keep(&mut turn, transaction, is_whole_after(statement, &answer))?;
             // A shorter log has to wait until no transaction is open, and this one can be behind a savepoint.
             let is_due = answer.is_err() && self.transaction.is_none() && compact::is_due(&store, &turn);
             turn.answer()?;
@@ -898,6 +903,12 @@ fn only_reads(statement: &Statement) -> bool {
     }
 }
 
+/// Whether a transaction can go on after this. A query that LemmaDB refuses has changed nothing, and `refused` says
+/// what becomes of the transaction then.
+fn is_whole_after<T>(statement: &Statement, outcome: &Result<T, Error>) -> bool {
+    outcome.as_ref().err().is_none_or(|error| error.code == "0A000" && matches!(statement, Statement::Select(_)))
+}
+
 /// An answer that is only a tag, and perhaps a notice
 fn tagged(tag: &str, notice: Option<Error>) -> Answer {
     let notices = notice.into_iter().collect();
@@ -921,7 +932,8 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         let counts = format!("{} parameters were given, but the statement has {}", values.len(), types.len());
         return Err(Error::new("08P01", counts));
     }
-    for (at, (kind, value)) in types.iter().zip(values).enumerate() {
+    for (at, (own, value)) in types.iter().zip(values).enumerate() {
+        let kind = &own.outside();
         let is_right = match value {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
@@ -934,7 +946,7 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Int(_) => matches!(kind.size(), 2 | 4 | 8),
         };
         if !is_right {
-            return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, kind.name())));
+            return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, own.name())));
         }
         kind.fits(copy_value(value))?;
     }
