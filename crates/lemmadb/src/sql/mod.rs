@@ -87,7 +87,7 @@ pub struct Connection {
     isolation: Isolation,
     /// When the transaction began, which is what `now()` gives
     now: i64,
-    /// Whether the transaction has had a statement that reads or writes, so that its isolation can't change any more
+    /// Once the transaction has taken a snapshot, its isolation can't change.
     has_begun: bool,
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
@@ -424,7 +424,15 @@ impl Connection {
                 tagged("PREPARE", None)
             }
             Statement::Execute(name, args) => self.execute_named(name, args, call)?,
-            Statement::Deallocate(name) => self.deallocate(name.as_ref())?,
+            Statement::Deallocate(name) => {
+                // PostgreSQL takes a snapshot here even though the statements belong to this session alone.
+                let store = self.store.clone();
+                let mut turn = store.enter()?;
+                let transaction = self.take(&mut turn)?;
+                self.keep(&mut turn, transaction, true);
+                turn.finish()?;
+                self.deallocate(name.as_ref())?
+            }
             Statement::Nothing(_, tag) => tagged(tag, None),
             Statement::Vacuum(_) | Statement::DiscardAll if !is_alone => {
                 let what = if *statement == Statement::DiscardAll { "DISCARD ALL" } else { "VACUUM" };

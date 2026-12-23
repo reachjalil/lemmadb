@@ -609,8 +609,7 @@ fn ready_for_query_says_how_the_transaction_is() {
 fn a_prepared_statement_can_set_the_isolation_level() {
     let mut client = Client::connect(server());
     let level = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
-    // For PostgreSQL a DEALLOCATE is a query, and then it is too late.
-    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout", "DEALLOCATE ALL"] {
+    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout"] {
         client.query("BEGIN");
         client.ask(&[run(before, &[]), sync()]);
         assert_eq!(client.ask(&[run(level, &[]), sync()]), ["1", "2", "C SET", "Z T"], "{before}");
@@ -627,6 +626,45 @@ fn a_prepared_statement_can_set_the_isolation_level() {
         assert_eq!(client.query(level)[0], if is_query { late } else { "C SET" }, "{sql}");
         client.query("ROLLBACK");
     }
+}
+
+#[test]
+fn deallocate_takes_a_snapshot_only_when_executed() {
+    let mut client = Client::connect(server());
+    let level = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
+    let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+    client.query("BEGIN");
+    let bound = [parse("", "DEALLOCATE ALL", &[]), bind("", "", &[], &[], &[]), sync()];
+    assert_eq!(client.ask(&bound), ["1", "2", "Z T"]);
+    assert_eq!(client.query(level), ["C SET", "Z T"]);
+    client.query("ROLLBACK");
+
+    client.query("BEGIN");
+    assert_eq!(client.ask(&[run("DEALLOCATE ALL", &[]), sync()]), ["1", "2", "C DEALLOCATE ALL", "Z T"]);
+    assert_eq!(client.ask(&[run(level, &[]), sync()]), ["1", "2", late, "Z E"]);
+    assert_eq!(client.query("ROLLBACK"), ["C ROLLBACK", "Z I"]);
+
+    client.query("PREPARE one AS SELECT 1");
+    client.query("BEGIN");
+    assert_eq!(client.query("DEALLOCATE one"), ["C DEALLOCATE", "Z T"]);
+    assert_eq!(client.query(level), [late, "Z E"]);
+    client.query("ROLLBACK");
+}
+
+#[test]
+fn repeatable_read_keeps_the_snapshot_of_deallocate() {
+    let address = server();
+    let mut reader = Client::connect(address);
+    let mut writer = Client::connect(address);
+    writer.query("CREATE TABLE after_deallocate (id int)");
+    reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(reader.query("DEALLOCATE ALL"), ["C DEALLOCATE ALL", "Z T"]);
+    assert_eq!(writer.query("INSERT INTO after_deallocate VALUES (1)"), ["C INSERT 0 1", "Z I"]);
+    let count = "SELECT count(*) FROM after_deallocate";
+    assert_eq!(reader.query(count)[1], "D 0");
+    reader.query("COMMIT");
+    assert_eq!(reader.query(count)[1], "D 1");
+    writer.query("DROP TABLE after_deallocate");
 }
 
 #[test]
