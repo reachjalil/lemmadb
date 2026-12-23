@@ -121,7 +121,7 @@ $ psql -h 127.0.0.1 shop -c "SELECT count(*) FROM item"
 (1 row)
 ```
 
-Both are on the disk before you get the answer, so no crash takes them back.
+What `CREATE DATABASE` and `DROP DATABASE` have done is on the disk before you get their answer, so no crash takes it back.
 
 In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. The server opens one of them when its first client comes, and keeps it in memory from then on, with two open files. Where a program may have only 256 of those, as on a Mac, `ulimit -n 4096` before `lemmadb serve` makes room for more than a hundred databases. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
 
