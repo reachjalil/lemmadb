@@ -295,13 +295,22 @@ def inputs():
 
 def missing_verdict(run, made):
     """Builds the program, and says what is wrong if that shows no verdict on it."""
-    status, log, _ = run.bazel(f"proof-{PROGRAM}", "build", f"//{STAGED}/{PROGRAM}")
+    # Without this flag Bazel leaves out the verdict if its cache has the program that was copied from it.
+    status, log, _ = run.bazel(f"proof-{PROGRAM}", "build", r"--remote_download_regex=.*\.verdict$", f"//{STAGED}/{PROGRAM}")
     if status:
         return "REFUSED: " + first_error(log)
-    if not (made / PROGRAM / f"{PROGRAM}.verdict").is_file():
-        return f"built, but with no {PROGRAM}.verdict, so this shows no proof"
+    verdict, built = made / PROGRAM / f"{PROGRAM}.verdict", made / PROGRAM / PROGRAM
+    # Bazel can leave the verdict of an earlier build there.
+    if not verdict.is_file() or verdict.read_bytes() != built.read_bytes():
+        return f"built, but it isn't {PROGRAM}.verdict, so this shows no proof"
     if list(made.rglob("*.axioms")):
         return "built, but it or a crate that it links assumes an axiom"
+
+
+def crates_in(code):
+    """The crates that have a function in a program, by the names in its symbol table. Bazel would name each crate that the
+    program may use, also if `main` reaches none of it. A name in capitals is a table, which stays there for nobody."""
+    return [it for it in CRATES if re.search(rb"\0%b::(?![A-Z_]+\0)" % it.encode(), code)]
 
 
 def program(run, found):
@@ -312,20 +321,17 @@ def program(run, found):
     result = {"name": PROGRAM, "contract": contract((ENGINE / PROGRAM / "src/main.rt").read_text())}
     if not wrong:
         binary = Path(shutil.copy2(made / PROGRAM / f"{PROGRAM}.verdict", run.out / PROGRAM))
-        links = subprocess.check_output(
-            ["bazel", "query", f'filter("^//{STAGED}/", deps(//{STAGED}/{PROGRAM}))', "--output=package"],
-            cwd=run.tool, text=True, stderr=subprocess.DEVNULL).split()
-        result |= {"links": [it for it in CRATES if f"{STAGED}/{it}" in links], "bytes": binary.stat().st_size,
-                   "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "inputs": len(inputs()),
-                   "largest_input": max(map(len, inputs()))}
+        code = binary.read_bytes()
+        result |= {"links": crates_in(code), "bytes": len(code), "sha256": hashlib.sha256(code).hexdigest(),
+                   "inputs": len(inputs()), "largest_input": max(map(len, inputs()))}
         ended = [subprocess.run([binary], input=it, timeout=600).returncode for it in inputs()]
         if any(ended):
             wrong = f"it has a verdict, and ended with the statuses {ended}"
         elif result["links"] != CRATES:
-            wrong = f"it has a verdict, and links only {', '.join(result['links'])}"
+            wrong = f"it has a verdict, and has functions of {', '.join(result['links']) or 'no crate'} alone"
     run.say(f"- {PROGRAM}: {wrong or 'VERDICT'}")
     if not wrong:
-        run.say(f"- It links {', '.join(result['links'])}.")
+        run.say(f"- It has functions of {', '.join(result['links'])}.")
         run.say(f"- It has {result['bytes']:,} bytes, with the SHA-256 {result['sha256']}.")
         run.say(f"- It ended with status 0 on {result['inputs']} inputs of up to {result['largest_input']:,} bytes.")
     (run.out / "program.json").write_text(json.dumps({**result, "accepted": not wrong}, indent=1))
