@@ -23,15 +23,15 @@ from std.Path use refl, ◌≡◌
 
 -- ---- When all goes well
 
-abbrev nothing : Moment
+abbrev pub nothing : Moment
 nothing = Shut [ (0, []) ] (on_disk none)
 
 -- The program, once it has made a database there
-abbrev new_program : Program
+abbrev pub new_program : Program
 new_program = opened 0 (recover []).0
 
 mod _ {Same : (old new : Db) → Type 0} where
-  begun : Later Same nothing (Open new_program first_start)
+  pub begun : Later Same nothing (Open new_program first_start)
   begun = and_step no_step (Creates refl (all_work (starts none 0) (on_disk none)))
 
   -- One flush can confirm all commits that wait, as long as they fit into one write.
@@ -72,10 +72,10 @@ flushes columns folder few =
 abbrev new_seen : List ℕ
 new_seen = head 0 ++ [ MARK ]
 
-abbrev reopened : Folder
+abbrev pub reopened : Folder
 reopened = goes_well (starts (some new_seen) 0) first_start
 
-starts_again : {Same : (old new : Db) → Type 0} → Step Same (Shut [ (0, []) ] first_start) (Open new_program reopened)
+pub starts_again : {Same : (old new : Db) → Type 0} → Step Same (Shut [ (0, []) ] first_start) (Open new_program reopened)
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc
 starts_again = Starts {file = the_file} {seen = new_seen} {whole = 0} refl (all_there is_there the_file.base the_file.changes)
       refl refl (λ _ lost. absurd (lost tt)) (all_work (starts (some new_seen) 0) first_start)

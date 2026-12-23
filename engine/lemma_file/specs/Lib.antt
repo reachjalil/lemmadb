@@ -2,10 +2,12 @@
 --
 -- `Form` has the bytes of the file, `Disk` what a system and its disk do with it, `Steps` what the program does call
 -- for call, and `History` what can happen one after another. For these four a log is a list of bytes. `Store` puts the
--- engine to it, with all that the program around it does. The theorems are in `Lemmas`:
+-- engine to it, with all that the program around it does, and `Readers` has what it does for statements that only read.
+-- The theorems are in `Lemmas`. Two of them are about the whole program, and the others about its parts:
 --
--- - `StoreKeeps.acknowledged_rows`: no commit is lost that somebody was told of. This is about the whole program, and
---   all others are about its parts
+-- - `StoreKeeps.acknowledged_rows`: no commit is lost that somebody was told of
+-- - `ReadersSee.reads_what_is_kept` and `told_is_shown`: a statement that only reads waits for nothing, shows only what
+--   no crash takes back, and shows all that anybody was told of before
 -- - `Histories.found_again`: whatever has happened, a start finds the log that was confirmed last.
 --   `Commits.confirmed_commits` says that of commits
 -- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, and no flush of this file has
@@ -18,8 +20,8 @@
 --   if the first start is killed
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
 --
--- `Needed` and `StoreNeeded` have what is lost if the program leaves out one of its steps, or the disk does less than
--- `Disk` says.
+-- `Needed`, `StoreNeeded` and `ReadersNeeded` have what is lost if the program leaves out one of its steps, or the disk
+-- does less than `Disk` says.
 --
 -- All of this is about these definitions. The Rust that does the calls is tested, and nothing here proves that it does
 -- the same.
@@ -28,6 +30,7 @@ pub mod Disk
 pub mod Steps
 pub mod History
 pub mod Store
+pub mod Readers
 pub mod Lemmas
 
 pub from Form use *

@@ -1,0 +1,613 @@
+-- A statement that only reads waits for nothing. It shows what the disk has (`reads_what_is_kept`), and that is all that
+-- anybody was told of before (`told_is_shown`). What the other statements show and wait for is in `others_show` and
+-- `told_is_kept`. `ReadersNeeded` has a run that all this is about, and what goes wrong otherwise.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_core.specs.Engine use
+    Rows, abort, active_at, append_ops, begin, begun, hold, holding, scan, seen_rows, snapshot_for, stays,
+    with_active, with_tables
+from Rattle.lemma_core.specs.Heap use Ascending
+from Rattle.lemma_core.specs.Lemmas.Holding use hold_sees, who_set
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing, stays_same, who_new
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use OnlyLog, written
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use at_place, scan_is, view, view_to, who, who_at, who_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller, may_commit, reach_does, reach_holds
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use live
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, numbers, rows_of, rows_rise, same_rows, seen_rows_of, view_at
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use after as with_ops
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at, all_map
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, commit_leaves, one_leaves, read_shows, rows_by, table_of
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty,
+    DropLastIndex, FinishIndex, Fits, Hold, Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum,
+    VacuumRows, called, table_rows
+from Rattle.lemma_core.specs.Table use new_table
+from Rattle.lemma_core.types use Active, AddTable, Db, heap-Version as Version
+from Rattle.lemma_file.specs.Disk use Folder
+from Rattle.lemma_file.specs.History use Begins
+from Rattle.lemma_file.specs.Lemmas.StoreKeeps use
+    Fine, Rests, Since, always_fine, call_adds, carried, keeps_on, kept_there, rests_on, step_fine, step_keeps,
+    step_since
+from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself, begins_on, begins_shorter
+from Rattle.lemma_file.specs.Readers use
+    Afterwards, Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Leaves_them, Opens, Renews, RenewsOther, Served, Serves,
+    Serving, Shortens, Works, and_step, another_run, durable, no_step, same_run, serving, with_reader
+from Rattle.lemma_file.specs.Store use Carries, Kept_at, Later, Moment, Open, Program, itself
+from Rattle.lemma_mvcc.specs use state, visible
+from native.List use get_elem?, length, length-append, length-map, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. A transaction that only looks
+
+-- It is open, and it has written nothing.
+record Looks (xid : ℕ) (db : Db) : Type 0 where
+  mine : Active
+  there : who xid db.active ≡ some mine
+  fits : Fits xid
+  idle : mine.ops ≡ []
+  anew : mine.repeatable ≡ false
+  lives : (mine.failed || mine.stopped) ≡ false
+
+-- And it keeps a snapshot, which shows the rows of each table as they were committed in `seen`.
+record Sees (Reads : ℕ → Type 0) (xid : ℕ) (seen db : Db) : Type 0 where
+  looks : Looks xid db
+  holds : stays looks.mine ≡ true
+  rows : (t : ℕ) → Reads t → t < length seen.tables → scan xid t db ≡ some (table_of seen t).1
+
+-- `hold` changes the snapshot of this one transaction.
+held_is : (xid : ℕ) (on : Bool) (db : Db) (it : Looks xid db) → (at : ℕ) × (active_at xid db.active ≡ some at)
+    × (get_elem? db.active at ≡ some it.mine)
+    × ((hold xid on db).0 ≡ with_active (set db.active at (holding on db it.mine)) db)
+held_is xid on db it = go (active_at xid db.active) refl
+  where
+    go : (at : Option ℕ) → active_at xid db.active ≡ at → (at : ℕ) × (active_at xid db.active ≡ some at)
+        × (get_elem? db.active at ≡ some it.mine)
+        × ((hold xid on db).0 ≡ with_active (set db.active at (holding on db it.mine)) db)
+    go none is = absurd (cc only (sym it.there ∙ who_is xid db.active ∙ ap (at_place db.active) is))
+    go (some at) is =
+        let here : get_elem? db.active at ≡ some it.mine =
+          sym (ap (at_place db.active) is) ∙ sym (who_is xid db.active) ∙ it.there in
+        (at, is, here, rw (is, here, it.lives, it.anew) refl)
+
+looks_still : (xid : ℕ) (on : Bool) (db : Db) → Looks xid db → Looks xid (hold xid on db).0
+looks_still xid on db it =
+    let (at, is, here, same) = held_is xid on db it in
+    record {
+      mine = holding on db it.mine;
+      there = ap (λ (db : Db). who xid db.active) same ∙ who_set xid db.active at it.mine (holding on db it.mine) is here refl;
+      fits = it.fits; idle = it.idle; anew = it.anew; lives = it.lives;
+    }
+
+rises : (t : ℕ) (db : Db) → Reach db → Ascending (numbers (table_of db t).1)
+rises t db reach =
+    let records = (the db.tables t).records in
+    let same : (table_of db t).1 ≡ rows_of (live (state db.status)) records =
+      ap (λ (it : ℕ × Rows). it.1) (view_at db db.tables t) ∙ seen_rows_of db (reach_truth db reach).running records in
+    subst (λ rows. Ascending (numbers rows)) (sym same)
+      (rows_rise (live (state db.status)) records (reach_good db reach t).ascending)
+
+-- What it sees then is what is committed.
+snapshot_shows : (t xid : ℕ) (db : Db) → Reach db → Looks xid db → t < length db.tables
+    → scan xid t (hold xid true db).0 ≡ some (table_of db t).1
+snapshot_shows t xid db reach it low =
+    let (at, is, here, same) = held_is xid false db it in
+    let mine = holding false db it.mine in
+    let now = with_active (set db.active at mine) db in
+    let now_reach : Reach now = subst Reach same (called reach (Hold xid false it.fits)) in
+    let there : who xid now.active ≡ some mine = who_set xid db.active at it.mine mine is here refl in
+    let records = (the now.tables t).records in
+    let snap = snapshot_for (some mine) now in
+    let rows = seen_rows now.status snap records in
+    let p : Version → Bool = λ v. visible now.status snap v.xmin v.xmax in
+    let shown : scan xid t now ≡ some rows =
+      scan_is xid t now ∙ ap (λ it. view it t now) there ∙ view_to mine t now rows it.lives low refl in
+    let table : table_of now t ≡ table_of db t = subst (λ after. table_of after t ≡ table_of db t) same
+          (one_leaves t db (hold xid false db).0 reach (Hold xid false it.fits) tt) in
+    let each : (id : ℕ) → look id rows ≡ look id (table_of db t).1 = λ id.
+          read_shows t xid now now_reach mine there (rw it.anew refl) rows shown id
+          ∙ ap (λ ops. with_ops ops t id (look id (table_of now t).1)) it.idle
+          ∙ ap (λ (it : ℕ × Rows). look id it.1) table in
+    let rise : Ascending (numbers rows) = subst (λ rows. Ascending (numbers rows))
+          (sym (rows_by now.status snap p (λ _. refl) records)) (rows_rise p records (reach_good now now_reach t).ascending) in
+    hold_sees xid t db ∙ ap (scan xid t) same ∙ shown
+    ∙ ap some (same_rows rows (table_of db t).1 rise (rises t db reach) each)
+
+mod _ {Reads : ℕ → Type 0} where
+  snapshot_sees : (xid : ℕ) (db : Db) → Reach db → Looks xid db → Sees Reads xid db (hold xid true db).0
+  unfolding looks_still
+  snapshot_sees xid db reach it = record {
+    looks = looks_still xid true db it;
+    holds = by_true it.mine.repeatable;
+    rows = λ t _. snapshot_shows t xid db reach it;
+  }
+    where
+      by_true : (b : Bool) → (b || true) ≡ true
+      by_true true = refl
+      by_true false = refl
+
+  -- A new reader is one, and it sees what was committed before it.
+  begins_to_look : (db : Db) → Reach db → Fits (length db.status) → Looks (length db.status) (begin false db)
+  begins_to_look db reach fits = record {
+    mine = begun false db;
+    there = who_new db.active (begun false db)
+      (all_map (IsActive db.status) (λ (it : Active). it.xid < length db.status) (λ _ it. it.low) db.active
+        (reach_truth db reach).running.each);
+    fits = fits; idle = refl; anew = refl; lives = refl;
+  }
+
+  new_sees : (db : Db) → Reach db → Fits (length db.status) → Sees Reads (length db.status) db (with_reader db)
+  new_sees db reach fits =
+      let it = snapshot_sees (length db.status) (begin false db) (called reach (Begin false)) (begins_to_look db reach fits) in
+      record {
+        looks = it.looks;
+        holds = it.holds;
+        rows = λ t reads low. it.rows t reads low
+            ∙ ap (λ (it : ℕ × Rows). some it.1) (one_leaves t db (begin false db) reach (Begin false) tt);
+      }
+
+  -- Whatever the others do, it goes on as before.
+  looks_low : (xid : ℕ) (db : Db) → Reach db → Looks xid db → (xid ≢ 0) × (xid < length db.status)
+  looks_low xid db reach it =
+      let (at, there, named) = who_at xid db.active it.mine it.there in
+      let its = all_at (IsActive db.status) db.active at it.mine there (reach_holds db reach).transactions.each in
+      (λ e. its.real (named ∙ e), omega only (named, its.low))
+
+  looks_after : (xid : ℕ) (db after : Db) → Reach db → (call : Call db after) → caller call ≢ xid → Looks xid db
+      → Looks xid after
+  looks_after xid db after reach call apart it =
+      let (real, low) = looks_low xid db reach it in
+      let (by, other, kept) = (reach_does db after reach call).kept xid real (λ e. omega only (e, low)) apart in
+      record {
+        mine = it.mine; there = kept.others xid other ∙ it.there;
+        fits = it.fits; idle = it.idle; anew = it.anew; lives = it.lives;
+      }
+
+  sees_after : (xid : ℕ) (seen db after : Db) → Reach db → (call : Call db after) → caller call ≢ xid
+      → Sees Reads xid seen db → Sees Reads xid seen after
+  unfolding looks_after
+  sees_after xid seen db after reach call apart it = record {
+    looks = looks_after xid db after reach call apart it.looks;
+    holds = it.holds;
+    rows = λ t reads low. stays_same xid it.looks.mine db after reach it.looks.there it.holds (and_call nothing call apart)
+        t (table_of seen t).1 (it.rows t reads low);
+  }
+
+  -- ---- 2. A new reader beside another one
+
+  status_kept : (xid : ℕ) (on : Bool) (db : Db) → Looks xid db → (hold xid on db).0.status ≡ db.status
+  status_kept xid on db it = let (_, _, _, same) = held_is xid on db it in ap (λ (db : Db). db.status) same
+
+  -- It has the next number.
+  one_longer : (db : Db) → Reach db → Fits (length db.status) → length (with_reader db).status ≡ suc (length db.status)
+  one_longer db reach fits =
+      ap (λ l. length l) (status_kept (length db.status) true (begin false db) (begins_to_look db reach fits))
+      ∙ length-append db.status [ 0 ] ∙ omega
+
+  reader_reach : (db : Db) → Reach db → Fits (length db.status) → Reach (with_reader db)
+  reader_reach db reach fits = called (called reach (Begin false)) (Hold (length db.status) true fits)
+
+  reader_log : (db : Db) → Reach db → Fits (length db.status) → Begins db.log (with_reader db).log
+  reader_log db reach fits =
+      begins_on (call_adds db (begin false db) reach (Begin false) refl)
+        (call_adds (begin false db) (with_reader db) (called reach (Begin false)) (Hold (length db.status) true fits) refl)
+
+  looks_beside : (xid : ℕ) (db : Db) → Reach db → Fits (length db.status) → Looks xid db → Looks xid (with_reader db)
+  looks_beside xid db reach fits it =
+      let (real, low) = looks_low xid db reach it in
+      looks_after xid (begin false db) (with_reader db) (called reach (Begin false)) (Hold (length db.status) true fits)
+        (λ e. omega only (e, low)) (looks_after xid db (begin false db) reach (Begin false) (λ e. real (sym e)) it)
+
+  sees_beside : (xid : ℕ) (seen db : Db) → Reach db → Fits (length db.status) → Sees Reads xid seen db
+      → Sees Reads xid seen (with_reader db)
+  sees_beside xid seen db reach fits it =
+      let (real, low) = looks_low xid db reach it.looks in
+      sees_after xid seen (begin false db) (with_reader db) (called reach (Begin false)) (Hold (length db.status) true fits)
+        (λ e. omega only (e, low)) (sees_after xid seen db (begin false db) reach (Begin false) (λ e. real (sym e)) it)
+
+  -- ---- 3. What is always so
+
+  -- A table that a call leaves is still there.
+  tables_stay : (t : ℕ) (db after : Db) → Reach db → (call : Call db after) → Leaves t db after call
+      → length db.tables ≤ length after.tables
+  tables_stay t db _ reach call leaves = go call leaves
+    where
+      silent : {after : Db} (call : Call db after) → may_commit call ≡ false → length db.tables ≤ length after.tables
+      silent {after} call none_ =
+          omega (length-map after.tables (table_rows after), length-map db.tables (table_rows db),
+            ap (λ l. length l) ((reach_does db after reach call).silent none_))
+      made : (columns : ℕ) (after : Db) (ok : Bool) → OnlyLog db after
+          → length db.tables ≤ length (cond {A = Db × Option ℕ} ok
+              (with_tables (after.tables ++ [ new_table columns ]) after, some (length db.tables)) (after, none)).0.tables
+      made columns after false (_, _, is) = omega (ap (λ (db : Db). length db.tables) is)
+      made columns after true (_, _, is) =
+          omega (ap (λ (db : Db). length db.tables) is, length-append after.tables [ new_table columns ])
+      go : {after : Db} (call : Call db after) → Leaves t db after call → length db.tables ≤ length after.tables
+      go (Commit xid _) leaves = omega (ap (λ l. length l) (commit_leaves t xid db reach leaves).0)
+      go (CreateTable columns _) _ =
+          let payload = ops_bytes [ AddTable columns ] in
+          made columns (append_ops payload db).0 (append_ops payload db).1 (written payload db)
+      go (Begin a) _ = silent (Begin a) refl
+      go (Hold a b c) _ = silent (Hold a b c) refl
+      go (Mark a b) _ = silent (Mark a b) refl
+      go (UndoTo a b c d) _ = silent (UndoTo a b c d) refl
+      go (Insert a b c d e f) _ = silent (Insert a b c d e f) refl
+      go (Update a b c d e f g h) _ = silent (Update a b c d e f g h) refl
+      go (Delete a b c d e f) _ = silent (Delete a b c d e f) refl
+      go (Lock a b c d e f g h) _ = silent (Lock a b c d e f g h) refl
+      go (Abort a b) _ = silent (Abort a b) refl
+      go Vacuum _ = silent Vacuum refl
+      go (VacuumRows a b) _ = silent (VacuumRows a b) refl
+      go (DropEmpty a) _ = silent (DropEmpty a) refl
+      go (CreateIndex a b c d e f) _ = silent (CreateIndex a b c d e f) refl
+      go (StartIndex a b c d e f) _ = silent (StartIndex a b c d e f) refl
+      go (FinishIndex a b c d e f) _ = silent (FinishIndex a b c d e f) refl
+      go (DropLastIndex a b) _ = silent (DropLastIndex a b) refl
+      go (Renew a b c) _ = silent (Renew a b c) refl
+
+  left_as_it_was : (t : ℕ) (was db : Db) → Reach was → Reads t → Calls (Leaves_them Reads) was db
+      → Reach db × (length was.tables ≤ length db.tables) × (table_of db t ≡ table_of was t)
+  left_as_it_was t was _ reach reads nothing = (reach, omega, refl)
+  left_as_it_was t was _ reach reads (and_call {now} {after} before call leaves) =
+      let (on, more, same) = left_as_it_was t was now reach reads before in
+      (called on call, omega only (more, tables_stay t now after on call (leaves t reads)),
+        one_leaves t now after on call (leaves t reads) ∙ same)
+
+  -- What the other reader is while a flush is under way that began at `was`
+  record Comes (now : Serving) (was : Db) : Type 0 where
+    reach : Reach was
+    in_log : Begins was.log now.program.db.log
+    shows : Sees Reads now.other was now.program.db
+    not_yet : Begins now.program.sure was.log
+    further : Begins now.seen.log was.log
+
+  -- What both are, whatever has happened
+  record Fine_readers (now : Serving) : Type 0 where
+    fine : Fine (Open now.program now.folder)
+    seen_reach : Reach now.seen
+    seen_in : Begins now.seen.log now.program.db.log
+    shows : Sees Reads now.reader now.seen now.program.db
+    idle : Looks now.other now.program.db
+    apart : now.reader ≢ now.other
+    comes : (was : Db) → now.coming ≡ some was → Comes now was
+
+  no_flush : {was : Db} {coming : Option Db} {C : Type 0} → coming ≡ none → coming ≡ some was → C
+  no_flush none_ some_ = absurd (cc only (none_, some_))
+
+  mod _ {Same : (old new : Db) → Type 0} where
+    -- Two readers that have just been made
+    serving_fine : (program : Program) (folder : Folder) → Fine (Open program folder)
+        → Fits (suc (length program.db.status)) → Fine_readers (serving program folder)
+    serving_fine program folder fine room =
+        let db = program.db in
+        let one_ = with_reader db in
+        let fits : Fits (length db.status) = omega only room in
+        let fits' : Fits (length one_.status) = subst Fits (sym (one_longer db fine.reach fits)) room in
+        let reach = reader_reach db fine.reach fits in
+        let log = begins_on (reader_log db fine.reach fits) (reader_log one_ reach fits') in
+        let first = new_sees db fine.reach fits in
+        record {
+          fine = record {
+            reach = reader_reach one_ reach fits'; in_log = begins_on fine.in_log log; commits = fine.commits;
+            files = fine.files; rests = fine.rests;
+          };
+          seen_reach = fine.reach;
+          seen_in = log;
+          shows = sees_beside (length db.status) db one_ reach fits' first;
+          idle = (new_sees one_ reach fits').looks;
+          apart = λ e. omega only (e, one_longer db fine.reach fits);
+          comes = λ _ never. no_flush refl never;
+        }
+
+    -- The program with another engine, whose log goes on from this one
+    fine_with : (program : Program) (folder : Folder) (db : Db) → Fine (Open program folder) → Reach db
+        → Begins program.db.log db.log → Fine (Open (record program { db = db }) folder)
+    fine_with program folder db fine reach log = record {
+      reach = reach; in_log = begins_on fine.in_log log; commits = fine.commits; files = fine.files; rests = fine.rests;
+    }
+
+    serves_fine : (now next : Serving) → Serves Same Reads now next → Fine_readers now → Fine_readers next
+    serves_fine now _ (Works {db} call goes_on not_first not_other) it =
+        let reach = it.fine.reach in
+        let log = call_adds now.program.db db reach call goes_on in
+        record {
+          fine = fine_with now.program now.folder db it.fine (called reach call) log;
+          seen_reach = it.seen_reach;
+          seen_in = begins_on it.seen_in log;
+          shows = sees_after now.reader now.seen now.program.db db reach call not_first it.shows;
+          idle = looks_after now.other now.program.db db reach call not_other it.idle;
+          apart = it.apart;
+          comes = λ was is. let one_ = it.comes was is in record {
+            reach = one_.reach;
+            in_log = begins_on one_.in_log log;
+            shows = sees_after now.other was now.program.db db reach call not_other one_.shows;
+            not_yet = one_.not_yet;
+            further = one_.further;
+          };
+        }
+    serves_fine now _ (FlushBegins _) it =
+        let reach = it.fine.reach in
+        let call : Call now.program.db (hold now.other true now.program.db).0 = Hold now.other true it.idle.fits in
+        let after = (hold now.other true now.program.db).0 in
+        let log = call_adds now.program.db after reach call refl in
+        record {
+          fine = fine_with now.program now.folder after it.fine (called reach call) log;
+          seen_reach = it.seen_reach;
+          seen_in = begins_on it.seen_in log;
+          shows = sees_after now.reader now.seen now.program.db after reach call (λ e. it.apart (sym e)) it.shows;
+          idle = looks_still now.other true now.program.db it.idle;
+          apart = it.apart;
+          comes = λ was is. let same : now.program.db ≡ was = cc only is in
+            subst (Comes (record now { program = record now.program { db = after }; coming = some now.program.db })) same
+            (record {
+              reach = reach;
+              in_log = log;
+              shows = snapshot_sees now.other now.program.db reach it.idle;
+              not_yet = it.fine.in_log;
+              further = it.seen_in;
+            });
+        }
+    serves_fine now _ (FlushGoesOn {was} {next} {after} coming begins _ step) it = record {
+      fine = step_fine (Open now.program now.folder) (Open (record now.program { sure = next }) after) step it.fine;
+      seen_reach = it.seen_reach;
+      seen_in = it.seen_in;
+      shows = it.shows;
+      idle = it.idle;
+      apart = it.apart;
+      comes = λ other is. let one_ = it.comes other is in let same : was ≡ other = cc only (coming, is) in record {
+        reach = one_.reach;
+        in_log = one_.in_log;
+        shows = one_.shows;
+        not_yet = subst (λ (db : Db). Begins next db.log) same begins;
+        further = one_.further;
+      };
+    }
+    serves_fine now _ (FlushEnds {was} coming _) it =
+        let one_ = it.comes was coming in
+        record {
+          fine = it.fine;
+          seen_reach = one_.reach;
+          seen_in = one_.in_log;
+          shows = one_.shows;
+          idle = it.shows.looks;
+          apart = λ e. it.apart (sym e);
+          comes = λ _ never. no_flush refl never;
+        }
+    serves_fine now _ (RenewsOther none_ fits) it =
+        let db = now.program.db in
+        let gone = (abort now.other db).0 in
+        let call : Call db gone = Abort now.other it.idle.fits in
+        let reach = called it.fine.reach call in
+        let log = begins_on (call_adds db gone it.fine.reach call refl) (reader_log gone reach fits) in
+        let shows = sees_after now.reader now.seen db gone it.fine.reach call (λ e. it.apart (sym e)) it.shows in
+        record {
+          fine = fine_with now.program now.folder (with_reader gone) it.fine (reader_reach gone reach fits) log;
+          seen_reach = it.seen_reach;
+          seen_in = begins_on it.seen_in log;
+          shows = sees_beside now.reader now.seen gone reach fits shows;
+          idle = (new_sees gone reach fits).looks;
+          apart = λ e. omega only (e, (looks_low now.reader gone reach shows.looks).1);
+          comes = λ _ some_. no_flush none_ some_;
+        }
+    serves_fine now _ (Renews none_ leaves fits) it =
+        let db = now.program.db in
+        let gone = (abort now.reader db).0 in
+        let call : Call db gone = Abort now.reader it.shows.looks.fits in
+        let reach = called it.fine.reach call in
+        let log = begins_on (call_adds db gone it.fine.reach call refl) (reader_log gone reach fits) in
+        let idle = looks_after now.other db gone it.fine.reach call it.apart it.idle in
+        let new = new_sees gone reach fits in
+        record {
+          fine = fine_with now.program now.folder (with_reader gone) it.fine (reader_reach gone reach fits) log;
+          seen_reach = it.seen_reach;
+          seen_in = begins_on it.seen_in log;
+          shows = record {
+            looks = new.looks;
+            holds = new.holds;
+            rows = λ t reads low.
+                let (_, more, same) = left_as_it_was t now.seen db it.seen_reach reads leaves in
+                new.rows t reads (omega only (low, more, tables_stay t db gone it.fine.reach call tt))
+                ∙ ap (λ (it : ℕ × Rows). some it.1) (one_leaves t db gone it.fine.reach call tt ∙ same);
+          };
+          idle = looks_beside now.other gone reach fits idle;
+          apart = λ e. omega only (e, (looks_low now.other gone reach idle).1);
+          comes = λ _ some_. no_flush none_ some_;
+        }
+    serves_fine now _ (Shortens {program} {after} _ step _ room) it =
+        serving_fine program after (step_fine (Open now.program now.folder) (Open program after) step it.fine) room
+    serves_fine now _ (GoesOn {after} step) it = record {
+      fine = step_fine (Open now.program now.folder) (Open now.program after) step it.fine;
+      seen_reach = it.seen_reach; seen_in = it.seen_in; shows = it.shows; idle = it.idle; apart = it.apart;
+      comes = λ was is. let one_ = it.comes was is in record {
+        reach = one_.reach; in_log = one_.in_log; shows = one_.shows; not_yet = one_.not_yet; further = one_.further };
+    }
+
+    -- ---- 4. What the disk has of `seen`
+
+    abbrev Seen_there : Serving → Type 0
+    Seen_there now = Begins now.seen.log now.program.sure
+
+    serves_there : (now next : Serving) → Serves Same Reads now next → Seen_there now → Seen_there next
+    serves_there now _ (Works _ _ _ _) there = there
+    serves_there now _ (FlushBegins _) there = there
+    serves_there now _ (FlushGoesOn _ _ further _) there = begins_on there further
+    serves_there now _ (FlushEnds {was} _ is) _ = ([], is ∙ sym (append-nil was.log))
+    serves_there now _ (RenewsOther _ _) there = there
+    serves_there now _ (Renews _ _ _) there = there
+    serves_there now _ (Shortens {program} _ _ is _) _ = ([], is ∙ sym (append-nil program.db.log))
+    serves_there now _ (GoesOn _) there = there
+
+    served_fine : {first now : Serving} → Served Same Reads first now → Fine_readers first → Fine_readers now
+    served_fine no_step fine = fine
+    served_fine (and_step {now} {next} before step) fine = serves_fine now next step (served_fine before fine)
+
+    served_there : {first now : Serving} → Served Same Reads first now → Seen_there first → Seen_there now
+    served_there no_step there = there
+    served_there (and_step {now} {next} before step) there = serves_there now next step (served_there before there)
+
+    opens_fine : {program : Program} {folder : Folder} {first : Serving} → Fine (Open program folder)
+        → Opens Same Reads program folder first → Fine_readers first × Seen_there first
+    opens_fine {program} {folder} {first} fine opens =
+        let readers = served_fine opens.prepares (serving_fine program folder fine opens.fits) in
+        (readers, subst (Begins first.seen.log) (sym opens.all_there) readers.seen_in)
+
+    -- What the reader sees carries `was`, and what the disk has does too.
+    abbrev Both : (was : Db) → Serving → Type 0
+    Both was now = Rests {Same = Same} was now.seen.log × Rests {Same = Same} was now.program.sure
+
+    serves_carries : {was : Db} (now next : Serving) → Serves Same Reads now next → Fine_readers now → Both was now
+        → Both was next
+    serves_carries now _ (Works _ _ _ _) _ both = both
+    serves_carries now _ (FlushBegins _) _ both = both
+    serves_carries now _ (FlushGoesOn _ _ further _) _ (seen, sure) = (seen, rests_on sure further)
+    serves_carries now _ (FlushEnds {was} coming _) it (seen, sure) = (rests_on seen (it.comes was coming).further, sure)
+    serves_carries now _ (RenewsOther _ _) _ both = both
+    serves_carries now _ (Renews _ _ _) _ both = both
+    serves_carries {was} now _ (Shortens {program} {after} _ step is _) it (_, sure) =
+        let new = step_keeps (Open now.program now.folder) (Open program after) step it.fine sure in
+        (subst (Rests was) is new, new)
+    serves_carries now _ (GoesOn _) _ both = both
+
+    served_carries : {was : Db} {first now : Serving} → Served Same Reads first now → Fine_readers first → Both was first
+        → Both was now
+    served_carries no_step _ both = both
+    served_carries (and_step {now} {next} before step) fine both =
+        serves_carries now next step (served_fine before fine) (served_carries before fine both)
+
+    -- ---- 5. What somebody was told of
+
+    -- In one run of the program, `was` is the beginning of the log, or a shorter log has come since, and what the
+    -- reader sees carries it.
+    abbrev Until : (was : Db) (then now : Serving) → Type 0
+    Until was then now = ((now.program.base ≡ then.program.base) × Begins was.log now.program.db.log)
+        ⊎ ((then.program.base + length was.log ≤ now.program.base) × Rests {Same = Same} was now.seen.log)
+
+    renewed_log : (xid : ℕ) (db : Db) → Reach db → Fits xid → Fits (length (abort xid db).0.status)
+        → Begins db.log (with_reader (abort xid db).0).log
+    renewed_log xid db reach fits room =
+        begins_on (call_adds db (abort xid db).0 reach (Abort xid fits) refl)
+          (reader_log (abort xid db).0 (called reach (Abort xid fits)) room)
+
+    serves_until : {was : Db} {then : Serving} (now next : Serving) → Serves Same Reads now next → Reach was
+        → Fine_readers now → Seen_there now → Until was then now → Until was then next
+    serves_until now _ (Works {db} call goes_on _ _) _ it _ (inl (same, begins)) =
+        inl (same, begins_on begins (call_adds now.program.db db it.fine.reach call goes_on))
+    serves_until now _ (Works _ _ _ _) _ _ _ (inr rests) = inr rests
+    serves_until now _ (FlushBegins _) _ it _ (inl (same, begins)) =
+        inl (same, begins_on begins (call_adds now.program.db (hold now.other true now.program.db).0 it.fine.reach
+          (Hold now.other true it.idle.fits) refl))
+    serves_until now _ (FlushBegins _) _ _ _ (inr rests) = inr rests
+    serves_until now _ (FlushGoesOn _ _ _ _) _ _ _ until = until
+    serves_until now _ (FlushEnds _ _) _ _ _ (inl begins) = inl begins
+    serves_until now _ (FlushEnds {was} coming _) _ it _ (inr (far, rests)) =
+        inr (far, rests_on rests (it.comes was coming).further)
+    serves_until now _ (RenewsOther _ room) _ it _ (inl (same, begins)) =
+        inl (same, begins_on begins (renewed_log now.other now.program.db it.fine.reach it.idle.fits room))
+    serves_until now _ (RenewsOther _ _) _ _ _ (inr rests) = inr rests
+    serves_until now _ (Renews _ _ room) _ it _ (inl (same, begins)) =
+        inl (same, begins_on begins (renewed_log now.reader now.program.db it.fine.reach it.shows.looks.fits room))
+    serves_until now _ (Renews _ _ _) _ _ _ (inr rests) = inr rests
+    serves_until {was} {then} now _ (Shortens {program} {after} _ step is room) reach it there until =
+        let before : Since was then.program now.program = elim until [
+              | inl begins ↦ inl begins
+              | inr (far, rests) ↦ inr (far, rests_on rests there)
+            ] in
+        let fine = step_fine (Open now.program now.folder) (Open program after) step it.fine in
+        elim (step_since {was = was} {then = then.program} (Open now.program now.folder) (Open program after) step reach
+            it.fine before tt) [
+          | inl (same, begins) ↦ inl (same, begins_on begins (serving_fine program after fine room).seen_in)
+          | inr (far, rests) ↦ inr (far, subst (Rests was) is rests)
+        ]
+    serves_until now _ (GoesOn _) _ _ _ until = until
+
+    served_until : {was : Db} {then now : Serving} → Served Same Reads then now → Reach was
+        → Begins was.log then.program.db.log → Fine_readers then → Seen_there then → Until was then now
+    served_until no_step _ begins _ _ = inl (refl, begins)
+    served_until {then = then} (and_step {now} {next} before step) reach begins fine there =
+        serves_until {then = then} now next step reach (served_fine before fine) (served_there before there)
+          (served_until before reach begins fine there)
+
+    -- Once `durable` has come as far as an answer needs, whoever only reads sees all that the answer rests on.
+    seen_by_then : {was : Db} {then told : Serving} → Served Same Reads then told → Reach was
+        → Begins was.log then.program.db.log → then.program.base + length was.log ≤ durable told → Fine_readers then
+        → Seen_there then → Rests {Same = Same} was told.seen.log
+    seen_by_then {was} {told = told} since reach begins far fine there =
+        elim (served_until since reach begins fine there) [
+          | inl (same, first) ↦
+            (was, reach, itself, begins_shorter first (served_fine since fine).seen_in (omega only (far, same)))
+          | inr (_, rests) ↦ rests
+        ]
+
+    can_be_fine : {now : Serving} → Can_be Same Reads now → Fine_readers now × Seen_there now
+    can_be_fine can =
+        let (fine, there) = opens_fine (always_fine can.begins can.before) can.opens in
+        (served_fine can.since fine, served_there can.since there)
+
+    -- A statement that only reads uses the first reader and gives its answer at once. It shows every table that was there
+    -- in `seen` as it was committed then, all of them at the same moment. And whatever happens after that, nothing of
+    -- `seen` is missing at any later moment: not in the engine that is open, and not in what a start recovers if a crash
+    -- comes at that moment.
+    pub reads_what_is_kept : {now : Serving} → Can_be Same Reads now
+        → ((t : ℕ) → Reads t → t < length now.seen.tables
+            → scan now.reader t now.program.db ≡ some (table_of now.seen t).1)
+          × ((later : Moment) → Later Same (Open now.program now.folder) later → Kept_at Same now.seen later)
+    reads_what_is_kept {now} can =
+        let (it, there) = can_be_fine can in
+        (it.shows.rows, λ later after.
+          let (fine, rests) = keeps_on it.fine (now.seen, it.seen_reach, itself, there) after in
+          kept_there later fine rests)
+
+    -- Somebody looks at the database at `then`, or commits, and `was` is what the answer rests on. It goes out at `told`
+    -- or after it, once `durable` has come that far. Then nothing of `was` is missing at any later moment.
+    pub told_is_kept : {was : Db} {then told : Serving} {later : Moment} → Can_be Same Reads then → Reach was
+        → Begins was.log then.program.db.log → Served Same Reads then told
+        → then.program.base + length was.log ≤ durable told → Later Same (Open told.program told.folder) later
+        → Kept_at Same was later
+    told_is_kept {told = told} {later} can reach begins since far after =
+        let (fine, there) = can_be_fine can in
+        let now = served_fine since fine in
+        let (fine, rests) = keeps_on now.fine
+              (rests_on (seen_by_then since reach begins far fine there) (served_there since there)) after in
+        kept_there later fine rests
+
+    -- And nothing of it is missing for anybody who only reads then: in the same run of the program, or after a crash. So
+    -- whoever has committed sees that with the next SELECT, and so does everybody who has heard of it.
+    pub told_is_shown : {was : Db} {then told now : Serving} → Can_be Same Reads then → Reach was
+        → Begins was.log then.program.db.log → Served Same Reads then told
+        → then.program.base + length was.log ≤ durable told → Afterwards Same Reads told now → Carries Same was now.seen
+    told_is_shown {was} {told = told} can reach begins since far after =
+        let (fine, there) = can_be_fine can in
+        go after (served_fine since fine) (served_there since there) (seen_by_then since reach begins far fine there)
+      where
+        go : {now : Serving} → Afterwards Same Reads told now → Fine_readers told → Seen_there told
+            → Rests {Same = Same} was told.seen.log → Carries Same was now.seen
+        go {now} (same_run served) fine there rests =
+            carried (served_carries served fine (rests, rests_on rests there)).0 (served_fine served fine).seen_reach
+              (begins_itself now.seen.log)
+        go {now} (another_run {program} {folder} {first} crashed opens served) fine there rests =
+            let (opened, on_disk) = keeps_on fine.fine (rests_on rests there) crashed in
+            let new = serving_fine program folder opened opens.fits in
+            let both : Both was first = served_carries opens.prepares new (rests_on on_disk opened.in_log, on_disk) in
+            let ready = served_fine opens.prepares new in
+            carried (served_carries served ready both).0 (served_fine served ready).seen_reach (begins_itself now.seen.log)
+
+  -- What a statement finds in another transaction, one that looks again for each statement: what is committed in `was`,
+  -- with its own changes on top. `was` is the engine of now, or an earlier one if nobody has changed a table since that
+  -- a statement can show. So the last numbers for `serial` columns can be left out. The answer waits until `durable` has
+  -- come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. If it is
+  -- the same as what the reader shows, it needn't wait at all.
+  --
+  -- What the rest of the answers rest on, such as an error about a key that is there twice, is in `Telling` in
+  -- lemma_core. Each of these is about such a `was` too.
+  pub others_show : (t xid : ℕ) (was db : Db) → Reach was → Reads t → Calls (Leaves_them Reads) was db → {mine : Active}
+      → who xid db.active ≡ some mine → stays mine ≡ false → {rows : Rows} → scan xid t db ≡ some rows
+      → (id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1)
+  others_show t xid was db reach reads calls {mine} is again {rows} here id =
+      let (on, _, same) = left_as_it_was t was db reach reads calls in
+      read_shows t xid db on mine is again rows here id
+      ∙ ap (λ (it : ℕ × Rows). with_ops mine.ops t id (look id it.1)) same
