@@ -8,6 +8,7 @@ pub mod Plan
 pub mod Replaying
 pub mod RowLock
 pub mod Sound
+pub mod Store
 pub mod Table
 pub mod Lemmas
 

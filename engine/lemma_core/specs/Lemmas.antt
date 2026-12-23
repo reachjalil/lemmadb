@@ -44,6 +44,7 @@ pub mod Unique
 pub mod RecoveryPast
 pub mod DiskKeeps
 pub mod DiskOrders
+pub mod StoreKeeps
 pub mod RowPlaces
 pub mod RowsTaken
 pub mod Locked

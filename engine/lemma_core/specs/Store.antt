@@ -1,0 +1,207 @@
+-- What the program around the engine does, step for step: crates/lemmadb/src/store.rs, on the real files. The file in
+-- `Disk` is the log and nothing else. This one has a head, room and a mark, and from time to time a shorter log takes
+-- its place. `Lemmas.StoreKeeps.acknowledged_rows` says what holds for it.
+--
+-- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps` of
+-- lemma_file. What a disk does with them is in its `Disk`, and so is what is taken for granted about one. The Rust that
+-- does all this is tested, and nothing here proves that it does the same.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_core.specs.Engine use recover
+from Rattle.lemma_core.specs.Lemmas.DiskKeeps use Has
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Sound use Call, Reach, committed
+from Rattle.lemma_core.types use AddIndex, Db
+from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, OnDisk, Shown, forgotten, on_disk
+from Rattle.lemma_file.specs.Form use MOST, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
+from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.types use Headed, Old
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+from native.List use length
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- One moment
+
+-- A program that has the database open
+pub record Program : Type 0 where
+  -- The engine, in memory. Its log has all commits, also those that the disk may not have yet.
+  pub db : Db
+  -- The first bytes of that log. A flush has confirmed them.
+  pub sure : List ℕ
+  -- What the head of the file says
+  pub whole : ℕ
+  -- The position of the log's first byte. A shorter log moves it, so that positions only grow.
+  pub base : ℕ
+
+-- How far the log goes, and how far the disk has it. These are `end` and `durable` in store.rs.
+abbrev pub end_of : Program → ℕ
+end_of program = program.base + length program.db.log
+
+abbrev pub durable_to : Program → ℕ
+durable_to program = program.base + length program.sure
+
+pub data Moment : Type 0 where
+  Open : Program → Folder → Moment
+  -- No program has the database open, or one that does no more work. A start finds one of these logs.
+  Shut : (may : List Kept) → Folder → Moment
+
+abbrev pub folder_of : Moment → Folder
+folder_of (Open _ folder) = folder
+folder_of (Shut _ folder) = folder
+
+abbrev pub once_done : Outcome → (then_ else_ : Moment) → Moment
+once_done (Said Done) then_ _ = then_
+once_done (Said Failed) _ else_ = else_
+once_done (Said Refused) _ else_ = else_
+once_done Killed _ else_ = else_
+
+-- ---- What can happen next
+
+-- Whole commits and nothing behind them: recovery takes all of it.
+abbrev pub AreCommits : (log : List ℕ) → Type 0
+AreCommits log = (recover log).0.log ≡ log
+
+-- The program that has opened this log, once a start has said `Done`
+abbrev pub opened : (whole : ℕ) (db : Db) → Program
+opened whole db = record { db = db; sure = db.log; whole = whole; base = 0 }
+
+-- A commit that only makes an index. This is what `half_an_index` in crates/lemmadb/src/sql/check.rs looks for at the
+-- end of the log, where the commit with the index's name is missing. It also wants the catalog to have this table.
+abbrev pub OnlyAnIndex : (payload : List ℕ) → Type 0
+OnlyAnIndex payload = (table : ℕ) × (unique : Bool) × (columns : List ℕ)
+    × (ops_of payload ≡ some [ AddIndex table unique columns ]) × (length payload ≤ MAX_PAYLOAD)
+
+-- From time to time the program makes another engine with a shorter log, and goes on with that one. `Same old new`
+-- stands for what it has seen before it does that. The Rust reads both, and compares every row of every table that the
+-- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). That is tested, and nothing here says that it is
+-- enough. A program that doesn't look can lose everything here.
+pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 where
+  -- A call of the engine touches no file.
+  Calls : {program : Program} {db : Db} {folder : Folder} → Call program.db db
+      → Step Same (Open program folder) (Open (record program { db = db }) folder)
+
+  -- The next commits of the log go to the file: one at least, and no more than one write can have. If that doesn't
+  -- work, the program does nothing more. Calls of the engine that come in meanwhile are steps before this one.
+  Flushes : {program : Program} {before after : Folder} {outcome : Outcome} {room first : ℕ} {bytes next : List ℕ}
+      → next ≡ program.sure ++ first ∷ bytes → Begins next program.db.log → AreCommits next
+      → length (first ∷ bytes) ≤ MOST
+      → Runs (appends (length program.sure) room (first ∷ bytes)) before outcome after
+      → Step Same (Open program before)
+          (once_done outcome (Open (record program { sure = next }) after)
+            (Shut [ (program.whole, program.sure) ] after))
+
+  -- A shorter log takes the place of this one. It also has the commits that no flush has confirmed yet.
+  Shortens : {program : Program} {shorter : Db} {before after : Folder} {outcome : Outcome}
+      → Reach shorter → Same program.db shorter → length shorter.log < 2 ^ 64
+      → Runs (replaces shorter.log) before outcome after
+      → Step Same (Open program before)
+          (once_done outcome (Open (record (opened (length shorter.log) shorter) { base = end_of program }) after)
+            (Shut ((length shorter.log, shorter.log) ∷ (program.whole, program.sure) ∷ []) after))
+
+  -- That has failed, and the file with the old one still has its name. So the program goes on with it.
+  GoesOn : {program : Program} {shorter : List ℕ} {before after : Folder} → Runs (replaces shorter) before (Said Failed) after
+      → after.log ≡ before.log → after.older ≡ before.older → Step Same (Open program before) (Open program after)
+
+  -- The other log would have the same bytes as the file, so nothing is written.
+  Exchanges : {program : Program} {shorter : Db} {folder : Folder} → Reach shorter → Same program.db shorter
+      → shorter.log ≡ program.sure
+      → Step Same (Open program folder) (Open (record program { db = shorter; base = end_of program }) folder)
+
+  -- The program ends, or is killed, or something in it goes wrong and it does nothing more.
+  Ends : {program : Program} {folder : Folder}
+      → Step Same (Open program folder) (Shut [ (program.whole, program.sure) ] folder)
+
+  -- Nobody has the file open, and the system can't store what waits, and tells nobody.
+  Forgets : {may : List Kept} {folder : Folder} → Step Same (Shut may folder) (Shut may (forgotten folder))
+
+  -- The power goes. If a program had the database open, it ends first (`Ends`).
+  PowerCuts : {may : List Kept} {folder : Folder} {found : Option (List ℕ)}
+      → AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older)
+      → Step Same (Shut may folder) (Shut may (on_disk found))
+
+  -- A start that finds no log makes one.
+  Creates : {may : List Kept} {before after : Folder} {outcome : Outcome} → before.log ≡ none
+      → Runs (starts none 0) before outcome after
+      → Step Same (Shut may before) (once_done outcome (Open (opened 0 (recover []).0) after) (Shut may after))
+
+  -- A start that finds one. The engine recovers from what it has read there. If the start says `Done`, the disk must
+  -- have had what it doesn't write again.
+  Starts : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ} {whole good : ℕ}
+      {db : Db}
+      → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (db, good)
+      → (outcome ≡ Said Done → Enough (whole, db.log) file) → Runs (starts (some seen) good) before outcome after
+      → Step Same (Shut may before) (once_done outcome (Open (opened whole db) after) (Shut may after))
+
+  -- One that leaves out the last commit, since that is half of a CREATE INDEX. It would refuse if the number in the
+  -- head counted this commit, but a shorter log never ends with such a half.
+  StartsWithout : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ}
+      {whole good : ℕ} {payload : List ℕ} {all db : Db}
+      → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (all, good)
+      → Reach db → all.log ≡ db.log ++ frame (suc db.frames) payload → OnlyAnIndex payload → whole ≤ length db.log
+      → (outcome ≡ Said Done → Enough (whole, db.log) file)
+      → Runs (starts (some seen) (length db.log)) before outcome after
+      → Step Same (Shut may before)
+          (once_done outcome (Open (opened whole db) after) (Shut ((whole, db.log) ∷ may) after))
+
+-- Any number of steps, one after another
+pub data Later (Same : (old new : Db) → Type 0) (first : Moment) : Moment → Type 0 where
+  no_step : Later Same first first
+  and_step : {now next : Moment} → Later Same first now → Step Same now next → Later Same first next
+
+-- How a database can begin
+pub data First : Moment → Type 0 where
+  -- In a folder without a log
+  Nothing : First (Shut [ (0, []) ] (on_disk none))
+  -- With a file from before version 0.1, once a start has put its log into one of the new form
+  Older : {before after : Folder} {seen : List ℕ} {good : ℕ} {db : Db} → kind seen ≡ Old
+      → recover (old_log_in seen) ≡ (db, good) → length db.log < 2 ^ 64
+      → Runs (starts (some seen) good) before (Said Done) after
+      → First (Open (opened (length db.log) db) after)
+  -- With a file from elsewhere, for example a copy, once a start has said `Done`. No crash may take these commits from
+  -- it. What an earlier start on an old file has left is one too (`Lemmas.Older.old_start_leaves` in lemma_file).
+  Another : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ} {db : Db}
+      → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure
+      → Safe (whole, sure) file → recover (log_in seen) ≡ (db, good) → Enough (whole, db.log) file
+      → Runs (starts (some seen) good) before (Said Done) after
+      → First (Open (opened whole db) after)
+
+-- ---- What nobody may lose
+
+-- `now` has what `was` had. That is this and nothing else, any number of times and in any order:
+pub data Carries (Same : (old new : Db) → Type 0) (was : Db) : (now : Db) → Type 0 where
+  itself : Carries Same was was
+  -- the same commits, and whole ones behind them,
+  and_more : {then now : Db} → Carries Same was then → Has then now → Carries Same was now
+  -- a shorter log that the program took for the same,
+  and_shorter : {then now : Db} → Carries Same was then → Same then now → Carries Same was now
+  -- or all but the last commit, if that one only made an index. The rows are the same.
+  and_without : {then now : Db} {payload : List ℕ} → Carries Same was then
+      → then.log ≡ now.log ++ frame (suc now.frames) payload → OnlyAnIndex payload → committed now ≡ committed then
+      → Carries Same was now
+
+-- The engine that a start gets from what it finds
+abbrev pub recovered : (found : Option (List ℕ)) → Db
+recovered none = (recover []).0
+recovered (some file) = (recover (log_in file)).0
+
+-- Nothing of `was` is missing in the engine, if one is open. And if a crash comes now, whichever it is and whatever it
+-- leaves, nothing of `was` is missing in what the next start recovers.
+abbrev pub in_engine : (Same : (old new : Db) → Type 0) (was : Db) → Moment → Type 0
+in_engine Same was (Open program _) = Carries Same was program.db
+in_engine Same was (Shut _ _) = Unit {0}
+
+abbrev pub Kept_at : (Same : (old new : Db) → Type 0) (was : Db) → Moment → Type 0
+Kept_at Same was now = in_engine Same was now
+    × ((found : Option (List ℕ)) → Finds (folder_of now) found → Carries Same was (recovered found))
+
+-- ---- What the program compares
+
+-- No start is among these steps, so one run of the program has done them all.
+abbrev pub OneRun : {Same : (old new : Db) → Type 0} {first now : Moment} → Later Same first now → Type 0
+OneRun no_step = Unit {0}
+OneRun (and_step {next = Open _ _} before _) = OneRun before
+OneRun (and_step {next = Shut _ _} _ _) = ⊥
