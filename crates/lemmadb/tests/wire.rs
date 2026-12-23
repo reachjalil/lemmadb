@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -661,6 +662,22 @@ fn cancel(address: SocketAddr, request: &[u8]) {
 
 const CANCELED: [&str; 2] = ["E ERROR 57014 canceling statement due to user request", "Z I"];
 
+/// The answers to a statement that this cancels. A request does nothing if the server hasn't begun with the statement
+/// yet, and nobody can say how long that takes. So one goes out after the other until the answers are there.
+fn canceled(client: &mut Client, address: SocketAddr, request: &[u8]) -> Vec<String> {
+    let (answered, wait) = channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            while wait.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
+                cancel(address, request);
+            }
+        });
+        let answers = client.answers();
+        drop(answered);
+        answers
+    })
+}
+
 #[test]
 fn a_statement_can_be_canceled() {
     let address = server();
@@ -671,15 +688,11 @@ fn a_statement_can_be_canceled() {
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
     let long = "SELECT count(*) FROM generate_series(1, 9000) a, generate_series(1, 9000) b WHERE a > b + 9000";
     client.send(&query(long));
-    thread::sleep(Duration::from_millis(50));
-    cancel(address, &request);
     // PostgreSQL has told the names of the columns by then.
-    let answers = client.answers();
+    let answers = canceled(&mut client, address, &request);
     assert_eq!(answers[answers.len() - 2..], CANCELED);
     client.send(&[run(long, &[]), sync()].concat());
-    thread::sleep(Duration::from_millis(50));
-    cancel(address, &request);
-    assert_eq!(client.answers(), ["1", "2", CANCELED[0], CANCELED[1]]);
+    assert_eq!(canceled(&mut client, address, &request), ["1", "2", CANCELED[0], CANCELED[1]]);
     client.query("SET statement_timeout = '50ms'");
     let answers = client.query(long);
     let late = ["E ERROR 57014 canceling statement due to statement timeout", "Z I"];
@@ -702,8 +715,7 @@ fn a_statement_that_waits_can_be_stopped() {
     client.0.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     assert!(client.0.peek(&mut [0]).is_err(), "it goes on, whatever somebody else asks");
     client.0.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    cancel(address, &request);
-    assert_eq!(client.answers(), CANCELED);
+    assert_eq!(canceled(&mut client, address, &request), CANCELED);
 
     client.query("SET lock_timeout = '40ms'");
     let late = ["E ERROR 55P03 canceling statement due to lock timeout", "Z I"];
