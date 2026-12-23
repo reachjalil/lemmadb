@@ -207,6 +207,14 @@ SELECT height BETWEEN 1 AND 'high' FROM tree;
 ERROR:  22P02: invalid input syntax for type integer: "high"
 LINE 1: SELECT height BETWEEN 1 AND 'high' FROM tree;
                                     ^
+SELECT id FROM tree LIMIT height;
+ERROR:  42P10: argument of LIMIT must not contain variables
+LINE 1: SELECT id FROM tree LIMIT height;
+                                  ^
+SELECT id FROM tree LIMIT kind;
+ERROR:  42804: argument of LIMIT must be type bigint, not type text
+LINE 1: SELECT id FROM tree LIMIT kind;
+                                  ^
 -- A function is looked for before anything else is said of the call.
 SELECT no_such_function(1);
 ERROR:  42883: function no_such_function(integer) does not exist
