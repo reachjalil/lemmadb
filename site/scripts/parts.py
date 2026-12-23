@@ -5,6 +5,7 @@
 --counts prints the numbers for the site.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -52,12 +53,14 @@ out.append(f'<line x1="0" x2="860" y1="{y - 18}" y2="{y - 18}"/><text class="b" 
 made, target = "\n".join(out), ROOT / "docs/parts.svg"
 readme = (ROOT / "README.md").read_text()
 passed = json.loads((ROOT / "proofs/results/corpus.json").read_text())["counts"]["passed"]
-# The size of the Rust around the engine changes with nearly every commit, so there the nearest thousand is enough.
 for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of definitions and proofs", f"Another {answers:,} lines",
-               f"refused all {bugs}",
-               f"about {round(around, -3):,} lines", f"LemmaDB to {passed:,} by ours"):
+               f"refused all {bugs}", f"LemmaDB to {passed:,} by ours"):
     if number not in readme:
         sys.exit(f"README.md should say: {number}")
+# The Rust around the engine changes with nearly every commit, so its number may be a tenth off.
+about = re.search(r"about ([\d,]+) lines, and no proof", readme)
+if not about or abs(int(about[1].replace(",", "")) - around) > around / 10:
+    sys.exit(f"README.md should say: about {round(around, -2):,} lines, and no proof")
 if "--check" in sys.argv:
     sys.exit(0 if target.read_text() == made else "docs/parts.svg is out of date: run site/scripts/parts.py")
 target.write_text(made)
