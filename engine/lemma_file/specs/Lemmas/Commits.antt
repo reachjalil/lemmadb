@@ -31,7 +31,7 @@ commits_in (some file) = (recover (log_in file)).0
 -- Whatever has happened, and whatever a kill or a power cut leaves now: if `ps` are the commits that were confirmed,
 -- the next start finds all of them, whole and in their order. Behind them it can find others that nobody has been
 -- told of. These are the commits of the log that is there now. If a shorter one has taken the place of another, look at
--- `Lemmas.StoreKeeps` in lemma_core.
+-- `StoreKeeps`.
 pub confirmed_commits : {folder : Folder} {whole : ℕ} {is_open : Bool} (ps : List (List ℕ)) → Fits ps
     → Reached folder [ (whole, frames 1 ps) ] is_open → (found : Option (List ℕ)) → Finds folder found
     → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)

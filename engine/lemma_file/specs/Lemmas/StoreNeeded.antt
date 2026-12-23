@@ -5,17 +5,17 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use create_table, recover
 from Rattle.lemma_core.specs.Lemmas.Recovery use same_log
-from Rattle.lemma_core.specs.Lemmas.Store use
-    Calls, Creates, Ends, Flushes, Later, Moment, Open, Program, Shortens, Shut, Starts, Step, and_step, durable_to,
-    end_of, no_step, opened
-from Rattle.lemma_core.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_core.specs.Sound use CreateTable, Reach, called, committed, recovers
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use File, Folder, is_there, on_disk, settled
 from Rattle.lemma_file.specs.Form use MARK, MOST, ROOM, head
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
+from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_file.specs.Steps use appends, replaces, starts
+from Rattle.lemma_file.specs.Store use
+    Calls, Creates, Ends, Flushes, Later, Moment, Open, Program, Shortens, Shut, Starts, Step, and_step, durable_to,
+    end_of, no_step, opened
 from native.List use drop, length
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none, some

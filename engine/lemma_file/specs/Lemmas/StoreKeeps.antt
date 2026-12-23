@@ -10,14 +10,6 @@ from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_cop
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
 from Rattle.lemma_core.specs.Lemmas.Replay use
     append_or_not, append_room, kept, one_more, recover_behind, recover_keeps, replay_after
-from Rattle.lemma_core.specs.Lemmas.Store use
-    Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, First, Flushes, Forgets, GoesOn, Kept_at,
-    Later, Moment, Nothing, Older, OneRun, Open, PowerCuts, Program, Shortens, Shut, Starts, StartsWithout, Step,
-    and_more, and_shorter, and_step, and_without, OnlyAnIndex, durable_to, end_of, itself, no_step, once_done, opened,
-    recovered
-from Rattle.lemma_core.specs.Lemmas.StoreStarts use
-    Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready, longer,
-    power_ready, reads_it, replace_ready, rest_ready, start_ready, taken
 from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, renews, table_rows
 from Rattle.lemma_core.specs.Table use can_apply_all, changed, fill, with_index
 from Rattle.lemma_core.types use AddIndex, Db, Table
@@ -35,7 +27,15 @@ from Rattle.lemma_file.specs.Lemmas.Needed use all_work, goes_well, says, start_
 from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Open use rests_after_begin, rests_after_replace, rests_after_start
 from Rattle.lemma_file.specs.Lemmas.Starting use never_refused as file_not_refused
+from Rattle.lemma_file.specs.Lemmas.StoreStarts use
+    Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready, longer,
+    power_ready, reads_it, replace_ready, rest_ready, start_ready, taken
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, replaces, starts
+from Rattle.lemma_file.specs.Store use
+    Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, First, Flushes, Forgets, GoesOn, Kept_at,
+    Later, Moment, Nothing, Older, OneRun, Open, PowerCuts, Program, Shortens, Shut, Starts, StartsWithout, Step,
+    and_more, and_shorter, and_step, and_without, OnlyAnIndex, durable_to, end_of, itself, no_step, once_done, opened,
+    recovered
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, MAX_PAYLOAD, frame, frames, recover as recovered_frames
@@ -75,7 +75,8 @@ call_adds db after reach call goes_on = go (subst (Grew db after) goes_on (does 
     go (by_one payload _ same) = (frame (suc db.frames) payload, same)
 
 -- If the log of an engine begins with that of another one, the first has every commit of the second. For the small file
--- in `Disk` that is what `acknowledged_rows` says: here a start finds the longer log there, and a flush stores it.
+-- in lemma_core's `Disk` that is what `acknowledged_rows` says: here a start finds the longer log there, and a flush
+-- stores it.
 pub has_all : (was now : Db) → Reach was → Reach now → Begins was.log now.log → Has was now
 has_all was now reach on begins =
     let read = (recover now.log).0 in

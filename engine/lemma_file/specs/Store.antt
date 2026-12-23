@@ -1,11 +1,11 @@
--- What the program around the engine does, step for step: crates/lemmadb/src/store.rs, on the real files. The file in
--- `Disk` is the log and nothing else. This one has a head, room and a mark, and from time to time a shorter log takes
--- its place. `StoreKeeps.acknowledged_rows` says what holds for it, and `StoreNeeded` what goes wrong without this or
--- that.
+-- What the program around the engine does, step for step: crates/lemmadb/src/store.rs, on the real files. The engine's
+-- own crate has a smaller model of this, `Disk` in lemma_core, where the file is the log and nothing else. This one has
+-- a head, room and a mark, and from time to time a shorter log takes its place. `Lemmas.StoreKeeps.acknowledged_rows`
+-- says what holds for it, and `Lemmas.StoreNeeded` what goes wrong without this or that.
 --
--- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps` of
--- lemma_file. What a disk does with them is in its `Disk`, and so is what is taken for granted about one. The Rust that
--- does all this is tested, and nothing here proves that it does the same.
+-- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps`.
+-- What a disk does with them is in `Disk` beside it, and so is what is taken for granted about one. The Rust that does
+-- all this is tested, and nothing here proves that it does the same.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use recover
@@ -169,7 +169,7 @@ pub data First : Moment → Type 0 where
       → Runs (starts (some seen) good) before (Said Done) after
       → First (Open (opened (length db.log) db) after)
   -- With a file from elsewhere, for example a copy, once a start has said `Done`. No crash may take these commits from
-  -- it. What an earlier start on an old file has left is one too (`Lemmas.Older.old_start_leaves` in lemma_file).
+  -- it. What an earlier start on an old file has left is one too (`Lemmas.Older.old_start_leaves`).
   Another : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ} {db : Db}
       → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure
       → Safe (whole, sure) file → recover (log_in seen) ≡ (db, good) → Enough (whole, db.log) file

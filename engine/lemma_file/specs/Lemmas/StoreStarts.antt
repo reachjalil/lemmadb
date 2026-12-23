@@ -1,12 +1,11 @@
 -- Once a start has said `Done`, no crash may take anything that it has read. For that the disk has to have what the
--- start doesn't write again (`History.Enough` in lemma_file). As long as no flush of the file has failed, it always has
+-- start doesn't write again (`History.Enough`). As long as no flush of the file has failed, it always has
 -- that, whatever the program was doing when it was killed. So `Store` asks for it only after a flush that failed.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use recover
 from Rattle.lemma_core.specs.Lemmas.DiskKeeps use cut_is_log
 from Rattle.lemma_core.specs.Lemmas.Replay use recover_behind, recover_keeps
-from Rattle.lemma_core.specs.Lemmas.Store use AreCommits
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use
     Change, Fate, File, Folder, Lost, NoneLost, Shown, Stored, Waits, each, flushed, forgotten, given_up, is_there,
@@ -24,6 +23,7 @@ from Rattle.lemma_file.specs.Lemmas.Replacing use replace_goes
 from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
 from Rattle.lemma_file.specs.Lemmas.Staying use StaysIf, spared, start_spares
 from Rattle.lemma_file.specs.Steps use Done, Outcome, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.specs.Store use AreCommits
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Ends
 from native.List use

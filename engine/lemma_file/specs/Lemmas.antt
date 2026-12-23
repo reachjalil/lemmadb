@@ -14,3 +14,6 @@ pub mod Staying
 pub mod Open
 pub mod Commits
 pub mod Needed
+pub mod StoreStarts
+pub mod StoreKeeps
+pub mod StoreNeeded

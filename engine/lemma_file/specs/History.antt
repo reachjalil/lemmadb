@@ -1,7 +1,7 @@
 -- Any number of commits, starts, shorter logs, kills and power cuts, one after another, and what they can leave.
 --
 -- A log is only a list of bytes here. A shorter one can be any other list, and nothing says that it has the same rows.
--- `Store` in lemma_core has the engine to these logs, and says what the program has to see to.
+-- `Store` has the engine to these logs, and says what the program has to see to.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
@@ -97,7 +97,7 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
   -- have what the start doesn't write again. `Lemmas.Confirming` says when it has: always if the start comes right
   -- after a power cut (`from_the_disk`), and always if it takes no more than what one write can have added to what was
   -- confirmed (`within_one_write`). For the logs of an engine, that covers all but a start after a flush that failed
-  -- (`Lemmas.StoreStarts` in lemma_core).
+  -- (`Lemmas.StoreStarts`).
   Start : {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
       {sure seen : List ℕ}
       → Reached before may false → before.log ≡ some file → Shown file seen
