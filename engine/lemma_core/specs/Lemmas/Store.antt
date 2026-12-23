@@ -1,7 +1,7 @@
 -- What the program around the engine does, step for step: crates/lemmadb/src/store.rs, on the real files. The file in
 -- `Disk` is the log and nothing else. This one has a head, room and a mark, and from time to time a shorter log takes
--- its place. `Lemmas.StoreKeeps.acknowledged_rows` says what holds for it, and `Lemmas.StoreNeeded` what goes wrong
--- without this or that.
+-- its place. `StoreKeeps.acknowledged_rows` says what holds for it, and `StoreNeeded` what goes wrong without this or
+-- that.
 --
 -- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps` of
 -- lemma_file. What a disk does with them is in its `Disk`, and so is what is taken for granted about one. The Rust that

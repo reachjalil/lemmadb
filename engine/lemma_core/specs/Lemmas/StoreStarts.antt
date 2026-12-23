@@ -6,23 +6,23 @@ from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use recover
 from Rattle.lemma_core.specs.Lemmas.DiskKeeps use cut_is_log
 from Rattle.lemma_core.specs.Lemmas.Replay use recover_behind, recover_keeps
-from Rattle.lemma_core.specs.Store use AreCommits
+from Rattle.lemma_core.specs.Lemmas.Store use AreCommits
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use
     Change, Fate, File, Folder, Lost, NoneLost, Shown, Stored, Waits, each, flushed, forgotten, given_up, is_there,
     now, on_disk, on_file, settled
 from Rattle.lemma_file.specs.Form use MARK, MOST, again_from, head, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
+from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use append_keeps, from_the_disk, within_one_write
 from Rattle.lemma_file.specs.Lemmas.Ends use gives, used_at_rest, used_behind
 from Rattle.lemma_file.specs.Lemmas.Harmless use Holds
 from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, killed_commit, killed_start, shown_as, shows_now
 from Rattle.lemma_file.specs.Lemmas.Open use new_rests, shown_after_begin
-from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Replacing use replace_goes
-from Rattle.lemma_file.specs.Lemmas.Staying use StaysIf, spared, start_spares
 from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
+from Rattle.lemma_file.specs.Lemmas.Staying use StaysIf, spared, start_spares
 from Rattle.lemma_file.specs.Steps use Done, Outcome, Runs, Said, appends, replaces, starts
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Ends
