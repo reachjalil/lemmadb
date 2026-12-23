@@ -7,7 +7,7 @@ import Invite from '../components/Invite.astro';
 import cards from '../data/cards.json';
 import { latest } from '../lib/benchmarks';
 import { code } from '../lib/facts';
-import { repository } from '../lib/repository';
+import { contributing, repository } from '../lib/repository';
 
 interface Props {
   title: string;
@@ -21,14 +21,13 @@ const canonical = new URL(path, Astro.site).href;
 // A page is listed here once it exists.
 const nav = [
   ['Try it', '/play'],
-  ['Learn', '/#learn'],
-  ['The theorem', '/#theorem'],
-  ['What is proved', '/proofs'],
-  ['The paper', '/paper'],
+  ['Proofs', '/proofs'],
+  ['Paper', '/paper'],
   ...(latest ? [['Benchmarks', '/benchmarks']] : []),
   ['Docs', '/docs'],
   ['Notes', '/notes'],
 ];
+const isCurrent = (to: string) => to === path || (to !== '/' && path.startsWith(`${to}/`));
 const full = bare ? title : `${title} · LemmaDB`;
 const [, first, second] = path.split('/');
 // What other sites show beside a link to a page. scripts/cards.mjs makes the pictures, and says what is in them.
@@ -57,6 +56,12 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline>
+      try {
+        var t = localStorage.getItem('lemmadb-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
     <title>{full}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
@@ -77,36 +82,124 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <meta property="og:image:alt" content={cards[card]} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#161614" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)" />
     {things.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
     <slot name="head" />
   </head>
   <body>
     <a class="skip" href="#main">Skip to the text</a>
-    <header class="top">
+    <header class="top" data-open="false">
       <div class="wrap">
-        <a class="brand" href="/">LemmaDB <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span></a>
-        <nav aria-label="Main">
-          {nav.map(([name, to]) => <a href={to} aria-current={to === path ? 'page' : undefined}>{name}</a>)}
-          <GitHub />
+        <a class="brand" href="/">
+          <span>LemmaDB</span>
+          <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
+        </a>
+        <nav class="top-nav" id="site-nav" aria-label="Main">
+          {nav.map(([label, to]) => (
+            <a href={to} aria-current={isCurrent(to) ? 'page' : undefined}>{label}</a>
+          ))}
         </nav>
+        <div class="top-tools">
+          <GitHub />
+          <button class="theme-btn" type="button" aria-label="Switch color theme" title="Switch light or dark paper">
+            <svg class="moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+              <path d="M13.2 10.1A5.6 5.6 0 0 1 5.9 2.8a5.8 5.8 0 1 0 7.3 7.3Z" stroke-linejoin="round" />
+            </svg>
+            <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+              <circle cx="8" cy="8" r="3.1" />
+              <path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+        </div>
       </div>
     </header>
     <main id="main"><slot /></main>
     <footer class="foot">
       <div class="wrap">
-        <p>
-          LemmaDB is open source under the Apache License 2.0, and a research preview. It isn’t affiliated with the
-          PostgreSQL project or with Anthropic.
-        </p>
-        <ul>
-          <li><a href={repository}>GitHub</a></li>
-          <li><a href="/databases-in-rattle">Databases in Rattle</a></li>
-          <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
-          <li><a href="/llms.txt">llms.txt</a></li>
-        </ul>
+        <div>
+          <a class="foot-brand" href="/">
+            <span>LemmaDB</span>
+            <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
+          </a>
+          <p class="foot-note">
+            Open source under the Apache License 2.0, and a research preview. Not affiliated with the PostgreSQL project or with Anthropic.
+          </p>
+          <p class="foot-status">
+            <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
+            <span>{code.all ? 'All 8 engine crates accepted by Rattle' : 'Design theorems proved · code tested'}</span>
+          </p>
+        </div>
+        <div class="foot-col">
+          <h2>Explore</h2>
+          <ul>
+            <li><a href="/play">Try it in your browser</a></li>
+            <li><a href="/#learn">Learn with an assistant</a></li>
+            {latest && <li><a href="/benchmarks">Benchmarks</a></li>}
+            <li><a href="/databases-in-rattle">Databases in Rattle</a></li>
+          </ul>
+        </div>
+        <div class="foot-col">
+          <h2>Evidence</h2>
+          <ul>
+            <li><a href="/proofs">What is proved</a></li>
+            <li><a href="/paper">The paper</a></li>
+            <li><a href="/lemmadb-paper.pdf">Paper PDF</a></li>
+            <li><a href="/#theorem">The recovery theorem</a></li>
+          </ul>
+        </div>
+        <div class="foot-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="/docs">Documentation</a></li>
+            <li><a href="/notes">Notes</a></li>
+            <li><a href={repository}>GitHub</a></li>
+            <li><a href={contributing}>Contribute</a></li>
+            <li><a href="/llms.txt">llms.txt</a></li>
+            <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
+          </ul>
+        </div>
       </div>
     </footer>
     <Invite />
+    <script>
+      const root = document.documentElement;
+      const themeBtn = document.querySelector<HTMLButtonElement>('.theme-btn');
+      const isDark = () =>
+        root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      const syncThemeLabel = () => {
+        if (!themeBtn) return;
+        const label = isDark() ? 'Switch to light paper' : 'Switch to dark paper';
+        themeBtn.setAttribute('aria-label', label);
+        themeBtn.title = label;
+      };
+      syncThemeLabel();
+      themeBtn?.addEventListener('click', () => {
+        const next = isDark() ? 'light' : 'dark';
+        root.dataset.theme = next;
+        try { localStorage.setItem('lemmadb-theme', next); } catch {}
+        syncThemeLabel();
+      });
+
+      const header = document.querySelector<HTMLElement>('.top');
+      const menuBtn = document.querySelector<HTMLButtonElement>('.menu-btn');
+      if (header && menuBtn) {
+        const setOpen = (open: boolean) => {
+          header.dataset.open = String(open);
+          menuBtn.setAttribute('aria-expanded', String(open));
+          menuBtn.textContent = open ? 'Close' : 'Menu';
+        };
+        menuBtn.addEventListener('click', () => setOpen(header.dataset.open !== 'true'));
+        header.querySelector('.top-nav')?.addEventListener('click', (event) => {
+          if ((event.target as Element).closest('a')) setOpen(false);
+        });
+        document.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape' && header.dataset.open === 'true') {
+            setOpen(false);
+            menuBtn.focus();
+          }
+        });
+      }
+    </script>
   </body>
 </html>

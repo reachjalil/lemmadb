@@ -12,53 +12,330 @@ const now = engine.recover(at);
 const total = history.bytes.length;
 const commitOf = (byte: number) => history.commits.findIndex((it) => byte < it.end);
 const hex = (byte: number) => byte.toString(16).padStart(2, '0');
+const ranges = history.commits.map((it, i) => {
+  const startByte = i === 0 ? 0 : history.commits[i - 1].end;
+  return { ...it, index: i, start: startByte, length: it.end - startByte };
+});
+const midCommit3 = ranges[2] ? Math.floor((ranges[2].start + ranges[2].end) / 2) : Math.floor(total / 2);
+const cleanBoundary = ranges[1]?.end ?? 0;
+const ada = now.rows.find((r) => r.name === 'Ada')?.balance;
+const bo = now.rows.find((r) => r.name === 'Bo')?.balance;
+const sum = now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : undefined;
 ---
-<figure class="cut" data-wasm={wasm} data-ends={history.commits.map((it) => it.end).join(' ')}>
-  <div class="bytes" aria-hidden="true">
-    {history.bytes.map((byte, i) => (
-      <i data-c={commitOf(i)} class={i < now.good ? 'kept' : i < at ? 'torn' : 'never'}>{hex(byte)}</i>
-    ))}
+<figure
+  class="cut plate"
+  data-wasm={wasm}
+  data-ends={history.commits.map((it) => it.end).join(' ')}
+  data-total={total}
+>
+  <div class="cut-head">
+    <div class="cut-title">
+      <span class="kicker">Figure 1 · Live WebAssembly engine</span>
+      <span class="cut-meta">{history.commits.length} commits · {total} bytes on disk</span>
+    </div>
+    <ul class="legend" aria-label="Byte states">
+      <li><i class="swatch kept"></i>Kept</li>
+      <li><i class="swatch torn"></i>Torn (dropped)</li>
+      <li><i class="swatch never"></i>Unwritten</li>
+    </ul>
   </div>
-  <label class="slide">
-    <span>The program is killed after byte <output>{at}</output> of {total}</span>
-    <input type="range" min="0" max={total} value={at} aria-describedby="cut-says" />
-  </label>
+
+  <div class="tape-wrap" aria-label="Commits in the log">
+    <div class="tape">
+      {ranges.map((c) => {
+        const state = c.end <= now.good ? 'kept' : c.start < at ? 'torn' : 'never';
+        const mid = Math.floor((c.start + c.end) / 2);
+        return (
+          <button
+            type="button"
+            class={`seg ${state}`}
+            style={`flex-grow:${c.length}`}
+            data-start={c.start}
+            data-end={c.end}
+            data-mid={mid}
+            title={`Commit ${c.index + 1}: ${c.says} (bytes ${c.start}–${c.end})`}
+          >
+            <span class="seg-n">C{c.index + 1}</span>
+            <span class="seg-says">{c.says}</span>
+          </button>
+        );
+      })}
+    </div>
+    <div class="needle" style={`left:${((at / total) * 100).toFixed(3)}%`} aria-hidden="true"></div>
+  </div>
+
+  <div class="bytes-frame">
+    <div class="bytes" aria-hidden="true">
+      {history.bytes.map((byte, i) => (
+        <i
+          data-c={commitOf(i)}
+          data-cut={i === at - 1 ? 'true' : undefined}
+          class={i < now.good ? 'kept' : i < at ? 'torn' : 'never'}
+        >{hex(byte)}</i>
+      ))}
+    </div>
+  </div>
+
+  <div class="controls">
+    <label class="slide">
+      <span class="slide-row">
+        <span>Kill the program after byte <output>{at}</output> of {total}</span>
+        <span class="nudge" role="group" aria-label="Step one byte">
+          <button type="button" data-step="-1" aria-label="Previous byte">−1 B</button>
+          <button type="button" data-step="1" aria-label="Next byte">+1 B</button>
+        </span>
+      </span>
+      <input type="range" min="0" max={total} value={at} aria-describedby="cut-says" />
+    </label>
+    <div class="presets" role="group" aria-label="Jump to crash point">
+      <span class="kicker">Jump to</span>
+      <button type="button" data-jump="0">Empty log</button>
+      <button type="button" data-jump={cleanBoundary}>Clean boundary</button>
+      <button type="button" data-jump={midCommit3}>Mid-transfer crash</button>
+      <button type="button" data-jump={total}>Full log</button>
+    </div>
+  </div>
+
   <div class="after">
-    <table>
-      <caption>What recovery gives back</caption>
-      <tbody>
-        <tr><th scope="row">Ada</th><td class="number" data-who="Ada">{now.rows.find((r) => r.name === 'Ada')?.balance ?? '–'}</td></tr>
-        <tr><th scope="row">Bo</th><td class="number" data-who="Bo">{now.rows.find((r) => r.name === 'Bo')?.balance ?? '–'}</td></tr>
-        <tr><th scope="row">Together</th><td class="number" data-who="all">{now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : '–'}</td></tr>
-      </tbody>
-    </table>
-    <p id="cut-says" aria-live="polite">{describe(history.commits, at, now.good)}</p>
+    <div class="ledger">
+      <table>
+        <caption>Recovered accounts</caption>
+        <tbody>
+          <tr><th scope="row">Ada</th><td class="number" data-who="Ada">{ada ?? '–'}</td></tr>
+          <tr><th scope="row">Bo</th><td class="number" data-who="Bo">{bo ?? '–'}</td></tr>
+          <tr><th scope="row">Together</th><td class="number" data-who="all">{sum ?? '–'}</td></tr>
+        </tbody>
+      </table>
+      <p class="invariant" data-state={sum !== undefined ? 'ok' : 'empty'}>
+        <span class="box full" aria-hidden="true"></span>
+        <span data-invariant>{sum !== undefined ? `Total conserved (${sum})` : 'No accounts committed yet'}</span>
+      </p>
+    </div>
+    <div class="verdict">
+      <p class="verdict-kicker" data-summary>
+        {history.commits.filter((c) => c.end <= now.good).length} of {history.commits.length} commits intact
+        {at - now.good > 0 ? ` · ${at - now.good} torn bytes discarded` : ' · 0 torn bytes'}
+      </p>
+      <p id="cut-says" aria-live="polite">{describe(history.commits, at, now.good)}</p>
+    </div>
   </div>
+
   <figcaption>
     <b>Figure 1. A log you can stop at any byte.</b> These are the {total} bytes that the engine wrote for four commits.
-    Drag, or press an arrow key. The engine then recovers here, in your browser, from what is left.
+    Drag the slider, click any commit or hex byte, or use the arrow keys. The engine recovers here, in your browser, from
+    whatever bytes survived.
   </figcaption>
 </figure>
 
 <style>
-  .cut { --cell: 1.32rem; }
-  .bytes { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr)); font: 0.62rem/1.95 var(--mono); }
-  .bytes i { font-style: normal; text-align: center; cursor: pointer; }
+  .cut { --cell: 1.44rem; }
+  .cut-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.4rem 1.2rem;
+    padding-bottom: 0.85rem;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 0.9rem;
+  }
+  .cut-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.9rem; }
+  .cut-meta { font-size: 0.86rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1rem;
+    list-style: none;
+    padding: 0;
+    font-size: 0.8rem;
+    color: var(--soft);
+  }
+  .legend li { display: inline-flex; align-items: center; gap: 0.38rem; }
+  .swatch {
+    display: inline-block;
+    width: 0.72rem;
+    height: 0.72rem;
+    border-radius: 1px;
+    border: 1px solid var(--line-strong);
+  }
+  .swatch.kept { background: var(--proof-wash); border-color: var(--proof); }
+  .swatch.torn { background: var(--lost-wash); border-color: var(--lost); }
+  .swatch.never { background: var(--paper); border-style: dashed; }
+
+  /* Commit tape */
+  .tape-wrap { position: relative; margin-bottom: 0.65rem; }
+  .tape { display: flex; gap: 3px; }
+  .seg {
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    padding: 0.34rem 0.48rem;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    background: var(--paper);
+    color: var(--soft);
+    font: 0.72rem/1.25 var(--mono);
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .seg:hover { border-color: var(--ink); color: var(--ink); }
+  .seg.kept { background: var(--proof-wash); border-color: var(--proof-line); color: var(--proof); }
+  .seg.torn { background: var(--lost-wash); border-color: var(--lost-line); color: var(--lost); }
+  .seg.never { background: var(--paper); border-style: dashed; color: var(--soft); opacity: 0.75; }
+  .seg-n { font-weight: 600; flex-shrink: 0; }
+  .seg-says {
+    font-family: var(--text);
+    font-size: 0.78rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .needle {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--lost);
+    pointer-events: none;
+    transition: left 60ms linear;
+  }
+  .needle::before {
+    content: '';
+    position: absolute;
+    top: -3px;
+    left: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--lost);
+  }
+
+  /* Hex dump */
+  .bytes-frame {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 0.45rem;
+  }
+  .bytes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr));
+    gap: 1px;
+    font: 0.65rem/1.95 var(--mono);
+  }
+  .bytes i {
+    position: relative;
+    font-style: normal;
+    text-align: center;
+    cursor: pointer;
+    border-radius: 1px;
+    transition: background-color 80ms linear;
+  }
+  .bytes i:hover { outline: 1px solid var(--ink); z-index: 1; }
+  .bytes i[data-cut='true']::after {
+    content: '';
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    right: -1px;
+    width: 2px;
+    background: var(--lost);
+    z-index: 2;
+  }
   .kept { background: var(--proof-wash); color: var(--proof); }
   .kept[data-c='1'], .kept[data-c='3'] { background: color-mix(in oklab, var(--proof-wash), var(--proof) 14%); }
-  .torn { background: var(--lost-wash); color: var(--lost); }
-  .never { color: var(--soft); opacity: 0.42; }
-  .slide { display: grid; gap: 0.35rem; margin-top: 1rem; font-size: 0.95rem; }
-  output { font-variant-numeric: tabular-nums; font-weight: 600; }
-  input { width: 100%; accent-color: var(--proof); margin: 0; height: 1.6rem; }
-  .after { display: grid; grid-template-columns: 11rem 1fr; gap: 1.6rem; align-items: start; margin-top: 0.8rem; min-height: 8.6rem; }
-  caption { text-align: left; font-size: 0.86rem; color: var(--soft); padding-bottom: 0.15rem; }
+  .torn { background: var(--lost-wash); color: var(--lost); font-weight: 600; }
+  .never { color: var(--soft); opacity: 0.4; }
+
+  /* Controls */
+  .controls { margin-top: 1rem; display: grid; gap: 0.65rem; }
+  .slide { display: grid; gap: 0.35rem; font-size: 0.94rem; }
+  .slide-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; }
+  output { font-family: var(--mono); font-size: 0.9em; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+  input[type='range'] { width: 100%; accent-color: var(--proof); margin: 0; height: 1.5rem; cursor: pointer; }
+  .nudge, .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+  .nudge button, .presets button {
+    font: 0.74rem/1 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line-strong);
+    border-radius: 2px;
+    padding: 0.34rem 0.56rem;
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
+  }
+  .nudge button:hover:not(:disabled), .presets button:hover,
+  .presets button[aria-pressed='true'] {
+    border-color: var(--proof);
+    color: var(--proof);
+    background: var(--proof-wash);
+  }
+  .nudge button:disabled { opacity: 0.4; cursor: default; }
+  .presets .kicker { margin-right: 0.25rem; }
+
+  /* Recovery readout */
+  .after {
+    display: grid;
+    grid-template-columns: minmax(12rem, 14.5rem) 1fr;
+    gap: 1.25rem 2rem;
+    align-items: start;
+    margin-top: 1.05rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+    min-height: 8.6rem;
+  }
+  .ledger {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 0.65rem 0.85rem;
+  }
+  caption {
+    text-align: left;
+    font: 0.7rem/1.3 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--soft);
+    padding-bottom: 0.35rem;
+  }
   .after th { font-weight: 400; }
-  .after :is(th, td) { padding-block: 0.22rem; }
+  .after :is(th, td) { padding-block: 0.24rem; font-size: 0.92rem; }
   .after tr:last-child :is(th, td) { border-bottom: 0; font-weight: 600; }
-  .after p { font-size: 0.95rem; }
-  @media (width < 40rem) {
-    .after { grid-template-columns: 1fr; gap: 0.6rem; min-height: 14rem; }
+  .invariant {
+    margin-top: 0.5rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 0.42rem;
+    font: 0.72rem/1.35 var(--mono);
+    color: var(--proof);
+  }
+  .invariant[data-state='empty'] { color: var(--soft); }
+  .invariant[data-state='empty'] .box { border-color: var(--soft); background: transparent; }
+
+  .verdict { display: grid; gap: 0.45rem; padding-top: 0.1rem; }
+  .verdict-kicker {
+    font: 0.76rem/1.35 var(--mono);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .after #cut-says { font-size: 0.96rem; line-height: 1.55; color: var(--soft); }
+
+  figcaption {
+    margin-top: 1rem;
+    padding-top: 0.8rem;
+    border-top: 1px solid var(--line);
+  }
+
+  @media (width < 42rem) {
+    .cut { --cell: 1.24rem; }
+    .seg-says { display: none; }
+    .after { grid-template-columns: 1fr; min-height: 13rem; }
   }
 </style>
 

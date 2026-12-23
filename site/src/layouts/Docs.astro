@@ -20,20 +20,23 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
   <div class="wrap docs">
     <aside>
       <form class="search" role="search" hidden>
-        <label for="find">Search the documentation</label>
-        <input id="find" type="search" autocomplete="off" spellcheck="false" />
+        <label for="find" class="kicker">Search docs</label>
+        <div class="search-field">
+          <input id="find" type="search" autocomplete="off" spellcheck="false" placeholder="Filter pages…" />
+          <kbd aria-hidden="true">/</kbd>
+        </div>
       </form>
       <details class="pages">
         <summary>All pages</summary>
         <nav aria-label="Documentation">
           {grouped.map(({ part, pages }) => (
-            <p>{part}</p>
+            <p class="kicker">{part}</p>
             <ul>
               {pages.map((it) => (
                 <li>
                   <a href={`/docs/${it.id}`} aria-current={it === doc ? 'page' : undefined}>{it.data.title}</a>
                   {it === doc && headings.length > 1 && (
-                    <ul>{headings.map((it) => <li><a href={`#${it.slug}`}>{it.text}</a></li>)}</ul>
+                    <ul>{headings.map((h) => <li><a href={`#${h.slug}`}>{h.text}</a></li>)}</ul>
                   )}
                 </li>
               ))}
@@ -45,57 +48,132 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
     <div class="text">
       <section id="found" aria-live="polite" hidden></section>
       <article class="prose">
+        <p class="kicker">{doc ? 'Documentation' : 'Manual'}</p>
         <h1>{title}</h1>
         <p class="lead soft">{description}</p>
         {doc && ahead && (
-          <p class="small soft">
-            This page follows the newest source. <a href={ahead.link}>The changelog</a> has what the last release, {ahead.release}, can't do yet.
+          <p class="ahead small soft">
+            This page follows the newest source. <a href={ahead.link}>The changelog</a> has what the last release, {ahead.release}, can’t do yet.
           </p>
         )}
         <slot />
       </article>
       <nav class="turn" aria-label="Next and previous page">
-        {last && <a href={`/docs/${last.id}`} rel="prev"><small>Before this</small>{last.data.title}</a>}
-        {next && <a href={`/docs/${next.id}`} rel="next"><small>Next</small>{next.data.title}</a>}
+        {last && <a href={`/docs/${last.id}`} rel="prev"><small>← Before this</small><span>{last.data.title}</span></a>}
+        {next && <a href={`/docs/${next.id}`} rel="next"><small>Next →</small><span>{next.data.title}</span></a>}
       </nav>
-      <p class="small soft"><a href={markdown}>This page as Markdown</a></p>
+      <p class="small soft md-link"><a href={markdown}>Read this page as Markdown</a></p>
     </div>
   </div>
 </Page>
 
 <style>
-  .docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.6rem 4.5rem; padding-top: 1.4rem; }
-  .search label { display: block; font-size: 0.86rem; color: var(--soft); margin-bottom: 0.2rem; }
-  .search input {
-    width: 100%; font: inherit; font-size: 1rem; color: inherit; background: none; border: 0; border-radius: 0;
-    border-bottom: 1px solid var(--ink); padding: 0.25rem 0; appearance: none;
+  .docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.8rem 4.2rem; padding-top: 1.6rem; }
+  .search label { display: block; margin-bottom: 0.35rem; }
+  .search-field {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: var(--paper-2);
+    border: 1px solid var(--line-strong);
+    border-radius: 2px;
+    padding: 0.25rem 0.5rem 0.25rem 0.65rem;
+    transition: border-color 140ms var(--ease);
   }
+  .search-field:focus-within { border-color: var(--proof); }
+  .search input {
+    width: 100%;
+    font: inherit;
+    font-size: 0.92rem;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0.12rem 0;
+    appearance: none;
+  }
+  .search input:focus { outline: 0; }
   .search input::-webkit-search-cancel-button { display: none; }
-  .pages { border-block: 1px solid var(--line); font-size: 0.95rem; line-height: 1.4; }
-  .search:not([hidden]) + .pages { margin-top: 1rem; }
-  .pages summary { padding-block: 0.6rem; cursor: pointer; }
+  .search kbd {
+    font-size: 0.7rem;
+    color: var(--soft);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 0.08rem 0.34rem;
+    background: var(--paper);
+  }
+
+  .pages { border-block: 1px solid var(--line); font-size: 0.93rem; line-height: 1.42; }
+  .search:not([hidden]) + .pages { margin-top: 1.25rem; }
+  .pages summary { padding-block: 0.65rem; cursor: pointer; font-weight: 500; }
   .pages nav { padding-bottom: 0.9rem; }
-  .pages p { color: var(--soft); font-size: 0.86rem; margin-top: 1.1rem; }
+  .pages p { margin-top: 1.35rem; margin-bottom: 0.35rem; }
   .pages p:first-child { margin-top: 0; }
   .pages ul { list-style: none; padding: 0; }
-  .pages a { display: block; padding-block: 0.22rem; text-decoration: none; }
-  .pages a:hover, .pages a[aria-current] { text-decoration: underline; }
-  .pages ul ul { padding-left: 0.9rem; border-left: 1px solid var(--line); margin-block: 0.15rem 0.35rem; font-size: 0.86rem; }
-  .pages ul ul a { color: var(--soft); }
+  .pages a {
+    display: block;
+    padding: 0.24rem 0 0.24rem 0.65rem;
+    margin-left: -0.65rem;
+    border-left: 2px solid transparent;
+    text-decoration: none;
+    color: var(--soft);
+  }
+  .pages a:hover { color: var(--ink); border-left-color: var(--line-strong); }
+  .pages a[aria-current] {
+    color: var(--ink);
+    font-weight: 600;
+    border-left-color: var(--proof);
+  }
+  .pages ul ul {
+    padding-left: 0.9rem;
+    border-left: 1px solid var(--line);
+    margin: 0.2rem 0 0.45rem 0.1rem;
+    font-size: 0.84rem;
+  }
+  .pages ul ul a { border-left: 0; margin-left: 0; padding-left: 0; color: var(--soft); }
+  .pages ul ul a:hover { color: var(--proof); }
 
+  .text article > h1 { margin-top: 0.45rem; }
+  .ahead {
+    border-left: 2px solid var(--line-strong);
+    padding: 0.15rem 0 0.15rem 0.85rem;
+  }
 
-  .turn:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; max-width: var(--measure); margin-top: 4rem; border-top: 1px solid var(--ink); padding-top: 0.8rem; }
-  .turn a { text-decoration: none; }
-  .turn a:hover { text-decoration: underline; }
-  .turn small { display: block; color: var(--soft); }
+  .turn:not([hidden]) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    max-width: var(--measure);
+    margin-top: 4rem;
+    border-top: 1px solid var(--ink);
+    padding-top: 1rem;
+  }
+  .turn a {
+    display: grid;
+    gap: 0.18rem;
+    text-decoration: none;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    background: var(--paper-2);
+    transition: border-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .turn a:hover { border-color: var(--proof); color: var(--proof); }
+  .turn small { display: block; color: var(--soft); font: 0.72rem/1.3 var(--mono); }
   .turn [rel='next'] { grid-column: 2; text-align: right; }
-  .turn + p { max-width: var(--measure); margin-top: 1.6rem; }
+  .md-link { max-width: var(--measure); margin-top: 1.4rem; }
 
   @media (width >= 60rem) {
-    .docs { grid-template-columns: 14.5rem minmax(0, 1fr); padding-top: 3rem; }
+    .docs { grid-template-columns: 15.2rem minmax(0, 1fr); padding-top: 2.8rem; }
     aside {
-      align-self: start; position: sticky; top: 1.5rem; max-height: calc(100vh - 3rem); overflow-y: auto;
-      margin-inline: -0.5rem; padding-inline: 0.5rem; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+      align-self: start;
+      position: sticky;
+      top: 4.5rem;
+      max-height: calc(100vh - 5.5rem);
+      overflow-y: auto;
+      margin-inline: -0.65rem;
+      padding-inline: 0.65rem;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
     }
     .pages { border: 0; }
     /* Here is room for the whole list. A browser that can't open it by this rule keeps the line to click on. */
@@ -107,34 +185,43 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
 </style>
 
 <style is:global>
-  .prose .self { color: var(--soft); text-decoration: none; font-weight: 400; opacity: 0; }
+  .prose .self { color: var(--soft); text-decoration: none; font-weight: 400; opacity: 0; margin-left: 0.2rem; }
   .prose :is(h2, h3):hover .self, .prose .self:focus-visible { opacity: 1; }
   @media (hover: none) { .prose .self { opacity: 0.55; } }
-  .prose .code { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .prose .code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
   /* So 78 characters fit, which is a line of hexdump. */
-  .prose .code pre { font-size: 0.76rem; scrollbar-width: thin; scrollbar-color: var(--soft) transparent; }
-  .prose .code p { font-size: 0.86rem; color: var(--soft); }
-  .prose .code :is(pre, button) { grid-area: 2 / 1; }
+  .prose .code pre { grid-area: 2 / 1 / 3 / -1; font-size: 0.76rem; scrollbar-width: thin; scrollbar-color: var(--soft) transparent; }
+  .prose .code p { grid-area: 1 / 1; font-size: 0.84rem; color: var(--soft); margin-bottom: 0.3rem; }
   .prose .code button {
-    place-self: start end; margin-right: -1px; font: 0.78rem/1 var(--text); color: var(--soft); background: var(--wash);
-    border: 0; padding: 0.75rem 0.9rem; cursor: pointer;
+    grid-area: 1 / 2;
+    justify-self: end;
+    margin: 0 0 -1px 0;
+    font: 0.72rem/1 var(--mono);
+    color: var(--soft);
+    background: var(--wash);
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 2px 2px 0 0;
+    padding: 0.34rem 0.65rem;
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
   }
-  .prose .code button:hover { color: var(--proof); text-decoration: underline; }
-  .prose .code:has(button) pre.long { padding-right: 4.5rem; }
+  .prose .code button:hover { color: var(--proof); border-color: var(--proof); background: var(--proof-wash); }
   .prose pre .p { color: var(--soft); user-select: none; }
   .prose td:not(:first-child) code { white-space: normal; }
   .prose code .whole { white-space: nowrap; }
   @media (width < 40rem) { .prose :not(pre) > code { white-space: normal; overflow-wrap: break-word; } }
   @media (width >= 40rem) { .prose .narrow { display: none; } }
-  .prose blockquote { margin-inline: 0; border-left: 1px solid var(--ink); padding-left: 1rem; }
+  .prose blockquote { margin-inline: 0; border-left: 2px solid var(--ink); padding-left: 1rem; color: var(--soft); }
   .prose .scroll { font-size: 0.92rem; line-height: 1.45; }
 
   #found { max-width: var(--measure); }
   #found h2 { font-size: 1.2rem; }
-  #found ul { list-style: none; padding: 0; margin-top: 0.8rem; border-top: 1px solid var(--ink); }
-  #found li { padding-block: 0.75rem; border-bottom: 1px solid var(--line); }
-  #found p { font-size: 0.92rem; line-height: 1.45; color: var(--soft); margin-top: 0.15rem; }
-  #found mark { background: none; color: var(--ink); font-weight: 600; }
+  #found ul { list-style: none; padding: 0; margin-top: 0.9rem; border-top: 1px solid var(--ink); }
+  #found li { padding-block: 0.85rem; border-bottom: 1px solid var(--line); }
+  #found li a { font-weight: 600; }
+  #found p { font-size: 0.92rem; line-height: 1.48; color: var(--soft); margin-top: 0.22rem; }
+  #found mark { background: var(--proof-wash); color: var(--ink); font-weight: 600; padding: 0 0.15rem; }
 </style>
 
 <script>

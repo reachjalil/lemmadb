@@ -5,7 +5,23 @@ import { middle, steps } from '../lib/walk';
 const page = document.querySelector<HTMLElement>('.play')!;
 const find = <T extends Element>(name: string) => page.querySelector<T>(name)!;
 const slider = find<HTMLInputElement>('.log input');
+const needle = page.querySelector<HTMLElement>('.log-needle');
+const killBtn = page.querySelector<HTMLButtonElement>('[data-does="kill"]');
+const commitCount = page.querySelector<HTMLElement>('[data-commit-count]');
+const targetBadge = page.querySelector<HTMLElement>('[data-target-session]');
+const previewBox = page.querySelector<HTMLElement>('.walk .preview');
+const previewCode = previewBox?.querySelector('code');
+const dots = [...page.querySelectorAll<HTMLElement>('[data-step-dot]')];
+
+const stateText: Record<Status, string> = {
+  idle: 'idle',
+  open: 'in transaction',
+  failed: 'aborted',
+};
+
 const sessions = [...page.querySelectorAll<HTMLElement>('.session')].map((it) => ({
+  el: it,
+  badge: it.querySelector<HTMLElement>('[data-tx-state]')!,
   out: it.querySelector<HTMLElement>('.out')!,
   prompt: it.querySelector<HTMLElement>('form .prompt')!,
   form: it.querySelector('form')!,
@@ -26,6 +42,8 @@ function say(session: number, html: string) {
 
 function put(session: number, status: Status) {
   sessions[session].status = status;
+  sessions[session].el.dataset.state = status;
+  sessions[session].badge.textContent = stateText[status];
   sessions[session].prompt.innerHTML = prompt(status);
 }
 
@@ -53,11 +71,30 @@ function draw(at?: number) {
   if (at === undefined) slider.value = String((at = total));
   find('.log output').textContent = at.toLocaleString('en-US');
   find('.log .total').textContent = total.toLocaleString('en-US');
+  if (commitCount) commitCount.textContent = `${ends.length} commit${ends.length === 1 ? '' : 's'}`;
+  if (needle) {
+    needle.style.left = total > 0 ? `${((at / total) * 100).toFixed(2)}%` : '0%';
+    needle.hidden = total === 0;
+  }
+  if (killBtn) {
+    killBtn.disabled = total === 0;
+    killBtn.dataset.cutting = String(total > 0 && at < total);
+  }
+  if (ends.length === 0) {
+    find('.commits').innerHTML = '<span class="empty-log">No committed bytes yet</span>';
+    return;
+  }
   const blocks = ends.map((end, i) => {
     const begin = ends[i - 1] ?? 0;
-    const block = (from: number, to: number, kind: string) => (to > from ? `<i class="${kind}" style="flex-grow:${to - from}"></i>` : '');
-    if (end <= at) return block(begin, end, 'whole');
-    return block(begin, Math.max(begin, at), 'torn') + block(Math.max(begin, at), end, 'never');
+    const len = end - begin;
+    const mid = Math.floor((begin + end) / 2);
+    const piece = (from: number, to: number, kind: string) =>
+      to > from ? `<i class="${kind}" style="flex-grow:${to - from}"></i>` : '';
+    const inner = end <= at
+      ? piece(begin, end, 'whole')
+      : piece(begin, Math.max(begin, at), 'torn') + piece(Math.max(begin, at), end, 'never');
+    const showLabel = len / total >= 0.08 ? `<span class="seg-label">C${i + 1}</span>` : '';
+    return `<button type="button" class="seg-block" style="flex-grow:${len}" data-begin="${begin}" data-end="${end}" data-mid="${mid}" title="Commit ${i + 1}: bytes ${begin}–${end} (click to cut here)">${inner}${showLabel}</button>`;
   });
   find('.commits').innerHTML = blocks.join('');
 }
@@ -87,7 +124,28 @@ function show() {
   find('.walk .asks').textContent = step
     ? step.asks
     : 'Type SQL in either session, or cut the log somewhere else and see what comes back.';
-  find<HTMLButtonElement>('[data-does="step"]').hidden = !step;
+  const stepBtn = find<HTMLButtonElement>('[data-does="step"]');
+  stepBtn.hidden = !step;
+  if (step) stepBtn.textContent = `Run step ${next + 1} of ${steps.length}`;
+  if (targetBadge) {
+    targetBadge.textContent = step
+      ? `Session ${step.session === 0 ? 'A' : 'B'}${step.kills ? ' + Crash' : ''}`
+      : 'Free play';
+  }
+  if (previewBox && previewCode) {
+    if (step) {
+      previewBox.hidden = false;
+      previewCode.textContent = step.sql.join('\n');
+    } else {
+      previewBox.hidden = true;
+      previewCode.textContent = '';
+    }
+  }
+  dots.forEach((dot, i) => {
+    dot.dataset.status = i < next ? 'done' : i === next ? 'current' : 'upcoming';
+    if (i === next) dot.setAttribute('aria-current', 'step');
+    else dot.removeAttribute('aria-current');
+  });
 }
 
 function click(does: string) {
@@ -114,7 +172,19 @@ function click(does: string) {
 }
 
 page.addEventListener('click', (event) => {
-  const does = (event.target as HTMLElement).closest<HTMLElement>('[data-does]')?.dataset.does;
+  const target = event.target as HTMLElement;
+  const block = target.closest<HTMLButtonElement>('.seg-block');
+  if (block && play) {
+    const begin = Number(block.dataset.begin);
+    const end = Number(block.dataset.end);
+    const mid = Number(block.dataset.mid);
+    const cur = slider.valueAsNumber;
+    const at = cur > begin && cur < end ? end : mid;
+    slider.value = String(at);
+    draw(at);
+    return;
+  }
+  const does = target.closest<HTMLElement>('[data-does]')?.dataset.does;
   if (does && play) click(does);
 });
 slider.addEventListener('input', () => draw(slider.valueAsNumber));

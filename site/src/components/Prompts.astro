@@ -1,14 +1,16 @@
 ---
 // Prompts with a button that copies them. Without a script the text is still there to select.
 import { prompts } from '../data/prompts';
+const tags = ['For non-programmers', 'For learners', 'For builders'];
 ---
 <div class="prompts">
   {prompts.map((it, i) => (
-    <article>
-      <header>
-        <h3 id={`prompt-${i}`}>{it.title}</h3>
+    <article class="prompt-card">
+      <div class="prompt-top">
+        <span class="kicker">{tags[i] ?? `Prompt ${i + 1}`}</span>
         <button type="button" aria-label={`Copy the prompt “${it.title}”`} hidden>Copy</button>
-      </header>
+      </div>
+      <h3 id={`prompt-${i}`}>{it.title}</h3>
       <p class="soft small">{it.whom}</p>
       <pre tabindex="0" aria-labelledby={`prompt-${i}`}><code>{it.text}</code></pre>
     </article>
@@ -25,6 +27,7 @@ import { prompts } from '../data/prompts';
       try {
         await navigator.clipboard.writeText(text.textContent!);
         button.textContent = 'Copied';
+        button.dataset.copied = 'true';
         says.textContent = 'Copied. Paste it into your assistant.';
       } catch {
         // Some browsers inside other apps refuse. The older way often works there, and else the text stays selected.
@@ -33,19 +36,55 @@ import { prompts } from '../data/prompts';
         button.textContent = copied ? 'Copied' : 'Selected';
         says.textContent = copied ? 'Copied. Paste it into your assistant.' : 'The prompt is selected. Copy it with your keyboard.';
       }
-      setTimeout(() => { button.textContent = 'Copy'; says.textContent = ''; }, 2500);
+      setTimeout(() => {
+        button.textContent = 'Copy';
+        delete button.dataset.copied;
+        says.textContent = '';
+      }, 2500);
     });
   }
 </script>
 
 <style>
-  .prompts { display: grid; gap: 1.8rem 2.2rem; margin-top: 1.6rem; }
-  article { min-width: 0; display: flex; flex-direction: column; }
+  .prompts { display: grid; gap: 1.25rem; margin-top: 1.4rem; }
   @media (width >= 56rem) { .prompts { grid-template-columns: repeat(3, 1fr); } }
-  header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
-  pre { white-space: pre-line; font: 0.88rem/1.5 var(--text); margin-top: 0.6rem; flex: 1; overflow-wrap: anywhere; }
+  .prompt-card {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-top: 2px solid var(--ink);
+    border-radius: 2px;
+    padding: 1rem 1.1rem 1.1rem;
+  }
+  .prompt-top { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.45rem; }
+  .prompt-card h3 { font-size: 1.08rem; }
+  .prompt-card > p { margin-top: 0.2rem; }
+  pre {
+    white-space: pre-line;
+    font: 0.85rem/1.52 var(--text);
+    margin-top: 0.75rem;
+    padding: 0.75rem 0.85rem;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
   pre code { font: inherit; white-space: inherit; }
-  button { font: 0.86rem/1 var(--text); color: var(--ink); background: none; border: 1px solid var(--soft); border-radius: 3px; padding: 0.4rem 0.75rem; min-width: 4.9rem; cursor: pointer; }
-  button:hover { border-color: var(--proof); color: var(--proof); }
+  button {
+    font: 0.72rem/1 var(--mono);
+    letter-spacing: 0.03em;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line-strong);
+    border-radius: 2px;
+    padding: 0.36rem 0.65rem;
+    min-width: 4.3rem;
+    cursor: pointer;
+    transition: border-color 140ms var(--ease), color 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  button:hover { border-color: var(--proof); color: var(--proof); background: var(--proof-wash); }
+  button[data-copied='true'] { border-color: var(--proof); background: var(--proof); color: var(--paper); }
   .hidden { position: absolute; clip-path: inset(50%); }
 </style>

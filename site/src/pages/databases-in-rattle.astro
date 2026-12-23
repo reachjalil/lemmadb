@@ -34,6 +34,7 @@ const words = {
 <Page title="Databases in Rattle" description="The other databases that are written in Rattle: what each one is, what is proved about it, what is tested, and where it is ahead of LemmaDB. With links to the lines that we read.">
   <div class="wrap">
     <div class="prose head">
+      <p class="kicker">Survey · Read on {read}</p>
       <h1>Databases in Rattle</h1>
       <p class="lead">
         LemmaDB is in good company: others write databases in Rattle, too. This page says what each one is, what is proved about it, and
@@ -46,21 +47,32 @@ const words = {
         <a href={`${repository}/blob/main/site/src/data/databases.ts`}>the file with these texts</a> in a pull request. The authors of these
         projects know them better than we do, and we are glad to be corrected.
       </p>
+    </div>
 
+    <nav class="jump" aria-label="On this page">
+      <span class="jump-label">Projects</span>
+      <a href="#overview">At a glance</a>
+      {projects.map((it) => <a href={`#${it.name.toLowerCase()}`}>{it.name}</a>)}
+      <a href="#thanks">Thank you</a>
+    </nav>
+
+    <div class="prose">
       <h2 id="overview">At a glance</h2>
       <p>They are in alphabetical order, with ours at the end. A name leads to the entry below.</p>
     </div>
-    <table>
-      <thead><tr><th scope="col">Project, and what it is</th><th scope="col">What its proofs are about</th></tr></thead>
-      <tbody>
-        {projects.map((it) => (
-          <tr>
-            <th scope="row"><div><a href={`#${it.name.toLowerCase()}`}>{it.name}</a> <span>{it.short}</span></div></th>
-            <td>{it.about}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div class="plate overview-plate">
+      <table>
+        <thead><tr><th scope="col">Project, and what it is</th><th scope="col">What its proofs are about</th></tr></thead>
+        <tbody>
+          {projects.map((it) => (
+            <tr>
+              <th scope="row"><div><a href={`#${it.name.toLowerCase()}`}>{it.name}</a> <span>{it.short}</span></div></th>
+              <td>{it.about}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
 
     <div class="prose">
       <h2 id="reading">How to read an entry</h2>
@@ -135,9 +147,11 @@ const words = {
 </Page>
 
 <style>
-  .head { padding-top: clamp(2rem, 5vw, 4.2rem); }
-  .head h1 + p { margin-top: 1.5rem; }
-  table { margin-top: 1rem; line-height: 1.4; }
+  .head { padding-top: clamp(2rem, 4.5vw, 3.8rem); }
+  .head h1 { margin-top: 0.45rem; }
+  .head h1 + p { margin-top: 1.1rem; }
+  .overview-plate { margin-top: 1.2rem; }
+  table { margin-top: 0; line-height: 1.42; }
   tbody th { width: 46%; font-weight: 400; }
   tbody th a { font-weight: 600; }
   /* Where there is room, what a project is stands beside its name. */

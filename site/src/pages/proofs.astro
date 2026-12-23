@@ -106,21 +106,37 @@ const used = (it: Result, { rustc, postgresql, rattle, compiler } = it.versions)
 ].filter(Boolean).map((it) => `, ${it}`).join('');
 const proof = results.find((it) => it.check === 'theorems');
 const title = 'What is proved, and what is only tested';
+const activeLabels = (Object.entries(labels) as [Label, (typeof labels)[Label]][])
+  .map(([key, [name, box]]) => ({ key, name, box, total: claims.filter((c) => c.label === key).length }))
+  .filter((it) => it.total > 0);
 ---
 <Page title={title} description="What LemmaDB claims about itself, claim by claim: the exact theorem or the test behind it, what is only trusted, and what it can’t do yet.">
   <div class="wrap">
     <div class="prose head">
+      <p class="kicker">Evidence register · Built from proofs/ in the repository</p>
       <h1>{title}</h1>
-      <p class="lead">
-        This page lists what LemmaDB claims about itself, with what stands behind each claim and what it doesn’t say.
+      <p class="lead soft">
+        Every claim LemmaDB makes about itself, paired with the exact theorem or test behind it—and what it leaves uncovered.
       </p>
       <p>
-        The page is made from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
+        Generated directly from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
       </p>
       {sample && <p class="made-up"><b>Made-up data.</b> This is a trial of the page, and its numbers mean nothing.</p>}
+    </div>
 
+    <nav class="jump" aria-label="On this page">
+      <span class="jump-label">On this page</span>
+      <a href="#words">Five words</a>
+      <a href="#standing">Where things stand</a>
+      <a href="#claims">The claims ({claims.length})</a>
+      <a href="#checks">Check results ({results.length})</a>
+      <a href="#gaps">Known gaps</a>
+      <a href="#run">Check it yourself</a>
+    </nav>
+
+    <div class="prose">
       <h2 id="words">Five words</h2>
-      <dl>
+      <dl class="words-list">
         {Object.entries(labels).map(([label, [name, box]]) => (
           <>
             <dt><span class={box} aria-hidden="true"></span> {name}</dt>
@@ -136,14 +152,14 @@ const title = 'What is proved, and what is only tested';
 
       <h2 id="standing">Where things stand</h2>
     </div>
-    <Standing figure={1} />
+    <div class="plate standing-plate"><Standing figure={1} /></div>
 
     <div class="prose">
       <h2 id="claims">The claims</h2>
       <p>
         Under a proved claim you can open its theorem{old.has('theorems') ? ' as it is now. The proofs have changed since the checker last read all of them.' : ', exactly as the checker read it.'} Here is how to read one.
       </p>
-      <figure class="reading">
+      <figure class="reading plate">
         <table>
           <tbody>
             {pieces.map(([code, says]) => <tr><td><code>{code}</code></td><td>{says}</td></tr>)}
@@ -156,46 +172,60 @@ const title = 'What is proved, and what is only tested';
         </figcaption>
       </figure>
     </div>
-    {byArea.map((area) => (
-      <section aria-labelledby={area.id}>
-        <h3 id={area.id}>{area.name}</h3>
-        <ul>
-          {area.claims.map((claim) => (
-            <li id={claim.id}>
-              <span class={labels[claim.label][1]} role="img" aria-label={labels[claim.label][0]} title={labels[claim.label][0]}></span>
-              <div>
-                <p><b set:html={typeset(claim.says)} /></p>
-                {claim.means && <p set:html={typeset(claim.means)} />}
-                {claim.crates && !claim.program && <p class="small">The Rattle compiler accepted the code of <code>{claim.crates.join(', ')}</code>.</p>}
-                {claim.program && (
-                  <p class="small">
-                    The Rattle compiler gave its verdict on <a href={web('engine/DESIGN.md#one-whole-program')}><code>{claim.program}</code></a>, with
-                    the code of <code>{claim.crates?.join(', ')}</code> in it.
-                  </p>
-                )}
-                {claim.theorems.length > 0 ? (
-                  <details>
-                    <summary>
-                      {claim.theorems.length > 1 ? 'Theorems ' : 'Theorem '}
-                      {claim.theorems.map(({ name }, i, all) => <>{between(i, all.length)}<code>{name}</code></>)}
-                    </summary>
-                    {claim.theorems.map(theorem).map((it) => (
-                      <div class="theorem">
-                        {it.comment && <p set:html={typeset(it.comment)} />}
-                        <pre tabindex="0"><code>{[...it.under, it.statement].join('\n')}</code></pre>
-                        <p class="small"><a href={it.href}><Fragment set:html={it.file.replaceAll('/', '/<wbr>')} />, line {it.line}</a></p>
-                      </div>
-                    ))}
-                    {claim.tests.length > 0 && <p class="small">Tests of the program that people run: <Fragment set:html={tests(claim)} />.</p>}
-                  </details>
-                ) : claim.tests.length > 0 && <p class="small">Tests: <Fragment set:html={tests(claim)} /></p>}
-              </div>
-              <a class="here" href={`#${claim.id}`} aria-label={`Link to this claim, ${claim.id}`}>#<span>{claim.id}</span></a>
-            </li>
-          ))}
-        </ul>
-      </section>
-    ))}
+
+    <div class="filter-bar" data-claim-filters hidden>
+      <span class="kicker">Filter claims</span>
+      <button type="button" data-filter="all" aria-pressed="true">All ({claims.length})</button>
+      {activeLabels.map((it) => (
+        <button type="button" data-filter={it.key} aria-pressed="false">
+          <span class={it.box} aria-hidden="true"></span> {it.name} ({it.total})
+        </button>
+      ))}
+      <span class="filter-count small soft" aria-live="polite"></span>
+    </div>
+
+    <div class="claims-wrap">
+      {byArea.map((area) => (
+        <section class="area-section" aria-labelledby={area.id}>
+          <h3 id={area.id}>{area.name}</h3>
+          <ul>
+            {area.claims.map((claim) => (
+              <li id={claim.id} data-label={claim.label}>
+                <span class={labels[claim.label][1]} role="img" aria-label={labels[claim.label][0]} title={labels[claim.label][0]}></span>
+                <div>
+                  <p><b set:html={typeset(claim.says)} /></p>
+                  {claim.means && <p set:html={typeset(claim.means)} />}
+                  {claim.crates && !claim.program && <p class="small">The Rattle compiler accepted the code of <code>{claim.crates.join(', ')}</code>.</p>}
+                  {claim.program && (
+                    <p class="small">
+                      The Rattle compiler gave its verdict on <a href={web('engine/DESIGN.md#one-whole-program')}><code>{claim.program}</code></a>, with
+                      the code of <code>{claim.crates?.join(', ')}</code> in it.
+                    </p>
+                  )}
+                  {claim.theorems.length > 0 ? (
+                    <details>
+                      <summary>
+                        {claim.theorems.length > 1 ? 'Theorems ' : 'Theorem '}
+                        {claim.theorems.map(({ name }, i, all) => <>{between(i, all.length)}<code>{name}</code></>)}
+                      </summary>
+                      {claim.theorems.map(theorem).map((it) => (
+                        <div class="theorem">
+                          {it.comment && <p set:html={typeset(it.comment)} />}
+                          <pre tabindex="0"><code>{[...it.under, it.statement].join('\n')}</code></pre>
+                          <p class="small"><a href={it.href}><Fragment set:html={it.file.replaceAll('/', '/<wbr>')} />, line {it.line}</a></p>
+                        </div>
+                      ))}
+                      {claim.tests.length > 0 && <p class="small">Tests of the program that people run: <Fragment set:html={tests(claim)} />.</p>}
+                    </details>
+                  ) : claim.tests.length > 0 && <p class="small">Tests: <Fragment set:html={tests(claim)} /></p>}
+                </div>
+                <a class="here" href={`#${claim.id}`} aria-label={`Link to this claim, ${claim.id}`}>#<span>{claim.id}</span></a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
 
     <div class="prose">
       <h2 id="checks">What the checks said</h2>
@@ -233,8 +263,8 @@ const title = 'What is proved, and what is only tested';
           <p class="command"><code>{it.command.split(' ').map((word, i) => <>{i > 0 && ' '}<span>{word}</span></>)}</code></p>
           <p class="small soft">
             {day(it.date)}, {time(it.seconds)}, commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{used(it)}.
-            {it.run && <a href={it.run}>The run on GitHub’s machine</a>}
-            {old.has(it.check) && <span class="lost">What it reads has changed since.</span>}
+            {it.run && <> <a href={it.run}>The run on GitHub’s machine</a></>}
+            {old.has(it.check) && <> <span class="lost">What it reads has changed since.</span></>}
           </p>
         </li>
       ))}
@@ -267,47 +297,136 @@ const title = 'What is proved, and what is only tested';
   </div>
 </Page>
 
+<script>
+  const bar = document.querySelector<HTMLElement>('[data-claim-filters]');
+  if (bar) {
+    bar.hidden = false;
+    const buttons = [...bar.querySelectorAll<HTMLButtonElement>('[data-filter]')];
+    const sections = [...document.querySelectorAll<HTMLElement>('.area-section')];
+    const countEl = bar.querySelector<HTMLElement>('.filter-count');
+
+    const apply = (kind: string) => {
+      let shown = 0;
+      sections.forEach((sec) => {
+        let inSec = 0;
+        sec.querySelectorAll<HTMLElement>('li[data-label]').forEach((li) => {
+          const keep = kind === 'all' || li.dataset.label === kind;
+          li.hidden = !keep;
+          if (keep) { inSec++; shown++; }
+        });
+        sec.hidden = inSec === 0;
+      });
+      buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === kind)));
+      if (countEl) countEl.textContent = kind === 'all' ? '' : `Showing ${shown} claim${shown === 1 ? '' : 's'}`;
+    };
+
+    buttons.forEach((b) => b.addEventListener('click', () => apply(b.dataset.filter!)));
+    const revealHash = (id: string) => {
+      const target = id && document.getElementById(id);
+      if (target?.closest<HTMLElement>('li[data-label], .area-section')?.hidden) apply('all');
+    };
+    addEventListener('hashchange', () => revealHash(location.hash.slice(1)));
+    document.querySelector('.standing')?.addEventListener('click', (event) => {
+      const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
+      if (link) revealHash(link.hash.slice(1));
+    });
+  }
+</script>
+
 <style>
-  .head { padding-top: clamp(2rem, 5vw, 4.2rem); }
-  .head h1 + p { margin-top: 1.5rem; }
+  .head { padding-top: clamp(2rem, 4.5vw, 3.8rem); }
+  .head h1 { margin-top: 0.45rem; }
+  .head h1 + p { margin-top: 1.1rem; }
   .made-up { border-left: 3px solid var(--lost); padding-left: 0.9rem; }
-  dl { display: grid; grid-template-columns: 11.5rem 1fr; gap: 0.9rem 0; }
-  dt { font-weight: 600; }
-  dd { margin: 0; }
-  @media (width < 40rem) { dl { grid-template-columns: 1fr; gap: 0.2rem; } dd { margin-bottom: 0.7rem; } }
+  .words-list { display: grid; grid-template-columns: 11.5rem 1fr; gap: 0.95rem 0; }
+  .words-list dt { font-weight: 600; display: inline-flex; align-items: baseline; gap: 0.45rem; }
+  .words-list dd { margin: 0; }
+  @media (width < 40rem) { .words-list { grid-template-columns: 1fr; gap: 0.2rem; } .words-list dd { margin-bottom: 0.75rem; } }
+
+  .standing-plate { margin-top: 1.4rem; max-width: 60rem; }
+  .standing-plate :global(.standing) { margin-top: 0; }
 
   .reading { margin-top: 1.6rem; }
-  .reading td { border: 0; padding-block: 0.28rem; }
-  .reading code { font-size: 0.86rem; }
+  .reading td { border: 0; padding-block: 0.3rem; }
+  .reading code { font-size: 0.85rem; }
   @media (width < 40rem) { .reading td { display: block; padding-block: 0; } .reading td:last-child { padding-bottom: 0.7rem; } }
 
-  /* The words of a claim are as wide as the text of the page. The mark and the link stand beside them. */
-  section { max-width: calc(var(--measure) + 12.4rem); margin-top: 2.4rem; }
-  section ul, .checks { list-style: none; padding: 0; }
-  section ul { margin-top: 0.7rem; border-top: 1px solid var(--ink); }
-  section li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr) 11rem; align-items: baseline; padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
-  .here { font: 0.78rem var(--mono); color: var(--soft); text-decoration: none; text-align: right; }
-  .here:hover { text-decoration: underline; }
-  @media (width < 48rem) { section li { grid-template-columns: 1.4rem minmax(0, 1fr) 1.6rem; } .here span { display: none; } }
-  section li p { font-size: 0.95rem; }
-  section li p:first-child { font-size: 1rem; }
-  li div > * + * { margin-top: 0.35rem; }
-  /* A second line begins under the first one's words, not under the triangle. */
-  summary { cursor: pointer; font-size: 0.86rem; width: fit-content; padding-left: 1rem; text-indent: -1rem; }
-  summary code { font-size: 0.78rem; }
-  .theorem { margin-top: 0.9rem; font-size: 0.95rem; }
-  .theorem > * + * { margin-top: 0.4rem; }
-  .theorem + p { margin-top: 0.9rem; }
-  /* A bar in the margin marks the claim that a link led to. */
-  li:target { box-shadow: -0.65rem 0 var(--paper), calc(-0.65rem - 3px) 0 var(--ink); }
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 2.2rem;
+    padding: 0.75rem 0.95rem;
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    max-width: calc(var(--measure) + 12.4rem);
+  }
+  .filter-bar .kicker { margin-right: 0.35rem; }
+  .filter-bar button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    font: 0.76rem/1.2 var(--mono);
+    background: var(--paper);
+    color: var(--soft);
+    border: 1px solid var(--line-strong);
+    border-radius: 2px;
+    padding: 0.36rem 0.65rem;
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
+  }
+  .filter-bar button:hover { color: var(--ink); border-color: var(--ink); }
+  .filter-bar button[aria-pressed='true'] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+  .filter-bar button[aria-pressed='true'] .box { border-color: var(--paper); }
+  .filter-bar button[aria-pressed='true'] .box.full { background: var(--paper); }
+  .filter-count { margin-left: auto; }
 
-  .checks { max-width: var(--measure); margin-top: 1.4rem; border-top: 1px solid var(--ink); }
-  .checks li { padding-block: 1.1rem; border-bottom: 1px solid var(--line); }
+  /* The words of a claim are as wide as the text of the page. The mark and the link stand beside them. */
+  .area-section { max-width: calc(var(--measure) + 12.4rem); margin-top: 2.5rem; }
+  .area-section[hidden], .area-section li[hidden] { display: none; }
+  .area-section ul, .checks { list-style: none; padding: 0; }
+  .area-section ul { margin-top: 0.75rem; border-top: 1px solid var(--ink); }
+  .area-section li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) 11rem; align-items: baseline; padding-block: 0.9rem; border-bottom: 1px solid var(--line); }
+  .here { font: 0.76rem var(--mono); color: var(--soft); text-decoration: none; text-align: right; }
+  .here:hover { text-decoration: underline; color: var(--proof); }
+  @media (width < 48rem) { .area-section li { grid-template-columns: 1.5rem minmax(0, 1fr) 1.6rem; } .here span { display: none; } }
+  .area-section li p { font-size: 0.95rem; }
+  .area-section li p:first-child { font-size: 1rem; }
+  .area-section li div > * + * { margin-top: 0.38rem; }
+  summary { cursor: pointer; font-size: 0.86rem; width: fit-content; padding-left: 1rem; text-indent: -1rem; color: var(--proof); }
+  summary:hover { text-decoration: underline; }
+  summary code { font-size: 0.78rem; }
+  .theorem {
+    margin-top: 0.85rem;
+    padding-left: 1rem;
+    border-left: 2px solid var(--proof);
+    font-size: 0.94rem;
+  }
+  .theorem > * + * { margin-top: 0.45rem; }
+  .theorem + p { margin-top: 0.9rem; }
+  li:target { box-shadow: -0.65rem 0 var(--paper), calc(-0.65rem - 3px) 0 var(--proof); }
+
+  .checks { max-width: var(--measure); margin-top: 1.5rem; border-top: 1px solid var(--ink); }
+  .checks li { padding-block: 1.15rem; border-bottom: 1px solid var(--line); }
   .checks h3 { font-size: 1rem; text-wrap: pretty; }
-  .checks li > * + * { margin-top: 0.35rem; }
+  .checks li > * + * { margin-top: 0.4rem; }
   .command { line-height: 1.4; }
-  .command code { font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-  /* A command breaks between its words, and never after the -- of an option. */
+  .command code {
+    display: inline-block;
+    background: var(--wash);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 0.2rem 0.5rem;
+    font-size: 0.76rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .command span { display: inline-block; max-width: 100%; }
   .lost { color: var(--lost); }
 </style>

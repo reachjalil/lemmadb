@@ -4,20 +4,62 @@ import Page from '../../layouts/Page.astro';
 const notes = Object.entries(import.meta.glob('./*.mdx', { eager: true }))
   .map(([file, it]: [string, any]) => ({ url: `/notes/${file.slice(2, -4)}`, ...it.frontmatter }))
   .sort((a, b) => a.order - b.order);
+const fmt = (date: string) =>
+  new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 ---
 <Page title="Notes" description="How LemmaDB is made, and what it might be good for.">
   <div class="wrap notes">
-    <h1>Notes</h1>
-    <p class="lead soft">How LemmaDB is made, and what it might be good for.</p>
-    <ul>
-      {notes.map((it) => <li><h2><a href={it.url}>{it.title}</a></h2><p>{it.description}</p></li>)}
-    </ul>
+    <header class="notes-head">
+      <p class="kicker">Engineering notes · {notes.length} dispatches</p>
+      <h1>Notes</h1>
+      <p class="lead soft">How LemmaDB is made, what broke along the way, and what a verified core might be good for.</p>
+    </header>
+    <ol>
+      {notes.map((it, i) => (
+        <li>
+          <a class="note-row" href={it.url}>
+            <span class="note-meta">
+              <span class="note-num">{String(i + 1).padStart(2, '0')}</span>
+              {it.date && <time datetime={it.date}>{fmt(it.date)}</time>}
+            </span>
+            <span class="note-body">
+              <h2>{it.title}</h2>
+              <p>{it.description}</p>
+            </span>
+            <span class="note-go" aria-hidden="true">→</span>
+          </a>
+        </li>
+      ))}
+    </ol>
   </div>
 </Page>
 
 <style>
-  .notes { max-width: 41rem; padding-top: clamp(2rem, 5vw, 3.6rem); }
-  ul { list-style: none; padding: 0; margin-top: 2rem; }
-  li { border-top: 1px solid var(--line); padding-block: 1.3rem; }
-  li p { margin-top: 0.4rem; }
+  .notes { max-width: 50rem; padding-top: clamp(2rem, 5vw, 3.8rem); }
+  .notes-head { display: grid; gap: 0.6rem; max-width: 40rem; }
+  ol { list-style: none; padding: 0; margin-top: 2.2rem; border-top: 1px solid var(--ink); }
+  li { border-bottom: 1px solid var(--line); }
+  .note-row {
+    display: grid;
+    grid-template-columns: 9.5rem minmax(0, 1fr) 1.5rem;
+    gap: 0.5rem 1.8rem;
+    align-items: baseline;
+    padding: 1.35rem 0.65rem;
+    margin-inline: -0.65rem;
+    text-decoration: none;
+    border-radius: 2px;
+    transition: background-color 140ms var(--ease);
+  }
+  .note-row:hover { background: var(--paper-2); color: inherit; }
+  .note-meta { display: grid; gap: 0.25rem; font: 0.75rem/1.35 var(--mono); color: var(--soft); }
+  .note-num { color: var(--proof); font-weight: 600; }
+  .note-body h2 { font-size: 1.28rem; color: var(--ink); transition: color 140ms var(--ease); }
+  .note-row:hover .note-body h2 { color: var(--proof); }
+  .note-body p { margin-top: 0.35rem; color: var(--soft); font-size: 0.96rem; }
+  .note-go { text-align: right; color: var(--soft); transition: transform 140ms var(--ease), color 140ms var(--ease); }
+  .note-row:hover .note-go { color: var(--proof); transform: translateX(3px); }
+  @media (width < 44rem) {
+    .note-row { grid-template-columns: minmax(0, 1fr) 1.2rem; gap: 0.35rem 0.8rem; }
+    .note-meta { grid-column: 1 / -1; display: flex; gap: 0.7rem; }
+  }
 </style>

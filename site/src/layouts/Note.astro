@@ -7,23 +7,35 @@ const day = new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 
 <Page title={title} description={description}>
   <article class="wrap note">
     <header>
-      <p class="soft small"><a href="/notes">Notes</a> · <time datetime={date}>{day}</time></p>
+      <p class="kicker"><a href="/notes">Notes</a> <span aria-hidden="true">·</span> <time datetime={date}>{day}</time></p>
       <h1>{title}</h1>
       <p class="lead soft">{description}</p>
     </header>
     <div class="prose"><slot /></div>
-    <p class="talk">
-      We would like to hear where you disagree: <a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a>.
-    </p>
+    <footer class="talk">
+      <p>We would like to hear where you disagree: <a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a>.</p>
+      <p class="small"><a href="/notes">← All notes</a></p>
+    </footer>
   </article>
 </Page>
 
 <style>
-  .note { max-width: 41rem; padding-top: clamp(2rem, 5vw, 3.6rem); }
-  header { margin-bottom: 2.2rem; }
+  .note { max-width: 43rem; padding-top: clamp(2rem, 5vw, 3.8rem); }
+  header { margin-bottom: 2.4rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--line); }
   header > * + * { margin-top: 0.8rem; }
-  .talk { margin-top: 3rem; border-top: 1px solid var(--line); padding-top: 1rem; }
-  .prose :global(h2) { margin-top: 2.4rem; }
-  .prose :global(td) { line-height: 1.4; }
+  header .kicker a { text-decoration: none; color: var(--proof); }
+  header .kicker a:hover { text-decoration: underline; }
+  .talk {
+    margin-top: 3.5rem;
+    border-top: 1px solid var(--ink);
+    padding-top: 1.2rem;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem 1.5rem;
+  }
+  .prose :global(h2) { margin-top: 2.5rem; }
+  .prose :global(td) { line-height: 1.42; }
   .prose :global(table) { font-size: 0.94rem; }
 </style>
