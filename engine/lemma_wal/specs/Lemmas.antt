@@ -3,3 +3,4 @@ pub mod Checksum
 pub mod Code
 pub mod Framing
 pub mod Recovering
+pub mod Blocks

@@ -17,8 +17,8 @@
   {
     "name": "last-table-entry-left-zero",
     "file": "src/lib.rt",
-    "old": "'fill: while i < 256 {",
-    "new": "'fill: while i < 255 {",
+    "old": "'fill: while i < 256 {\n        entries[i] = eight_steps(",
+    "new": "'fill: while i < 255 {\n        entries[i] = eight_steps(",
     "breaks": "table ensures"
   },
   {
@@ -132,5 +132,29 @@
     "old": "None => return (found, at),",
     "new": "None => return (Vec::new(), 0),",
     "breaks": "recover ensures"
+  },
+  {
+    "name": "the eight bytes are read backwards",
+    "function": "block",
+    "file": "src/lib.rt",
+    "old": "u64::from_le_bytes(bytes)",
+    "new": "u64::from_be_bytes(bytes)",
+    "breaks": "block: the first byte takes the last table"
+  },
+  {
+    "name": "a division that is wrong for rare blocks only",
+    "function": "block",
+    "file": "src/lib.rt",
+    "old": "(word / 72057594037927936)",
+    "new": "(word / 72057594037927937)",
+    "breaks": "block: every test passes with it"
+  },
+  {
+    "name": "the bytes after the last block are left out",
+    "function": "update",
+    "file": "src/lib.rt",
+    "old": "    for &byte in rest {\n",
+    "new": "    for &byte in &rest[..0] {\n",
+    "breaks": "update: what the blocks leave"
   }
 ]

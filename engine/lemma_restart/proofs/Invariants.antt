@@ -2,12 +2,18 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌<◌
+from RattleGenerated.Prelude use ⊤
 from Rattle.lemma_core.specs.Engine use scan
 from Rattle.lemma_core.specs.Sound use Reach
-from Rattle.lemma_restart.crate.given use read_all-given, run-given, same_lists-given, same_rows-given, same_tables-given
+from Rattle.lemma_restart.crate.given use
+    read_all-given, run-given, same_lists-given, same_rows-given, same_tables-given, use_lent-given
 from Rattle.lemma_restart.specs use AreReads, IsOurs, SameAnswers
 from native.List use length, take
 from std.Path use ◌≡◌
+
+-- Nothing depends on what this loop has written.
+abbrev pub use_lent {𝓁} : use_lent-given {𝓁, _}
+use_lent = record { loop-pair = λ _. ⊤ }
 
 abbrev pub same_rows {𝓁} : same_rows-given {𝓁, _}
 same_rows = record {

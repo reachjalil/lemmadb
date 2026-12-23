@@ -282,3 +282,23 @@ fn timing() {
         );
     }
 }
+
+/// Keys are compared eight bytes at a time. Each length around that, with the difference at each place.
+#[test]
+fn keys_of_every_length_compare_as_slices_do() {
+    let answer = |a: &[u8], b: &[u8]| a.cmp(b) as i8 + 1;
+    for n in 0..=26usize {
+        let a: Vec<u8> = (0..n).map(|i| (i * 37 + 100) as u8).collect();
+        for m in 0..=26 {
+            let b: Vec<u8> = (0..m).map(|i| (i * 37 + 100) as u8).collect();
+            assert_eq!(lemma_index::compare_bytes(&a, &b) as i8, answer(&a, &b), "{n} and {m}");
+            for place in 0..m {
+                for change in [1, 127, 128, 255] {
+                    let mut b = b.clone();
+                    b[place] ^= change;
+                    assert_eq!(lemma_index::compare_bytes(&a, &b) as i8, answer(&a, &b), "{n} and {m}, {change} at {place}");
+                }
+            }
+        }
+    }
+}

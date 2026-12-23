@@ -1,0 +1,105 @@
+-- Eight bytes, read as one number with the first byte highest, compare as the bytes do.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.lemma_index.specs use cmp_bytes, cmp_nat, first
+from native.List use drop, take, take-append-drop
+from native.Nat use
+    div-add-mod, mul-add, mod-eq_of_lt, mod-lt, mul-add-mod_self_left, mul-le-mul_left, mul-suc, mul_assoc,
+    one-le-pow, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The compiler's own `big_endian`, which AnTT alone doesn't see here
+abbrev pub word_bytes : (count n : ℕ) → List ℕ
+word_bytes zero _ = []
+word_bytes (suc count) n = n / 2 ^ (8 * count) % 256 ∷ word_bytes count n
+
+first_assoc : (a b c : ℕ) → first a (first b c) ≡ first (first a b) c
+first_assoc zero b c = refl
+first_assoc (suc zero) b c = refl
+first_assoc (suc (suc a)) b c = refl
+
+three_ways : (a b : ℕ) → (a < b) ⊎ ((a ≡ b) ⊎ (b < a))
+three_ways a b = omega
+
+apart : (unit a b r s : ℕ) → r < unit → a < b → r + unit * a < s + unit * b
+apart unit a b r s small less = omega only (small, mul-le-mul_left unit less, mul-suc unit a)
+
+-- A higher digit decides before the lower ones.
+digits : (unit a b r s : ℕ) → r < unit → s < unit
+    → cmp_nat (r + unit * a) (s + unit * b) ≡ first (cmp_nat a b) (cmp_nat r s)
+digits unit a b r s small_r small_s = elim (three_ways a b) [
+  | inl less ↦
+      let left : cmp_nat (r + unit * a) (s + unit * b) ≡ 0 = grind only (apart unit a b r s small_r less) in
+      let right : cmp_nat a b ≡ 0 = grind only less in
+      left ∙ sym (ap (λ n. first n (cmp_nat r s)) right)
+  | inr (inl tie) ↦
+      let right : cmp_nat a b ≡ 1 = grind only tie in
+      ap (λ d. cmp_nat (r + unit * d) (s + unit * b)) tie
+      ∙ grind
+      ∙ sym (ap (λ n. first n (cmp_nat r s)) right)
+  | inr (inr more) ↦
+      let left : cmp_nat (r + unit * a) (s + unit * b) ≡ 2 = grind only (apart unit b a s r small_s more) in
+      let right : cmp_nat a b ≡ 2 = grind only more in
+      left ∙ sym (ap (λ n. first n (cmp_nat r s)) right)
+]
+
+at_most : (a : ℕ) → a < 256 → suc a ≤ 256
+at_most a small = omega only small
+
+-- The digit above `unit`, and what is below it
+mod_step : (n unit : ℕ) → 0 < unit → n % (unit * 256) ≡ n % unit + unit * (n / unit % 256)
+mod_step n unit positive =
+    let high = n / unit in
+    let rest = n % unit + unit * (high % 256) in
+    let whole : n ≡ unit * 256 * (high / 256) + rest = omega only
+          (div-add-mod n unit, ap (λ h. unit * h) (div-add-mod high 256),
+            mul-add unit (256 * (high / 256)) (high % 256), mul_assoc unit 256 (high / 256)) in
+    let small : rest < unit * 256 = omega only
+          (mod-lt n positive, mul-suc unit (high % 256), mul-le-mul_left unit (at_most (high % 256) (mod-lt high omega))) in
+    ap (λ m. m % (unit * 256)) whole ∙ mul-add-mod_self_left (unit * 256) (high / 256) rest ∙ mod-eq_of_lt small
+
+unit_step : (count : ℕ) → 2 ^ (8 * suc count) ≡ 2 ^ (8 * count) * 256
+unit_step count = ap (λ n. 2 ^ n) {x = 8 * suc count} {y = 8 * count + 8} omega ∙ pow-add 2 (8 * count) 8
+
+as_number : (count p q : ℕ) (s t : List ℕ)
+    → cmp_bytes (word_bytes count p ++ s) (word_bytes count q ++ t)
+        ≡ first (cmp_nat (p % 2 ^ (8 * count)) (q % 2 ^ (8 * count))) (cmp_bytes s t)
+as_number zero p q s t = ap (λ n. first n (cmp_bytes s t)) {x = 1} {y = cmp_nat (p % 1) (q % 1)} grind
+as_number (suc count) p q s t =
+    let unit = 2 ^ (8 * count) in
+    let positive : 0 < unit = one-le-pow (8 * count) 2 omega in
+    let split : (n : ℕ) → n % 2 ^ (8 * suc count) ≡ n % unit + unit * (n / unit % 256) =
+          λ n. ap (λ u. n % u) (unit_step count) ∙ mod_step n unit positive in
+    ap (first (cmp_nat (p / unit % 256) (q / unit % 256))) (as_number count p q s t)
+    ∙ first_assoc (cmp_nat (p / unit % 256) (q / unit % 256)) (cmp_nat (p % unit) (q % unit)) (cmp_bytes s t)
+    ∙ ap (λ n. first n (cmp_bytes s t))
+        (sym (digits unit (p / unit % 256) (q / unit % 256) (p % unit) (q % unit) (mod-lt p positive) (mod-lt q positive))
+          ∙ sym (ap₂ cmp_nat (split p) (split q)))
+
+pub words_turn : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → word_bytes 8 p ≡ take 8 l → word_bytes 8 q ≡ take 8 r
+    → cmp_bytes l r ≡ first (cmp_nat p q) (cmp_bytes (drop 8 l) (drop 8 r))
+words_turn l r p q small_p small_q is_p is_q =
+    ap₂ cmp_bytes (sym (take-append-drop 8 l) ∙ ap (λ f. f ++ drop 8 l) (sym is_p))
+      (sym (take-append-drop 8 r) ∙ ap (λ f. f ++ drop 8 r) (sym is_q))
+    ∙ as_number 8 p q (drop 8 l) (drop 8 r)
+    ∙ ap (λ n. first n (cmp_bytes (drop 8 l) (drop 8 r)))
+        (ap₂ cmp_nat {x = p % 2 ^ 64} {y = p} (mod-eq_of_lt small_p) (mod-eq_of_lt small_q))
+
+pub words_less : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → word_bytes 8 p ≡ take 8 l → word_bytes 8 q ≡ take 8 r
+    → p < q → cmp_bytes l r ≡ 0
+words_less l r p q a b c d less =
+    let is : cmp_nat p q ≡ 0 = grind only less in
+    words_turn l r p q a b c d ∙ ap (λ n. first n (cmp_bytes (drop 8 l) (drop 8 r))) is
+
+pub words_more : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → word_bytes 8 p ≡ take 8 l → word_bytes 8 q ≡ take 8 r
+    → q < p → cmp_bytes l r ≡ 2
+words_more l r p q a b c d more =
+    let is : cmp_nat p q ≡ 2 = grind only more in
+    words_turn l r p q a b c d ∙ ap (λ n. first n (cmp_bytes (drop 8 l) (drop 8 r))) is
+
+pub words_next : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → word_bytes 8 p ≡ take 8 l → word_bytes 8 q ≡ take 8 r
+    → ¬ (p < q) → ¬ (q < p) → cmp_bytes (drop 8 l) (drop 8 r) ≡ cmp_bytes l r
+words_next l r p q a b c d not_less not_more =
+    let is : cmp_nat p q ≡ 1 = grind only (not_less, not_more) in
+    sym (words_turn l r p q a b c d ∙ ap (λ n. first n (cmp_bytes (drop 8 l) (drop 8 r))) is)

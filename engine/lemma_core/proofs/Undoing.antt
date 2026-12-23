@@ -6,20 +6,52 @@ from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
 from Rattle.lemma_core.specs use
-    active_at, find, ids, kept_locks, last_made, free_since, ops_at, reached, reopened, taken_back, unindex_row,
-    with_active, with_rows, with_versions, with_waits
+    All_fit, Known, active_at, find, first_keys, ids, kept_locks, last_made, free_since, ops_at, reached, reopened, taken_back,
+    unindex_row, with_active, with_rows, with_versions, with_waits
+from Rattle.lemma_core.specs.Lemmas.KnowingRows use fits_here, fits_learned, fits_left, fits_none, fits_table
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_taken
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_set
 from Rattle.lemma_core.specs.Lemmas.Loops.RowLocks use kept_few
 from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use
     back_kept, back_popped, last_empty, last_other, resumed_from, taking_start, undo_is
-from Rattle.lemma_core.types use Active, Db, Done, Table, heap-Record as Record, heap-Version as Version
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.types use Active, Db, Done, Gone, Keys, Put, Table, heap-Record as Record, heap-Version as Version
 from native.List use drop, get_elem?, length, set, set-set, take
 from std.Bool use false, true
-from std.List use ◌++◌
+from std.List use List, [], ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub take_back-unindex_row-requires-clause-known {𝓁} : needs.take_back-unindex_row-requires-clause-known-goal {𝓁}
+take_back-unindex_row-requires-clause-known known =
+    let args = known.args in
+    let table = args.table.old in
+    let at = known.in-Some.field-0 in
+    let it = known.element-value.value in
+    let left = known.borrow-remove.new in
+    let first : Record = with_versions it left in
+    let place : some at ≡ find args.id (ids table.records) =
+          grind only (known.in-Some.is, known.find-at.ensures.value, known.deref.ensures.value) in
+    let there : get_elem? table.records at ≡ some it =
+          grind only (known.element-value.is, known.deref-2.ensures.value) in
+    let last : length it.versions - 1 ≡ known.len-count.result - 1 =
+          ap (λ n. n - 1) (sym known.len-count.ensures.value) in
+    let fourth : known.element-value-4.value ≡ it =
+          grind only (known.element-value-4.is, known.deref_mut.ensures.before, there) in
+    let cut : left ≡ take (length it.versions - 1) it.versions ++ drop (length it.versions - 1 + 1) it.versions =
+          known.remove-version.ensures.rest
+          ∙ (λ j. take (sym last j) (fourth j).versions ++ drop (sym last j + 1) (fourth j).versions) in
+    let mid : known.borrow-deref_mut.new ≡ set table.records at first =
+          grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value, fourth) in
+    let fifth : known.element-value-5.value ≡ first =
+          grind only (known.element-value-5.is, known.deref-then-xmin-xid-2.ensures.value, mid,
+            at_set table.records at first (at_fits table.records at there)) in
+    let its : known.deref-then-xmin-xid-3.result.now ≡ left =
+          known.deref-then-xmin-xid-3.ensures.value ∙ ap (λ (it : Record). it.versions) fifth in
+    subst (λ left. Known args.first.now left table.indexes) (sym its)
+      (fits_left args.first.now table args.id at it left known.requires.fits place there
+        (omega only (known.if-count-gt0.is, known.len-count.ensures.value)) cut)
 
 pub take_back-returns {𝓁} : needs.take_back-returns-goal {𝓁}
 take_back-returns known =
@@ -195,6 +227,96 @@ take_back-invariant_of-table known =
         ] in
     keeping after (keeps_taken table after (kept known.ranges.table-invariant) xid id args.added is)
 
+pub known_at-returns-then-id-id-clause-fits {𝓁} : needs.known_at-returns-then-id-id-clause-fits-goal {𝓁}
+known_at-returns-then-id-id-clause-fits known =
+    let args = known.args in
+    let old = args.known.old in
+    let tables = args.tables.now in
+    let k = known.i.result in
+    let table = known.element-tables.value in
+    let at = known.in-Some.field-0 in
+    let it = known.element-value.value in
+    elim known.if-len-eq0.branch [
+      | inl way ↦
+          let had = way.element-value-7.value in
+          let one : Keys = record had { first = way.first_keys-first.result } in
+          let same : known.element-value-3.value ≡ had =
+                grind only (known.element-value-3.is, known.deref-then-i-len.ensures.value, way.element-value-7.is,
+                  way.deref_mut.ensures.before) in
+          let same_too : known.element-value-4.value ≡ had =
+                grind only (known.element-value-4.is, known.deref-then-table-table.ensures.value, way.element-value-7.is,
+                  way.deref_mut.ensures.before) in
+          let its : get_elem? tables one.table ≡ some table =
+                ap (get_elem? tables) (sym (ap (λ (k : Keys). k.table) same) ∙ known.if-table-table.is) ∙ known.element-tables.is in
+          let which : one.id ≡ known.match-op.value-field-1 = sym (ap (λ (k : Keys). k.id) same_too) ∙ known.if-id-id.is in
+          let place : some at ≡ find one.id (ids table.records) =
+                grind only (known.in-Some.is, known.find-at.ensures.value, known.deref.ensures.value, which) in
+          let there : get_elem? table.records at ≡ some it =
+                grind only (known.element-value.is, known.deref-2.ensures.value) in
+          let sixth : way.element-value-6.value ≡ it =
+                grind only (way.element-value-6.is, way.deref-then-len-eq0-2.ensures.value, there) in
+          let versions : way.deref-then-len-eq0-3.result.now ≡ it.versions =
+                way.deref-then-len-eq0-3.ensures.value ∙ ap (λ (it : Record). it.versions) sixth in
+          let keys : one.first ≡ first_keys it.versions table.indexes =
+                way.first_keys-first.ensures.value
+                ∙ (λ j. first_keys (versions j) (way.deref-then-len-eq0.ensures.value j)) in
+          let now : args.known.new ≡ set old k one =
+                grind only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value) in
+          subst (λ known. All_fit known tables) (sym now)
+            (fits_learned old tables k at one table it known.requires.fits its place there keys)
+      | inr way ↦ subst (λ known. All_fit known tables) (sym way.end-known) known.requires.fits
+    ]
+
+pub known_at-returns-then-id-id-clause-here {𝓁} : needs.known_at-returns-then-id-id-clause-here-goal {𝓁}
+known_at-returns-then-id-id-clause-here known =
+    let args = known.args in
+    let op = args.op.now in
+    let old = args.known.old in
+    let k = known.i.result in
+    let t = known.match-op.value-field-0 in
+    let id = known.match-op.value-field-1 in
+    let which : (row : List Value) × ((op ≡ Put t id row) ⊎ (op ≡ Gone t id)) = elim known.match-op.branch [
+          | inl way ↦ (way.in-Put.field-2, inl (way.in-Put.is
+              ∙ λ j. Put (sym way.value-field-0-is j) (sym way.value-field-1-is j) way.in-Put.field-2))
+          | inr way ↦ ([], inr (way.in-Gone.is ∙ λ j. Gone (sym way.value-field-0-is j) (sym way.value-field-1-is j)))
+        ] in
+    let fits = known_at-returns-then-id-id-clause-fits known in
+    let had = known.element-value-3.value in
+    let its : had.table ≡ t = known.if-table-table.is in
+    let same : known.element-value-4.value ≡ had =
+          grind only (known.element-value-4.is, known.element-value-3.is, known.deref-then-i-len.ensures.value,
+            known.deref-then-table-table.ensures.value) in
+    let whose : had.id ≡ id = sym (ap (λ (k : Keys). k.id) same) ∙ known.if-id-id.is in
+    let there : get_elem? old k ≡ some had =
+          grind only (known.element-value-3.is, known.deref-then-i-len.ensures.value) in
+    elim known.if-len-eq0.branch [
+      | inl way ↦
+          let one : Keys = record had { first = way.first_keys-first.result } in
+          let seventh : way.element-value-7.value ≡ had =
+                grind only (way.element-value-7.is, way.deref_mut.ensures.before, there) in
+          let now : args.known.new ≡ set old k one =
+                grind only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value, seventh) in
+          fits_here args.known.new args.tables.now op k one t id which.0 fits
+            (rw now (at_set old k one (at_fits old k there))) its whose which.1
+      | inr way ↦
+          fits_here args.known.new args.tables.now op k had t id which.0 fits (rw way.end-known there) its whose which.1
+    ]
+
+pub impl-Db-undo_op-take_back-requires-clause-fits {𝓁} : needs.impl-Db-undo_op-take_back-requires-clause-fits-goal {𝓁}
+impl-Db-undo_op-take_back-requires-clause-fits known =
+    let args = known.args in
+    fits_table args.first.now args.self.old.tables args.op.now known.in-Put.field-0 known.in-Put.field-1
+      known.in-Put.field-2 known.element-value.value known.requires.fits (inl known.in-Put.is)
+      (grind only (known.element-value.is, known.deref_mut.ensures.before))
+
+pub impl-Db-undo_op-take_back-then-table-len-requires-clause-fits {𝓁}
+    : needs.impl-Db-undo_op-take_back-then-table-len-requires-clause-fits-goal {𝓁}
+impl-Db-undo_op-take_back-then-table-len-requires-clause-fits known =
+    let args = known.args in
+    fits_table args.first.now args.self.old.tables args.op.now known.in-Gone.field-0 known.in-Gone.field-1
+      [] known.element-value.value known.requires.fits (inr known.in-Gone.is)
+      (grind only (known.element-value.is, known.deref_mut-then-table-len.ensures.before))
+
 -- Of the locks that stay, there are at most as many as the mark counts.
 pub impl-Db-undo_to-overflow_sub-first {𝓁} : needs.impl-Db-undo_to-overflow_sub-first-goal {𝓁}
 impl-Db-undo_to-overflow_sub-first known =
@@ -236,12 +358,13 @@ impl-Db-undo_to-newest-init known =
     let place : some at ≡ active_at args.xid db.active =
           sym known.in-Some.is ∙ known.active_at-at.ensures.value
           ∙ ap (active_at args.xid) known.deref.ensures.value in
-    taking_start db at args.xid place found args.mark known.first.result
+    (taking_start db at args.xid place found args.mark known.first.result
       (record db { active = known.borrow-deref_mut.new; row_locks = known.borrow-free_since.new })
       known.borrow-free_since-2.new known.borrow-free_since.new kept
       (known.free_since.ensures.unnamed-2
         ∙ ap (λ (it : Active). free_since args.xid args.mark it.locked db.row_locks) held)
-      (ap (λ active. record db { active = active; row_locks = known.borrow-free_since.new }) freed)
+      (ap (λ active. record db { active = active; row_locks = known.borrow-free_since.new }) freed),
+     subst (λ keys. All_fit keys db.tables) (sym known.new-known.ensures.value) (fits_none db.tables))
 
 -- The last change goes, so there is one less.
 pub impl-Db-undo_to-newest-smaller {𝓁} : needs.impl-Db-undo_to-newest-smaller-goal {𝓁}
@@ -254,10 +377,14 @@ impl-Db-undo_to-newest-smaller known =
     let same : known.element-value-7.value ≡ it =
           grind only (known.element-value-7.is, known.deref_mut-2.ensures.before, runs) in
     let less : Active = record it { ops = known.borrow-remove.new } in
-    let active : known.borrow-undo_op.new.active ≡ set now.active at less =
-          ap (λ (db : Db). db.active) known.undo_op.ensures.value
-          ∙ grind only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value-2, same) in
-    let left : ops_at at known.borrow-undo_op.new.active ≡ known.borrow-remove.new =
+    let mid = known.if-i-len.self in
+    let shorter : known.borrow-deref_mut-2.new ≡ set now.active at less =
+          grind only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value-2, same) in
+    let active : mid.active ≡ set now.active at less = elim known.if-i-len.branch [
+          | inl way ↦ ap (λ (db : Db). db.active) (way.self-is ∙ way.undo_op.ensures.value) ∙ shorter
+          | inr way ↦ ap (λ (db : Db). db.active) (way.self-is ∙ way.undo_op-else-i-len.ensures.value) ∙ shorter
+        ] in
+    let left : ops_at at mid.active ≡ known.borrow-remove.new =
           ap (ops_at at) active ∙ rw (at_set now.active at less (at_fits now.active at runs)) refl in
     let before : ops_at at now.active ≡ it.ops = rw runs refl in
     let one : length it.ops ≡ length known.borrow-remove.new + 1 =
@@ -310,4 +437,4 @@ impl-Db-undo_to-returns known =
           grind only (known.deref_mut-4.ensures.before, known.deref_mut-4.ensures.after, known.end-value-3, mid, next) in
     (λ j. ((known.end-self ∙ ap (λ active. with_waits known.borrow-forget_both.new (with_active active now)) done) j, Done))
     ∙ undo_is args.xid args.mark db place found known.if-failed.is now first known.borrow-forget_both.new
-        known.first.result marked fits left known.newest.invariant here over known.forget_both.ensures.value
+        known.first.result marked fits left known.newest.invariant.0 here over known.forget_both.ensures.value

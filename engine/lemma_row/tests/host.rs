@@ -1,5 +1,5 @@
 //! Compares rows with plain references that share no code with them.
-use lemma_row::{Value, compare, compare_rows, copy_row, copy_value, decode_row, encode_row};
+use lemma_row::{Value, compare, compare_rows, copy_row, copy_value, decode_row, encode_row, push_row};
 use std::cmp::Ordering;
 
 /// Our own copy of a value, so that the tests rest on no function of `lemma_row`.
@@ -188,6 +188,9 @@ fn check_row(row: &[V]) -> Vec<u8> {
     let given = give(row);
     let bytes = encode_row(&given).expect("it fits");
     assert_eq!(Some(&bytes), reference_encode(row).as_ref(), "encode {row:?}");
+    let mut out = vec![7, 8];
+    assert!(push_row(&mut out, &given), "push {row:?}");
+    assert_eq!((&out[..2], &out[2..]), (&[7, 8][..], &bytes[..]), "push {row:?}");
     assert_eq!(decode_row(&bytes).map(|r| take(&r)).as_deref(), Some(row), "round trip");
     assert_eq!(take(&copy_row(&given)), row, "copy");
     assert_eq!(take(&given), row, "the row that was read has changed");
@@ -412,4 +415,9 @@ fn the_column_count_stops_at_sixteen_bits() {
     assert!(encode_row(&nulls(65_535)).is_some());
     assert!(encode_row(&nulls(65_536)).is_none());
     assert!(encode_row(&nulls(65_537)).is_none());
+    let mut out = vec![7];
+    assert!(push_row(&mut out, &nulls(65_535)) && out.len() == 1 + 3 + 8_192);
+    out.truncate(1);
+    assert!(!push_row(&mut out, &nulls(65_536)) && !push_row(&mut out, &nulls(65_537)));
+    assert_eq!(out, [7], "a row that doesn't fit leaves something");
 }

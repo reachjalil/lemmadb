@@ -1,11 +1,11 @@
 // Calls the smaller crates on random inputs, for engine/tools/agree.py --parts.
 //
 // Each line is the contract's left side with $1, $2 .. for the inputs, then the inputs, then the answer.
-use lemma_exec::{Pred, count_sum, eval, filter, join_eq, min_max, sort_by, top_k};
+use lemma_exec::{Pred, count_sum, count_sum_lent, eval, filter, join_eq, min_max, min_max_lent, sort_by, top_k, top_lent};
 use lemma_index::Index;
 use lemma_lock::{Held, conflicts, deadlock, release_all, try_lock};
 use lemma_mvcc::{Snapshot, horizon, removable, visible};
-use lemma_row::{Value, copy_row, compare, compare_rows, decode_row, encode_row};
+use lemma_row::{Value, copy_row, compare, compare_rows, decode_row, encode_row, push_row};
 
 struct Random(u64);
 
@@ -79,6 +79,11 @@ impl Random {
 
 fn copy(rows: &[Vec<Value>]) -> Vec<Vec<Value>> {
     rows.iter().map(|row| copy_row(row)).collect()
+}
+
+/// The same rows, each with some id
+fn lent(rows: &[Vec<Value>]) -> Vec<(u64, &Vec<Value>)> {
+    rows.iter().enumerate().map(|(i, row)| (i as u64, row)).collect()
 }
 
 fn locks(r: &mut Random) {
@@ -177,6 +182,9 @@ fn main() {
                 let n = r.below(12);
                 let row = r.row(n);
                 println!("encode_row $1\t{row:?}\t{:?}", encode_row(&row));
+                let mut out = vec![7; r.below(3) as usize];
+                let (before, fits) = (format!("{out:?}"), push_row(&mut out, &row));
+                println!("push_row $1 $2\t{before}\t{row:?}\t{:?}", (fits, out));
             }
             3 | 4 => {
                 let n = r.below(10);
@@ -206,6 +214,7 @@ fn main() {
             9 => {
                 let (rows, k) = (r.rows(24), r.below(12) as usize);
                 println!("take $4 (sort (ahead $1 $2) $3)\t{column}\t{desc}\t{rows:?}\t{k}\t{:?}", top_k(copy(&rows), column, desc, k));
+                println!("top_lent $1 $2 $3 $4\t{column}\t{desc}\t{rows:?}\t{k}\t{:?}", top_lent(&lent(&rows), column, desc, k));
             }
             10 => {
                 let (left, right) = (r.rows(8), r.rows(20));
@@ -215,10 +224,13 @@ fn main() {
                 let rows = r.rows(12);
                 let (count, sum, overflow) = count_sum(&rows, column);
                 println!("count_sum $1 $2\t{column}\t{rows:?}\t{:?}", (count, sum.map(Signed), overflow));
+                let (count, sum, overflow) = count_sum_lent(&lent(&rows), column);
+                println!("count_sum_lent $1 $2\t{column}\t{rows:?}\t{:?}", (count, sum.map(Signed), overflow));
             }
             12 => {
                 let rows = r.rows(12);
                 println!("min_max $1 $2\t{column}\t{rows:?}\t{:?}", min_max(&rows, column));
+                println!("min_max_lent $1 $2\t{column}\t{rows:?}\t{:?}", min_max_lent(&lent(&rows), column));
             }
             13 => {
                 let mut log = Vec::new();

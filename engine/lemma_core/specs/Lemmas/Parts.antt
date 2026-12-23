@@ -5,16 +5,17 @@ from Rattle.lemma_exec.types use Pred
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Rows, keep, seen_row, seen_rows, snapshot_of, with_id
+from Rattle.lemma_core.specs.Engine use Rows, keep, reader, scan, seen_row, seen_rows, snapshot_of, table_at, with_id
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids, position
-from Rattle.lemma_core.specs.Plan use first_id, meets, records_from, records_in, rows_in, rows_part
+from Rattle.lemma_core.specs.Plan use
+    fewest, first_id, is_some, meets, part, part_at, records_from, records_in, rows_all, rows_in, rows_part, worth
 from Rattle.lemma_core.types use Db, heap-Record as Record
-from native.Bool use leb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use drop, drop-drop, drop-nil, length, take
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- How many versions these records have together
 abbrev pub versions_in : List Record → ℕ
@@ -116,6 +117,44 @@ mod _ (at : ℕ) (pred : Pred) (most : ℕ) (db : Db) (records : List Record) (f
       nothing : (l : List Record) → first_id l ≡ none → l ≡ []
       nothing [] _ = refl
       nothing (_ ∷ _) is = absurd cc
+
+-- ---- A part is a stretch of what one read of the whole table gives
+
+pub record Stretch (found all : Rows) : Type 0 where
+  pub before : Rows
+  pub after : Rows
+  pub joined : before ++ (found ++ after) ≡ all
+
+-- The rows of a part stand together in what one read of the whole table gives at that moment.
+pub part_within : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) (found : Rows) (next : Option ℕ)
+    → part xid table pred from most db ≡ some (found, next)
+    → (rows : Rows) × (scan xid table db ≡ some rows) × Stretch found (keep (meets pred) rows)
+part_within xid table pred from most db found next = go (reader xid table db) refl
+  where
+    records : List Record
+    records = (table_at table db).records
+    here : ℕ → Rows × Option ℕ → Type 0
+    here at it = Stretch it.0 (kept db.status (snapshot_of at db) (meets pred) records)
+    one : (at : ℕ) → here at (rows_part at pred most db (records_from from records))
+    one at =
+        let snap = snapshot_of at db in
+        let start : ℕ = position from (ids records) in
+        let count : ℕ = records_in most (records_from from records) in
+        record {
+          before = kept db.status snap (meets pred) (take start records);
+          after = kept db.status snap (meets pred) (drop count (drop start records));
+          joined = ap (λ l. kept db.status snap (meets pred) (take start records) ++ l) (kept_split db.status snap (meets pred) count (drop start records))
+            ∙ kept_split db.status snap (meets pred) start records;
+        }
+    go : (at : Option ℕ) → reader xid table db ≡ at → elim at [ | none ↦ none | some at ↦ some (part_at at table pred from most db) ] ≡ some (found, next)
+        → (rows : Rows) × (scan xid table db ≡ some rows) × Stretch found (keep (meets pred) rows)
+    go none _ never = absurd (cc only never)
+    go (some at) reads is =
+        let all : here at (rows_all at table pred db, none) = record { before = []; after = []; joined = append-nil (rows_all at table pred db) } in
+        let same : part_at at table pred from most db ≡ (found, next) = cc only is in
+        (seen_rows db.status (snapshot_of at db) records, rw reads refl,
+          subst (here at) same (by_bool (eqb from 0 && is_some (fewest pred (worth (length records)) (table_at table db).indexes).0)
+            (λ yes. rw yes all) λ no. rw no (one at)))
 
 -- ---- How much a part looks at
 

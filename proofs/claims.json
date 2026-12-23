@@ -435,14 +435,25 @@
       "crates": ["lemma_core"]
     },
     {
+      "id": "code-lent",
+      "area": "queries",
+      "label": "proved-code",
+      "says": "Rows that the engine lends are the rows that it would have copied, and counting, adding up or sorting them gives the same.",
+      "means": "For a whole table or a part of one, with any condition, from any state of the engine. The contracts of both kinds of call name the same definitions. As long as a program has such rows, it can't change the database, which its compiler sees to. The SQL around the engine still copies the rows that it reads.",
+      "theorems": [],
+      "tests": ["rattle-faults", "agree", "agree-parts"],
+      "crates": ["lemma_core", "lemma_exec"]
+    },
+    {
       "id": "plan",
       "area": "queries",
       "label": "proved-design",
       "says": "The answer to a query is the same whether it finds a key or a range in an index, stops early or reads the whole table.",
-      "means": "For the engine's own query, which is one table, one condition, one column to order by and a limit, in any state that calls can reach and for values that the code's types can hold; joins and groups are put together outside the engine.",
+      "means": "For the engine's own query, which is one table, one condition, one column to order by and a limit, in any state that calls can reach and for values that the code's types can hold; joins and groups are put together outside the engine. A program can also ask for an answer only if the engine can stop early for it, and then it is the same one.",
       "theorems": [
         {"name": "query_is", "file": "engine/lemma_core/specs/Lemmas/Ordering.antt"},
-        {"name": "query_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"}
+        {"name": "query_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"},
+        {"name": "early_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"}
       ],
       "tests": ["host", "faults", "agree", "postgres"]
     },
@@ -475,12 +486,13 @@
       "area": "queries",
       "label": "proved-design",
       "says": "A table that is read in parts gives the same rows as one read at the start, whatever others do between the parts.",
-      "means": "For all rows that meet a condition, and for parts of any size, if the transaction keeps one snapshot, as REPEATABLE READ does, and changes nothing in between. With a new snapshot for each part it isn't so, as an example shows. This is about the engine, in any state that calls can reach. The program reads a table at once so far.",
+      "means": "For all rows that meet a condition, and for parts of any size, if the transaction keeps one snapshot, as REPEATABLE READ does, and changes nothing in between. With a new snapshot for each part it isn't so, as an example shows. Then each part by itself still has rows as one read of the whole table would give them at that moment. This is about the engine, in any state that calls can reach. The program reads a table at once so far.",
       "theorems": [
         {"name": "as_at_once", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
         {"name": "there_are_parts", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
         {"name": "one_read", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
-        {"name": "has_one", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"}
+        {"name": "has_one", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
+        {"name": "part_within", "file": "engine/lemma_core/specs/Lemmas/Parts.antt"}
       ],
       "tests": ["host", "faults", "agree"]
     },
@@ -564,6 +576,22 @@
         {"name": "delete_refused", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
       ],
       "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "no-lost-update",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "An UPDATE or DELETE succeeds only if its transaction reads the newest version of the row, so it never overwrites a change that it hasn't seen.",
+      "means": "In any state that calls can reach. The newest version is the last one that is committed or the transaction's own. With REPEATABLE READ the transaction reads the one of its snapshot, and gets the error 40001 if somebody else has committed another one since. With READ COMMITTED it reads what is there when the UPDATE comes. So what a client has worked out from an earlier SELECT can be out of date then, as in PostgreSQL. If the answer is that there is no such row, the transaction reads none.",
+      "theorems": [
+        {"name": "update_found", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "delete_found", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "replaces", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "update_gone", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "delete_gone", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "unseen_get", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"}
+      ],
+      "tests": ["host", "faults", "agree", "postgres"]
     },
     {
       "id": "savepoint-alone",
@@ -721,12 +749,13 @@
       "area": "recovery",
       "label": "proved-design",
       "says": "Rows that were read stay true after a power cut, once the disk has the last commit that changed their table.",
-      "means": "Later commits to other tables can still be on their way. With READ COMMITTED the rows are those of that commit, with the transaction's own changes. REPEATABLE READ needs only the last such commit before its BEGIN, whatever others have committed since. A query of several tables needs what each of them needs.",
+      "means": "Later commits to other tables can still be on their way. With READ COMMITTED the rows are those of that commit, with the transaction's own changes. REPEATABLE READ needs only the last such commit before its BEGIN, whatever others have committed since. A query of several tables needs what each of them needs. What a REPEATABLE READ transaction that only reads has told of several tables also fits together: a start gives its whole snapshot or a later state, or else each of these tables as it saw them.",
       "theorems": [
         {"name": "read_is_safe", "file": "engine/lemma_core/specs/Lemmas/Telling.antt"},
         {"name": "begun_read_is_safe", "file": "engine/lemma_core/specs/Lemmas/Telling.antt"},
         {"name": "own_read_is_safe", "file": "engine/lemma_core/specs/Lemmas/Telling.antt"},
         {"name": "held_read_is_safe", "file": "engine/lemma_core/specs/Lemmas/Telling.antt"},
+        {"name": "reader_fits", "file": "engine/lemma_core/specs/Lemmas/Outlasting.antt"},
         {"name": "rows_too_early", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"},
         {"name": "snapshot_needs_no_more", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"}
       ],

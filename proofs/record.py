@@ -145,7 +145,7 @@ def refused(_, tmp):
     said = json.loads((tmp / "rattle/faults.json").read_text())
     if missed := [name for name, it in said.items() if not it["verdict"].startswith("refused")]:
         raise Wrong(f"{len(missed)} planted bugs weren't refused: {', '.join(missed)}")
-    planted = sum(len(json.loads(path.read_text())) for path in ROOT.glob("engine/lemma_*/faults.json"))
+    planted = sum(it.get("only") != "tests" for path in ROOT.glob("engine/lemma_*/faults.json") for it in json.loads(path.read_text()))
     if len(said) != planted:
         raise Wrong(f"{len(said)} of {planted} bugs were planted")
     return {"planted": planted, **Counter(it["verdict"] for it in said.values())}

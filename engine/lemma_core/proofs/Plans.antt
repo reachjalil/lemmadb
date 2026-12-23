@@ -14,7 +14,7 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use sound_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use In_order, once_end, once_rising
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use
-    match_some, part_few, part_fits, try_end, try_ids, try_in, try_next, try_page, try_start
+    lent_few, match_lent, match_some, part_few, part_fits, try_end, try_ids, try_in, try_next, try_page, try_start
 from Rattle.lemma_core.types use Table
 from native.Bool use ltb
 from native.List use length
@@ -92,6 +92,50 @@ plan-part-returns-then-is_some known =
 
 pub plan-part-index-requires {𝓁} : needs.plan-part-index-requires-goal {𝓁}
 plan-part-index-requires known =
+    let within = part_fits known.args.most known.index-left.result.now in
+    (omega, omega only (within, known.records_in-count.ensures.value))
+
+-- The same for the rows that are lent
+
+pub plan-matching_lent-returns {𝓁} : needs.plan-matching_lent-returns-goal {𝓁}
+plan-matching_lent-returns known =
+    let args = known.args in
+    let db = args.db.now in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-_from.ensures.value)) in
+    let keeps = kept known.ranges-_from._from-invariant in
+    let good : Sound (table_at args.table db) = subst Sound (sym here) (sound_of keeps) in
+    let valued : Valued (table_at args.table db).records =
+          subst (λ (it : Table). Valued it.records) (sym here) keeps.valued in
+    match_lent args.xid args.table args.pred.now db known.check_pred.ensures.value good valued
+      (sym known.in_ok-at.is ∙ known.reader-at.ensures.value) known.lent_met-rows.ensures.value
+
+pub plan-part_lent-returns-then-is_some {𝓁} : needs.plan-part_lent-returns-then-is_some-goal {𝓁}
+plan-part_lent-returns-then-is_some known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let from = table_at args.table db in
+    let here : from ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-here.ensures.value)) in
+    let keeps = kept known.ranges-here.here-invariant in
+    let good : Sound from = subst Sound (sym here) (sound_of keeps) in
+    let valued : Valued from.records = subst (λ (it : Table). Valued it.records) (sym here) keeps.valued in
+    let most : known.worth.result ≡ worth (length from.records) =
+          known.worth.ensures.value
+          ∙ ap worth (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let indexes : known.deref.result.now ≡ from.indexes =
+          known.deref.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here) in
+    let found : known.fewest.result ≡ fewest pred (worth (length from.records)) from.indexes =
+          known.fewest.ensures.value ∙ (λ j. fewest pred (most j) (indexes j)) in
+    let few : true ≡ is_some (fewest pred (worth (length from.records)) from.indexes).0 =
+          sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap (λ found. is_some found.0) found in
+    lent_few args.xid args.table pred db (sym known.in_ok-at.is ∙ known.reader-at.ensures.value) args.most
+      known.check_pred.ensures.value good valued few known.lent_met.ensures.value
+    ∙ ap (λ first. part args.xid args.table pred first args.most db) (sym known.if-from-eq0.is)
+
+pub plan-part_lent-index-requires {𝓁} : needs.plan-part_lent-index-requires-goal {𝓁}
+plan-part_lent-index-requires known =
     let within = part_fits known.args.most known.index-left.result.now in
     (omega, omega only (within, known.records_in-count.ensures.value))
 

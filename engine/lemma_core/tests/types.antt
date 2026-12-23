@@ -58,6 +58,11 @@ pub record Keyed : Type 0 where
   pub unique : Bool
   pub tree : List (List ℕ × ℕ)
 
+pub record Keys : Type 0 where
+  pub table : ℕ
+  pub id : ℕ
+  pub first : List (List (List ℕ × ℕ))
+
 pub data Stage : Type 0 where
   Live : Stage
   Every : Stage

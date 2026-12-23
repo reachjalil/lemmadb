@@ -160,6 +160,20 @@ pub fn encode_row(row: &[Value]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Appends what `encode_row` gives, without a buffer of its own. It gives `false` if the row doesn't fit the format,
+/// and then it has appended nothing.
+pub fn push_row(out: &mut Vec<u8>, row: &[Value]) -> bool {
+    if row.len() >= TOO_WIDE || !values_fit(row) {
+        return false;
+    }
+    out.push(VERSION);
+    out.push((row.len() % 256) as u8);
+    out.push((row.len() / 256) as u8);
+    push_mask(out, row);
+    push_values(out, row);
+    true
+}
+
 fn values_fit(row: &[Value]) -> bool {
     for v in row {
         if let Value::Text(s) = v {

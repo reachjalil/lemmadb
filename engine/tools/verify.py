@@ -13,7 +13,8 @@ goes on after a failure, so one run says all that is wrong:
   proof     build the crates that had no open goal. Only this step proves anything. Then build the
             program that links them all, and run it on a few inputs
   faults    plant each fault of faults.json. The function that has it must get a new open goal,
-            or the written answer to one of its goals must fail
+            or the written answer to one of its goals must fail. One with "only": "tests" is left
+            out: it only makes the code slow, and no contract speaks of time
 
 OUT/summary.md says what happened. OUT/program.json is about that program, and OUT/lemma_restart is the program
 itself. --prepare-only stages the crates and plants every fault in a copy, without Rattle, to check this script and
@@ -80,7 +81,7 @@ def plant(folder, crate, fault):
 
 def faults_of(crate):
     path = ENGINE / crate / "faults.json"
-    return json.loads(path.read_text()) if path.exists() else []
+    return [it for it in json.loads(path.read_text()) if it.get("only") != "tests"] if path.exists() else []
 
 
 def open_goals(log):

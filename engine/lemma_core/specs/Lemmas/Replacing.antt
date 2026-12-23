@@ -7,8 +7,9 @@ from Rattle.lemma_lock.specs use blocker, deadlock, tried
 from Rattle.lemma_lock.types use Held as Lock
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Spot, WRITING, active_at, and_then, delete, delete_at_place, did, end_version, get, if_free, is_failed, is_held,
-    may_target, no_version, old_row, replace, snapshot_for, snapshot_of, table_at, taking, target, target_at,
+    Spot, WRITING, active_at, and_then, delete, delete_at_place, did, end_version, fresh_snapshot, get, if_free, in_the_way, is_failed,
+    is_held, is_key_share, key_stays, lock, lock_at_place, lock_if, lock_seen, lock_taken, locker_at,
+    may_target, no_version, old_row, replace, seen_id, snapshot_for, snapshot_of, table_at, take_row, taking, target, target_at,
     target_seen, update, update_at_place, update_mode, wait, waiting, with_locks, with_new_version, with_row_locks,
     with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version, state
@@ -21,14 +22,15 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, found_there, the
 from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at
 from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, taking_cases
 from Rattle.lemma_core.specs.Sound use Reach
-from Rattle.lemma_core.specs.Table use no_record, unique_allows
+from Rattle.lemma_core.specs.Table use no_record, unique_allows, versions_at
 from Rattle.lemma_core.types use
-    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone, Missing, NoTransaction, Outcome, Put,
-    TooLate, Update as RowUpdate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone, Missing, NoTransaction, Outcome, Put, RolledBack, Row,
+    TooLate, Update as RowUpdate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
+    rowlock-RowMode as RowMode
 from RattleGenerated.Prelude use Err, Ok
 from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length
-from std.Bool use false, true, ◌||◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌
 from std.Option use Option, none, some
@@ -48,15 +50,23 @@ pub record Aims (xid t id : ℕ) (verdict : Verdict) (db : Db) : Type 0 where
   pub sees_it : seen_version db.status (snapshot_of at db) (get_or (the db.tables t).records place no_record).versions ≡ some seen
   pub says : may_end db.status xid (get_or (get_or (the db.tables t).records place no_record).versions seen no_version).xmax ≡ verdict
 
+-- It doesn't see row `id`.
+pub record Unseen (xid t id : ℕ) (db : Db) : Type 0 where
+  pub at : ℕ
+  pub listed : active_at xid db.active ≡ some at
+  pub on : is_failed at db ≡ false
+  pub known : leb (length db.tables) t ≡ false
+  pub nothing : none ≡ seen_id db.status (snapshot_of at db) (the db.tables t).records id
+
 -- The answers that a write can give before it has found a row that it may change
-pub record Before_it (T : Outcome → Type 0) : Type 0 where
+pub record Before_it (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) : Type 0 where
   pub nobody : T NoTransaction
   pub bad : T BadInput
-  pub missing : T Missing
+  pub missing : Unseen xid t id db → T Missing
   pub waits : (holder : ℕ) → T (Blocked holder)
   pub dead : T Deadlock
 
-mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) (late : Aims xid t id TooLate db → T Conflict) where
+mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it xid t id db T) (late : Aims xid t id TooLate db → T Conflict) where
   -- The writer has the table's lock and doesn't wait for anyone.
   abbrev ready : List Lock → List (ℕ × ℕ) → Db
   ready locks waits = with_locks locks (with_waits waits db)
@@ -105,7 +115,7 @@ mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) 
       now = ready locks waits
 
       placed : (place : Option ℕ) → find id (ids records) ≡ place → T (and_then (target_at at xid records place now) goes).1
-      placed none _ = early.missing
+      placed none there = early.missing (record { at = at; listed = listed; on = on; known = known; nothing = rw there refl; })
       placed (some place) there = seen_one (seen_version db.status (snapshot_of at now) versions)
           (ap (λ snap. seen_version db.status snap versions) (sym (looks_alike at locks waits)))
         where
@@ -114,7 +124,7 @@ mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) 
 
           seen_one : (seen : Option ℕ) → seen_version db.status (snapshot_of at db) versions ≡ seen
               → T (and_then (target_seen at xid place versions seen now) goes).1
-          seen_one none _ = early.missing
+          seen_one none unseen = early.missing (record { at = at; listed = listed; on = on; known = known; nothing = rw (there, unseen) refl; })
           seen_one (some seen) sees_it = may (may_end db.status xid (get_or versions seen no_version).xmax) refl
             where
               aim : (verdict : Verdict) → may_end db.status xid (get_or versions seen no_version).xmax ≡ verdict → Aims xid t id verdict db
@@ -127,7 +137,7 @@ mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) 
               may (Wait holder) _ = waits_says at holder now
               may TooLate says = late (aim TooLate says)
 
-  pub update_says : (row : List Value) → T Duplicate
+  pub update_says : (row : List Value) → (unique_allows db.status xid (table_at t db) (some id) row ≡ TooLate → T Duplicate)
       → (Aims xid t id Free db → unique_allows db.status xid (table_at t db) (some id) row ≡ Free → T Done)
       → T (update xid t id row db).1
   update_says row twice done = writer_says (update_at_place xid t id row) λ at listed on known locks waits.
@@ -149,7 +159,7 @@ mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) 
           → T (if_free at xid Duplicate verdict (λ db. (did at t (with_new_version xid id row spot) (Put t id row) db, Done)) now).1
       asks _ _ _ aim Free allowed = done aim allowed
       asks at _ now _ (Wait holder) _ = waits_says at holder now
-      asks _ _ _ _ TooLate _ = twice
+      asks _ _ _ _ TooLate refused = twice refused
 
   pub delete_says : (Aims xid t id Free db → T Done) → T (delete xid t id db).1
   delete_says done = writer_says (delete_at_place xid t id) λ at listed on known locks waits.
@@ -162,31 +172,127 @@ mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) 
             (λ db. (did at t (end_version xid (aim.place, aim.seen)) (Gone t id) db, Done))
             (λ all holder. waits_says at holder (with_row_locks all now)) λ _ _. done aim
 
--- The answers that aren't `it`
-apart_from : (it : Outcome) (Fact : Type 0) → NoTransaction ≢ it → BadInput ≢ it → Missing ≢ it → ((holder : ℕ) → Blocked holder ≢ it)
-    → Deadlock ≢ it → Before_it (λ outcome. outcome ≡ it → Fact)
-apart_from it Fact a b c d e = record {
-  nobody = λ is. absurd (a is); bad = λ is. absurd (b is); missing = λ is. absurd (c is); waits = λ holder is. absurd (d holder is);
-  dead = λ is. absurd (e is);
-}
+  pub lock_says : (mode : RowMode) (waits : Bool) → T Done → T (lock xid t id mode waits db).1
+  lock_says mode waits done = go (active_at xid db.active) refl
+    where
+      in_way : (at holder : ℕ) (now : Db) → T (in_the_way at xid waits holder now).1
+      in_way at holder now = by_bool waits (λ on. rw on (waits_says at holder now)) λ off. rw off (early.waits holder)
+      taken : (at : ℕ) (step : Db × Option ℕ) → T (lock_taken at xid waits step).1
+      taken _ (_, none) = done
+      taken at (now, some holder) = in_way at holder now
+      go : (found : Option ℕ) → active_at xid db.active ≡ found → T (and_then (locker_at found xid t db) (lock_at_place xid t id mode waits)).1
+      go none _ = early.nobody
+      go (some at) listed = by_bool (is_failed at db) (λ off. rw off early.nobody)
+          λ on. by_bool (is_held at db || leb (length db.tables) t) (λ out. rw (on, out) early.bad)
+            λ low. rw (on, low) (placed on (grind only low) (find id (ids records)) refl)
+        where
+          records : List Record
+          records = (the db.tables t).records
+          now : Db
+          now = with_waits (without_waiter xid db.waits) db
+          asked : List Version → Option Verdict
+          asked versions = lock_seen xid mode versions (seen_version db.status (snapshot_of at now) versions) (table_at t db).indexes now
+          placed : is_failed at db ≡ false → leb (length db.tables) t ≡ false → (place : Option ℕ) → find id (ids records) ≡ place
+              → T (lock_if at xid t id mode waits (asked (versions_at records place)) now).1
+          placed on known none there = early.missing (record { at = at; listed = listed; on = on; known = known; nothing = rw there refl; })
+          placed on known (some place) there = seen_one (seen_version db.status (snapshot_of at now) versions)
+              (ap (λ snap. seen_version db.status snap versions) (sym (looks_alike at db.locks (without_waiter xid db.waits))))
+            where
+              versions : List Version
+              versions = (get_or records place no_record).versions
+              seen_one : (seen : Option ℕ) → seen_version db.status (snapshot_of at db) versions ≡ seen
+                  → T (lock_if at xid t id mode waits (lock_seen xid mode versions seen (table_at t db).indexes now) now).1
+              seen_one none unseen = early.missing (record { at = at; listed = listed; on = on; known = known; nothing = rw (there, unseen) refl; })
+              seen_one (some seen) sees_it = by_bool (is_key_share mode && key_stays (get_or versions seen no_version).row versions
+                    (seen_version db.status (fresh_snapshot xid now) versions) (table_at t db).indexes)
+                  (λ shares. rw shares (taken at (take_row at xid t id mode now)))
+                  λ ends. rw ends (may (may_end db.status xid (get_or versions seen no_version).xmax) refl)
+                where
+                  may : (verdict : Verdict) → may_end db.status xid (get_or versions seen no_version).xmax ≡ verdict
+                      → T (lock_if at xid t id mode waits (some verdict) now).1
+                  may Free _ = taken at (take_row at xid t id mode now)
+                  may (Wait holder) _ = in_way at holder now
+                  may TooLate says = late (record {
+                    at = at; listed = listed; on = on; known = known; place = place; there = there; seen = seen; sees_it = sees_it; says = says;
+                  })
 
-pub update_found : (xid t id : ℕ) (row : List Value) (db : Db) → (update xid t id row db).1 ≡ Done
-    → Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free)
-update_found xid t id row db =
-    let Fact = Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free) in
-    update_says xid t id db (λ outcome. outcome ≡ Done → Fact) (apart_from Done Fact cc cc cc (λ _. cc) cc) (λ _ e. absurd (cc only e)) row
-      (λ e. absurd (cc only e)) λ aim allowed _. (aim, allowed)
+mod _ (xid t id : ℕ) (db : Db) where
+  -- The answers that aren't `it`
+  apart_from : (it : Outcome) (Fact : Type 0) → NoTransaction ≢ it → BadInput ≢ it → Missing ≢ it → ((holder : ℕ) → Blocked holder ≢ it)
+      → Deadlock ≢ it → Before_it xid t id db (λ outcome. outcome ≡ it → Fact)
+  apart_from it Fact a b c d e = record {
+    nobody = λ is. absurd (a is); bad = λ is. absurd (b is); missing = λ _ is. absurd (c is); waits = λ holder is. absurd (d holder is);
+    dead = λ is. absurd (e is);
+  }
 
-pub update_late : (xid t id : ℕ) (row : List Value) (db : Db) → (update xid t id row db).1 ≡ Conflict → Aims xid t id TooLate db
-update_late xid t id row db =
-    update_says xid t id db (λ outcome. outcome ≡ Conflict → Aims xid t id TooLate db)
-      (apart_from Conflict (Aims xid t id TooLate db) cc cc cc (λ _. cc) cc) (λ aim _. aim) row
-      (λ e. absurd (cc only e)) λ _ _ e. absurd (cc only e)
+  abbrev Late : Outcome → Type 0
+  Late outcome = outcome ≡ Conflict → Aims xid t id TooLate db
+  not_late : Before_it xid t id db Late
+  not_late = apart_from Conflict (Aims xid t id TooLate db) cc cc cc (λ _. cc) cc
 
-pub delete_late : (xid t id : ℕ) (db : Db) → (delete xid t id db).1 ≡ Conflict → Aims xid t id TooLate db
-delete_late xid t id db =
-    delete_says xid t id db (λ outcome. outcome ≡ Conflict → Aims xid t id TooLate db)
-      (apart_from Conflict (Aims xid t id TooLate db) cc cc cc (λ _. cc) cc) (λ aim _. aim) λ _ e. absurd (cc only e)
+  abbrev Unfound : Outcome → Type 0
+  Unfound outcome = outcome ≡ Missing → Unseen xid t id db
+  not_gone : Before_it xid t id db Unfound
+  not_gone = record { nobody = λ e. absurd (cc only e); bad = λ e. absurd (cc only e); missing = λ it _. it; waits = λ _ e. absurd (cc only e); dead = λ e. absurd (cc only e); }
+
+  -- What an UPDATE, a DELETE or a LOCK never answers
+  abbrev pub Can_be : (twice : Type 0) → Outcome → Type 0
+  Can_be _ (Row _) = ⊥
+  Can_be _ RolledBack = ⊥
+  Can_be twice Duplicate = twice
+  Can_be _ _ = Unit {0}
+  can_be : (twice : Type 0) → Before_it xid t id db (Can_be twice)
+  can_be twice = record { nobody = tt; bad = tt; missing = λ _. tt; waits = λ _. tt; dead = tt; }
+
+  -- A DELETE that went through has found a version that its transaction sees and that nobody has ended for good.
+  pub delete_found : (delete xid t id db).1 ≡ Done → Aims xid t id Free db
+  delete_found =
+      delete_says xid t id db (λ outcome. outcome ≡ Done → Aims xid t id Free db) (apart_from Done (Aims xid t id Free db) cc cc cc (λ _. cc) cc)
+        (λ _ e. absurd (cc only e)) λ aim _. aim
+
+  pub delete_late : (delete xid t id db).1 ≡ Conflict → Aims xid t id TooLate db
+  delete_late = delete_says xid t id db Late not_late (λ aim _. aim) λ _ e. absurd (cc only e)
+
+  -- If a DELETE has found no row, its transaction sees none with this id.
+  pub delete_gone : (delete xid t id db).1 ≡ Missing → Unseen xid t id db
+  delete_gone = delete_says xid t id db Unfound not_gone (λ _ e. absurd (cc only e)) λ _ e. absurd (cc only e)
+
+  pub delete_gives : Can_be ⊥ (delete xid t id db).1
+  delete_gives = delete_says xid t id db (Can_be ⊥) (can_be ⊥) (λ _. tt) λ _. tt
+
+  mod _ (mode : RowMode) (waits : Bool) where
+    pub lock_late : (lock xid t id mode waits db).1 ≡ Conflict → Aims xid t id TooLate db
+    lock_late = lock_says xid t id db Late not_late (λ aim _. aim) mode waits λ e. absurd (cc only e)
+
+    pub lock_gone : (lock xid t id mode waits db).1 ≡ Missing → Unseen xid t id db
+    lock_gone = lock_says xid t id db Unfound not_gone (λ _ e. absurd (cc only e)) mode waits λ e. absurd (cc only e)
+
+    pub lock_gives : Can_be ⊥ (lock xid t id mode waits db).1
+    lock_gives = lock_says xid t id db (Can_be ⊥) (can_be ⊥) (λ _. tt) mode waits tt
+
+mod _ (xid t id : ℕ) (row : List Value) (db : Db) where
+  -- So has an UPDATE that went through, and no unique index was against the new row.
+  pub update_found : (update xid t id row db).1 ≡ Done → Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free)
+  update_found =
+      let Fact = Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free) in
+      update_says xid t id db (λ outcome. outcome ≡ Done → Fact) (apart_from xid t id db Done Fact cc cc cc (λ _. cc) cc) (λ _ e. absurd (cc only e)) row
+        (λ _ e. absurd (cc only e)) λ aim allowed _. (aim, allowed)
+
+  pub update_late : (update xid t id row db).1 ≡ Conflict → Aims xid t id TooLate db
+  update_late = update_says xid t id db (Late xid t id db) (not_late xid t id db) (λ aim _. aim) row (λ _ e. absurd (cc only e)) λ _ _ e. absurd (cc only e)
+
+  pub update_taken : (update xid t id row db).1 ≡ Duplicate → unique_allows db.status xid (table_at t db) (some id) row ≡ TooLate
+  update_taken =
+      let Fact = unique_allows db.status xid (table_at t db) (some id) row ≡ TooLate in
+      update_says xid t id db (λ outcome. outcome ≡ Duplicate → Fact) (apart_from xid t id db Duplicate Fact cc cc cc (λ _. cc) cc) (λ _ e. absurd (cc only e)) row
+        (λ refused _. refused) λ _ _ e. absurd (cc only e)
+
+  -- If an UPDATE has found no row, its transaction sees none with this id.
+  pub update_gone : (update xid t id row db).1 ≡ Missing → Unseen xid t id db
+  update_gone = update_says xid t id db (Unfound xid t id db) (not_gone xid t id db) (λ _ e. absurd (cc only e)) row (λ _ e. absurd (cc only e)) λ _ _ e. absurd (cc only e)
+
+  pub update_gives : Can_be xid t id db (Unit {0}) (update xid t id row db).1
+  update_gives = update_says xid t id db (Can_be xid t id db (Unit {0})) (can_be xid t id db (Unit {0})) (λ _. tt) row (λ _. tt) λ _ _. tt
 
 -- ---- 2. The version that it replaces
 
@@ -200,6 +306,7 @@ last_alone p (first ∷ rest) zero v is here single =
 last_alone p (first ∷ rest) (suc i) v is here single =
     rw (last_alone p rest i v is here (omega only single)) refl
 
+-- It is the last version that is committed or the transaction's own, and the one that `get` gives the transaction.
 pub replaces : (xid t id : ℕ) (db : Db) → Reach db → Aims xid t id Free db
     → (old : List Value) × (last (stands (state db.status) xid) (cell db.tables t id) ≡ some old) × (some old ≡ get xid t id db)
 replaces xid t id db reach it =
@@ -227,3 +334,8 @@ replaces xid t id db reach it =
   where
     less : (a b : ℕ) → leb a b ≡ false → b < a
     less a b isnt = grind only isnt
+
+-- Where it sees none, `get` gives nothing.
+pub unseen_get : (xid t id : ℕ) (db : Db) → Reach db → Unseen xid t id db → get xid t id db ≡ none
+unseen_get xid t id db reach it =
+    sym (get_is xid t id it.at db none (reach_good db reach t).ascending (rw (it.listed, it.on, it.known) refl) it.nothing)

@@ -93,15 +93,15 @@
   {
     "name": "a prefix equals the longer key",
     "file": "src/lib.rt",
-    "old": "    if i < b.len() {\n        return 0;",
-    "new": "    if i < b.len() {\n        return 1;",
+    "old": "    if i < right.len() {\n        return 0;",
+    "new": "    if i < right.len() {\n        return 1;",
     "breaks": "compare_bytes"
   },
   {
     "name": "longer keys come first",
     "file": "src/lib.rt",
-    "old": "    if i < b.len() {\n        return 0;\n    }\n    if i < a.len() { 2 } else { 1 }",
-    "new": "    if i < b.len() {\n        return 2;\n    }\n    if i < a.len() { 0 } else { 1 }",
+    "old": "    if i < right.len() {\n        return 0;\n    }\n    if i < left.len() { 2 } else { 1 }",
+    "new": "    if i < right.len() {\n        return 2;\n    }\n    if i < left.len() { 0 } else { 1 }",
     "breaks": "compare_bytes"
   },
   {
@@ -229,5 +229,21 @@
     "old": "    if i == PAGE { PAGE } else { PAGE / 2 }",
     "new": "    let _place = i;\n    PAGE",
     "breaks": "cut_after: returns"
+  },
+  {
+    "name": "the eight bytes of the left key are read backwards",
+    "function": "compare_bytes",
+    "file": "src/lib.rt",
+    "old": "let p = u64::from_be_bytes(*x);",
+    "new": "let p = u64::from_le_bytes(*x);",
+    "breaks": "compare_bytes: the first byte decides first"
+  },
+  {
+    "name": "the last bytes aren't compared",
+    "function": "compare_bytes",
+    "file": "src/lib.rt",
+    "old": "'scan: while i < left.len() && i < right.len() {",
+    "new": "'scan: while i + 8 < left.len() && i < right.len() {",
+    "breaks": "compare_bytes: what the words leave"
   }
 ]

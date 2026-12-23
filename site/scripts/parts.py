@@ -20,9 +20,16 @@ def lines(folder, ending):
     return code_lines((ROOT / folder).rglob(f"*.{ending}"))
 
 
-rows = [(p, what, lines(f"engine/lemma_{p}/src", "rt"), lines(f"engine/lemma_{p}/specs", "antt"),
-         len(json.loads((ROOT / f"engine/lemma_{p}/faults.json").read_text()))) for p, what in PARTS]
+def planted(part, others):
+    """The planted bugs of a part, without those that are only for the `others`."""
+    return sum(it.get("only") != others for it in json.loads((ROOT / f"engine/lemma_{part}/faults.json").read_text()))
+
+
+# The picture and the site count the bugs that a test has to notice. The compiler gets nearly the same ones.
+rows = [(p, what, lines(f"engine/lemma_{p}/src", "rt"), lines(f"engine/lemma_{p}/specs", "antt"), planted(p, "proof"))
+        for p, what in PARTS]
 code, proof, bugs = (sum(r[i] for r in rows) for i in (2, 3, 4))
+refused = sum(planted(p, "tests") for p, _ in PARTS)
 # Loop invariants and answers for the compiler. Only it can check them, so they are a number of their own.
 answers = sum(lines(f"engine/lemma_{p}/proofs", "antt") for p, _ in PARTS)
 around = lines("crates/lemmadb/src", "rs")
@@ -57,7 +64,7 @@ readme = (ROOT / "README.md").read_text()
 passed = json.loads((ROOT / "proofs/results/corpus.json").read_text())["counts"]["passed"]
 for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of definitions and proofs", f"Another {answers:,} lines",
                f"{model:,} lines are about a small model",
-               f"refused all {bugs}", f"LemmaDB to {passed:,} by ours"):
+               f"refused all {refused}", f"LemmaDB to {passed:,} by ours"):
     if number not in readme:
         sys.exit(f"README.md should say: {number}")
 # The Rust around the engine changes with nearly every commit, so its number may be a tenth off.

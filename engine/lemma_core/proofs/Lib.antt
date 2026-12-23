@@ -64,7 +64,7 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Pages use
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use
     all_end, all_next, all_other, all_unseen, bound_end, bound_here, bound_next, constant_is, count_all, count_ids,
     count_none, count_rows, counted_is, early_is, early_none, few_best, few_end, few_not, few_other, fill_end,
-    fill_here, fill_next, left_is, match_none, match_some, next_none, next_there, nulls_end, nulls_next, part_few,
+    fill_here, fill_next, left_is, lent_next, match_none, match_some, next_none, next_there, nulls_end, nulls_next, part_few,
     part_first, part_later, part_none, pick_end, pick_gone, pick_next, pick_other, pick_unseen, rows_next, stops_is,
     stops_not, try_end, try_ids, try_in, try_long, try_next, try_no_index, try_page, try_start, used_is, used_none,
     used_not
@@ -74,6 +74,11 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Tables use
     filling_start, row_absent, row_cleaned, rowing_end, rowing_next, rowing_start, rows_done, rows_past, split_end,
     split_goes, split_start, split_stays, index_done, index_step, sweep_cut, sweep_keep, sweep_start, swept_end,
     swept_next, swept_start, unindex_cut, unindex_done, unindex_keep
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use
+    known_still, placing_end, placing_new, placing_old, placing_start, treeing_end, treeing_next, treeing_start,
+    unindex_known
+from Rattle.lemma_core.specs.Lemmas.Knowing use known_all, known_none
+from Rattle.lemma_core.specs.Lemmas.KnowingRows use fits_more, fits_none, fits_nothing, fits_undone, here_past
 from native.List use drop_of_length-le
 from std.List use append-nil, append_assoc
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use
@@ -116,6 +121,8 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use
     mark_none, mark_failed, mark_is, apart_one, apart_next, apart_end, kept_open, back_start, back_next, back_found,
     back_end, last_there, popped_none, back_none, op_past, op_put, op_gone, op_table, op_index, op_drop, take_next,
     undo_none, undo_failed, undo_not
+from Rattle.lemma_core.specs.Lemmas.Loops.Uniques use
+    moves_nowhere, moves_end, moves_stop, moves_next, left_nowhere, left_end, left_stop, left_next
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use failed_here, fail_stops, failed_past
 pub from Rattle.lemma_core.crate.proofs.Building use fill_unique-returns-then-len-gt0, can_apply-returns
 pub from Rattle.lemma_core.crate.proofs.Cleaning use
@@ -141,8 +148,9 @@ pub from Rattle.lemma_core.crate.proofs.Ops use
     ops-op_at-returns-then-len-size, ops-op_at-returns-in_err-row, ops-op_at-returns-in_err-id-2, ops-op_at-returns,
     ops-decode_ops-returns-in-None
 pub from Rattle.lemma_core.crate.proofs.Plans use
-    plan-joined-returns, plan-rising-returns, plan-matching-returns, plan-part-returns-then-is_some,
-    plan-part-index-requires, plan-tries-more-init, plan-tries-returns-in-Some, plan-tries-returns-in-Some-2,
+    plan-joined-returns, plan-rising-returns, plan-matching-returns, plan-matching_lent-returns,
+    plan-part-returns-then-is_some, plan-part-index-requires, plan-part_lent-returns-then-is_some,
+    plan-part_lent-index-requires, plan-tries-more-init, plan-tries-returns-in-Some, plan-tries-returns-in-Some-2,
     plan-tries-more-preserved, plan-tries-returns
 pub from Rattle.lemma_core.crate.proofs.Reading use impl-Db-index_scan-ids-preserved, impl-Db-index_scan-returns
 pub from Rattle.lemma_core.crate.proofs.RowLocks use
@@ -158,7 +166,9 @@ pub from Rattle.lemma_core.crate.proofs.Starting use
     note-returns-clause-ready, fill-each-init, finish-returns, finish-invariant_of-table, finish_all-tables-preserved,
     impl-Db-recover-ops-preserved
 pub from Rattle.lemma_core.crate.proofs.Undoing use
-    take_back-returns, take_back-invariant_of-table, impl-Db-undo_to-overflow_sub-first, impl-Db-undo_to-newest-init,
+    take_back-unindex_row-requires-clause-known, take_back-returns, take_back-invariant_of-table,
+    known_at-returns-then-id-id-clause-fits, known_at-returns-then-id-id-clause-here, impl-Db-undo_op-take_back-requires-clause-fits,
+    impl-Db-undo_op-take_back-then-table-len-requires-clause-fits, impl-Db-undo_to-overflow_sub-first, impl-Db-undo_to-newest-init,
     impl-Db-undo_to-newest-smaller, impl-Db-undo_to-returns
 pub from Rattle.lemma_core.crate.proofs.Vacuuming use
     removable_in-loop-i-preserved, vacuum_row-invariant_of-table, vacuum_row-returns,
@@ -204,7 +214,7 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
     count_ids, count_none, count_rows, counted_is, few_best, few_end, few_not, few_other, match_none, match_some,
     nulls_end, nulls_next, pick_end, pick_gone, pick_next, pick_other, pick_unseen, rows_next, stops_is, stops_not,
     try_end, try_ids, try_in, try_long, try_next, try_no_index, try_page, try_start, used_is, used_none, used_not,
-    early_is, early_none, fill_end, fill_here, fill_next, left_is, next_none, next_there, part_few, part_first,
+    early_is, early_none, fill_end, fill_here, fill_next, left_is, lent_next, next_none, next_there, part_few, part_first,
     part_later, part_none, clean_none, clean_row, counted_end, count_goes, counted_start, count_stays, dropping_end,
     dropping_next, dropping_start, empty_done, empty_past, filling_cut, filling_end, filling_keep, filling_start,
     row_absent, row_cleaned, rowing_end, rowing_next, rowing_start, rows_done, rows_past, split_end, split_goes,
@@ -214,6 +224,10 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
     finishing_ready, finishing_end, gathering_start, gathering_frame, gathering_frame_end, applied, applied_none,
     padded_start, padded_next, padded_end, padded_reads, trying_held, trying_all, trying_new, changed_past,
     at_row_no_table, at_row_no_way, at_row_is, freeing_start, freeing_next, freeing_end, backing_empty, same_keys_end,
-    same_keys_stop, same_keys_next, reached_none, reached_is, may_lock_none, may_lock_unseen, may_lock_free,
+    same_keys_stop, same_keys_next, moves_nowhere, moves_end, moves_stop, moves_next, left_nowhere, left_end,
+    left_stop, left_next, reached_none, reached_is, may_lock_none, may_lock_unseen, may_lock_free,
     may_lock_is, not_weak, not_there, not_same, take_keeps, locker_none, locker_failed, locker_past, locker_is,
-    lock_refused, lock_missing, lock_late, lock_waits, lock_hears, lock_done, lock_blocked, lock_told, lock_next)
+    lock_refused, lock_missing, lock_late, lock_waits, lock_hears, lock_done, lock_blocked, lock_told, lock_next,
+    known_still, placing_end, placing_new, placing_old, placing_start, treeing_end, treeing_next, treeing_start,
+    unindex_known, known_all, known_none, fits_more, fits_none, fits_nothing, fits_undone,
+    here_past)

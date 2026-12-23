@@ -1,0 +1,246 @@
+-- Who has changed a table holds its lock until the end. So nobody has while an index is made: `index_alone`.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use In, blocker, conflicts, entry, released, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use blocker_none, released_keeps, tried_keeps
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index, is_full, may_go_on
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, WRITING, append_ops, begun, build_index, create_index, create_table, did, drop_last_index, failed, holding, locking,
+    marking, noted, recover, resumed, settle, stopped, table_at, with_locks, with_new_row, with_new_version, with_tables, end_version
+from Rattle.lemma_core.specs.Lemmas.Drafting use Going, finish_cases, goes_means
+from Rattle.lemma_core.specs.Lemmas.Isolation use one_each
+from Rattle.lemma_core.specs.Lemmas.Locked use create_index_same, finish_index_same
+from Rattle.lemma_core.specs.Lemmas.Noting use Nothing, Of, names_first
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Writing
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
+from Rattle.lemma_core.specs.Lemmas.Replay use kept, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, all_append, all_at, all_changed, all_map, all_remove, all_set, hold_cases, mark_cases, state_begun, state_set, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Sharing use locks_fit
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use names, names_any
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, held_in, insert_keeps, lock_keeps, start_keeps, update_keeps
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use strength
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
+    Lock as RowLock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, recovers, start
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, shortened, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, Draft, DropIndex, Gone, Outcome, Put, Table, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+names_added : (t : ℕ) (a b : List Op) → names_any t a ≡ false → names_any t b ≡ false → names_any t (a ++ b) ≡ false
+names_added _ [] _ _ isnt = isnt
+names_added t (op ∷ rest) b one other =
+    let first : names t op ≡ false = grind only one in rw first (names_added t rest b (grind only one) other)
+
+mod _ (x t : ℕ) where
+  abbrev None : List Op → Type 0
+  None ops = names_any t ops ≡ false
+
+  abbrev Its : Db → Type 0
+  Its db = state db.status x ≡ 0 → Nothing x t db ⊎ In (entry x t WRITING) db.locks
+
+  one_set : (at : ℕ) (mine other : Active) (db : Db) → get_elem? db.active at ≡ some mine → (Of x None mine → Of x None other) → Its db
+      → Its (record db { active = set db.active at other })
+  one_set at mine other db here moves was open_ = elim (was open_) [
+    | inl none_ ↦ inl (all_set (Of x None) db.active at other none_ (moves (all_at (Of x None) db.active at mine here none_)))
+    | inr locked ↦ inr locked
+  ]
+
+  settled_its : (y outcome : ℕ) (db : Db) → y < length db.status → outcome ≢ 0 → Its db → Its (settle outcome y db)
+  settled_its y outcome db low ended_ was open_ = by_bool (eqb x y)
+      (λ is. absurd (ended_ (sym (state_set db.status y outcome x low ∙ rw is refl) ∙ open_)))
+      λ isnt. elim (was (sym (state_set db.status y outcome x low ∙ rw isnt refl) ∙ open_)) [
+        | inl none_ ↦ inl none_
+        | inr locked ↦ inr (released_keeps y db.locks (entry x t WRITING) locked (λ e. absurd (grind only (isnt, e))))
+      ]
+
+  writes : (old : List ℕ) (y table at : ℕ) (change : Table → Table) (op : Op) (db : Db) → Writing old y table at db
+      → In (entry y table WRITING) db.locks → names t op ≡ eqb table t → Its db → Its (did at table change op db)
+  writes old y table at change op db w locked named was open_ = by_bool (eqb y x && eqb table t)
+      (λ is. inr (subst (λ y. In (entry y t WRITING) db.locks) (grind only is)
+        (subst (λ table. In (entry y table WRITING) db.locks) (grind only is) locked)))
+      λ isnt. elim (was open_) [
+        | inr locked ↦ inr locked
+        | inl none_ ↦ inl (all_changed (Of x None) db.active at (noted op) (λ mine here its own on.
+            let it : w.it.mine ≡ mine = cc only (w.it.here, here) in
+            let by : y ≡ x = sym w.it.same ∙ ap (λ (it : Active). it.xid) it ∙ own in
+            let other : names_any t (op ∷ []) ≡ false = grind only (named, isnt, by) in names_added t mine.ops (op ∷ []) (its own on) other) none_)
+      ]
+
+  keeps_its : (old : List ℕ) → Keeps Its old
+  keeps_its old = record {
+    waits = λ _ _ was. was;
+    asks = λ _ _ _ _ _ _ was. was;
+    takes = λ at table id mode mine db here _ _ was. one_set at mine (locking table id (strength mode) mine) db here (λ it own on. it own on) was;
+    locks = λ y table mode db was open_. elim (was open_) [
+      | inl none_ ↦ inl none_
+      | inr locked ↦ inr (tried_keeps y table mode db.locks (entry x t WRITING) locked)
+    ];
+    logs = λ _ _ was. was;
+    leaves = λ at _ db _ _ was open_. elim (was open_) [
+      | inl none_ ↦ inl (all_remove (Of x None) db.active at none_)
+      | inr locked ↦ inr locked
+    ];
+    fails = λ at mine db _ here was. one_set at mine (failed mine) db here (λ _ _ on. absurd (cc only on)) was;
+    stops = λ at mine db here was. one_set at mine (stopped mine) db here (λ it own on. it own on) was;
+    aborts = λ y db low _ was. settled_its y 2 db low (λ e. omega only e) was;
+    inserts = λ y table at row db w locked _ was.
+        writes old y table at (with_new_row y row) (Put table (table_at table db).next_id row) db w locked refl was;
+    updates = λ y table at id _ spot row db aim locked _ was.
+        writes old y table at (with_new_version y id row spot) (Put table id row) db aim.writing locked refl was;
+    deletes = λ y table at id _ spot db aim locked was. writes old y table at (end_version y spot) (Gone table id) db aim.writing locked refl was;
+  }
+
+  table_its : (columns : ℕ) (db : Db) → Its db → Its (create_table columns db).0
+  table_its columns db was = go (append_ops (ops_bytes [ AddTable columns ]) db) (append_ops_is [ AddTable columns ] db)
+    where
+      go : (step : Db × Bool) → Logged [ AddTable columns ] db step
+          → Its (cond {A = Db × Option ℕ} step.1
+            (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables)) (step.0, none)).0
+      go _ refused_it = was
+      go _ (wrote _ _ _) = was
+
+  built_its : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → Its db → Its (build_index table columns unique tree db).0
+  built_its table columns unique tree db was =
+      go (append_ops (ops_bytes [ AddIndex table unique columns ]) db) (append_ops_is [ AddIndex table unique columns ] db)
+    where
+      go : (step : Db × Bool) → Logged [ AddIndex table unique columns ] db step
+          → Its (cond {A = Db × Outcome} step.1
+            (with_tables (changed table (with_index columns unique
+              (fill (table_at table db).records columns tree)) step.0.tables) step.0, Done) (step.0, BadInput)).0
+      go _ refused_it = was
+      go _ (wrote _ _ _) = was
+
+  drop_its : (table : ℕ) (db : Db) → Its db → Its (drop_last_index table db).0
+  drop_its table db was = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0) (λ is. rw is was)
+      λ isnt. rw isnt (go (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db))
+    where
+      go : (step : Db × Bool) → Logged [ DropIndex table ] db step
+          → Its (cond {A = Db × Outcome} step.1 (with_tables
+            (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0
+      go _ refused_it = was
+      go _ (wrote _ _ _) = was
+
+  -- The lock that making an index takes for a moment, for the id 0
+  freed_its : (table : ℕ) (db : Db) → x ≢ 0 → Its db → Its (with_locks (released 0 (tried 0 table BUILDING db.locks)) db)
+  freed_its table db real was open_ = elim (was open_) [
+    | inl none_ ↦ inl none_
+    | inr locked ↦ inr (released_keeps 0 (tried 0 table BUILDING db.locks) (entry x t WRITING)
+        (tried_keeps 0 table BUILDING db.locks (entry x t WRITING) locked) real)
+  ]
+
+  index_its : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → x ≢ 0 → Its db → Its (create_index table columns unique db).0
+  index_its table columns unique db real was = by_bool
+      (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+      (λ is. rw is was)
+      (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Its it.0) _ _ (blocker 0 table BUILDING db.locks)
+        (by_bool first.1 (λ is. rw is (built_its table columns unique first.0 free (freed_its table db real was))) λ isnt. rw isnt (freed_its table db real was))
+        λ _. was))
+    where
+      free : Db
+      free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+      first : Tree × Bool
+      first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+  step_its : x ≢ 0 → (db after : Db) → Reach db → (call : Call db after) → Its db → Its after
+  step_its real db after reach call was = go after call
+    where
+      story : Truth db
+      story = reach_truth db reach
+      good : Good db.tables
+      good = reach_good db reach
+      keeps : Keeps Its db.log
+      keeps = keeps_its db.log
+      go : (after : Db) → Call db after → Its after
+      go _ (Begin repeatable) = λ open_. elim (was (sym (state_begun db.status x) ∙ open_)) [
+        | inl none_ ↦ inl (all_append (Of x None) db.active [ begun repeatable db ] none_ (λ _ _. refl, tt))
+        | inr locked ↦ inr locked
+      ]
+      go _ (Hold y on _) = hold_cases Its y on db was λ at mine here _ _ _. one_set at mine (holding on db mine) db here (λ it own on. it own on) was
+      go _ (Mark y _) = mark_cases Its y db was λ at mine here _. one_set at mine (marking mine) db here (λ it own on. it own on) was
+      go _ (UndoTo y to _ _) = undo_cases Its y to db was λ at mine here _ on. one_set at mine (resumed _ to mine) db here
+          (λ it own _. names_first t _ mine.ops (it own on)) was
+      go _ (Insert y table row _ _ _) = insert_keeps Its db.log keeps y table row db good story was
+      go _ (Update y table id row _ _ _ _) = update_keeps Its db.log keeps y table id row db good story was
+      go _ (Delete y table id _ _ _) = delete_keeps Its db.log keeps y table id db good story was
+      go _ (RowLock y table id mode waits _ _ _) = lock_keeps Its db.log keeps y table id mode waits db story was
+      go _ (Commit y _) = commit_keeps Its db.log keeps y db (λ now low _. settled_its y 1 now low (λ e. omega only e)) story was
+      go _ (Abort y _) = abort_keeps Its db.log keeps y db story was
+      go _ Vacuum = was
+      go _ (VacuumRows _ _) = was
+      go _ (DropEmpty _) = was
+      go _ (CreateTable columns _) = table_its columns db was
+      go _ (CreateIndex table columns unique _ _ _) = index_its table columns unique db real was
+      go _ (StartIndex y table columns unique _ _) = start_keeps Its db.log keeps y table columns unique db story was
+      go _ (FinishIndex draft _ _ _ sorted whole) = finish_cases Its draft db sorted whole was
+          λ _ _. built_its draft.table draft.columns draft.unique draft.tree db was
+      go _ (DropLastIndex table _) = drop_its table db was
+      go _ (Renew _ _ _) = was
+
+  pub writer_locked : x ≢ 0 → (db : Db) → Reach db → Nothing x t db ⊎ In (entry x t WRITING) db.locks
+  writer_locked real db reach = by_bool (eqb (state db.status x) 0) (λ is. all db reach (grind only is))
+      λ isnt. inl (all_map (IsActive db.status) (Of x None)
+        (λ mine it own on.
+          let running : state db.status mine.xid ≡ 0 = it.now ∙ rw on refl in absurd (grind only (isnt, sym (ap (state db.status) own) ∙ running))) db.active (reach_truth db reach).running.each)
+    where
+      all : (db : Db) → Reach db → Its db
+      all _ start = λ _. inl tt
+      all _ (recovers bytes) = λ _. inl (subst (All (Of x None)) (sym (kept (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1).active) tt)
+      all _ (called {db} {after} before call) = step_its real db after before call (all db before)
+
+  -- An index was made: at that moment, no running transaction had changed the table.
+  pub index_alone : x ≢ 0 → (db : Db) → Reach db → (columns : List ℕ) (unique : Bool) → (create_index t columns unique db).1 ≡ Done
+      → Nothing x t (create_index t columns unique db).0
+  index_alone real db reach columns unique done = elim (writer_locked real db reach) [
+    | inl none_ ↦ subst (All (Of x None)) (sym (create_index_same t columns unique db).0) none_
+    | inr locked ↦ absurd (free (blocker 0 t BUILDING db.locks) refl locked done)
+  ]
+    where
+      free : (found : Option ℕ) → blocker 0 t BUILDING db.locks ≡ found → In (entry x t WRITING) db.locks → (create_index t columns unique db).1 ≡ Done → ⊥
+      free none is locked = λ _. absurd (cc only (blocker_none 0 t BUILDING db.locks is (entry x t WRITING) locked real refl))
+      free (some holder) is _ = by_bool
+          (leb (length db.tables) t || (eqb (length columns) 0 || not (all_under (table_at t db).columns columns)))
+          (λ bad. rw bad λ never. absurd cc) λ fine. rw (fine, is) λ never. absurd cc
+
+  -- The same for an index in parts: its transaction has kept the writers of the table out.
+  pub finish_alone : x ≢ 0 → (db : Db) → Reach db → (draft : Draft) → draft.table ≡ t → Sorted draft.tree → Whole draft db
+      → (finish_index draft db).1 ≡ Done → Nothing x t (finish_index draft db).0
+  finish_alone real db reach draft its_table sorted whole done =
+      subst (All (Of x None)) (sym (finish_index_same draft db sorted whole).0) (elim (writer_locked real db reach) [
+        | inl none_ ↦ none_
+        | inr locked ↦ by_bool (is_full draft.stage && may_go_on draft db) (λ all. keeps_out (goes_means draft db (grind only all)) locked)
+            λ isnt. absurd (cc only (rw isnt at done))
+      ])
+    where
+      all_from : (P : Active → Type 0) (active : List Active) → ((i : ℕ) (it : Active) → get_elem? active i ≡ some it → P it) → All P active
+      all_from _ [] _ = tt
+      all_from P (first ∷ rest) each = (each 0 first refl, all_from P rest λ i. each (suc i))
+      keeps_out : Going draft db → In (entry x t WRITING) db.locks → Nothing x t db
+      keeps_out goes locked = by_bool (eqb x draft.xid)
+          (λ own_.
+            let its : x ≡ draft.xid = grind only own_ in
+            all_from (Of x None) db.active λ i it there own _.
+              let place : goes.at ≡ i = one_each db reach goes.at i goes.mine it goes.here there (goes.same ∙ sym its ∙ sym own) in
+              let one : goes.mine ≡ it = cc only (goes.here, there, place) in
+              ap (λ (it : Active). names_any t it.ops) (sym one) ∙ ap (names_any t) goes.idle.nothing)
+          λ other.
+            let builds : In (entry draft.xid t BUILDING) db.locks =
+              subst (λ t. In (entry draft.xid t BUILDING) db.locks) its_table (held_in draft.xid draft.table BUILDING db.locks goes.locked) in
+            let fits : conflicts WRITING BUILDING ≡ false =
+              locks_fit db reach (entry x t WRITING) (entry draft.xid t BUILDING) locked builds (λ e. absurd (grind only (other, e))) refl in
+            let clash : conflicts WRITING BUILDING ≡ true = refl in
+            absurd (cc only (fits, clash))

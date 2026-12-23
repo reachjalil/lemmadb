@@ -1,6 +1,6 @@
 -- Loops that change a table: its indexes, VACUUM, building an index, and replay.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_index.specs use cut, put
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
@@ -10,19 +10,25 @@ from Rattle.lemma_core.specs.Heap use find, ids
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
     Mapped, at_fits, at_or, at_set, changed_set, mapped_end, mapped_here, mapped_kept, mapped_next, or_past, set_same,
     set_twice, table_past, table_set, turn
+from Rattle.lemma_core.specs.Lemmas.Knowing use map_at as map_some
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use found_there
 from Rattle.lemma_core.specs.Table use
-    Rule, any_with_key, index_row, key_of, left, new_table, no_record, removed_by, taken_out, unindex_each, unindex_row,
+    Known, Rule, Tree, any_with_key, first_keys, firsts, ids_with, index_row, is_none, key_of, left, new_table, no_record, removed_by, starts_below, taken_out, unindex_each, unindex_row,
     unless_empty, vacuum_record, vacuum_records, vacuum_table, vacuum_tables, with_rows, with_tree, with_versions,
     without_entry
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
-from native.List use drop, drop_of_length-le, get_elem?, get_or, length, set
-from std.Bool use false, true
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, set, take, take_of_length-le
+from std.Bool use cond, false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+map_none : {A B : Type 0} (f : A → B) (l : List A) (i : ℕ) → get_elem? l i ≡ none → get_elem? (map f l) i ≡ none
+map_none _ [] _ _ = refl
+map_none _ (_ ∷ _) zero is = absurd cc
+map_none f (_ ∷ l) (suc i) is = map_none f l i is
 
 -- ---- `index_row` and `unindex_row`
 
@@ -58,6 +64,83 @@ mod _ (id : ℕ) (gone : List Value) (left : List Version) (old : List Keyed) wh
 
     pub unindex_done : length old ≤ i → Unindexed now i → now ≡ unindex_row id gone left old
     unindex_done = mapped_end (without_entry id gone left) old now i
+
+    pub unindex_known : {it : Keyed} {tree : Tree} (first : List Tree) → Known first left old → Unindexed now i
+        → get_elem? now i ≡ some it → get_elem? first i ≡ some tree → (key : List ℕ)
+        → starts_below (length left) (ids_with tree key) ≡ any_with_key it.columns key left
+    unindex_known {it} {tree} first known so_far found there key =
+        known i (length left) it tree (mapped_here (without_entry id gone left) old now i so_far found) there omega key
+        ∙ ap (any_with_key it.columns key) (take_of_length-le left omega)
+
+  same_columns : (it : Keyed) → (without_entry id gone left it).columns ≡ it.columns
+  same_columns it = by_bool (any_with_key it.columns (key_of it.columns gone) left) (λ is. rw is refl) (λ isnt. rw isnt refl)
+
+  -- Entries go, and what the trees say of the keys stays true.
+  pub known_still : (first : List Tree) (versions : List Version) → Known first versions old → Known first versions (unindex_row id gone left old)
+  known_still first versions known i count it tree at there fits key = go (get_elem? old i) refl
+    where
+      go : (was : Option Keyed) → get_elem? old i ≡ was
+          → starts_below count (ids_with tree key) ≡ any_with_key it.columns key (take count versions)
+      go none is = absurd (cc only (sym at ∙ map_none (without_entry id gone left) old i is))
+      go (some was) is =
+          let same : without_entry id gone left was ≡ it = cc only (sym (map_some (without_entry id gone left) old i is) ∙ at) in
+          known i count was tree is there fits key
+          ∙ ap (λ columns. any_with_key columns key (take count versions)) (sym (same_columns was) ∙ ap (λ (it : Keyed). it.columns) same)
+
+-- ---- `first_keys` and `firsts`
+
+mod _ (columns : List ℕ) (versions : List Version) where
+  abbrev pub Placing : (tree : Tree) (i : ℕ) → Type 0
+  Placing tree i = firsts columns i (drop i versions) tree ≡ firsts columns 0 versions []
+
+  pub placing_start : Placing [] 0
+  placing_start = refl
+
+  mod _ (tree : Tree) (i : ℕ) where
+    mod _ {v : Version} (so_far : Placing tree i) (found : get_elem? versions i ≡ some v) where
+      one_turn : firsts columns (i + 1) (drop (i + 1) versions)
+          (let key = key_of columns v.row in cond (is_none (ids_with tree key)) (put (key, i) tree) tree) ≡ firsts columns 0 versions []
+      one_turn = ap (λ n. firsts columns n (drop (i + 1) versions)
+          (let key = key_of columns v.row in cond (is_none (ids_with tree key)) (put (key, i) tree) tree)) (let e : i + 1 ≡ suc i = omega in e)
+        ∙ sym (ap (λ l. firsts columns i l tree) (turn versions i found)) ∙ so_far
+
+      pub placing_new : length (ids_with tree (key_of columns v.row)) ≡ 0 → Placing (put (key_of columns v.row, i) tree) (i + 1)
+      placing_new none_ = rw (is_nothing (ids_with tree (key_of columns v.row)) none_) at one_turn
+        where
+          is_nothing : (l : List ℕ) → length l ≡ 0 → is_none l ≡ true
+          is_nothing [] _ = refl
+          is_nothing (_ ∷ _) no_ = absurd omega
+
+      pub placing_old : length (ids_with tree (key_of columns v.row)) ≢ 0 → Placing tree (i + 1)
+      placing_old some_ = rw (is_some (ids_with tree (key_of columns v.row)) some_) at one_turn
+        where
+          is_some : (l : List ℕ) → length l ≢ 0 → is_none l ≡ false
+          is_some [] no_ = absurd (no_ refl)
+          is_some (_ ∷ _) _ = refl
+
+    pub placing_end : length versions ≤ i → Placing tree i → tree ≡ firsts columns 0 versions []
+    placing_end past is = sym (ap (λ l. firsts columns i l tree) (drop_of_length-le versions past)) ∙ is
+
+mod _ (versions : List Version) (indexes : List Keyed) where
+  abbrev its_tree : Keyed → Tree
+  its_tree it = firsts it.columns 0 versions []
+
+  abbrev pub Treeing : (all : List Tree) (i : ℕ) → Type 0
+  Treeing all i = all ++ map its_tree (drop i indexes) ≡ first_keys versions indexes
+
+  pub treeing_start : Treeing [] 0
+  treeing_start = refl
+
+  mod _ (all : List Tree) (i : ℕ) where
+    pub treeing_next : {it : Keyed} → get_elem? indexes i ≡ some it → Treeing all i
+        → Treeing (all ++ [ firsts it.columns 0 versions [] ]) (i + 1)
+    treeing_next {it} found is =
+        append_assoc all [ its_tree it ] (map its_tree (drop (i + 1) indexes))
+        ∙ sym (ap (λ l. all ++ map its_tree l) (turn indexes i found)) ∙ is
+
+    pub treeing_end : length indexes ≤ i → Treeing all i → all ≡ first_keys versions indexes
+    treeing_end past is =
+        sym (append-nil all) ∙ sym (ap (λ l. all ++ map its_tree l) (drop_of_length-le indexes past)) ∙ is
 
 -- ---- VACUUM
 

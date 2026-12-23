@@ -14,9 +14,11 @@ from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌+◌, ◌
 -- What is left of both keys compares as the whole keys do.
 abbrev pub compare_bytes {𝓁} : compare_bytes-given {𝓁, _}
 compare_bytes = record {
-  scan = λ now. (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
-      × (cmp_bytes (drop now.i now.a.now) (drop now.i now.b.now) ≡ cmp_bytes now.a.now now.b.now);
-  scan-measure = λ now. length now.a - now.i;
+  words = λ now. cmp_bytes now.left.now now.right.now ≡ cmp_bytes now.a.now now.b.now;
+  words-measure = λ now. length now.left;
+  scan = λ now. (now.i ≤ length now.left.now) × (now.i ≤ length now.right.now)
+      × (cmp_bytes (drop now.i now.left.now) (drop now.i now.right.now) ≡ cmp_bytes now.a.now now.b.now);
+  scan-measure = λ now. length now.left - now.i;
 }
 
 abbrev pub find_in_page {𝓁} : find_in_page-given {𝓁, _}

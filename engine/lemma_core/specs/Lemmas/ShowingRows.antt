@@ -54,9 +54,9 @@ abbrev pub names_any : (t : ℕ) → List Op → Bool
 names_any _ [] = false
 names_any t (op ∷ rest) = names t op || names_any t rest
 
--- The transaction has noted nothing for the table.
+-- If this commit goes through, it has nothing for the table.
 abbrev pub Unnamed : (t xid : ℕ) → Db → Type 0
-Unnamed t xid db = (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false → names_any t mine.ops ≡ false
+Unnamed t xid db = (mine : Active) → who xid db.active ≡ some mine → (commit xid db).1 ≡ Done → names_any t mine.ops ≡ false
 
 -- The call isn't the commit of a change to the table, and doesn't make the table.
 abbrev pub Leaves : (t : ℕ) → (db after : Db) → Call db after → Type 0
@@ -96,7 +96,7 @@ same_table t a b reach_a reach_b widths rows =
 abbrev pub Ended : (xid : ℕ) → Active → Db → Db × Outcome → Type 0
 Ended xid mine db (after, outcome) =
     (after.tables ≡ db.tables)
-    × (((mine.failed ≡ false)
+    × (((mine.failed ≡ false × outcome ≡ Done)
         × ((t id : ℕ) → shown (state after.status) db.tables t id ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id)))
       ⊎ ((outcome ≡ Done → ⊥) × ((t id : ℕ) → shown (state after.status) db.tables t id ≡ shown (state db.status) db.tables t id)))
 
@@ -123,7 +123,7 @@ commit_ends xid at mine db reach is here same =
         → (mine.failed ≡ false) × ((t id : ℕ) → shown (state (set db.status xid 1)) db.tables t id
           ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id))
         → Ended xid mine db (commit_logged at xid (after, ok))
-    ends after true (_, _, is) _ commits = subst (λ after. Ended xid mine db (commit_logged at xid (after, true))) (sym is) (refl, inl commits)
+    ends after true (_, _, is) _ commits = subst (λ after. Ended xid mine db (commit_logged at xid (after, true))) (sym is) (refl, inl ((commits.0, refl), commits.1))
     ends after false (_, _, is) aborts _ =
         subst (λ after. Ended xid mine db (commit_logged at xid (after, false))) (sym is) (refl, inr ((λ e. absurd cc), aborts))
 
@@ -141,13 +141,24 @@ commit_leaves t xid db reach leaves = place (active_at xid db.active) refl
         let (tables, rows) = commit_ends xid at mine db reach is here same in
         (tables, λ id. elim rows [
           | inl noted ↦ noted.1 t id ∙ unnamed t id mine.ops (shown (state db.status) db.tables t id)
-              (leaves mine (who_is xid db.active ∙ ap (at_place db.active) is ∙ here) noted.0)
+              (leaves mine (who_is xid db.active ∙ ap (at_place db.active) is ∙ here) noted.0.1)
           | inr back ↦ back.1 t id
         ])
 
 pub committed_row : (t id : ℕ) (db : Db) → Reach db → look id (table_of db t).1 ≡ shown (state db.status) db.tables t id
 committed_row t id db reach = ap (λ (it : ℕ × Rows). look id it.1) (view_at db db.tables t)
     ∙ shown_in db (reach_truth db reach).running (reach_good db reach) t id
+
+-- A transaction that has failed can't commit.
+pub runs_if_done : (xid : ℕ) (db : Db) (mine : Active) → who xid db.active ≡ some mine → (commit xid db).1 ≡ Done → mine.failed ≡ false
+runs_if_done xid db mine is = place (active_at xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → (commit xid db).1 ≡ Done → mine.failed ≡ false
+    place none at_ = λ _. absurd (cc only (sym is ∙ who_is xid db.active ∙ ap (at_place db.active) at_))
+    place (some at) at_ =
+        let here : get_elem? db.active at ≡ some mine = sym (ap (at_place db.active) at_) ∙ sym (who_is xid db.active) ∙ is in
+        rw at_ (by_bool (is_failed at db) (λ off. rw off λ e. absurd cc)
+          λ on _. let running = rw here at on in grind only running)
 
 -- After "Done", what the transaction noted is committed, and nothing else has changed.
 pub commit_adds : (xid : ℕ) (db : Db) → Fits xid → Reach db → (mine : Active) → who xid db.active ≡ some mine

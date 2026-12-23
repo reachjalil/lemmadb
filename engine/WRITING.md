@@ -74,7 +74,13 @@ f-GOAL known = …
 - `known` has the facts under the names that the compiler prints: `known.STEP.ensures.value` or the
   name of the clause, `known.loop-i.invariant`, `known.element-xs.is`. After an `if` or a `match`,
   take `known.if-….branch` apart with `elim`. Under a `let` that needs a written type.
-- A contract with named clauses has one goal for each clause.
+- A contract with named clauses has one goal for each clause. The second clause without a name is
+  `ensures.unnamed-2`.
+- A loop's field gets a number, as in `tables-3`, if its label is also the name of something else.
+- `a × b × c` is flat: its parts are `.0`, `.1` and `.2`.
+- All clauses of a function have the same number of patterns, also if its type shows an arrow only
+  after a `let`.
+- For an equation of two tuples write `◌≡◌ {A = …}`, or put one of them under a typed `let`.
 - In an invariant, what a `for` over a vector has left is `now.LABEL-iterator`, or
   `now.VARIABLE-iterator` without a label.
 - The next counter of `for i in a..b` is `(i + 1) % address_space target`. It is `i + 1` by
@@ -92,8 +98,10 @@ f-GOAL known = …
 file, and `breaks` is the contract that has to refuse the change. With the change, the function must
 get a new open goal, or the written answer to one of its goals must fail. `engine/tools/verify.py`
 asks the compiler for that. Every one must also fail a test in `host.rs`, which
-`engine/tools/faults.py` looks at. Only those of `lemma_restart` are for the compiler alone, since
-a program that compares less still ends with status 0.
+`engine/tools/faults.py` looks at. Two kinds are for the compiler alone. Those of `lemma_restart`,
+since a program that compares less still ends with status 0. And those with `"only": "proof"`, which
+show in no answer that a test could get. One with `"only": "tests"` is for the tests alone. It makes
+the code slow and no answer wrong, and a contract doesn't speak of time.
 
 ## Checking
 

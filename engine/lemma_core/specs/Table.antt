@@ -1,17 +1,17 @@
 -- One table and its indexes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.lemma_index.specs use cut, has, put, range
 from Rattle.lemma_key.specs use encode_key
 from Rattle.lemma_mvcc.specs use removable
-from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_row.specs use AreValues, compare_rows
 from Rattle.lemma_row.types use Null, Value
 from Rattle.lemma_core.specs.Heap use find, holds_key, ids, position
 from Rattle.lemma_core.types use
     AddIndex, AddTable, DropIndex, Free, Gone, Keyed, Put, Table, TooLate, Wait, heap-Record as Record,
     heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb, ltb
-from native.List use get_or, length, take
+from native.List use get_elem?, get_or, length, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
@@ -107,6 +107,16 @@ abbrev pub same_keys : (a b : List Value) → List Keyed → Bool
 same_keys _ _ [] = true
 same_keys a b (it ∷ rest) =
     not (it.unique && not (same_bytes (key_of it.columns a) (key_of it.columns b))) && same_keys a b rest
+
+-- Whether a unique key of the row changes
+abbrev pub moves_key : (old new : List Value) → List Keyed → Bool
+moves_key _ _ [] = false
+moves_key old new (it ∷ rest) =
+    (it.unique && not (eqb (compare_rows (project old it.columns) (project new it.columns)) 1)) || moves_key old new rest
+
+abbrev pub has_unique : List Keyed → Bool
+has_unique [] = false
+has_unique (it ∷ rest) = it.unique || has_unique rest
 
 abbrev pub no_record : Record
 no_record = record { id = 0; versions = [] }
@@ -258,6 +268,28 @@ counts status columns version =
 abbrev pub is_none : List ℕ → Bool
 is_none [] = true
 is_none _ = false
+
+-- ---- The keys of a row's versions, in a tree for each index. A row with many versions is taken apart with it.
+
+-- Each key with the place of the first version that has it
+abbrev pub firsts : (columns : List ℕ) (place : ℕ) → List Version → Tree → Tree
+firsts _ _ [] tree = tree
+firsts columns place (version ∷ rest) tree =
+    let key = key_of columns version.row in
+    firsts columns (suc place) rest (cond (is_none (ids_with tree key)) (put (key, place) tree) tree)
+
+abbrev pub first_keys : List Version → List Keyed → List Tree
+first_keys versions = map (λ (it : Keyed). firsts it.columns 0 versions [])
+
+abbrev pub starts_below : (count : ℕ) → List ℕ → Bool
+starts_below _ [] = false
+starts_below count (place ∷ _) = ltb place count
+
+-- What the trees say of any number of the first versions is true. There may be none, or fewer than indexes.
+abbrev pub Known : (first : List Tree) → List Version → List Keyed → Type 0
+Known first versions indexes = (i count : ℕ) (it : Keyed) (tree : Tree) → get_elem? indexes i ≡ some it → get_elem? first i ≡ some tree
+    → count ≤ length versions → (key : List ℕ)
+    → starts_below count (ids_with tree key) ≡ any_with_key it.columns key (take count versions)
 
 -- The tree so far, and whether to go on
 abbrev pub fill_unique_versions : (status columns : List ℕ) (id : ℕ) → List Version → Tree → Tree × Bool

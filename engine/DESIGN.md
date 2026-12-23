@@ -159,6 +159,9 @@ may be faster, as long as nobody can tell from the answer:
 `Lemmas/Reading.antt` bounds what a plan reads, counted in index entries and rows: with `i` indexes,
 an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 
+A program that makes plans of its own, for a join say, can ask how large everything is: `rows_stored` and `entries_in` give
+the number of rows in a table and of entries in an index, without going through them.
+
 ## How a table is read in parts
 
 A call that reads a large table takes a while, and nobody else has the engine meanwhile. So `plan::part` gives the rows for a
@@ -166,9 +169,24 @@ condition in parts. Each begins at a row id, ends once it has looked at so many 
 begins. If an index leaves few rows, the first part has them all. `plan::early` gives the answer of an early stop if there is
 one, and then the table needn't be read.
 
-Others can change the table between two parts. `Lemmas/InParts.antt` proves that a transaction with one snapshot gets the rows
-that one read at the start would have given, whatever the others do, and that there is a last part. An example at the end of
-that file shows why it has to be one snapshot.
+Each part by itself is a stretch of what one read of the whole table would give at that moment (`part_within` in
+`Lemmas/Parts.antt`). But others can change the table between two parts. `Lemmas/InParts.antt` proves that a transaction with
+one snapshot gets the rows that one read at the start would have given, whatever the others do, and that there is a last part.
+An example at the end of that file shows why it has to be one snapshot.
+
+## How rows are lent
+
+`scan`, `matching` and `part` copy each row that they give. Counting and adding up need no copy, and neither does sending rows
+to a client. So `matching_lent` and `part_lent` give references to the rows as they are stored. A row takes 16 bytes in such a
+list, whatever is in it. `count_sum_lent`, `min_max_lent` and `top_lent` in `lemma_exec` take the list and copy only what they
+give back, and `push_row` in `lemma_row` writes a row behind others, without a buffer of its own.
+
+While somebody has the list, nothing can change the database. Nobody has to keep that in mind, since the compiler refuses a
+program that does it. If several threads share the engine, it means that whoever wants to write has to wait.
+
+The contracts name the definitions that those of the copying calls name: `lent_rows` and `lent_part` in `specs/Plan.antt` only
+read each reference. So both give the same rows, and what is proved about one holds for the other. A search by key and a join
+still copy.
 
 ## How a row is locked
 
@@ -195,6 +213,17 @@ came after it, the newest first:
 - The change leaves the list, so COMMIT never writes it.
 - A row that it locked since then is free again.
 
+The entry of a key has to stay if another version of the row has the same key. For each change that goes, the engine looks at
+all versions that are left. For many changes of one row that would take too long: 10,000 of them took two seconds, and 100,000
+took minutes. So if more than eight changes go, and one of the rows has 32 versions or more, the engine writes their keys down
+before it takes back the fifth change of that row, each with the place of the first version that has it. That takes about as
+long as looking at all of them five times. The newest version goes first, so a key is gone when only versions are left that
+stood before that place.
+`Lemmas/Knowing.antt` proves that this gives the same answer.
+
+One case stays slow. If a transaction has changed one row thousands of times, and then goes back over a single change of it
+again and again, each time takes a look at all of these versions.
+
 An error rolls a transaction back at once, unless it has a savepoint. Then the error only stops it: what it did
 stays, others still wait for it, and every call is refused until `undo_to` or its end.
 
@@ -211,8 +240,10 @@ top of what is committed by now.
 
 A version can go once no snapshot sees it, now or later: its insert was rolled back, or its delete committed before anything
 that a snapshot in use may still wait for. `vacuum` goes through every row of every table. It takes out all versions of a row
-that can go together, and then each of their index entries, unless a version that stays has the same key. So the time grows
-with the number of versions that a row had. Taking them out one by one would look at all that are left each time.
+that can go together, and then each of their index entries, unless a version that stays has the same key. If 32 or more stay,
+since somebody may still read them, and more than four go, the keys of those that stay are written down first, as for a
+savepoint. So the time grows with the number of versions that a row had. Without that it would look at all that stay for each
+one that goes.
 
 `vacuum_rows` cleans the rows with certain ids, for a program that notes which ones were changed. A row that has no version
 left stays in the list until `drop_empty`, since taking it out moves all rows behind it. `Lemmas/Isolation.antt` proves that
@@ -234,6 +265,9 @@ While the lock is there, only VACUUM changes the rows of the table, by taking ve
 the index has some entries more than it needs. That does no harm, and `finish_index` is still a call like any other
 (`finish_is_call`), so all that is proved for every call holds for this one.
 
+Nobody can make an index while an open transaction has changed the table, since that one keeps a lock on it to its end. This is
+what `index_alone` says in `Lemmas/Writers.antt`, and `finish_alone` for an index in parts.
+
 `finish_index` can't see whether a draft has an entry for each version without going through all of them again. So here a
 contract asks for something: the draft has them. Only `start_index` makes drafts, and nobody outside can change one. That
 leaves one mistake, which is to give a draft to another database. The Rattle compiler refuses a program that could do that. For
@@ -250,6 +284,10 @@ costs a million small steps, and never a pass over its table.
 
 `specs/Replaying.antt` describes that code, and `Lemmas/Replaying.antt` proves that it gives the same database as
 applying one record after another, which is what the theorems about recovery are about. No theorem is about time.
+
+A start goes through all bytes of the log for the checksums. So these take eight bytes at a time, with eight tables in place of
+one, and `Lemmas/Blocks.antt` in `lemma_wal` proves that this is the same checksum. Two keys in an index are compared eight
+bytes at a time too, as numbers in which the first byte counts most (`Lemmas/Words.antt` in `lemma_index`).
 
 ## Who keeps the log
 
@@ -313,6 +351,12 @@ An answer tells of commits, and a power cut mustn't take these back afterwards. 
 Wherever the log ends behind that place, recovery gives the rows of that commit or of a later moment, and what the answer said
 was true at that commit already. If a shorter log was written since, it has to be there as a whole. `Lemmas/Waiting.antt` has
 a small database for each kind, in which one byte less would have been too few.
+
+A transaction under REPEATABLE READ can tell of several tables, and for each of them another commit counts. If it has only read,
+and each answer has waited for its own commit, they fit together all the same, as `Lemmas/Outlasting.antt` proves: after a power
+cut the database is as it was at the snapshot or later, or else it has each of these tables as the transaction saw it.
+
+Whether a unique index has a say at all is what `has_unique` tells of a table before an INSERT, and `moves_key` of an UPDATE.
 
 `store.rs` waits for less than the whole log in these cases:
 

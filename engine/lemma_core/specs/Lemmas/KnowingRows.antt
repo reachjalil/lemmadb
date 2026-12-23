@@ -1,0 +1,231 @@
+-- `undo_to` takes changes back one by one. What it knows of the keys of a row stays true meanwhile.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    All_fit, Fits_op, Fits_row, Here, before, changed_at, ended_in, last_made, popped, reopened, taken_at, taken_back,
+    undo_op, unindex_made
+from Rattle.lemma_core.specs.Heap use find, ids
+from Rattle.lemma_core.specs.Lemmas.Knowing use known_all, known_none
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use known_still
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the
+from Rattle.lemma_core.specs.Lemmas.Scanning.Rising use ids_changed
+from Rattle.lemma_core.specs.Table use
+    Known, Tree, any_with_key, changed, first_keys, key_of, new_table, no_record, same_bytes, versions_at, with_versions
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, DropIndex, Gone, Keyed, Keys, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-map, length-take_of_le, map-take, set, take, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev rows : List Version → List (List Value)
+rows = map (λ (v : Version). v.row)
+
+-- Keys only depend on the rows.
+abbrev any_row : (columns key : List ℕ) → List (List Value) → Bool
+any_row _ _ [] = false
+any_row columns key (row ∷ rest) = same_bytes (key_of columns row) key || any_row columns key rest
+
+any_rows : (columns key : List ℕ) (vs : List Version) → any_with_key columns key vs ≡ any_row columns key (rows vs)
+any_rows _ _ [] = refl
+any_rows columns key (v ∷ rest) = ap (λ b. same_bytes (key_of columns v.row) key || b) (any_rows columns key rest)
+
+known_fewer : (first : List Tree) (vs ws : List Version) (indexes : List Keyed) (m : ℕ) → m ≤ length vs
+    → rows ws ≡ rows (take m vs) → Known first vs indexes → Known first ws indexes
+known_fewer first vs ws indexes m fits same known i count it tree at there few key =
+    let long : length ws ≡ m = sym (length-map ws (λ (v : Version). v.row)) ∙ ap length same
+          ∙ length-map (take m vs) (λ (v : Version). v.row) ∙ length-take_of_le m vs fits in
+    let less : count ≤ m = omega in
+    let part : rows (take count ws) ≡ rows (take count vs) =
+          map-take (λ (v : Version). v.row) count ws ∙ ap (take count) same ∙ sym (map-take (λ (v : Version). v.row) count (take m vs))
+          ∙ ap rows (cut count m vs less) in
+    known i count it tree at there omega key
+    ∙ any_rows it.columns key (take count vs) ∙ ap (any_row it.columns key) (sym part) ∙ sym (any_rows it.columns key (take count ws))
+  where
+    cut : (count m : ℕ) (vs : List Version) → count ≤ m → take count (take m vs) ≡ take count vs
+    cut zero _ _ _ = refl
+    cut (suc _) zero _ less = absurd omega
+    cut (suc _) (suc _) [] _ = refl
+    cut (suc count) (suc m) (v ∷ vs) less = ap (λ l. v ∷ l) (cut count m vs omega)
+
+reopened_rows : (xid : ℕ) (vs : List Version) → rows (reopened xid vs) ≡ rows vs
+reopened_rows _ [] = refl
+reopened_rows xid (v ∷ rest) = by_bool (ended_in xid rest)
+    (λ is. rw is (ap (λ l. v.row ∷ l) (reopened_rows xid rest)))
+    (λ isnt. by_bool (eqb v.xmax xid) (λ is. rw (isnt, is) refl) (λ no_. rw (isnt, no_) refl))
+
+popped_is : (xid : ℕ) (vs : List Version) → (m : ℕ) × (m ≤ length vs) × (popped xid vs ≡ take m vs)
+popped_is _ [] = (0, omega, refl)
+popped_is xid (v ∷ []) = by_bool (eqb v.xmin xid) (λ is. (0, omega, rw is refl)) (λ isnt. (1, omega, rw isnt refl))
+popped_is xid (v ∷ (w ∷ rest)) = let (m, fits, is) = popped_is xid (w ∷ rest) in (suc m, omega, ap (λ l. v ∷ l) is)
+
+known_before : (first : List Tree) (xid : ℕ) (added : Bool) (vs : List Version) (indexes : List Keyed)
+    → Known first vs indexes → Known first (before xid added vs) indexes
+known_before first xid true vs indexes known =
+    let (m, fits, is) = popped_is xid vs in
+    known_fewer first vs (before xid true vs) indexes m fits (reopened_rows xid (popped xid vs) ∙ ap rows is) known
+known_before first xid false vs indexes known =
+    known_fewer first vs (before xid false vs) indexes (length vs) omega
+      (reopened_rows xid vs ∙ ap rows (sym (take_of_length-le vs omega))) known
+
+known_made : (first : List Tree) (vs : List Version) (id : ℕ) (gone : Option Version) (left : List Version) (indexes : List Keyed)
+    → Known first vs indexes → Known first vs (unindex_made id gone left indexes)
+known_made first vs id none left indexes known = known
+known_made first vs id (some gone) left indexes known = known_still id gone.row left indexes first vs known
+
+-- One row of a list changes. Another one, or the same, is as it was or has changed so.
+at_changed : (place p : ℕ) (change : List Version → List Version) (records : List Record)
+    → let now = versions_at (changed_at place (λ it. with_versions it (change it.versions)) records) (some p) in
+      (now ≡ versions_at records (some p)) ⊎ (now ≡ change (versions_at records (some p)))
+at_changed _ _ _ [] = inl refl
+at_changed zero zero _ (_ ∷ _) = inr refl
+at_changed zero (suc _) _ (_ ∷ _) = inl refl
+at_changed (suc _) zero _ (_ ∷ _) = inl refl
+at_changed (suc place) (suc p) change (_ ∷ records) = at_changed place p change records
+
+fits_taken : (first : List Tree) (id : ℕ) (xid other : ℕ) (added : Bool) (table : Table)
+    → Fits_row first id table → Fits_row first id (taken_back xid other added table)
+fits_taken first id xid other added table fits = go (find other (ids table.records))
+  where
+    go : (place : Option ℕ) → Fits_row first id (taken_at xid other added place table)
+    go none = fits
+    go (some place) =
+        let change = before xid added in
+        let records = changed_at place (λ (it : Record). with_versions it (change it.versions)) table.records in
+        let old = (get_or table.records place no_record).versions in
+        let gone = cond added (last_made xid old) none in
+        let same : find id (ids records) ≡ find id (ids table.records) = ap (find id) (ids_changed place change table.records) in
+        let was = versions_at table.records (find id (ids table.records)) in
+        let now : Known first (versions_at records (find id (ids table.records))) table.indexes =
+              its (find id (ids table.records)) fits in
+        subst (λ at. Known first (versions_at records at) (unindex_made other gone (popped xid old) table.indexes)) (sym same)
+          (known_made first (versions_at records (find id (ids table.records))) other gone (popped xid old) table.indexes now)
+      where
+        its : (at : Option ℕ) → Known first (versions_at table.records at) table.indexes
+            → Known first (versions_at (changed_at place (λ (it : Record). with_versions it (before xid added it.versions)) table.records) at)
+                table.indexes
+        its none known = known
+        its (some p) known = elim (at_changed place p (before xid added) table.records) [
+          | inl is ↦ subst (λ vs. Known first vs table.indexes) (sym is) known
+          | inr is ↦ subst (λ vs. Known first vs table.indexes) (sym is)
+              (known_before first xid added (versions_at table.records (some p)) table.indexes known)
+        ]
+
+fits_changed : (first : List Tree) (id t at : ℕ) (change : Table → Table) (tables : List Table)
+    → ((table : Table) → Fits_row first id table → Fits_row first id (change table))
+    → Fits_row first id (the tables t) → Fits_row first id (the (changed at change tables) t)
+fits_changed first id t at change [] keeps fits = fits
+fits_changed first id zero zero change (table ∷ _) keeps fits = keeps table fits
+fits_changed first id (suc _) zero change (_ ∷ _) keeps fits = fits
+fits_changed first id zero (suc _) change (_ ∷ _) keeps fits = fits
+fits_changed first id (suc t) (suc at) change (_ ∷ tables) keeps fits = fits_changed first id t at change tables keeps fits
+
+pub fits_undone : (known : List Keys) (xid : ℕ) (op : Op) (tables : List Table) → All_fit known tables
+    → All_fit known (undo_op xid op tables)
+fits_undone known xid (Put table id _) tables fits = λ i one at.
+    fits_changed one.first one.id one.table table (taken_back xid id true) tables
+      (λ it. fits_taken one.first one.id xid id true it) (fits i one at)
+fits_undone known xid (Gone table id) tables fits = λ i one at.
+    fits_changed one.first one.id one.table table (taken_back xid id false) tables
+      (λ it. fits_taken one.first one.id xid id false it) (fits i one at)
+fits_undone known xid (AddTable _) tables fits = fits
+fits_undone known xid (AddIndex _ _ _) tables fits = fits
+fits_undone known xid (DropIndex _) tables fits = fits
+
+-- ---- The list of what is known
+
+at_more : {A : Type 0} (l : List A) (x : A) (i : ℕ) {y : A} → get_elem? (l ++ [ x ]) i ≡ some y → (get_elem? l i ≡ some y) ⊎ (y ≡ x)
+at_more [] x zero is = inr (sym (let e : x ≡ _ = cc only is in e))
+at_more [] x (suc _) is = absurd cc
+at_more (z ∷ l) x zero is = inl is
+at_more (z ∷ l) x (suc i) is = at_more l x i is
+
+at_put : {A : Type 0} (l : List A) (k : ℕ) (x : A) (i : ℕ) {y : A} → get_elem? (set l k x) i ≡ some y → (get_elem? l i ≡ some y) ⊎ (y ≡ x)
+at_put [] k x i is = absurd cc
+at_put (z ∷ l) zero x zero is = inr (sym (let e : x ≡ _ = cc only is in e))
+at_put (z ∷ l) zero x (suc i) is = inl is
+at_put (z ∷ l) (suc k) x zero is = inl is
+at_put (z ∷ l) (suc k) x (suc i) is = at_put l k x i is
+
+pub fits_none : (tables : List Table) → All_fit [] tables
+fits_none _ i _ at = absurd cc
+
+pub fits_nothing : (op : Op) (tables : List Table) → Fits_op [] op tables
+fits_nothing (Put t id _) tables =
+    let table = get_or tables t (new_table 0) in known_none (versions_at table.records (find id (ids table.records))) table.indexes
+fits_nothing (Gone t id) tables =
+    let table = get_or tables t (new_table 0) in known_none (versions_at table.records (find id (ids table.records))) table.indexes
+fits_nothing (AddTable _) _ = tt
+fits_nothing (AddIndex _ _ _) _ = tt
+fits_nothing (DropIndex _) _ = tt
+
+-- A row that is met for the first time
+pub fits_more : (known : List Keys) (tables : List Table) (one : Keys) → one.first ≡ [] → All_fit known tables
+    → All_fit (known ++ [ one ]) tables
+fits_more known tables one none_yet fits i it at = elim (at_more known one i at) [
+  | inl there ↦ fits i it there
+  | inr is ↦
+      let table = get_or tables it.table (new_table 0) in
+      subst (λ first. Fits_row first it.id table) (sym (ap (λ (k : Keys). k.first) is ∙ none_yet))
+        (known_none (versions_at table.records (find it.id (ids table.records))) table.indexes)
+]
+
+-- A row that is met often enough gets its keys.
+pub fits_learned : (known : List Keys) (tables : List Table) (k at : ℕ) (one : Keys) (table : Table) (it : Record)
+    → All_fit known tables → get_elem? tables one.table ≡ some table → some at ≡ find one.id (ids table.records)
+    → get_elem? table.records at ≡ some it → one.first ≡ first_keys it.versions table.indexes
+    → All_fit (set known k one) tables
+fits_learned known tables k at one table it fits its place there keys i other is = elim (at_put known k one i is) [
+  | inl old ↦ fits i other old
+  | inr same ↦ subst (λ (k : Keys). Fits_row k.first k.id (get_or tables k.table (new_table 0))) (sym same)
+      (subst (λ table. Fits_row one.first one.id table) (sym (at_or tables one.table (new_table 0) its))
+        (subst (λ at. Known one.first (versions_at table.records at) table.indexes) place
+          (subst (λ (it : Record). Known one.first it.versions table.indexes) (sym (at_or table.records at no_record there))
+            (subst (λ first. Known first it.versions table.indexes) (sym keys) (known_all it.versions table.indexes)))))
+]
+
+-- The change was made to the row of this entry.
+pub fits_here : (known : List Keys) (tables : List Table) (op : Op) (k : ℕ) (one : Keys) (t id : ℕ) (row : List Value)
+    → All_fit known tables → get_elem? known k ≡ some one → one.table ≡ t → one.id ≡ id → (op ≡ Put t id row) ⊎ (op ≡ Gone t id)
+    → Here k op known tables
+fits_here known tables op k one t id row fits at its whose which other there =
+    subst (λ (k : Keys). Fits_op k.first op tables) (let e : one ≡ other = cc only (sym at ∙ there) in e) (go which)
+  where
+    row_of : Fits_row one.first id (get_or tables t (new_table 0))
+    row_of = subst (λ id. Fits_row one.first id (get_or tables t (new_table 0))) whose
+        (subst (λ t. Fits_row one.first one.id (get_or tables t (new_table 0))) its (fits k one at))
+    go : (op ≡ Put t id row) ⊎ (op ≡ Gone t id) → Fits_op one.first op tables
+    go (inl is) = subst (λ op. Fits_op one.first op tables) (sym is) row_of
+    go (inr is) = subst (λ op. Fits_op one.first op tables) (sym is) row_of
+
+pub here_past : (known : List Keys) (tables : List Table) (op : Op) (i : ℕ) → length known ≤ i → Here i op known tables
+here_past known tables op i past = λ one is. absurd (cc only (sym (at_past known i past) ∙ is))
+
+pub fits_table : (first : List Tree) (tables : List Table) (op : Op) (t id : ℕ) (row : List Value) (table : Table) → Fits_op first op tables
+    → (op ≡ Put t id row) ⊎ (op ≡ Gone t id) → get_elem? tables t ≡ some table → Fits_row first id table
+fits_table first tables op t id row table fits which there =
+    subst (Fits_row first id) (at_or tables t (new_table 0) there) (go which)
+  where
+    go : (op ≡ Put t id row) ⊎ (op ≡ Gone t id) → Fits_row first id (get_or tables t (new_table 0))
+    go (inl is) = subst (λ op. Fits_op first op tables) is fits
+    go (inr is) = subst (λ op. Fits_op first op tables) is fits
+
+-- The last version goes, and what is known is true of the others.
+pub fits_left : (first : List Tree) (table : Table) (id at : ℕ) (it : Record) (left : List Version) → Fits_row first id table
+    → some at ≡ find id (ids table.records) → get_elem? table.records at ≡ some it → 0 < length it.versions
+    → left ≡ take (length it.versions - 1) it.versions ++ drop (length it.versions - 1 + 1) it.versions
+    → Known first left table.indexes
+fits_left first table id at it left fits place there some_ is =
+    let versions : Known first it.versions table.indexes =
+          subst (λ (it : Record). Known first it.versions table.indexes) (at_or table.records at no_record there)
+            (subst (λ at. Known first (versions_at table.records at) table.indexes) (sym place) fits) in
+    let nothing : drop (length it.versions - 1 + 1) it.versions ≡ [] = drop_of_length-le it.versions omega in
+    let which : left ≡ take (length it.versions - 1) it.versions =
+          is ∙ ap (λ l. take (length it.versions - 1) it.versions ++ l) nothing ∙ append-nil (take (length it.versions - 1) it.versions) in
+    known_fewer first it.versions left table.indexes (length it.versions - 1) omega (ap rows which) versions

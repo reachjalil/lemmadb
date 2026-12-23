@@ -152,8 +152,10 @@ pub fn run(seed: u64, steps: usize) {
             println!("early {xid} {table} {pred:?} {column} {desc} {limit}\t{first:?}\t");
             println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));
             println!("matching_rows {xid} {table} {pred:?}\t{:?}\t", plan::matching(&db, xid, table, &pred));
+            println!("matching_lent {xid} {table} {pred:?}\t{:?}\t", plan::matching_lent(&db, xid, table, &pred));
             let (from, most) = (random.below(4), random.below(5) as usize);
             println!("part {xid} {table} {pred:?} {from} {most}\t{:?}\t", plan::part(&db, xid, table, &pred, from, most));
+            println!("part_lent {xid} {table} {pred:?} {from} {most}\t{:?}\t", plan::part_lent(&db, xid, table, &pred, from, most));
         } else if choice == 28 {
             let on = random.below(3) > 0;
             let answer = db.hold(xid, on);
@@ -200,6 +202,14 @@ pub fn run(seed: u64, steps: usize) {
             println!("drop_last_index {table}\t{answer:?}\t{db:?}");
         } else if choice == 37 {
             println!("stored\t{:?}\t", db.stored());
+            println!("table_count\t{:?}\t", db.tables());
+            println!("table_has_unique {table}\t{:?}\t", db.has_unique(table));
+            let (old, new) = (row(&mut random, columns), row(&mut random, columns));
+            println!("table_moves_key {table} {old:?} {new:?}\t{:?}\t", db.moves_key(table, &old, &new));
+            println!("rows_stored {table}\t{:?}\t", db.rows_stored(table));
+            for index in 0..2 {
+                println!("entries_in {table} {index}\t{:?}\t", db.entries_in(table, index));
+            }
         } else if choice == 38 && step % 3 == 0 {
             let mut log = db.log.clone();
             let lost = random.below(log.len() as u64 / 2 + 1) as usize;

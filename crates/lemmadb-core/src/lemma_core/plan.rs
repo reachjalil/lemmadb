@@ -323,6 +323,85 @@ pub fn part(
     Some((rows_in(db, at, pred, &left[0..count]), next))
 }
 
+// ---- The same without copies: the rows are lent, so nothing can change the database while somebody has them.
+
+/// What `rows_in` gives, lent
+fn lent_in<'a>(db: &'a Db, at: usize, pred: &Pred, records: &'a [Record]) -> Vec<(u64, &'a Vec<Value>)> {
+    let snapshot = db.snapshot_of(at);
+    let mut rows = Vec::new();
+    for i in 0..records.len() {
+        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {
+            if eval(pred, &records[i].versions[seen].row) == 1 {
+                rows.push((records[i].id, &records[i].versions[seen].row));
+            }
+        }
+    }
+    rows
+}
+
+/// What `rows_by` gives, lent
+fn lent_by<'a>(db: &'a Db, at: usize, table: usize, pred: &Pred, ids: &[u64]) -> Vec<(u64, &'a Vec<Value>)> {
+    let snapshot = db.snapshot_of(at);
+    let records = &db.tables[table].records;
+    let mut rows = Vec::new();
+    for i in 0..ids.len() {
+        if let Some(place) = find(records, ids[i]) {
+            let versions = &records[place].versions;
+            if let Some(seen) = seen_version(&db.status, &snapshot, versions) {
+                if eval(pred, &versions[seen].row) == 1 {
+                    rows.push((ids[i], &versions[seen].row));
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The rows of `rows_met`, lent
+fn lent_met<'a>(db: &'a Db, at: usize, table: usize, pred: &Pred) -> Vec<(u64, &'a Vec<Value>)> {
+    let from = &db.tables[table];
+    let (few, _reads) = fewest(&from.indexes, pred, worth(from.records.len()));
+    match few {
+        Some((_, ids)) => {
+            let ids = rising(ids);
+            lent_by(db, at, table, pred, &ids)
+        }
+        None => lent_in(db, at, pred, &from.records),
+    }
+}
+
+/// What `matching` gives, lent
+pub fn matching_lent<'a>(db: &'a Db, xid: u64, table: usize, pred: &Pred) -> Option<Vec<(u64, &'a Vec<Value>)>> {
+    let at = db.reader(xid, table)?;
+    check_pred(pred);
+    // Only of a table that is looked at does a proof see what every table keeps.
+    let _from = &db.tables[table];
+    let rows = lent_met(db, at, table, pred);
+    Some(rows)
+}
+
+/// What `part` gives, lent
+pub fn part_lent<'a>(
+    db: &'a Db,
+    xid: u64,
+    table: usize,
+    pred: &Pred,
+    from: u64,
+    most: usize,
+) -> Option<(Vec<(u64, &'a Vec<Value>)>, Option<u64>)> {
+    let at = db.reader(xid, table)?;
+    check_pred(pred);
+    let here = &db.tables[table];
+    if from == 0 && fewest(&here.indexes, pred, worth(here.records.len())).0.is_some() {
+        return Some((lent_met(db, at, table, pred), None));
+    }
+    let start = position(&here.records, from);
+    let left = &here.records[start..here.records.len()];
+    let count = records_in(left, most);
+    let next = if count < left.len() { Some(left[count].id) } else { None };
+    Some((lent_in(db, at, pred, &left[0..count]), next))
+}
+
 // ---- Rows in the order of an index
 
 /// Whether the rows that meet the condition are in the index in the order of this column: it is the last

@@ -6,6 +6,8 @@ usage: faults.py [--part K/N] CRATE...
 --part 2/9 plants the second of every nine faults, for a quick look or to share the work.
 A fault that survives means that the tests are too weak. The same list is
 planted for the Rattle compiler by verify.py, where a proof has to refuse it.
+One with "only": "proof" shows in no answer that a test could get, so it isn't
+planted here.
 """
 import json
 import os
@@ -62,7 +64,10 @@ def main():
         raise SystemExit(__doc__)
     results, before = Counter(), 0
     for crate in crates:
-        faults = json.loads((ENGINE / crate / "faults.json").read_text())
+        every = json.loads((ENGINE / crate / "faults.json").read_text())
+        faults = [it for it in every if it.get("only") != "proof"]
+        if len(faults) < len(every):
+            print(f"{crate:12} leaves {len(every) - len(faults)} to the proofs, since no test could see them")
         mine = faults[(part - 1 - before) % parts::parts]
         before += len(faults)
         # Without this a crate that is broken anyway would seem to catch everything.

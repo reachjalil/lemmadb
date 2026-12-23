@@ -441,3 +441,90 @@ pub fn min_max(rows: &[Vec<Value>], column: usize) -> (Value, Value)
     }
     (copy_value(low), copy_value(high))
 }
+
+// ---- The same for rows that somebody lends, each with its id. Only the rows of the result are copied.
+
+fn copies_of(rows: &[(u64, &Vec<Value>)]) -> Vec<Vec<Value>>
+    ensures { result ≡ specs.rows_lent rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for pair in rows {
+        out.push(copy_row(pair.1));
+    }
+    out
+}
+
+/// `top_k` of lent rows. If `k` is small, it copies a row only when the row is among the first `k` so far.
+pub fn top_lent(rows: &[(u64, &Vec<Value>)], column: usize, desc: bool, k: usize) -> Vec<Vec<Value>>
+    ensures { result ≡ take k (specs.sort (specs.ahead column desc) (specs.rows_lent rows.now)) }
+{
+    if k == 0 {
+        return Vec::new();
+    }
+    if k > NARROW {
+        return top_k(copies_of(rows), column, desc, k);
+    }
+    let mut best: Vec<Vec<Value>> = Vec::new();
+    for pair in rows {
+        let row = pair.1;
+        if best.len() < k || before(row, &best[k - 1], column, desc) {
+            enter(&mut best, copy_row(row), column, desc);
+            if best.len() > k {
+                best.pop();
+            }
+        }
+    }
+    best
+}
+
+/// `count_sum` of lent rows
+pub fn count_sum_lent(rows: &[(u64, &Vec<Value>)], column: usize) -> (u64, Option<i64>, bool)
+    ensures count { result.0 ≡ specs.count_of column (specs.rows_lent rows.now) }
+    ensures sum { result.1 ≡ specs.sum_of column (specs.rows_lent rows.now) }
+    ensures overflow { result.2 ≡ not (specs.fits_i64 (specs.total_of column (specs.rows_lent rows.now))) }
+{
+    let mut count: u64 = 0;
+    let mut any = false;
+    let mut total: i128 = 0;
+    for pair in rows {
+        let row = pair.1;
+        if column < row.len() {
+            match &row[column] {
+                Value::Null => {}
+                Value::Int(n) => {
+                    count += 1;
+                    any = true;
+                    total += *n as i128;
+                }
+                _ => count += 1,
+            }
+        }
+    }
+    if total < i64::MIN as i128 || total > i64::MAX as i128 {
+        return (count, None, true);
+    }
+    (count, if any { Some(total as i64) } else { None }, false)
+}
+
+/// `min_max` of lent rows
+pub fn min_max_lent(rows: &[(u64, &Vec<Value>)], column: usize) -> (Value, Value)
+    ensures least { result.0 ≡ specs.smallest column (specs.rows_lent rows.now) }
+    ensures greatest { result.1 ≡ specs.largest column (specs.rows_lent rows.now) }
+{
+    let none = Value::Null;
+    let mut low = &none;
+    let mut high = &none;
+    for pair in rows {
+        let row = pair.1;
+        if column < row.len() && !is_null(&row[column]) {
+            let value = &row[column];
+            if compare(value, low) == 0 {
+                low = value;
+            }
+            if is_null(high) || compare(value, high) == 2 {
+                high = value;
+            }
+        }
+    }
+    (copy_value(low), copy_value(high))
+}

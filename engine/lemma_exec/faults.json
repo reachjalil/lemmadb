@@ -65,8 +65,8 @@
   {
     "name": "top_narrow_forgets_to_pop",
     "file": "src/lib.rt",
-    "old": "            if best.len() > k {\n                best.pop();\n            }\n",
-    "new": "",
+    "old": "            enter(&mut best, row, column, desc);\n            if best.len() > k {\n                best.pop();\n            }\n",
+    "new": "            enter(&mut best, row, column, desc);\n",
     "breaks": "LIMIT returns no more than k rows."
   },
   {
@@ -114,29 +114,85 @@
   {
     "name": "sum_overflows_at_max",
     "file": "src/lib.rt",
-    "old": "total > i64::MAX as i128 {",
-    "new": "total >= i64::MAX as i128 {",
+    "old": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {",
+    "new": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total >= i64::MAX as i128 {",
     "breaks": "A sum of the greatest i64 fits."
   },
   {
     "name": "sum_of_nothing_is_zero",
     "file": "src/lib.rt",
-    "old": "    (count, if any { Some(total as i64) } else { None }, false)",
-    "new": "    (count, if any || count == 0 { Some(total as i64) } else { None }, false)",
+    "old": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {\n        return (count, None, true);\n    }\n    (count, if any { Some(total as i64) } else { None }, false)",
+    "new": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {\n        return (count, None, true);\n    }\n    (count, if any || count == 0 { Some(total as i64) } else { None }, false)",
     "breaks": "The sum of no integers is None."
   },
   {
     "name": "count_skips_text",
     "file": "src/lib.rt",
-    "old": "                _ => count += 1,",
-    "new": "                _ => {}",
+    "old": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,",
+    "new": "    for row in rows {\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => {}",
     "breaks": "The count has every value that is not NULL."
   },
   {
     "name": "max_is_null",
     "file": "src/lib.rt",
-    "old": "            if is_null(high) || compare(value, high) == 2 {",
-    "new": "            if compare(value, high) == 2 {",
+    "old": "    for row in rows {\n        if column < row.len() && !is_null(&row[column]) {\n            let value = &row[column];\n            if compare(value, low) == 0 {\n                low = value;\n            }\n            if is_null(high) || compare(value, high) == 2 {",
+    "new": "    for row in rows {\n        if column < row.len() && !is_null(&row[column]) {\n            let value = &row[column];\n            if compare(value, low) == 0 {\n                low = value;\n            }\n            if compare(value, high) == 2 {",
     "breaks": "The greatest value is NULL only if there is no other."
+  },
+  {
+    "name": "top_lent_forgets_to_pop",
+    "file": "src/lib.rt",
+    "old": "            enter(&mut best, copy_row(row), column, desc);\n            if best.len() > k {\n                best.pop();\n            }\n",
+    "new": "            enter(&mut best, copy_row(row), column, desc);\n",
+    "breaks": "LIMIT returns no more than k rows."
+  },
+  {
+    "name": "top_lent_compares_with_the_first",
+    "file": "src/lib.rt",
+    "old": "before(row, &best[k - 1], column, desc)",
+    "new": "before(row, &best[0], column, desc)",
+    "breaks": "The first k rows are the first k of the sort."
+  },
+  {
+    "name": "top_lent_of_many_sorts_the_other_way",
+    "file": "src/lib.rt",
+    "old": "top_k(copies_of(rows), column, desc, k)",
+    "new": "top_k(copies_of(rows), column, !desc, k)",
+    "breaks": "The first k rows are the first k of the sort."
+  },
+  {
+    "name": "sum_lent_overflows_at_max",
+    "file": "src/lib.rt",
+    "old": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {",
+    "new": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total >= i64::MAX as i128 {",
+    "breaks": "A sum of the greatest i64 fits."
+  },
+  {
+    "name": "sum_lent_of_nothing_is_zero",
+    "file": "src/lib.rt",
+    "old": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {\n        return (count, None, true);\n    }\n    (count, if any { Some(total as i64) } else { None }, false)",
+    "new": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,\n            }\n        }\n    }\n    if total < i64::MIN as i128 || total > i64::MAX as i128 {\n        return (count, None, true);\n    }\n    (count, if any || count == 0 { Some(total as i64) } else { None }, false)",
+    "breaks": "The sum of no integers is None."
+  },
+  {
+    "name": "count_lent_skips_text",
+    "file": "src/lib.rt",
+    "old": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => count += 1,",
+    "new": "        let row = pair.1;\n        if column < row.len() {\n            match &row[column] {\n                Value::Null => {}\n                Value::Int(n) => {\n                    count += 1;\n                    any = true;\n                    total += *n as i128;\n                }\n                _ => {}",
+    "breaks": "The count has every value that is not NULL."
+  },
+  {
+    "name": "max_lent_is_null",
+    "file": "src/lib.rt",
+    "old": "        let row = pair.1;\n        if column < row.len() && !is_null(&row[column]) {\n            let value = &row[column];\n            if compare(value, low) == 0 {\n                low = value;\n            }\n            if is_null(high) || compare(value, high) == 2 {",
+    "new": "        let row = pair.1;\n        if column < row.len() && !is_null(&row[column]) {\n            let value = &row[column];\n            if compare(value, low) == 0 {\n                low = value;\n            }\n            if compare(value, high) == 2 {",
+    "breaks": "The greatest value is NULL only if there is no other."
+  },
+  {
+    "name": "copies_of_lent_rows_are_all_the_first",
+    "file": "src/lib.rt",
+    "old": "        out.push(copy_row(pair.1));",
+    "new": "        let _row = pair.1;\n        out.push(copy_row(rows[0].1));",
+    "breaks": "The first k rows are the first k of the sort."
   }
 ]

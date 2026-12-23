@@ -64,6 +64,8 @@ fn copies(rows: &Rows) -> Rows {
 struct Unique {
     columns: Vec<usize>,
     unique: bool,
+    /// Whether it was built in parts. A vacuum between two parts leaves the entries that a draft has already.
+    parts: bool,
 }
 
 /// Table 13.3 of PostgreSQL's manual, "Conflicting Row-Level Locks"
@@ -509,9 +511,15 @@ fn check_queries(db: &Db, model: &Model, xid: u64, table: usize, rows: &Rows, rn
         let want: Vec<(&u64, &Row)> = rows.iter().filter(|(_, row)| eval(&pred, row) == 1).collect();
         let got = plan::matching(db, xid, table, &pred).unwrap();
         assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| a.0 == *b.0 && same(&a.1, b.1)), "matching");
+        let lent = plan::matching_lent(db, xid, table, &pred).unwrap();
+        assert!(lent.len() == want.len() && lent.iter().zip(&want).all(|(a, b)| a.0 == *b.0 && same(a.1, b.1)), "matching, lent");
         let (mut from, mut parted) = (0, Vec::new());
         loop {
-            let (some, next) = plan::part(db, xid, table, &pred, from, rng.below(9) as usize).unwrap();
+            let most = rng.below(9) as usize;
+            let (some, next) = plan::part(db, xid, table, &pred, from, most).unwrap();
+            let lent = plan::part_lent(db, xid, table, &pred, from, most).unwrap();
+            let alike = lent.0.len() == some.len() && lent.0.iter().zip(&some).all(|(a, b)| a.0 == b.0 && same(a.1, &b.1));
+            assert!(alike && lent.1 == next, "a part, lent");
             assert!(some.iter().all(|(id, _)| *id >= from && next.is_none_or(|next| *id < next)), "a part has other rows");
             parted.extend(some);
             match next {
@@ -524,7 +532,9 @@ fn check_queries(db: &Db, model: &Model, xid: u64, table: usize, rows: &Rows, rn
         from = 1 + rng.below(6);
         let (some, next) = plan::part(db, xid, table, &pred, from, usize::MAX).unwrap();
         let rest: Vec<_> = want.iter().filter(|it| *it.0 >= from).collect();
-        assert!(next.is_none() && some.len() == rest.len() && some.iter().zip(rest).all(|(a, b)| a.0 == *b.0), "the rest");
+        assert!(next.is_none() && some.len() == rest.len() && some.iter().zip(&rest).all(|(a, b)| a.0 == *b.0), "the rest");
+        let (some, next) = plan::part_lent(db, xid, table, &pred, from, usize::MAX).unwrap();
+        assert!(next.is_none() && some.len() == rest.len() && some.iter().zip(rest).all(|(a, b)| a.0 == *b.0), "the rest, lent");
         let early = plan::stops_early(db, xid, table, &pred, column, desc, limit);
         plans[if early { 2 } else { usize::from(plan::uses_index(db, table, &pred).is_some()) }] += 1;
     }
@@ -771,7 +781,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     if alone && got.is_err() {
                         assert_eq!(db.abort(xid), model.end(xid, false), "{what}: the builder gives up");
                     }
-                    building.extend(got.ok().map(|draft| Building { draft, xid, alone, table, index: Unique { columns, unique } }));
+                    building.extend(got.ok().map(|draft| Building { draft, xid, alone, table, index: Unique { columns, unique, parts: true } }));
                     continue;
                 }
                 let writer = model.running.iter().any(|(_, t)| !t.over() && t.wrote.keys().any(|k| k.0 == table));
@@ -784,7 +794,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     let want = if unique && model.has_twins(table, &columns) { Outcome::Duplicate } else { Outcome::Done };
                     assert_eq!(got, want, "{what}: create index");
                     if got == Outcome::Done {
-                        model.indexes[table].push(Unique { columns, unique });
+                        model.indexes[table].push(Unique { columns, unique, parts: false });
                     }
                 }
             }
@@ -880,6 +890,17 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
     }
     let live: usize = model.rows.iter().map(|rows| rows.len()).sum();
     assert_eq!(db.stored(), live, "seed {seed}: vacuum left dead versions");
+    for (table, rows) in model.rows.iter().enumerate() {
+        // One version of each row is left, and so one key in each index.
+        let rows = Some(rows.len());
+        assert_eq!(db.rows_stored(table), rows, "seed {seed}: rows of table {table}");
+        for (index, it) in model.indexes[table].iter().enumerate() {
+            let entries = db.entries_in(table, index);
+            assert!(entries == rows || it.parts && entries > rows, "seed {seed}: index {index} has {entries:?} entries for {rows:?} rows");
+        }
+        assert_eq!(db.entries_in(table, model.indexes[table].len()), None, "seed {seed}: an index that isn't there");
+    }
+    assert_eq!(db.rows_stored(model.widths.len()), None, "seed {seed}: a table that isn't there");
     check_committed(&mut db, &model.rows, "after vacuum");
     // The recovered database goes on working, with its indexes and its row ids.
     let whole = stored_whole(&file, &db);
@@ -1027,6 +1048,33 @@ fn a_part_ends_after_so_many_versions() {
     }
     assert!(plan::part(&db, xid, 1, &not_null(0), 0, 5).is_none());
     assert!(plan::part(&db, 99, 0, &not_null(0), 0, 5).is_none());
+    assert!(plan::part_lent(&db, xid, 1, &not_null(0), 0, 5).is_none() && plan::part_lent(&db, 99, 0, &not_null(0), 0, 5).is_none());
+    assert!(plan::matching_lent(&db, xid, 1, &not_null(0)).is_none() && plan::matching_lent(&db, 99, 0, &not_null(0)).is_none());
+}
+
+/// Two answers that are there at the same time have each row in the same place, so neither of them has made a copy.
+#[test]
+fn rows_that_are_lent_need_no_memory_of_their_own() {
+    let mut db = Db::new();
+    db.create_table(2).unwrap();
+    let xid = db.begin(false);
+    for i in 0..5_000 {
+        assert_eq!(db.insert(xid, 0, vec![Value::Int(i), Value::Text(vec![7; 100])]), Outcome::Row(i as u64 + 1));
+    }
+    assert_eq!(db.commit(xid), Outcome::Done);
+    assert_eq!(db.create_index(0, vec![0], true), Outcome::Done);
+    let reader = db.begin(true);
+    let few = Pred::Compare(0, 2, Value::Int(100));
+    for (pred, count) in [(not_null(1), 5_000), (few, 100)] {
+        let lent = plan::matching_lent(&db, reader, 0, &pred).unwrap();
+        let again = plan::matching_lent(&db, reader, 0, &pred).unwrap();
+        // The first part may take the way over the index, and a later one reads the table.
+        let parts = [0, 1].map(|from| plan::part_lent(&db, reader, 0, &pred, from, 4_000).unwrap().0);
+        assert!(lent.len() == count && again.len() == count && parts.iter().all(|it| it.len() == count.min(4_000)));
+        for other in [&again, &parts[0], &parts[1]] {
+            assert!(lent.iter().zip(other).all(|(a, b)| a.0 == b.0 && std::ptr::eq(a.1, b.1)));
+        }
+    }
 }
 
 fn not_null(column: usize) -> Pred {
@@ -1254,6 +1302,38 @@ fn one_row() -> Db {
 }
 
 #[test]
+fn rows_and_entries_are_counted_until_a_vacuum() {
+    let mut db = one_row();
+    assert_eq!(db.create_table(2), Some(1));
+    assert_eq!((db.rows_stored(0), db.rows_stored(1), db.rows_stored(2)), (Some(1), Some(0), None));
+    assert_eq!((db.entries_in(0, 0), db.entries_in(2, 0)), (None, None));
+    assert_eq!(db.create_index(0, vec![0], true), Outcome::Done);
+    // Two rows of the other table have the same first value and one second value each.
+    let xid = db.begin(false);
+    for value in 1..3 {
+        assert_eq!(db.insert(xid, 1, vec![Value::Int(7), Value::Int(value)]), Outcome::Row(value as u64));
+    }
+    assert_eq!(db.commit(xid), Outcome::Done);
+    assert_eq!(db.create_index(1, vec![0], false), Outcome::Done);
+    assert_eq!((db.entries_in(0, 0), db.entries_in(1, 0), db.entries_in(1, 1)), (Some(1), Some(2), None));
+    // Each new key gets an entry, and an old one stays as long as its version. The row is still one.
+    change(&mut db, 1..4);
+    assert_eq!((db.rows_stored(0), db.entries_in(0, 0), db.stored()), (Some(1), Some(4), 6));
+    // An update that changes one of two keys adds to one of two indexes.
+    assert_eq!(db.create_index(1, vec![1], false), Outcome::Done);
+    let xid = db.begin(false);
+    assert_eq!(db.update(xid, 1, 2, vec![Value::Int(7), Value::Int(3)]), Outcome::Done);
+    assert_eq!(db.delete(xid, 1, 1), Outcome::Done);
+    assert_eq!(db.commit(xid), Outcome::Done);
+    assert_eq!((db.rows_stored(1), db.entries_in(1, 0), db.entries_in(1, 1)), (Some(2), Some(2), Some(3)));
+    db.vacuum();
+    assert_eq!((db.rows_stored(0), db.entries_in(0, 0)), (Some(1), Some(1)));
+    assert_eq!((db.rows_stored(1), db.entries_in(1, 0), db.entries_in(1, 1)), (Some(1), Some(1), Some(1)));
+    assert_eq!(db.drop_last_index(1), Outcome::Done);
+    assert_eq!(db.entries_in(1, 1), None);
+}
+
+#[test]
 fn a_held_snapshot_stays_until_it_is_let_go() {
     let mut db = one_row();
     let xid = db.begin(false);
@@ -1405,6 +1485,125 @@ fn a_row_with_many_versions_is_cleaned_in_few_steps() {
     }
 }
 
+/// The same with a transaction that goes back over its changes, and with a reader that needs the newer half of them.
+#[test]
+fn many_changes_of_a_row_go_in_few_steps_while_others_stay() {
+    let many = 50_000;
+    let mut db = two_rows();
+    let quickly = |db: &mut Db, what: &str, work: &dyn Fn(&mut Db)| {
+        let start = Instant::now();
+        work(db);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?} to {what} {many} changes");
+    };
+    let xid = db.begin(false);
+    let mark = db.mark(xid).unwrap();
+    for number in 1..=many {
+        assert_eq!(db.update(xid, 0, 1, int(10 + number)), Outcome::Done);
+    }
+    quickly(&mut db, "take back", &|db| assert_eq!(db.undo_to(xid, mark), Outcome::Done));
+    assert_eq!((db.commit(xid), db.stored()), (Outcome::Done, 2));
+    let mut readers = Vec::new();
+    for half in 0..2 {
+        readers.push(db.begin(true));
+        for number in 1..=many / 2 {
+            let xid = db.begin(false);
+            assert_eq!(db.update(xid, 0, 1, int(10 + half * many / 2 + number)), Outcome::Done);
+            assert_eq!(db.commit(xid), Outcome::Done);
+        }
+    }
+    // ABORT is how a reader ends that has changed nothing. A COMMIT would hold back all that the second one began beside.
+    assert_eq!((db.vacuum(), db.abort(readers[0])), (0, Outcome::Done));
+    quickly(&mut db, "clean away", &|db| assert_eq!(db.vacuum(), many as usize / 2));
+    let found = |number| db.index_scan(readers[1], 0, 0, &int(number)).unwrap().len();
+    assert_eq!((found(9 + many / 2), found(10 + many / 2), found(11 + many / 2)), (0, 1, 0));
+}
+
+/// Rows with many versions and few keys, which come back again and again. Going back to a mark and cleaning up both
+/// have to find out which keys a row still needs, and which row of which table it is.
+#[test]
+fn rows_with_many_versions_keep_the_keys_that_they_need() {
+    for seed in 1..=150 {
+        let rng = &mut Rng(seed);
+        let mut db = Db::new();
+        let setup = db.begin(false);
+        for table in 0..2 {
+            db.create_table(2).unwrap();
+            // The second table has the same indexes in another order.
+            for column in [table, 1 - table] {
+                assert_eq!(db.create_index(table, vec![column], false), Outcome::Done);
+            }
+            for id in 1..=2 {
+                assert_eq!(db.insert(setup, table, pair(0, 0)), Outcome::Row(id));
+            }
+        }
+        assert_eq!(db.commit(setup), Outcome::Done);
+        fn change(db: &mut Db, xid: u64, rng: &mut Rng, many: u64) {
+            for _ in 0..many {
+                let (table, id) = if rng.below(3) > 0 { (0, 1) } else { (rng.below(2) as usize, 1 + rng.below(2)) };
+                let row = pair(rng.below(7) as i64, rng.below(7) as i64);
+                assert_eq!(db.update(xid, table, id, row), Outcome::Done);
+            }
+        }
+        let check = |db: &Db, xid: u64| {
+            for (table, column, key) in (0..2).flat_map(|t| (0..2).flat_map(move |c| (0..7).map(move |key| (t, c, key)))) {
+                let rows = db.scan(xid, table).unwrap();
+                let want = rows.iter().filter(|(_, row)| text(&row[column]) == text(&Value::Int(key))).count();
+                let index = usize::from(table != column);
+                let got = db.index_scan(xid, table, index, &int(key)).unwrap().len();
+                assert_eq!(got, want, "seed {seed}: rows of table {table} with {key} in column {column}");
+            }
+        };
+        let mut readers = Vec::new();
+        for _ in 0..3 {
+            if rng.below(3) > 0 {
+                readers.push(db.begin(true));
+            }
+            let xid = db.begin(false);
+            let many = [1, 40, 150][rng.below(3) as usize];
+            change(&mut db, xid, rng, many);
+            for _ in 0..rng.below(3) {
+                let (mark, before) = (db.mark(xid).unwrap(), all(&db, xid));
+                let many = [1, 3, 150][rng.below(3) as usize];
+                change(&mut db, xid, rng, many);
+                assert_eq!(db.undo_to(xid, mark), Outcome::Done);
+                assert_eq!(all(&db, xid), before, "seed {seed}");
+                check(&db, xid);
+            }
+            if rng.below(3) > 0 {
+                assert_eq!(db.commit(xid), Outcome::Done);
+            } else {
+                assert_eq!(db.abort(xid), Outcome::Done);
+            }
+            for _ in 0..rng.below(2) * 60 {
+                let xid = db.begin(false);
+                change(&mut db, xid, rng, 1);
+                assert_eq!(db.commit(xid), Outcome::Done);
+            }
+            if readers.len() > 1 || rng.below(4) == 0 && !readers.is_empty() {
+                let gone = readers.swap_remove(rng.below(readers.len() as u64) as usize);
+                assert_eq!(db.abort(gone), Outcome::Done);
+            }
+            if rng.below(2) == 0 { db.vacuum() } else { db.vacuum_rows(0, &[1]) };
+            for reader in &readers {
+                check(&db, *reader);
+            }
+        }
+        for reader in readers {
+            assert_eq!(db.commit(reader), Outcome::Done);
+        }
+        db.vacuum();
+        assert_eq!(db.stored(), 4);
+        // No key is left that no row needs, so a query reads as little as after a restart.
+        let reads = |db: &mut Db| {
+            let xid = db.begin(false);
+            let one = |(table, column)| plan::query_counted(db, xid, table, &Pred::Compare(column, 4, Value::Int(0)), 0, false, 9).1;
+            [(0, 0), (0, 1), (1, 0), (1, 1)].map(one)
+        };
+        assert_eq!(reads(&mut db), reads(&mut Db::recover(db.log()).0), "seed {seed}");
+    }
+}
+
 /// An index is known by its number, so it must have the same one after a restart.
 #[test]
 fn a_new_index_takes_the_number_of_the_dropped_one() {
@@ -1437,7 +1636,26 @@ fn a_new_index_takes_the_number_of_the_dropped_one() {
 }
 
 fn draft(db: &mut Db, xid: u64, table: usize, columns: Vec<usize>, unique: bool) -> Draft {
-    db.start_index(xid, table, columns, unique).unwrap_or_else(|outcome| panic!("no draft: {outcome:?}"))
+    let it = db.start_index(xid, table, columns, unique).unwrap_or_else(|outcome| panic!("no draft: {outcome:?}"));
+    assert_eq!(it.table(), table);
+    it
+}
+
+#[test]
+fn keys_that_an_update_moves() {
+    let mut db = Db::new();
+    assert_eq!(db.tables(), 0);
+    let moves = |db: &Db, table, new: Row| db.moves_key(table, &pair(1, 1), &new);
+    for table in 0..2 { assert_eq!(db.create_table(2), Some(table)) }
+    assert_eq!(db.tables(), 2);
+    // An index that isn't unique has no key to free.
+    assert_eq!(db.create_index(1, vec![1], false), Outcome::Done);
+    assert!(!db.has_unique(1) && !moves(&db, 1, pair(2, 2)));
+    assert_eq!(db.create_index(1, vec![0], true), Outcome::Done);
+    assert!(db.has_unique(1) && moves(&db, 1, pair(2, 1)) && !moves(&db, 1, pair(1, 2)) && !moves(&db, 1, pair(1, 1)));
+    assert_eq!(db.create_index(1, vec![1], true), Outcome::Done);
+    assert!(moves(&db, 1, pair(1, 2)) && !moves(&db, 1, pair(1, 1)));
+    for other in [0, 2, usize::MAX] { assert!(!db.has_unique(other) && !moves(&db, other, pair(2, 2))) }
 }
 
 #[test]

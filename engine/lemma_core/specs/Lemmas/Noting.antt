@@ -23,7 +23,7 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use At, on_there
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_truth
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, IsActive, all_append, all_at, all_changed, all_map, all_remove, all_set, hold_cases, mark_cases, set_there, undo_cases
-from Rattle.lemma_core.specs.Lemmas.ShowingRows use Unnamed, names, names_any
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Unnamed, names, names_any, runs_if_done
 from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, lock_cases, taking_cases
 from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.Sound use
@@ -401,7 +401,7 @@ none_yet t db reach = all_map (IsActive db.status) (Of (length db.status) (λ op
 -- If no write of the transaction to a table went well, its commit leaves the table alone.
 pub unnamed_yet : (t : ℕ) (was db : Db) → Reach was → Calls (λ _ _ call. writes_to (length was.status) t call ≡ false) was db
     → Unnamed t (length was.status) db
-unnamed_yet t was db reach calls mine is =
+unnamed_yet t was db reach calls mine is done =
     let (at, here, same) = who_at (length was.status) db.active mine is in
     all_at (Of (length was.status) (λ ops. names_any t ops ≡ false)) db.active at mine here
-      (still_nothing (length was.status) t was db calls (none_yet t was reach)) same
+      (still_nothing (length was.status) t was db calls (none_yet t was reach)) same (runs_if_done (length was.status) db mine is done)
