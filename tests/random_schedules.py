@@ -37,6 +37,7 @@ VIEWS = ["CREATE VIEW o AS SELECT id, v FROM t", "CREATE VIEW o AS SELECT id, v 
 NUMBERS = ["SELECT nextval('q')", "SELECT nextval('q'), nextval('q')", "SELECT setval('q', 50)",
            "INSERT INTO t VALUES (100 + nextval('q'), 1, NULL) RETURNING id", "ALTER SEQUENCE q INCREMENT BY 3",
            "ALTER SEQUENCE q RESTART", "ALTER SEQUENCE q OWNED BY t.id", "ALTER SEQUENCE q OWNED BY NONE"]
+GIVE_ALL_BACK = "SELECT pg_advisory_unlock_all()"
 # Rows are then changed in the order of their ids, as in LemmaDB. Else one of the two could lock them in another.
 BY_ID = "SET enable_seqscan = off; SET enable_indexscan = on"
 
@@ -97,6 +98,21 @@ def taking(rng, k):
                        f"DELETE FROM t WHERE id = {k}", f"INSERT INTO t VALUES ({k + 4}, 1, NULL)"])
 
 
+def locking(rng, moving):
+    """Takes advisory locks, or gives them back. One statement can take several, and wait for each."""
+    n, x, end = rng.randint(1, 3), rng.choice([5, 15, 25]), rng.choice(["", "_xact"])
+    few = f"(SELECT id, v FROM t WHERE v > {x} ORDER BY id) AS few"
+    if moving:
+        few = "(VALUES (1, 10), (2, 20), (3, 30)) AS few (id, v)"
+    return rng.choice([
+        f"SELECT pg_advisory{end}_lock({n})", f"SELECT pg_advisory{end}_lock({n})", f"SELECT pg_advisory_unlock({n})",
+        f"SELECT pg_try_advisory{end}_lock({n})", f"SELECT pg_advisory_unlock({n}), pg_try_advisory{end}_lock({n})",
+        f"SELECT pg_advisory{end}_lock({n}), pg_advisory_lock({n % 3 + 1})", GIVE_ALL_BACK,
+        f"SELECT pg_advisory{end}_lock(id), v FROM {few}", f"SELECT pg_advisory{end}_lock(id), 9 / (id - {n}) FROM {few}",
+        f"SELECT id, pg_try_advisory{end}_lock(id) FROM {few}", f"SELECT id, pg_advisory_unlock(id) FROM {few}",
+    ])
+
+
 def defining(rng, is_open):
     """Takes the table away, makes it anew, changes it, or gives it an index. Of two that make one in a transaction block,
     the second waits in LemmaDB, and fails in PostgreSQL."""
@@ -117,6 +133,7 @@ class Schedule:
         crossing = rng.random() < 0.3  # Each takes one row after the other, so that a deadlock is likely
         moving = rng.random() < 0.3  # The table comes and goes. Only READ COMMITTED always finds a new one
         counting = not moving and rng.random() < 0.3
+        self.locks = rng.random() < 0.3
         self.start = [COUNTED if moving else START[0], START[1], "CREATE SEQUENCE q"]
         self.steps, is_open = [], [False] * self.count
         names = [[] for _ in range(self.count)]
@@ -129,6 +146,8 @@ class Schedule:
                 word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
                 self.steps.append(Turn(session, word))
                 is_open[session], names[session] = not is_open[session], []
+            elif self.locks and rng.random() < 0.6:
+                self.steps.append(Turn(session, locking(rng, moving)))
             elif moving and rng.random() < 0.3:
                 self.steps.append(Turn(session, defining(rng, is_open[session])))
             elif counting and rng.random() < 0.7:
@@ -152,7 +171,8 @@ class Schedule:
 
     def run(self, theirs, ours, counts=None):
         """The first difference, or None."""
-        ending = [Turn(session, "COMMIT") for session in range(self.count)] * self.count
+        last = ["COMMIT", GIVE_ALL_BACK] if self.locks else ["COMMIT"]
+        ending = [Turn(session, sql) for session in range(self.count) for sql in last] * self.count
         turns = self.steps + ending + LAST
         return self.ask_lemmadb(ours, turns, self.ask_postgres(theirs, turns), counts)
 
@@ -174,7 +194,7 @@ class Schedule:
                 self.send(sessions, turn)
                 early = {session for session, sql in waiting.items() if takes_early(sql)}
                 waiting[turn.session] = turn.sql
-                answers = self.settle(side.client, sessions, set(waiting), early)
+                answers = self.settle(side.client, sessions, waiting, early)
                 waiting = {session: sql for session, sql in waiting.items() if session not in answers}
                 events.append(Event(answers=answers, waiting=set(waiting)))
         except Undetermined:  # What came before still counts.
@@ -183,9 +203,9 @@ class Schedule:
             side.sessions = []
         return events
 
-    def settle(self, monitor, sessions, busy, early):
-        """The answers that came by the time when every other busy session waits for someone."""
-        answers = {}
+    def settle(self, monitor, sessions, waiting, early):
+        """The answers that came by the time when every other session with a statement waits for someone."""
+        answers, busy = {}, set(waiting)
         while True:
             for session in sorted(busy):
                 if sessions[session].answered():
@@ -198,6 +218,8 @@ class Schedule:
             if all(blockers.values()) and not circular(blockers):
                 break
             time.sleep(0.001)
+        # An advisory lock goes to whoever came first.
+        held = [holder for session, all in blockers.items() if "advisory" not in waiting[session] for holder in all]
         if len(held) > len(set(held)):
             raise Undetermined
         if busy:

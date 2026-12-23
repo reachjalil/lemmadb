@@ -29,6 +29,8 @@
 //! - A number of a sequence waits for the end of its transaction, whether that is a COMMIT, a ROLLBACK or an error. A row
 //!   that has it comes behind it in the log, and so does every higher number. So the whole log is all but the numbers at
 //!   its end. Only what tells of a sequence itself waits for those too, such as the error that it has none left.
+//! - An advisory lock tells nothing of what is in the log, so whoever has waited for one waits for no more. A transaction
+//!   gives back its own ones once its end is durable.
 //! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
 //!
 //! The engine is behind a lock that readers share. If others wait to have it alone, a read that begins later first lets
@@ -45,7 +47,7 @@
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
-use crate::tables::Tables;
+use crate::tables::{Lock, Tables};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
@@ -76,6 +78,8 @@ pub struct Store {
     engine: RwLock<Engine>,
     /// The position after the last commit that changed a definition
     defined: AtomicU64,
+    /// How many sessions there have been
+    sessions: AtomicU64,
     /// How many wait for the engine alone. A session that reads all the time would have it again before one of them is
     /// awake, so whoever only reads first lets one of them in.
     waiting: AtomicUsize,
@@ -127,8 +131,8 @@ struct Engine {
     rest: Option<Instant>,
     /// How long it is shut at most, which only tests change
     patience: Duration,
-    /// Who writes to which table, and who waits for whom
-    tables: Tables,
+    /// Who writes to which table, and who waits for whom. An expression can take an advisory lock.
+    tables: Mutex<Tables>,
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
@@ -330,7 +334,7 @@ impl Store {
             shut: None,
             rest: None,
             patience: PATIENCE,
-            tables: Tables::default(),
+            tables: Mutex::default(),
             written: 0,
             left,
             updated: HashMap::new(),
@@ -342,8 +346,9 @@ impl Store {
         let (engine, progress, kept) = (RwLock::new(engine), Mutex::new(progress), Mutex::new(kept));
         let (ended, freed, flushed, failed) = Default::default();
         let (waiting, aside, came_in) = Default::default();
-        let defined = AtomicU64::new(0);
-        let store = Store { engine, defined, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
+        let (defined, sessions) = Default::default();
+        let store =
+            Store { engine, defined, sessions, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 
@@ -354,6 +359,11 @@ impl Store {
     /// When a definition was changed last, as a position in the log
     pub fn defined(&self) -> u64 {
         self.defined.load(Ordering::Relaxed)
+    }
+
+    /// A number for a session that nobody else has
+    pub fn next_session(&self) -> u64 {
+        self.sessions.fetch_add(1, Ordering::Relaxed)
     }
 
     /// The engine for one session alone
@@ -792,8 +802,8 @@ impl Turn<'_> {
 
     /// Remembers this place in a transaction, for `go_back`. `None` if it has failed.
     pub fn mark(&mut self, xid: u64) -> Option<(u64, u64)> {
-        let engine = self.engine_mut();
-        Some((engine.db.mark(xid)?, engine.tables.count()))
+        let mark = self.db().mark(xid)?;
+        Some((mark, self.tables().count()))
     }
 
     /// Takes back what a transaction has done since this place, also after an error, and lets those go on who have waited
@@ -802,11 +812,9 @@ impl Turn<'_> {
         let engine = self.engine_mut();
         let outcome = engine.db.undo_to(xid, mark);
         engine.written += written;
-        let is_wanted = engine.tables.go_back(xid, claims);
+        let is_wanted = self.tables().go_back(xid, claims);
         self.tidy();
-        if is_wanted {
-            self.store.tell(&self.store.freed);
-        }
+        self.tell_freed(is_wanted);
         outcome
     }
 
@@ -819,15 +827,13 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
-        let is_wanted = engine.tables.end(xid);
+        let is_wanted = self.tables().end(xid);
         // What was undone can go now. After a commit, the readers still need the old versions until it is durable.
         if outcome != Outcome::Done || !is_commit {
             self.tidy();
         }
         self.store.tell(&self.store.ended);
-        if is_wanted {
-            self.store.tell(&self.store.freed);
-        }
+        self.tell_freed(is_wanted);
     }
 
     /// Runs a VACUUM if it is time for one.
@@ -871,8 +877,8 @@ impl Turn<'_> {
         limits: &Limits,
         since: &mut Option<Instant>,
     ) -> Result<bool, Error> {
-        self.engine_mut().tables.claim(xid, table, closes);
-        let is_late = self.engine().tables.waits(xid);
+        self.tables().claim(xid, table, closes);
+        let is_late = self.tables().waits(xid);
         if is_late {
             self.give_way(xid, limits, since)?;
         }
@@ -881,7 +887,7 @@ impl Turn<'_> {
 
     /// Whether the engine can add an index to a table that this transaction has closed
     pub fn can_add_index(&self, table: usize) -> bool {
-        !self.engine().tables.is_left(table)
+        !self.tables().is_left(table)
     }
 
     /// Waits until this other transaction has ended or gone back, which has a row or a key that is wanted.
@@ -892,20 +898,65 @@ impl Turn<'_> {
         limits: &Limits,
         since: &mut Option<Instant>,
     ) -> Result<(), Error> {
-        self.engine_mut().tables.wait_for(xid, holder);
+        self.tables().wait_for(xid, holder);
         self.give_way(xid, limits, since)
+    }
+
+    /// Takes an advisory lock, and waits as long as another session has it.
+    pub fn lock(&mut self, lock: Lock, limits: &Limits) -> Result<(), Error> {
+        let who = self.tables().lock(lock)?;
+        self.give_way(who, limits, &mut None)
+    }
+
+    /// Takes an advisory lock if no other session has it, and says whether it did.
+    pub fn try_lock(&self, lock: Lock) -> Result<bool, Error> {
+        let mut tables = self.tables();
+        let is_free = tables.is_free(lock.number, lock.session);
+        if is_free {
+            tables.lock(lock)?;
+        }
+        Ok(is_free)
+    }
+
+    /// Gives back a lock that a session keeps, once. `false` if it doesn't have it.
+    pub fn unlock(&self, number: i64, session: u64) -> bool {
+        let is_wanted = self.tables().unlock(number, session);
+        self.tell_freed(is_wanted == Some(true));
+        is_wanted.is_some()
+    }
+
+    /// Gives back what [`Tables::unlock_all`] says.
+    pub fn unlock_all(&self, session: u64, stays: bool, since: u64) {
+        let is_wanted = self.tables().unlock_all(session, stays, since);
+        self.tell_freed(is_wanted);
+    }
+
+    /// Wakes those who can go on, if there are any.
+    fn tell_freed(&self, is_wanted: bool) {
+        if is_wanted {
+            self.store.tell(&self.store.freed);
+        }
+    }
+
+    /// Says that a session is in this transaction from now on, so that a circle through its locks is found.
+    pub fn joins(&self, session: u64, xid: u64) {
+        self.tables().begin(session, xid);
+    }
+
+    fn tables(&self) -> MutexGuard<'_, Tables> {
+        self.engine().tables.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Lets the others work until this transaction waits for nobody any more.
     fn give_way(&mut self, xid: u64, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
-        while self.engine().tables.is_stuck(xid) {
-            if !self.engine_mut().tables.let_pass() {
+        while self.tables().is_stuck(xid) {
+            if !self.tables().let_pass() {
                 return Err(Error::new("40P01", "deadlock detected"));
             }
             self.store.tell(&self.store.freed);
         }
         let store = self.store;
-        while self.engine().tables.waits(xid) {
+        while self.tables().waits(xid) {
             // Whatever comes next can rest on what the others do meanwhile.
             self.all = true;
             self.doze(&store.freed, None, limits, since)?;

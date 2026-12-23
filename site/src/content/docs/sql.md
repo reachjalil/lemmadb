@@ -314,7 +314,7 @@ What a view uses can't be dropped, and the error names the view. With `CASCADE`,
 
 LemmaDB runs the query of a view to its end, as it does for a query in `FROM`. A condition behind the name of a view doesn't use an index of the table. So put it into the view if the table is large.
 
-Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval`, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
+Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
 
@@ -355,6 +355,27 @@ COMMIT;
 That goes for rows, tables, indexes and settings, and whoever waited for one of them goes on at once. `RELEASE` keeps the changes and only forgets the savepoint, as `COMMIT` does with all of them. Names can repeat, and then the last one counts.
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
+
+## Advisory locks
+
+An advisory lock is only a number. What it stands for is up to the programs that use it, so two of them can agree not to do the same thing at once. Most tools that change a schema take one before they begin.
+
+```sql run
+SELECT pg_try_advisory_lock(42) AS got_it;
+SELECT pg_advisory_unlock(42) AS had_it;
+```
+
+| Function | What it does |
+|---|---|
+| `pg_advisory_lock(42)` | Takes the lock, and waits as long as another session has it |
+| `pg_try_advisory_lock(42)` | Takes it if no other session has it, and says whether it did |
+| `pg_advisory_unlock(42)` | Gives it back. A session that doesn't have it gets `false` and a warning |
+| `pg_advisory_unlock_all()` | Gives back all that the session has |
+| `pg_advisory_xact_lock(42)`, `pg_try_advisory_xact_lock(42)` | The same as the first two for the transaction, whose end gives it back. So does a `ROLLBACK TO` a savepoint from before |
+
+A session has a lock until it has given it back as often as it took it, or until its connection ends. `COMMIT`, `ROLLBACK` and errors change nothing about that. Those who wait for one get it in the order in which they came. `lock_timeout`, `statement_timeout` and a cancel end the wait, and if two sessions wait for each other, one of them fails with `40P01`.
+
+The number is a `bigint`. `hashtext('schema')` makes one of a text, the same as in PostgreSQL.
 
 ## Prepared statements
 
@@ -590,6 +611,7 @@ A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger 
 | `get_byte`, `get_bit` | `get_byte('Oslo'::bytea, 0)` | `79` |
 | `set_byte`, `set_bit` | `set_byte('\x0000'::bytea, 1, 255)` | `\x00ff` |
 | `md5` | `md5('Oslo')` | `f4830432874f86d2e2a1a5f2dbebbc80` |
+| `hashtext` | `hashtext('Oslo')` | `-1429538855` |
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
@@ -634,9 +656,7 @@ An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, 
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
-`pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
-
-`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences).
+`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences), and `pg_advisory_lock` and those like it for [advisory locks](#advisory-locks).
 
 These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside of each, as in `string_agg(name, ', ' ORDER BY people DESC)`. `FILTER` behind one leaves rows out of it, as in `count(*) FILTER (WHERE people > 1000000)`:
 
@@ -805,6 +825,9 @@ Each of these is refused by name:
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT nextval('ticket'), name FROM city ORDER BY name` | `SELECT nextval('ticket'), name FROM (SELECT name FROM city ORDER BY name) AS c`. A query in `FROM` puts the rows in order before they get their numbers |
+| `SELECT id FROM city WHERE pg_try_advisory_lock(id)` | `SELECT id, pg_try_advisory_lock(id) FROM city`, and leave out the rows with an `f` in your program. Such a function can only stand in the list of a query, without `ORDER BY` and `DISTINCT` |
+| `SELECT pg_advisory_lock(1, 2)` | One number for both, as in `pg_advisory_lock(1 * 4294967296 + 2)` |
+| `SELECT pg_advisory_lock_shared(1)` | `pg_advisory_lock(1)`, which only one session can have |
 | `SELECT * FROM city WHERE (country, name) IN (('NO', 'Oslo'))` | `country = 'NO' AND name = 'Oslo'`, with `OR` between several of them. A whole row can't be a value either, as in `SELECT c FROM city AS c` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
@@ -934,6 +957,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of a table | 1600, as in PostgreSQL |
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
+| Advisory locks that sessions have or wait for | 10,000 |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |

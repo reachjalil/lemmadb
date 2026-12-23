@@ -20,6 +20,7 @@
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `sequence` | What counts for `nextval`, `serial` and identities |
+//! | `locks` | Advisory locks, as `pg_advisory_lock` takes them |
 //! | `view` | Queries with a name, and what becomes of them when a table changes |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
@@ -38,6 +39,7 @@ mod eval;
 mod from;
 mod json;
 mod lex;
+mod locks;
 pub mod parse;
 mod print;
 mod run;
@@ -64,6 +66,7 @@ use catalog::Known;
 pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{compare, copy_value};
+use locks::Locks;
 use run::{Transaction, Work};
 use savepoint::Savepoints;
 pub(crate) use settings::Settings;
@@ -116,6 +119,10 @@ pub struct Connection {
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
     pub(crate) savepoints: Savepoints,
+    /// How many advisory locks the transaction has asked for
+    locks: u64,
+    /// Whether the session has ever asked for one
+    has_locks: bool,
     /// The tables that it has looked up
     known: Known,
     settings: Arc<Settings>,
@@ -203,6 +210,7 @@ struct Call<'a> {
 
 impl Connection {
     pub(crate) fn new(store: Arc<Store>, login: Login) -> Connection {
+        let login = Login { session: store.next_session(), ..login };
         Connection {
             store,
             known: Known::default(),
@@ -215,6 +223,8 @@ impl Connection {
             has_begun: false,
             transaction: None,
             savepoints: Savepoints::default(),
+            locks: 0,
+            has_locks: false,
             before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
@@ -570,6 +580,7 @@ impl Connection {
                 Arc::make_mut(&mut self.settings).reset(true);
                 self.known.given.take();
                 self.deallocate(None)?;
+                self.unlock_session()?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
                 tagged("DISCARD ALL", None)
@@ -580,7 +591,8 @@ impl Connection {
                 self.tell(looked.notices);
                 vacuum(&self.store, &self.limits)?
             }
-            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last => {
+            // Whoever waits for a lock of this session can have a transaction open, and this would wait for all of them.
+            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last && !self.has_locks => {
                 let is_open = self.settings.is_open();
                 let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
                 Answer { notices, ..tagged("DROP INDEX", None) }
@@ -715,7 +727,7 @@ impl Connection {
     fn commit(&mut self) -> Result<(), Error> {
         self.state = State::Idle;
         self.savepoints.end();
-        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let turn = store.enter()?;
         self.close(&store, turn, transaction)
@@ -731,6 +743,7 @@ impl Connection {
         }
         turn.rest_on(transaction.numbers);
         turn.answer()?;
+        self.unlock(0)?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
             return Err(run::too_large());
@@ -753,7 +766,7 @@ impl Connection {
         }
         self.state = State::Idle;
         self.savepoints.end();
-        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
         turn.abort(transaction.xid, transaction.written);
@@ -761,6 +774,7 @@ impl Connection {
         turn.rest_on(transaction.numbers);
         let is_due = compact::is_due(&store, &turn);
         turn.answer()?;
+        self.unlock(0)?;
         self.shorten(is_due);
         Ok(())
     }
@@ -809,6 +823,9 @@ impl Connection {
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
         let transaction = Transaction::begin(turn, repeatable);
+        if self.has_locks {
+            turn.joins(self.login.session, transaction.xid);
+        }
         self.savepoints.begin(&transaction, turn);
         Ok(transaction)
     }
@@ -851,8 +868,10 @@ impl Connection {
         let mut context = self.context(call.params.to_vec(), values);
         context.literals = call.literals.unwrap_or(context.literals);
         let is_alone = call.is_alone && call.is_last;
+        let xid = (!is_lent).then_some(transaction.xid);
         let known = mem::take(&mut self.known);
         let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), is_alone);
+        work.locks = Locks::new(self.locks, xid);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
@@ -860,8 +879,11 @@ impl Connection {
             }
             work.run(&ready)
         });
-        let Work { mut turn, transaction, known, context, notices, .. } = work;
+        let Work { mut turn, transaction, known, context, mut notices, locks, .. } = work;
         self.known = known;
+        (self.locks, self.has_locks) = (locks.count.get(), self.has_locks || locks.at.is_some());
+        notices.extend(locks.notices());
+        let wanted = locks.wanted.into_inner();
         // EXPLAIN runs a query too, but only to say how.
         if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
             self.settings = context.settings.into_inner();
@@ -871,7 +893,7 @@ impl Connection {
         if is_lent {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;
-        } else if answer.is_ok() && call.is_last && self.state == State::Implicit {
+        } else if answer.is_ok() && call.is_last && self.state == State::Implicit && wanted.is_empty() {
             self.state = State::Idle;
             turn.leave_others()?;
             self.close(&store, turn, transaction)?;
@@ -879,19 +901,21 @@ impl Connection {
             if answer.is_err() {
                 turn.rest_on_all();
             }
-            self.keep(&mut turn, transaction, is_whole_after(statement, &answer))?;
+            // An error waits for the locks before it, and only then its transaction gives up what it has.
+            self.keep(&mut turn, transaction, is_whole_after(statement, &answer) || !wanted.is_empty())?;
             // A shorter log has to wait until no transaction is open, and this one can be behind a savepoint.
             let is_due = answer.is_err() && self.transaction.is_none() && compact::is_due(&store, &turn);
             turn.answer()?;
             self.shorten(is_due);
         }
+        self.lock(wanted)?;
         answer
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let _ = self.rollback();
+        let _ = self.rollback().and_then(|()| self.unlock_session());
     }
 }
 

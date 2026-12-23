@@ -242,6 +242,7 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - `WITH`, also `RECURSIVE`, every kind of join, also in parentheses or with `LATERAL`, `DISTINCT ON`, and `ORDER BY` inside of an aggregate.
 - Intervals, as in `now() - interval '1 day'`.
 - Savepoints, which most libraries use for a transaction inside of another. `psql` sends them if your `.psqlrc` sets `ON_ERROR_ROLLBACK`. In 0.2.0 a transaction fails with that, and `psql -X`, which doesn't read that file, helps.
+- [Advisory locks](/docs/sql#advisory-locks), which tools that change a schema take first, so that two of them never do it at once.
 - After an `ALTER TABLE`, the error by which `asyncpg` and other drivers know that they have to prepare a statement again.
 - A [time zone](/docs/sql#time-zones) for each session, which is the one that its client asks for, and `AT TIME ZONE`.
 - Sequences, with `nextval`, `setval` and `lastval`, options for an identity column, and `OVERRIDING SYSTEM VALUE`.

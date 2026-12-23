@@ -1,4 +1,5 @@
-//! The sums of bytes that SQL can ask for: md5, as RFC 1321 describes it, and SHA-2, as FIPS 180-4 does.
+//! The sums of bytes that SQL can ask for: md5, as RFC 1321 describes it, SHA-2, as FIPS 180-4 does, and the hash behind
+//! `hashtext`.
 
 use std::array;
 
@@ -100,4 +101,30 @@ pub fn sha(bits: usize, bytes: &[u8]) -> Vec<u8> {
         state = array::from_fn(|at| sum(&[state[at], now[at]]));
     }
     state.iter().flat_map(|word| word.to_be_bytes().into_iter().skip(8 - size)).take(bits / 8).collect()
+}
+
+/// The hash that PostgreSQL has for a text, which is the public one called lookup3. Programs make the number of a lock
+/// from a name with it.
+pub fn hash(bytes: &[u8]) -> i32 {
+    let mut state = [0x9e3779b9_u32.wrapping_add(bytes.len() as u32).wrapping_add(3_923_095); 3];
+    let (blocks, rest) = bytes.as_chunks::<12>();
+    for block in blocks {
+        for (at, byte) in block.iter().enumerate() {
+            state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4)));
+        }
+        for (at, turns) in [(0, 4), (1, 6), (2, 8), (0, 16), (1, 19), (2, 4)] {
+            let (next, last) = ((at + 1) % 3, (at + 2) % 3);
+            state[at] = state[at].wrapping_sub(state[last]) ^ state[last].rotate_left(turns);
+            state[last] = state[last].wrapping_add(state[next]);
+        }
+    }
+    for (at, byte) in rest.iter().enumerate() {
+        // The first byte of the last word stays free.
+        state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4 + at / 8)));
+    }
+    for (at, turns) in [(2, 14), (0, 11), (1, 25), (2, 16), (0, 4), (1, 14), (2, 24)] {
+        let last = (at + 2) % 3;
+        state[at] = (state[at] ^ state[last]).wrapping_sub(state[last].rotate_left(turns));
+    }
+    state[2] as i32
 }

@@ -938,6 +938,7 @@ impl Random {
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
             counts: false,
+            locks: false,
         }
     }
 

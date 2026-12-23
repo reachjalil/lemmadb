@@ -1307,6 +1307,22 @@
       "means": "From a transaction's first statement that writes to the table until its end, as in PostgreSQL 18, also with a rollback, a deadlock, a cancel or a time limit in between. A transaction that only reads the table waits for none of them and holds none up, which PostgreSQL does otherwise.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/tables.rs", "crates/lemmadb/tests/sql.rs", "sql-random"]
+    },
+    {
+      "id": "advisory-locks",
+      "area": "waiting",
+      "label": "tested",
+      "says": "An advisory lock belongs to one session at a time, and those who wait for it get it in the order in which they came.",
+      "means": "For pg_advisory_lock and the functions like it with one bigint, as in PostgreSQL 18, in a script and in random histories of up to three sessions that also change rows, go back to savepoints and meet errors. If sessions wait for each other in a circle, also through rows and tables, one of them fails. Shared locks and those with two integers are refused.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/locks.sql",
+        "crates/lemmadb/src/tables.rs",
+        "crates/lemmadb/tests/sql.rs",
+        "crates/lemmadb/tests/waiting.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
     }
   ],
   "gaps": [

@@ -797,14 +797,14 @@ fn no_portal(sql: &Connection, name: &str) -> Error {
 }
 
 /// Types that LemmaDB lacks and drivers send, for a time of day with a zone for one. An error can name them.
-const LACKING: [(u32, &str); 1] = [(1266, "timetz")];
+const LACKING: [(u32, &str); 2] = [(1266, "timetz"), (2278, "void")];
 
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
 fn param_type(oid: u32) -> Result<Option<Type>, Error> {
     match Type::from_oid(oid) {
         Some(Type::Unknown) => Ok(None),
         None if oid == 0 => Ok(None),
-        None => {
+        None | Some(Type::Void) => {
             let name = LACKING.iter().find(|(number, _)| *number == oid);
             let name = name.map_or_else(|| format!("with OID {oid}"), |(_, name)| name.to_string());
             Err(Error::unsupported(format!("a parameter of the type {name}")))

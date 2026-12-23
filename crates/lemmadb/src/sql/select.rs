@@ -94,6 +94,11 @@ impl Query {
         self
     }
 
+    /// Whether something like this is in its list
+    pub fn lists(&self, test: &impl Fn(&Exp) -> bool) -> bool {
+        self.items.iter().any(|item| item.has(test))
+    }
+
     /// Whether something like this is in one of its expressions, or in what it reads
     pub fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         let groups =
@@ -333,7 +338,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let mut binder = Binder::new(&sources, work, place);
     // PostgreSQL works out the list once the rows have their order, unless that depends on the list.
     let has_order = select.distinct || !select.distinct_on.is_empty() || !select.order.is_empty();
-    let is_last = select.counts && !has_order;
+    let is_last = (select.counts || select.locks) && !has_order;
     binder.phase = if is_last { Phase::List } else { Phase::Before };
     let mut outputs = outputs(&mut binder, &select.items)?;
     binder.phase = Phase::Before;

@@ -9,6 +9,7 @@ use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Order, Select, 
 use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::json;
 use super::lex::{LONGEST, clip};
+use super::locks::Hold;
 use super::print::quoted_name;
 use super::run::Work;
 use super::select::{self, Query};
@@ -26,7 +27,7 @@ use crate::{Column, Error, Value};
 use Slot::{Entry, List, Of, Whole};
 use Type::{
     Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Interval, Letter, Numeric, Oid, Regclass, Text,
-    Timestamp, Timestamptz, Unknown, Uuid, Varchar,
+    Timestamp, Timestamptz, Unknown, Uuid, Varchar, Void,
 };
 use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cell::{Cell, RefCell};
@@ -49,13 +50,16 @@ pub struct Login {
     pub database: String,
     /// If a server has several databases, the place of the session in this one
     pub seat: Option<Arc<Seat>>,
+    /// Which session of the database it is
+    pub session: u64,
 }
 
 impl Login {
     /// If nobody names the database, it is called like the user. PostgreSQL cuts long names here without a word.
     pub fn new(user: &str, database: Option<&str>) -> Login {
         let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
-        Login { user: clip(user, LONGEST).to_string(), database: clip(database, LONGEST).to_string(), seat: None }
+        let (user, database) = (clip(user, LONGEST).to_string(), clip(database, LONGEST).to_string());
+        Login { user, database, seat: None, session: 0 }
     }
 
     /// Has to come before the session uses a table, or `closes` one for all others. The first use can give the database
@@ -330,6 +334,7 @@ const FUNCTIONS: &[Function] = &[
     ("get_bit", &[Unknown, Int4], Int4, Op::Missing),
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
     ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
+    ("hashtext", &[Text], Int4, Op::Hash),
     ("initcap", &[Text], Text, Op::Capitals),
     ("jsonb_pretty", &[Type::Jsonb], Text, Op::Json(json::Act::Pretty, Type::Jsonb)),
     ("justify_days", &[Interval], Interval, Op::Justify(true, false)),
@@ -363,7 +368,13 @@ const FUNCTIONS: &[Function] = &[
     ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
-    ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("pg_advisory_lock", &[Int8], Void, Op::Lock(Hold::Take(true))),
+    ("pg_advisory_lock", &[Int4, Int4], Void, Op::Missing),
+    ("pg_advisory_unlock", &[Int8], Bool, Op::Lock(Hold::Leave)),
+    ("pg_advisory_unlock", &[Int4, Int4], Bool, Op::Missing),
+    ("pg_advisory_unlock_all", &[], Void, Op::Lock(Hold::LeaveAll)),
+    ("pg_advisory_xact_lock", &[Int8], Void, Op::Lock(Hold::Take(false))),
+    ("pg_advisory_xact_lock", &[Int4, Int4], Void, Op::Missing),
     ("pg_get_constraintdef", &[Oid], Text, Op::System(Fact::Constraint)),
     ("pg_get_constraintdef", &[Oid, Bool], Text, Op::System(Fact::Constraint)),
     ("pg_get_viewdef", &[Oid], Text, Op::System(Fact::View)),
@@ -378,6 +389,10 @@ const FUNCTIONS: &[Function] = &[
     ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
     ("pg_is_in_recovery", &[], Bool, Op::Known),
     ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Regclass))),
+    ("pg_try_advisory_lock", &[Int8], Bool, Op::Lock(Hold::Try(true))),
+    ("pg_try_advisory_lock", &[Int4, Int4], Bool, Op::Missing),
+    ("pg_try_advisory_xact_lock", &[Int8], Bool, Op::Lock(Hold::Try(false))),
+    ("pg_try_advisory_xact_lock", &[Int4, Int4], Bool, Op::Missing),
     ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Type::Regtype))),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
@@ -1683,6 +1698,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             None => self.same_type(args, "ARRAY")?,
         };
+        if kind == Void {
+            return Err(no_array(kind).at(at));
+        }
         Ok(Typed::act(if is_stack { Act::Stack } else { Act::Make }, kind.each(), args, kind.array(), at))
     }
 
@@ -1873,6 +1891,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             return self.cast_to(args.into_iter().next().expect("one argument"), kind, at);
         }
         if let ("pg_typeof", [it]) = (name, &args[..]) {
+            if it.exp.has(&|part| matches!(part, Exp::Call(Op::Lock(_), _))) {
+                return Err(Error::unsupported("pg_typeof of an advisory lock").at(at));
+            }
             return Ok(Typed::new(Exp::value(named_number(it.kind.oid(), it.kind.name())), Type::Regtype, at));
         }
         let on = |(_, math, count, kinds): &'static (_, Math, usize, &[Type])| {
@@ -1901,6 +1922,10 @@ impl<'a, 'w> Binder<'a, 'w> {
                 Typed::new(exp.map_err(|error| if error.code == "0A000" { error.at(at) } else { error })?, kind, at)
             }
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
+            Op::Lock(_) => {
+                self.work.check_hold(self.phase, at)?;
+                Typed::call(op, args, kind, at)
+            }
             _ => Typed::call(op, args, kind, at),
         })
     }
@@ -1957,8 +1982,6 @@ impl<'a, 'w> Binder<'a, 'w> {
             "statement_timestamp" => Value::Int(self.work.context.style.get().came),
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
-            // There are no such locks. Pools call this for each connection that comes back to them.
-            "pg_advisory_unlock_all" => Value::Text("".into()),
             "pg_is_in_recovery" => Value::Flag(false),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
             _ => Value::Text(login.user.clone().into()),
@@ -2161,7 +2184,7 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             })?,
         };
     }
-    if kind == Type::Json {
+    if matches!(kind, Type::Json | Void) {
         // PostgreSQL makes an array of what stands in a longer list.
         let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
         return Err(no_operator(args.first(), operator, other, at));
@@ -2175,10 +2198,10 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
     })
 }
 
-/// PostgreSQL can't compare values of type `json`, and so neither sort them nor find equal ones. `what` is an operator
-/// that it looks for.
+/// PostgreSQL can't compare values of type `json` or `void`, and so neither sort them nor find equal ones. `what` is an
+/// operator that it looks for.
 pub fn check_compared(kind: Type, what: &str) -> Result<(), Error> {
-    if kind.each() != Type::Json {
+    if !matches!(kind.each(), Type::Json | Void) {
         return Ok(());
     }
     let error = Error::new("42883", format!("could not identify {what} for type {}", kind.name()));

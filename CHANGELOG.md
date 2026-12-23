@@ -53,6 +53,10 @@ of those before it, from 0.1.0 on.
   `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
   the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
+- **Advisory locks**: `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all`, and
+  `pg_advisory_xact_lock` and `pg_try_advisory_xact_lock` for a transaction, each with one `bigint`. Most tools that
+  change a schema take one first, so that two of them never do it at once. `hashtext` makes the same number of a text as
+  in PostgreSQL. `pg_advisory_unlock_all()` was there before, and did nothing.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first. The name of the database can stand in
   front of a schema, as in `shop.public.city`. `DROP SCHEMA public CASCADE` and then `CREATE SCHEMA public`, with which

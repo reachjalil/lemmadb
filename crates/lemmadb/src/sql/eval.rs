@@ -7,12 +7,13 @@ use super::arrays::Act;
 use super::ast::Binary;
 use super::bind::now;
 use super::json;
+use super::locks::Hold;
 use super::print::quoted_name;
 use super::run::Work;
 use super::sequence::Ask;
 use super::settings::plain_encoding;
 use super::subquery::Sub;
-use super::sums::{md5, sha};
+use super::sums::{hash, md5, sha};
 use super::system::Fact;
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
@@ -229,6 +230,10 @@ pub enum Op {
     Count(Ask),
     /// What the catalog says about something
     System(Fact),
+    /// A function on an advisory lock
+    Lock(Hold),
+    /// `hashtext`
+    Hash,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
@@ -259,7 +264,8 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Clock | Op::Configure | Op::Count(_), _))
+    use Op::{Clock, Configure, Count, Lock, Random, RandomUuid};
+    matches!(part, Exp::Call(Random | RandomUuid | Clock | Configure | Count(_) | Lock(_), _))
         || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
@@ -419,6 +425,7 @@ impl Op {
         }
         let value = match self {
             Op::Count(ask) => room.work.count(ask, values)?,
+            Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,
             Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
             _ => self.apply(values, &room.work.limits, room.work.context.style.get())?,
@@ -532,6 +539,7 @@ impl Op {
             (Op::Hex(Type::Int4), [Int(it)]) => Text(format!("{:x}", *it as i32).into()),
             (Op::Hex(_), [Int(it)]) => Text(format!("{it:x}").into()),
             (Op::Md5, [Text(bytes)]) => Text(hex(&md5(bytes)).into()),
+            (Op::Hash, [Text(bytes)]) => Int(hash(bytes).into()),
             (Op::Sha(bits), [Text(bytes)]) => Text(sha(bits, bytes)),
             (Op::Encode, [Text(bytes), Text(name)]) => Text(encoding(check_text(name)?)?.1(bytes)?.into()),
             (Op::Convert, [Text(bytes), Text(name)]) => {

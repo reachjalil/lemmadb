@@ -509,6 +509,25 @@ fn a_savepoint_waits_for_nothing() {
     later((CHANGE, &behind, "ROLLBACK TO a; SELECT v FROM t WHERE id = 1"), "11");
 }
 
+/// An advisory lock tells nothing of what is in the log. A transaction gives back its own ones once the disk has it.
+#[test]
+fn an_advisory_lock_waits_only_for_whoever_has_it() {
+    at_once((CHANGE, "", "SELECT pg_advisory_lock(7)"), "");
+    at_once((CHANGE, "", "SELECT pg_try_advisory_lock(id) FROM t"), "t t t");
+    at_once((CHANGE, "SELECT pg_advisory_lock(7)", "SELECT pg_advisory_unlock(7)"), "t");
+    at_once((CHANGE, "BEGIN; SELECT pg_advisory_xact_lock(7)", "COMMIT"), "COMMIT");
+    at_once((CHANGE, WROTE, "SELECT pg_advisory_xact_lock(7)"), "");
+    let locked = "SELECT pg_advisory_xact_lock(7); UPDATE t SET v = 11 WHERE id = 1";
+    at_once((locked, "", "SELECT pg_try_advisory_lock(7)"), "f");
+    later((locked, "", "SELECT pg_advisory_lock(7); COMMIT; SELECT v FROM t WHERE id = 1"), "11");
+    let (held, mut me) = beside((CHANGE, "SELECT pg_advisory_lock(7)", ""));
+    let mut other = Session::new(&held.db);
+    let mut asked = other.ask("SELECT pg_advisory_lock(7)");
+    assert!(asked.waits());
+    assert_eq!(me.now("SELECT pg_advisory_unlock(7)"), "t");
+    assert_eq!(other.hear(asked), "");
+}
+
 /// ALTER TABLE and TRUNCATE put a new definition in the place of the old one, and often a new table of the engine.
 #[test]
 fn a_changed_table_is_seen_once_the_change_is_durable() {

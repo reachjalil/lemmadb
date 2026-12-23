@@ -906,6 +906,36 @@ fn a_statement_that_waits_can_be_stopped() {
     assert_eq!(client.query("UPDATE held SET n = 2 WHERE n = 1"), ["C UPDATE 1", "Z I"]);
 }
 
+/// Tools that change a schema wait like this for each other. A function that has nothing to say gives a value that is
+/// empty, but no NULL, and has a type of its own.
+#[test]
+fn a_wait_for_an_advisory_lock_ends_with_a_cancel_or_with_the_client_that_has_it() {
+    let address = server();
+    let mut holder = Client::connect(address);
+    let ask = [
+        parse("", "SELECT pg_advisory_lock($1), pg_advisory_xact_lock($2)", &[]),
+        describe(b'S', ""),
+        bind("", "", &[], &[Some(b"7"), Some(b"8")], &[]),
+        execute("", 0),
+        bind("", "", &[], &[Some(b"7"), None], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let types = ["1", "t 20 20", "T pg_advisory_lock:2278 pg_advisory_xact_lock:2278"];
+    let answers = ["2", "D |", "C SELECT 1", "2", "D |NULL", "C SELECT 1", "Z I"];
+    assert_eq!(holder.ask(&ask), [&types[..], &answers].concat());
+    let (mut client, request) = cancelable(address);
+    client.send(&query("BEGIN; SELECT pg_advisory_xact_lock(8)"));
+    assert_eq!(client.answers()[2..], ["D ", "C SELECT 1", "Z T"], "it was only for the statement");
+    client.send(&[run("SELECT pg_advisory_xact_lock(7)", &[]), sync()].concat());
+    assert_eq!(canceled(&mut client, address, &request), ["1", "2", CANCELED[0], "Z E"]);
+    client.query("ROLLBACK");
+    client.send(&[run("SELECT pg_advisory_lock(7)", &[]), sync()].concat());
+    thread::sleep(Duration::from_millis(50));
+    drop(holder);
+    assert_eq!(client.answers(), ["1", "2", "D ", "C SELECT 1", "Z I"]);
+}
+
 #[test]
 fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
     let address = server();

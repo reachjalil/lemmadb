@@ -8,6 +8,7 @@ use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name,
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
 use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
+use super::locks::Locks;
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
@@ -166,6 +167,7 @@ pub struct Work<'a> {
     pub notices: Vec<Error>,
     /// The sequences that it uses
     pub asked: Vec<Asked>,
+    pub locks: Locks,
     /// What EXPLAIN shows, if this is for one
     pub plan: RefCell<Option<Vec<String>>>,
     /// Its subqueries, with PostgreSQL's word for each
@@ -384,6 +386,7 @@ impl<'a> Work<'a> {
             waited: false,
             notices: Vec::new(),
             asked: Vec::new(),
+            locks: Locks::default(),
             plan: RefCell::default(),
             subplans: RefCell::default(),
             queries: Queries::default(),
@@ -860,6 +863,7 @@ impl<'a> Work<'a> {
     // ---- Work
 
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+        self.check_locks(ready)?;
         if matches!(ready, Ready::CreateTableAs(..) | Ready::Other(_)) {
             self.turn.rest_on_all();
         }

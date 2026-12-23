@@ -304,7 +304,7 @@ class Writer:
                         lambda: f"jsonb_array_length('[]' || {self.safe('jsonb', depth - 1)})",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
-                        lambda: f"ascii({self.safe(rng.choice(TEXTS), depth - 1)})",
+                        lambda: f"{rng.choice(['ascii', 'hashtext'])}({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
                         lambda: f"position({self.atom('bytea')} IN {self.safe('bytea', depth - 1)})",
                         lambda: f"get_byte({self.safe('bytea', depth - 1)} || '\\x41', 0)",

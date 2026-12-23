@@ -155,7 +155,7 @@ const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
     regprocedure|tid|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
-    tsvector|txid_snapshot|varbit|xid|xid8|xml";
+    tsvector|txid_snapshot|varbit|void|xid|xid8|xml";
 
 /// The fields that an interval can have
 const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour to minute|hour to second|\
@@ -256,6 +256,11 @@ pub fn asks_sequence(function: &str) -> bool {
     matches!(function, "currval" | "nextval" | "setval")
 }
 
+/// Whether a function takes advisory locks or gives them back
+pub fn asks_lock(function: &str) -> bool {
+    function.contains("_advisory_")
+}
+
 /// The name of a relation in another text, as in `nextval('public."Numbers"')`, which stands at this place
 pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
     match &names_in(text).ok_or_else(|| Error::new("42602", "invalid name syntax").at(at))?[..] {
@@ -301,13 +306,15 @@ struct Parser<'a> {
     height: usize,
     /// Whether a sequence counts for the query that was read last
     counts: bool,
+    /// Whether that has to do with advisory locks
+    locks: bool,
 }
 
 /// Words and names
 impl<'a> Parser<'a> {
     fn new(sql: &'a str) -> Parser<'a> {
         let (words, bad) = words(sql);
-        Parser { sql, database: "", words, bad, next: 0, depth: 0, height: 0, counts: false }
+        Parser { sql, database: "", words, bad, next: 0, depth: 0, height: 0, counts: false, locks: false }
     }
 
     /// The word that far ahead, which is the end for whoever looks too far
@@ -775,9 +782,9 @@ impl Parser<'_> {
     }
 
     fn whole_query_with(&mut self, with: With, at: usize) -> Parsed<Box<Select>> {
-        self.counts = false;
+        (self.counts, self.locks) = (false, false);
         let select = self.select_with(with, at)?;
-        Ok(Box::new(Select { counts: self.counts, ..select }))
+        Ok(Box::new(Select { counts: self.counts, locks: self.locks, ..select }))
     }
 
     /// What can stand behind EXPLAIN and PREPARE
@@ -2635,6 +2642,7 @@ impl Parser<'_> {
         }
         self.without("over")?;
         self.counts |= matches!(&call.name.text[..], "nextval" | "setval");
+        self.locks |= asks_lock(&call.name.text);
         self.node(at, Node::Call(call))
     }
 }

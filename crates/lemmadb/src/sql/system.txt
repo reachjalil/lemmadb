@@ -286,6 +286,7 @@ pg_type 1247
 | 2206 regtype 4 true b N false 0/- 0 2211 2220/regtypein 2221/regtypeout 2454/regtyperecv 2455/regtypesend 0/- 0/- 0/- i p 0
 | 2210 _regclass -1 false b A false 6179/array_subscript_handler 2205 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 2211 _regtype -1 false b A false 6179/array_subscript_handler 2206 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 2278 void 4 true p P false 0/- 0 0 2298/void_in 2299/void_out 3120/void_recv 3121/void_send 0/- 0/- 0/- i p 0
 | 2950 uuid 16 false b U false 0/- 0 2951 2952/uuid_in 2953/uuid_out 2961/uuid_recv 2962/uuid_send 0/- 0/- 0/- c p 0
 | 2951 _uuid -1 false b A false 6179/array_subscript_handler 2950 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 3802 jsonb -1 false b U false 6098/jsonb_subscript_handler 0 3807 3806/jsonb_in 3804/jsonb_out 3805/jsonb_recv 3803/jsonb_send 0/- 0/- 0/- i x 0

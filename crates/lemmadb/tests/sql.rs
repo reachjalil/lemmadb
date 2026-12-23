@@ -2193,6 +2193,11 @@ fn each_wait_has_the_whole_lock_timeout() {
     for (mine, theirs, both) in [
         ("UPDATE t SET v = 1 WHERE id = 1", "UPDATE t SET v = 1 WHERE id = 2", "UPDATE t SET v = 2"),
         ("UPDATE t SET v = 1 WHERE id = 1", "CREATE TABLE taken (id int)", "CREATE INDEX taken ON t (v)"),
+        (
+            "SELECT pg_advisory_xact_lock(1)",
+            "SELECT pg_advisory_xact_lock(2)",
+            "SELECT pg_advisory_lock(1), pg_advisory_lock(2)",
+        ),
     ] {
         run(&mut me, &format!("BEGIN; {mine}"));
         run(&mut third, &format!("BEGIN; {theirs}"));
@@ -2424,6 +2429,184 @@ fn nothing_is_left_of_what_was_made_behind_a_savepoint() {
         db.log_bytes().unwrap().len()
     };
     assert_eq!(short(&db), short(&other));
+}
+
+// ---- Advisory locks
+
+/// Takes the lock 7 behind another one, by which `until_it_waits` knows that the session has come so far.
+fn lock_seven(mark: i32) -> String {
+    format!("SELECT pg_advisory_lock(n) FROM (VALUES ({mark}), (7)) v (n)")
+}
+
+fn until_it_waits(db: &Database, mark: i32) {
+    while rows(&mut db.connect(), &format!("SELECT pg_try_advisory_lock({mark})")) == "t" {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn an_advisory_lock_goes_to_whoever_asked_first() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE came (who int); SELECT pg_advisory_lock(7)");
+    thread::scope(|scope| {
+        for who in 1..=4 {
+            let mut other = db.connect();
+            let sql = format!("{}; INSERT INTO came VALUES ({who}); SELECT pg_advisory_unlock(7)", lock_seven(who));
+            scope.spawn(move || run(&mut other, &sql));
+            until_it_waits(&db, who);
+        }
+        // Whoever has it already gets it again at once.
+        run(&mut me, "SELECT pg_advisory_lock(7)");
+        assert_eq!(rows(&mut me, "SELECT pg_advisory_unlock(7), pg_try_advisory_lock(7)"), "t|t");
+        // The first of the others has it from here on.
+        let give = "SELECT pg_advisory_unlock(7), pg_advisory_unlock(7), pg_try_advisory_lock(7)";
+        assert_eq!(rows(&mut me, give), "t|t|f");
+    });
+    assert_eq!(rows(&mut me, "SELECT * FROM came"), "1\n2\n3\n4");
+}
+
+#[test]
+fn whoever_waits_for_an_advisory_lock_gets_it_once_it_is_free() {
+    let db = fresh();
+    let mut other = db.connect();
+    run(&mut other, "CREATE TABLE t (a int PRIMARY KEY)");
+    let (stays, goes) = ("SELECT pg_advisory_lock(7)", "SELECT pg_advisory_xact_lock(7)");
+    for (before, mine, end) in [
+        ("", stays, "SELECT pg_advisory_unlock(7)"),
+        ("", stays, "SELECT pg_advisory_unlock_all()"),
+        ("", stays, "DISCARD ALL"),
+        ("BEGIN", stays, "SELECT pg_advisory_unlock(7)"),
+        ("BEGIN", goes, "COMMIT"),
+        ("BEGIN", goes, "ROLLBACK"),
+        ("BEGIN", goes, "SELECT 1 / 0"),
+        ("BEGIN; INSERT INTO t VALUES (1)", goes, "COMMIT"),
+        ("BEGIN; SAVEPOINT a", goes, "ROLLBACK TO a"),
+        ("BEGIN; SAVEPOINT a", goes, "SELECT 1 / 0"),
+        ("BEGIN; INSERT INTO t VALUES (2); SAVEPOINT a", goes, "ROLLBACK TO a"),
+        ("BEGIN; INSERT INTO t VALUES (2); SAVEPOINT a; SAVEPOINT b", goes, "RELEASE b; ROLLBACK TO a"),
+    ] {
+        let mut me = db.connect();
+        run(&mut me, &format!("{before}; {mine}"));
+        let done = waits(&mut other, "SELECT pg_advisory_xact_lock(7)", || drop(me.run(end)));
+        assert_eq!(done, Ok("SELECT 1".to_string()), "{before}; {mine}; {end}");
+    }
+    // The end of a session does it too, and so does the end of a text. EXPLAIN takes none.
+    let mut me = db.connect();
+    run(&mut me, "SELECT pg_advisory_lock(7); EXPLAIN SELECT pg_try_advisory_lock(6), pg_advisory_unlock(7)");
+    assert_eq!(rows(&mut other, "SELECT pg_try_advisory_xact_lock(6), pg_try_advisory_xact_lock(7)"), "t|f");
+    assert_eq!(waits(&mut other, "SELECT pg_advisory_xact_lock(7)", || drop(me)), Ok("SELECT 1".to_string()));
+    assert_eq!(rows(&mut db.connect(), "SELECT pg_try_advisory_lock(7)"), "t");
+}
+
+/// What ends the wait ends the statement, and nobody has to wait for a session that doesn't want the lock any more.
+#[test]
+fn a_wait_for_an_advisory_lock_can_be_ended() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "SELECT pg_advisory_lock(7)");
+    for (setting, wanted) in [
+        ("", "57014 canceling statement due to user request"),
+        ("lock_timeout", "55P03 canceling statement due to lock timeout"),
+        ("statement_timeout", "57014 canceling statement due to statement timeout"),
+    ] {
+        if !setting.is_empty() {
+            run(&mut other, &format!("SET {setting} = '50ms'"));
+        }
+        let stop = other.cancel_token();
+        let done = waits(&mut other, &lock_seven(1), || {
+            if setting.is_empty() {
+                stop.cancel();
+            }
+        });
+        assert_eq!(done, Err(wanted.to_string()));
+        // It keeps the one that it had by then.
+        assert_eq!(rows(&mut other, "RESET ALL; SELECT pg_advisory_unlock(1), pg_advisory_unlock(7)"), "t|f");
+    }
+    let mut third = db.connect();
+    let done = waits(&mut third, "SELECT pg_advisory_lock(7)", || {
+        run(&mut me, "SELECT pg_advisory_unlock(7)");
+    });
+    assert_eq!(done, Ok("SELECT 1".to_string()));
+}
+
+#[test]
+fn a_circle_of_waits_can_go_through_an_advisory_lock() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let stuck = "40P01 deadlock detected";
+    // Two locks, whether the sessions keep them or their transactions do
+    run(&mut me, "SELECT pg_advisory_lock(1)");
+    run(&mut other, "BEGIN; SELECT pg_advisory_xact_lock(2)");
+    let done = waits(&mut other, "SELECT pg_advisory_lock(1)", || {
+        assert_eq!(error(&mut me, "SELECT pg_advisory_lock(2)"), stuck);
+        run(&mut me, "SELECT pg_advisory_unlock(1)");
+    });
+    assert_eq!(done, Ok("SELECT 1".to_string()));
+    run(&mut other, "ROLLBACK; SELECT pg_advisory_unlock(1)");
+    // A row, or a table
+    for (theirs, mine) in [
+        ("UPDATE account SET balance = 5 WHERE id = 1", "UPDATE account SET balance = 6 WHERE id = 1"),
+        ("INSERT INTO account VALUES (3, 5)", "DROP TABLE account"),
+        ("DROP TABLE account", "INSERT INTO account VALUES (3, 6)"),
+    ] {
+        run(&mut me, "SELECT pg_advisory_lock(1)");
+        run(&mut other, &format!("BEGIN; {theirs}"));
+        let done = waits(&mut other, "SELECT pg_advisory_xact_lock(1)", || {
+            assert_eq!(error(&mut me, mine), stuck, "{mine}");
+            run(&mut me, "SELECT pg_advisory_unlock(1)");
+        });
+        assert_eq!(done, Ok("SELECT 1".to_string()), "{theirs}");
+        run(&mut other, "ROLLBACK");
+        // The other way round, whoever asks for the lock closes the circle.
+        run(&mut me, "SELECT pg_advisory_lock(1)");
+        run(&mut other, &format!("BEGIN; {theirs}"));
+        let done = waits(&mut me, mine, || {
+            assert_eq!(error(&mut other, "SELECT pg_advisory_xact_lock(1)"), stuck, "{theirs}");
+        });
+        assert!(done.is_ok(), "{mine} gives {done:?}");
+        run(&mut other, "ROLLBACK");
+        run(&mut me, "SELECT pg_advisory_unlock(1); DROP TABLE IF EXISTS account");
+        (me, other) = accounts(&db);
+    }
+}
+
+/// Programs can wait for days until they have a lock, for example to take over from another one.
+#[test]
+fn whoever_waits_for_an_advisory_lock_holds_up_nobody() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "SELECT pg_advisory_lock(7)");
+    for before in ["SELECT 1", "BEGIN; SELECT * FROM account"] {
+        run(&mut other, before);
+        let done = waits(&mut other, "SELECT pg_advisory_lock(7), count(*) FROM account", || {
+            run(&mut third, "CREATE INDEX i ON account (balance)");
+            run(&mut third, "SET lock_timeout = '10s'; UPDATE account SET balance = balance + 1");
+            assert_eq!(run(&mut third, "DROP INDEX i"), "DROP INDEX");
+            assert_eq!(third.run("VACUUM").unwrap()[0].notices.len(), 0);
+            run(&mut me, "SELECT pg_advisory_unlock(7)");
+        });
+        assert_eq!(done, Ok("SELECT 1".to_string()));
+        run(&mut other, "COMMIT; SELECT pg_advisory_unlock(7)");
+        run(&mut me, "SELECT pg_advisory_lock(7)");
+    }
+}
+
+/// DROP INDEX by itself waits until no transaction is open. One of those can wait for a lock of this very session.
+#[test]
+fn whoever_has_an_advisory_lock_can_drop_an_index() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "CREATE TABLE t (a int); CREATE INDEX i ON t (a); INSERT INTO t VALUES (1)");
+    run(&mut me, "SELECT pg_advisory_lock(7)");
+    run(&mut other, "BEGIN; UPDATE account SET balance = 5");
+    let done = waits(&mut other, "SELECT pg_advisory_lock(7)", || {
+        run(&mut me, "SET statement_timeout = '10s'; DROP INDEX i");
+        run(&mut me, "SELECT pg_advisory_unlock(7)");
+    });
+    assert_eq!(done, Ok("SELECT 1".to_string()));
+    run(&mut other, "COMMIT");
 }
 
 // ---- The log

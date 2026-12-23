@@ -74,6 +74,25 @@ UPDATE t SET a = 1 WHERE a = setval('s', 1)
 UPDATE t SET a = nextval('s') WHERE a = currval('s')
 INSERT INTO t VALUES (1) RETURNING nextval('s')
 SELECT nextval(n) FROM (SELECT 's' AS n) AS x
+SELECT pg_advisory_lock(1, 2)
+SELECT pg_try_advisory_xact_lock(1, 2)
+SELECT a FROM t WHERE pg_try_advisory_lock(a)
+SELECT pg_advisory_lock(a) FROM t ORDER BY a
+SELECT DISTINCT pg_try_advisory_lock(a) FROM t
+SELECT count(pg_try_advisory_lock(a)) FROM t
+SELECT (SELECT pg_try_advisory_lock(1))
+SELECT pg_advisory_unlock(1) UNION SELECT true
+SELECT * FROM pg_advisory_lock(1)
+VALUES (pg_try_advisory_lock(1))
+INSERT INTO t SELECT 1 WHERE pg_try_advisory_lock(1)
+INSERT INTO t SELECT length(pg_advisory_lock(1)::text)
+INSERT INTO t VALUES (1) RETURNING pg_try_advisory_lock(a)
+CREATE TABLE n AS SELECT pg_try_advisory_lock(1)
+SELECT pg_advisory_lock(1), pg_try_advisory_lock(1)
+SELECT pg_advisory_lock(1), clock_timestamp()
+SELECT pg_advisory_lock(1), set_config('lock_timeout', '1s', false)
+SELECT pg_typeof(pg_try_advisory_lock(1))
+CREATE VIEW n AS SELECT pg_try_advisory_lock(1)
 CREATE TEMP VIEW n AS SELECT 1
 CREATE MATERIALIZED VIEW n AS SELECT 1
 CREATE RECURSIVE VIEW n (a) AS SELECT 1
@@ -174,7 +193,7 @@ fn what_is_missing_is_refused_by_its_name() {
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     let calls = ["crc32('a')", "to_char(now(), 'YYYY')", "any_value(1)", "any_value(DISTINCT 1)", "factorial(5)"];
-    for call in calls.into_iter().chain(["jsonb_path_query('{}', '$.a')"]) {
+    for call in calls.into_iter().chain(["jsonb_path_query('{}', '$.a')", "pg_advisory_lock_shared(1)"]) {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));

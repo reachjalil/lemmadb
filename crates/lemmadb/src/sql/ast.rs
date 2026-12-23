@@ -420,6 +420,8 @@ pub struct Select {
     pub offset: Option<Expr>,
     /// Whether a sequence counts for it, so that it can't only read. This is known of a whole statement.
     pub counts: bool,
+    /// Whether it takes advisory locks or gives them back, which is known in the same way
+    pub locks: bool,
 }
 
 impl Select {

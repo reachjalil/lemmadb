@@ -10,7 +10,7 @@ use super::bind::{self, is_aggregate};
 use super::catalog::{SCHEMA, Table, number_at, row_named, sort_of};
 use super::define::{self, Entries, is_not, named_columns, put_literal, unplaced};
 use super::eval::internal;
-use super::parse::asks_sequence;
+use super::parse::{asks_lock, asks_sequence};
 use super::run::{Work, failure};
 use super::select::{Query, bind};
 use crate::{Answer, Column, Error};
@@ -234,7 +234,9 @@ impl Work<'_> {
             Part::Expr(Expr { node: Node::Param(number), at }) => {
                 refused = Some(Error::new("42P02", format!("there is no parameter ${number}")).at(*at));
             }
-            Part::Expr(Expr { node: Node::Call(call), at }) if asks_sequence(&call.name.text) => {
+            Part::Expr(Expr { node: Node::Call(call), at })
+                if asks_sequence(&call.name.text) || asks_lock(&call.name.text) =>
+            {
                 refused = Some(Error::unsupported(format!("{} in a view", call.name.text)).at(*at));
             }
             _ => {}

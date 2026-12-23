@@ -87,9 +87,14 @@ fn as_postgres() {
     assert!(lines > 500);
 }
 
+/// All types that a value from a client can have
+fn types() -> impl Iterator<Item = (Type, u32, u32, i16, &'static [&'static str])> {
+    TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Void)
+}
+
 #[test]
 fn names_and_numbers() {
-    for (kind, oid, of_array, _, names) in TYPES {
+    for (kind, oid, of_array, _, names) in types() {
         assert_eq!(Type::from_oid(oid), Some(kind));
         let shown = if kind == Type::Char(None) { "bpchar" } else { names[0] };
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], shown.to_string()));
@@ -414,7 +419,7 @@ fn ranges() {
 #[test]
 fn any_bytes() {
     let mut dice = Dice(6);
-    for (kind, .., size, _) in TYPES {
+    for (kind, .., size, _) in types() {
         // PostgreSQL gives the size of a name as 64, and sends only as much as it has.
         let size = if kind == Type::Name { -1 } else { size };
         for turn in 0..4000 {
@@ -486,7 +491,7 @@ fn arrays_sort_by_their_entries() {
     let mut dice = Dice(8);
     let texts =
         ["", "a", "b", "ab", "a\u{1}", "\u{1}", "NULL", "null", "{", "}", ",", "\"", "\\", " ", "a b", "é", "\u{ffff}"];
-    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
+    for (kind, ..) in types().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],

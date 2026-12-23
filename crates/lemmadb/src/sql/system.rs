@@ -925,8 +925,9 @@ mod tests {
     fn the_catalog_has_every_type() {
         for kind in (1..FIRST).filter_map(Type::from_oid).filter(|kind| *kind != Type::Unknown) {
             assert!(TRAITS.contains_key(&kind.oid().into()), "add {kind} to pg_type in system.txt");
-            // PostgreSQL can't compare values of type `json`.
-            let is_kept = !kind.is_reg() && !kind.is_vector() && kind.element().is_none() && kind != Type::Json;
+            // PostgreSQL can't compare values of these two types.
+            let is_compared = !matches!(kind, Type::Json | Type::Void);
+            let is_kept = is_compared && !kind.is_reg() && !kind.is_vector() && kind.element().is_none();
             assert!(!is_kept || number(&class(kind)) > 0, "add an operator class for {kind} to system.txt");
         }
     }
