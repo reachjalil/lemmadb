@@ -1,6 +1,6 @@
 ---
 name: add-a-function
-description: Add an SQL function to LemmaDB, such as split_part, reverse or lpad, with PostgreSQL's signature, its errors and its answers.
+description: Add one of PostgreSQL's SQL functions to LemmaDB, with its signature, its errors and its answers.
 ---
 
 # Add a function
@@ -28,8 +28,9 @@ python3 tests/compare.py text                 # shows where LemmaDB differs
 4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `on_text`, `on_numbers` or
    `on_floats`. It gets values of the types that you named. If an argument is NULL, so is the result, and your arm
    isn't asked. Only the operations up to `Concat` have their own idea of NULL.
-5. **Check** `python3 tests/compare.py text`, then `./check` and `./check postgres`.
-6. Add it to `tests/random_statements.py`, so that random questions use it, and to `CHANGELOG.md`.
+5. **Tell others**: give it a line in the table of functions in `site/src/content/docs/sql.md`, whose examples `./check`
+   tries, one in `tests/random_statements.py`, so that random questions use it, and a word in `CHANGELOG.md`.
+6. **Check** `python3 tests/compare.py text`, then `./check` and `./check postgres`.
 
 What goes wrong most often:
 
@@ -40,18 +41,24 @@ What goes wrong most often:
 
 ## Example: split_part
 
-`split_part('a,b,c', ',', 2)` is `b`. It isn't there yet. This is all that it takes:
+`split_part('a,b,c', ',', 2)` is `b`. LemmaDB has it by now, and this is all that it took. `Op::Split` is its operation,
+and `part_of` does the work:
 
 ```rust
-("split_part", &[Text, Text, Int4], Text, Op::SplitPart),      // in FUNCTIONS, and SplitPart in Op
+("split_part", &[Text, Text, Int4], Text, Op::Split),      // in FUNCTIONS, and Split in Op
 
 // In on_text, where `text` is the first argument:
-(Op::SplitPart, [_, Int(0)]) => return Err(Error::new("22023", "field position must not be zero")),
-(Op::SplitPart, [Text(between), Int(place)]) => {
-    let between = check_text(between)?;
-    let parts = if between.is_empty() { vec![text] } else { text.split(between).collect() };
-    // A negative place counts from the end, so -1 is the last part.
-    let place = if *place > 0 { place - 1 } else { parts.len() as i64 + place };
-    Text(parts.get(place as usize).copied().unwrap_or_default().into())
+(Op::Split, [Text(between), Int(place)]) => Text(part_of(text, check_text(between)?, *place)?.into()),
+
+fn part_of<'a>(text: &'a str, between: &str, place: i64) -> Result<&'a str, Error> {
+    let parts = || text.split(between);
+    let place = match place {
+        0 => return Err(Error::new("22023", "field position must not be zero")),
+        1 | -1 if between.is_empty() => return Ok(text),
+        _ if between.is_empty() => return Ok(""),
+        1.. => place - 1,
+        _ => parts().count() as i64 + place,
+    };
+    Ok(usize::try_from(place).ok().and_then(|place| parts().nth(place)).unwrap_or(""))
 }
 ```

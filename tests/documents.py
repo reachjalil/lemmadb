@@ -21,7 +21,7 @@ ELSEWHERE = ("anthropics/", "antt/", "rattle/", "skills/antt/", "skills/rattle/"
 # Words that stand for any name, as in tests/sql/NAME.sql
 ANY = {"CRATE", "NAME", "FILE", "FOLDER", "CHECK"}
 # Names of other programs that the source has no reason to mention
-FOREIGN = {"pg_ctl", "split_part"}
+FOREIGN = {"pg_ctl"}
 ENDINGS = re.compile(r".+\.(md|rs|rt|antt|py|sh|sql|out|json|toml|yml|yaml|patch|lock)")
 NAME = re.compile(r"[A-Za-z_]\w*(?:::\w+)+|[A-Za-z]\w*_\w+")
 
