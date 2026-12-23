@@ -149,11 +149,13 @@ pub type Way = (Vec<Type>, Type, Op);
 /// Those that are missing are here too, since a call like `substring(name, '2')` would mean one of them. There the
 /// text is a regular expression, and not a number.
 const FUNCTIONS: &[Function] = &[
+    ("ascii", &[Text], Int4, Op::Ascii),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
     ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
+    ("chr", &[Int4], Text, Op::Chr),
     ("current_catalog", &[], Type::Name, Op::Known),
     ("current_database", &[], Type::Name, Op::Known),
     ("current_date", &[], Date, Op::Known),

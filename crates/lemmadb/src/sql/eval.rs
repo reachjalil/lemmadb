@@ -134,6 +134,8 @@ pub enum Op {
     /// `date_trunc`
     Begin(Type),
     Join,
+    Ascii,
+    Chr,
     Lower,
     Upper,
     /// `initcap`
@@ -365,6 +367,8 @@ impl Op {
             }
             (Op::Random, [Int(least), Int(most)]) => Int(least + (chance() * (most - least + 1) as f64) as i64),
             (Op::RandomUuid, []) => random_uuid()?,
+            (Op::Ascii, [Text(it)]) => Int(check_text(it)?.chars().next().map_or(0, |c| c as i64)),
+            (Op::Chr, [Int(code)]) => Text(character(*code)?.to_string().into()),
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
@@ -673,6 +677,16 @@ fn replace(text: &str, old: &str, new: &str) -> Result<String, Error> {
     let count = text.matches(old).count();
     check_size((text.len() - count * old.len()).saturating_add(new.len().saturating_mul(count)))?;
     Ok(text.replace(old, new))
+}
+
+fn character(code: i64) -> Result<char, Error> {
+    match code {
+        ..0 => Err(Error::new("22023", "character number must be positive")),
+        0 => Err(Error::new("54000", "null character not permitted")),
+        0x110000.. => Err(Error::new("54000", format!("requested character too large for encoding: {code}"))),
+        _ => char::from_u32(code as u32)
+            .ok_or_else(|| Error::new("54000", format!("requested character not valid for encoding: {code}"))),
+    }
 }
 
 /// The part of a text at this place, between separators. A negative place counts from the end.

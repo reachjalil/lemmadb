@@ -40,3 +40,13 @@ SELECT 5 LIKE '5';
 SELECT '5'::text + 1;
 SELECT '5'::text::int + 1;
 SELECT max(w), min(w) FROM word;
+
+-- ascii reads just the first character. Empty text gives zero, which chr refuses.
+SELECT ascii(' ABC'), ascii('é😀abc'), ascii('😀'), ascii(''), ascii(NULL::text);
+SELECT chr(65), chr(233), chr(128512), chr(NULL::integer);
+SELECT ascii(chr(1)), ascii(chr(55295)), ascii(chr(57344)), ascii(chr(1114111));
+SELECT chr(-1);
+SELECT chr(0);
+SELECT chr(55296);
+SELECT chr(57343);
+SELECT chr(1114112);

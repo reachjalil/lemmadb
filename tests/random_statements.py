@@ -209,6 +209,7 @@ class Writer:
         more = {
             "boolean": [lambda: f"({self.condition(depth)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
+                        lambda: f"ascii({self.safe('text', depth - 1)})",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"octet_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
@@ -244,6 +245,7 @@ class Writer:
                      lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
                      lambda: f"{rng.choice(['left', 'right', 'lpad', 'rpad', 'repeat'])}({some()}, {rng.randint(-2, 3)})",
                      lambda: f"{rng.choice(['lpad', 'rpad'])}({some()}, {rng.randint(-1, 9)}, {self.atom(kind)})",
+                     lambda: f"chr({rng.choice([32, 65, 233, 128512])})",
                      lambda: f"split_part({some()}, {self.atom(kind)}, {rng.choice([-2, -1, 1, 2, 3])})",
                      lambda: f"substr({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
                      lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",

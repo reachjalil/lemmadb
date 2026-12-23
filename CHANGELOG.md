@@ -6,6 +6,8 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- **Text**: `ascii` gives the Unicode code point of the first character, or zero for empty text. `chr` turns a
+  code point into a character. PostgreSQL text cannot contain the zero character, so `chr(0)` raises an error.
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
   so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
   as `character(n)` and `bpchar`.

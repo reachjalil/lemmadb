@@ -149,3 +149,32 @@ SELECT max(w), min(w) FROM word;
  𐍈   | 
 (1 row)
 
+-- ascii reads just the first character. Empty text gives zero, which chr refuses.
+SELECT ascii(' ABC'), ascii('é😀abc'), ascii('😀'), ascii(''), ascii(NULL::text);
+ ascii | ascii | ascii  | ascii | ascii 
+-------+-------+--------+-------+-------
+    32 |   233 | 128512 |     0 |      
+(1 row)
+
+SELECT chr(65), chr(233), chr(128512), chr(NULL::integer);
+ chr | chr | chr | chr 
+-----+-----+-----+-----
+ A   | é   | 😀  | 
+(1 row)
+
+SELECT ascii(chr(1)), ascii(chr(55295)), ascii(chr(57344)), ascii(chr(1114111));
+ ascii | ascii | ascii |  ascii  
+-------+-------+-------+---------
+     1 | 55295 | 57344 | 1114111
+(1 row)
+
+SELECT chr(-1);
+ERROR:  22023: character number must be positive
+SELECT chr(0);
+ERROR:  54000: null character not permitted
+SELECT chr(55296);
+ERROR:  54000: requested character not valid for encoding: 55296
+SELECT chr(57343);
+ERROR:  54000: requested character not valid for encoding: 57343
+SELECT chr(1114112);
+ERROR:  54000: requested character too large for encoding: 1114112

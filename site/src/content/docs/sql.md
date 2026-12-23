@@ -323,6 +323,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
 | `coalesce` | `coalesce(NULL, 'default')` | `default` |
 | `nullif` | `nullif('', '')` | `NULL` |
+| `ascii` | `ascii('😀abc')` | `128512` |
+| `chr` | `chr(128512)` | `😀` |
 | `length`, `char_length`, `character_length` | `length('Zürich')` | `6` |
 | `octet_length` | `octet_length('Zürich')` | `7` |
 | `lower`, `upper` | `upper('oslo')` | `OSLO` |
