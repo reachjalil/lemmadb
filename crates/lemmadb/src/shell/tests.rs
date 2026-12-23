@@ -193,13 +193,23 @@ fn a_statement_ends_at_the_same_place_if_it_comes_line_by_line() {
     assert!((5_000..15_000).contains(&found), "{found} texts have a whole statement");
 }
 
-/// Each line has a semicolon in a text, so the shell looks for the end of the statement at each of them.
+/// Each line has a semicolon that ends nothing, so the shell looks for the end of the statement at each of them. Some
+/// also have what looks like the end of the text that they are in.
 #[test]
 fn a_statement_can_have_many_lines_with_semicolons() {
-    let text = format!("INSERT INTO t VALUES\n{}('last');\n", "('one; two'),\n".repeat(20_000));
-    let start = Instant::now();
-    assert_eq!(end_by_lines(&text), Some(text.len() - 1));
-    assert!(start.elapsed() < Duration::from_secs(10), "it took {:?}", start.elapsed());
+    for (before, line, behind) in [
+        ("INSERT INTO t VALUES\n", "('one; two'),\n", "('last');\n"),
+        ("INSERT INTO t VALUES ('\n", "it''s one; two\n", "');\n"),
+        ("SELECT E'\n", "it\\'s one; two\n", "';\n"),
+        ("SELECT 1 AS \"\n", "a \"\"b\"\"; c\n", "\";\n"),
+        ("SELECT $a$\n", "$1; $b$\n", "$a$;\n"),
+        ("SELECT /*\n", "1 / 2; 3 * 4\n", "*/ 1;\n"),
+    ] {
+        let text = format!("{before}{}{behind}", line.repeat(20_000));
+        let start = Instant::now();
+        assert_eq!(end_by_lines(&text), Some(text.len() - 1), "{line}");
+        assert!(start.elapsed() < Duration::from_secs(10), "{line} took {:?}", start.elapsed());
+    }
 }
 
 #[test]
