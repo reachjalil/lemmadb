@@ -1,14 +1,14 @@
 {
  "server": "postgres (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg26.04+5)",
- "commit": "2f180871d87be43b53c04f578ba823663045ced4",
- "date": "2026-12-23T09:08:16Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51292647852",
+ "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
+ "date": "2026-12-23T18:08:39Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-  "processor": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "processor": "AMD EPYC 7763 64-Core Processor",
   "cores": 4,
-  "memory_bytes": 16758362112
+  "memory_bytes": 16759398400
  },
  "versions": {
   "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
@@ -34,46 +34,48 @@
    "isolation": "repeatable-read",
    "writes": "upsert",
    "model": "strict-serializable",
+   "unread": 0,
    "anomalies": [
     "G2-item",
     "G2-item-realtime"
    ],
    "elle": false,
    "errors": {
-    "40001": 6100,
+    "40001": 5787,
     "40P01": 105
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 16730,
-    "fail": 6205
+    "ok": 16947,
+    "fail": 5892
    },
-   "reads": 22755
+   "reads": 25687
   },
   {
    "isolation": "repeatable-read",
    "writes": "insert",
    "model": "strict-serializable",
+   "unread": 0,
    "anomalies": [
     "G2-item",
     "G2-item-realtime"
    ],
    "elle": false,
    "errors": {
-    "40001": 4398,
-    "23505": 1043,
-    "40P01": 146
+    "40001": 4695,
+    "23505": 1080,
+    "40P01": 170
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 15883,
-    "fail": 5587
+    "ok": 17583,
+    "fail": 5945
    },
-   "reads": 21336
+   "reads": 26569
   }
  ]
 }

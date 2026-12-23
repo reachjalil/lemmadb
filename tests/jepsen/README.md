@@ -65,31 +65,31 @@ or show why the checker is wrong.
 
 ## Results
 
-GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/actions/runs/51292647852) on 23 December 2026, from commit
-[`2f18087`](https://github.com/reachjalil/lemmadb/commit/2f180871). Each took three minutes.
+GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/actions/runs/51401196766) on 23 December 2026, from commit
+[`b63b34b`](https://github.com/reachjalil/lemmadb/commit/b63b34bb). Each took three minutes, and every list was read at the end.
 
 | Runs | What the checkers said | Files |
 |---|---|---|
-| LemmaDB | Valid in 4 of 4, with 122,598 committed transactions | [`lemmadb.json`](results/lemmadb.json), and [every answer](results/lemmadb-histories.tar.xz) |
-| PostgreSQL 18.7 | Valid in both runs at `REPEATABLE READ`. No answer at `READ COMMITTED`, because Elle ran out of time | [`postgresql.json`](results/postgresql.json) |
+| LemmaDB | Valid in 4 of 4, with 122,179 committed transactions | [`lemmadb.json`](results/lemmadb.json), and [every answer](results/lemmadb-histories.tar.xz) |
+| PostgreSQL 18.7 | Valid in 3 of 4. No answer for a plain `INSERT` at `READ COMMITTED`, because Elle ran out of time | [`postgresql.json`](results/postgresql.json) |
 | PostgreSQL, write skew forbidden | Found it in 2 of 2, as it has to | [`postgresql-write-skew.json`](results/postgresql-write-skew.json) |
 | Planted: a repeatable read looks again for each statement | Noticed in 2 of 2 | [`mistake-snapshot.json`](results/mistake-snapshot.json) |
 | Planted: a rollback counts as a commit | Noticed in 4 of 4 | [`mistake-rollback.json`](results/mistake-rollback.json) |
 | Planted: the last updater wins | Noticed in 1 of 4, a plain `INSERT` at `REPEATABLE READ` | [`mistake-lost-update.json`](results/mistake-lost-update.json) |
 
-In all runs that this page names, the reads of every list at the end are missing. That was a mistake in the test, which is
-corrected now. Those runs would not have noticed an append that got lost after the last read of its list. New runs follow.
-
-GitHub marks the set as failed because of the two runs on PostgreSQL without an answer. The counts of transactions don't
+GitHub marks the set as failed because of the run on PostgreSQL without an answer. The counts of transactions don't
 compare the speed of the two databases.
 
-Three sets before it differ in how long Elle may search, and in its memory. LemmaDB was valid in all four runs of each.
+Four sets came before it, and LemmaDB was valid in all four runs of each. **They lack the reads of every list at the end.**
+That was a mistake in the test, and we published the fourth set before we noticed. Those runs would have missed an append
+that got lost after the last read of its list. The first three also differ in how long Elle may search, and in its memory.
 
 | Set | Limits | Runs without an answer |
 |---|---|---|
 | [First](https://github.com/reachjalil/lemmadb/actions/runs/51278750612) | 1 second | PostgreSQL, one at `READ COMMITTED` |
 | [Second](https://github.com/reachjalil/lemmadb/actions/runs/51282749227) | 2 minutes, 2 GB | One with a planted bug. PostgreSQL was [valid in 4 of 4](results/postgresql-two-minutes.json) |
 | [Third](https://github.com/reachjalil/lemmadb/actions/runs/51287114469) | 2 minutes, 8 GB | PostgreSQL, both at `READ COMMITTED`, and one with a planted bug |
+| [Fourth](https://github.com/reachjalil/lemmadb/actions/runs/51292647852) | As in the runs above | PostgreSQL, both at `READ COMMITTED` |
 
 ## What it leaves out
 

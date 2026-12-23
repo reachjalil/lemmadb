@@ -1,14 +1,14 @@
 {
  "server": "lemmadb 0.1.0",
- "commit": "2f180871d87be43b53c04f578ba823663045ced4",
- "date": "2026-12-23T09:14:38Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51292647852",
+ "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
+ "date": "2026-12-23T18:16:17Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-  "processor": "AMD EPYC 7763 64-Core Processor",
+  "processor": "AMD EPYC 9V74 80-Core Processor",
   "cores": 4,
-  "memory_bytes": 16759394304
+  "memory_bytes": 16759398400
  },
  "versions": {
   "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
@@ -34,77 +34,81 @@
    "isolation": "read-committed",
    "writes": "upsert",
    "model": "strong-read-committed",
+   "unread": 0,
    "anomalies": [],
    "elle": true,
    "errors": {
-    "40P01": 434
+    "40P01": 399
    },
    "valid": true,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 34878,
-    "fail": 434
+    "ok": 34589,
+    "fail": 399
    },
-   "reads": 46238
+   "reads": 50146
   },
   {
    "isolation": "read-committed",
    "writes": "insert",
    "model": "strong-read-committed",
+   "unread": 0,
    "anomalies": [],
    "elle": true,
    "errors": {
-    "40P01": 398,
-    "23505": 1016
+    "40P01": 357,
+    "23505": 1121
    },
    "valid": true,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 34142,
-    "fail": 1414
+    "ok": 33283,
+    "fail": 1478
    },
-   "reads": 45130
+   "reads": 48596
   },
   {
    "isolation": "repeatable-read",
    "writes": "upsert",
    "model": "strong-snapshot-isolation",
+   "unread": 0,
    "anomalies": [],
    "elle": true,
    "errors": {
-    "40001": 8326,
-    "40P01": 179
+    "40001": 8337,
+    "40P01": 180
    },
    "valid": true,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 26870,
-    "fail": 8505
+    "ok": 27462,
+    "fail": 8517
    },
-   "reads": 36078
+   "reads": 41446
   },
   {
    "isolation": "repeatable-read",
    "writes": "insert",
    "model": "strong-snapshot-isolation",
+   "unread": 0,
    "anomalies": [],
    "elle": true,
    "errors": {
-    "40001": 6829,
-    "23505": 1535,
-    "40P01": 151
+    "40001": 6727,
+    "23505": 1569,
+    "40P01": 154
    },
    "valid": true,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 26708,
-    "fail": 8515
+    "ok": 26845,
+    "fail": 8450
    },
-   "reads": 35685
+   "reads": 40375
   }
  ]
 }

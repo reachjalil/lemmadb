@@ -1,8 +1,8 @@
 {
  "server": "lemmadb 0.1.0",
- "commit": "2f180871d87be43b53c04f578ba823663045ced4",
- "date": "2026-12-23T09:10:15Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51292647852",
+ "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
+ "date": "2026-12-23T18:09:31Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
@@ -34,6 +34,7 @@
    "isolation": "repeatable-read",
    "writes": "upsert",
    "model": "strong-snapshot-isolation",
+   "unread": 0,
    "anomalies": [
     "G-nonadjacent-item",
     "G-nonadjacent-item-realtime",
@@ -44,21 +45,22 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 400
+    "40P01": 407
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 34984,
-    "fail": 400
+    "ok": 35984,
+    "fail": 407
    },
-   "reads": 46487
+   "reads": 51866
   },
   {
    "isolation": "repeatable-read",
    "writes": "insert",
    "model": "strong-snapshot-isolation",
+   "unread": 0,
    "anomalies": [
     "G-nonadjacent-item",
     "G-nonadjacent-item-realtime",
@@ -69,17 +71,17 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 381,
-    "23505": 1024
+    "40P01": 338,
+    "23505": 1060
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 34077,
-    "fail": 1405
+    "ok": 35220,
+    "fail": 1398
    },
-   "reads": 45303
+   "reads": 51122
   }
  ]
 }
