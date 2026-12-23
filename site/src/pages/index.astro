@@ -40,7 +40,7 @@ const theorems = [
         <dl class="counts">
           <div><dt>lines of Rattle</dt><dd>{lines}</dd></div>
           <div><dt>lines of definitions and proofs</dt><dd>{count(all.proof)}</dd></div>
-          <div><dt>seconds to check them all</dt><dd>{checked.seconds}</dd></div>
+          <div><dt>seconds to check the proofs</dt><dd>{checked.seconds}</dd></div>
         </dl>
         <p class="status">
           <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around it are tested. '}{isOpen ? 'It is open source.' : 'It becomes open source with version 0.1.'}
@@ -96,17 +96,14 @@ const theorems = [
           PostgreSQL.
         </p>
       </div>
-      <div class="scroll">
-        <table class="words">
-          <tbody>
-            <tr><th scope="row">Works</th><td>Tables, indexes, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT</td></tr>
-            <tr><th scope="row">Types</th><td>boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz</td></tr>
-            <tr><th scope="row">Isolation</th><td>READ COMMITTED and REPEATABLE READ</td></tr>
-            <tr><th scope="row">Limits by design</th><td>All rows are in memory, a start reads the whole log, and one statement runs at a time</td></tr>
-            <tr><th scope="row">Not yet</th><td>ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS</td></tr>
-          </tbody>
-        </table>
-      </div>
+      <dl class="words">
+        <div><dt>Works</dt><dd>Tables, indexes, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, GROUP BY, HAVING, RETURNING, ON CONFLICT</dd></div>
+        <div><dt>Types</dt><dd>boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp, timestamptz</dd></div>
+        <div><dt>Isolation</dt><dd>READ COMMITTED and REPEATABLE READ</dd></div>
+        <div><dt>Limits by design</dt><dd>All rows are in memory, a start reads the whole log, and one statement runs at a time</dd></div>
+        <div><dt>Not yet</dt><dd>ALTER TABLE, foreign keys, subqueries, WITH, UNION, window functions, numeric, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS</dd></div>
+      </dl>
+      <p class="more"><a href="/docs/sql">Every statement, type and function, and where the answers differ</a></p>
     </section>
 
     <section class="section" id="learn">
@@ -119,7 +116,7 @@ const theorems = [
 
     <section class="section" id="theorem">
       <h2>“Committed” as a theorem</h2>
-      <div class="pair">
+      <div class="theorem">
         <div class="stack">
           <p>
             A database promises that a crash doesn’t lose what you committed. Here that promise is a line of mathematics:
@@ -127,12 +124,12 @@ const theorems = [
           <pre><code>{durable}</code></pre>
           <p>
             Take any database that calls to the engine can reach, and recover from its log alone. The committed rows are
-            the same ones. A test tries some databases. This covers all of them.
+            the same ones.
           </p>
         </div>
         <div class="stack">
           <p>
-            The code is Rust with a contract on each function. This one decides whether a transaction sees a row:
+            The code reads like Rust, with a contract on each function. This one decides whether a transaction sees a row:
           </p>
           <pre tabindex="0"><code>{visible}</code></pre>
           <p>
@@ -149,7 +146,7 @@ const theorems = [
         <p>
           For each line of Rattle there are about {Math.round(all.proof / all.rattle)} lines that say what it should do and
           why that is right. The checker accepted all {checked.counts.files} files of them on {day}, from an empty
-          cache, in {checked.seconds} seconds on a Mac. Nothing in them is assumed, apart from the checker’s own arithmetic on numbers and strings.
+          cache. Nothing in them is assumed, apart from the checker’s own arithmetic on numbers and strings.
         </p>
       </div>
       <div class="gap"><Parts /></div>
@@ -159,7 +156,7 @@ const theorems = [
       <h2>Why a database, and why so small</h2>
       <div class="columns">
         <div class="stack">
-          <h3>An agent can read all of it</h3>
+          <h3>An agent can read all of its code</h3>
           <p>
             {lines} lines fit in one conversation. A coding agent that changes how a snapshot works can see every place
             that depends on it, and so can you.
@@ -173,7 +170,7 @@ const theorems = [
           </p>
         </div>
         <div class="stack">
-          <h3>It goes anywhere</h3>
+          <h3>It runs in a web page</h3>
           <p>
             Calls go in and log bytes come out. The engine opens no file and starts no thread. The one in Figure 1 took
             your browser {(wasmSent / 1000).toFixed(0)} kB to load.
@@ -187,8 +184,7 @@ const theorems = [
       <div class="prose">
         <p>
           Each line is a theorem about the engine’s design, checked without a gap by AnTT, the proof checker of
-          <a href="https://github.com/anthropics/rattle">Rattle</a>. A test tries some inputs. These hold for all of
-          them.
+          <a href="https://github.com/anthropics/rattle">Rattle</a>.
         </p>
       </div>
       <ul class="theorems">
@@ -218,37 +214,49 @@ const theorems = [
           </ul>
         )}
       </div>
-      <div class="scroll">
-        <table class="words">
-          <tbody>
-            <tr><th scope="row"><span class="box full"></span> Proved code</th><td>The Rattle compiler accepted the function against its contract: it does what the contract says for every input, it ends, and it doesn’t panic, unless memory or stack runs out.</td><td>{code.covers}</td></tr>
-            <tr><th scope="row"><span class="box"></span> Proved design</th><td>The checker accepted a theorem about the definitions that the contracts name.</td><td>The list above</td></tr>
-            <tr><th scope="row"><span class="box test"></span> Tested</th><td>Compared with PostgreSQL, random tests, planted bugs, crash tests.</td><td>The program that you run: the engine as Rust’s compiler builds it, and the SQL, the files and the protocol around it</td></tr>
-            <tr><th scope="row"><span class="box trust"></span> Trusted</th><td>Taken as given.</td><td>Rattle and its checker, Rust’s compiler, the Rust around the engine, the operating system, the processor and the disk</td></tr>
-          </tbody>
-        </table>
-      </div>
+      <p class="gap">Each claim has a mark beside it, which says what it rests on:</p>
+      <dl class="words three">
+        <div>
+          <dt><span class="box full"></span> Proved code</dt>
+          <dd>The Rattle compiler accepted the function against its contract: it does what the contract says for every input, it ends, and it doesn’t panic, unless memory or stack runs out.</dd>
+          <dd><i>Here:</i> {code.covers}</dd>
+        </div>
+        <div>
+          <dt><span class="box"></span> Proved design</dt>
+          <dd>The checker accepted a theorem about the definitions that the contracts name.</dd>
+          <dd><i>Here:</i> The theorems above, and others</dd>
+        </div>
+        <div>
+          <dt><span class="box test"></span> Tested</dt>
+          <dd>Compared with PostgreSQL, random tests, planted bugs, crash tests.</dd>
+          <dd><i>Here:</i> The program that you run: the engine as Rust’s compiler builds it, and the SQL, the files and the protocol around it</dd>
+        </div>
+        <div>
+          <dt><span class="box trust"></span> Trusted</dt>
+          <dd>Taken as given.</dd>
+          <dd><i>Here:</i> Rattle and its checker, Rust’s compiler, the Rust around the engine, the operating system, the processor and the disk</dd>
+        </div>
+      </dl>
     </section>
 
     <section class="section" id="run">
-      <h2>One command to run it</h2>
+      <h2>Run it on your machine</h2>
       <div class="pair">
+        <pre tabindex="0"><code>git clone {repository}
+cd lemmadb
+docker compose up -d
+psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
         <div class="stack">
-          <pre><code>./lemma demo</code></pre>
           <p>
-            It builds the engine from its Rattle source, commits a transfer, crashes in the middle of another, and shows
-            what is left. It runs on Linux and on a Mac, with Rust or with nothing but Docker.
+            That builds LemmaDB on Linux or on a Mac, and starts it for this machine only. If a PostgreSQL has the port
+            already, set <code>LEMMADB_PORT=5433</code> first and connect there. Without Docker,
+            <a href="/docs/install">Rust is enough</a>.
           </p>
-          {!isOpen && <p class="soft">The repository opens with version 0.1. Until then, Figure 1 runs the same engine.</p>}
+          <p>
+            <a href="/docs/tutorial">Ten minutes with LemmaDB</a> goes on from there: move money in a transaction, let two
+            sessions see different moments, and kill the program to see what is left.
+          </p>
         </div>
-        <pre tabindex="0" aria-label="The end of what the demo prints"><code>Start to move 50 more, and crash halfway:
-  begin rr                 begin 3
-  update 3 0 1 i1 i0       done
-  crash                    recovered 257
-
-What the log gives back:
-  begin rr                 begin 2
-  scan 2 0                 rows 1,i1,i50 2,i2,i50</code></pre>
       </div>
     </section>
 
@@ -286,10 +294,10 @@ What the log gives back:
   .counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
   .counts dt { font-size: 0.86rem; line-height: 1.3; color: var(--soft); max-width: 9rem; }
   .counts dd { margin: 0; font-size: 1.4rem; line-height: 1.25; font-weight: 400; font-variant-numeric: lining-nums; }
-  .pair { display: grid; gap: 1.6rem 3rem; }
+  .theorem { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.6rem; max-width: 44rem; }
+  .pair { display: grid; gap: 1.6rem 3rem; align-items: start; }
   .pair > * { min-width: 0; }
-  @media (width >= 60rem) { .pair { grid-template-columns: 5fr 7fr; } }
-  #theorem .pair { grid-template-columns: minmax(0, 1fr); max-width: 44rem; }
+  @media (width >= 60rem) { .pair { grid-template-columns: 1fr 1fr; } }
   .gap { margin-top: 1.8rem; }
   .status { border-left: 3px solid var(--lost); padding-left: 0.9rem; font-size: 0.95rem; }
   .columns { display: grid; gap: 2rem 3rem; }
@@ -300,7 +308,12 @@ What the log gives back:
   .theorems b { font-weight: 600; }
   @media (width >= 60rem) { .theorems { grid-template-columns: 1fr 1fr; } }
   .more { margin-top: 1.2rem; }
-  .words { margin-top: 1.6rem; min-width: 40rem; }
-  .words td:nth-last-of-type(2) { width: 44%; }
-  .words th { white-space: nowrap; }
+  .words { margin-top: 1.6rem; border-top: 1px solid var(--line); }
+  .words div { display: grid; gap: 0.2rem 1.5rem; padding-block: 0.6rem; border-bottom: 1px solid var(--line); }
+  .words dt { font-weight: 600; }
+  .words dd { margin: 0; }
+  @media (width >= 48rem) {
+    .words div { grid-template-columns: 9rem 1fr; }
+    .words.three div { grid-template-columns: 9rem 1fr 1fr; }
+  }
 </style>
