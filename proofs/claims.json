@@ -888,6 +888,15 @@
       "tests": ["crashes", "crates/lemmadb/tests/crash.rs"]
     },
     {
+      "id": "storage-power",
+      "area": "storage",
+      "label": "tested",
+      "says": "On a simulated disk, a power cut takes no commit that was acknowledged.",
+      "means": "For one session at a time with some forty statements in all, where the program is killed once, and starts once on a damaged log and once on one of an older form. A test notes what the program asks Linux for. After each write, flush, new name and answer it makes disks that have all that was flushed, and by chance any part of the rest: sectors of 512 bytes, new lengths and new names. The program opens each of these disks, finds the acknowledged rows and at most that of the statement under way, and goes on from there. No real power was cut, and a real disk can do worse.",
+      "theorems": [],
+      "tests": ["tests/power.py"]
+    },
+    {
       "id": "storage-statements",
       "area": "storage",
       "label": "tested",

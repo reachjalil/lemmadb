@@ -52,7 +52,9 @@ A power cut can do worse. It can leave later bytes of the last write on the disk
 
 `cut` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, and one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
 
-The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help. Nobody has tested LemmaDB by cutting the power yet.
+The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help.
+
+Nobody has tested LemmaDB by cutting the power of a real machine yet. A test does it on a simulated disk. It notes each write and each flush that the program asks Linux for. After each of them, it makes disks that have all that was flushed, and any part of the rest. The program has to open each of these, and find every row that it had confirmed.
 
 ## A full disk
 

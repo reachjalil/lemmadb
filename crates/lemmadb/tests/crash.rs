@@ -5,7 +5,8 @@
 //! usual.
 //!
 //! What a killed program has written is still there without a flush, since the system has it. Only a
-//! power cut would lose it. The tests in `store.rs` have a disk that forgets such bytes.
+//! power cut would lose it. The tests in `store.rs` have a disk that forgets such bytes, and
+//! `tests/power.py` watches what this program asks the system for, and cuts the power on a simulated disk.
 #![cfg(unix)]
 
 use lemmadb::log::{Folder, Log, Memory, inside};

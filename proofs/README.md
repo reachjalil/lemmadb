@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. This is about the engine's source, as a library. Rattle's authors say to rely on a contract only from a program that is verified as a whole, and nobody has built one around the engine yet. | 11 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says something about the design, and not that the code follows it. | 43 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 25 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 26 |
 | trusted | Taken as given: Rattle and its checker, rustc and Rust's library, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -204,6 +204,7 @@ characters and strings by itself, which no proof covers.
 | **A database can't be larger than memory.**<br>All rows and indexes live in memory, and a start reads the whole log; the log on disk is there to survive a crash, and not to hold more. | missing |  |
 | **There is no replication, no tool for backups and no way back to an earlier moment.**<br>A database is one folder on one machine, and what happens to that disk happens to it. | missing |  |
 | **A program that was killed had kept every commit that it acknowledged, and each of them whole.**<br>Killed at random moments, alone and with four sessions that move money at once, and then opened again; the operating system keeps what a killed program wrote, so this says nothing about a power cut. | tested | Tests: [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
+| **On a simulated disk, a power cut takes no commit that was acknowledged.**<br>For one session at a time with some forty statements in all, where the program is killed once, and starts once on a damaged log and once on one of an older form. A test notes what the program asks Linux for. After each write, flush, new name and answer it makes disks that have all that was flushed, and by chance any part of the rest: sectors of 512 bytes, new lengths and new names. The program opens each of these disks, finds the acknowledged rows and at most that of the statement under way, and goes on from there. No real power was cut, and a real disk can do worse. | tested | Tests: [power.py](../tests/power.py) |
 | **Wherever a crash cuts the log, a statement or a transaction has happened as a whole or not at all.**<br>For a dozen of them that create, fill, change, clean up and drop tables and indexes, cut at every byte that they write, with zeros behind the cut and with nothing there, and what the start after that keeps opens with the same again; the log was in memory. | tested | Tests: [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 
 ## Protocol
