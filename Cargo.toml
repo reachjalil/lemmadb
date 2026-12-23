@@ -16,6 +16,8 @@ homepage = "https://lemmadb.com"
 overflow-checks = true
 lto = "thin"
 codegen-units = 1
+# Without the names of functions, which only a debugger needs, the program is a sixth smaller.
+strip = true
 
 # The engine's tests go through millions of short histories.
 [profile.dev.package.lemmadb-core]
@@ -27,4 +29,3 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 panic = "abort"
-strip = true
