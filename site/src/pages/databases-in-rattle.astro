@@ -2,6 +2,7 @@
 // The databases in Rattle that we know of, and LemmaDB beside them. What it says about each one is in data/databases.ts.
 import { projects, read, repositories } from '../data/databases';
 import Page from '../layouts/Page.astro';
+import { fill } from '../lib/docs';
 import { repository } from '../lib/repository';
 import { day, typeset } from '../lib/results';
 
@@ -19,7 +20,7 @@ const address = (to: string) => {
   return `${on(name).home}/blob/${on(name).commit}/${file}${lines && file.endsWith('.md') ? '?plain=1' : ''}${lines ?? ''}`;
 };
 const linked = (text: string) =>
-  typeset(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, words, to) => `<a href="${address(to)}">${words}</a>`);
+  typeset(fill(text)).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, words, to) => `<a href="${address(to)}">${words}</a>`);
 
 const words = {
   'Memory safe':

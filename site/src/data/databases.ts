@@ -3,6 +3,8 @@
  *
  * A link such as [words](stele/README.md#L6) leads to that file of the repository "stele", at its commit.
  * If you change an entry, read the project again, put its newer commit here, and look at every link of the entry.
+ *
+ * {{statements passed}} is the newest count, as in the documentation, so its link leads to main and not to a commit.
  */
 
 /** The days on which we read the others */
@@ -166,8 +168,8 @@ export const projects: Project[] = [
       replication [are there on its main branch](rattledb/README.md#L61-L76), and its tables live in
       [pages on disk](rattledb/docs/storage.md#L7-L27). It also publishes
       [a score with the number of misses in each area](rattledb/docs/compat.md#L10-L17). Of the same statements
-      [LemmaDB gets 1,805 right](lemmadb/proofs/results/corpus.json). It suits people who know PostgreSQL and want to see how much of it a Rattle
-      program can do today, with data that they can lose.`,
+      [LemmaDB gets {{statements passed}} right](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json). It suits
+      people who know PostgreSQL and want to see how much of it a Rattle program can do today, with data that they can lose.`,
     license: '[Apache-2.0](rattledb/LICENSE)',
   },
   {
@@ -255,8 +257,9 @@ export const projects: Project[] = [
       [20,515 answers of the engine](lemmadb/proofs/results/postgres.json) and
       [13,634 answers to random SQL](lemmadb/proofs/results/sql-random.json) were those of PostgreSQL 18, and
       [each acknowledged commit survived 500 kills](lemmadb/proofs/results/crashes.json). Of the 3,919 statements that rattleDB's authors chose,
-      [1,805 give the same as in PostgreSQL 17](lemmadb/proofs/results/corpus.json), and rattleDB has 3,882. Each result names its commit, which
-      is a little older than this one. [Nobody has tried it by cutting the power yet](lemmadb/site/src/content/docs/crash.md#L55).`,
+      [{{statements passed}} give the same as in PostgreSQL 17](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json),
+      and rattleDB has 3,882. Each result names the commit that it is about.
+      [Nobody has tried it by cutting the power yet](lemmadb/site/src/content/docs/crash.md#L55).`,
     ahead: `Its theorems are about whole histories of transactions, such as [what one reads while others run](lemmadb/proofs/README.md#L83) and
       [what a log that ends inside a commit gives back](lemmadb/proofs/README.md#L164). They speak of the same definitions as the contracts of
       the code. Stele is ahead of it in one thing: its proofs reach the calls that change the file, on a modelled disk. LemmaDB suits people who

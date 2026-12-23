@@ -45,7 +45,7 @@ export const prompts = [...tasks.matchAll(/^\| \[(\d+)\]\(#.+?\) \| (.+?) \| (.+
   return { gap, where, text, html: escaped(gap).replace(/`(.+?)`/g, '<code>$1</code>') };
 });
 
-const fill = (text: string) => text.replace(/\{\{(.+?)\}\}/g, (_, name) => fact(name));
+export const fill = (text: string) => text.replace(/\{\{(.+?)\}\}/g, (_, name) => fact(name));
 
 // ---- For a reader
 

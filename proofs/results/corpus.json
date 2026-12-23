@@ -2,22 +2,22 @@
   "check": "corpus",
   "asks": "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
   "command": "python3 tests/corpus.py --out /tmp/corpus.json",
-  "commit": "a824d78072e84145bb1dd703626cba4602cd5400",
-  "date": "2026-12-23T01:05:36Z",
-  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
+  "commit": "982a8dff03e797c887f8bc9d5173f22ec28ce885",
+  "date": "2026-12-23T01:11:13Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51214765287",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51215721327",
   "counts": {
     "statements": 3919,
-    "passed": 1813,
+    "passed": 1822,
     "unsupported": 1602,
     "with another SQLSTATE": 407,
-    "with another output": 97
+    "with another output": 88
   },
-  "seconds": 17.5,
+  "seconds": 22.0,
   "outcome": "counted",
   "corpus": {
     "commit": "https://github.com/Dampish0/rattledb/tree/29d4534f16ab879559067fb2c8a058ff01ed16e8/tests/regress/sql",
@@ -53,16 +53,13 @@
     },
     "clients/jdbc": {
       "statements": 18,
-      "passed": 7,
+      "passed": 10,
       "unsupported": 4,
       "with another SQLSTATE": 3,
-      "with another output": 4,
-      "which passed": "1 3-8",
+      "with another output": 1,
+      "which passed": "1 3-11",
       "missed": [
         "2 5 ok ok SELECT version();",
-        "9 16 ok ok SELECT current_database();",
-        "10 17 ok ok SELECT current_user;",
-        "11 18 ok ok SELECT session_user;",
         "12 19 42883 ok SELECT current_schemas(false);",
         "13 20 42883 ok SELECT current_setting('server_version_num');",
         "14 21 42883 ok SELECT pg_backend_pid() > 0;",
@@ -74,16 +71,13 @@
     },
     "clients/node_pg": {
       "statements": 20,
-      "passed": 10,
+      "passed": 13,
       "unsupported": 3,
       "with another SQLSTATE": 3,
-      "with another output": 4,
-      "which passed": "1 3-8 18-20",
+      "with another output": 1,
+      "which passed": "1 3-11 18-20",
       "missed": [
         "2 5 ok ok SELECT version();",
-        "9 16 ok ok SELECT current_database();",
-        "10 17 ok ok SELECT current_user;",
-        "11 18 ok ok SELECT session_user;",
         "12 19 42883 ok SELECT current_schemas(false);",
         "13 20 42883 ok SELECT current_setting('server_version_num');",
         "14 21 42883 ok SELECT pg_backend_pid() > 0;",
@@ -146,16 +140,13 @@
     },
     "clients/psycopg": {
       "statements": 20,
-      "passed": 9,
+      "passed": 12,
       "unsupported": 4,
       "with another SQLSTATE": 3,
-      "with another output": 4,
-      "which passed": "1 3-10",
+      "with another output": 1,
+      "which passed": "1 3-13",
       "missed": [
         "2 5 ok ok SELECT version();",
-        "11 18 ok ok SELECT current_database();",
-        "12 19 ok ok SELECT current_user;",
-        "13 20 ok ok SELECT session_user;",
         "14 21 42883 ok SELECT current_schemas(false);",
         "15 22 42883 ok SELECT current_setting('server_version_num');",
         "16 23 42883 ok SELECT pg_backend_pid() > 0;",
@@ -2807,6 +2798,6 @@
   },
   "reads": {
     "files": 44,
-    "sha256": "20948dd4236604008acaa3615e3aafe5ac77777057efe6021ce5781844800815"
+    "sha256": "f30f56f97718467bc4e54495db266afc0887690740d1c66f836e32076e30287c"
   }
 }
