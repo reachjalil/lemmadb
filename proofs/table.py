@@ -223,6 +223,8 @@ def page(said, lines, results):
             "started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,",
             "characters and strings by itself, which no proof covers.",
         ]
+        if fresh("theorems-again", results):
+            text += ["AnTT has a second kernel, in a program of its own. That has read each finished proof again, and accepted it."]
         if "Linux x86_64" not in proof["machine"]:
             text += [
                 "Its authors have tested it well on x86-64 Linux only, and this run used a different machine. On GitHub an",

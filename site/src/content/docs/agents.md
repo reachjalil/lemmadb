@@ -76,7 +76,7 @@ Then start your agent in this folder and paste one of these:
 
 - **A theorem can say less than you think.** The checker makes sure that a theorem follows from its definitions. It can't know whether the theorem says what you meant. When a change brings a new theorem or touches a definition, read that part slowly.
 - **The code can differ from the design.** The theorems are about the design. Only the Rattle compiler can say that the code follows it, and few machines can run that compiler. After a change to the engine its last answer is old. Until it has seen your change, only tests compare the two, and a rare case can slip through.
-- **A judge can be wrong.** Rattle's proof checker and its compiler are a research preview, and their authors say that both have known holes. An agent that writes many proofs could fall into one by accident.
+- **A judge can be wrong.** Rattle's proof checker and its compiler are a research preview, and their authors say that both have known holes. An agent that writes many proofs could fall into one by accident. The checker has a second kernel, which reads every theorem again on GitHub's machine, so such a proof has to get past both.
 - **Nobody may have asked the question.** A test finds a wrong answer only if somebody asked. PostgreSQL has more corners than any set of tests.
 - **No theorem is about the code around the engine.** SQL, the protocol and what writes to the disk are ordinary code with tests.
 - **It can get slow, or large.** None of these judges says no to that.

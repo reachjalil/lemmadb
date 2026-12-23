@@ -126,7 +126,11 @@ engine() {
 # The checker's report has to pass as it does in proofs/record.py: with no axiom, no hole and no cache. The
 # crates that it refuses are checked once more, since only that says why in words.
 theorems() {
-  engine/tools/lemmas.sh --report "$logs/report.json"
+  local again=()
+  rm -f "$logs/again.txt"
+  # AnTT's second kernel runs on Linux only.
+  if [[ -x ${ANTT_CORE:-.local/bin/antt-core} ]]; then again=(--again "$logs/again.txt"); fi
+  engine/tools/lemmas.sh --report "$logs/report.json" ${again[@]+"${again[@]}"}
   PYTHONPATH=proofs python3 - "$logs" <<'EOF'
 import json, pathlib, record, re, subprocess, sys
 folder = pathlib.Path(sys.argv[1])
@@ -138,8 +142,10 @@ if refused:
     wrong += re.findall(r"(?ms)^REFUSED.*?(?=^ok |\Z)", said)
 if not wrong:
     try:
-        counts = record.theorems("", folder)
-        print(counts["declarations"], "definitions and theorems accepted, with no axiom and no hole")
+        counts, by = record.theorems("", folder), ""
+        if (folder / "again.txt").exists() and record.again("", folder):
+            by = " by both kernels"
+        print(counts["declarations"], f"definitions and theorems accepted{by}, with no axiom and no hole")
     except record.Wrong as why:
         wrong = [str(why)]
 # The checker works on a copy of the files.

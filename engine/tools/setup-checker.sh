@@ -6,7 +6,8 @@
 #
 # It fetches one commit of Rattle into .local/rattle-src, since the proofs import its libraries, and
 # builds the `antt` in it. AnTT asks for a certain nightly of Rust, which rustup then fetches. To use
-# a toolchain that you have, name it in LEMMA_RUST.
+# a toolchain that you have, name it in LEMMA_RUST. On Linux it also makes .local/bin/antt-core, which
+# checks finished proofs once more with AnTT's second kernel. That one runs on nothing else.
 set -euo pipefail
 repository=https://github.com/anthropics/rattle
 commit=3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -25,9 +26,11 @@ command -v git >/dev/null || missing git "Get it from https://git-scm.com."
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 
-key=antt-${commit:0:12}-$(git hash-object "$patch" | cut -c1-12)-$(uname -s)-$(uname -m)
+programs=(antt)
+if [[ $(uname -s) == Linux ]]; then programs+=(antt-core); fi
+key=$(IFS=+; echo "${programs[*]}")-${commit:0:12}-$(git hash-object "$patch" | cut -c1-12)-$(uname -s)-$(uname -m)
 if [[ ${1:-} == --key ]]; then echo "$key"; exit; fi
-[[ $# == 0 ]] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# == 0 ]] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 if [[ $(cat "$source/.git/complete" 2>/dev/null) != "$key $folders" ]]; then
   echo "Fetching Rattle at ${commit:0:12} into .local/rattle-src"
@@ -50,8 +53,9 @@ if [[ ! -x $checker || $(cat "$checker.key" 2>/dev/null) != "$key" ]]; then
   unset RUSTUP_TOOLCHAIN RUSTFLAGS CARGO_BUILD_TARGET
   if [[ -n ${LEMMA_RUST:-} ]]; then export RUSTUP_TOOLCHAIN=$LEMMA_RUST; fi
   cd "$source/antt"
-  cargo build --release --locked --target-dir target -p antt
+  cargo build --release --locked --target-dir target "${programs[@]/#/--package=}"
   mkdir -p "$(dirname "$checker")"
+  if [[ ${#programs[@]} == 2 ]]; then cp target/release/antt-core "$(dirname "$checker")/"; fi
   cp target/release/antt "$checker.new"
   mv "$checker.new" "$checker"
   echo "$key" > "$checker.key"

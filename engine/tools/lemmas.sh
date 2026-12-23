@@ -5,20 +5,26 @@
 #   engine/tools/lemmas.sh --goals CRATE     allow named holes and print their goals
 #   engine/tools/lemmas.sh --report FILE     check everything once more from nothing, and write the
 #                                            checker's own report. This is the result to quote
+#   engine/tools/lemmas.sh --report FILE --again FILE2
+#                                            and then have AnTT's second kernel check each finished proof
+#                                            of that run. FILE2 gets what it says. This needs Linux
 #
 # The checker keeps what it accepted in a cache and takes it on trust the next time, which is
 # quick while you work. --report gives it an empty cache and one session for all crates.
 #
-# ANTT is the checker and RATTLE a checkout of the pinned Rattle repository.
+# ANTT is the checker, ANTT_CORE the program that runs its second kernel, and RATTLE a checkout of the
+# pinned Rattle repository.
 # This proves facts about the definitions. It says nothing about the code.
 set -euo pipefail
 engine=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$engine/.." && pwd)
 antt=${ANTT:-$root/.local/bin/checker}
+core=${ANTT_CORE:-$root/.local/bin/antt-core}
 rattle=${RATTLE:-$root/.local/rattle-src}
-holes=(); report=
+holes=(); report=; again=
 if [[ ${1:-} == --goals ]]; then holes=(--allow-holes); shift; fi
 if [[ ${1:-} == --report ]]; then report=${2:?--report needs a file}; shift 2; fi
+if [[ ${1:-} == --again ]]; then : "${report:?--again goes behind --report FILE}"; again=${2:?--again needs a file}; shift 2; fi
 crates=("$@")
 if [[ ${#crates[@]} == 0 ]]; then
   for d in "$engine"/*/specs/Lib.antt; do crates+=("$(basename "$(dirname "$(dirname "$d")")")"); done
@@ -55,6 +61,10 @@ done
 if [[ -n $report ]]; then
   mkdir "$work/cache"
   ANTT_CACHE_DIR=$work/cache "$antt" report "$work/src" > "$report"
+  # The first kernel has left its finished proofs there. No axiom is allowed, so the second takes none.
+  if [[ -n $again ]]; then
+    "$core" --allow-native-ext nat,char,string -j 4 "$work/cache" > "$again" 2>&1 || { tail -n 20 "$again" >&2; exit 1; }
+  fi
   exit
 fi
 status=0

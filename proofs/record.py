@@ -8,8 +8,9 @@ Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, 
 machine and versions, what was counted, the seconds and the outcome. A check that can't run here
 writes nothing. table.py then says that there is no result, or that the one there is out of date.
 
-ANTT is the proof checker, RATTLE a checkout of the pinned Rattle repository, and PG_BIN the folder
-of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all of them Python.
+ANTT is the proof checker, ANTT_CORE the program that runs its second kernel, on Linux only, RATTLE a
+checkout of the pinned Rattle repository, and PG_BIN the folder of PostgreSQL 18's programs. The checks
+of the engine's code need rustc, and all of them Python.
 
 `rattle` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
 engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
@@ -103,6 +104,16 @@ def theorems(_, tmp):
     counts["declarations by crate"] = {
         crate: sum(it["counts"]["admitted"] for it in ours if it["name"].split(".")[1] == crate) for crate in CRATES.split()}
     return counts
+
+
+def again(_, tmp):
+    """What the second kernel said about the finished proofs of the first check. It has to have read each of its files."""
+    theorems("", tmp)
+    files, said = len(json.loads((tmp / "report.json").read_text())["modules"]), (tmp / "again.txt").read_text()
+    whole = f": {files} modules checked; not checked: 0 files with statements alone, 0 second files with the same items;"
+    if whole not in said or not said.endswith("\npassed\n"):
+        raise Wrong(f"the second kernel didn't pass {files} files: {said[-500:]}")
+    return {"files": files, "items": number(r"^checked: (\d+) items$", said)}
 
 
 def verdicts(out, tmp):
@@ -233,6 +244,9 @@ CHECKS = {
     "theorems": Check(
         "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
         ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),
+    "theorems-again": Check(
+        "Does AnTT's second kernel accept all of that too, with the libraries that it uses?",
+        ["engine/tools/lemmas.sh --report {tmp}/report.json --again {tmp}/again.txt"], again, SPECS, ("antt", "antt-core", "rattle")),
     "sources": Check(
         "Is every source of the proofs and of the engine free of the words that let a proof leave something out?",
         ["python3 engine/tools/verify.py --prepare-only"], sources,
@@ -312,6 +326,7 @@ def programs():
     """Where the proof checker, Rattle and PostgreSQL are, for this script and all that it runs."""
     found = dict(os.environ)
     found.setdefault("ANTT", str(ROOT / ".local/bin/checker"))
+    found.setdefault("ANTT_CORE", str(ROOT / ".local/bin/antt-core"))
     found.setdefault("RATTLE", str(ROOT / ".local/rattle-src"))
     folders = ["/opt/homebrew/opt/postgresql@18/bin", "/usr/lib/postgresql/18/bin"]
     found.setdefault("PG_BIN", next((it for it in folders if Path(it, "postgres").exists()), folders[-1]))
@@ -323,6 +338,8 @@ def version(name, env):
         return platform.python_version()
     if name == "antt":
         return output(env["ANTT"], "--version")
+    if name == "antt-core":  # It doesn't tell its version.
+        return "sha256 " + hashlib.sha256(Path(env["ANTT_CORE"]).read_bytes()).hexdigest()
     if name == "compiler":
         if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
             raise OSError("the Rattle compiler runs on x86-64 Linux")

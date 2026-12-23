@@ -22,6 +22,7 @@ import Theorems from './Theorems.astro';
 import Update from './Update.astro';
 
 export const checked = result('theorems');
+export const again = result('theorems-again');
 export const compiled = result('rattle');
 export const nothing = code.covers === 'Nothing yet';
 
@@ -167,7 +168,7 @@ snapshot counts a transaction as ended, its outcome hasn't changed. If not, `end
 outcome.
 
 **The checker** gets the definitions, the statement and the proof, and goes through every step. It doesn't look for a
-proof, and it has no opinion on whether a theorem is worth having. {checked && <>On {day(checked.date)} it went through {checked.counts.files} files with {count(checked.counts.declarations)} definitions and theorems of ours, from an empty cache, in {checked.seconds} seconds. They contain {checked.counts.axioms === 0 ? 'no axiom' : `${checked.counts.axioms} axioms`} and {checked.counts.holes === 0 ? 'no gap' : `${checked.counts.holes} gaps`}.</>} What we take on trust is the checker itself, and with it its built-in arithmetic on numbers and strings.
+proof, and it has no opinion on whether a theorem is worth having. {checked && <>On {day(checked.date)} it went through {checked.counts.files} files with {count(checked.counts.declarations)} definitions and theorems of ours, from an empty cache, in {checked.seconds} seconds. They contain {checked.counts.axioms === 0 ? 'no axiom' : `${checked.counts.axioms} axioms`} and {checked.counts.holes === 0 ? 'no gap' : `${checked.counts.holes} gaps`}.</>} {again && 'A second program has read every finished proof again: AnTT’s other kernel, which its authors say is verified. '}What we take on trust is the checker itself, and with it its built-in arithmetic on numbers and strings.
 
 <Rests />
 
@@ -660,11 +661,13 @@ passwords and no encryption, so it listens only to its own machine unless it's t
 **The log is trusted.** Damage is noticed, within the limits of a checksum. A forgery isn't.
 
 **The tools are young.** [Rattle](https://github.com/anthropics/rattle) is a research preview. Its authors say that the compiler and
-the checker both have known holes, and that there may be more. The checker isn't verified itself, and the step from Rattle's source to
-its first intermediate form is trusted. A mistake there could let a wrong proof pass. The authors have tested the checker well
+the checker both have known holes, and that there may be more. The step from Rattle's source to its first intermediate form is
+trusted, and so is the checker. A mistake in either could let a wrong proof pass. The authors have tested the checker well
 on x86-64 Linux only. <a href={link('.github/workflows/engine.yml')}>A machine of GitHub's</a> runs it there after each change to the
 engine, and we run it on a Mac, with a small patch that changes how it names its cache. Both have accepted every theorem here. For an
-important theorem the authors advise a second run with a slower checker, one that is verified. Ours haven't had that yet.
+important theorem the authors advise a second look by another kernel, which they say they have verified in Lean. On GitHub's machine
+it reads all of ours, and has accepted them. But the proof about that kernel isn't published, and it was made from the first one,
+so both could have the same mistake.
 
 **The surroundings are trusted.** That's the Rust compiler and its library, the program around the engine, the operating system, the processor and the
 drive.

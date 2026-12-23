@@ -90,8 +90,9 @@ The first run gets AnTT, the proof checker in [Rattle's repository](https://gith
 `3237c1496bb7566637d2bacf51c67d8c984d4e56`, and builds it into `.local/`. That takes Rust, half an hour or more, and
 7 GB of memory. On a Mac it applies `engine/tools/antt-mac.patch` first, which lets the checker name its cache there and
 changes no rule of the logic. From then on it takes a minute or two. It checks every theorem from an empty cache, and
-fails if one is refused, assumed or left open. That says the theorems about the design hold. Whether the code follows the
-design is the next question.
+fails if one is refused, assumed or left open. On Linux, AnTT's second kernel then reads every finished proof again. It is a
+program of its own, `antt-core`, and it takes less than a second. That says the theorems about the design hold. Whether the
+code follows the design is the next question.
 
 `ANTT=path/to/checker RATTLE=path/to/rattle engine/tools/lemmas.sh --report FILE` does the same with a checker that you
 have built yourself. The file should end with `"verdict": "accepted"`.

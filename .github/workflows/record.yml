@@ -30,9 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         check: >-
-          ${{ fromJSON(inputs.checks || '["theorems", "sources", "generated", "host", "histories", "faults", "agree",
-          "agree-parts", "postgres", "postgres-operators", "postgres-locks", "tests", "crashes", "sql-scripts",
-          "sql-random", "corpus", "protocol"]') }}
+          ${{ fromJSON(inputs.checks || '["theorems", "theorems-again", "sources", "generated", "host", "histories",
+          "faults", "agree", "agree-parts", "postgres", "postgres-operators", "postgres-locks", "tests", "crashes",
+          "sql-scripts", "sql-random", "corpus", "protocol"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -46,7 +46,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-18
       - id: checker
-        if: matrix.check == 'theorems' || startsWith(matrix.check, 'agree')
+        if: startsWith(matrix.check, 'theorems') || startsWith(matrix.check, 'agree')
         run: echo "key=$(engine/tools/setup-checker.sh --key)" >> "$GITHUB_OUTPUT"
       # engine.yml has built the proof checker and kept it. Its build asks for a Rust of its own.
       - if: steps.checker.outputs.key

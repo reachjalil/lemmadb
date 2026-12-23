@@ -90,7 +90,7 @@ The first `ok` is right. A definition can say anything, and the changed one is s
 
 - **It means** that the theorems follow from the definitions, for inputs of any size. The checker's report counts axioms, which are claims without a proof, and holes. Both counts have to be 0.
 - **It doesn't mean** that the code follows the definitions. That is a question for the Rattle compiler. {{proved code}} The last two steps from above ask the same of the program that `cargo` builds, on some calls only: they turn random calls into questions for the checker and compare the answers.
-- **You still trust** the checker. It is a research preview too. Its authors say that it has known holes, that there may be more, and that they have tested it well on x86-64 Linux only. For a Mac, our script changes how it names its cache, and none of its rules.
+- **You still trust** the checker. It is a research preview too. Its authors say that it has known holes, that there may be more, and that they have tested it well on x86-64 Linux only. For a Mac, our script changes how it names its cache, and none of its rules. On Linux a second program reads every finished proof again, AnTT's other kernel. Its authors say that they have verified that one, in a proof that they haven't published.
 
 ## Check the code too
 

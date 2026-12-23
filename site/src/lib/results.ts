@@ -81,6 +81,7 @@ export const names: Record<string, string> = {
   rattle: 'the Rattle compiler',
   'rattle-faults': 'the Rattle compiler and planted bugs',
   theorems: 'the proof checker',
+  'theorems-again': 'the proof checker’s second kernel',
   sources: 'a search for shortcuts',
   generated: 'the generated Rust',
   host: 'the engine’s own tests',

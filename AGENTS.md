@@ -103,7 +103,8 @@ says what it leaves out, too:
 - The SQL, the sessions, the protocol and the files around the engine are tested, and the disk is trusted.
 - What people run is made from the same source, without its contracts, by a script and by Rust's compiler. That is tested.
 - The whole program that has a verdict is `engine/lemma_restart`, a demonstration in memory. It isn't the one that people run.
-- Rattle, its checker and the checker's kernel are a young research preview, and their authors say that they have known holes.
+- Rattle, its checker and the checker's two kernels are a young research preview, and their authors say that they have known holes.
+  On Linux the second kernel reads every theorem again. That it is verified is what its authors say, in a proof that isn't public.
 
 **A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and
 `./check` says so for each claim, until the compiler has accepted it again. GitHub's machine asks it about each pull request
