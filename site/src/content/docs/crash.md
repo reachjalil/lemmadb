@@ -74,6 +74,16 @@ So before each commit, LemmaDB looks whether `lock` and `log` are still the file
 
 That makes a mistake loud. It doesn't make it safe. If a program is held up right after a look, another one can still commit in that moment, and on some shared drives a program sees for a while what a file had before. So stop LemmaDB before you move or delete its folder, and never open one folder from two sides at the same time.
 
+## A disk that isn't mounted
+
+An empty folder is a new database to LemmaDB. So if the folder is on a disk of its own, and that disk isn't mounted when the server starts, clients find no tables, and whatever they write goes to the wrong disk. Nothing is lost on the right one. Stop the server, mount the disk, and start again.
+
+Better let the start wait for the disk. With systemd, this line under `[Unit]` does it, with the path of your folder:
+
+```ini
+RequiresMountsFor=/srv/lemmadb
+```
+
 ## A damaged log
 
 When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was. If damage has made a zero of the end mark itself, the last commit is cut off too if it ends with zeros, since nothing tells these from the room any more.
