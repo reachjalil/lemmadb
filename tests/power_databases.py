@@ -109,6 +109,8 @@ def look(program, folder):
             found[name if it == folder else it.name] = ask(program, it, "SELECT id FROM t")
         elif (it / "name").exists():
             return f"the log of {it.name} is lost"
+        elif said := ask(program, it, "SELECT id FROM t"):
+            return f"no new database can begin in {it.name}: {said}"
     # Nobody has used a table by the name `postgres`, and all names reach a database without one.
     if any(found.pop(it, None) is not None for it in (None, "postgres")):
         return "somebody finds a table that isn't theirs"

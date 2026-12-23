@@ -117,6 +117,8 @@ class Program:
             if folder and "O_CREAT" in flags and not folder.now.get(path.name):
                 folder.change({path.name: File()})
             self.open[result] = self.folders.get(path) or folder and folder.now[path.name]
+            if folder and "O_TRUNC" in flags:
+                self.open[result].since.append((0, None))
             self.places[result] = 0
         elif call == "mkdir":
             self.folders[path] = Folder()

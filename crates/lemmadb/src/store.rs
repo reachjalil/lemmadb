@@ -55,7 +55,9 @@ use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+};
 use std::time::{Duration, Instant};
 
 /// What opening a log found.
@@ -455,7 +457,12 @@ impl Store {
     /// Lets go of the log, and gives this error to everybody who is still here. `false` while somebody is at work, since
     /// it waits for nobody.
     pub fn close(&self, error: Error) -> bool {
-        let Ok(_alone) = self.engine.try_write() else { return false };
+        let _alone = match self.engine.try_write() {
+            Ok(engine) => engine,
+            // Nobody goes on after a panic, so nobody is at work.
+            Err(TryLockError::Poisoned(engine)) => engine.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
         let mut progress = self.progress();
         let is_free = progress.log.take().is_some();
         if is_free {
@@ -1648,6 +1655,8 @@ mod tests {
         disk.hold(false);
         soon(&flusher).unwrap();
         assert_eq!(soon(&follower).unwrap_err().code, "XX000");
+        // A database that has stopped like this can still be dropped.
+        assert!(store.close(Error::new("57P01", "it is dropped")));
         assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2]);
     }
 

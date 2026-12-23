@@ -45,6 +45,7 @@ pub trait Log: Send {
 /// |---|---|
 /// | `log` | The log, as the next table shows it. A file of this name that doesn't start like one is refused, and stays as it is. |
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
+/// | `log.first` | Made before `lock`, and renamed to `log` once that is written. So a folder with a `lock` and neither of these has lost its log. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
 /// | `name` | What a server with [several databases](crate::databases) calls this one |
@@ -111,6 +112,12 @@ impl Folder {
         }
         make(path.as_ref())?;
         let path = path.as_ref().canonicalize()?;
+        let [first, was_here] = ["log.first", "lock"].map(|name| path.join(name));
+        if !was_here.try_exists().map_err(about(&was_here))? {
+            files().create(true).truncate(false).open(&first).map_err(about(&first))?;
+            // Otherwise a power cut could leave the `lock` alone, and that would look as if the log was lost.
+            flush(&path)?;
+        }
         let lock = lock(&path)?;
         // For a second after a Mac has changed the log, a container on it can see the new bytes with the old length.
         // The last commit looks torn then, and would be cut off. A list of the folder brings the length up to date,
@@ -119,14 +126,17 @@ impl Folder {
         let found = find(&path.join("log"))?;
         remove(&path.join("log.new"))?;
         let (head, file) = match found {
-            Some(found) => found,
-            // Taken for a new database, it would hide the loss.
-            None if path.join("name").try_exists()? => {
-                let why = "this file isn't there, but the database has had a name, so its log is lost";
+            Some(found) => {
+                // A second program that began at the same moment can have left it. It would hide a loss later on.
+                remove(&first)?;
+                found
+            }
+            None if first.try_exists()? && !path.join("name").try_exists()? => begin(&path)?,
+            None => {
+                let why = "this file isn't there, but a database was in this folder, so its log is lost. Go back to a \
+                           backup, or use another folder.";
                 return Err(about(&path.join("log"))(io::Error::new(ErrorKind::InvalidData, why)));
             }
-            // A new database gets its first log as a whole too, so a crash never leaves a part of a head.
-            None => (Head { size: HEAD, whole: 0 }, put(&path, &[], || Ok(()))?),
         };
         flush(&path)?;
         let room = file.metadata()?.len();
@@ -334,7 +344,21 @@ fn find(log: &Path) -> io::Result<Option<(Head, File)>> {
     Ok(Some((head.map_err(about(log))?, file)))
 }
 
-/// Writes a new log and puts it in place of the old one, if there is any. The folder isn't flushed yet.
+/// Writes the log of a new database. It gets its name as a whole, so a crash never leaves a part of a head there. What a
+/// crash has left in the draft goes, since it can be from a database that was dropped. The draft itself always stays,
+/// or a crash right then would look like a loss.
+fn begin(folder: &Path) -> io::Result<(Head, File)> {
+    let (draft, head) = (folder.join("log.first"), Head { size: HEAD, whole: 0 });
+    let written = files().truncate(true).open(&draft).and_then(|mut file| {
+        file.write_all(&[&head.bytes()[..], &[MARK]].concat())?;
+        file.sync_all()?;
+        fs::rename(&draft, folder.join("log"))?;
+        Ok(file)
+    });
+    Ok((head, written.map_err(about(&draft))?))
+}
+
+/// Writes a new log and puts it in place of the old one. The folder isn't flushed yet.
 ///
 /// Writing can take seconds. So `check` is asked right before the new log takes the place of the other.
 pub(crate) fn put(folder: &Path, log: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<File> {
@@ -604,19 +628,52 @@ mod tests {
     #[test]
     fn a_new_log_begins_with_a_head() {
         let place = Place::new("new");
-        for has_draft in [false, true] {
-            // A crash can leave a part of the draft.
-            if has_draft {
-                fs::write(place.0.join("log.new"), "Lem").unwrap();
-            }
+        // A crash can leave a part of the draft, or all of a log that nobody has any more.
+        let dropped = file(3, b"old");
+        let cases: [&[(&str, &[u8])]; 4] = [
+            &[],
+            &[("log.first", b"")],
+            &[("log.first", b"Lem"), ("lock", b"")],
+            &[("log.first", &dropped), ("lock", b""), ("log.new", b"Lem")],
+        ];
+        for (number, left) in cases.into_iter().enumerate() {
+            let place = Place(place.0.join(number.to_string()));
+            fs::create_dir(&place.0).unwrap();
+            left.iter().for_each(|(name, bytes)| fs::write(place.0.join(name), bytes).unwrap());
             let folder = Folder::open(&place.0).unwrap();
             assert_eq!(place.has("log").unwrap(), file(0, b""));
             drop(folder);
             assert_eq!(place.open(0).1, b"");
             place.is(0, b"");
-            assert_eq!((place.has("log.new"), place.has("log.cut-1")), (None, None));
-            fs::remove_file(place.0.join("log")).unwrap();
+            assert_eq!(["log.first", "log.new", "log.cut-1"].map(|name| place.has(name)), [None, None, None]);
         }
+    }
+
+    /// A new database in its place would hide the loss.
+    #[test]
+    fn a_lost_log_is_noticed() {
+        let place = Place::new("lost");
+        for (lost, name) in [(&["log"][..], ""), (&["log"], "shop"), (&["log", "lock"], "shop")] {
+            let place = Place(place.0.join(format!("{}{name}", lost.len())));
+            // This one began at the same moment, and lost.
+            drop(Folder::open(&place.0).unwrap());
+            fs::write(place.0.join("log.first"), "").unwrap();
+            place.open(0).0.append(b"one").unwrap();
+            if !name.is_empty() {
+                fs::write(place.0.join("name"), name).unwrap();
+            }
+            lost.iter().for_each(|name| fs::remove_file(place.0.join(name)).unwrap());
+            for _ in 0..2 {
+                let error = Folder::open(&place.0).err().unwrap().to_string();
+                assert!(error.contains("/log: this file isn't there, but a database was in this folder"), "{error}");
+                assert_eq!(place.has("log"), None);
+            }
+        }
+        // Without its lock nothing is lost.
+        let place = Place(place.0.join("copy"));
+        place.open(0).0.append(b"one").unwrap();
+        fs::remove_file(place.0.join("lock")).unwrap();
+        assert_eq!(place.open(3).1, b"one");
     }
 
     #[test]
@@ -1022,7 +1079,7 @@ mod tests {
         fs::set_permissions(&closed, PermissionsExt::from_mode(0o555)).unwrap();
         // Permissions don't stop root.
         if fs::write(closed.join("probe"), "").is_err() {
-            assert!(text(closed.clone()).contains("/closed/lock: "));
+            assert!(text(closed.clone()).contains("/closed/log.first: "));
             assert!(text(closed.join("db")).contains("/closed/db: "));
         }
     }

@@ -41,6 +41,8 @@ of those before it, from 0.1.0 on.
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0.
+- **A lost log**: if the file `log` is gone from the folder of a database, LemmaDB says so and doesn't open it. Until now
+  only a database with a name did that. Any other one began anew, without a word that all its rows were gone.
 - **A damaged end of a log**: if a start cuts one off, the warning names the file that keeps it.
 
 ## 0.2.0

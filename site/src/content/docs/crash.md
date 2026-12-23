@@ -98,9 +98,9 @@ In five cases LemmaDB doesn't open the database at all. It says why, and takes n
 - **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in one commit after the other. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
 - **A newer version has written it**, and this one doesn't know all that is in it.
 - **Its definitions don't fit its tables and indexes**, though all checksums are right. That is no accident. Somebody has changed the log, or another program has written it.
-- **The log isn't there**, but the database has had a [name](/docs/connect#several-databases). A new log would hide that all is lost.
+- **The log isn't there**, but the folder has the `lock` or the [name](/docs/connect#several-databases) of a database. A new log would hide that all is lost. Versions 0.1.0 and 0.2.0 can also leave such a folder if they were killed in the first moment of a new database. Then nothing was in it, and you can use another folder.
 
-In the first two cases, go to a backup. If you have none, you can still look at what is left. Copy the log without its first 20 bytes into a folder of its own, and open that. It has every commit up to the damage:
+If something is lost, go to a backup. If you have none and the log is damaged, you can still look at what is left. Copy the log without its first 20 bytes into a folder of its own, and open that. It has every commit up to the damage:
 
 ```sh
 mkdir left

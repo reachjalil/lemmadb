@@ -75,6 +75,7 @@ Without a `BEGIN`, a statement is a transaction of its own and all five steps ha
 | `lock` | An empty file that the running program holds, so that a second one can't open the folder |
 | `name` | What a server with [several databases](/docs/connect#several-databases) calls this one. It has none before the first client uses a table |
 | `databases` | A folder with the other databases of that server, each in a folder like this one |
+| `log.first` | The log of a new database, until it is written and gets the name `log`. It is there before `lock` is. So a folder with a `lock` and neither of these two has lost its log |
 | `log.new` | A shorter log that isn't finished yet. The next start deletes it |
 | `name.new` | A name that a crash has left unfinished. The next one takes its place |
 | `log.cut-1` | Bytes from the end of a log that were no whole commit, kept for a person to look at. The next ones go to `log.cut-2` |

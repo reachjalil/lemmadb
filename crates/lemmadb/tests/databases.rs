@@ -373,7 +373,7 @@ fn a_folder_without_a_log_is_no_database() {
     assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
     drop(server);
     // One that has had a log doesn't come back empty, whoever asks for it.
-    let lost = "the database has had a name, so its log is lost";
+    let lost = "a database was in this folder, so its log is lost";
     fs::remove_file(folder.join("databases/shop/log")).unwrap();
     let server = Server::start(&folder);
     assert_eq!(server.refusal("shop"), no("shop"));

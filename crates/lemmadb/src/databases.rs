@@ -272,21 +272,14 @@ impl Databases {
     /// also be empty and still have its name, since nobody may reach its tables by another one.
     fn remove(&self, names: &mut Names, folder: &Path) -> io::Result<()> {
         let _lock = lock(folder)?;
-        let is_first = folder == self.folder;
-        if is_first {
-            put(folder, &[], || Ok(()))?;
-            flush(folder)?;
+        if folder != self.folder {
+            return clear(folder);
         }
+        put(folder, &[], || Ok(()))?;
+        flush(folder)?;
         remove(&folder.join("name"))?;
         flush(folder)?;
-        if is_first {
-            (names.first, names.is_older) = (None, false);
-            return Ok(());
-        }
-        remove(&folder.join("log"))?;
-        flush(folder)?;
-        // The rest is no database any more.
-        let _ = fs::remove_dir_all(folder);
+        (names.first, names.is_older) = (None, false);
         Ok(())
     }
 
@@ -299,9 +292,9 @@ impl Databases {
             return Ok(());
         }
         let to = self.folder_of(new);
-        if !to.join("name").try_exists()? {
-            // This can only be what a crash has left.
-            let _ = fs::remove_dir_all(&to);
+        // Without a name this can only be what a crash has left.
+        if to.try_exists()? && !to.join("name").try_exists()? {
+            clear(&to)?;
         }
         fs::rename(folder, &to).map_err(about(&to))?;
         flush(&self.folder.join("databases"))?;
@@ -423,6 +416,19 @@ fn check_options(options: &[(Name, Option<String>)], user: &str) -> Result<(), E
 /// In PostgreSQL's words, which pools look for to connect again
 fn terminated() -> Error {
     Error::new("57P01", "terminating connection due to administrator command")
+}
+
+/// Deletes a folder. After a crash its database is still there, or a new one can begin there. If it had a name or a lock
+/// and no log, that would look like a loss, so these two go first.
+fn clear(folder: &Path) -> io::Result<()> {
+    remove(&folder.join("name"))?;
+    remove(&folder.join("lock"))?;
+    flush(folder)?;
+    remove(&folder.join("log"))?;
+    flush(folder)?;
+    // The rest is no database any more.
+    let _ = fs::remove_dir_all(folder);
+    Ok(())
 }
 
 /// The name of the database in this folder, if it has one yet
