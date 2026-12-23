@@ -71,7 +71,7 @@ The folder holds one database, and at first it has no name. The first client tha
 ```console run terminal=2
 $ psql -h 127.0.0.1 shpo
 psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "shpo" does not exist
-HINT:  There is "shop". To make this one, connect to "postgres" and use CREATE DATABASE.
+HINT:  There is "shop". To make this one, connect to "postgres" and use CREATE DATABASE. If "shop" got its name by mistake, ALTER DATABASE shop RENAME TO shpo sets that right.
 $ psql -h 127.0.0.1 postgres -c "CREATE DATABASE shop_test"
 CREATE DATABASE
 $ psql -h 127.0.0.1 shop_test -c "SELECT * FROM item"
@@ -98,12 +98,15 @@ Both are on the disk before you get the answer, so no crash takes them back.
 
 In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. The server opens one of them when its first client comes, and keeps it in memory from then on. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
 
-A database can be older than names, since 0.1.0 and 0.2.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a warning. Until then nobody knows which name is the right one. So `DROP TABLE`, `TRUNCATE`, `ALTER TABLE`, `CREATE DATABASE` and `DROP DATABASE` have to wait (`55000`), since a test run can come before your program does. After an update, let your program connect before its tests. If the wrong one was first, connect to `postgres`, and `ALTER DATABASE shop_test RENAME TO shop` sets it right.
+A database can be older than names, since 0.1.0 and 0.2.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a warning. Until then nobody knows which name is the right one. So `DROP TABLE`, `TRUNCATE`, `ALTER TABLE`, `CREATE DATABASE` and `DROP DATABASE` have to wait (`55000`), since a test run can come before your program does. After an update, let your program connect before its tests do, and before you look into the database with a tool.
+
+If the wrong one was first, your program hears that there is no `shop`. `ALTER DATABASE shop_test RENAME TO shop` sets that right, from any database as soon as nobody else is in `shop_test`. You can be in it yourself.
 
 What differs from PostgreSQL:
 
 - `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
 - `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, which is so anyway.
+- PostgreSQL never renames the database that you are in. LemmaDB does if you are alone there, and your connection ends with the next statement (`57P01`).
 - Nobody can connect to `template1`.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
 - As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.

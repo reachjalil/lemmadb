@@ -115,8 +115,21 @@ impl Client {
     }
 
     fn send(&mut self, sql: &str) {
+        self.put(b'Q', &[sql.as_bytes(), b"\0"].concat());
+    }
+
+    /// Asks with Parse, Bind, Execute and Sync, as most drivers do.
+    fn ask_in_parts(&mut self, sql: &str) -> String {
+        self.put(b'P', &[b"\0", sql.as_bytes(), b"\0\0\0"].concat());
+        self.put(b'B', &[0; 8]);
+        self.put(b'E', &[0; 5]);
+        self.put(b'S', &[]);
+        self.answers()
+    }
+
+    fn put(&mut self, kind: u8, body: &[u8]) {
         // A server that has ended the session doesn't read this any more, but it has said why.
-        let _ = self.0.write_all(&[b"Q", &(sql.len() as u32 + 5).to_be_bytes()[..], sql.as_bytes(), b"\0"].concat());
+        let _ = self.0.write_all(&[&[kind], &(body.len() as u32 + 4).to_be_bytes()[..], body].concat());
     }
 
     fn answers(&mut self) -> String {
@@ -614,6 +627,34 @@ fn a_first_name_can_be_changed() {
         drop(server);
         server = Server::start(&folder);
     }
+}
+
+/// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.
+#[test]
+fn whoever_is_alone_in_a_database_can_rename_it() {
+    let folder = place("alone");
+    shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+    let server = Server::start(&folder);
+    let mut me = server.connect("postgres");
+    let warning = "WARNING 01000 the name of this database is \"postgres\" from now on";
+    assert_eq!(me.ask("SELECT name FROM item"), format!("{warning}\nlamp\nSELECT 1"));
+    assert_eq!(server.refusal("shop"), no("shop"));
+    let other = server.connect("postgres");
+    let error = "ERROR 55006 database \"postgres\" is being accessed by other users";
+    assert_eq!(me.ask("ALTER DATABASE postgres RENAME TO shop"), error);
+    drop(other);
+    assert_eq!(me.ask("ALTER DATABASE postgres RENAME TO shop"), "ALTER DATABASE");
+    // The next one is a folder that moves. A driver has to hear that this has worked, before its connection ends.
+    let mut you = server.connect("postgres");
+    assert_eq!(you.ask(TABLE), "CREATE TABLE");
+    assert_eq!(you.ask_in_parts("ALTER DATABASE postgres RENAME TO more"), "ALTER DATABASE");
+    for mut old in [me, you] {
+        assert_eq!(old.ask("SELECT * FROM item"), GONE);
+        assert!(old.message().is_none(), "the connection is still open");
+    }
+    assert_eq!(server.connect("shop").ask("SELECT name FROM item"), "lamp\nSELECT 1");
+    assert_eq!(server.connect("more").ask("SELECT name FROM item"), "SELECT 0");
+    assert_eq!(server.connect("postgres").ask("SELECT * FROM lemma_schema"), "SELECT 0");
 }
 
 /// Whatever a session is at, it ends, and its client hears why without asking.

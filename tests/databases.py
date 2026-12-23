@@ -173,7 +173,7 @@ def play_rename(stage):
     for who, database in [("boss", "postgres"), ("one", "shop")]:
         stage.connect(who, database)
     stage.ask("boss", "CREATE DATABASE other", "ALTER DATABASE nothing RENAME TO other", "ALTER DATABASE shop RENAME TO other",
-              "ALTER DATABASE shop RENAME TO shop", "ALTER DATABASE shop RENAME TO postgres", "ALTER DATABASE postgres RENAME TO me",
+              "ALTER DATABASE shop RENAME TO shop", "ALTER DATABASE shop RENAME TO postgres",
               "ALTER DATABASE postgres RENAME TO other", "ALTER DATABASE shop RENAME TO 'a'", "ALTER DATABASE shop RENAME",
               "ALTER DATABASE IF EXISTS shop RENAME TO a", "ALTER DATABASE shop RENAME TO a, b", "ALTER DATABASE shop RENAME TO new")
     stage.leave("one")

@@ -36,7 +36,8 @@ of those before it, from 0.1.0 on.
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`
   is always there. A database of 0.1.0 or 0.2.0 gets its name from the first client that reads or writes a table there.
-  So after the update, let your program connect before its tests. Both versions still open the folder.
+  So after the update, let your program connect before its tests. If another name came first, whoever is alone in that
+  database can rename it. Both versions still open the folder.
 - **A parameter for two types**, as in `SET price = $1, priority = $1` with a double precision and an integer, is an
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of

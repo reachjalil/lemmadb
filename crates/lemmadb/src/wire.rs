@@ -494,7 +494,10 @@ impl<'a> Session<'a> {
         self.ready()?;
         loop {
             let message = self.client.message(self.sql.patience());
-            self.check_seat()?;
+            // A Sync belongs to what came before it, and that can have been the last statement here.
+            if !matches!(message, Ok((b'S', _))) {
+                self.check_seat()?;
+            }
             let (kind, bytes) = message?;
             if kind == b'X' {
                 return Ok(());

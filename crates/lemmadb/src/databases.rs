@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
-use std::{fs, thread};
+use std::{fs, ptr, thread};
 
 /// The database that is always there. Tools connect to it to make another one.
 const ALWAYS: &str = "postgres";
@@ -111,8 +111,12 @@ impl Names {
 
     /// PostgreSQL's error for a name that no database has
     fn unknown(&self, name: &str) -> Error {
-        let first = self.first.as_ref().map_or(String::new(), |first| format!("There is \"{first}\". "));
-        let hint = format!("{first}To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
+        let mut hint = format!("To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
+        if let Some(first) = &self.first {
+            let (old, new) = (Name::new(first, 0), Name::new(name, 0));
+            let rename = format!("ALTER DATABASE {old} RENAME TO {new} sets that right.");
+            hint = format!("There is \"{first}\". {hint} If \"{first}\" got its name by mistake, {rename}");
+        }
         Error::new("3D000", format!("database \"{name}\" does not exist")).hint(hint)
     }
 }
@@ -211,7 +215,7 @@ impl Databases {
         self.make(name).map(|_| ())
     }
 
-    /// The folder of a database that `me` can drop, or give the new name, as soon as nobody is in it
+    /// The folder of a database that `me` can drop, or give the new name, as soon as nobody else is in it
     fn find_to_change(
         &self,
         names: &Names,
@@ -230,20 +234,20 @@ impl Databases {
             return Err(names.unknown(name));
         }
         new.map_or(Ok(()), |new| self.check_new(names, new))?;
-        match new {
-            _ if me.name != name => Ok(folder),
-            Some(_) => Err(Error::new("0A000", "current database cannot be renamed")),
-            None => Err(Error::new("55006", "cannot drop the currently open database")),
+        if new.is_none() && me.name == name {
+            return Err(Error::new("55006", "cannot drop the currently open database"));
         }
+        Ok(folder)
     }
 
-    /// Drops the database with this name, or gives it the new one, once nobody is in it. FORCE ends all who are.
+    /// Drops the database with this name, or gives it the new one, once nobody else is in it. FORCE ends all who are.
     fn change(&self, me: &Seat, name: &str, new: Option<&str>, is_forced: bool, limits: &Limits) -> Result<(), Error> {
         let mut count = 0;
         for _ in 0..LOOKS {
             let mut names = self.names();
             let folder = self.find_to_change(&names, me, name, new)?;
-            let others = names.users(name);
+            let mut others = names.users(name);
+            others.retain(|other| !ptr::eq(Arc::as_ptr(other), me));
             if !others.is_empty() {
                 count = others.len();
             }
@@ -253,11 +257,13 @@ impl Databases {
             let is_free = is_forced || others.is_empty();
             if is_free && folder.as_ref().is_none_or(|folder| names.close(folder)) {
                 let Some(folder) = folder else { return Ok(()) };
-                let done = match new {
-                    None => self.remove(&mut names, &folder),
-                    Some(new) => self.rename(&mut names, &folder, new),
-                };
-                return Ok(done?);
+                let Some(new) = new else { return Ok(self.remove(&mut names, &folder)?) };
+                self.rename(&mut names, &folder, new)?;
+                if me.name == name {
+                    // PostgreSQL refuses that. Here somebody can have given their own database a wrong name by reading it.
+                    let _ = me.over.set(terminated().detail(format!("This database has the name \"{new}\" now.")));
+                }
+                return Ok(());
             }
             drop(names);
             limits.check()?;

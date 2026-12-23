@@ -60,3 +60,7 @@ SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;
+
+-- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
+-- if that was the wrong one, that client is in there. Its connection ends with the next statement.
+ALTER DATABASE postgres RENAME TO shop;
