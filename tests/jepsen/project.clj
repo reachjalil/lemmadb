@@ -7,4 +7,4 @@
                  [com.github.seancorfield/next.jdbc "1.3.1118"]
                  [org.postgresql/postgresql "42.7.13"]]
   :main lemmadb.jepsen
-  :jvm-opts ["-Xmx2g" "-Djava.awt.headless=true"])
+  :jvm-opts ["-Xmx8g" "-Djava.awt.headless=true"])

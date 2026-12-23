@@ -63,7 +63,7 @@ def refuses_serializable(server):
 
 def judge(server, label, level, write, options):
     """One run on a new database, and what came of it"""
-    words = ["java", "-Xmx2g", "-Djava.awt.headless=true", "-cp", classpath(), "clojure.main", "-m", "lemmadb.jepsen",
+    words = ["java", "-Xmx8g", "-Djava.awt.headless=true", "-cp", classpath(), "clojure.main", "-m", "lemmadb.jepsen",
              "test", "--port", str(server.port), "--label", f"{label} {write}", "--isolation", level,
              "--no-savepoints", "--upsert-types", WRITES[write], "--time-limit", str(options.seconds),
              "--rate", str(options.rate), "--concurrency", str(options.clients), "--key-count", str(options.keys),
