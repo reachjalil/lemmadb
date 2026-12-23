@@ -76,8 +76,17 @@ impl Drop for Listed {
     }
 }
 
-/// Serves each connection on a thread of its own, until the listener is gone.
+/// Gives a client its session.
+pub(crate) type Connect = dyn Fn(Login) -> Result<Connection, Error> + Send + Sync;
+
+/// Serves each connection on a thread of its own, until the listener is gone. There is one database, so a client reaches
+/// it by any name. [`Databases`](crate::databases::Databases) can have several.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
+    let db = db.clone();
+    serve_with(Arc::new(move |login| Ok(db.connect_as(login))), listener)
+}
+
+pub(crate) fn serve_with(connect: Arc<Connect>, listener: TcpListener) -> io::Result<()> {
     // Each thread holds a clone, so the clones count the clients.
     let seats = Arc::new(());
     let tokens = Tokens::default();
@@ -98,14 +107,14 @@ pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
         if clients > 2 * CLIENTS {
             continue;
         }
-        let (db, tokens) = (db.clone(), tokens.clone());
+        let (connect, tokens) = (connect.clone(), tokens.clone());
         // If the system has no thread to give, this client's connection closes and the others go on.
         let thread = thread::Builder::new().name("lemmadb client".to_string()).stack_size(STACK);
         let _ = thread.spawn(move || {
             let _seat = seat;
             // An error here means that the client went away.
             let place = Place { number, is_full: clients > CLIENTS, tokens, patience: PATIENCE };
-            let _ = stream.set_nodelay(true).and_then(|()| talk(&db, stream, place));
+            let _ = stream.set_nodelay(true).and_then(|()| talk(&*connect, stream, place));
         });
     }
 }
@@ -128,10 +137,10 @@ struct Place {
 }
 
 /// Everything from a client's first byte to its last.
-fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
+fn talk(connect: &Connect, stream: TcpStream, place: Place) -> io::Result<()> {
     let socket = Socket { stream, deadline: Some(Instant::now() + place.patience) };
     let mut client = Client { input: BufReader::new(socket), out: Vec::new() };
-    let end = match client.start(db, &place) {
+    let end = match client.start(connect, &place) {
         Ok(Some((sql, _listed))) => Session::new(&mut client, sql).run(),
         Ok(None) => Ok(()),
         Err(stop) => Err(stop),
@@ -267,14 +276,14 @@ impl Client {
     }
 
     /// Gets to know the client and gives it a session, or `None` if it only wanted to cancel a statement.
-    fn start(&mut self, db: &Database, place: &Place) -> Result<Option<(Connection, Listed)>, Stop> {
+    fn start(&mut self, connect: &Connect, place: &Place) -> Result<Option<(Connection, Listed)>, Stop> {
         let Some(hello) = self.hello(&place.tokens)? else {
             return Ok(None);
         };
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        let sql = hello.connect(db)?;
+        let sql = hello.connect(connect)?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(&hello, sql.settings(), listed.key);
@@ -395,10 +404,10 @@ impl Hello {
         Ok(hello)
     }
 
-    /// A session with the settings that the client asks for. Any user and any database name will do.
-    fn connect(&self, db: &Database) -> Result<Connection, Error> {
+    /// A session with the settings that the client asks for. Any user will do.
+    fn connect(&self, connect: &Connect) -> Result<Connection, Error> {
         let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
-        let mut sql = db.connect_as(Login::new(&self.user, last("database")));
+        let mut sql = connect(Login::new(&self.user, last("database")))?;
         // As in PostgreSQL these come first, so a setting with a place of its own goes before them.
         for (name, value) in switches(last("options").unwrap_or_default())? {
             sql.configure(&name, &value)?;
@@ -483,7 +492,9 @@ impl<'a> Session<'a> {
     fn run(mut self) -> Result<(), Stop> {
         self.ready()?;
         loop {
-            let (kind, bytes) = self.client.message(self.sql.patience())?;
+            let message = self.client.message(self.sql.patience());
+            self.check_seat()?;
+            let (kind, bytes) = message?;
             if kind == b'X' {
                 return Ok(());
             }
@@ -502,6 +513,11 @@ impl<'a> Session<'a> {
                 self.client.flush()?;
             }
         }
+    }
+
+    /// Ends the session if it has lost its database, whatever it is at.
+    fn check_seat(&self) -> Result<(), Stop> {
+        self.sql.over().map_or(Ok(()), |error| Err(Stop::Fatal(error)))
     }
 
     fn handle(&mut self, kind: u8, body: Body) -> Result<(), Stop> {
@@ -544,6 +560,7 @@ impl<'a> Session<'a> {
 
     /// Tells the client at once, and ends the transaction as any error does.
     fn fail(&mut self, stop: Stop) -> Result<(), Stop> {
+        self.check_seat()?;
         let error = match stop {
             Stop::Sql(error) => error,
             Stop::Error(error) => {
@@ -555,6 +572,7 @@ impl<'a> Session<'a> {
         if self.sql.status() != Status::Open {
             self.portals.clear();
         }
+        put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         put_problem(&mut self.client.out, b'E', "ERROR", &error);
         Ok(self.client.flush()?)
     }
@@ -588,8 +606,6 @@ impl<'a> Session<'a> {
         // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
-        // The first answer has these, unless there is only an error.
-        put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         if answers.is_empty() && done.is_ok() {
             // The client hears next that no transaction is open, so what it did before without a Sync is committed.
             self.sql.sync()?;
@@ -628,9 +644,9 @@ impl<'a> Session<'a> {
         if name.is_empty() {
             self.sql.statements.remove("");
         }
-        let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error));
+        let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
-        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared: prepared? })?;
+        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared })?;
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
     }

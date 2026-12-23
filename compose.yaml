@@ -4,8 +4,8 @@
 #   docker compose up -d               a server for psql and drivers, at 127.0.0.1:5432 or LEMMADB_PORT
 #   docker compose run --rm psql       psql, connected to that server
 #
-# The database is in the volume "data", so it survives its containers. One program at a time can
-# have it open: stop the server before you use the shell. `docker compose down --volumes` deletes it.
+# All databases are in the volume "data", so they survive the containers. One program at a time can
+# have them open: stop the server before you use the shell. `docker compose down --volumes` deletes them.
 # After a change to the source, `docker compose build` builds LemmaDB again.
 
 services:
@@ -25,7 +25,7 @@ services:
 
   psql:
     image: postgres:18-alpine
-    entrypoint: psql --host server --username postgres
+    entrypoint: psql --host server --username postgres --dbname lemmadb
     depends_on: [server]
     profiles: [tools]
 

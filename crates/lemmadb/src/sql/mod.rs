@@ -34,6 +34,7 @@ mod settings;
 mod subquery;
 pub mod types;
 
+use crate::databases;
 use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
 use ast::{CreateIndex, CreateTable, Expr, Isolation, Name, Statement};
@@ -243,6 +244,12 @@ impl Connection {
         })
     }
 
+    /// Keeps notices that no answer has, for the next answer or for the error that comes instead.
+    fn tell(&mut self, notices: Vec<Error>) {
+        self.notices.extend(notices);
+        self.settings.filter(&mut self.notices);
+    }
+
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
     pub fn prepare(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
         let none = || Error::new("42601", "there is no statement in the text");
@@ -277,8 +284,9 @@ impl Connection {
             // As before it runs: it may have waited for its turn, and for longer than it has.
             let ready = work.limits.check().and_then(|()| work.bind(&statement));
             let columns = ready.map(|ready| ready.columns().map(<[Column]>::to_vec));
-            let Work { mut turn, context: settled, transaction, known, .. } = work;
+            let Work { mut turn, context: settled, transaction, known, notices, .. } = work;
             (context, self.known) = (settled, known);
+            self.tell(notices);
             if is_lent {
                 // All that it has seen was durable before.
                 drop(turn);
@@ -387,6 +395,11 @@ impl Connection {
         if name.eq_ignore_ascii_case("timezone") { Ok(()) } else { result }
     }
 
+    /// Why the session has to end, if it has lost its database. Until then it can go on, but not use a table.
+    pub(crate) fn over(&self) -> Option<Error> {
+        self.login.seat.as_ref()?.over()
+    }
+
     pub(crate) fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -467,12 +480,24 @@ impl Connection {
             }
             Statement::Vacuum(_) => {
                 // This looks for the tables that it names.
-                self.work(statement, Call { is_last: true, ..call })?;
+                let looked = self.work(statement, Call { is_last: true, ..call })?;
+                self.tell(looked.notices);
                 vacuum(&self.store, &self.limits)?
             }
             Statement::DropIndex(drop) if is_alone && is_last => {
-                let notices = compact::drop_index(&self.store, drop, self.settings.is_open(), &self.limits)?;
+                let is_open = self.settings.is_open();
+                let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
                 Answer { notices, ..tagged("DROP INDEX", None) }
+            }
+            Statement::Database(name, action) => {
+                if !is_alone {
+                    let what = format!("{} cannot run inside a transaction block", action.tag());
+                    return Err(Error::new("25001", what));
+                }
+                databases::act(&self.login, name, action)?;
+                // As above, an error in the next statement doesn't take this back.
+                self.commit()?;
+                tagged(action.tag(), None)
             }
             _ => self.work(statement, call)?,
         };
@@ -723,12 +748,14 @@ impl Connection {
             }
             work.run(&ready)
         });
-        let Work { mut turn, transaction, known, context, .. } = work;
+        let Work { mut turn, transaction, known, context, notices, .. } = work;
         self.known = known;
         // EXPLAIN runs a query too, but only to say how.
         if !matches!(statement, Statement::Explain(_)) {
             self.settings = context.settings.into_inner();
         }
+        // An answer has them already, and an error leaves them.
+        self.tell(notices);
         if is_lent {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;

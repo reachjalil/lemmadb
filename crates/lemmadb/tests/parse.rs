@@ -275,6 +275,8 @@ DROP INDEX i
 CREATE SCHEMA public
 CREATE SCHEMA IF NOT EXISTS public
 DROP SCHEMA IF EXISTS a, \"B\"
+CREATE DATABASE \"a/b\"
+CREATE DATABASE shop encoding = 'UTF8' connection_limit = '-1' owner = DEFAULT
 CREATE TABLE IF NOT EXISTS t (a integer NOT NULL, b character varying(5) DEFAULT 'x', CONSTRAINT t_pkey PRIMARY KEY (a), CONSTRAINT u UNIQUE (b, a), CONSTRAINT c CHECK (a > 0))
 CREATE TABLE \"a \"\"b\" (id bigint NOT NULL GENERATED ALWAYS AS IDENTITY, \"user\" timestamp with time zone DEFAULT now(), c boolean DEFAULT (NOT true))
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
@@ -835,6 +837,12 @@ impl Random {
         }
     }
 
+    /// What is done with a database
+    fn database_action(&mut self) -> DatabaseAction {
+        let option = |random: &mut Random| (random.name(), random.maybe(|random| random.name().text));
+        DatabaseAction::Create(self.some(0, option))
+    }
+
     fn statement(&mut self) -> Statement {
         let levels = [Isolation::ReadUncommitted, Isolation::ReadCommitted, Isolation::RepeatableRead];
         let isolation = self.one_of(&levels);
@@ -847,7 +855,7 @@ impl Random {
             table: self.table_name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(30) {
+        match self.below(31) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
             25 => {
@@ -855,7 +863,8 @@ impl Random {
                 Statement::Prepare(self.name(), kinds, Box::new(self.change()))
             }
             26 => Statement::Execute(self.name(), self.some(0, |random| random.expr(2))),
-            27.. => Statement::AlterTable(self.alter()),
+            27 => Statement::Database(self.name(), self.database_action()),
+            28.. => Statement::AlterTable(self.alter()),
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::table_name) } else { Vec::new() };

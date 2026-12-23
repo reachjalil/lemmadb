@@ -49,6 +49,8 @@ DROP INDEX city_name;
 | `DEFAULT` | Any expression without columns |
 | `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
 
+A server can have [several databases](/docs/connect#several-databases), each with tables of its own.
+
 A table can also be made of a query. It has the columns of that with their types, and no keys, checks or defaults:
 
 ```sql run

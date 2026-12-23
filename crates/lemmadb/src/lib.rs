@@ -21,7 +21,9 @@
 //! | `tables` | Who writes to which table, who has closed one, and who waits for whom |
 //! | [`sql`] | Turns SQL text into calls of the engine |
 //! | [`wire`] | Speaks PostgreSQL's protocol, for `psql` and ordinary drivers |
+//! | [`databases`] | Several databases for one server, each with a name of its own |
 
+pub mod databases;
 pub mod log;
 pub mod sql;
 mod store;

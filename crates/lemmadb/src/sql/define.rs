@@ -597,6 +597,7 @@ impl Work<'_> {
 
     /// Makes a table with these rows.
     fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
+        self.settle(false)?;
         self.make(&mut table)?;
         for row in rows {
             self.limits.check()?;

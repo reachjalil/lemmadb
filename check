@@ -190,6 +190,7 @@ postgres() {
   step "LemmaDB's answers" python3 tests/compare.py
   step "names of functions" python3 tests/functions.py --check
   step "random SQL" python3 tests/random_sql.py --seconds 30
+  step "databases" python3 tests/databases.py
   step "engine: transactions" engine_beside_postgres
   step "engine: queries" python3 engine/lemma_exec/tests/postgres_ops.py
   step "engine: lock modes" engine/lemma_lock/tests/postgres_locks.sh

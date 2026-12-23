@@ -82,12 +82,13 @@ After a crash, those bytes are what was being written, which nobody had an answe
 
 It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them. A [backup](#backups) that was copied while the program ran can look the same too.
 
-In four cases LemmaDB doesn't open the database at all. It says why, and takes no commit from the log:
+In five cases LemmaDB doesn't open the database at all. It says why, and takes no commit from the log:
 
 - **The file doesn't begin like a log**, or its first 20 bytes are damaged. An empty file is refused too, since a copy that failed can leave one.
 - **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in one commit after the other. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
 - **A newer version has written it**, and this one doesn't know all that is in it.
 - **Its definitions don't fit its tables and indexes**, though all checksums are right. That is no accident. Somebody has changed the log, or another program has written it.
+- **The log isn't there**, but the database has had a [name](/docs/connect#several-databases). A new log would hide that all is lost.
 
 In the first two cases, go to a backup. If you have none, you can still look at what is left. Copy the log without its first 20 bytes into a folder of its own, and open that. It has every commit up to the damage:
 
@@ -116,6 +117,8 @@ A type or another piece of SQL that only the newer version knows is a smaller ma
 The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, with `cp` or any other tool that opens the file only once. The copy has every commit that was confirmed before the copying began, and of those that came meanwhile the first few or none. To use it, put it into an empty folder under the name `log`, and open that folder.
 
 That start can report damage with whole commits behind it. For such a copy this is normal: the tool has read one part of the file before a commit and the next part after it.
+
+A server with [several databases](/docs/connect#several-databases) has a log for each of them. So copy the whole folder, with `cp -R`. Each log in the copy is then a backup of its own database, and to use one you open the folder that it is in.
 
 Some tools that upload a file open it again for each part. They can get parts of two logs, since a [shorter log](/docs/architecture#the-log-gets-shorter) takes the place of the old one from time to time. So make a copy with `cp` first, and upload that.
 

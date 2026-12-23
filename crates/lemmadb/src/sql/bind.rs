@@ -11,6 +11,7 @@ use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
 use super::types::{DateOrder, Math, NUMERIC, Type, check_text, day_of, from_float};
+use crate::databases::Seat;
 use crate::{Column, Error, Value};
 use Type::{
     Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid,
@@ -27,17 +28,25 @@ pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSI
 /// The name of the database and of its user for whoever doesn't give another one
 pub const OWN_NAME: &str = "lemmadb";
 
-/// What a client calls the database and itself. Any names will do, and `current_user` gives them back.
+/// What a client calls the database and itself. Any user will do, and `current_user` gives it back.
 pub struct Login {
     pub user: String,
     pub database: String,
+    /// If a server has several databases, the place of the session in this one
+    pub seat: Option<Arc<Seat>>,
 }
 
 impl Login {
     /// If nobody names the database, it is called like the user. PostgreSQL cuts long names here without a word.
     pub fn new(user: &str, database: Option<&str>) -> Login {
         let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
-        Login { user: clip(user, LONGEST).to_string(), database: clip(database, LONGEST).to_string() }
+        Login { user: clip(user, LONGEST).to_string(), database: clip(database, LONGEST).to_string(), seat: None }
+    }
+
+    /// Has to come before the session uses a table, or `closes` one for all others. The first use can give the database
+    /// its name, and then this says so.
+    pub fn settle(&self, closes: bool) -> Result<Option<Error>, Error> {
+        self.seat.as_ref().map_or(Ok(None), |seat| seat.settle(closes))
     }
 }
 

@@ -6,6 +6,7 @@
 //! while all rows are in memory twice.
 
 use super::ast::{Drop, Name};
+use super::bind::Login;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, first, number_at, row_named, rows_of, text_at};
 use super::check::check;
 use super::eval::internal;
@@ -199,7 +200,13 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
 
 /// DROP INDEX, with its notices, if that is all that a transaction does. The engine can't drop one, so this writes the
 /// log anew without it. That has to wait until no transaction is open.
-pub fn drop_index(store: &Store, drop: &Drop, is_open: bool, limits: &Limits) -> Result<Vec<Error>, Error> {
+pub fn drop_index(
+    store: &Store,
+    drop: &Drop,
+    login: &Login,
+    is_open: bool,
+    limits: &Limits,
+) -> Result<Vec<Error>, Error> {
     let look = |db: &mut Db| {
         let xid = db.begin(false);
         let found = named(db, xid, drop, is_open);
@@ -209,8 +216,9 @@ pub fn drop_index(store: &Store, drop: &Drop, is_open: bool, limits: &Limits) ->
     let mut turn = store.enter()?;
     let mut found = look(turn.db());
     if found.as_ref().is_ok_and(|(rows, _)| !rows.is_empty()) {
-        if let Err(error) = turn.alone(limits, &mut None) {
-            // That it has waited tells of the index.
+        let ready = login.settle(true).and_then(|_| turn.alone(limits, &mut None));
+        if let Err(error) = ready {
+            // That it has come so far tells of the index.
             turn.finish()?;
             return Err(error);
         }

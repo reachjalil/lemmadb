@@ -112,6 +112,15 @@ impl Display for Statement {
             Statement::Deallocate(Some(name)) => write!(out, "DEALLOCATE {name}"),
             Statement::DiscardAll => out.write_str("DISCARD ALL"),
             Statement::Nothing(text, _) => out.write_str(&text.to_uppercase()),
+            Statement::Database(name, action) => {
+                write!(out, "{} {name}", action.tag())?;
+                match action {
+                    DatabaseAction::Create(options) => options.iter().try_for_each(|(option, value)| {
+                        let value = value.as_ref().map_or("DEFAULT".to_string(), |value| literal(value));
+                        write!(out, " {option} = {value}")
+                    }),
+                }
+            }
         }
     }
 }

@@ -103,11 +103,14 @@ Begin a transaction there that keeps to one moment:
 bank=> BEGIN ISOLATION LEVEL REPEATABLE READ;
 BEGIN
 bank=*> SELECT sum(balance) FROM account;
+NOTICE:  the name of this database is "bank" from now on
  sum
 -----
  100
 (1 row)
 ```
+
+The notice comes only once. A server can have [several databases](/docs/connect#several-databases), and yours had no name in the shell.
 
 Open a third terminal, for somebody else:
 

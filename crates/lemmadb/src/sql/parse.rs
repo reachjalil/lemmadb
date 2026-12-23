@@ -652,6 +652,9 @@ impl Parser<'_> {
         if self.eat("table|unlogged table") {
             return self.create_table();
         }
+        if self.eat("database") {
+            return self.create_database();
+        }
         let unique = self.eat("unique");
         if self.eat("index") {
             return self.create_index(unique).map(Statement::CreateIndex);
@@ -673,6 +676,18 @@ impl Parser<'_> {
             return self.refuse("CREATE SCHEMA with more than a name");
         }
         Ok(Statement::CreateSchema(if_not_exists))
+    }
+
+    /// The options of a database have no commas between them.
+    fn create_database(&mut self) -> Parsed<Statement> {
+        let (name, mut options) = (self.name()?, Vec::new());
+        self.eat("with");
+        while !self.at_end() && !self.is(";") {
+            let option = self.setting_name(&[("connection limit", "connection_limit")])?;
+            self.eat("=");
+            options.push((option, if self.eat("default") { None } else { Some(self.setting()?) }));
+        }
+        Ok(Statement::Database(name, DatabaseAction::Create(options)))
     }
 
     fn drop_objects(&mut self) -> Parsed<Statement> {

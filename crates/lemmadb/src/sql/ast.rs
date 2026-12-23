@@ -84,6 +84,8 @@ pub enum Statement {
     Deallocate(Option<Name>),
     /// Makes the session as it was when the client connected.
     DiscardAll,
+    /// CREATE DATABASE and its kin, with the name of the database
+    Database(Name, DatabaseAction),
     /// What ends something that LemmaDB doesn't have: the text and its tag. Pools send these with each connection
     /// that comes back to them.
     Nothing(&'static str, &'static str),
@@ -95,6 +97,22 @@ impl Statement {
     pub fn is_query(&self) -> bool {
         use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update};
         matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_) | CreateTableAs(_))
+    }
+}
+
+/// What is done with a whole database
+#[derive(Clone, Debug, PartialEq)]
+pub enum DatabaseAction {
+    /// With its options, each with a value or `None` for `DEFAULT`
+    Create(Vec<(Name, Option<String>)>),
+}
+
+impl DatabaseAction {
+    /// Its first words, which are its answer too
+    pub fn tag(&self) -> &'static str {
+        match self {
+            DatabaseAction::Create(_) => "CREATE DATABASE",
+        }
     }
 }
 

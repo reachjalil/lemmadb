@@ -1,0 +1,406 @@
+//! Several databases in one folder, as clients of `lemmadb serve` reach them by their names. Two names are never the
+//! same tables, whatever happens on the way.
+//!
+//! What PostgreSQL has too is in `tests/databases.py`, which asks both.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use std::{fs, thread};
+
+/// A folder for one test, which isn't there yet
+fn place(test: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("databases").join(test);
+    let _ = fs::remove_dir_all(&path);
+    path
+}
+
+/// A server that is killed when this goes
+struct Server {
+    program: Child,
+    address: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+/// The program with these arguments, and all that it says
+fn run(args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_lemmadb")).args(args).stdin(Stdio::null()).output().unwrap();
+    String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+}
+
+/// Runs SQL in the shell, which gives a database no name.
+fn shell(folder: &Path, sql: &str) -> String {
+    run(&[folder.to_str().unwrap(), "-c", sql])
+}
+
+impl Server {
+    fn start(folder: &Path) -> Server {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lemmadb"));
+        command.arg("serve").arg(folder).args(["--listen", "127.0.0.1:0"]);
+        let mut program = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(program.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        let address = line.split_whitespace().find(|word| word.starts_with("127.0.0.1:")).expect("it listens");
+        Server { address: address.trim_end_matches('.').to_string(), program }
+    }
+
+    /// Somebody who has asked for the database of this name, and hasn't read the answer yet
+    fn hello(&self, database: &str) -> Client {
+        let mut client = Client(TcpStream::connect(&self.address).unwrap());
+        client.0.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let hello = [b"\0\x03\0\0user\0me\0database\0", database.as_bytes(), b"\0\0"].concat();
+        client.0.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat()).unwrap();
+        client
+    }
+
+    /// A session in the database of this name, or what the server says against it
+    fn try_connect(&self, database: &str) -> Result<Client, String> {
+        let mut client = self.hello(database);
+        let said = client.answers();
+        if said.is_empty() { Ok(client) } else { Err(said) }
+    }
+
+    #[track_caller]
+    fn connect(&self, database: &str) -> Client {
+        self.try_connect(database).unwrap_or_else(|said| panic!("{database}: {said}"))
+    }
+
+    /// The code and the message that somebody hears who can't connect
+    #[track_caller]
+    fn refusal(&self, database: &str) -> String {
+        self.try_connect(database).err().unwrap_or_else(|| panic!("the server lets in whoever wants {database}"))
+    }
+}
+
+struct Client(TcpStream);
+
+impl Client {
+    /// The rows and the tag of each statement, a line for each, and notices and errors with their codes
+    fn ask(&mut self, sql: &str) -> String {
+        // A server that has ended the session doesn't read this any more, but it has said why.
+        let _ = self.0.write_all(&[b"Q", &(sql.len() as u32 + 5).to_be_bytes()[..], sql.as_bytes(), b"\0"].concat());
+        self.answers()
+    }
+
+    fn answers(&mut self) -> String {
+        let mut lines = Vec::new();
+        while let Some((kind, body)) = self.message() {
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string();
+            let field = |letter| {
+                let mut fields = body.split(|byte| *byte == 0);
+                fields.find(|it| it.first() == Some(&letter)).map_or(String::new(), |it| text(&it[1..]))
+            };
+            match kind {
+                b'Z' => break,
+                b'D' => lines.push(row(&body)),
+                b'C' => lines.push(text(&body)),
+                b'E' | b'N' => lines.push(format!("{} {} {}", field(b'S'), field(b'C'), field(b'M'))),
+                _ => {}
+            }
+        }
+        lines.join("\n")
+    }
+
+    fn message(&mut self) -> Option<(u8, Vec<u8>)> {
+        let mut head = [0; 5];
+        self.0.read_exact(&mut head).ok()?;
+        let mut body = vec![0; u32::from_be_bytes(head[1..].try_into().unwrap()) as usize - 4];
+        self.0.read_exact(&mut body).ok()?;
+        Some((head[0], body))
+    }
+
+    /// Whether the server has ended the session, without asking for anything more
+    fn is_gone(&mut self) -> bool {
+        self.0.shutdown(Shutdown::Write).unwrap();
+        self.answers().contains("57P01")
+    }
+}
+
+/// The values of a row in text, with bars between them
+fn row(body: &[u8]) -> String {
+    let (mut values, mut rest) = (Vec::new(), &body[2..]);
+    while let Some((size, behind)) = rest.split_first_chunk::<4>() {
+        let (value, next) = behind.split_at(i32::from_be_bytes(*size).max(0) as usize);
+        values.push(String::from_utf8_lossy(value).into_owned());
+        rest = next;
+    }
+    values.join("|")
+}
+
+const GONE: &str = "FATAL 57P01 terminating connection due to administrator command";
+const TABLE: &str = "CREATE TABLE item (id int PRIMARY KEY, name text)";
+
+fn no(database: &str) -> String {
+    format!("FATAL 3D000 database \"{database}\" does not exist")
+}
+
+/// What the file says that names the first database
+fn name(folder: &Path) -> Option<String> {
+    fs::read_to_string(folder.join("name")).ok()
+}
+
+#[test]
+fn the_first_use_of_a_table_gives_a_database_its_name() {
+    let folder = place("first");
+    let mut server = Server::start(&folder);
+    let mut shop = server.connect("shop");
+    // None of this uses a table.
+    for (database, sql) in [
+        ("postgres", "SELECT 1"),
+        ("health", ""),
+        ("test", "SELECT * FROM nothing"),
+        ("other", "BEGIN; SELECT now(); ROLLBACK; SELECT * FROM lemma_schema; DROP TABLE IF EXISTS nothing; VACUUM"),
+    ] {
+        server.connect(database).ask(sql);
+    }
+    assert_eq!(name(&folder), None);
+    let (mut test, mut idle, mut open) = (server.connect("test"), server.connect("idle"), server.connect("open"));
+    assert_eq!(open.ask("BEGIN; SELECT 1"), "BEGIN\n1\nSELECT 1");
+    let mut twin = server.connect("shop");
+    assert_eq!(shop.ask(TABLE), "CREATE TABLE");
+    assert_eq!(name(&folder).as_deref(), Some("shop\n"));
+    // Whoever had come in by another name hears of it with the next statement, whatever that is.
+    assert_eq!(test.ask("CREATE TABLE test (id int)"), GONE);
+    assert_eq!(open.ask("SELECT 1"), GONE);
+    assert!(idle.is_gone());
+    assert_eq!(twin.ask("INSERT INTO item VALUES (1, 'lamp')"), "INSERT 0 1");
+    for _ in 0..2 {
+        assert_eq!(server.connect("shop").ask("SELECT name FROM item"), "lamp\nSELECT 1");
+        for database in ["test", "Shop", "me", "shop\n", "lemmadb"] {
+            assert_eq!(server.refusal(database), no(database));
+        }
+        // This one is always there, and it is another one.
+        assert_eq!(server.connect("postgres").ask("SELECT * FROM lemma_schema"), "SELECT 0");
+        drop(server);
+        server = Server::start(&folder);
+    }
+}
+
+/// Whatever somebody does with a table first is a use of it. A second client that comes in between with another name
+/// doesn't get to it.
+#[test]
+fn every_use_counts() {
+    let folder = place("uses");
+    for sql in [
+        "SELECT * FROM item",
+        "SELECT 1 WHERE EXISTS (SELECT FROM item)",
+        "INSERT INTO item VALUES (2, 'chair')",
+        "UPDATE item SET name = 'light' WHERE id = 9",
+        "DELETE FROM item WHERE id = 9",
+        "EXPLAIN SELECT * FROM item",
+        "PREPARE p AS SELECT * FROM item",
+        "CREATE TABLE more AS SELECT 1 AS id",
+        "CREATE TABLE more (id int)",
+        "BEGIN; CREATE TABLE more (id int); ROLLBACK",
+        "SELECT nothing FROM item",
+        "VACUUM item",
+    ] {
+        let _ = fs::remove_dir_all(&folder);
+        shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+        let server = Server::start(&folder);
+        let mut other = server.connect("other");
+        let said = server.connect("shop").ask(sql);
+        assert!(said.contains("NOTICE 00000 the name of this database is \"shop\" from now on"), "{sql}: {said}");
+        assert_eq!(name(&folder).as_deref(), Some("shop\n"), "{sql}");
+        assert_eq!(other.ask("SELECT * FROM item"), GONE, "{sql}");
+        // It says so once.
+        assert_eq!(server.connect("shop").ask("SELECT name FROM item WHERE id = 1"), "lamp\nSELECT 1");
+    }
+}
+
+/// Test runs begin with taking all tables away, under a name of their own. If one is the first to come to a database
+/// that is older than names, that must not be its first use.
+#[test]
+fn an_older_database_is_not_taken_apart_under_its_first_name() {
+    let folder = place("older");
+    shell(&folder, &format!("{TABLE}; CREATE INDEX item_name ON item (name); INSERT INTO item VALUES (1, 'lamp')"));
+    let server = Server::start(&folder);
+    let mut test = server.connect("shop_test");
+    for sql in [
+        "DROP TABLE item",
+        "DROP TABLE IF EXISTS nothing, item",
+        "TRUNCATE item",
+        "ALTER TABLE item DROP COLUMN name",
+        "DROP INDEX item_name",
+        "BEGIN; DROP INDEX item_name",
+        "ALTER INDEX item_name RENAME TO other",
+        "CREATE INDEX ON item (id)",
+    ] {
+        let said = test.ask(sql);
+        let error = "ERROR 55000 this database has no name yet, and \"shop_test\" may be the wrong one";
+        assert!(said.ends_with(error), "{sql}: {said}");
+        test.ask("ROLLBACK");
+    }
+    assert_eq!(name(&folder), None);
+    assert!(server.connect("shop").ask("SELECT name FROM item").ends_with("lamp\nSELECT 1"));
+    assert_eq!(test.ask("DROP TABLE item"), GONE);
+    assert_eq!(server.connect("shop").ask("TRUNCATE item; DROP TABLE item"), "TRUNCATE TABLE\nDROP TABLE");
+}
+
+/// Versions before this one know nothing of names. What they wrote goes on, and they find it again.
+#[test]
+fn a_database_of_version_0_1_0_goes_on() {
+    for log in ["0.1.0.log", "0.1.0-vacuum.log"] {
+        let folder = place(log);
+        fs::create_dir_all(&folder).unwrap();
+        let old = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/logs").join(log)).unwrap();
+        fs::write(folder.join("log"), &old).unwrap();
+        let server = Server::start(&folder);
+        server.connect("postgres").ask("SELECT 1");
+        let said = server.connect("world").ask("SELECT name FROM city WHERE id = 1");
+        assert!(said.ends_with("\nTokyo\nSELECT 1"), "{said}");
+        assert_eq!(server.refusal("moon"), no("moon"));
+        assert_eq!(server.connect("postgres").ask("CREATE DATABASE moon"), "CREATE DATABASE");
+        assert_eq!(server.connect("moon").ask("CREATE TABLE city (id int)"), "CREATE TABLE");
+        drop(server);
+        // The first database is still where they look for it, and nothing of the others is in there.
+        assert!(shell(&folder, "SELECT count(*) FROM city").contains(" 5\n"));
+        assert!(shell(&folder.join("databases/moon"), "SELECT count(*) FROM city").contains(" 0\n"));
+    }
+}
+
+#[test]
+fn a_database_that_is_made_is_still_there_after_a_crash() {
+    let folder = place("made");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE \"Shop/..\""), "CREATE DATABASE");
+    // Nobody has used a table yet, so the first one has no name, and each name but this one reaches it.
+    assert_eq!(name(&folder), None);
+    assert_eq!(server.connect("Shop/..").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("shop").ask("SELECT * FROM lemma_schema"), "SELECT 0");
+    drop(server);
+    let server = Server::start(&folder);
+    assert_eq!(server.connect("Shop/..").ask("SELECT * FROM item"), "SELECT 0");
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE shop"), "ERROR 42P04 database \"shop\" already exists");
+    let names = |folder: &Path| {
+        let mut names = Vec::from_iter(fs::read_dir(folder).unwrap().map(|it| it.unwrap().file_name()));
+        names.sort();
+        names
+    };
+    assert_eq!(names(&folder), ["databases", "lock", "log", "name"]);
+    assert_eq!(names(&folder.join("databases")), ["%53hop%2f%2e%2e", "postgres"]);
+}
+
+/// Somebody can be connected with a name that nobody has made. Then it is taken, or two databases would have it.
+#[test]
+fn a_name_that_somebody_is_in_with_is_taken() {
+    let folder = place("taken");
+    let server = Server::start(&folder);
+    let mut shop = server.connect("shop");
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE shop"), "ERROR 42P04 database \"shop\" already exists");
+    assert_eq!(boss.ask("CREATE DATABASE shop_test"), "CREATE DATABASE");
+    assert_eq!(shop.ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("shop_test").ask("SELECT * FROM lemma_schema"), "SELECT 0");
+}
+
+/// A crash can leave a folder without a log, and somebody can delete one. Neither is a database, and nobody gets into
+/// another one by its name.
+#[test]
+fn a_folder_without_a_log_is_no_database() {
+    let folder = place("left");
+    fs::create_dir_all(folder.join("databases/shop")).unwrap();
+    fs::write(folder.join("databases/shop/log.new"), "half a log").unwrap();
+    let server = Server::start(&folder);
+    assert_eq!(server.refusal("shop"), no("shop"));
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE shop"), "CREATE DATABASE");
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    drop(server);
+    fs::remove_file(folder.join("databases/shop/log")).unwrap();
+    let server = Server::start(&folder);
+    assert_eq!(server.refusal("shop"), no("shop"));
+    // The first one that has had a name doesn't come back empty either.
+    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
+    drop(server);
+    fs::remove_file(folder.join("log")).unwrap();
+    for args in [&["serve", folder.to_str().unwrap(), "--listen", "127.0.0.1:0"][..], &[folder.to_str().unwrap()]] {
+        let said = run(args);
+        assert!(said.contains("the database has had a name, so its log is lost"), "{said}");
+    }
+    assert!(!folder.join("log").exists());
+}
+
+#[test]
+fn one_that_cannot_be_opened_harms_no_other() {
+    let folder = place("damaged");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE bad"), "CREATE DATABASE");
+    assert_eq!(boss.ask("CREATE DATABASE used"), "CREATE DATABASE");
+    fs::write(folder.join("databases/bad/log"), "this is no log at all").unwrap();
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_lemmadb"));
+    let mut shell =
+        shell.arg(folder.join("databases/used")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    shell.stdin.as_mut().unwrap().write_all(b"CREATE TABLE in_the_shell (id int);\n").unwrap();
+    BufReader::new(shell.stdout.as_mut().unwrap()).read_line(&mut String::new()).unwrap();
+    for _ in 0..2 {
+        assert!(server.refusal("bad").contains("FATAL XX001"), "{}", server.refusal("bad"));
+        assert!(server.refusal("used").contains("is already open"), "{}", server.refusal("used"));
+    }
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+    // Once the shell is gone, the server gets it.
+    assert_eq!(server.connect("used").ask("SELECT * FROM in_the_shell"), "SELECT 0");
+    assert_eq!(boss.ask("SELECT 1"), "1\nSELECT 1");
+}
+
+/// A long log takes a while to read. This one is a pipe that nobody writes to, so that takes for ever.
+#[test]
+fn nobody_waits_for_another_database() {
+    let folder = place("slow");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE slow"), "CREATE DATABASE");
+    let log = folder.join("databases/slow/log");
+    fs::remove_file(&log).unwrap();
+    assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
+    let mut slow = Vec::from_iter((0..3).map(|_| server.hello("slow")));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE other"), "CREATE DATABASE");
+    assert_eq!(server.connect("other").ask("SELECT 1"), "1\nSELECT 1");
+    for client in &mut slow {
+        client.0.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        assert!(client.message().is_none(), "it got in without a log");
+    }
+}
+
+/// They all come at the same moment, before it is open. One opens it, and the others get the same.
+#[test]
+fn many_can_come_at_once() {
+    let folder = place("many");
+    let server = Server::start(&folder);
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE shop"), "CREATE DATABASE");
+    assert_eq!(server.connect("shop").ask("CREATE TABLE item (id serial PRIMARY KEY)"), "CREATE TABLE");
+    drop(server);
+    let server = Server::start(&folder);
+    thread::scope(|scope| {
+        for _ in 0..20 {
+            scope.spawn(|| assert_eq!(server.connect("shop").ask("INSERT INTO item DEFAULT VALUES"), "INSERT 0 1"));
+        }
+    });
+    assert_eq!(server.connect("shop").ask("SELECT count(*), max(id) FROM item"), "20|20\nSELECT 1");
+    // The first use of a table is a race too. One name wins it, and the others make nothing.
+    let done = thread::scope(|scope| {
+        let clients =
+            Vec::from_iter((0..20).map(|number| (format!("db{number}"), server.connect(&format!("db{number}")))));
+        let first = |(name, mut client): (String, Client)| (client.ask("CREATE TABLE mine (id int)"), name);
+        let threads = Vec::from_iter(clients.into_iter().map(|client| scope.spawn(move || first(client))));
+        Vec::from_iter(threads.into_iter().map(|thread| thread.join().unwrap()))
+    });
+    let (won, lost): (Vec<_>, Vec<_>) = done.into_iter().partition(|(said, _)| said == "CREATE TABLE");
+    assert_eq!((won.len(), name(&folder)), (1, Some(format!("{}\n", won[0].1))));
+    assert!(lost.iter().all(|(said, _)| said == GONE), "{lost:?}");
+}

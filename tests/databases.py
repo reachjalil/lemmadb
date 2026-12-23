@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Make and use databases on PostgreSQL 18 and on LemmaDB, and compare what each client hears.
+
+usage: databases.py [PART ...] [--program PATH] [--bin FOLDER]
+
+A part is a function below whose name begins with `play_`. It has sessions that connect to databases by their names and
+say something there. Each part runs on both servers, and all that they answer has to be the same: rows, tags, errors with
+their details and places, and notices. Without a PART all of them run.
+
+Hints aren't compared, since LemmaDB has some that PostgreSQL doesn't. How a new server gets its first name is LemmaDB's
+own, and crates/lemmadb/tests/databases.rs tests that.
+"""
+import argparse
+import difflib
+import sys
+
+from answers import text
+from client import Lost
+from servers import LemmaDB, Postgres, lemmadb_program
+
+# PostgreSQL copies a database file by file, which takes a busy machine a while.
+PATIENCE = 300
+TABLE = "CREATE TABLE item (id int PRIMARY KEY, name text); INSERT INTO item VALUES (1, 'lamp'), (2, 'chair')"
+
+
+class Stage:
+    """A server with a database `shop` that has rows, the sessions on it by their names, and all that was said"""
+
+    def __init__(self, server):
+        self.server, self.sessions, self.said = server, {}, []
+        if server.name == "PostgreSQL":
+            server.connect(seconds=PATIENCE).rows("CREATE DATABASE shop")
+        server.connect(database="shop").rows(TABLE)
+
+    def connect(self, who, database):
+        try:
+            self.sessions[who] = self.server.connect(database=database, seconds=PATIENCE)
+            heard = "    connected"
+        except Lost as lost:
+            heard = shown([lost.error or {"M": str(lost)}])
+        self.said.append(f"{who} connects to {database!r}\n{heard}")
+
+    def ask(self, who, *statements, params=None):
+        """Sends one text after the other, and notes what comes back. A session can end by that."""
+        for sql in statements:
+            client = self.sessions[who]
+            try:
+                answers, last = client.ask(sql, params), []
+            except Lost as lost:
+                answers, last = [], [lost.error or {"M": str(lost)}]
+            heard = [shown(client.notices), text([plain(it) for it in answers]), shown(last), f"    {client.status}"]
+            self.said.append("\n".join([f"{who}> {sql}", *filter(None, heard)]))
+
+    def leave(self, who):
+        self.sessions.pop(who).close()
+
+
+def plain(answer):
+    if answer.error:
+        answer.error.pop("H", None)
+    return answer
+
+
+def shown(errors):
+    """Notices, and errors that end a session"""
+    return "\n".join("    " + " ".join(f"{letter}={error[letter]}" for letter in "SCMDP" if letter in error)
+                     for error in errors)
+
+
+# ---- The parts
+
+def play_names(stage):
+    """Each name is a database of its own, whatever a file system thinks of it."""
+    stage.connect("boss", "postgres")
+    wide = "w" * 64
+    names = ["Shop", "SHOP", "é", "e\u0301", "a/b", "..", ".", "a%2fb", 'x"y', "x'y", " ", "-", "a\nb", "ſhop", "語" * 21, wide]
+    for name in ["nothing", "template0", *names]:
+        stage.connect("nobody", name)
+    stage.connect("boss", "")
+    stage.ask("boss", "SELECT current_database()")
+    for name in names:
+        stage.ask("boss", 'CREATE DATABASE "{}"'.format(name.replace('"', '""')))
+    for name in names:
+        stage.connect(name, name)
+        stage.ask(name, "CREATE TABLE own (name text)", "INSERT INTO own VALUES (current_database())")
+    for name in names:
+        stage.ask(name, "SELECT name FROM own", "SELECT * FROM item")
+    stage.connect("cut", wide[1:])
+    stage.ask("cut", "SELECT name FROM own")
+    stage.connect("dev", "shop")
+    stage.ask("dev", "SELECT * FROM item ORDER BY id", "SELECT * FROM own")
+
+
+def play_create(stage):
+    stage.connect("boss", "postgres")
+    stage.ask("boss", "CREATE DATABASE one", "CREATE DATABASE one", "CREATE DATABASE shop", "CREATE DATABASE postgres",
+              "CREATE DATABASE template1", "create database ONE", 'CREATE DATABASE "One"', f"CREATE DATABASE {'l' * 70}",
+              "CREATE DATABASE", "CREATE DATABASE 'two'", "CREATE DATABASE select", "CREATE DATABASE two.three",
+              "CREATE DATABASE two, three", "CREATE DATABASE IF NOT EXISTS two")
+    stage.ask("boss", "CREATE DATABASE two", params=())
+    stage.ask("boss", "CREATE DATABASE $1", params=("three",))
+    stage.connect("two", "two")
+    stage.ask("two", "SELECT current_database()", "SELECT * FROM item")
+
+
+def play_options(stage):
+    stage.connect("boss", "postgres")
+    fine = ["WITH", "WITH ENCODING = 'unicode'", "encoding utf8 template template0", "ENCODING 6 TEMPLATE = template1",
+            """OWNER "postgres" LC_COLLATE = 'C' LC_CTYPE 'C' ENCODING 'UTF-8'""", "OWNER = postgres LOCALE 'C'",
+            "TEMPLATE DEFAULT OWNER DEFAULT ENCODING = DEFAULT LOCALE DEFAULT TABLESPACE DEFAULT CONNECTION LIMIT DEFAULT",
+            "TABLESPACE pg_default CONNECTION LIMIT -1 ALLOW_CONNECTIONS true IS_TEMPLATE = false STRATEGY 'wal_log'"]
+    wrong = ["ENCODING", "ENCODING =", "WITH (ENCODING 'UTF8')", "ENCODING 'UTF8', OWNER postgres",
+             "ENCODING 'UTF8' ENCODING 'UTF8'", "OWNER postgres TEMPLATE template0 OWNER postgres", "OWNER current_user"]
+    for number, options in enumerate([*fine, *wrong], 1):
+        stage.ask("boss", f"CREATE DATABASE o{number} {options}")
+
+
+def play_blocks(stage):
+    """What can't be undone can't be a part of something either."""
+    stage.connect("boss", "postgres")
+    stage.ask("boss", "BEGIN", "CREATE DATABASE one", "SELECT 1", "CREATE DATABASE one", "ROLLBACK",
+              "SELECT 1; CREATE DATABASE one", "CREATE DATABASE one; SELECT 1", "CREATE DATABASE one; CREATE DATABASE two",
+              "BEGIN; CREATE DATABASE one OWNER nobody", "ROLLBACK", "PREPARE make AS CREATE DATABASE one")
+    stage.connect("nobody", "one")
+
+
+def compare(part, postgres, program):
+    """Plays a part on both, shows each difference, and gives whether there was one."""
+    stage = Stage(postgres)
+    part(stage)
+    boss = postgres.connect(seconds=PATIENCE)
+    for [name] in boss.rows("SELECT datname FROM pg_database WHERE datname <> 'postgres' AND NOT datistemplate"):
+        boss.rows('DROP DATABASE "{}" (FORCE)'.format(name.replace('"', '""')))
+    with LemmaDB(program) as server:
+        ours = Stage(server)
+        part(ours)
+    name = part.__name__.removeprefix("play_")
+    print(f"{'same   ' if stage.said == ours.said else 'DIFFERS'} {name}, {len(stage.said)} answers", flush=True)
+    lines = ["\n".join(it.said).splitlines() for it in (stage, ours)]
+    for line in difflib.unified_diff(*lines, "PostgreSQL", "LemmaDB", n=4, lineterm=""):
+        print(line, flush=True)
+    return stage.said != ours.said
+
+
+def main():
+    parts = {name.removeprefix("play_"): part for name, part in globals().items() if name.startswith("play_")}
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("parts", nargs="*", metavar="PART", help=", ".join(parts))
+    parser.add_argument("--program", help="the lemmadb program, which is built if this is left out")
+    parser.add_argument("--bin", help="the folder of PostgreSQL's programs")
+    args = parser.parse_args()
+    if unknown := set(args.parts) - set(parts):
+        parser.error(f"there is no part {', '.join(unknown)}")
+    program = lemmadb_program(args.program)
+    with Postgres(args.bin) as postgres:
+        wrong = [name for name in args.parts or parts if compare(parts[name], postgres, program)]
+    if wrong:
+        sys.exit(f"LemmaDB says something else than PostgreSQL in {', '.join(wrong)}")
+    print(f"all {len(args.parts or parts)} parts have PostgreSQL's answers")
+
+
+if __name__ == "__main__":
+    main()

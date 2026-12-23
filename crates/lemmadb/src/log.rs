@@ -46,6 +46,7 @@ pub trait Log: Send {
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
+/// | `name`, `databases` | What a server with [several databases](crate::databases) puts beside them |
 ///
 /// | Bytes of `log` | What they are |
 /// |---|---|
@@ -107,31 +108,20 @@ impl Folder {
         }
         make(path.as_ref())?;
         let path = path.as_ref().canonicalize()?;
-        let lock = path.join("lock");
-        let lock = files().create(true).truncate(false).open(&lock).map_err(about(&lock))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::new(
-                ErrorKind::WouldBlock,
-                format!(
-                    "the database in {} is already open. Don't delete its file `lock`, since two programs at once \
-                     would lose each other's commits.",
-                    path.display()
-                ),
-            ),
-            TryLockError::Error(error) => about(&path)(error),
-        })?;
+        let lock = lock(&path)?;
         // For a second after a Mac has changed the log, a container on it can see the new bytes with the old length.
         // The last commit looks torn then, and would be cut off. A list of the folder brings the length up to date,
         // which `tests/turns.py` shows.
         fs::read_dir(&path).map_err(about(&path))?.count();
         let found = find(&path.join("log"))?;
-        let draft = path.join("log.new");
-        match fs::remove_file(&draft) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(about(&draft)(error)),
-            _ => {}
-        }
+        remove(&path.join("log.new"))?;
         let (head, file) = match found {
             Some(found) => found,
+            // Taken for a new database, it would hide the loss.
+            None if path.join("name").try_exists()? => {
+                let why = "this file isn't there, but the database has had a name, so its log is lost";
+                return Err(about(&path.join("log"))(io::Error::new(ErrorKind::InvalidData, why)));
+            }
             // A new database gets its first log as a whole too, so a crash never leaves a part of a head.
             None => (Head { size: HEAD, whole: 0 }, put(&path, &[], || Ok(()))?),
         };
@@ -293,7 +283,7 @@ impl Head {
 }
 
 /// Puts the path in front of an error, since the system's text leaves it out.
-fn about(path: &Path) -> impl FnOnce(io::Error) -> io::Error {
+pub(crate) fn about(path: &Path) -> impl FnOnce(io::Error) -> io::Error {
     move |error| io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
@@ -304,6 +294,24 @@ fn files() -> OpenOptions {
     std::os::unix::fs::OpenOptionsExt::mode(&mut files, 0o600);
     files.read(true).write(true);
     files
+}
+
+/// Keeps other programs out of the folder for as long as this file is open.
+pub(crate) fn lock(folder: &Path) -> io::Result<File> {
+    let path = folder.join("lock");
+    let lock = files().create(true).truncate(false).open(&path).map_err(about(&path))?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => io::Error::new(
+            ErrorKind::WouldBlock,
+            format!(
+                "the database in {} is already open. Don't delete its file `lock`, since two programs at once \
+                 would lose each other's commits.",
+                folder.display()
+            ),
+        ),
+        TryLockError::Error(error) => about(folder)(error),
+    })?;
+    Ok(lock)
 }
 
 /// Opens the log, if there is one. A file that is somebody else's, or that a person should look at, is an error.
@@ -320,7 +328,7 @@ fn find(log: &Path) -> io::Result<Option<(Head, File)>> {
 /// Writes a new log and puts it in place of the old one, if there is any. The folder isn't flushed yet.
 ///
 /// Writing can take seconds. So `check` is asked right before the new log takes the place of the other.
-fn put(folder: &Path, log: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<File> {
+pub(crate) fn put(folder: &Path, log: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<File> {
     let draft = folder.join("log.new");
     let head = Head { size: HEAD, whole: log.len() as u64 };
     let file = create(&draft, &[&head.bytes(), log, &[MARK]])?;
@@ -349,7 +357,7 @@ fn id(file: &fs::Metadata) -> (u64, u64) {
 }
 
 /// Writes a file that wasn't there and flushes it, or leaves none.
-fn create(path: &Path, parts: &[&[u8]]) -> io::Result<File> {
+pub(crate) fn create(path: &Path, parts: &[&[u8]]) -> io::Result<File> {
     let mut file = files().create_new(true).open(path).map_err(about(path))?;
     let written = parts.iter().try_for_each(|part| file.write_all(part));
     match written.and_then(|()| file.sync_all()) {
@@ -361,8 +369,16 @@ fn create(path: &Path, parts: &[&[u8]]) -> io::Result<File> {
     }
 }
 
+/// Deletes a file, if it is there.
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(about(path)(error)),
+        _ => Ok(()),
+    }
+}
+
 /// Makes the names in a folder durable, which the flush of a file doesn't do.
-fn flush(folder: &Path) -> io::Result<()> {
+pub(crate) fn flush(folder: &Path) -> io::Result<()> {
     File::open(folder).and_then(|it| it.sync_all()).map_err(about(folder))
 }
 

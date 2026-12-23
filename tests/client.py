@@ -10,7 +10,11 @@ from dataclasses import dataclass, field
 
 
 class Lost(Exception):
-    """The server closed the connection, or never answered."""
+    """The server closed the connection, or never answered. `error` has the letters of what it said before, if any."""
+
+    def __init__(self, why, error=None):
+        super().__init__(why)
+        self.error = error
 
 
 @dataclass
@@ -111,7 +115,7 @@ class Client:
         data = self.socket.recv(1 << 16)
         if not data:
             error = self.found[-1].error if self.found else None
-            raise Lost(error["M"] if error else "the server closed the connection")
+            raise Lost(error["M"] if error else "the server closed the connection", error)
         self.unread += data
         at = 0
         while len(self.unread) - at >= 5:

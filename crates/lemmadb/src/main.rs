@@ -2,8 +2,9 @@
 
 mod shell;
 
+use lemmadb::databases::Databases;
 use lemmadb::log::{BEFORE_COMMIT, inside};
-use lemmadb::{Database, Value};
+use lemmadb::{Database, Error, Value};
 use lemmadb_core::lemma_core::Db;
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
 use lemmadb_core::lemma_wal;
@@ -42,10 +43,14 @@ const SERVE_HELP: &str = "\
 
 Serves the database in this folder over PostgreSQL's protocol, up to 100 clients at once:
 
-  psql -h 127.0.0.1 -p 5432
+  psql -h 127.0.0.1 -p 5432 shop
+
+The first client that uses a table gives the database its name, here `shop`. Until then
+every name reaches it, and from then on all other names are other databases. CREATE
+DATABASE makes one, in FOLDER/databases. `postgres` is always there.
 
 There are no passwords and no TLS yet, so it only listens on a loopback address, which
-only this machine can reach. Any user name and any database name will do.
+only this machine can reach. Any user name will do.
 
 With --anyone it listens on any address, and whoever reaches that can read and change
 everything. That is for a container whose port is only open to this machine.
@@ -110,13 +115,20 @@ fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
         // That can take seconds or longer.
         complain(&format!("Reading a log of {size} bytes."));
     }
-    let db = Database::open(folder).map_err(|error| io::Error::other(error.message))?;
+    let db = open_quietly(Path::new(folder)).map_err(|error| io::Error::other(error.message))?;
     let found = db.recovered();
     if found.good + found.cut == 0 {
         complain("This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.");
     } else if is_watched {
         complain(&format!("Recovered {} bytes of commits.", found.good));
     }
+    Ok(db)
+}
+
+/// Opens the database, and says only what is wrong with it.
+fn open_quietly(folder: &Path) -> Result<Database, Error> {
+    let db = Database::open(folder)?;
+    let (found, folder) = (db.recovered(), folder.display());
     let cut = found.cut;
     match found.behind {
         _ if cut == 0 => {}
@@ -169,8 +181,16 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     })?;
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
     end_with(&db);
-    lemmadb::wire::serve(&db, listener)?;
+    let databases = Databases::new(folder, db, open_another).map_err(|error| io::Error::other(error.message))?;
+    databases.serve(listener)?;
     Ok(true)
+}
+
+/// Opens one more database for a server, which ends with each of them.
+fn open_another(folder: &Path) -> Result<Database, Error> {
+    let db = open_quietly(folder)?;
+    end_with(&db);
+    Ok(db)
 }
 
 /// Ends the program once the database can't go on, so that whatever watches over a server starts it again.

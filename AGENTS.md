@@ -30,6 +30,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | How sessions take turns, and when a commit is durable | `crates/lemmadb/src/store.rs` |
 | The files of a database | `crates/lemmadb/src/log.rs` |
 | What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
+| Which database a client gets | `crates/lemmadb/src/databases.rs` |
 | Visibility, locks, indexes, recovery, query plans | `engine/`, and first [engine/DESIGN.md](engine/DESIGN.md) |
 
 ## How to work

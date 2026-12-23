@@ -31,6 +31,9 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb
 The first line starts a server, and the second connects to it, as any program on your computer can. There are no passwords
 yet. So `127.0.0.1:` before the port leaves out everybody else, and only behind that is `--anyone` safe.
 
+The first client that uses a table gives the database its name, here `lemmadb`. From then on
+[each other name is another database](https://lemmadb.com/docs/connect#several-databases).
+
 If a PostgreSQL already runs on your computer, it has this port. Then Docker says that the port is taken, or `psql` reaches the
 other PostgreSQL, which may say `role "postgres" does not exist`. Remove the container with `docker rm -f lemmadb`, and start it
 again with `-p 127.0.0.1:5433:5432` and with `5433` in the address.
@@ -38,7 +41,7 @@ again with `-p 127.0.0.1:5433:5432` and with `5433` in the address.
 If you have no `psql`, use the one of PostgreSQL's own container:
 
 ```sh
-docker run --rm -it --network container:lemmadb postgres:18-alpine psql --host 127.0.0.1 --username postgres
+docker run --rm -it --network container:lemmadb postgres:18-alpine psql --host 127.0.0.1 --username postgres lemmadb
 ```
 
 One program at a time can have the database open. Stop the server with `docker rm -f lemmadb` before you use the shell.

@@ -367,10 +367,19 @@ impl<'a> Work<'a> {
         }
         let found = self.kept().table(self.turn.view(), self.transaction.xid, sought)?;
         let table = found.ok_or_else(|| no_relation(name))?;
+        if name.text != SCHEMA_NAME {
+            self.settle(false)?;
+        }
         if let Some(last) = last {
             self.known.since(last).insert(name.text.clone(), table.clone());
         }
         Ok(table)
+    }
+
+    /// Comes before each use of a table. See [`Seat::settle`](crate::databases::Seat::settle).
+    pub fn settle(&mut self, closes: bool) -> Result<(), Error> {
+        self.notices.extend(self.context.login.settle(closes)?);
+        Ok(())
     }
 
     /// The rows of the catalog for the table with this name, once this transaction may write to it, or if it
@@ -379,6 +388,7 @@ impl<'a> Work<'a> {
         loop {
             let rows = self.defined(name)?;
             let Some((_, first)) = rows.first() else { return Ok(rows) };
+            self.settle(closes)?;
             let (xid, number) = (self.transaction.xid, number_at(first, 3));
             self.transaction.claims = true;
             let has_waited = self.turn.claim(xid, number, closes, &self.limits, &mut self.since)?;

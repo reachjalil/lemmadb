@@ -15,7 +15,7 @@ This is a new database. LemmaDB is a research preview, so don't keep data in it 
 LemmaDB {{version}} listens on 127.0.0.1:5432. It is safe to stop it at any moment.
 ```
 
-It serves one database, the one in the folder `shop`, to up to 100 clients at once. `--listen 127.0.0.1:6000` takes another port. To stop it, press Ctrl-C. That is safe at any moment, as is a `kill`, since a commit is on the disk before its client hears of it.
+It serves the database in the folder `shop`, and [others beside it](#several-databases), to up to 100 clients at once. `--listen 127.0.0.1:6000` takes another port. To stop it, press Ctrl-C. That is safe at any moment, as is a `kill`, since a commit is on the disk before its client hears of it.
 
 ## Only from this machine
 
@@ -54,13 +54,44 @@ shop=> SELECT name, cents FROM item ORDER BY cents DESC;
 shop=> \q
 ```
 
-Any user name and any database name will do. Nobody looks at them, and `current_user` and `current_database()` give them back.
+Any user name will do. Nobody looks at it, and `current_user` gives it back. The name of the database, here `shop`, says [which tables you get](#several-databases).
 
 `\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
 The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
 
 If your `.psqlrc` sets `ON_ERROR_ROLLBACK`, `psql` sends a `SAVEPOINT` before each statement of a transaction. LemmaDB doesn't have that yet, so the transaction fails at its first statement. `\unset ON_ERROR_ROLLBACK` helps, and so does `psql -X`, which doesn't read that file.
+
+## Several databases
+
+Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.
+
+The folder holds one database, and at first it has no name. The first client that uses a table gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
+
+```console run terminal=2
+$ psql -h 127.0.0.1 shpo
+psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "shpo" does not exist
+HINT:  There is "shop". To make this one, connect to "postgres" and use CREATE DATABASE.
+$ psql -h 127.0.0.1 postgres -c "CREATE DATABASE shop_test"
+CREATE DATABASE
+$ psql -h 127.0.0.1 shop_test -c "SELECT * FROM item"
+ERROR:  relation "item" does not exist
+LINE 1: SELECT * FROM item
+                      ^
+```
+
+`postgres` is always there, since tools connect to it before they make another one.
+
+In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one of them. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
+
+A database can be older than names, since 0.1.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a notice. Only a statement such as `DROP TABLE`, `TRUNCATE` or `ALTER TABLE` can't be the first (`55000`), because a test run can come before your program does. So after an update, let your program connect before its tests.
+
+What differs from PostgreSQL:
+
+- `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
+- Nobody can connect to `template1`.
+- If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
+- The shell and the library have one database in each folder, so they refuse `CREATE DATABASE`.
 
 ## With a driver
 
