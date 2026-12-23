@@ -63,11 +63,12 @@ well, run `docker compose down --volumes`.
 With Rust 1.89 or later, on a Mac or on Linux:
 
 ```sh
-cargo run --release -- my-data                # the shell, on a new folder
-cargo run --release -- serve my-data          # the server, at 127.0.0.1:5432
+cargo run --release -- my-data
+cargo run --release -- serve my-data
 ```
 
-There are no packages to fetch. It doesn't run on Windows, except inside WSL.
+The first line opens the shell, on a new folder. The second starts the server, at `127.0.0.1:5432`. There are no packages to
+fetch. It doesn't run on Windows, except inside WSL.
 
 `cargo run --release --example crash` stops a program in the middle of a commit and shows what is there afterwards.
 `cargo run --release --example share` shows how many commits a second 1, 8 and 64 sessions get when a disk needs 5 ms.

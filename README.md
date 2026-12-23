@@ -12,8 +12,10 @@ and not proved. [What the proofs cover, and what they don't](#what-is-proved-and
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
-docker compose run --rm shell            # or, with Rust 1.89: cargo run --release -- my-data
+docker compose run --rm shell
 ```
+
+That opens a SQL shell. Without Docker, `cargo run --release -- my-data` does the same with Rust 1.89 or later.
 
 ```sql
 CREATE TABLE account (name text PRIMARY KEY, balance int CHECK (balance >= 0));
@@ -48,9 +50,11 @@ Leave the shell with `\q` before starting the server. Only one process can open 
 Connect with `psql`:
 
 ```sh
-docker compose up -d                     # or: cargo run --release -- serve my-data
+docker compose up -d
 psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
+
+Without Docker, start the server with `cargo run --release -- serve my-data`, and `psql` in another window.
 
 Programs connect with a driver for PostgreSQL. Four are tested with each change: `psycopg` 3, `node-postgres`, `pgx` and
 `tokio-postgres`. [Connect](https://lemmadb.com/docs/connect) says what works through them, and what other tools need.
