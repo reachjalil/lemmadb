@@ -224,7 +224,7 @@ flowchart LR
 [ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
 today. First come these three:
 
-1. Version 0.1, and more of PostgreSQL's SQL.
+1. More of PostgreSQL's SQL.
 2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
    small model of it.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
