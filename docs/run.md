@@ -115,14 +115,17 @@ cores. Nearly all of that goes into Rattle's own logic and library, once, and tw
 eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program) that
 links them. [The README](../README.md#what-is-proved-and-what-isnt) says what such a verdict covers, and what it doesn't.
 
-**Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if a
-restart in between loses or changes anything. The compiler has proved that this never happens. You can try it on the very
-program that has the verdict:
+**Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if the
+database shows other rows or gives other answers after a restart in between. The compiler has proved that this never happens.
+You can try it on the very program that has the verdict:
 
 ```sh
 python3 engine/tools/verify.py --rattle .local/rattle --out target/verify --only goals proof
 head -c 30000 /dev/urandom | target/verify/lemma_restart; echo $?
 ```
+
+Each restart looks at everything again, so a million random bytes take two minutes. A million zeros begin 125,000
+transactions that never end, which takes more than 15 GB of memory.
 
 **Whose compiler is that?** Rattle's authors publish the source and no program. So the script gets
 [a build of ours](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149), made with their own script from the commit
@@ -137,7 +140,7 @@ cd ../lemmadb && RATTLE_COMPILER=../rattle/rattle/build/rattle engine/tools/setu
 ```
 
 To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
-to refuse every one. After the check above, this takes twenty minutes on four cores:
+to refuse every one. After the check above, this takes half an hour on four cores:
 
 ```sh
 RATTLE=.local/rattle python3 proofs/record.py rattle-faults

@@ -153,8 +153,9 @@ The first two belong together. The code does what its contracts say, and the the
 
 One small program puts both to work, [`lemma_restart`](engine/DESIGN.md#one-whole-program). It takes any bytes for a list of
 calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database
-show. The compiler has given its verdict on this program as a whole, with all eight parts in it: unless memory runs out, its
-exit status is 0 whatever it reads, which means that nothing was different. It is a demonstration, and opens no file.
+show. The compiler has given its verdict on this program as a whole, with all eight parts in it: whatever it reads, its exit
+status is 0 when it ends, unless memory or stack runs out. That means that nothing was different. It is a demonstration, and
+opens no file.
 
 Three things to know before you rely on it:
 

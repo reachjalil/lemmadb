@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The planted bugs take an hour, so a pull request leaves them out.
+        # The planted bugs take half an hour, so a pull request leaves them out.
         check: ${{ fromJSON(github.event_name == 'pull_request' && '["rattle"]' || '["rattle", "rattle-faults"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240

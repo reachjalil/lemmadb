@@ -25,7 +25,7 @@ that it’s right.
 4. **Try to break it.** The same questions go to PostgreSQL, and {count(postgres.counts.answers)} answers were the
    same. We put {faults.counts.planted} bugs into copies of the engine, one at a time, and a test noticed each one.
 5. **Ask the Rattle compiler** to prove that the code meets its contracts. The engine passed this step on 22 December 2026,
-   and so did a small program with all of the engine in it. None of {compiler.counts.planted} copies with a planted bug did.
+   and so did a small program with all eight parts of the engine in it. None of {compiler.counts.planted} copies with a planted bug did.
    GitHub’s machines ask again after each change to the engine. Until the compiler says yes, we call the code tested and not
    proved. The SQL, the files and the network around the engine never get here. They have tests and no proofs.
 
