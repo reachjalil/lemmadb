@@ -161,8 +161,7 @@ impl Databases {
         let mut names = self.names();
         let folder = match self.find(&names, name)? {
             Some(folder) => folder,
-            // If the log of a database is lost, nobody should take the first one for it.
-            None if names.first.is_none() && !self.folder_of(name).join("name").try_exists()? => self.folder.clone(),
+            None if names.first.is_none() => self.folder.clone(),
             None if name == ALWAYS => self.make(name)?,
             None => return Err(self.unknown(&names, name)),
         };
@@ -175,13 +174,15 @@ impl Databases {
         Ok((seat, folder))
     }
 
-    /// The folder of the database that has this name, if there is one. Without a log a folder is none.
+    /// The folder of the database that has this name, if there is one. One that has lost its log is still there, so that
+    /// whoever wants it hears of the loss. What a crash leaves has neither a log nor a name.
     fn find(&self, names: &Names, name: &str) -> Result<Option<PathBuf>, Error> {
         if names.first.as_deref() == Some(name) {
             return Ok(Some(self.folder.clone()));
         }
         let folder = self.folder_of(name);
-        Ok(folder.join("log").try_exists()?.then_some(folder))
+        let is_there = folder.join("log").try_exists()? || folder.join("name").try_exists()?;
+        Ok(is_there.then_some(folder))
     }
 
     /// The names of all databases. While the first one has none, whoever is in there has one for it.
@@ -327,8 +328,8 @@ impl Databases {
             return Ok(());
         }
         let to = self.folder_of(new);
-        // Without a name this can only be what a crash has left.
-        if to.try_exists()? && !to.join("name").try_exists()? {
+        // No database has this name, so this is what a crash has left.
+        if to.try_exists()? {
             clear(&to)?;
         }
         fs::rename(folder, &to).map_err(about(&to))?;
@@ -336,8 +337,7 @@ impl Databases {
         set_name(&to, new)
     }
 
-    /// Makes an empty database, or one of what a crash has left. It is durable once this returns. If one with a name has
-    /// lost its log, that is an error, or its loss would stay hidden.
+    /// Makes an empty database, or one of what a crash has left. It is durable once this returns.
     fn make(&self, name: &str) -> Result<PathBuf, Error> {
         let folder = self.folder_of(name);
         Folder::open(&folder)?;
