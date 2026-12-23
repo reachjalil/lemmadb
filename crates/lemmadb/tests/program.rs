@@ -123,6 +123,7 @@ fn a_damaged_log_is_reported() {
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
     assert!(complaint.starts_with("WARNING:  13 bytes at the end of the log were no whole commit"), "{complaint}");
+    assert!(complaint.contains(&format!("{folder}/log.cut-1 keeps them.")), "{complaint}");
     assert_eq!(fs::read(path.join("log.cut-1")).unwrap(), b"half a commit");
     // No crash leaves whole commits behind a hole.
     run(&[folder, "-c", "INSERT INTO t VALUES (2); INSERT INTO t VALUES (3); INSERT INTO t VALUES (4)"], "");
@@ -131,6 +132,7 @@ fn a_damaged_log_is_reported() {
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
     assert!(complaint.contains("begin with damage. 2 whole commits stand behind it"), "{complaint}");
+    assert!(complaint.contains(&format!("{folder}/log.cut-2 keeps them.")), "{complaint}");
     // Nobody shall take a good backup for a bad one.
     assert!(complaint.contains("copied while the database was in use, it can look like this and still be good"));
 }

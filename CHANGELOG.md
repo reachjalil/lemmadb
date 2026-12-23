@@ -10,6 +10,7 @@ of those before it, from 0.1.0 on.
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.
 - **Memory**: the log no longer stays in memory once it is on the disk.
+- **A damaged end of a log**: if a start cuts one off, the warning names the file that keeps it.
 
 ## 0.2.0
 

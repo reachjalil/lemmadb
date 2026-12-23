@@ -2,7 +2,7 @@
 
 mod shell;
 
-use lemmadb::log::{BEFORE_COMMIT, inside};
+use lemmadb::log::{BEFORE_COMMIT, inside, place_for_rest};
 use lemmadb::{Database, Value};
 use lemmadb_core::lemma_core::Db;
 use lemmadb_core::lemma_core::ops::{Op, decode_ops};
@@ -110,8 +110,9 @@ fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
         // That can take seconds or longer.
         complain(&format!("Reading a log of {size} bytes."));
     }
+    let kept = place_for_rest(Path::new(folder));
     let db = Database::open(folder).map_err(|error| io::Error::other(error.message))?;
-    let found = db.recovered();
+    let (found, kept) = (db.recovered(), kept.display());
     if found.good + found.cut == 0 {
         complain("This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.");
     } else if is_watched {
@@ -122,11 +123,11 @@ fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
         _ if cut == 0 => {}
         0 => complain(&format!(
             "WARNING:  {cut} bytes at the end of the log were no whole commit, after a crash or because of damage. \
-             They were cut off, and {folder}/log.cut-N keeps them."
+             They were cut off, and {kept} keeps them."
         )),
         behind => complain(&format!(
             "WARNING:  {cut} bytes at the end of the log were cut off, since they begin with damage. {behind} whole \
-             commit{} behind it, so this doesn't look like a crash. {folder}/log.cut-N keeps them. Go back to a \
+             commit{} behind it, so this doesn't look like a crash. {kept} keeps them. Go back to a \
              backup. If this is one that was copied while the database was in use, it can look like this and still be \
              good. https://lemmadb.com/docs/crash#backups says why.",
             if behind == 1 { " stands" } else { "s stand" }

@@ -236,6 +236,12 @@ fn is_room(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
+/// The first free name in a folder for bytes from the end of its log that recovery can't use
+pub fn place_for_rest(folder: &Path) -> PathBuf {
+    let mut names = (1u64..).map(|n| folder.join(format!("log.cut-{n}")));
+    names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files")
+}
+
 /// The log in the bytes of its file, and the head before it. The end mark and the room are left out, so only what a
 /// crash has left of the last write can stand behind the log, or damage.
 pub fn inside(file: &[u8]) -> io::Result<(Head, &[u8])> {
@@ -413,8 +419,7 @@ impl Log for Folder {
         }
         self.check_since_read(good, rest)?;
         if !rest.is_empty() {
-            let mut names = (1u64..).map(|n| self.path.join(format!("log.cut-{n}")));
-            create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), &[rest])?;
+            create(&place_for_rest(&self.path), &[rest])?;
             flush(&self.path)?;
         }
         if self.head.size == 0 {
