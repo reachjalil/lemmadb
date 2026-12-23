@@ -15,7 +15,6 @@ use super::{Type, trim};
 use crate::store::Limits;
 use crate::{Error, Value};
 use Numeric::{Finite, Other};
-use std::cmp::Ordering;
 use std::f64::consts::{LN_10, LOG10_2};
 use std::fmt::{self, Write};
 
@@ -138,11 +137,11 @@ fn plain(digits: &str) -> Option<String> {
 /// Reads PostgreSQL's binary format: how many groups there are, the power of the first one, the sign, how many digits
 /// are behind the point, and the groups.
 pub fn receive(bytes: &[u8]) -> Result<Numeric, Error> {
-    let too_short = || Error::new("08P01", "insufficient data left in message");
     let wrong = |what: &str| Error::new("22P03", format!("invalid {what} in external \"numeric\" value"));
-    let parts: Vec<u16> = pairs(bytes).collect();
-    let [count, power, sign, places, groups @ ..] = &parts[..] else { return Err(too_short()) };
-    let (sign, other) = match sign {
+    let mut parts = pairs(bytes);
+    let mut next = || parts.next().ok_or_else(|| Error::new("08P01", "insufficient data left in message"));
+    let (count, power) = (next()?, next()? as i16);
+    let (sign, other) = match next()? {
         0 => (1, None),
         0x4000 => (-1, None),
         0xc000 => (0, Some(f64::NAN)),
@@ -150,21 +149,25 @@ pub fn receive(bytes: &[u8]) -> Result<Numeric, Error> {
         0xf000 => (0, Some(f64::NEG_INFINITY)),
         _ => return Err(wrong("sign")),
     };
-    if i32::from(*places) > MOST_PLACES {
+    let places = i32::from(next()?);
+    if places > MOST_PLACES {
         return Err(wrong("scale"));
     }
-    if groups.iter().take((*count).into()).any(|group| i64::from(*group) >= BASE) {
-        return Err(wrong("digit"));
+    let mut groups = Vec::new();
+    for _ in 0..count {
+        let group = i64::from(next()?);
+        if group >= BASE {
+            return Err(wrong("digit"));
+        }
+        groups.push(group * sign);
     }
-    match bytes.len().cmp(&(8 + 2 * usize::from(*count))) {
-        Ordering::Less => return Err(too_short()),
-        Ordering::Greater => return Err(Error::new("22P03", "incorrect binary data format")),
-        Ordering::Equal => {}
+    if bytes.len() > 8 + 2 * groups.len() {
+        return Err(Error::new("22P03", "incorrect binary data format"));
     }
-    let low = i32::from(*power as i16) + 1 - groups.len() as i32;
-    let groups = groups.iter().rev().map(|group| i64::from(*group) * sign).collect();
+    groups.reverse();
+    let number = Number { low: i32::from(power) + 1 - groups.len() as i32, groups, places: 0 };
     // PostgreSQL cuts digits off that are behind the last place.
-    let number = Number { groups, low, places: 0 }.settle().with_places((*places).into(), 0);
+    let number = number.settle().with_places(places, 0);
     other.map_or_else(|| number.checked(), |other| Ok(Other(other)))
 }
 

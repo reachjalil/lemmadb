@@ -898,6 +898,9 @@ fn a_numeric_says_how_many_digits_it_has() {
     let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value";
     let types = ["1", "t 1700", "T a:1700(10,2) b:1700", "2"];
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", wrong, "Z I"]].concat());
+    // PostgreSQL looks at the sign before it misses what comes behind.
+    let ask = [parse("", "SELECT $1::numeric", &[]), bind("", "", &[1], &[Some(&[0, 1, 0, 0, 0, 1])], &[]), sync()];
+    assert_eq!(client.ask(&ask), ["1", "E ERROR 22P03 invalid sign in external \"numeric\" value", "Z I"]);
 }
 
 #[test]

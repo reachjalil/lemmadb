@@ -48,9 +48,10 @@ a date or a timestamp, and the interval that comes from subtracting two timestam
 What is hard: PostgreSQL counts a month as 30 days when it compares, so '1 month' = '30 days' is true, and
 still prints the two differently. A type here is kept as one value of the engine, which takes two values as
 the same only if all of their bytes are. So keep a number to sort by in front, and months, days and
-microseconds behind it. Then ORDER BY is right. Compare only the number for = and <, and refuse what needs
-equal values to be one: a key, an index, DISTINCT and GROUP BY. Months go first when they are added, and
-'2024-01-31' plus one month is the last of February.
+microseconds behind it. `Type::has_twins` and `Type::bare` in crates/lemmadb/src/sql/types.rs keep what is
+behind out of each comparison, as they do for a numeric. Then ORDER BY, DISTINCT and GROUP BY are right, and
+only a key and an index are refused. Months go first when they are added, and '2024-01-31' plus one month is
+the last of February.
 
 Done means: now() - interval '1 day 02:03' works, text goes in and out as with IntervalStyle postgres, the
 binary format is PostgreSQL's 16 bytes, and tests/sql/interval.sql has PostgreSQL's own answers, with
@@ -61,7 +62,7 @@ negative parts, months of different lengths and the refusals. ./check and ./chec
 
 ```text
 Read AGENTS.md and skills/add-a-type/SKILL.md. Let a column of LemmaDB that is a numeric without a scale have an
-index, a UNIQUE and a PRIMARY KEY. Today `check_key` in crates/lemmadb/src/sql/catalog.rs refuses them, and a
+index, a UNIQUE and a PRIMARY KEY. Today `check_scales` in crates/lemmadb/src/sql/catalog.rs refuses them, and a
 numeric(20, 6) can have all three.
 
 What is hard: 1.0 and 1.00 are equal and print differently. So both are kept as the same bytes with two more behind
