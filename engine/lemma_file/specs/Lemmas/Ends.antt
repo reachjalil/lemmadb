@@ -1,0 +1,70 @@
+-- What a start takes from the bytes behind the head: where the log ends there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from Rattle.lemma_file.specs.Form use MARK, before, kind, log_in, used, without_mark, without_zeros
+from Rattle.lemma_file.specs.History use Gives, Has, Kept
+from Rattle.lemma_file.specs.Lemmas.Heads use read_back
+from native.Bool use eqb
+from native.List use replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Zeros go, and then the mark
+
+not_zero : (first : ℕ) (rest : List ℕ) → first ≢ 0 → before first rest ≡ first ∷ rest
+not_zero first [] some_ = ap (λ t. cond t [] [ first ]) (let no_ : eqb first 0 ≡ false = grind only some_ in no_)
+not_zero first (next ∷ rest) some_ = refl
+
+zeros_go : (log more : List ℕ) (first : ℕ) → first ≢ 0
+    → without_zeros (log ++ first ∷ more) ≡ log ++ first ∷ without_zeros more
+zeros_go [] more first some_ = not_zero first (without_zeros more) some_
+zeros_go (byte ∷ log) more first some_ = ap (before byte) (zeros_go log more first some_) ∙ stays log
+  where
+    stays : (log : List ℕ) → before byte (log ++ first ∷ without_zeros more) ≡ byte ∷ (log ++ first ∷ without_zeros more)
+    stays [] = refl
+    stays (_ ∷ _) = refl
+
+mark_goes : (log rest : List ℕ) (first : ℕ) → without_mark (log ++ first ∷ rest) ≡ log ++ without_mark (first ∷ rest)
+mark_goes [] rest first = refl
+mark_goes (byte ∷ []) rest first = refl
+mark_goes (byte ∷ next ∷ log) rest first = ap (λ l. byte ∷ l) (mark_goes (next ∷ log) rest first)
+
+-- The log stays, and behind it either nothing or what begins with the same byte
+pub used_behind : (log more : List ℕ) (first : ℕ) → first ≢ 0
+    → (rest : List ℕ) × (used (log ++ first ∷ more) ≡ log ++ rest)
+      × ((rest ≡ []) ⊎ ((others : List ℕ) × (rest ≡ first ∷ others)))
+used_behind log more first some_ =
+    (without_mark (first ∷ without_zeros more),
+      ap without_mark (zeros_go log more first some_) ∙ mark_goes log (without_zeros more) first,
+      first_stays (without_zeros more))
+  where
+    alone : (t : Bool) → (cond t [] [ first ] ≡ []) ⊎ ((others : List ℕ) × (cond t [] [ first ] ≡ first ∷ others))
+    alone true = inl refl
+    alone false = inr ([], refl)
+    first_stays : (rest : List ℕ) → (without_mark (first ∷ rest) ≡ [])
+        ⊎ ((others : List ℕ) × (without_mark (first ∷ rest) ≡ first ∷ others))
+    first_stays [] = alone (eqb first MARK)
+    first_stays (next ∷ rest) = inr (without_mark (next ∷ rest), refl)
+
+only_zeros : (n : ℕ) → without_zeros (replicate n 0) ≡ []
+unfolding replicate
+only_zeros zero = refl
+only_zeros (suc n) = ap (before 0) (only_zeros n)
+
+-- A file that nobody is writing to has its log, the mark, and room. A start takes exactly this log from it.
+pub used_at_rest : (log : List ℕ) (n : ℕ) → used (log ++ MARK ∷ replicate n 0) ≡ log
+used_at_rest log n =
+    ap without_mark (zeros_go log (replicate n 0) MARK (λ (is : 1 ≡ 0). absurd (omega only is))
+      ∙ ap (λ l. log ++ MARK ∷ l) (only_zeros n))
+    ∙ mark_goes log [] MARK ∙ append-nil log
+
+-- ---- What a start takes
+
+pub gives : (it : Kept) (found : Option (List ℕ)) → it.0 < 2 ^ 64 → Has it found → Gives it found
+gives it none small is = is
+gives (whole, log) (some file) small (first, more, some_, is) =
+    let (rest, same, _) = used_behind log more first some_ in
+    (ap kind is ∙ read_back whole (log ++ first ∷ more) small, (rest, ap log_in is ∙ same))

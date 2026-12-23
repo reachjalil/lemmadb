@@ -1,0 +1,123 @@
+-- The form of the file `log`, byte for byte, and what a start takes from the bytes that it finds there.
+--
+--   bytes 0 to 7   `LemmaDB1`. Another digit says that the rest has another form
+--   8 to 15        how many bytes of the log were written in one piece when the file was made
+--   16 to 19       CRC-32C of the 16 bytes before
+--   from 20 on     the log, as the engine gives it
+--   the next one   the end mark, a 1
+--   the rest       zeros, as room for more
+--
+-- Every number has its highest byte first. A file from before version 0.1 has only the log, and zeros behind it at
+-- most.
+
+from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, Old, Other, Zeros
+from Rattle.lemma_wal.specs use MAGIC, big_endian, crc32c, of_big_endian, recover
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- The head
+
+abbrev pub HEAD : ℕ
+HEAD = 20
+
+-- `LemmaDB1`
+abbrev pub FORM : List ℕ
+FORM = [ 0x4C, 0x65, 0x6D, 0x6D, 0x61, 0x44, 0x42, 0x31 ]
+
+-- Shut, or a head would unfold to four copies of the whole division.
+unfoldable pub head_crc : (whole : ℕ) → ℕ
+head_crc whole = crc32c (FORM ++ big_endian 8 whole)
+
+abbrev pub head : (whole : ℕ) → List ℕ
+head whole = FORM ++ (big_endian 8 whole ++ big_endian 4 (head_crc whole))
+
+abbrev pub starts_with : (part file : List ℕ) → Bool
+starts_with [] _ = true
+starts_with (_ ∷ _) [] = false
+starts_with (a ∷ part) (b ∷ file) = eqb a b && starts_with part file
+
+abbrev pub all_zero : List ℕ → Bool
+all_zero [] = true
+all_zero (byte ∷ rest) = eqb byte 0 && all_zero rest
+
+-- One letter could be the beginning of an old log or of a head, so it isn't taken for either.
+abbrev pub is_old : (file : List ℕ) → Bool
+is_old file = eqb (length file) 0 || (starts_with MAGIC file || (ltb 1 (length file) && starts_with file MAGIC))
+
+abbrev pub said_whole : (file : List ℕ) → ℕ
+said_whole file = of_big_endian (take 8 (drop 8 file))
+
+-- `LemmaDB` and a digit that isn't 1
+abbrev pub is_newer : (file : List ℕ) → Bool
+is_newer file =
+    let digit = get_or file 7 0 in
+    starts_with (take 7 FORM) file && (eqb digit 0x30 || (leb 0x32 digit && leb digit 0x39))
+
+-- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer.
+abbrev pub kind : (file : List ℕ) → Kind
+kind file =
+    cond (is_old file) Old
+      (cond (starts_with (head (said_whole file)) file) (Headed (said_whole file))
+        (cond (is_newer file) Newer
+          (cond (starts_with FORM file || starts_with file FORM) Damaged
+            (cond (all_zero (take HEAD file)) Zeros Other))))
+
+-- ---- The end
+
+abbrev pub MARK : ℕ
+MARK = 1
+
+-- A zero goes if nothing is left behind it.
+abbrev pub before : (byte : ℕ) (rest : List ℕ) → List ℕ
+before byte [] = cond (eqb byte 0) [] [ byte ]
+before byte (next ∷ rest) = byte ∷ next ∷ rest
+
+abbrev pub without_zeros : List ℕ → List ℕ
+without_zeros [] = []
+without_zeros (byte ∷ rest) = before byte (without_zeros rest)
+
+abbrev pub without_mark : List ℕ → List ℕ
+without_mark [] = []
+without_mark (byte ∷ []) = cond (eqb byte MARK) [] [ byte ]
+without_mark (byte ∷ next ∷ rest) = byte ∷ without_mark (next ∷ rest)
+
+-- The bytes behind a head without the room, and then without the mark. A crash can have left them with no mark.
+abbrev pub used : List ℕ → List ℕ
+used bytes = without_mark (without_zeros bytes)
+
+-- What a start hands to the engine: the log, and behind it what a crash has left of the last write, or damage
+abbrev pub log_in : (file : List ℕ) → List ℕ
+log_in file = used (drop HEAD file)
+
+-- The same for a file without a head. No mark tells the zeros of its last commit from the room, so they count if they
+-- make it whole.
+abbrev pub old_log_in : (file : List ℕ) → List ℕ
+old_log_in file =
+    let good = (recover file).1 in
+    take good file ++ used (drop good file)
+
+-- ---- A new file, and the room in it
+
+-- A log that is written in one piece
+abbrev pub new_file : (log : List ℕ) → List ℕ
+new_file log = head (length log) ++ (log ++ [ MARK ])
+
+abbrev pub ROOM : ℕ
+ROOM = 65536
+
+-- How many zeros go with a write that ends at `end`, if the file has `room` bytes: none if it ends in there, and
+-- otherwise as many as bring the file to the next multiple of 64 KiB
+abbrev pub zeros_for : (end room : ℕ) → ℕ
+zeros_for end room = cond (ltb room end) ((end + (ROOM - 1)) / ROOM * ROOM - end) 0
+
+-- The most that one write adds to the log: the 20 bytes before a commit, and 64 MiB
+abbrev pub MOST : ℕ
+MOST = 67108884
+
+-- Where a start begins to write the log again: so many bytes before its end as one write can have, but not in the piece
+-- that the head tells of. That one took its place only after its flush.
+abbrev pub again_from : (most whole len : ℕ) → ℕ
+again_from most whole len = max (len - most) whole

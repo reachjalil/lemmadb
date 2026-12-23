@@ -1,0 +1,131 @@
+-- What the program does with its files, call for call and byte for byte: the calls of crates/lemmadb/src/log.rs, in
+-- their order, and what it does if one of them fails.
+--
+-- The Rust that does this is tested, and nothing here proves that it does the same. In between it also looks at the
+-- files, to see whether another program writes to them, and stops if one does. For the disk that is as if it had been
+-- killed there.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.lemma_file.specs.Disk use
+    Broken, Call, Copy, Create, Do, Draft, Folder, Log, Name, New, Remove, Rename, SetLen, SyncAll, SyncData,
+    SyncFolder, Write, worked
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, old_log_in, zeros_for
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, Old, Other, Zeros
+from native.Bool use eqb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- A plan
+
+-- What the program says at the end of a step
+pub data Answer : Type 0 where
+  -- All is done, and the disk has it.
+  Done : Answer
+  -- Something didn't work. A commit that was being written may be there at the next start or not.
+  Failed : Answer
+  -- It can't use what it found, and has changed nothing in the log.
+  Refused : Answer
+
+-- The next call, and what comes then if it worked and if it failed
+pub data Plan : Type 0 where
+  End : Answer → Plan
+  Then : Call → (if_worked if_failed : Plan) → Plan
+
+-- How a plan can go. `Killed` means that the program didn't get to the end, for whatever reason.
+pub data Outcome : Type 0 where
+  Said : Answer → Outcome
+  Killed : Outcome
+
+pub data Runs : Plan → (before : Folder) → Outcome → (after : Folder) → Type 0 where
+  Ends : {answer : Answer} {folder : Folder} → Runs (End answer) folder (Said answer) folder
+  Works : {call : Call} {next other : Plan} {before after : Folder} {outcome : Outcome}
+      → Runs next (worked call before) outcome after → Runs (Then call next other) before outcome after
+  Fails : {call : Call} {next other : Plan} {before between after : Folder} {outcome : Outcome}
+      → Broken call before between → Runs other between outcome after
+      → Runs (Then call next other) before outcome after
+  Stops : {call : Call} {next other : Plan} {before after : Folder}
+      → Broken call before after → Runs (Then call next other) before Killed after
+
+-- ---- A new file
+
+-- These parts go into the new file one behind the other, and are flushed.
+abbrev pub written : (at : ℕ) (parts : List (List ℕ)) (next failed : Plan) → Plan
+written _ [] next failed = Then (New SyncAll) next failed
+written at (part ∷ parts) next failed =
+    Then (New (Do (Write at part))) (written (at + length part) parts next failed) failed
+
+-- It is there whole and flushed, or not at all.
+abbrev pub created : Name → (parts : List (List ℕ)) (next failed : Plan) → Plan
+created name parts next failed = Then (Create name) (written 0 parts next (Then Remove failed failed)) failed
+
+-- A new log takes the place of the old one, if there is one. The folder isn't flushed yet.
+abbrev pub put : (log : List ℕ) (next failed : Plan) → Plan
+put log next failed =
+    created Draft (head (length log) ∷ log ∷ [ MARK ] ∷ []) (Then Rename next (Then Remove failed failed)) failed
+
+-- ---- The steps
+
+-- Commits go behind a log of `len` bytes, in a file of `room` bytes. The end mark goes with them in the same write,
+-- and zeros too if the file gets longer. If something fails, the mark goes back to where it was, if that works.
+abbrev pub appends : (len room : ℕ) (bytes : List ℕ) → Plan
+appends len room bytes =
+    let start = HEAD + len in
+    let zeros = replicate (zeros_for (start + length bytes + 1) room) 0 in
+    let shorter = Then (Log (Do (SetLen (start + 1)))) (End Failed) (End Failed) in
+    let undone = Then (Log (Do (Write start [ MARK ]))) shorter shorter in
+    Then (Log (Do (Write start (bytes ++ MARK ∷ zeros)))) (Then (Log SyncData) (End Done) undone) undone
+
+-- A shorter log takes the place of this one. If this fails before the new one has the name, the old one goes on.
+abbrev pub replaces : (log : List ℕ) → Plan
+replaces log = put log (Then SyncFolder (End Done) (End Failed)) (End Failed)
+
+-- A start takes away what an earlier program has left of a new log. If there is no log, it makes one. Then the names
+-- are flushed.
+abbrev pub opens : (is_there : Bool) (next : Plan) → Plan
+opens is_there next =
+    let flush = Then SyncFolder next (End Failed) in
+    Then Remove (cond is_there flush (put [] flush (End Failed))) (End Failed)
+
+-- What it cuts off is kept in a file of its own, if there is anything.
+abbrev pub saves : (rest : List ℕ) (next : Plan) → Plan
+saves [] next = next
+saves (byte ∷ more) next = created Copy [ byte ∷ more ] (Then SyncFolder next (End Failed)) (End Failed)
+
+-- The end of the log is written once more, as many bytes as one write can have, and a mark behind it. If something
+-- stands behind that, the file ends there from now on. That may get to the disk only after the mark: without it,
+-- zeros at the end of the last commit would look like room.
+abbrev pub written_again : (most whole : ℕ) (log rest : List ℕ) → Plan
+written_again most whole log rest =
+    let from = again_from most whole (length log) in
+    Then (Log (Do (Write (HEAD + from) (drop from log))))
+      (Then (Log (Do (Write (HEAD + length log) [ MARK ]))) (ends rest) (End Failed)) (End Failed)
+  where
+    flush : Plan
+    flush = Then (Log SyncAll) (End Done) (End Failed)
+    ends : List ℕ → Plan
+    ends [] = flush
+    ends (_ ∷ _) = Then (Log SyncData)
+      (Then (Log (Do (SetLen (HEAD + length log + 1)))) flush (End Failed)) (End Failed)
+
+-- The engine has said that `log` is good, and `rest` stands behind that. `size` is that of the head, which is 0 in a
+-- file from before version 0.1, and `whole` is what the head says.
+abbrev pub cuts : (size whole : ℕ) (log rest : List ℕ) → Plan
+cuts size whole log rest =
+    cond (ltb (length log) whole) (End Refused)
+      (saves rest (cond (eqb size 0) (replaces log) (written_again MOST whole log rest)))
+
+-- What a start does with a file of each kind. The engine takes the first `good` bytes of the log in there for good.
+abbrev pub starts_with : Kind → (file : List ℕ) (good : ℕ) → Plan
+starts_with Old file good = opens true (cuts 0 0 (take good (old_log_in file)) (drop good (old_log_in file)))
+starts_with (Headed whole) file good = opens true (cuts HEAD whole (take good (log_in file)) (drop good (log_in file)))
+starts_with Newer _ _ = End Refused
+starts_with Damaged _ _ = End Refused
+starts_with Zeros _ _ = End Refused
+starts_with Other _ _ = End Refused
+
+-- A start. `seen` is what it reads in the file `log`, if there is one.
+abbrev pub starts : (seen : Option (List ℕ)) (good : ℕ) → Plan
+starts none _ = opens false (cuts HEAD 0 [] [])
+starts (some file) good = starts_with (kind file) file good

@@ -1,0 +1,18 @@
+-- What the compiler will write in `Rattle.lemma_file.types` once the crate has code, for the lemma checker. The code
+-- needs an enum with these variants, in any order.
+from Prim.Native.Nat use ℕ
+
+-- What the first bytes of a file say
+pub data Kind : Type 0 where
+  -- A log from before version 0.1, which has no head. An empty file counts as one.
+  Old : Kind
+  -- A log with a head. It says how many bytes of the log were written in one piece.
+  Headed : ℕ → Kind
+  -- The rest is refused. A newer version may have written this one,
+  Newer : Kind
+  -- this one begins like a head, and a part of that is missing or wrong,
+  Damaged : Kind
+  -- this one begins with zeros,
+  Zeros : Kind
+  -- and this one is no log.
+  Other : Kind

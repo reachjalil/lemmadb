@@ -1,0 +1,237 @@
+-- What a system and its disk do with the files of a database, and what a crash leaves of them. This is a model, and
+-- nothing proves that a disk does the same. These things are taken for granted:
+--
+-- 1. When a flush comes back without an error, the disk has all that this program has changed in the file since the
+--    last flush that failed, and keeps it. That is what a flush is for. `sync_data` needn't store that a file got
+--    shorter, and the model says that it doesn't.
+-- 2. The disk keeps these bytes also if the power goes in the middle of a later write, right beside them or over
+--    them. Where that one writes, the old byte is there or the new one. So a disk has to finish a block that it has
+--    begun to write, or leave the old one. LemmaDB writes each commit right behind the last one, mostly into the
+--    same block.
+-- 3. A write that fails, or in the middle of which the program is killed, has written its first bytes, however many,
+--    and none behind them. Only `Lemmas.Kills` rests on that, and nothing that is said about a power cut.
+-- 4. If a program is killed, the system still has what it has written. The next program reads that.
+-- 5. When a file gets the name of another one, that is one step, also on the disk. A power cut leaves the old file
+--    under this name or the new one, and never none or a mix. That needs a file system that has a journal or does as
+--    much, as ext4, XFS, Btrfs, APFS and ZFS do.
+-- 6. When a flush of the folder comes back without an error, the disk has every name in it, also one that was given
+--    before another flush of the folder that failed. A file system with a journal stops for good when it can't write
+--    that, so no later flush says that all is well.
+-- 7. Nobody else writes to these files.
+--
+-- And these things are not, though many systems do better:
+--
+-- - Changes that no flush has confirmed can get to the disk in any order, in part or not at all. A shorter length can
+--   get there before what was written before it. Behind the bytes that the disk is sure to have can be anything
+--   whatever, of any length.
+-- - A flush that fails can lose any of the changes since the last one. The system can go on showing them all the
+--   same, and a later flush comes back without an error and has stored nothing of them. Only bytes that are written
+--   again count again.
+-- - If nobody has the file open, such a flush of the system itself can fail, and nobody hears of it.
+
+from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Changes to one file
+
+pub data Change : Type 0 where
+  -- These bytes go to this place, over what is there.
+  Write : (at : ℕ) (bytes : List ℕ) → Change
+  -- The file gets this length.
+  SetLen : (size : ℕ) → Change
+
+-- The file after a change. Zeros fill what nobody has written.
+abbrev pub make : Change → (file : List ℕ) → List ℕ
+make (Write at bytes) file =
+    take at file ++ (replicate (at - length file) 0 ++ (bytes ++ drop (at + length bytes) file))
+make (SetLen size) file = take size file ++ replicate (size - length file) 0
+
+-- What can be there if the disk has got any part of a change. Each byte that the file had is there, or the one that
+-- was written to its place. Behind them can be anything.
+abbrev pub Partly : Change → (before after : List ℕ) → Type 0
+Partly (Write at bytes) before after = (length before ≤ length after)
+    × ((i : ℕ) → i < length before → (get_or after i 0 ≡ get_or before i 0)
+      ⊎ ((at ≤ i) × (i < at + length bytes) × (get_or after i 0 ≡ get_or bytes (i - at) 0)))
+Partly (SetLen size) before after = (min size (length before) ≤ length after)
+    × ((i : ℕ) → i < min size (length before) → get_or after i 0 ≡ get_or before i 0)
+
+-- What has become of a change
+pub data Fate : Type 0 where
+  -- The system has it, and the disk may have it. A flush can still store it.
+  Waits : Fate
+  -- A flush has stored it.
+  Stored : Fate
+  -- A flush has failed. The disk may have it all the same, or a part. No later flush stores it.
+  Lost : Fate
+
+pub record File : Type 0 where
+  -- What was in the file when all of it was on the disk
+  pub base : List ℕ
+  -- The changes since, the newest first
+  pub changes : List (Fate × Change)
+
+abbrev pub settled : (file : List ℕ) → File
+settled file = record { base = file; changes = [] }
+
+-- ---- What a crash leaves of a file
+
+-- A change that is sure to be there is there as a whole, and of the others there can be any part.
+abbrev pub Comes : (is_sure : Bool) → Change → (before after : List ℕ) → Type 0
+Comes true change before after = after ≡ make change before
+Comes false change before after = Partly change before after
+
+abbrev pub After : (sure : Fate → Bool) (base : List ℕ) → List (Fate × Change) → (found : List ℕ) → Type 0
+After _ base [] found = found ≡ base
+After sure base ((fate, change) ∷ older) found =
+    (before : List ℕ) × After sure base older before × Comes (sure fate) change before found
+
+-- The program was killed. The system still has all that it didn't lose.
+abbrev pub is_there : Fate → Bool
+is_there Waits = true
+is_there Stored = true
+is_there Lost = false
+
+abbrev pub Shown : File → (found : List ℕ) → Type 0
+Shown file found = After is_there file.base file.changes found
+
+-- The power has gone. The disk has what a flush has stored.
+abbrev pub is_stored : Fate → Bool
+is_stored Waits = false
+is_stored Stored = true
+is_stored Lost = false
+
+abbrev pub OnDisk : File → (found : List ℕ) → Type 0
+OnDisk file found = After is_stored file.base file.changes found
+
+-- ---- Calls that change or flush a file
+
+pub data Act : Type 0 where
+  Do : Change → Act
+  SyncData : Act
+  SyncAll : Act
+
+-- What a flush makes of a change: `sync_data`,
+abbrev pub data_stored : Change → Fate → Fate
+data_stored (Write _ _) Waits = Stored
+data_stored (SetLen _) Waits = Waits
+data_stored _ Stored = Stored
+data_stored _ Lost = Lost
+
+-- `sync_all`,
+abbrev pub all_stored : Change → Fate → Fate
+all_stored _ Waits = Stored
+all_stored _ Stored = Stored
+all_stored _ Lost = Lost
+
+-- and one that fails. It can also lose only some of them. Losing all is the worst, since these can still be there.
+abbrev pub given_up : Change → Fate → Fate
+given_up _ Waits = Lost
+given_up _ Stored = Stored
+given_up _ Lost = Lost
+
+abbrev pub each : (Change → Fate → Fate) → List (Fate × Change) → List (Fate × Change)
+each _ [] = []
+each f ((fate, change) ∷ older) = (f change fate, change) ∷ each f older
+
+abbrev pub flushed : (Change → Fate → Fate) → File → File
+flushed f file = record file { changes = each f file.changes }
+
+-- The file after a call that worked
+abbrev pub acted : Act → File → File
+acted (Do change) file = record file { changes = (Waits, change) ∷ file.changes }
+acted SyncData file = flushed data_stored file
+acted SyncAll file = flushed all_stored file
+
+-- What a call can have done in part, if it failed or the program was killed in the middle of it
+pub data Half : Act → (before after : File) → Type 0 where
+  FirstPart : {at : ℕ} {bytes : List ℕ} {file : File} (n : ℕ)
+      → Half (Do (Write at bytes)) file (acted (Do (Write at (take n bytes))) file)
+  DataLost : {file : File} → Half SyncData file (flushed given_up file)
+  AllLost : {file : File} → Half SyncAll file (flushed given_up file)
+
+-- ---- The folder
+
+pub record Folder : Type 0 where
+  -- The file with the name `log`, if there is one
+  pub log : Option File
+  -- What had this name since the last flush of the folder, `none` if there was no such file. A power cut can bring
+  -- each of them back.
+  pub older : List (Option File)
+  -- The file that was made last under another name. No start reads it.
+  pub new : Option File
+
+-- The other names: `log.new` and `log.cut-N`
+pub data Name : Type 0 where
+  Draft : Name
+  Copy : Name
+
+pub data Call : Type 0 where
+  -- To the file `log`
+  Log : Act → Call
+  -- A new file with nothing in it. `log.new` and its name are gone before that, if an earlier program has left them.
+  Create : Name → Call
+  -- To this new file
+  New : Act → Call
+  -- Takes its name away
+  Remove : Call
+  -- Gives it the name `log`
+  Rename : Call
+  SyncFolder : Call
+
+abbrev pub on_file : (File → File) → Option File → Option File
+on_file _ none = none
+on_file f (some file) = some (f file)
+
+-- The folder after a call that worked
+abbrev pub worked : Call → Folder → Folder
+worked (Log act) folder = record folder { log = on_file (acted act) folder.log }
+worked (Create _) folder = record folder { new = some (settled []) }
+worked (New act) folder = record folder { new = on_file (acted act) folder.new }
+worked Remove folder = record folder { new = none }
+worked Rename folder = elim folder.new [
+  | none ↦ folder
+  | some file ↦ record { log = some file; older = folder.log ∷ folder.older; new = none }
+]
+worked SyncFolder folder = record folder { older = [] }
+
+-- What a call can have done that failed, or in the middle of which the program was killed
+pub data Broken : Call → (before after : Folder) → Type 0 where
+  Nothing : {call : Call} {folder : Folder} → Broken call folder folder
+  -- All of it, and the program doesn't hear that
+  Unheard : {call : Call} {folder : Folder} → Broken call folder (worked call folder)
+  PartOfLog : {act : Act} {folder : Folder} {file after : File} → folder.log ≡ some file → Half act file after
+      → Broken (Log act) folder (record folder { log = some after })
+  PartOfNew : {act : Act} {folder : Folder} {file after : File} → folder.new ≡ some file → Half act file after
+      → Broken (New act) folder (record folder { new = some after })
+
+-- ---- What the next start finds
+
+abbrev pub Left : (how : File → List ℕ → Type 0) → Option File → (found : Option (List ℕ)) → Type 0
+Left _ none none = Unit {0}
+Left _ none (some _) = ⊥
+Left _ (some _) none = ⊥
+Left how (some file) (some found) = how file found
+
+abbrev pub AnyOf {ℓ} : {A : Type ℓ} → (A → Type 0) → List A → Type 0
+AnyOf _ [] = ⊥
+AnyOf P (x ∷ rest) = P x ⊎ AnyOf P rest
+
+-- What a start can find under the name `log`, where `none` says that there is no such file
+pub data Finds (folder : Folder) (found : Option (List ℕ)) : Type 0 where
+  AfterKill : Left Shown folder.log found → Finds folder found
+  AfterPowerCut : AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older) → Finds folder found
+
+-- The folder after a power cut. What was found is on the disk.
+abbrev pub on_disk : (found : Option (List ℕ)) → Folder
+on_disk none = record { log = none; older = []; new = none }
+on_disk (some file) = record { log = some (settled file); older = []; new = none }
+
+-- And after a kill it is as it was. But while nobody has the file open, nobody hears of it if the system can't store
+-- what waits.
+abbrev pub forgotten : Folder → Folder
+forgotten folder = record folder { log = on_file (flushed given_up) folder.log }

@@ -1,0 +1,229 @@
+-- What a commit and a start have confirmed when they say `Done`, and that they lose nothing if they don't get there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    Act, Do, File, Folder, Log, OnDisk, SetLen, SyncAll, SyncData, Write, acted, all_stored, data_stored, each, make,
+    on_file
+from Rattle.lemma_file.specs.Form use HEAD, MARK, again_from, head, zeros_for
+from Rattle.lemma_file.specs.History use Begins, Has, Safe
+from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, flushed_less, write_is
+from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Harmless, HarmlessPlan, Holds, plan_keeps
+from Rattle.lemma_file.specs.Steps use Done, End, Failed, Outcome, Runs, Said, Then, appends, written_again
+from native.List use
+    drop, drop-drop, drop_left, get_or, get_or-append, get_or-append_right, get_or-drop, length, length-append,
+    length-drop, replicate, take, take-append-drop, take-append_of_le, take_left
+from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- What two kinds of write leave
+
+-- Bytes that go right behind others
+pub written_behind : (sure bytes rest : List ℕ)
+    → make (Write (length sure) bytes) (sure ++ rest) ≡ sure ++ (bytes ++ drop (length bytes) rest)
+written_behind sure bytes rest =
+    write_is (length sure) bytes (sure ++ rest) (omega (length-append sure rest))
+    ∙ ap₂ (λ s t. s ++ (bytes ++ t)) (take_left sure rest)
+      (sym (drop-drop (length bytes) (length sure) (sure ++ rest)) ∙ ap (drop (length bytes)) (drop_left sure rest))
+
+-- The end of a list, written over a file that has its beginning
+pub written_over : (all file : List ℕ) (at : ℕ) → at ≤ length file → take at file ≡ take at all
+    → (rest : List ℕ) × (make (Write at (drop at all)) file ≡ all ++ rest)
+written_over all file at inside same =
+    let rest = drop (at + length (drop at all)) file in
+    (rest, write_is at (drop at all) file inside ∙ ap (λ s. s ++ (drop at all ++ rest)) same
+      ∙ sym (append_assoc (take at all) (drop at all) rest) ∙ ap (λ s. s ++ rest) (take-append-drop at all))
+
+-- ---- 1. A commit
+
+size_of : (whole : ℕ) (log : List ℕ) → length (head whole ++ log) ≡ HEAD + length log
+size_of whole log = omega
+
+append_harmless : (whole room first : ℕ) (log bytes : List ℕ) → first ≢ 0
+    → HarmlessPlan (head whole ++ log) (appends (length log) room (first ∷ bytes))
+append_harmless whole room first log bytes some_ = (commit, (tt, tt, undone), undone)
+  where
+    zeros : List ℕ
+    zeros = replicate (zeros_for (HEAD + length log + length (first ∷ bytes) + 1) room) 0
+    commit : Harmless (head whole ++ log) (Write (HEAD + length log) ((first ∷ bytes) ++ MARK ∷ zeros))
+    commit zero low = (λ here. absurd (omega only (here, size_of whole log)), λ _. some_)
+    commit (suc i) low = (λ here. absurd (omega only (here, size_of whole log)), λ here. absurd (omega only (here, size_of whole log)))
+    mark : Harmless (head whole ++ log) (Write (HEAD + length log) [ MARK ])
+    mark zero low = (λ here. absurd (omega only (here, size_of whole log)), λ _ (is : 1 ≡ 0). absurd (omega only is))
+    mark (suc i) low = absurd (omega only low)
+    shorter : HarmlessPlan (head whole ++ log)
+      (Then (Log (Do (SetLen (HEAD + length log + 1)))) (End Failed) (End Failed))
+    shorter = (omega only (size_of whole log), tt, tt)
+    undone : HarmlessPlan (head whole ++ log) (Then (Log (Do (Write (HEAD + length log) [ MARK ])))
+      (Then (Log (Do (SetLen (HEAD + length log + 1)))) (End Failed) (End Failed))
+      (Then (Log (Do (SetLen (HEAD + length log + 1)))) (End Failed) (End Failed)))
+    undone = (mark, shorter, shorter)
+
+-- However far it gets, the log that was confirmed stays.
+pub append_keeps : {whole room first : ℕ} {log bytes : List ℕ} {before after : Folder} {outcome : Outcome} → first ≢ 0
+    → Runs (appends (length log) room (first ∷ bytes)) before outcome after
+    → Holds (whole, log) before → Holds (whole, log) after × Fewer before.older after.older
+append_keeps {whole} {room} {first} {log} {bytes} some_ runs =
+    plan_keeps (whole, log) runs (append_harmless whole room first log bytes some_)
+
+-- A flushed write right behind the log makes the log longer.
+longer : (whole : ℕ) (log bytes zeros : List ℕ) (file : File) → Safe (whole, log) file
+    → Safe (whole, log ++ bytes)
+        (acted SyncData (acted (Do (Write (HEAD + length log) (bytes ++ MARK ∷ zeros))) file))
+longer whole log bytes zeros file safe found (before, older, is) =
+    let (first, more, _, was) = safe before (after_data file before older) in
+    let new = bytes ++ MARK ∷ zeros in
+    let left = drop (length new) (first ∷ more) in
+    (MARK, zeros ++ left, λ (one : 1 ≡ 0). absurd (omega only one),
+      is ∙ ap (make (Write (HEAD + length log) new)) was
+      ∙ ap (λ at. make (Write at new) ((head whole ++ log) ++ first ∷ more)) (sym (size_of whole log))
+      ∙ written_behind (head whole ++ log) new (first ∷ more)
+      ∙ ap (λ l. head whole ++ (log ++ l)) (append_assoc bytes (MARK ∷ zeros) left)
+      ∙ ap (λ l. head whole ++ l) (sym (append_assoc log bytes (MARK ∷ (zeros ++ left)))))
+
+-- And if it says `Done`, the disk has the new commits too.
+pub append_confirms : {whole room : ℕ} {log bytes : List ℕ} {before after : Folder}
+    → Runs (appends (length log) room bytes) before (Said Done) after
+    → Holds (whole, log) before → Holds (whole, log ++ bytes) after × (after.older ≡ before.older)
+append_confirms {whole} {room} {log} {bytes} {before} {after} runs (file, is, safe) =
+    let zeros = replicate (zeros_for (HEAD + length log + length bytes + 1) room) 0 in
+    let commit = Do (Write (HEAD + length log) (bytes ++ MARK ∷ zeros)) in
+    let ends = at_end (first_worked (first_worked runs ((tt, tt), (tt, tt))) ((tt, tt), (tt, tt))) in
+    ((acted SyncData (acted commit file),
+        ap (λ f. f.log) ends ∙ ap (λ l. on_file (acted SyncData) (on_file (acted commit) l)) is,
+        longer whole log bytes zeros file safe),
+      ap (λ f. f.older) ends)
+
+-- ---- 4. A start
+
+-- What the start takes for good begins with what the disk is sure to have, and the byte behind that isn't zero.
+abbrev pub Goes_on : (sure log : List ℕ) → Type 0
+Goes_on sure log = Begins sure log × (length sure < length log → get_or log (length sure) 0 ≢ 0)
+
+behind_head : (whole : ℕ) (log : List ℕ) (i : ℕ) → HEAD ≤ i → get_or (head whole ++ log) i 0 ≡ get_or log (i - HEAD) 0
+behind_head whole log i far = get_or-append_right (head whole) log 0 i far
+
+again_harmless : (whole from : ℕ) (sure log : List ℕ) → Goes_on sure log → from ≤ length sure
+    → Harmless (head whole ++ sure) (Write (HEAD + from) (drop from log))
+again_harmless whole from sure log ((more, is), some_) early i low =
+    let there : get_or (drop from log) i 0 ≡ get_or log (from + i) 0 = get_or-drop from log i 0 in
+    (λ here. let here : from + i < length sure = omega only (here, size_of whole sure) in
+        there ∙ ap (λ l. get_or l (from + i) 0) is ∙ get_or-append sure more 0 (from + i) here
+        ∙ sym (behind_head whole sure (HEAD + from + i) omega
+          ∙ ap (λ n. get_or sure n 0) (let same : HEAD + from + i - HEAD ≡ from + i = omega in same)),
+      λ here none_. let here : from + i ≡ length sure = omega only (here, size_of whole sure) in
+        some_ (omega only (low, here, length-drop from log)) (sym (there ∙ ap (λ n. get_or log n 0) here) ∙ none_))
+
+mark_harmless : (whole : ℕ) (sure log : List ℕ) → length sure ≤ length log
+    → Harmless (head whole ++ sure) (Write (HEAD + length log) [ MARK ])
+mark_harmless whole sure log short zero low =
+    (λ here. absurd (omega only (here, size_of whole sure, short)), λ _ (is : 1 ≡ 0). absurd (omega only is))
+mark_harmless whole sure log short (suc i) low = absurd (omega only low)
+
+pub written_again_harmless : (most whole : ℕ) (sure log rest : List ℕ) → Goes_on sure log → whole ≤ length sure
+    → length log ≤ length sure + most → HarmlessPlan (head whole ++ sure) (written_again most whole log rest)
+written_again_harmless most whole sure log rest goes first few = go rest
+  where
+    from : ℕ
+    from = again_from most whole (length log)
+    short : length sure ≤ length log
+    short = omega only (ap (λ l. length l) goes.0.1, length-append sure goes.0.0)
+    again : Harmless (head whole ++ sure) (Write (HEAD + from) (drop from log))
+    again = again_harmless whole from sure log goes (omega only (first, few))
+    mark : Harmless (head whole ++ sure) (Write (HEAD + length log) [ MARK ])
+    mark = mark_harmless whole sure log short
+    go : (rest : List ℕ) → HarmlessPlan (head whole ++ sure) (written_again most whole log rest)
+    go [] = (again, (mark, (tt, tt, tt), tt), tt)
+    go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of whole sure), (tt, tt, tt), tt), tt), tt), tt)
+
+-- The file after both writes
+after_again : (whole from : ℕ) (sure log file : List ℕ) → Begins sure log → from ≤ length sure
+    → Has (whole, sure) (some file)
+    → (rest : List ℕ) × (make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) (drop from log)) file)
+      ≡ head whole ++ (log ++ MARK ∷ rest))
+after_again whole from sure log file (more, longer_) early (first, tail, _, is) =
+    let all = head whole ++ log in
+    let known = head whole ++ sure in
+    let inside : HEAD + from ≤ length known = omega only (early, size_of whole sure) in
+    let same : take (HEAD + from) file ≡ take (HEAD + from) all =
+          ap (take (HEAD + from)) is ∙ take-append_of_le (HEAD + from) known (first ∷ tail) inside
+          ∙ sym (ap (λ l. take (HEAD + from) (head whole ++ l)) longer_
+            ∙ take-append_of_le (HEAD + from) known more inside) in
+    let size : HEAD + from ≤ length file =
+          omega only (inside, ap (λ l. length l) is, length-append known (first ∷ tail)) in
+    let (rest, once) = written_over all file (HEAD + from) size same in
+    (drop 1 rest,
+      ap (λ l. make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) l) file)) (drop-drop from HEAD all)
+      ∙ ap (make (Write (HEAD + length log) [ MARK ])) once
+      ∙ ap (λ at. make (Write at [ MARK ]) (all ++ rest)) (sym (size_of whole log))
+      ∙ written_behind all [ MARK ] rest)
+
+-- And if it ends behind the mark
+ended : (whole : ℕ) (log rest : List ℕ)
+    → make (SetLen (HEAD + length log + 1)) (head whole ++ (log ++ MARK ∷ rest)) ≡ head whole ++ (log ++ [ MARK ])
+unfolding replicate
+ended whole log rest =
+    let all = head whole ++ (log ++ [ MARK ]) in
+    let size : length all ≡ HEAD + length log + 1 =
+          omega only (size_of whole (log ++ [ MARK ]), length-append log [ MARK ]) in
+    let is : head whole ++ (log ++ MARK ∷ rest) ≡ all ++ rest =
+          ap (λ l. head whole ++ l) (sym (append_assoc log [ MARK ] rest)) in
+    let gap : HEAD + length log + 1 - length (all ++ rest) ≡ 0 = omega only (size, length-append all rest) in
+    ap (make (SetLen (HEAD + length log + 1))) is
+    ∙ ap₂ (λ l n. l ++ replicate {A = ℕ} n 0)
+        (ap (λ n. take n (all ++ rest)) (sym size) ∙ take_left all rest) gap
+    ∙ append-nil all
+
+-- A start that says `Done` has all of the log on the disk, whatever has happened to the changes before it.
+pub again_confirms : {most whole : ℕ} {sure log rest : List ℕ} {before after : Folder}
+    → Runs (written_again most whole log rest) before (Said Done) after
+    → Begins sure log → whole ≤ length sure → length log ≤ length sure + most
+    → Holds (whole, sure) before → Holds (whole, log) after × (after.older ≡ before.older)
+again_confirms {most} {whole} {sure} {log} {rest} {before} {after} runs begins first few (file, is, safe) = go rest runs
+  where
+    from : ℕ
+    from = again_from most whole (length log)
+    again : Act
+    again = Do (Write (HEAD + from) (drop from log))
+    mark : Act
+    mark = Do (Write (HEAD + length log) [ MARK ])
+    shorter : Act
+    shorter = Do (SetLen (HEAD + length log + 1))
+    twice : (found : List ℕ) → OnDisk file found
+        → (more : List ℕ) × (make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) (drop from log)) found)
+          ≡ head whole ++ (log ++ MARK ∷ more))
+    twice found is = after_again whole from sure log found begins (omega only (first, few)) (safe found is)
+    one : MARK ≢ 0
+    one none_ = absurd (omega only none_)
+    -- Nothing stands behind the log.
+    whole_file : Safe (whole, log) (acted SyncAll (acted mark (acted again file)))
+    whole_file found (two, (three, older, is2), is1) =
+        let (more, both) = twice three (after_all file three older) in
+        (MARK, more, one, is1 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is2 ∙ both)
+    -- Something does.
+    shorter_file : Safe (whole, log)
+      (acted SyncAll (acted shorter (acted SyncData (acted mark (acted again file)))))
+    shorter_file found (two, (three, (four, older, is3), is2), is1) =
+        let stored = flushed_less all_stored (λ _. refl) file.base (each data_stored file.changes) four older in
+        let (more, both) = twice four (after_data file four stored) in
+        (MARK, [], one, is1 ∙ ap (make (SetLen (HEAD + length log + 1)))
+            (is2 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is3 ∙ both) ∙ ended whole log more)
+    go : (rest : List ℕ) → Runs (written_again most whole log rest) before (Said Done) after
+        → Holds (whole, log) after × (after.older ≡ before.older)
+    go [] runs =
+        let ends = at_end (first_worked (first_worked (first_worked runs tt) tt) tt) in
+        ((acted SyncAll (acted mark (acted again file)),
+            ap (λ f. f.log) ends
+              ∙ ap (λ l. on_file (acted SyncAll) (on_file (acted mark) (on_file (acted again) l))) is,
+            whole_file),
+          ap (λ f. f.older) ends)
+    go (_ ∷ _) runs =
+        let ends = at_end (first_worked (first_worked (first_worked (first_worked (first_worked runs tt) tt) tt) tt) tt) in
+        ((acted SyncAll (acted shorter (acted SyncData (acted mark (acted again file)))),
+            ap (λ f. f.log) ends
+              ∙ ap (λ l. on_file (acted SyncAll) (on_file (acted shorter) (on_file (acted SyncData)
+                (on_file (acted mark) (on_file (acted again) l))))) is,
+            shorter_file),
+          ap (λ f. f.older) ends)

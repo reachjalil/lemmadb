@@ -1,0 +1,87 @@
+-- What a plan can't do, however it goes, and what a plan has done that says `Done`.
+
+from Rattle.lemma_file.specs.Disk use
+    Broken, Call, Create, Folder, Log, New, Nothing, PartOfLog, PartOfNew, Remove, Rename, SyncFolder, Unheard, worked
+from Rattle.lemma_file.specs.Steps use
+    Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works
+from std.Logic use ◌≢◌
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+
+-- ---- Answers that it can't give
+
+abbrev pub NoDone : Plan → Type 0
+NoDone (End Done) = ⊥
+NoDone (End Failed) = Unit {0}
+NoDone (End Refused) = Unit {0}
+NoDone (Then _ next other) = NoDone next × NoDone other
+
+no_done : {plan : Plan} {before after : Folder} → Runs plan before (Said Done) after → NoDone plan → ⊥
+no_done Ends never = never
+no_done (Works runs) (next, _) = no_done runs next
+no_done (Fails _ runs) (_, other) = no_done runs other
+
+pub not_done : {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after → NoDone plan
+    → outcome ≢ Said Done
+not_done {plan} {before} {after} runs never is = no_done (subst (λ o. Runs plan before o after) is runs) never
+
+abbrev pub NoRefusal : Plan → Type 0
+NoRefusal (End Done) = Unit {0}
+NoRefusal (End Failed) = Unit {0}
+NoRefusal (End Refused) = ⊥
+NoRefusal (Then _ next other) = NoRefusal next × NoRefusal other
+
+no_refusal : {plan : Plan} {before after : Folder} → Runs plan before (Said Refused) after → NoRefusal plan → ⊥
+no_refusal Ends never = never
+no_refusal (Works runs) (next, _) = no_refusal runs next
+no_refusal (Fails _ runs) (_, other) = no_refusal runs other
+
+pub not_refused : {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after
+    → NoRefusal plan → outcome ≢ Said Refused
+not_refused {plan} {before} {after} runs never is = no_refusal (subst (λ o. Runs plan before o after) is runs) never
+
+-- ---- A plan that leaves the file `log` alone
+
+abbrev pub NotLog : Call → Type 0
+NotLog (Log _) = ⊥
+NotLog (Create _) = Unit {0}
+NotLog (New _) = Unit {0}
+NotLog Remove = Unit {0}
+NotLog Rename = ⊥
+NotLog SyncFolder = Unit {0}
+
+abbrev pub LeavesLog : Plan → Type 0
+LeavesLog (End _) = Unit {0}
+LeavesLog (Then call next other) = NotLog call × LeavesLog next × LeavesLog other
+
+not_log : (call : Call) (folder : Folder) → NotLog call → (worked call folder).log ≡ folder.log
+not_log (Log _) folder never = absurd never
+not_log (Create _) folder _ = refl
+not_log (New _) folder _ = refl
+not_log Remove folder _ = refl
+not_log Rename folder never = absurd never
+not_log SyncFolder folder _ = refl
+
+not_log_broken : {call : Call} {before after : Folder} → Broken call before after → NotLog call → after.log ≡ before.log
+not_log_broken Nothing _ = refl
+not_log_broken {call} {before} Unheard leaves = not_log call before leaves
+not_log_broken (PartOfLog _ _) never = absurd never
+not_log_broken (PartOfNew _ _) _ = refl
+
+pub leaves_log : {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after
+    → LeavesLog plan → after.log ≡ before.log
+leaves_log Ends _ = refl
+leaves_log {before} (Works {call} runs) (one, next, _) = leaves_log runs next ∙ not_log call before one
+leaves_log (Fails broken runs) (one, _, other) = leaves_log runs other ∙ not_log_broken broken one
+leaves_log (Stops broken) (one, _, _) = not_log_broken broken one
+
+-- ---- `Done`
+
+-- Each of its calls has worked, in their order.
+pub first_worked : {call : Call} {next other : Plan} {before after : Folder}
+    → Runs (Then call next other) before (Said Done) after → NoDone other
+    → Runs next (worked call before) (Said Done) after
+first_worked (Works runs) _ = runs
+first_worked (Fails _ runs) never = absurd (no_done runs never)
+
+pub at_end : {before after : Folder} → Runs (End Done) before (Said Done) after → after ≡ before
+at_end Ends = refl

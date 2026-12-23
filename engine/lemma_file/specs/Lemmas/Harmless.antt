@@ -1,0 +1,177 @@
+-- A step can end in the middle, at any call and in any part of it. It takes nothing from a log if each of its calls
+-- is harmless: it leaves the bytes of the log as they are, and puts no zero behind them.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    Act, AllLost, Broken, Call, Change, Create, DataLost, Do, File, FirstPart, Folder, Half, Log, New, Nothing,
+    PartOfLog, PartOfNew, Partly, Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Unheard, Write, acted,
+    on_file, worked
+from Rattle.lemma_file.specs.Form use head
+from Rattle.lemma_file.specs.History use Has, Kept, Safe
+from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, after_loss
+from Rattle.lemma_file.specs.Steps use End, Ends, Fails, Outcome, Plan, Runs, Stops, Then, Works
+from native.List use
+    drop, drop-eq-get_or-cons, ext_get_or, get_or, get_or-append, get_or-append_right, get_or-take, length,
+    length-append, length-take, take, take-append-drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a file is sure to have, byte by byte
+
+-- The head and the log
+abbrev pub bytes_of : Kept → List ℕ
+bytes_of (whole, log) = head whole ++ log
+
+abbrev pub Points : (sure found : List ℕ) → Type 0
+Points sure found = (length sure < length found)
+    × ((i : ℕ) → i < length sure → get_or found i 0 ≡ get_or sure i 0)
+    × (get_or found (length sure) 0 ≢ 0)
+
+pub to_points : (it : Kept) (found : List ℕ) → Has it (some found) → Points (bytes_of it) found
+to_points (whole, log) found (first, more, some_, is) =
+    let sure = head whole ++ log in
+    (omega only (ap (λ l. length l) is, length-append sure (first ∷ more)),
+      λ i low. ap (λ l. get_or l i 0) is ∙ get_or-append sure (first ∷ more) 0 i low,
+      λ none_. some_ (sym (ap (λ l. get_or l (length sure) 0) is
+        ∙ get_or-append_right sure (first ∷ more) 0 (length sure) omega
+        ∙ ap (λ n. get_or (first ∷ more) n 0) (let same : length sure - length sure ≡ 0 = omega in same)) ∙ none_))
+
+pub of_points : (it : Kept) (found : List ℕ) → Points (bytes_of it) found → Has it (some found)
+of_points (whole, log) found (long, same, some_) =
+    let sure = head whole ++ log in
+    let size : length (take (length sure) found) ≡ length sure = omega (length-take (length sure) found, long) in
+    let start : take (length sure) found ≡ sure = ext_get_or 0 (take (length sure) found) sure size
+          (λ i low. let low : i < length sure = omega only (low, size) in
+            get_or-take (length sure) found i 0 low ∙ same i low) in
+    (get_or found (length sure) 0, drop (suc (length sure)) found, some_,
+      sym (take-append-drop (length sure) found)
+      ∙ ap₂ (λ s t. s ++ t) start (drop-eq-get_or-cons found (length sure) 0 long))
+
+-- ---- Harmless changes
+
+abbrev pub Harmless : (sure : List ℕ) → Change → Type 0
+Harmless sure (Write at bytes) = (i : ℕ) → i < length bytes
+    → (at + i < length sure → get_or bytes i 0 ≡ get_or sure (at + i) 0)
+      × (at + i ≡ length sure → get_or bytes i 0 ≢ 0)
+Harmless sure (SetLen size) = length sure < size
+
+-- Whatever part of it gets to the disk
+pub harmless_keeps : (sure : List ℕ) (change : Change) (before after : List ℕ) → Harmless sure change
+    → Partly change before after → Points sure before → Points sure after
+harmless_keeps sure (Write at bytes) before after harmless (longer, each) (long, same, some_) =
+    (omega only (long, longer), λ i low. kept i low (each i (omega only (low, long))), λ none_. behind none_ (each (length sure) long))
+  where
+    kept : (i : ℕ) → i < length sure
+        → (get_or after i 0 ≡ get_or before i 0) ⊎ ((at ≤ i) × (i < at + length bytes) × (get_or after i 0 ≡ get_or bytes (i - at) 0))
+        → get_or after i 0 ≡ get_or sure i 0
+    kept i low (inl old) = old ∙ same i low
+    kept i low (inr (from, to, new)) = new ∙ (harmless (i - at) (omega only (from, to))).0 (omega only (from, low))
+        ∙ ap (λ n. get_or sure n 0) (let place : at + (i - at) ≡ i = omega only from in place)
+    behind : get_or after (length sure) 0 ≡ 0
+        → (get_or after (length sure) 0 ≡ get_or before (length sure) 0)
+          ⊎ ((at ≤ length sure) × (length sure < at + length bytes)
+            × (get_or after (length sure) 0 ≡ get_or bytes (length sure - at) 0))
+        → ⊥
+    behind none_ (inl old) = some_ (sym old ∙ none_)
+    behind none_ (inr (from, to, new)) =
+        (harmless (length sure - at) (omega only (from, to))).1 (omega only from) (sym new ∙ none_)
+harmless_keeps sure (SetLen size) before after harmless (longer, each) (long, same, some_) =
+    (omega only (long, harmless, longer),
+      λ i low. each i (omega only (long, harmless, low)) ∙ same i low,
+      λ none_. some_ (sym (each (length sure) (omega only (long, harmless))) ∙ none_))
+
+first_part : (sure : List ℕ) (at : ℕ) (bytes : List ℕ) (n : ℕ) → Harmless sure (Write at bytes)
+    → Harmless sure (Write at (take n bytes))
+first_part sure at bytes n harmless i low =
+    let size = length-take n bytes in
+    let same : get_or (take n bytes) i 0 ≡ get_or bytes i 0 = get_or-take n bytes i 0 (omega only (low, size)) in
+    let (inside, behind) = harmless i (omega only (low, size)) in
+    (λ here. same ∙ inside here, λ here none_. behind here (sym same ∙ none_))
+
+-- ---- Harmless calls
+
+abbrev pub HarmlessAct : (sure : List ℕ) → Act → Type 0
+HarmlessAct sure (Do change) = Harmless sure change
+HarmlessAct _ SyncData = Unit {0}
+HarmlessAct _ SyncAll = Unit {0}
+
+abbrev pub HarmlessCall : (sure : List ℕ) → Call → Type 0
+HarmlessCall sure (Log act) = HarmlessAct sure act
+HarmlessCall _ (Create _) = Unit {0}
+HarmlessCall _ (New _) = Unit {0}
+HarmlessCall _ Remove = Unit {0}
+HarmlessCall _ Rename = ⊥
+HarmlessCall _ SyncFolder = Unit {0}
+
+change_keeps : (it : Kept) (change : Change) (file : File) → Harmless (bytes_of it) change → Safe it file
+    → Safe it (acted (Do change) file)
+change_keeps it change file harmless safe found (before, older, comes) =
+    of_points it found (harmless_keeps (bytes_of it) change before found harmless comes (to_points it before (safe before older)))
+
+act_keeps : (it : Kept) (act : Act) (file : File) → HarmlessAct (bytes_of it) act → Safe it file → Safe it (acted act file)
+act_keeps it (Do change) file harmless safe = change_keeps it change file harmless safe
+act_keeps it SyncData file _ safe = λ found is. safe found (after_data file found is)
+act_keeps it SyncAll file _ safe = λ found is. safe found (after_all file found is)
+
+half_keeps : (it : Kept) (act : Act) (file after : File) → HarmlessAct (bytes_of it) act → Half act file after
+    → Safe it file → Safe it after
+half_keeps it _ file _ harmless (FirstPart {at} {bytes} n) safe =
+    change_keeps it (Write at (take n bytes)) file (first_part (bytes_of it) at bytes n harmless) safe
+half_keeps it _ file _ _ DataLost safe = λ found is. safe found (after_loss file found is)
+half_keeps it _ file _ _ AllLost safe = λ found is. safe found (after_loss file found is)
+
+-- The file with the name `log` can't lose this log.
+abbrev pub Holds : Kept → Folder → Type 0
+Holds it folder = (file : File) × (folder.log ≡ some file) × Safe it file
+
+-- What a power cut can bring back is as before, or nothing more.
+abbrev pub Fewer : (before after : List (Option File)) → Type 0
+Fewer before after = (after ≡ before) ⊎ (after ≡ [])
+
+pub then_fewer : {one two three : List (Option File)} → Fewer one two → Fewer two three → Fewer one three
+then_fewer (inl a) (inl b) = inl (b ∙ a)
+then_fewer (inr a) (inl b) = inr (b ∙ a)
+then_fewer _ (inr b) = inr b
+
+call_keeps : (it : Kept) (call : Call) (folder : Folder) → HarmlessCall (bytes_of it) call → Holds it folder
+    → Holds it (worked call folder) × Fewer folder.older (worked call folder).older
+call_keeps it (Log act) folder harmless (file, is, safe) =
+    ((acted act file, ap (on_file (acted act)) is, act_keeps it act file harmless safe), inl refl)
+call_keeps it (Create _) folder _ holds = (holds, inl refl)
+call_keeps it (New _) folder _ holds = (holds, inl refl)
+call_keeps it Remove folder _ holds = (holds, inl refl)
+call_keeps it Rename folder harmless _ = absurd harmless
+call_keeps it SyncFolder folder _ holds = (holds, inr refl)
+
+broken_keeps : (it : Kept) (call : Call) (before after : Folder) → HarmlessCall (bytes_of it) call
+    → Broken call before after → Holds it before → Holds it after × Fewer before.older after.older
+broken_keeps it call before _ _ Nothing holds = (holds, inl refl)
+broken_keeps it call before _ harmless Unheard holds = call_keeps it call before harmless holds
+broken_keeps it _ before _ harmless (PartOfLog {act} {file} {after} is half) (file', is', safe) =
+    let same : file' ≡ file = some_inj (sym is' ∙ is) in
+    ((after, refl, half_keeps it act file after harmless half (subst (Safe it) same safe)), inl refl)
+  where
+    some_inj : {a b : File} → some a ≡ some b → a ≡ b
+    some_inj e = cc
+broken_keeps it _ before _ _ (PartOfNew _ _) holds = (holds, inl refl)
+
+abbrev pub HarmlessPlan : (sure : List ℕ) → Plan → Type 0
+HarmlessPlan _ (End _) = Unit {0}
+HarmlessPlan sure (Then call next other) = HarmlessCall sure call × HarmlessPlan sure next × HarmlessPlan sure other
+
+pub plan_keeps : (it : Kept) {plan : Plan} {before after : Folder} {outcome : Outcome}
+    → Runs plan before outcome after → HarmlessPlan (bytes_of it) plan → Holds it before
+    → Holds it after × Fewer before.older after.older
+plan_keeps it Ends _ holds = (holds, inl refl)
+plan_keeps it {before} (Works {call} runs) (harmless, next, _) holds =
+    let (now, names) = call_keeps it call before harmless holds in
+    let (later, others) = plan_keeps it runs next now in
+    (later, then_fewer names others)
+plan_keeps it {before} (Fails {call} {between} broken runs) (harmless, _, other) holds =
+    let (now, names) = broken_keeps it call before between harmless broken holds in
+    let (later, others) = plan_keeps it runs other now in
+    (later, then_fewer names others)
+plan_keeps it {before} {after} (Stops {call} broken) (harmless, _, _) holds =
+    broken_keeps it call before after harmless broken holds

@@ -1,0 +1,111 @@
+-- Any number of commits, starts, shorter logs, kills and power cuts, one after another, and what they can leave.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
+from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in
+from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.types use Headed
+from native.List use length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- `long` is `short` with more behind it, or with nothing.
+abbrev pub Begins : (short long : List ℕ) → Type 0
+Begins short long = (more : List ℕ) × (long ≡ short ++ more)
+
+-- ---- A log in its file
+
+-- What the head says, and the log
+abbrev pub Kept : Type 0
+Kept = ℕ × List ℕ
+
+-- The file has this log behind its head, and then a byte that isn't zero: the end mark, or the first byte of a
+-- commit. No file at all is as good as an empty log, since a start makes one then.
+abbrev pub Has : Kept → (found : Option (List ℕ)) → Type 0
+Has (_, log) none = log ≡ []
+Has (whole, log) (some file) =
+    (first : ℕ) × (more : List ℕ) × (first ≢ 0) × (file ≡ head whole ++ (log ++ first ∷ more))
+
+-- No crash takes this log from the file.
+abbrev pub Safe : Kept → File → Type 0
+Safe it file = (found : List ℕ) → OnDisk file found → Has it (some found)
+
+-- What a start takes from a file: its head is good, and what the engine gets begins with this log.
+abbrev pub Gives : Kept → (found : Option (List ℕ)) → Type 0
+Gives (_, log) none = log ≡ []
+Gives (whole, log) (some file) = (kind file ≡ Headed whole) × Begins log (log_in file)
+
+-- ---- What can happen
+
+abbrev pub is_done : Outcome → Bool
+is_done (Said Done) = true
+is_done (Said Failed) = false
+is_done (Said Refused) = false
+is_done Killed = false
+
+abbrev pub if_done : Outcome → (then_ else_ : List Kept) → List Kept
+if_done (Said Done) then_ _ = then_
+if_done (Said Failed) _ else_ = else_
+if_done (Said Refused) _ else_ = else_
+if_done Killed _ else_ = else_
+
+-- The folder after some steps and crashes, and which logs a start may find in it. That is the one that was confirmed
+-- last, or one of two while another one takes its place. `is_open` says that a program has the log open and can write
+-- to it: its last step has said `Done`.
+pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 where
+  -- A folder with no log in it
+  Empty : Reached (on_disk none) [ (0, []) ] false
+
+  -- A start that finds no log
+  Begin : {before after : Folder} {may : List Kept} {outcome : Outcome}
+      → Reached before may false → before.log ≡ none → Runs (starts none 0) before outcome after
+      → Reached after (if_done outcome [ (0, []) ] may) (is_done outcome)
+
+  -- A start that reads `seen`, from which the engine takes `good` bytes of the log. It mustn't take less than what no
+  -- crash takes from the file. It takes no more than what one write can have added to that. After a kill this is so
+  -- by itself. After a power cut or a flush that failed it rests on the checksums, which tell garbage from a commit.
+  Start : {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
+      {sure seen : List ℕ}
+      → Reached before may false → before.log ≡ some file → Shown file seen
+      → AnyOf (λ it. it ≡ (whole, sure)) may → Safe (whole, sure) file
+      → length sure ≤ good → good ≤ length sure + MOST
+      → Runs (starts (some seen) good) before outcome after
+      → Reached after (if_done outcome [ (whole, take good (log_in seen)) ] may) (is_done outcome)
+
+  -- Commits. There is at least one, and its first byte isn't zero.
+  Append : {before after : Folder} {outcome : Outcome} {whole room first : ℕ} {log bytes : List ℕ}
+      → Reached before [ (whole, log) ] true → first ≢ 0
+      → Runs (appends (length log) room (first ∷ bytes)) before outcome after
+      → Reached after (if_done outcome [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ]) (is_done outcome)
+
+  -- A shorter log takes the place of this one.
+  Replace : {before after : Folder} {outcome : Outcome} {whole : ℕ} {log shorter : List ℕ}
+      → Reached before [ (whole, log) ] true → length shorter < 2 ^ 64
+      → Runs (replaces shorter) before outcome after
+      → Reached after (if_done outcome [ (length shorter, shorter) ] ((length shorter, shorter) ∷ (whole, log) ∷ []))
+          (is_done outcome)
+
+  -- That failed, and the old one still has its name. So the program goes on with it.
+  GoOn : {before after : Folder} {whole : ℕ} {log shorter : List ℕ}
+      → Reached before [ (whole, log) ] true → Runs (replaces shorter) before (Said Failed) after
+      → after.log ≡ before.log → after.older ≡ before.older → Reached after [ (whole, log) ] true
+
+  -- The program ends or is killed.
+  Kill : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open → Reached folder may false
+
+  -- Nobody has the file open, and the system can't store what waits, and tells nobody.
+  Forget : {folder : Folder} {may : List Kept} → Reached folder may false → Reached (forgotten folder) may false
+
+  -- The power goes.
+  PowerCut : {folder : Folder} {may : List Kept} {is_open : Bool} {found : Option (List ℕ)}
+      → Reached folder may is_open → AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older)
+      → Reached (on_disk found) may false
+
+  -- The engine leaves out the last commit of a log, although it is whole. It does that with one half of a CREATE
+  -- INDEX, of which nobody has heard.
+  LeaveOut : {folder : Folder} {may : List Kept} {whole first : ℕ} {log more : List ℕ}
+      → Reached folder may false → AnyOf (λ it. it ≡ (whole, log ++ first ∷ more)) may → first ≢ 0
+      → whole ≤ length log → Reached folder ((whole, log) ∷ may) false

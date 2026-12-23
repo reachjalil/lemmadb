@@ -1,0 +1,246 @@
+-- Whatever has happened, a start finds one of the logs that it may find.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    AfterKill, AfterPowerCut, AnyOf, File, Finds, Folder, Left, OnDisk, SyncAll, acted, flushed, given_up, on_disk,
+    on_file
+from Rattle.lemma_file.specs.Form use log_in
+from Rattle.lemma_file.specs.History use
+    Append, Begin, Empty, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Reached, Replace, Safe, Start,
+    if_done, is_done
+from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
+from Rattle.lemma_file.specs.Lemmas.Changes use after_loss
+from Rattle.lemma_file.specs.Lemmas.Confirming use append_confirms, append_keeps
+from Rattle.lemma_file.specs.Lemmas.Ends use gives
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Holds
+from Rattle.lemma_file.specs.Lemmas.Replacing use New_one, Same, replace_goes, shown_found
+from Rattle.lemma_file.specs.Lemmas.Starting use start_confirms, start_keeps, start_reads
+from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from native.List use length, length-append, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev AllOf {ℓ} : {A : Type ℓ} → (A → Type 0) → List A → Type 0
+AllOf _ [] = Unit {0}
+AllOf P (x ∷ rest) = P x × AllOf P rest
+
+-- The head says no more than there is, and its eight bytes are enough for that.
+abbrev Good : Kept → Type 0
+Good it = (it.0 ≤ length it.1) × (it.0 < 2 ^ 64)
+
+abbrev SafeIn : Kept → Option File → Type 0
+SafeIn it none = it.1 ≡ []
+SafeIn it (some file) = Safe it file
+
+-- No crash takes one of these logs from the file.
+abbrev Each : List Kept → Option File → Type 0
+Each may file = AnyOf (λ it. SafeIn it file) may
+
+-- What a program can rely on that has the log open
+abbrev Open : Folder → List Kept → Bool → Type 0
+Open _ _ false = Unit {0}
+Open _ [] true = ⊥
+Open folder (it ∷ []) true = Holds it folder × (folder.older ≡ [])
+Open _ (_ ∷ _ ∷ _) true = ⊥
+
+abbrev Sound : Folder → List Kept → Bool → Type 0
+Sound folder may is_open =
+    AllOf Good may × Each may folder.log × AllOf (Each may) folder.older × Open folder may is_open
+
+-- ---- Lists
+
+map_any {ℓ} : {A : Type ℓ} {P Q : A → Type 0} (all : List A) → ((x : A) → P x → Q x) → AnyOf P all → AnyOf Q all
+map_any [] f any = any
+map_any (x ∷ all) f (inl here) = inl (f x here)
+map_any (x ∷ all) f (inr there) = inr (map_any all f there)
+
+map_all {ℓ} : {A : Type ℓ} {P Q : A → Type 0} (all : List A) → ((x : A) → P x → Q x) → AllOf P all → AllOf Q all
+map_all [] f _ = tt
+map_all (x ∷ all) f (here, there) = (f x here, map_all all f there)
+
+-- One that has a property, and what all of them have
+both {ℓ} : {A : Type ℓ} {P Q R : A → Type 0} (all : List A) → ((x : A) → P x → Q x → R x) → AllOf P all → AnyOf Q all
+    → AnyOf R all
+both [] f _ any = any
+both (x ∷ all) f (p, _) (inl q) = inl (f x p q)
+both (x ∷ all) f (_, rest) (inr any) = inr (both all f rest any)
+
+one_of : {A : Type 0} {P : A → Type 0} (x : A) (all : List A) → AllOf P all → AnyOf (λ it. it ≡ x) all → P x
+one_of {P} x (y ∷ all) (here, _) (inl is) = subst P is here
+one_of x (y ∷ all) (_, there) (inr any) = one_of x all there any
+one_of x [] _ any = absurd any
+
+fewer_all : {P : Option File → Type 0} (before after : List (Option File)) → Fewer before after → AllOf P before
+    → AllOf P after
+fewer_all {P} before after (inl same) all = subst (AllOf P) (sym same) all
+fewer_all {P} before after (inr none_) all = subst (AllOf P) (sym none_) tt
+
+-- ---- The cases
+
+open_sound : (it : Kept) (folder : Folder) → Good it → Holds it folder → folder.older ≡ [] → Sound folder [ it ] true
+open_sound it folder good (file, is, safe) none_ =
+    ((good, tt), subst (Each [ it ]) (sym is) (inl safe), subst (AllOf (Each [ it ])) (sym none_) tt,
+      ((file, is, safe), none_))
+
+either : (outcome : Outcome) (after : Folder) (new : Kept) (old : List Kept)
+    → (outcome ≡ Said Done → Sound after [ new ] true) → Sound after old false
+    → Sound after (if_done outcome [ new ] old) (is_done outcome)
+either (Said Done) after new old done_ _ = done_ refl
+either (Said Failed) after new old _ other = other
+either (Said Refused) after new old _ other = other
+either Killed after new old _ other = other
+
+same_sound : (may : List Kept) (before after : Folder) → Same before after → Sound before may false → Sound after may false
+same_sound may before after (one, two) (good, log, older, _) =
+    (good, subst (Each may) (sym one) log, subst (AllOf (Each may)) (sym two) older, tt)
+
+-- A folder with no log can only have lost an empty one.
+empty_one : (may : List Kept) (file : File) → AllOf Good may → Safe (0, []) file → Each may none → Each may (some file)
+empty_one may file good safe = both may
+  (λ it good none_. subst (λ it. Safe it file) (is it good none_) safe) good
+  where
+    is : (it : Kept) → Good it → it.1 ≡ [] → (0, []) ≡ it
+    is (whole, log) (less, _) none_ =
+        let no_ : 0 ≡ whole = omega only (less, ap (λ l. length l) none_) in λ i. (no_ i, sym none_ i)
+
+lost : (may : List Kept) (file : Option File) → Each may file → Each may (on_file (flushed given_up) file)
+lost may none each = each
+lost may (some file) each = map_any may (λ it safe found is. safe found (after_loss file found is)) each
+
+left : (may : List Kept) (file : Option File) (found : Option (List ℕ)) → Each may file → Left OnDisk file found
+    → AnyOf (λ it. Has it found) may
+left may none none each _ = each
+left may none (some _) each is = absurd is
+left may (some _) none each is = absurd is
+left may (some file) (some found) each is = map_any may (λ it safe. safe found is) each
+
+one_left : (may : List Kept) (files : List (Option File)) (found : Option (List ℕ)) → AllOf (Each may) files
+    → AnyOf (λ file. Left OnDisk file found) files → AnyOf (λ it. Has it found) may
+one_left may [] found _ is = absurd is
+one_left may (file ∷ files) found (each, _) (inl is) = left may file found each is
+one_left may (file ∷ files) found (_, all) (inr is) = one_left may files found all is
+
+on_disk_now : (may : List Kept) (found : Option (List ℕ)) → AnyOf (λ it. Has it found) may
+    → Each may (on_disk found).log
+on_disk_now may none has = has
+on_disk_now may (some file) has = map_any may (λ it has found is. subst (λ l. Has it (some l)) (sym is) has) has
+
+none_older : (may : List Kept) (found : Option (List ℕ)) → AllOf (Each may) (on_disk found).older
+none_older may none = tt
+none_older may (some _) = tt
+
+begin_sound : {before after : Folder} {may : List Kept} {outcome : Outcome} → Sound before may false → before.log ≡ none
+    → Runs (starts none 0) before outcome after → Sound after (if_done outcome [ (0, []) ] may) (is_done outcome)
+begin_sound {before} {after} {may} {outcome} was none_ runs = go (begin_goes runs)
+  where
+    go : Nothing_yet before after outcome ⊎ First_log before after outcome
+        → Sound after (if_done outcome [ (0, []) ] may) (is_done outcome)
+    go (inl (same, never)) = either outcome after (0, []) may (λ done_. absurd (never done_))
+      (same_sound may before after same was)
+    go (inr ((file, is, safe), names, ends)) =
+        let (good, log, older, _) = was in
+        let empty : Each may none = subst (Each may) none_ log in
+        either outcome after (0, []) may
+          (λ done_. open_sound (0, []) after (omega, omega) (file, is, safe) (ends done_))
+          (good, subst (Each may) (sym is) (empty_one may file good safe empty),
+            fewer_all (before.log ∷ before.older) after.older names (log, older), tt)
+replace_sound : {before after : Folder} {outcome : Outcome} {whole : ℕ} {log shorter : List ℕ}
+    → Sound before [ (whole, log) ] true → length shorter < 2 ^ 64 → Runs (replaces shorter) before outcome after
+    → Sound after (if_done outcome [ (length shorter, shorter) ] ((length shorter, shorter) ∷ (whole, log) ∷ []))
+      (is_done outcome)
+replace_sound {before} {after} {outcome} {whole} {log} {shorter} was small runs = go (replace_goes runs)
+  where
+    new : Kept
+    new = (length shorter, shorter)
+    old : Kept
+    old = (whole, log)
+    all : AllOf Good (new ∷ old ∷ [])
+    all = ((omega, small), was.0)
+    go : (Same before after × (outcome ≢ Said Done)) ⊎ New_one shorter before after outcome
+        → Sound after (if_done outcome [ new ] (new ∷ old ∷ [])) (is_done outcome)
+    go (inl ((one, two), never)) =
+        let (_, _, _, ((file, is, safe), none_)) = was in
+        either outcome after new (new ∷ old ∷ []) (λ done_. absurd (never done_))
+          (all, subst (Each (new ∷ old ∷ [])) (sym (one ∙ is)) (inr (inl safe)),
+            subst (AllOf (Each (new ∷ old ∷ []))) (sym (two ∙ none_)) tt, tt)
+    go (inr (file, is, has, names)) =
+        let safe = new_safe shorter file has in
+        either outcome after new (new ∷ old ∷ [])
+          (λ done_. open_sound new after (omega, small) (acted SyncAll file, is, safe) (named names done_))
+          (all, subst (Each (new ∷ old ∷ [])) (sym is) (inl safe), older names, tt)
+      where
+        named : ((after.older ≡ before.log ∷ before.older) × (outcome ≢ Said Done)) ⊎ (after.older ≡ [])
+            → outcome ≡ Said Done → after.older ≡ []
+        named (inl (_, never)) done_ = absurd (never done_)
+        named (inr none_) _ = none_
+        older : ((after.older ≡ before.log ∷ before.older) × (outcome ≢ Said Done)) ⊎ (after.older ≡ [])
+            → AllOf (Each (new ∷ old ∷ [])) after.older
+        older (inr none_) = subst (AllOf (Each (new ∷ old ∷ []))) (sym none_) tt
+        older (inl (is, _)) =
+            let (_, _, _, ((file, is_file, safe), none_)) = was in
+            subst (AllOf (Each (new ∷ old ∷ []))) (sym is)
+              (subst (Each (new ∷ old ∷ [])) (sym is_file) (inr (inl safe)),
+                subst (AllOf (Each (new ∷ old ∷ []))) (sym none_) tt)
+
+pub sound : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open → Sound folder may is_open
+sound Empty = (((omega, omega), tt), inl refl, tt, tt)
+sound (Kill r) = let (good, log, older, _) = sound r in (good, log, older, tt)
+sound (Forget {folder} {may} r) = let (good, log, older, _) = sound r in (good, lost may folder.log log, older, tt)
+sound (PowerCut {folder} {may} {found} r is) =
+    let (good, log, older, _) = sound r in
+    (good, on_disk_now may found (one_left may (folder.log ∷ folder.older) found (log, older) is), none_older may found, tt)
+sound (LeaveOut {folder} {may} {whole} {first} {log} {more} r is some_ enough) =
+    let (good, now, older, _) = sound r in
+    let (_, small) = one_of (whole, log ++ first ∷ more) may good is in
+    (((enough, small), good), inr now, map_all folder.older (λ file each. inr each) older, tt)
+sound (GoOn {before} {after} {whole} {log} r _ one two) =
+    let ((good, _), _, _, ((file, is, safe), none_)) = sound r in
+    open_sound (whole, log) after good (file, one ∙ is, safe) (two ∙ none_)
+sound (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r some_ runs) =
+    let ((good, _), _, _, (holds, none_)) = sound r in
+    let ((file, is, safe), names) = append_keeps {whole = whole} {log = log} some_ runs holds in
+    let old : Sound after [ (whole, log) ] false =
+          ((good, tt), subst (Each [ (whole, log) ]) (sym is) (inl safe),
+            fewer_all before.older after.older names (subst (AllOf (Each [ (whole, log) ])) (sym none_) tt), tt) in
+    either outcome after (whole, log ++ first ∷ bytes) [ (whole, log) ]
+      (λ done_. let (now, same) = append_confirms {whole = whole} {log = log}
+            (subst (λ o. Runs (appends (length log) room (first ∷ bytes)) before o after) done_ runs) holds in
+        open_sound (whole, log ++ first ∷ bytes) after
+          (omega only (good.0, length-append log (first ∷ bytes)), good.1) now (same ∙ none_))
+      old
+sound (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough bound runs) =
+    let (all, log, older, _) = sound r in
+    let (first, small) = one_of (whole, sure) may all among in
+    let ((file', is, safe'), names) = start_keeps small first there safe shown enough bound runs in
+    let (_, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
+    either outcome after (whole, take good (log_in seen)) may
+      (λ done_. let (now, none_) = start_confirms small first there safe shown enough bound
+            (subst (λ o. Runs (starts (some seen) good) before o after) done_ runs) in
+        open_sound (whole, take good (log_in seen)) after
+          (omega only (first, ap (λ l. length l) longer, length-append sure more), small) now none_)
+      (all, subst (Each may) (sym is) (map_any may (λ it same. subst (λ it. Safe it file') (sym same) safe') among),
+        fewer_all before.older after.older names older, tt)
+sound (Begin r none_ runs) = begin_sound (sound r) none_ runs
+sound (Replace r small runs) = replace_sound (sound r) small runs
+
+-- ---- 1. What was confirmed is found
+
+-- Whatever has happened, and whatever a crash leaves now, a start finds a good head and one of the logs that it may
+-- find. After a step that has said `Done` that is only the one that was confirmed then.
+pub found_again : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open
+    → (found : Option (List ℕ)) → Finds folder found → AnyOf (λ it. Gives it found) may
+found_again {folder} {may} r found finds =
+    let (good, log, older, _) = sound r in
+    both may (λ it good has. gives it found good.1 has) good (has (log, older) finds)
+  where
+    has : AllOf (Each may) (folder.log ∷ folder.older) → Finds folder found → AnyOf (λ it. Has it found) may
+    has (log, _) (AfterKill is) = left may folder.log found log (shown_found folder.log found is)
+    has all (AfterPowerCut is) = one_left may (folder.log ∷ folder.older) found all is
+
+-- One of these logs is safe in the file with the name `log`. So a start always has one that it can go on from.
+pub one_is_safe : {folder : Folder} {may : List Kept} {is_open : Bool} {file : File} → Reached folder may is_open
+    → folder.log ≡ some file → AnyOf (λ it. Safe it file) may
+one_is_safe {may} r is = subst (Each may) is (sound r).1
