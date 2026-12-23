@@ -12,7 +12,7 @@ from Rattle.lemma_core.specs.Lemmas.DiskKeeps use Has
 from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Sound use Call, Reach, committed
 from Rattle.lemma_core.types use AddIndex, Db
-from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, OnDisk, Shown, forgotten, on_disk
+from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost, OnDisk, Shown, forgotten, on_disk
 from Rattle.lemma_file.specs.Form use MOST, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
@@ -128,12 +128,17 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       → Runs (starts none 0) before outcome after
       → Step Same (Shut may before) (once_done outcome (Open (opened 0 (recover []).0) after) (Shut may after))
 
-  -- A start that finds one. The engine recovers from what it has read there. If the start says `Done`, the disk must
-  -- have had what it doesn't write again.
+  -- A start that finds one. The engine recovers from what it has read there.
+  --
+  -- One thing no program can see. If a flush of this file has failed and the power hasn't gone since, the system may
+  -- show bytes that the disk doesn't have. So a start writes the last 64 MiB again (`Form.again_from`). If it says
+  -- `Done`, the disk must have what stands before them. That is taken for granted here, but only after such a flush: in
+  -- every other case the disk has it, and `Lemmas.StoreStarts` proves that.
   Starts : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ} {whole good : ℕ}
       {db : Db}
       → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (db, good)
-      → (outcome ≡ Said Done → Enough (whole, db.log) file) → Runs (starts (some seen) good) before outcome after
+      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
+      → Runs (starts (some seen) good) before outcome after
       → Step Same (Shut may before) (once_done outcome (Open (opened whole db) after) (Shut may after))
 
   -- One that leaves out the last commit, since that is half of a CREATE INDEX. It would refuse if the number in the
@@ -142,7 +147,7 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       {whole good : ℕ} {payload : List ℕ} {all db : Db}
       → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (all, good)
       → Reach db → all.log ≡ db.log ++ frame (suc db.frames) payload → OnlyAnIndex payload → whole ≤ length db.log
-      → (outcome ≡ Said Done → Enough (whole, db.log) file)
+      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
       → Runs (starts (some seen) (length db.log)) before outcome after
       → Step Same (Shut may before)
           (once_done outcome (Open (opened whole db) after) (Shut ((whole, db.log) ∷ may) after))

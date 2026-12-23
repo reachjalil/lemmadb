@@ -1,7 +1,7 @@
 -- No commit is lost that somebody was told of: on the real files, with the calls that the program makes, after any
 -- number of commits, starts, shorter logs, kills and power cuts.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Disk use
     Flushes as Stores, PowerCut as Crash, and_step as and_one, flushed, new, no_step as none_yet, started
 from Rattle.lemma_core.specs.Engine use fresh, recover, replay
@@ -10,6 +10,9 @@ from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_cop
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
 from Rattle.lemma_core.specs.Lemmas.Replay use
     append_or_not, append_room, kept, one_more, recover_behind, recover_keeps, replay_after
+from Rattle.lemma_core.specs.Lemmas.StoreStarts use
+    Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready, longer,
+    power_ready, reads_it, replace_ready, rest_ready, start_ready, taken
 from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, table_rows
 from Rattle.lemma_core.specs.Store use
     Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, First, Flushes, Forgets, GoesOn, Kept_at,
@@ -18,50 +21,31 @@ from Rattle.lemma_core.specs.Store use
     recovered
 from Rattle.lemma_core.specs.Table use can_apply_all, changed, fill, with_index
 from Rattle.lemma_core.types use AddIndex, Db, Table
-from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Shown
-from Rattle.lemma_file.specs.Form use head, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown, on_disk, settled
+from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Gives, Kept, Safe, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use gives
 from Rattle.lemma_file.specs.Lemmas.Starting use never_refused as file_not_refused
+from Rattle.lemma_file.specs.Lemmas.Harmless use Holds
+from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, commit_goes
+from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
+from Rattle.lemma_file.specs.Lemmas.Open use rests_after_begin, rests_after_replace, rests_after_start
 from Rattle.lemma_file.specs.Lemmas.Histories use
     AllOf, Each, Good, Sound, adopt_sound, append_sound, begin_sound, empty_sound, forget_sound, go_on_sound,
     kill_sound, more_sound, one_of, power_sound, renew_sound, replace_sound, sound_gives, start_sound
-from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, starts
+from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, replaces, starts
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_wal.specs use Ends, frame, frames, recover as recovered_frames
+from Rattle.lemma_wal.specs use Ends, MAX_PAYLOAD, frame, frames, recover as recovered_frames
 from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, round_trip
 from native.Bool use leb, leb-eq-true_iff
-from native.List use
-    drop, get_or, length, length-append, length-take, take, take-append, take-append-drop, take-length, take_left,
-    take_of_length-le
+from native.List use drop, get_or, length, length-append, length-take, take, take-append-drop, take-length, take_left
 from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
-
--- ---- Logs that begin with another one
-
-begins_itself : (l : List ℕ) → Begins l l
-begins_itself l = ([], sym (append-nil l))
-
-begins_on : {a b c : List ℕ} → Begins a b → Begins b c → Begins a c
-begins_on {a} (next, is) (rest, on) = (next ++ rest, on ∙ ap (λ l. l ++ rest) is ∙ append_assoc a next rest)
-
-longer : {a b : List ℕ} → Begins a b → length a ≤ length b
-longer {a} (rest, is) = omega only (ap (λ l. length l) is, length-append a rest)
-
-begins_first : (n : ℕ) {a b : List ℕ} → length a ≤ n → Begins a b → Begins a (take n b)
-begins_first n {a} low (rest, is) = (take (n - length a) rest,
-    ap (take n) is ∙ take-append n a rest ∙ ap (λ l. l ++ take (n - length a) rest) (take_of_length-le a low))
-
--- Of two beginnings of one list, the shorter one is the beginning of the other.
-begins_shorter : {a b c : List ℕ} → Begins a c → Begins b c → length a ≤ length b → Begins a b
-begins_shorter {b = b} short (rest, is) low =
-    let (next, same) = begins_first (length b) low short in
-    (next, sym (ap (take (length b)) is ∙ take_left b rest) ∙ same)
 
 -- ---- Whole commits
 
@@ -148,32 +132,42 @@ same_rows all db payload on reach is index =
 
 -- ---- What is always so
 
--- The file has first bytes of the engine's log, and no crash takes them.
+-- The file has first bytes of the engine's log and nothing behind them, and no crash takes them.
 record Fine_program (program : Program) (folder : Folder) : Type 0 where
   reach : Reach program.db
   in_log : Begins program.sure program.db.log
   commits : AreCommits program.sure
   files : Sound folder [ (program.whole, program.sure) ] true
+  rests : Shows (Resting (program.whole, program.sure)) folder
 
 abbrev Fine : Moment → Type 0
 Fine (Open program folder) = Fine_program program folder
-Fine (Shut may folder) = AllOf (λ it. AreCommits it.1) may × Sound folder may false
+Fine (Shut may folder) = AllOf (λ it. AreCommits it.1) may × Ready_in folder × Sound folder may false
 
 -- After a call that changes the file: what holds if it has said `Done`, and what holds if not
 by_outcome : (outcome : Outcome) (after : Folder) (now : Kept) (old : List Kept) (then_ : Program)
-    → Sound after (if_done outcome [ now ] old) (is_done outcome) → AllOf (λ it. AreCommits it.1) old
-    → (Sound after [ now ] true → Fine_program then_ after)
+    → Sound after (if_done outcome [ now ] old) (is_done outcome) → AllOf (λ it. AreCommits it.1) old → Ready_in after
+    → (Sound after [ now ] true → outcome ≡ Said Done → Fine_program then_ after)
     → Fine (once_done outcome (Open then_ after) (Shut old after))
-by_outcome (Said Done) after now old then_ sound _ done_ = done_ sound
-by_outcome (Said Failed) after now old then_ sound commits _ = (commits, sound)
-by_outcome (Said Refused) after now old then_ sound commits _ = (commits, sound)
-by_outcome Killed after now old then_ sound commits _ = (commits, sound)
+by_outcome (Said Done) after now old then_ sound _ _ done_ = done_ sound refl
+by_outcome (Said Failed) after now old then_ sound commits ready _ = (commits, ready, sound)
+by_outcome (Said Refused) after now old then_ sound commits ready _ = (commits, ready, sound)
+by_outcome Killed after now old then_ sound commits ready _ = (commits, ready, sound)
 
 -- The program that has opened a log
 opened_fine : (whole : ℕ) (db : Db) (folder : Folder) → Reach db → Sound folder [ (whole, db.log) ] true
-    → Fine_program (opened whole db) folder
-opened_fine whole db folder reach sound =
-    record { reach = reach; in_log = begins_itself db.log; commits = same_log db reach; files = sound }
+    → Shows (Resting (whole, db.log)) folder → Fine_program (opened whole db) folder
+opened_fine whole db folder reach sound rests = record {
+  reach = reach; in_log = begins_itself db.log; commits = same_log db reach; files = sound; rests = rests }
+
+open_holds : {folder : Folder} {it : Kept} → Sound folder [ it ] true → Good it × Holds it folder
+open_holds ((good, _), _, _, (holds, _)) = (good, holds)
+
+-- If the program ends here, the next start finds what it needs.
+open_ready : (program : Program) (folder : Folder) → Fine_program program folder → Ready_in folder
+open_ready program folder fine =
+    let (good, holds) = open_holds {folder = folder} fine.files in
+    rest_ready {folder = folder} good.1 good.0 fine.commits holds fine.rests
 
 -- ---- What a start takes
 
@@ -244,55 +238,93 @@ safe_before whole sure log file commits all (x ∷ xs, is) safe found there =
 
 start_fine : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ} {whole good : ℕ}
     {db : Db} → Fine (Shut may before) → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole
-    → recover (log_in seen) ≡ (db, good) → (outcome ≡ Said Done → Enough (whole, db.log) file)
+    → recover (log_in seen) ≡ (db, good) → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
     → Runs (starts (some seen) good) before outcome after
     → Fine (once_done outcome (Open (opened whole db) after) (Shut may after))
-start_fine {may} {before} {after} {outcome} {file} {seen} {whole} {good} {db} (commits, sound) there shown head_is read_is
-    stays runs =
+start_fine {may} {before} {after} {outcome} {file} {seen} {whole} {good} {db} (commits, ready, sound) there shown head_is
+    read_is stays runs =
     let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
     let its = takes one.it.1 seen db good read_is one.commits one.reads in
     let same : one.it.0 ≡ whole = same_head (sym one.head_is ∙ head_is) in
+    let taken_is : taken seen ≡ db.log = ap (λ (r : Db × ℕ). r.0.log) read_is in
+    let as_it_is : Begins db.log (taken seen) = subst (Begins db.log) (sym taken_is) (begins_itself db.log) in
     let now = start_sound {good = good} {sure = one.it.1} sound there shown one.among one.safe its.enough
-          (λ done_. subst (λ (it : Kept). Enough it file) (λ i. (sym same i, sym its.keeps i)) (stays done_)) runs in
+          (λ done_. subst (λ (it : Kept). Enough it file) (λ i. (sym same i, sym its.keeps i))
+            (enough_there {folder = before} {file = file} {seen = seen} ready there shown head_is as_it_is (stays done_)))
+          runs in
+    let safe : Safe (whole, one.it.1) file = subst (λ n. Safe (n, one.it.1) file) same one.safe in
+    let small : whole < 2 ^ 64 = subst (λ n. n < 2 ^ 64) same one.good.1 in
+    let inside : whole ≤ length one.it.1 = subst (λ n. n ≤ length one.it.1) same one.good.0 in
     by_outcome outcome after (whole, db.log) may (opened whole db)
       (subst (λ (it : Kept). Sound after (if_done outcome [ it ] may) (is_done outcome)) (λ i. (same i, its.keeps i)) now)
-      commits (opened_fine whole db after its.reach)
+      commits
+      (start_ready {whole = whole} {good = good} {sure = one.it.1} small inside there safe shown its.enough
+        (subst AreCommits (sym its.keeps) (same_log db its.reach))
+        (omega only (inside, longer its.has, ap (λ l. length l) its.keeps))
+        (subst (λ l. Begins l (taken seen)) (sym its.keeps) as_it_is)
+        (omega only (ap (λ l. length l) its.keeps, ap (λ l. length l) taken_is)) (ready file there) runs)
+      (λ sound done_. opened_fine whole db after its.reach sound
+        (subst (λ l. Shows (Resting (whole, l)) after) its.keeps
+          (rests_after_start small inside there safe shown its.enough runs done_)))
+
+-- A log that a start may find in the file, and no longer than what it takes
+record Finds_less (may : List Kept) (whole : ℕ) (log : List ℕ) (file : File) : Type 0 where
+  sure : List ℕ
+  among : AnyOf (λ it. it ≡ (whole, sure)) ((whole, log) ∷ may)
+  safe : Safe (whole, sure) file
+  inside : whole ≤ length sure
+  enough : length sure ≤ length log
 
 without_fine : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ}
     {whole good lsn : ℕ} {payload : List ℕ} {all db : Db}
     → Fine (Shut may before) → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole
-    → recover (log_in seen) ≡ (all, good) → Reach db → all.log ≡ db.log ++ frame lsn payload → whole ≤ length db.log
-    → (outcome ≡ Said Done → Enough (whole, db.log) file)
+    → recover (log_in seen) ≡ (all, good) → Reach db → all.log ≡ db.log ++ frame lsn payload
+    → length payload ≤ MAX_PAYLOAD → whole ≤ length db.log
+    → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
     → Runs (starts (some seen) (length db.log)) before outcome after
     → Fine (once_done outcome (Open (opened whole db) after) (Shut ((whole, db.log) ∷ may) after))
 without_fine {may} {before} {after} {outcome} {file} {seen} {whole} {good} {lsn} {payload} {all} {db}
-    (commits, sound) there shown head_is read_is reach split_ inside stays runs =
+    (commits, ready, sound) there shown head_is read_is reach split_ few inside stays runs =
     let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
     let its = takes one.it.1 seen all good read_is one.commits one.reads in
     let same : one.it.0 ≡ whole = same_head (sym one.head_is ∙ head_is) in
     let small : whole < 2 ^ 64 = subst (λ n. n < 2 ^ 64) same one.good.1 in
     let short : Begins db.log all.log = (frame lsn payload, split_) in
+    let taken_is : taken seen ≡ all.log = ap (λ (r : Db × ℕ). r.0.log) read_is in
+    let on : Begins db.log (taken seen) = subst (Begins db.log) (sym taken_is) short in
     let in_seen : Begins db.log (log_in seen) = begins_on short (drop good (log_in seen),
           sym (take-append-drop good (log_in seen)) ∙ ap (λ l. l ++ drop good (log_in seen)) its.keeps) in
     let keeps : take (length db.log) (log_in seen) ≡ db.log =
           ap (take (length db.log)) in_seen.1 ∙ take_left db.log in_seen.0 in
-    let more_ = more_sound {folder = before} (whole, db.log) (inside, small) sound in
-    let Then : Kept → Type 0 = λ it. Sound after (if_done outcome [ it ] ((whole, db.log) ∷ may)) (is_done outcome) in
-    let result : Then (whole, take (length db.log) (log_in seen)) =
-          by_bool (leb (length one.it.1) (length db.log))
-            (λ is. subst (λ n. Then (n, take (length db.log) (log_in seen))) same
-              (start_sound {good = length db.log} {sure = one.it.1} more_ there shown (inr one.among) one.safe
-                ((leb-eq-true_iff (length one.it.1) (length db.log)).0 is)
-                (λ done_. subst (λ (it : Kept). Enough it file) (λ i. (sym same i, sym keeps i)) (stays done_)) runs))
-            (λ isnt.
-              let before_it = begins_shorter short its.has (grind only isnt) in
-              start_sound {good = length db.log} {sure = db.log} more_ there shown (inl refl)
-                (subst (λ n. Safe (n, db.log) file) same
-                  (safe_before one.it.0 one.it.1 db.log file (same_log db reach) one.commits before_it one.safe)) omega
-                (λ done_. subst (λ (it : Kept). Enough it file) (λ i. (whole, sym keeps i)) (stays done_)) runs) in
+    let safe : Safe (whole, one.it.1) file = subst (λ n. Safe (n, one.it.1) file) same one.safe in
+    let less : Finds_less may whole db.log file = by_bool (leb (length one.it.1) (length db.log))
+          (λ is. record {
+            sure = one.it.1; among = inr (subst (λ n. AnyOf (λ it. it ≡ (n, one.it.1)) may) same one.among); safe = safe;
+            inside = subst (λ n. n ≤ length one.it.1) same one.good.0;
+            enough = (leb-eq-true_iff (length one.it.1) (length db.log)).0 is })
+          (λ isnt. record {
+            sure = db.log; among = inl refl; inside = inside; enough = omega;
+            safe = safe_before whole one.it.1 db.log file (same_log db reach) one.commits
+              (begins_shorter short its.has (grind only isnt)) safe }) in
+    let now = start_sound {good = length db.log} {sure = less.sure}
+          (more_sound {folder = before} (whole, db.log) (inside, small) sound) there shown less.among less.safe less.enough
+          (λ done_. subst (λ l. Enough (whole, l) file) (sym keeps)
+            (enough_there {folder = before} {file = file} {seen = seen} ready there shown head_is on (stays done_))) runs in
     by_outcome outcome after (whole, db.log) ((whole, db.log) ∷ may) (opened whole db)
-      (subst (λ l. Then (whole, l)) keeps result)
-      (same_log db reach, commits) (opened_fine whole db after reach)
+      (subst (λ l. Sound after (if_done outcome [ (whole, l) ] ((whole, db.log) ∷ may)) (is_done outcome)) keeps now)
+      (same_log db reach, commits)
+      (start_ready {whole = whole} {good = length db.log} {sure = less.sure} small less.inside there less.safe shown
+        less.enough (subst AreCommits (sym keeps) (same_log db reach)) (omega only (inside, ap (λ l. length l) keeps))
+        (subst (λ l. Begins l (taken seen)) (sym keeps) on)
+        (one_more_frame keeps taken_is split_ few) (ready file there) runs)
+      (λ sound done_. opened_fine whole db after reach sound
+        (subst (λ l. Shows (Resting (whole, l)) after) keeps
+          (rests_after_start small less.inside there less.safe shown less.enough runs done_)))
+  where
+    one_more_frame : {short long now all : List ℕ} {lsn : ℕ} {payload : List ℕ} → short ≡ now → long ≡ all
+        → all ≡ now ++ frame lsn payload → length payload ≤ MAX_PAYLOAD → length long ≤ length short + MOST
+    one_more_frame {now = now} {lsn = lsn} {payload} a b c few =
+        omega (ap (λ l. length l) a, ap (λ l. length l) b, ap (λ l. length l) c, length-append now (frame lsn payload), few)
 
 step_fine : {Same : (old new : Db) → Type 0} (now next : Moment) → Step Same now next → Fine now → Fine next
 step_fine (Open program folder) _ (Calls {db} call) fine = record {
@@ -300,49 +332,82 @@ step_fine (Open program folder) _ (Calls {db} call) fine = record {
   in_log = begins_on fine.in_log (call_adds program.db db fine.reach call);
   commits = fine.commits;
   files = fine.files;
+  rests = fine.rests;
 }
-step_fine (Open program before) _ (Flushes {after} {outcome} {room} {first} {bytes} {next} is begins commits _ runs) fine =
+step_fine (Open program before) _ (Flushes {after} {outcome} {room} {first} {bytes} {next} is begins commits few runs) fine =
     let some_ = commit_first program.sure bytes first fine.commits (subst AreCommits is commits) in
+    let (good, holds) = open_holds {folder = before} fine.files in
     by_outcome outcome after (program.whole, next) [ (program.whole, program.sure) ] (record program { sure = next })
       (subst (λ l. Sound after (if_done outcome [ (program.whole, l) ] [ (program.whole, program.sure) ]) (is_done outcome))
         (sym is) (append_sound fine.files some_ runs))
       (fine.commits, tt)
-      (λ sound. record { reach = fine.reach; in_log = begins; commits = commits; files = sound })
+      (append_ready {whole = program.whole} good.1 good.0 fine.commits some_ few holds fine.rests runs)
+      (λ sound done_. record {
+        reach = fine.reach; in_log = begins; commits = commits; files = sound;
+        rests = subst (λ l. Shows (Resting (program.whole, l)) after) (sym is)
+          ((commit_goes program.whole room first program.sure bytes before after outcome fine.rests runs).1 done_) })
 step_fine (Open program before) _ (Shortens {shorter} {after} {outcome} reach _ small runs) fine =
     by_outcome outcome after (length shorter.log, shorter.log)
       ((length shorter.log, shorter.log) ∷ (program.whole, program.sure) ∷ [])
       (record (opened (length shorter.log) shorter) { base = end_of program })
       (replace_sound fine.files small runs) (same_log shorter reach, (fine.commits, tt))
-      (λ sound. record {
-        reach = reach; in_log = begins_itself shorter.log; commits = same_log shorter reach; files = sound })
+      (replace_ready small (same_log shorter reach) (open_ready program before fine) runs)
+      (λ sound done_. record {
+        reach = reach; in_log = begins_itself shorter.log; commits = same_log shorter reach; files = sound;
+        rests = rests_after_replace (subst (λ o. Runs (replaces shorter.log) before o after) done_ runs) })
 step_fine (Open program before) _ (GoesOn {after} _ one two) fine = record {
   reach = fine.reach; in_log = fine.in_log; commits = fine.commits;
   files = go_on_sound {before = before} {after = after} fine.files one two;
+  rests = let (file, is, shows) = fine.rests in (file, one ∙ is, shows);
 }
 step_fine (Open program folder) _ (Exchanges {shorter} reach _ is) fine = record {
   reach = reach; in_log = ([], is ∙ sym (append-nil program.sure)); commits = fine.commits; files = fine.files;
+  rests = fine.rests;
 }
-step_fine (Open program folder) _ Stops_ fine = ((fine.commits, tt),
+step_fine (Open program folder) _ Stops_ fine = ((fine.commits, tt), open_ready program folder fine,
       kill_sound {folder = folder} {may = [ (program.whole, program.sure) ]} {is_open = true} fine.files)
-step_fine (Shut may folder) _ Forgets (commits, sound) = (commits, forget_sound {folder = folder} sound)
-step_fine (Shut may folder) _ (PowerCuts is) (commits, sound) =
-    (commits, power_sound {folder = folder} {is_open = false} sound is)
-step_fine (Shut may before) _ (Creates {after} {outcome} none_ runs) (commits, sound) =
+step_fine (Shut may folder) _ Forgets (commits, ready, sound) =
+    (commits, forget_ready {folder = folder} ready, forget_sound {folder = folder} sound)
+step_fine (Shut may folder) _ (PowerCuts {found} is) (commits, _, sound) =
+    let sound = power_sound {folder = folder} {is_open = false} sound is in
+    (commits, power_ready found (headed found sound), sound)
+  where
+    headed : (found : Option (List ℕ)) → Sound (on_disk found) may false → (seen : List ℕ) → found ≡ some seen
+        → (whole : ℕ) × (kind seen ≡ Headed whole)
+    headed none _ seen never = absurd (no_bytes never)
+      where
+        no_bytes : {l : List ℕ} → none ≡ some l → ⊥
+        no_bytes e = cc
+    headed (some bytes) sound seen is =
+        let one = finds_one may (settled bytes) bytes sound.0 commits
+              (safe_in {folder = on_disk (some bytes)} sound refl) (reads_it (settled bytes)) in
+        (one.it.0, subst (λ l. kind l ≡ Headed one.it.0) (some_inj is) one.head_is)
+      where
+        some_inj : {a b : List ℕ} → some a ≡ some b → a ≡ b
+        some_inj e = cc
+step_fine (Shut may before) _ (Creates {after} {outcome} none_ runs) (commits, _, sound) =
     by_outcome outcome after (0, []) may (opened 0 (recover []).0) (begin_sound sound none_ runs) commits
-      (opened_fine 0 (recover []).0 after (recovers []))
+      (begin_ready none_ runs)
+      (λ sound done_. opened_fine 0 (recover []).0 after (recovers []) sound
+        (rests_after_begin (subst (λ o. Runs (starts none 0) before o after) done_ runs)))
 step_fine (Shut may before) _ (Starts there shown head_is read_is stays runs) fine =
     start_fine fine there shown head_is read_is stays runs
-step_fine (Shut may before) _ (StartsWithout there shown head_is read_is reach split_ _ inside stays runs) fine =
-    without_fine fine there shown head_is read_is reach split_ inside stays runs
+step_fine (Shut may before) _ (StartsWithout there shown head_is read_is reach split_ index inside stays runs) fine =
+    without_fine fine there shown head_is read_is reach split_ index.4 inside stays runs
 
 first_fine : (first : Moment) → First first → Fine first
-first_fine _ Nothing = ((refl, tt), empty_sound)
+first_fine _ Nothing = ((refl, tt), power_ready none (λ seen never. absurd (no_bytes never)), empty_sound)
+  where
+    no_bytes : {l : List ℕ} → none ≡ some l → ⊥
+    no_bytes e = cc
 first_fine _ (Older {after} {seen} {good} {db} kind_is read_is small runs) =
     let keeps : take good (old_log_in seen) ≡ db.log = sym (ap (λ (r : Db × ℕ). take r.1 (old_log_in seen)) read_is)
           ∙ cut_is_log (old_log_in seen) ∙ ap (λ (r : Db × ℕ). r.0.log) read_is in
     opened_fine (length db.log) db after (subst Reach (ap (λ (r : Db × ℕ). r.0) read_is) (recovers (old_log_in seen)))
       (subst (λ l. Sound after [ (length l, l) ] true) keeps
         (renew_sound {seen = seen} {good = good} kind_is (omega only (small, ap (λ l. length l) keeps)) runs))
+      (subst (λ l. Shows (Resting (length l, l)) after) keeps
+        (rests_after_replace (old_start_replaces {good = good} {seen = seen} kind_is runs).1))
 first_fine _
     (Another {after} {file} {whole} {good} {sure} {seen} {db} there shown small inside commits safe read_is stays runs) =
     let its = takes sure seen db good read_is commits
@@ -351,6 +416,8 @@ first_fine _
       (subst (λ l. Sound after [ (whole, l) ] true) its.keeps
         (adopt_sound {good = good} there shown small inside safe its.enough
           (subst (λ l. Enough (whole, l) file) (sym its.keeps) stays) runs))
+      (subst (λ l. Shows (Resting (whole, l)) after) its.keeps
+        (rests_after_start small inside there safe shown its.enough runs refl))
 
 mod _ {Same : (old new : Db) → Type 0} where
   always_fine : {first now : Moment} → First first → Later Same first now → Fine now
@@ -403,7 +470,7 @@ mod _ {Same : (old new : Db) → Type 0} where
   start_carries : {was : Db} {may : List Kept} {before : Folder} {file : File} {seen : List ℕ} {db : Db} {good : ℕ}
       → Fine (Shut may before) → AllOf (λ it. Rests was it.1) may → before.log ≡ some file → Shown file seen
       → recover (log_in seen) ≡ (db, good) → Carries Same was db × Reach db
-  start_carries {may = may} {before} {file} {seen} {db} {good} (commits, sound) all there shown read_is =
+  start_carries {may = may} {before} {file} {seen} {db} {good} (commits, _, sound) all there shown read_is =
       let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
       let its = takes one.it.1 seen db good read_is one.commits one.reads in
       (carried (one_of one.it may all one.among) its.reach its.has, its.reach)
@@ -422,9 +489,8 @@ mod _ {Same : (old new : Db) → Type 0} where
   step_keeps (Open program folder) _ Stops_ _ rests = (rests, tt)
   step_keeps (Shut may folder) _ Forgets _ rests = rests
   step_keeps (Shut may folder) _ (PowerCuts _) _ rests = rests
-  step_keeps (Shut may before) _ (Creates {after} {outcome} none_ _) fine rests =
-      rests_after outcome after (opened 0 (recover []).0) may
-        (nothing_there may rests (subst (Each may) none_ fine.1.1)) rests
+  step_keeps (Shut may before) _ (Creates {after} {outcome} none_ _) (_, _, (_, now, _, _)) rests =
+      rests_after outcome after (opened 0 (recover []).0) may (nothing_there may rests (subst (Each may) none_ now)) rests
   step_keeps (Shut may before) _ (Starts {after} {outcome} {whole = whole} {db = db} there shown _ read_is _ _) fine rests =
       let (carries, reach) = start_carries {before = before} fine rests there shown read_is in
       rests_after outcome after (opened whole db) may (rests_there carries reach) rests
@@ -563,7 +629,7 @@ mod _ {Same : (old new : Db) → Type 0} where
       go : (later : Moment) → Fine later → On_disk was later → Kept_at Same was later
       go (Open program folder) fine rests = (carried rests fine.reach fine.in_log,
           found_carries [ (program.whole, program.sure) ] folder true fine.files (fine.commits, tt) (rests, tt))
-      go (Shut may folder) (commits, sound) rests = (tt, found_carries may folder false sound commits rests)
+      go (Shut may folder) (commits, _, sound) rests = (tt, found_carries may folder false sound commits rests)
 
   -- Whatever has happened, a start never refuses the file that it finds: the head is good, and all is there that was
   -- written in one piece. One thing more can stop it, and nothing is said about that here. If a commit is whole and the
@@ -572,7 +638,7 @@ mod _ {Same : (old new : Db) → Type 0} where
       {outcome : Outcome} → First first → Later Same first (Shut may before) → before.log ≡ some file → Shown file seen
       → Runs (starts (some seen) (recover (log_in seen)).1) before outcome after → outcome ≢ Said Refused
   never_refused {may = may} {before} {after} {file} {seen} begin so_far there shown runs =
-      let (commits, sound) = always_fine begin so_far in
+      let (commits, _, sound) = always_fine begin so_far in
       let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
       let its = takes one.it.1 seen (recover (log_in seen)).0 (recover (log_in seen)).1 refl one.commits one.reads in
       file_not_refused {whole = one.it.0} one.good.1 one.good.0 one.safe shown its.enough runs

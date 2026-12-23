@@ -90,41 +90,30 @@ first_part sure at bytes n harmless i low =
     let (inside, behind) = harmless i (omega only (low, size)) in
     (λ here. same ∙ inside here, λ here none_. behind here (sym same ∙ none_))
 
--- ---- Harmless calls
+-- ---- Any plan, if it is known of each call
 
-abbrev pub HarmlessAct : (sure : List ℕ) → Act → Type 0
-HarmlessAct sure (Do change) = Harmless sure change
-HarmlessAct _ SyncData = Unit {0}
-HarmlessAct _ SyncAll = Unit {0}
+-- Which calls a plan may have, if this says it of a change
+mod _ (Allowed : Change → Type 0) where
+  abbrev pub AllowedAct : Act → Type 0
+  AllowedAct (Do change) = Allowed change
+  AllowedAct SyncData = Unit {0}
+  AllowedAct SyncAll = Unit {0}
 
-abbrev pub HarmlessCall : (sure : List ℕ) → Call → Type 0
-HarmlessCall sure (Log act) = HarmlessAct sure act
-HarmlessCall _ (Create _) = Unit {0}
-HarmlessCall _ (New _) = Unit {0}
-HarmlessCall _ Remove = Unit {0}
-HarmlessCall _ Rename = ⊥
-HarmlessCall _ SyncFolder = Unit {0}
+  abbrev pub AllowedCall : Call → Type 0
+  AllowedCall (Log act) = AllowedAct act
+  AllowedCall (Create _) = Unit {0}
+  AllowedCall (New _) = Unit {0}
+  AllowedCall Remove = Unit {0}
+  AllowedCall Rename = ⊥
+  AllowedCall SyncFolder = Unit {0}
 
-change_keeps : (it : Kept) (change : Change) (file : File) → Harmless (bytes_of it) change → Safe it file
-    → Safe it (acted (Do change) file)
-change_keeps it change file harmless safe found (before, older, comes) =
-    of_points it found (harmless_keeps (bytes_of it) change before found harmless comes (to_points it before (safe before older)))
+  abbrev pub AllowedPlan : Plan → Type 0
+  AllowedPlan (End _) = Unit {0}
+  AllowedPlan (Then call next other) = AllowedCall call × AllowedPlan next × AllowedPlan other
 
-act_keeps : (it : Kept) (act : Act) (file : File) → HarmlessAct (bytes_of it) act → Safe it file → Safe it (acted act file)
-act_keeps it (Do change) file harmless safe = change_keeps it change file harmless safe
-act_keeps it SyncData file _ safe = λ found is. safe found (after_data file found is)
-act_keeps it SyncAll file _ safe = λ found is. safe found (after_all file found is)
-
-half_keeps : (it : Kept) (act : Act) (file after : File) → HarmlessAct (bytes_of it) act → Half act file after
-    → Safe it file → Safe it after
-half_keeps it _ file _ harmless (FirstPart {at} {bytes} n) safe =
-    change_keeps it (Write at (take n bytes)) file (first_part (bytes_of it) at bytes n harmless) safe
-half_keeps it _ file _ _ DataLost safe = λ found is. safe found (after_loss file found is)
-half_keeps it _ file _ _ AllLost safe = λ found is. safe found (after_loss file found is)
-
--- The file with the name `log` can't lose this log.
-abbrev pub Holds : Kept → Folder → Type 0
-Holds it folder = (file : File) × (folder.log ≡ some file) × Safe it file
+-- There is a file with the name `log`, and this is true of it.
+abbrev pub LogIs : (File → Type 0) → Folder → Type 0
+LogIs F folder = (file : File) × (folder.log ≡ some file) × F file
 
 -- What a power cut can bring back is as before, or nothing more.
 abbrev pub Fewer : (before after : List (Option File)) → Type 0
@@ -135,43 +124,74 @@ then_fewer (inl a) (inl b) = inl (b ∙ a)
 then_fewer (inr a) (inl b) = inr (b ∙ a)
 then_fewer _ (inr b) = inr b
 
-call_keeps : (it : Kept) (call : Call) (folder : Folder) → HarmlessCall (bytes_of it) call → Holds it folder
-    → Holds it (worked call folder) × Fewer folder.older (worked call folder).older
-call_keeps it (Log act) folder harmless (file, is, safe) =
-    ((acted act file, ap (on_file (acted act)) is, act_keeps it act file harmless safe), inl refl)
-call_keeps it (Create _) folder _ holds = (holds, inl refl)
-call_keeps it (New _) folder _ holds = (holds, inl refl)
-call_keeps it Remove folder _ holds = (holds, inl refl)
-call_keeps it Rename folder harmless _ = absurd harmless
-call_keeps it SyncFolder folder _ holds = (holds, inr refl)
+-- If an allowed call keeps something true of the file, and also any part of one, then so does a plan of such calls,
+-- however far it gets.
+mod _ (Allowed : Change → Type 0) (F : File → Type 0)
+    (whole_call : (act : Act) (file : File) → AllowedAct Allowed act → F file → F (acted act file))
+    (part_of_call : (act : Act) (file after : File) → AllowedAct Allowed act → Half act file after → F file → F after) where
+  call_stays : (call : Call) (folder : Folder) → AllowedCall Allowed call → LogIs F folder
+      → LogIs F (worked call folder) × Fewer folder.older (worked call folder).older
+  call_stays (Log act) folder allowed (file, is, has) =
+      ((acted act file, ap (on_file (acted act)) is, whole_call act file allowed has), inl refl)
+  call_stays (Create _) folder _ has = (has, inl refl)
+  call_stays (New _) folder _ has = (has, inl refl)
+  call_stays Remove folder _ has = (has, inl refl)
+  call_stays Rename folder never _ = absurd never
+  call_stays SyncFolder folder _ has = (has, inr refl)
 
-broken_keeps : (it : Kept) (call : Call) (before after : Folder) → HarmlessCall (bytes_of it) call
-    → Broken call before after → Holds it before → Holds it after × Fewer before.older after.older
-broken_keeps it call before _ _ Nothing holds = (holds, inl refl)
-broken_keeps it call before _ harmless Unheard holds = call_keeps it call before harmless holds
-broken_keeps it _ before _ harmless (PartOfLog {act} {file} {after} is half) (file', is', safe) =
-    let same : file' ≡ file = some_inj (sym is' ∙ is) in
-    ((after, refl, half_keeps it act file after harmless half (subst (Safe it) same safe)), inl refl)
-  where
-    some_inj : {a b : File} → some a ≡ some b → a ≡ b
-    some_inj e = cc
-broken_keeps it _ before _ _ (PartOfNew _ _) holds = (holds, inl refl)
+  broken_stays : (call : Call) (before after : Folder) → AllowedCall Allowed call → Broken call before after
+      → LogIs F before → LogIs F after × Fewer before.older after.older
+  broken_stays call before _ _ Nothing has = (has, inl refl)
+  broken_stays call before _ allowed Unheard has = call_stays call before allowed has
+  broken_stays _ before _ allowed (PartOfLog {act} {file} {after} is half) (file', is', has) =
+      let same : file' ≡ file = some_inj (sym is' ∙ is) in
+      ((after, refl, part_of_call act file after allowed half (subst F same has)), inl refl)
+    where
+      some_inj : {a b : File} → some a ≡ some b → a ≡ b
+      some_inj e = cc
+  broken_stays _ before _ _ (PartOfNew _ _) has = (has, inl refl)
+
+  pub plan_stays : {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after
+      → AllowedPlan Allowed plan → LogIs F before → LogIs F after × Fewer before.older after.older
+  plan_stays Ends _ has = (has, inl refl)
+  plan_stays {before} (Works {call} runs) (allowed, next, _) has =
+      let (now, names) = call_stays call before allowed has in
+      let (later, others) = plan_stays runs next now in
+      (later, then_fewer names others)
+  plan_stays {before} (Fails {call} {between} broken runs) (allowed, _, other) has =
+      let (now, names) = broken_stays call before between allowed broken has in
+      let (later, others) = plan_stays runs other now in
+      (later, then_fewer names others)
+  plan_stays {before} {after} (Stops {call} broken) (allowed, _, _) has = broken_stays call before after allowed broken has
+
+-- ---- Harmless calls
 
 abbrev pub HarmlessPlan : (sure : List ℕ) → Plan → Type 0
-HarmlessPlan _ (End _) = Unit {0}
-HarmlessPlan sure (Then call next other) = HarmlessCall sure call × HarmlessPlan sure next × HarmlessPlan sure other
+HarmlessPlan sure = AllowedPlan (Harmless sure)
+
+change_keeps : (it : Kept) (change : Change) (file : File) → Harmless (bytes_of it) change → Safe it file
+    → Safe it (acted (Do change) file)
+change_keeps it change file harmless safe found (before, older, comes) =
+    of_points it found (harmless_keeps (bytes_of it) change before found harmless comes (to_points it before (safe before older)))
+
+act_keeps : (it : Kept) (act : Act) (file : File) → AllowedAct (Harmless (bytes_of it)) act → Safe it file
+    → Safe it (acted act file)
+act_keeps it (Do change) file harmless safe = change_keeps it change file harmless safe
+act_keeps it SyncData file _ safe = λ found is. safe found (after_data file found is)
+act_keeps it SyncAll file _ safe = λ found is. safe found (after_all file found is)
+
+half_keeps : (it : Kept) (act : Act) (file after : File) → AllowedAct (Harmless (bytes_of it)) act → Half act file after
+    → Safe it file → Safe it after
+half_keeps it _ file _ harmless (FirstPart {at} {bytes} n) safe =
+    change_keeps it (Write at (take n bytes)) file (first_part (bytes_of it) at bytes n harmless) safe
+half_keeps it _ file _ _ DataLost safe = λ found is. safe found (after_loss file found is)
+half_keeps it _ file _ _ AllLost safe = λ found is. safe found (after_loss file found is)
+
+-- The file with the name `log` can't lose this log.
+abbrev pub Holds : Kept → Folder → Type 0
+Holds it = LogIs (Safe it)
 
 pub plan_keeps : (it : Kept) {plan : Plan} {before after : Folder} {outcome : Outcome}
     → Runs plan before outcome after → HarmlessPlan (bytes_of it) plan → Holds it before
     → Holds it after × Fewer before.older after.older
-plan_keeps it Ends _ holds = (holds, inl refl)
-plan_keeps it {before} (Works {call} runs) (harmless, next, _) holds =
-    let (now, names) = call_keeps it call before harmless holds in
-    let (later, others) = plan_keeps it runs next now in
-    (later, then_fewer names others)
-plan_keeps it {before} (Fails {call} {between} broken runs) (harmless, _, other) holds =
-    let (now, names) = broken_keeps it call before between harmless broken holds in
-    let (later, others) = plan_keeps it runs other now in
-    (later, then_fewer names others)
-plan_keeps it {before} {after} (Stops {call} broken) (harmless, _, _) holds =
-    broken_keeps it call before after harmless broken holds
+plan_keeps it = plan_stays (Harmless (bytes_of it)) (Safe it) (act_keeps it) (half_keeps it)

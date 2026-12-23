@@ -1,0 +1,143 @@
+-- What the disk has at the beginning of a file stays there, as long as the calls write behind it or the same bytes over
+-- it. So a start that is killed in the middle leaves it to the next one.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    Act, AllLost, Change, DataLost, Do, File, FirstPart, Folder, Half, Lost, NoneLost, Partly, SetLen, SyncAll,
+    SyncData, Write, acted, all_stored, data_stored, given_up
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in
+from Rattle.lemma_file.specs.History use Begins, Stays
+from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, after_loss
+from Rattle.lemma_file.specs.Lemmas.Confirming use size_of
+from Rattle.lemma_file.specs.Lemmas.Harmless use AllowedAct, AllowedPlan, Fewer, LogIs, plan_stays
+from Rattle.lemma_file.specs.Lemmas.Kills use still_lost
+from Rattle.lemma_file.specs.Lemmas.Starting use start_is
+from Rattle.lemma_file.specs.Steps use Outcome, Plan, Runs, saves, starts, written_again
+from Rattle.lemma_file.types use Headed
+from native.List use
+    drop, ext_get_or, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-append,
+    length-take, take, take-append-drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Byte by byte
+
+abbrev Points : (sure found : List ℕ) → Type 0
+Points sure found = (length sure ≤ length found) × ((i : ℕ) → i < length sure → get_or found i 0 ≡ get_or sure i 0)
+
+to_points : (sure found : List ℕ) → Begins sure found → Points sure found
+to_points sure found (more, is) =
+    (omega only (ap (λ l. length l) is, length-append sure more),
+      λ i low. ap (λ l. get_or l i 0) is ∙ get_or-append sure more 0 i low)
+
+of_points : (sure found : List ℕ) → Points sure found → Begins sure found
+of_points sure found (long, same) =
+    let size : length (take (length sure) found) ≡ length sure = omega (length-take (length sure) found, long) in
+    let start : take (length sure) found ≡ sure = ext_get_or 0 (take (length sure) found) sure size
+          (λ i low. let low : i < length sure = omega only (low, size) in
+            get_or-take (length sure) found i 0 low ∙ same i low) in
+    (drop (length sure) found, sym (take-append-drop (length sure) found) ∙ ap (λ l. l ++ drop (length sure) found) start)
+
+-- ---- Changes that spare these bytes
+
+abbrev pub Spares : (sure : List ℕ) → Change → Type 0
+Spares sure (Write at bytes) = (i : ℕ) → i < length bytes → at + i < length sure
+    → get_or bytes i 0 ≡ get_or sure (at + i) 0
+Spares sure (SetLen size) = length sure ≤ size
+
+spares_keeps : (sure : List ℕ) (change : Change) (before after : List ℕ) → Spares sure change
+    → Partly change before after → Points sure before → Points sure after
+spares_keeps sure (Write at bytes) before after spares (longer, each) (long, same) =
+    (omega only (long, longer), λ i low. kept i low (each i (omega only (low, long))))
+  where
+    kept : (i : ℕ) → i < length sure
+        → (get_or after i 0 ≡ get_or before i 0)
+          ⊎ ((at ≤ i) × (i < at + length bytes) × (get_or after i 0 ≡ get_or bytes (i - at) 0))
+        → get_or after i 0 ≡ get_or sure i 0
+    kept i low (inl old) = old ∙ same i low
+    kept i low (inr (from, to, new)) = new ∙ spares (i - at) (omega only (from, to)) (omega only (from, low))
+        ∙ ap (λ n. get_or sure n 0) (let place : at + (i - at) ≡ i = omega only from in place)
+spares_keeps sure (SetLen size) before after spares (longer, each) (long, same) =
+    (omega only (long, spares, longer), λ i low. each i (omega only (long, spares, low)) ∙ same i low)
+
+-- ---- Calls and plans
+
+-- If no flush of the file has failed, the disk is sure to have these bytes at its beginning.
+abbrev pub StaysIf : (sure : List ℕ) → File → Type 0
+StaysIf sure file = NoneLost file.changes → Stays sure file
+
+change_stays : (sure : List ℕ) (change : Change) (file : File) → Spares sure change → StaysIf sure file
+    → StaysIf sure (acted (Do change) file)
+change_stays sure change file spares has none_ found (before, older, comes) =
+    of_points sure found (spares_keeps sure change before found spares comes (to_points sure before (has none_ before older)))
+
+lost_data : (change : Change) → data_stored change Lost ≡ Lost
+lost_data (Write _ _) = refl
+lost_data (SetLen _) = refl
+
+whole_call : (sure : List ℕ) (act : Act) (file : File) → AllowedAct (Spares sure) act → StaysIf sure file
+    → StaysIf sure (acted act file)
+whole_call sure (Do change) file spares has = change_stays sure change file spares has
+whole_call sure SyncData file _ has = λ none_ found is.
+    has (still_lost data_stored lost_data file.changes none_) found (after_data file found is)
+whole_call sure SyncAll file _ has = λ none_ found is.
+    has (still_lost all_stored (λ _. refl) file.changes none_) found (after_all file found is)
+
+part_of_call : (sure : List ℕ) (act : Act) (file after : File) → AllowedAct (Spares sure) act → Half act file after
+    → StaysIf sure file → StaysIf sure after
+part_of_call sure _ file _ spares (FirstPart {at} {bytes} n) has =
+    change_stays sure (Write at (take n bytes)) file
+      (λ i low here. let size = length-take n bytes in
+        get_or-take n bytes i 0 (omega only (low, size)) ∙ spares i (omega only (low, size)) here) has
+part_of_call sure _ file _ _ DataLost has = λ none_ found is.
+    has (still_lost given_up (λ _. refl) file.changes none_) found (after_loss file found is)
+part_of_call sure _ file _ _ AllLost has = λ none_ found is.
+    has (still_lost given_up (λ _. refl) file.changes none_) found (after_loss file found is)
+
+-- However far a plan gets whose calls all spare them
+pub spared : (sure : List ℕ) {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after
+    → AllowedPlan (Spares sure) plan → LogIs (StaysIf sure) before
+    → LogIs (StaysIf sure) after × Fewer before.older after.older
+spared sure = plan_stays (Spares sure) (StaysIf sure) (whole_call sure) (part_of_call sure)
+
+-- ---- A start
+
+saves_spares : (sure rest : List ℕ) (next : Plan) → AllowedPlan (Spares sure) next
+    → AllowedPlan (Spares sure) (saves rest next)
+saves_spares sure [] next spares = spares
+saves_spares sure (_ ∷ _) next spares = (tt, (tt, (tt, (tt, spares, tt), (tt, tt, tt)), (tt, tt, tt)), tt)
+
+-- A start that takes `log` for good spares the head and any first part of that log: it writes the same bytes there, and
+-- all else behind them.
+pub start_spares : (seen : List ℕ) (whole good : ℕ) (first : List ℕ) → kind seen ≡ Headed whole
+    → whole ≤ length (take good (log_in seen)) → Begins first (take good (log_in seen))
+    → AllowedPlan (Spares (head whole ++ first)) (starts (some seen) good)
+start_spares seen whole good first is inside (more, longer) =
+    subst (AllowedPlan (Spares sure)) (sym (start_is seen whole good is inside))
+      (tt, (tt, saves_spares sure rest (written_again MOST whole log rest) (go rest), tt), tt)
+  where
+    log : List ℕ
+    log = take good (log_in seen)
+    rest : List ℕ
+    rest = drop good (log_in seen)
+    sure : List ℕ
+    sure = head whole ++ first
+    from : ℕ
+    from = again_from MOST whole (length log)
+    short : length first ≤ length log
+    short = omega only (ap (λ l. length l) longer, length-append first more)
+    behind_head : (i : ℕ) → HEAD ≤ i → get_or sure i 0 ≡ get_or first (i - HEAD) 0
+    behind_head i far = get_or-append_right (head whole) first 0 i far
+    again : Spares sure (Write (HEAD + from) (drop from log))
+    again i low here =
+        let here : from + i < length first = omega only (here, size_of whole first) in
+        get_or-drop from log i 0 ∙ ap (λ l. get_or l (from + i) 0) longer ∙ get_or-append first more 0 (from + i) here
+        ∙ sym (behind_head (HEAD + from + i) omega
+          ∙ ap (λ n. get_or first n 0) (let same : HEAD + from + i - HEAD ≡ from + i = omega in same))
+    mark : Spares sure (Write (HEAD + length log) [ MARK ])
+    mark i low here = absurd (omega only (here, size_of whole first, short))
+    go : (rest : List ℕ) → AllowedPlan (Spares sure) (written_again MOST whole log rest)
+    go [] = (again, (mark, (tt, tt, tt), tt), tt)
+    go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of whole first), (tt, tt, tt), tt), tt), tt), tt)

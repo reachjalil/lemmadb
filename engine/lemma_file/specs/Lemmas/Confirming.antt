@@ -41,7 +41,7 @@ written_over all file at inside same =
 
 -- ---- 1. A commit
 
-size_of : (whole : ℕ) (log : List ℕ) → length (head whole ++ log) ≡ HEAD + length log
+pub size_of : (whole : ℕ) (log : List ℕ) → length (head whole ++ log) ≡ HEAD + length log
 size_of whole log = omega
 
 append_harmless : (whole room first : ℕ) (log bytes : List ℕ) → first ≢ 0

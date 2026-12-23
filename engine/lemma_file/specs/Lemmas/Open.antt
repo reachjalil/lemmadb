@@ -1,69 +1,111 @@
 -- Between two steps of a program, the file has its log, the mark and zeros, and nothing else. So `Commits` says what a
 -- kill leaves for every history.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     File, Folder, NoneLost, Remove, Shown, SyncAll, SyncFolder, acted, is_there, now, worked
 from Rattle.lemma_file.specs.Form use MARK, MOST, head, log_in, new_file
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Start,
+    Adopt, Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Safe, Start,
     if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use used_at_rest
-from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked, not_done
 from Rattle.lemma_file.specs.Lemmas.Histories use one_of, sound
 from Rattle.lemma_file.specs.Lemmas.Kills use
-    Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, shown_as, start_goes
+    Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, shown_as, shows_to, start_goes
 from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use
-    Cut_off, Putting, Taken, Unsure, WillHave, killed_not_done, put_goes, replace_goes
+    Cut_off, OldOrNew, Putting, Taken, Unsure, WillHave, aside_broken, failed_not_done, killed_not_done, put_goes,
+    replace_goes
 from Rattle.lemma_file.specs.Lemmas.Starting use start_reads
 from Rattle.lemma_file.specs.Steps use
-    Done, End, Failed, Killed, Outcome, Plan, Refused, Runs, Said, Then, replaces, starts, written_again
+    Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, replaces, starts,
+    written_again
 from native.List use length, length-append, replicate, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A new file is at rest from the beginning.
-new_rests : (log : List ℕ) (folder : Folder) (file : File) → folder.log ≡ some (acted SyncAll file)
+pub new_rests : (log : List ℕ) (folder : Folder) (file : File) → folder.log ≡ some (acted SyncAll file)
     → WillHave file (new_file log) → Shows (Resting (length log, log)) folder
 unfolding replicate
 new_rests log folder file is has = (acted SyncAll file, is, λ none_. (0,
     has (now (acted SyncAll file)) (shown_on_disk (acted SyncAll file) (now (acted SyncAll file))
       (all_there is_there file.base (acted SyncAll file).changes))))
 
-rests_after_replace : {log : List ℕ} {before after : Folder} → Runs (replaces log) before (Said Done) after
+pub rests_after_replace : {log : List ℕ} {before after : Folder} → Runs (replaces log) before (Said Done) after
     → Shows (Resting (length log, log)) after
 rests_after_replace {log} {after} runs = elim (replace_goes runs) [
   | inl (_, never) ↦ absurd (never refl)
   | inr (file, is, has, _) ↦ new_rests log after file is has
 ]
 
-rests_after_begin : {before after : Folder} → Runs (starts none 0) before (Said Done) after
-    → Shows (Resting (0, [])) after
+-- What a first start leaves, wherever it stops: no log, or a new one with the mark at its beginning
+pub shown_after_begin : {before after : Folder} {outcome : Outcome} → Runs (starts none 0) before outcome after
+    → ((after.log ≡ before.log) × (outcome ≢ Said Done))
+      ⊎ (Shows (λ b. (more : List ℕ) × (b ≡ head 0 ++ ([] ++ MARK ∷ more))) after
+        × (outcome ≡ Said Done → Shows (Resting (0, [])) after))
 unfolding replicate
-rests_after_begin {before} {after} runs = go (put_goes (first_worked runs tt))
+shown_after_begin (Fails broken Ends) = inl ((aside_broken broken tt).0, failed_not_done)
+shown_after_begin (Stops broken) = inl ((aside_broken broken tt).0, killed_not_done)
+shown_after_begin {before} (Works runs) = go (put_goes runs)
   where
     First : List ℕ → Type 0
     First b = b ≡ head 0 ++ ([] ++ [ MARK ])
+    Marked : List ℕ → Type 0
+    Marked b = (more : List ℕ) × (b ≡ head 0 ++ ([] ++ MARK ∷ more))
     Mid : List ℕ → Type 0
-    Mid b = First b ⊎ ((more : List ℕ) × (b ≡ head 0 ++ ([] ++ MARK ∷ more)))
+    Mid b = First b ⊎ Marked b
     next : Plan
     next = written_again MOST 0 [] []
-    go : Putting [] (Then SyncFolder next (End Failed)) (End Failed) (worked Remove before) (Said Done) after
-        → Shows (Resting (0, [])) after
-    go (Taken between (file, is, has, _) runs) =
-        (calls First First Mid (Resting (0, [])) SyncFolder next (End Failed) (λ b is. is) (λ b is. inl is)
-          (again_goes MOST 0 [] [] [ MARK ] omega (λ _. (0, refl)))
-          (fails Mid Mid (Resting (0, [])) (λ b is. is))
-          between after (Said Done) (acted SyncAll file, is, λ none_. has (now (acted SyncAll file))
-            (shown_on_disk (acted SyncAll file) (now (acted SyncAll file))
-              (all_there is_there file.base (acted SyncAll file).changes))) runs).1 refl
-    go (Unsure _ _ runs) = absurd (not_done runs tt refl)
-    go (Cut_off _ killed) = absurd (killed_not_done (sym killed))
+    new : (folder : Folder) (file : File) → folder.log ≡ some (acted SyncAll file) → WillHave file (new_file [])
+        → Shows First folder
+    new folder file is has = (acted SyncAll file, is, λ none_. has (now (acted SyncAll file))
+        (shown_on_disk (acted SyncAll file) (now (acted SyncAll file))
+          (all_there is_there file.base (acted SyncAll file).changes)))
+    marked : (b : List ℕ) → Mid b → Marked b
+    marked b (inl is) = ([], is)
+    marked b (inr is) = is
+    Result : (after : Folder) (outcome : Outcome) → Type 0
+    Result after outcome = ((after.log ≡ before.log) × (outcome ≢ Said Done))
+        ⊎ (Shows Marked after × (outcome ≡ Said Done → Shows (Resting (0, [])) after))
+    unsure : (after : Folder) (outcome : Outcome) → OldOrNew [] before after → outcome ≢ Said Done → Result after outcome
+    unsure after outcome (inl (same, _)) never = inl (same, never)
+    unsure after outcome (inr (file, is, has, _)) never =
+        inr (shows_to {P = First} {Q = Marked} after (λ b is. ([], is)) (new after file is has),
+          λ done_. absurd (never done_))
+    go : {after : Folder} {outcome : Outcome}
+        → Putting [] (Then SyncFolder next (End Failed)) (End Failed) (worked Remove before) outcome after
+        → Result after outcome
+    go {after} {outcome} (Taken between (file, is, has, _) runs) =
+        let (shows, rests) = calls First First Mid (Resting (0, [])) SyncFolder next (End Failed)
+              (λ b is. is) (λ b is. inl is)
+              (again_goes MOST 0 [] [] [ MARK ] omega (λ _. (0, refl)))
+              (fails Mid Mid (Resting (0, [])) (λ b is. is)) between after outcome (new between file is has) runs in
+        inr (shows_to {P = Mid} {Q = Marked} after marked shows, rests)
+    go (Unsure between is Ends) = unsure between (Said Failed) is failed_not_done
+    go {after} {outcome} (Cut_off is killed) = unsure after outcome is (λ done_. killed_not_done (sym killed ∙ done_))
+
+pub rests_after_begin : {before after : Folder} → Runs (starts none 0) before (Said Done) after
+    → Shows (Resting (0, [])) after
+rests_after_begin {before} {after} runs = elim (shown_after_begin runs) [
+  | inl (_, never) ↦ absurd (never refl)
+  | inr (_, rests) ↦ rests refl
+]
+
+-- And so does one that has found a log.
+pub rests_after_start : {whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
+    → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file → Safe (whole, sure) file → Shown file seen
+    → length sure ≤ good → Runs (starts (some seen) good) before outcome after → outcome ≡ Said Done
+    → Shows (Resting (whole, take good (log_in seen))) after
+rests_after_start {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small first there safe shown enough runs =
+    let (is, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
+    let (_, _, goes) = start_goes seen whole good is
+          (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
+    (goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1
 
 -- What a program that has the log open can rely on, besides that no crash takes the log
 abbrev pub Rests : Folder → List Kept → Bool → Type 0
@@ -88,10 +130,8 @@ open_rests (PowerCut _ _) = tt
 open_rests (LeaveOut _ _ _) = tt
 open_rests (Renew {after} {seen} {good} is _ runs) =
     rests_after_replace {after = after} (old_start_replaces {good = good} {seen = seen} is runs).1
-open_rests (Adopt {before} {after} {file} {whole} {good} {sure} {seen} there shown small first safe enough _ runs) =
-    let (is, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
-    let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
-    (goes before after (Said Done) (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1 refl
+open_rests (Adopt there shown small first safe enough _ runs) =
+    rests_after_start small first there safe shown enough runs refl
 open_rests (GoOn r _ one _) = let (file, is, shows) = open_rests r in (file, one ∙ is, shows)
 open_rests (Replace {before} {after} {outcome} {whole} {log} {shorter} _ _ runs) =
     if_it_is outcome after (length shorter, shorter) ((length shorter, shorter) ∷ (whole, log) ∷ [])
@@ -102,12 +142,11 @@ open_rests (Append {before} {after} {outcome} {whole} {room} {first} {log} {byte
 open_rests (Begin {before} {after} {may} {outcome} _ _ runs) =
     if_it_is outcome after (0, []) may
       (λ done_. rests_after_begin (subst (λ o. Runs (starts none 0) before o after) done_ runs))
-open_rests (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough _ runs) =
+open_rests (Start {after = after} {may} {outcome} {whole = whole} {good} {sure} {seen}
+    r there shown among safe enough _ runs) =
     let (first, small) = one_of (whole, sure) may (sound r).0 among in
-    let (is, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
-    let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
     if_it_is outcome after (whole, take good (log_in seen)) may
-      (goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1
+      (rests_after_start small first there safe shown enough runs)
 
 -- So if the program is killed between two steps, and no flush of this file has ever failed, the next start reads the
 -- log that was confirmed, and nothing more.

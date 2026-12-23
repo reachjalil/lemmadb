@@ -10,6 +10,7 @@ pub mod Beginning
 pub mod Older
 pub mod Histories
 pub mod Kills
+pub mod Staying
 pub mod Open
 pub mod Commits
 pub mod Needed

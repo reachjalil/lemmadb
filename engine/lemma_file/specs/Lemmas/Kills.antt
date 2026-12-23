@@ -53,7 +53,7 @@ same_made : (f : Change → Fate → Fate) (base : List ℕ) (changes : List (Fa
 same_made f base [] = refl
 same_made f base ((fate, change) ∷ older) = ap (make change) (same_made f base older)
 
-still_lost : (f : Change → Fate → Fate) → ((change : Change) → f change Lost ≡ Lost)
+pub still_lost : (f : Change → Fate → Fate) → ((change : Change) → f change Lost ≡ Lost)
     → (changes : List (Fate × Change)) → NoneLost (each f changes) → NoneLost changes
 still_lost f keeps [] _ = tt
 still_lost f keeps ((Waits, change) ∷ older) none_ = still_lost f keeps older (behind (f change Waits) none_)
@@ -168,7 +168,7 @@ shows_broken {P} {Q} {before} to (file, is, shows) (PartOfLog {act} {file = othe
     shows_half {P = P} {Q = Q} {folder = before} to (subst (λ f. NoneLost f.changes → P (now f)) same shows) half
 shows_broken to (file, is, shows) (PartOfNew _ _) = (file, is, λ none_. to (now file) (shows none_))
 
-shows_to : {P Q : List ℕ → Type 0} (folder : Folder) → ((b : List ℕ) → P b → Q b) → Shows P folder → Shows Q folder
+pub shows_to : {P Q : List ℕ → Type 0} (folder : Folder) → ((b : List ℕ) → P b → Q b) → Shows P folder → Shows Q folder
 shows_to folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
 
 -- If P is shown before a plan, then Q however it goes, and R if it says `Done`
