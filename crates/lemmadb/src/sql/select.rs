@@ -1198,6 +1198,9 @@ impl Work<'_> {
             }
         };
         // All that gives its rows without a look at the conditions comes by here.
+        if conditions.is_empty() && most == usize::MAX {
+            return rows;
+        }
         self.kept_rows(rows?, |row| row, &alone(), most)
     }
 
