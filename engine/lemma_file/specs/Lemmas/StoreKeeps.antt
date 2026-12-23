@@ -32,10 +32,10 @@ from Rattle.lemma_file.specs.Lemmas.StoreStarts use
     power_ready, reads_it, replace_ready, rest_ready, start_ready, taken
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, replaces, starts
 from Rattle.lemma_file.specs.Store use
-    Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, First, Flushes, Forgets, GoesOn, Kept_at,
-    Later, Moment, Nothing, Older, OneRun, Open, PowerCuts, Program, Shortens, Shut, Starts, StartsWithout, Step,
-    and_more, and_shorter, and_step, and_without, OnlyAnIndex, durable_to, end_of, itself, no_step, once_done, opened,
-    recovered
+    Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, Extends, First, Flushes, Forgets, GoesOn,
+    Kept_at, Later, Moment, Nothing, Older, OneRun, Open, PowerCuts, Program, Shortens, Shut, Starts, StartsWithout,
+    Step, and_more, and_shorter, and_step, and_without, OnlyAnIndex, durable_to, end_of, itself, no_step, once_done,
+    opened, recovered
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, MAX_PAYLOAD, frame, frames, recover as recovered_frames
@@ -336,6 +336,9 @@ step_fine (Open program folder) _ (Calls {db} call goes_on) fine = record {
   files = fine.files;
   rests = fine.rests;
 }
+step_fine (Open program folder) _ (Extends reach further) fine = record {
+  reach = reach; in_log = begins_on fine.in_log further; commits = fine.commits; files = fine.files; rests = fine.rests;
+}
 step_fine (Open program before) _ (Flushes {after} {outcome} {room} {first} {bytes} {next} is begins commits few runs) fine =
     let some_ = commit_first program.sure bytes first fine.commits (subst AreCommits is commits) in
     let (good, holds) = open_holds {folder = before} fine.files in
@@ -479,6 +482,7 @@ mod _ {Same : (old new : Db) → Type 0} where
 
   step_keeps : {was : Db} (now next : Moment) → Step Same now next → Fine now → On_disk was now → On_disk was next
   step_keeps (Open program folder) _ (Calls _ _) _ rests = rests
+  step_keeps (Open program folder) _ (Extends _ _) _ rests = rests
   step_keeps (Open program before) _ (Flushes {after} {outcome} {first = first} {bytes} {next} is _ _ _ _) _ rests =
       rests_after outcome after (record program { sure = next }) [ (program.whole, program.sure) ]
         (rests_on rests (first ∷ bytes, is)) (rests, tt)
@@ -536,6 +540,8 @@ mod _ {Same : (old new : Db) → Type 0} where
   step_since (Open now _) _ (Calls {db} call goes_on) reach fine (inl (same, begins)) _ =
       inl (same, begins_on begins (call_adds now.db db fine.reach call goes_on))
   step_since (Open now _) _ (Calls _ _) _ _ (inr rests) _ = inr rests
+  step_since (Open now _) _ (Extends _ further) _ _ (inl (same, begins)) _ = inl (same, begins_on begins further)
+  step_since (Open now _) _ (Extends _ _) _ _ (inr rests) _ = inr rests
   step_since {then = then} (Open now _) _ (Flushes {after} {outcome} {next = next} _ _ _ _ _) _ _ (inl begins) open_ =
       since_after {then = then} outcome after (record now { sure = next }) [ (now.whole, now.sure) ] (inl begins) open_
   step_since {then = then} (Open now _) _ (Flushes {after} {outcome} {first = first} {bytes} {next} is _ _ _ _) _ _

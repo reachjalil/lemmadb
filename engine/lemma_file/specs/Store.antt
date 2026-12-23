@@ -86,6 +86,12 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
   Calls : {program : Program} {db : Db} {folder : Folder} (call : Call program.db db) → renews call ≡ false
       → Step Same (Open program folder) (Open (record program { db = db }) folder)
 
+  -- Every database begins with the same commits, which make the tables of the catalog. A start that finds none of them,
+  -- or only the first, goes on with an engine that has them all (`go_on_with` in store.rs). It serves nobody before a
+  -- flush has them too.
+  Extends : {program : Program} {db : Db} {folder : Folder} → Reach db → Begins program.db.log db.log
+      → Step Same (Open program folder) (Open (record program { db = db }) folder)
+
   -- The next commits of the log go to the file: one at least, and no more than one write can have. If that doesn't
   -- work, the program does nothing more. Calls of the engine that come in meanwhile are steps before this one.
   Flushes : {program : Program} {before after : Folder} {outcome : Outcome} {room first : ℕ} {bytes next : List ℕ}
