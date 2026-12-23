@@ -38,7 +38,7 @@ use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
 use settings::Settings;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
@@ -95,8 +95,6 @@ pub struct Prepared {
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(turn.db())?;
-    let compacted = catalog::stored(turn.db(), catalog::SCHEMA, 0).unwrap_or(0);
-    store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = compacted as usize;
     turn.finish()
 }
 
@@ -393,16 +391,16 @@ impl Connection {
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         let outcome = turn.commit(transaction.xid, transaction.written);
-        let due = compact::is_due(store, &turn);
+        let is_due = outcome == Outcome::Done && transaction.written > 0 && compact::is_due(store, &turn);
         turn.finish()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
             let message = "a transaction can't write more than 64 MB in LemmaDB";
             return Err(Error::new("54000", message).hint("Use several transactions."));
         }
-        // The commit stands, whatever becomes of this.
-        if let Some(len) = due {
-            compact::compact_or_rest(store, len);
+        if is_due {
+            // The commit stands, whatever becomes of this.
+            let _ = compact::compact_if_worth(store);
         }
         Ok(())
     }
