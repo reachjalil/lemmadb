@@ -481,7 +481,7 @@ impl Connection {
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         let outcome = turn.commit(transaction.xid, transaction.written);
-        let is_due = outcome == Outcome::Done && transaction.written > 0 && compact::is_due(store, &turn);
+        let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
         turn.finish()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();

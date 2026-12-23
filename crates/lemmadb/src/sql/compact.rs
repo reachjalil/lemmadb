@@ -260,6 +260,7 @@ fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error
 mod tests {
     use super::*;
     use crate::Database;
+    use crate::log::Memory;
     use lemmadb_core::lemma_core::ops::{Op, decode_ops, encode_ops};
     use lemmadb_core::lemma_wal;
     use std::sync::Barrier;
@@ -342,19 +343,38 @@ mod tests {
         let db = Database::memory();
         let mut me = db.connect();
         me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
-        let look = |len| db.store.kept.lock().unwrap().look = len;
-        look(usize::MAX);
+        db.store.kept.lock().unwrap().look = usize::MAX;
         for _ in 0..20 {
             me.run("UPDATE t SET n = n + 1").unwrap();
         }
-        look(0);
         let log = db.log_bytes().unwrap();
+        let db = Database::on(Memory(log.clone())).unwrap();
+        let mut me = db.connect();
         for sql in ["SELECT n FROM t", "BEGIN; SELECT n FROM t; COMMIT", "DELETE FROM t WHERE n = 0"] {
             me.run(sql).unwrap();
             assert!(db.log_bytes().unwrap() == log, "{sql}");
         }
         me.run("INSERT INTO t VALUES (0)").unwrap();
         assert!(db.log_bytes().unwrap().len() < log.len() / 4);
+    }
+
+    /// An INSERT uses up a number and writes that down, also if no row comes of it.
+    #[test]
+    fn numbers_that_are_used_up_make_no_long_log() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (id serial, k int UNIQUE); INSERT INTO t (k) VALUES (1)").unwrap();
+        for _ in 0..500 {
+            me.run("INSERT INTO t (k) VALUES (1) ON CONFLICT DO NOTHING").unwrap();
+            assert!(db.log_bytes().unwrap().len() < 2 * LONG);
+        }
+        for _ in 0..500 {
+            assert!(me.run("INSERT INTO t (k) VALUES (1)").is_err());
+            me.run("SELECT 1").unwrap();
+            assert!(db.log_bytes().unwrap().len() < 2 * LONG);
+        }
+        let last = me.run("INSERT INTO t (k) VALUES (2) RETURNING id").unwrap();
+        assert_eq!(last[0].text(0, 0).unwrap(), "1002");
     }
 
     #[test]

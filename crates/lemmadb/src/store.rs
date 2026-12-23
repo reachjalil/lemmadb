@@ -230,7 +230,9 @@ impl Store {
             steps: 0,
             broken: None,
         };
-        let (engine, kept) = (Mutex::new(engine), Mutex::default());
+        // Nobody looks for a shorter log before this one has grown, so whoever only reads never waits for a copy.
+        let kept = Kept { look: good as usize, ..Kept::default() };
+        let (engine, kept) = (Mutex::new(engine), Mutex::new(kept));
         let (ended, freed, flushed, failed) = Default::default();
         let store = Store { engine, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
