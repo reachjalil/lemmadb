@@ -23,10 +23,10 @@ pub trait Log: Send {
     /// The log, and whatever a crash has left behind it. Called before anything else.
     fn read(&mut self) -> io::Result<Vec<u8>>;
 
-    /// Keeps the first `good` bytes, and the next `append` goes on from there. The rest is what a crash left of an
-    /// unfinished write, or damage. Returns once that is durable, and the good bytes too: a program that was killed
-    /// can have left commits that were written and never flushed.
-    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
+    /// Splits what `read` gave in two. The log stays, and the next `append` goes on from its end. The rest is what a
+    /// crash left of an unfinished write, or damage. Returns once that is durable, and all of the log too: a program
+    /// that was killed can have left commits that were written and never flushed.
+    fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()>;
 
     /// Adds bytes to the end, [`MOST`] or less, and returns once they are durable.
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
@@ -188,16 +188,12 @@ impl Folder {
     ///
     /// After a flush that failed, the system can go on showing bytes that the disk never got, and say nothing at the
     /// next flush. If the program was killed right then, nobody has taken them away. So a start doesn't believe that
-    /// what it reads there is stored, or will be with the next flush.
-    fn write_again(&mut self, len: u64) -> io::Result<()> {
+    /// what it has read there is stored, or will be with the next flush.
+    fn write_again(&mut self, log: &[u8]) -> io::Result<()> {
         // The bytes that were written in one piece took their place only after their flush.
-        let from = self.head.whole.max(len.saturating_sub(MOST as u64));
-        let place = SeekFrom::Start(HEAD as u64 + from);
-        let mut last = vec![0; (len - from) as usize];
-        self.file.seek(place)?;
-        self.file.read_exact(&mut last)?;
-        self.file.seek(place)?;
-        self.file.write_all(&last)
+        let from = log.len().saturating_sub(MOST).max(self.head.whole as usize);
+        self.file.seek(SeekFrom::Start((HEAD + from) as u64))?;
+        self.file.write_all(&log[from..])
     }
 
     /// Takes away all that is behind this many bytes of the log.
@@ -370,8 +366,8 @@ impl Log for Folder {
         Ok(file)
     }
 
-    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
-        let whole = self.head.whole;
+    fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
+        let (good, whole) = (log.len() as u64, self.head.whole);
         if good < whole {
             let why = format!(
                 "{whole} bytes of this log were written in one piece, and only the first {good} are there and good. \
@@ -387,12 +383,10 @@ impl Log for Folder {
         }
         if self.head.size == 0 {
             // An old log may have been written in one piece or not. Nobody can tell, so from now on it has to be whole.
-            let mut log = self.read()?;
-            log.truncate(good as usize);
-            return self.replace(&log);
+            return self.replace(log);
         }
         // The last commit can be on the disk without its mark, so this writes one in any case.
-        self.write_again(good)
+        self.write_again(log)
             .and_then(|()| if rest.is_empty() { self.mark(good) } else { self.end_at(good) })
             .and_then(|()| self.file.sync_all())
             .map_err(about(&self.log()))?;
@@ -445,8 +439,8 @@ impl Log for Memory {
     fn read(&mut self) -> io::Result<Vec<u8>> {
         Ok(self.0.clone())
     }
-    fn cut(&mut self, good: u64, _rest: &[u8]) -> io::Result<()> {
-        self.0.truncate(good as usize);
+    fn cut(&mut self, log: &[u8], _rest: &[u8]) -> io::Result<()> {
+        self.0.truncate(log.len());
         Ok(())
     }
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -481,7 +475,7 @@ mod tests {
         fn open(&self, good: usize) -> (Folder, Vec<u8>) {
             let mut folder = Folder::open(&self.0).unwrap();
             let bytes = folder.read().unwrap();
-            folder.cut(good as u64, &bytes[good..]).unwrap();
+            folder.cut(&bytes[..good], &bytes[good..]).unwrap();
             (folder, bytes)
         }
 
@@ -667,7 +661,7 @@ mod tests {
         ];
         for ((why, happens), replaces) in cases.iter().flat_map(|case| [(case, false), (case, true)]) {
             let mut folder = Folder::open(&db).unwrap();
-            folder.cut(0, b"").unwrap();
+            folder.cut(b"", b"").unwrap();
             folder.append(b"one").unwrap();
             happens();
             let before = (contents(&db), contents(&aside));
@@ -731,11 +725,11 @@ mod tests {
         let mut folder = Folder::open(&place.0).unwrap();
         let bytes = folder.read().unwrap();
         for good in 0..9 {
-            let error = folder.cut(good, &bytes[good as usize..]).unwrap_err().to_string();
+            let error = folder.cut(&bytes[..good], &bytes[good..]).unwrap_err().to_string();
             assert!(error.contains(&format!("only the first {good} are there")), "{error}");
         }
         assert_eq!((place.has("log").unwrap(), place.has("log.cut-1")), (before, None));
-        folder.cut(9, &bytes[9..]).unwrap();
+        folder.cut(&bytes[..9], &bytes[9..]).unwrap();
         assert_eq!(place.has("log").unwrap(), file(9, b"one piece"));
         assert_eq!(place.has("log.cut-1").unwrap(), b" and more");
     }

@@ -300,8 +300,8 @@ mod tests {
         fn read(&mut self) -> io::Result<Vec<u8>> {
             self.0.read()
         }
-        fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
-            self.0.cut(good, rest)
+        fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
+            self.0.cut(log, rest)
         }
         fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
             self.0.append(bytes)

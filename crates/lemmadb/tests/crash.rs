@@ -328,8 +328,8 @@ impl Log for Watched {
         Ok(self.states().now.clone())
     }
 
-    fn cut(&mut self, good: u64, _rest: &[u8]) -> io::Result<()> {
-        self.states().now.truncate(good as usize);
+    fn cut(&mut self, log: &[u8], _rest: &[u8]) -> io::Result<()> {
+        self.states().now.truncate(log.len());
         Ok(())
     }
 

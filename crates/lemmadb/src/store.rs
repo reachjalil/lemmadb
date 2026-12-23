@@ -203,8 +203,9 @@ impl Store {
             drop(db);
             (db, good) = Db::recover(&bytes[..before]);
         }
-        let (good, rest) = (good as u64, &bytes[good..]);
-        log.cut(good, rest)?;
+        let (whole, rest) = bytes.split_at(good);
+        log.cut(whole, rest)?;
+        let good = good as u64;
         let left = db.stored();
         let engine = Engine {
             db,
@@ -717,10 +718,11 @@ mod tests {
             Ok(self.disk().bytes.clone())
         }
 
-        fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
+        fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
             let mut disk = self.disk();
-            assert_eq!(disk.bytes.split_off(good as usize), rest);
-            disk.durable = good as usize;
+            assert_eq!(disk.bytes.split_off(log.len()), rest);
+            assert_eq!(disk.bytes, log);
+            disk.durable = log.len();
             Ok(())
         }
 

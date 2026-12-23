@@ -147,7 +147,7 @@ pub trait Log: Send {
     …
     fn read(&mut self) -> io::Result<Vec<u8>>;
     …
-    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
+    fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()>;
     …
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
     …
@@ -158,7 +158,7 @@ pub trait Log: Send {
 | Call | What it has to do |
 |---|---|
 | `read` | Give back all that is stored. It is called before anything else, and again if `replace` fails |
-| `cut` | Keep the first `good` bytes and drop the rest, and see to it that those are durable |
+| `cut` | Keep `log`, which is the beginning of what `read` gave, drop the `rest` behind it, and see to it that all of `log` is durable |
 | `append` | Add bytes at the end, and return once they are durable |
 | `replace` | Put another log in place of this one, so that a crash leaves one or the other |
 
@@ -179,8 +179,8 @@ impl Log for Loud {
     fn read(&mut self) -> io::Result<Vec<u8>> {
         self.0.read()
     }
-    fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()> {
-        self.0.cut(good, rest)
+    fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
+        self.0.cut(log, rest)
     }
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         println!("a commit of {} bytes", bytes.len());

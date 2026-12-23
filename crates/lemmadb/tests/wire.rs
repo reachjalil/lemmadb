@@ -837,7 +837,7 @@ impl Log for Counting {
         Ok(Vec::new())
     }
 
-    fn cut(&mut self, _good: u64, _rest: &[u8]) -> io::Result<()> {
+    fn cut(&mut self, _log: &[u8], _rest: &[u8]) -> io::Result<()> {
         Ok(())
     }
 
