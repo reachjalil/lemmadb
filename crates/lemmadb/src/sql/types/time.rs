@@ -137,7 +137,7 @@ pub fn part(name: &str, moment: i64) -> Result<Option<f64>, Error> {
     };
     Ok(match name {
         "year" | "isoyear" | "epoch" if is_infinite => Some(f64::INFINITY.copysign(moment as f64)),
-        _ => Some(number).filter(|_| !is_infinite),
+        _ => (!is_infinite).then_some(number),
     })
 }
 
@@ -192,7 +192,7 @@ impl Type {
             "year" | "isoyear" if self.is_infinite(value) => Err(Error::unsupported("the year of infinity")),
             _ => {
                 let part = whole_part(name, days, clock).ok_or_else(|| no_unit(name))?;
-                Ok(Some(part).filter(|_| !self.is_infinite(value)))
+                Ok((!self.is_infinite(value)).then_some(part))
             }
         }
     }
