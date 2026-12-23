@@ -268,6 +268,8 @@ fn a_server_reads_its_log_before_it_listens() {
     let said = Vec::from_iter(complaint.lines());
     assert_eq!(said[0], "Reading a log of 68157440 bytes.");
     assert!(said[1].starts_with("Recovered ") && said[2].contains(&address), "{complaint}");
+    // PostgreSQL has the usual port on many machines.
+    assert!(said[2].contains("--listen"), "{complaint}");
 }
 
 #[test]

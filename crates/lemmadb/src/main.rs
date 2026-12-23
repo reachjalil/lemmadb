@@ -159,7 +159,12 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     }
     let db = open(folder, true)?;
     // Only now, so that nobody connects and waits in silence while the log is read.
-    let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
+    let listener = TcpListener::bind(&addresses[..]).map_err(|error| match error.kind() {
+        ErrorKind::AddrInUse => wrong(io::Error::other(format!(
+            "{error}. Perhaps a PostgreSQL has this port. Add `--listen 127.0.0.1:PORT` to take another."
+        ))),
+        _ => wrong(error),
+    })?;
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
     end_with(&db);
     lemmadb::wire::serve(&db, listener)?;
