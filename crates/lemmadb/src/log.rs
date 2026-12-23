@@ -120,6 +120,10 @@ impl Folder {
             ),
             TryLockError::Error(error) => about(&path)(error),
         })?;
+        // For a second after a Mac has changed the log, a container on it can see the new bytes with the old length.
+        // The last commit looks torn then, and would be cut off. A list of the folder brings the length up to date,
+        // which `tests/turns.py` shows.
+        fs::read_dir(&path).map_err(about(&path))?.count();
         let found = find(&path.join("log"))?;
         let draft = path.join("log.new");
         match fs::remove_file(&draft) {
