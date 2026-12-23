@@ -268,23 +268,25 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
 
 /// Versions before this one know nothing of names. What they wrote goes on, and they find it again.
 #[test]
-fn a_database_of_version_0_1_0_goes_on() {
-    for log in ["0.1.0.log", "0.1.0-vacuum.log"] {
-        let folder = place(log);
+fn a_database_of_an_earlier_version_goes_on() {
+    let logs = [("0.1.0", "city"), ("0.1.0-vacuum", "city"), ("0.2.0", "price"), ("0.2.0-vacuum", "price")];
+    for (log, table) in logs {
+        let (log, count) = (format!("{log}.log"), format!("SELECT count(*) FROM {table}"));
+        let folder = place(&log);
         fs::create_dir_all(&folder).unwrap();
         let old = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/logs").join(log)).unwrap();
         fs::write(folder.join("log"), &old).unwrap();
         let server = Server::start(&folder);
         server.connect("postgres").ask("SELECT 1");
-        let said = server.connect("world").ask("SELECT name FROM city WHERE id = 1");
-        assert!(said.ends_with("\nTokyo\nSELECT 1"), "{said}");
+        let said = server.connect("world").ask(&count);
+        assert!(said.ends_with("\n5\nSELECT 1"), "{said}");
         assert_eq!(server.refusal("moon"), no("moon"));
         assert_eq!(server.connect("postgres").ask("CREATE DATABASE moon"), "CREATE DATABASE");
-        assert_eq!(server.connect("moon").ask("CREATE TABLE city (id int)"), "CREATE TABLE");
+        assert_eq!(server.connect("moon").ask(&format!("CREATE TABLE {table} (id int)")), "CREATE TABLE");
         drop(server);
         // The first database is still where they look for it, and nothing of the others is in there.
-        assert!(shell(&folder, "SELECT count(*) FROM city").contains(" 5\n"));
-        assert!(shell(&folder.join("databases/moon"), "SELECT count(*) FROM city").contains(" 0\n"));
+        assert!(shell(&folder, &count).contains(" 5\n"));
+        assert!(shell(&folder.join("databases/moon"), &count).contains(" 0\n"));
     }
 }
 
@@ -372,8 +374,8 @@ fn one_that_cannot_be_opened_harms_no_other() {
     assert_eq!(boss.ask("CREATE DATABASE used"), "CREATE DATABASE");
     fs::write(folder.join("databases/bad/log"), "this is no log at all").unwrap();
     let mut shell = Command::new(env!("CARGO_BIN_EXE_lemmadb"));
-    let mut shell =
-        shell.arg(folder.join("databases/used")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let shell = shell.arg(folder.join("databases/used")).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut shell = shell.stderr(Stdio::null()).spawn().unwrap();
     shell.stdin.as_mut().unwrap().write_all(b"CREATE TABLE in_the_shell (id int);\n").unwrap();
     BufReader::new(shell.stdout.as_mut().unwrap()).read_line(&mut String::new()).unwrap();
     for _ in 0..2 {
@@ -391,6 +393,23 @@ fn one_that_cannot_be_opened_harms_no_other() {
 }
 
 /// Rails, Laravel and Ecto drop the database that they have made first. Then all is as at the beginning.
+/// What it can't write could be lost, so it ends, whichever of its databases that is. Whoever watches it starts it again.
+#[test]
+fn a_server_ends_if_it_has_lost_a_log() {
+    let folder = place("ends");
+    let mut server = Server::start(&folder);
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    let mut client = server.connect("postgres");
+    fs::rename(folder.join("databases/postgres"), folder.join("databases/elsewhere")).unwrap();
+    let said = client.ask(TABLE);
+    assert!(said.contains("this file or its folder was moved or deleted"), "{said}");
+    let until = Instant::now() + Duration::from_secs(60);
+    while server.program.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the server goes on");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn the_first_database_can_be_dropped() {
     let folder = place("dropped");
@@ -517,8 +536,8 @@ fn tools_leave_the_database_of_the_program_alone() {
     }
 }
 
-/// With 0.1.0 nobody had to make a database for the tests, since every name was the same one. If such a run is the first
-/// to come, it stops before it does any harm.
+/// Before names, nobody had to make a database for the tests, since every name reached the same one. If such a run is the
+/// first to come, it stops before it does any harm.
 #[test]
 fn a_test_run_cannot_take_an_older_database() {
     let laravel = ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE");
