@@ -94,7 +94,8 @@ export function pieces(doc: Doc): (string | { figure: string })[] {
   // Astro keeps the pages that it has read, also those from before a change of its settings.
   if (doc.rendered!.html.includes('astro-code')) throw new Error('These are old pages. Run astro build --force.');
   const terminals = [...doc.body!.matchAll(fence)].map((it) => it[2]);
-  const html = fill(doc.rendered!.html)
+  // In the address of a link, Markdown has written the braces of a {{name}} as %7B and %7D.
+  const html = fill(doc.rendered!.html.replace(/%7B%7B(.+?)%7D%7D/g, '{{$1}}'))
     .replace(/<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)\n?<\/code><\/pre>/g, (_, language, text) => {
       const terminal = terminals.shift();
       return language?.startsWith('figure-') ? `\0${language.slice(7)}\0` : code(language ?? 'text', text, terminal);
