@@ -120,10 +120,11 @@ These are all the drivers that we have tried:
 
 Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
 
-Two things are missing that many programs ask for:
+Three things are missing that many programs ask for:
 
 - `pg_catalog`, PostgreSQL's own tables about tables. Graphical clients read them, and so do most tools that make a schema for you.
 - `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
+- `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
 
 A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.
 
