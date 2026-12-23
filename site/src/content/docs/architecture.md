@@ -180,7 +180,11 @@ Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Ta
 
 ## The log gets shorter
 
-Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back and compares each row with the database, and only then puts it in the place of the old one. It does so by itself after a commit, if the log is longer than 64 MiB and at least half of it is old. If more is still needed, it looks again when the log is twice as long. `VACUUM` always writes a new log. Neither can while another transaction is open.
+Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back and compares each row with the database, and only then puts it in the place of the old one. Everybody waits until that is done.
+
+LemmaDB does this by itself after a commit, if the log is longer than 64 MiB and at least half of it is old. If more is still needed, it looks again when the log is twice as long. `VACUUM` always writes a new log, and `DROP INDEX` writes one without the index.
+
+This needs a moment at which no transaction is open. So new ones wait at a gate, and those that are open go on to their end. If that takes longer than a second, somebody may be idle in one of them. Then the gate opens again, and the log stays as it is. The next try comes when the log is half as long again, and `DROP INDEX` waits for at least ten seconds before it shuts the gate again.
 
 ## How SQL's types are kept
 

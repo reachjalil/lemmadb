@@ -341,7 +341,7 @@ impl Connection {
             Statement::Vacuum(_) => {
                 // This looks for the tables that it names.
                 self.work(statement, Call { is_last: true, ..call })?;
-                vacuum(&self.store)?
+                vacuum(&self.store, &self.limits)?
             }
             Statement::DropIndex(drop) => {
                 Answer { notices: compact::drop_index(&self.store, drop, &self.limits)?, ..tagged("DROP INDEX", None) }
@@ -423,7 +423,7 @@ impl Connection {
         }
         if is_due {
             // The commit stands, whatever becomes of this.
-            let _ = compact::compact_if_worth(store);
+            let _ = compact::compact_if_worth(store, &self.limits);
         }
         Ok(())
     }
@@ -448,7 +448,10 @@ impl Connection {
         let repeatable = self.isolation == Isolation::RepeatableRead;
         let transaction = match self.transaction.take() {
             Some(transaction) => transaction,
-            None => Transaction::new(turn.begin(repeatable), repeatable),
+            None => {
+                turn.pass(&self.limits, &mut None)?;
+                Transaction::new(turn.begin(repeatable), repeatable)
+            }
         };
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context::new(self.now, call.params.to_vec(), values);
@@ -486,8 +489,8 @@ fn tagged(tag: &str, notice: Option<Error>) -> Answer {
     Answer { tag: tag.to_string(), columns: None, rows: Vec::new(), notices: notice.into_iter().collect() }
 }
 
-fn vacuum(store: &Store) -> Result<Answer, Error> {
-    if compact::compact(store)? {
+fn vacuum(store: &Store, limits: &Limits) -> Result<Answer, Error> {
+    if compact::compact(store, limits)? {
         return Ok(tagged("VACUUM", None));
     }
     let mut turn = store.enter()?;

@@ -24,10 +24,10 @@ const LONG: usize = if cfg!(test) { 16 << 10 } else { 64 << 20 };
 const BATCH: usize = LONG / 4;
 
 /// Whether it is time to see if the log could be shorter. Only one session is told so, and the next one when the log is
-/// twice as long. It is the same after an error, perhaps because the disk is full.
+/// twice as long.
 pub fn is_due(store: &Store, turn: &Turn) -> bool {
     let mut kept = store.kept.lock().unwrap_or_else(PoisonError::into_inner);
-    let is_due = turn.others() == 0 && turn.log_len() > LONG.max(kept.look);
+    let is_due = turn.log_len() > LONG.max(kept.look);
     if is_due {
         kept.look = 2 * turn.log_len();
     }
@@ -35,12 +35,17 @@ pub fn is_due(store: &Store, turn: &Turn) -> bool {
 }
 
 /// Writes a shorter log if at least half of this one is old. While a database only grows there is nothing to gain,
-/// and everybody would wait for the copy.
-pub fn compact_if_worth(store: &Store) -> Result<(), Error> {
+/// and everybody would wait for the copy. If somebody is idle in a transaction or the disk is full, the next try comes
+/// when the log is half as long again.
+pub fn compact_if_worth(store: &Store, limits: &Limits) -> Result<(), Error> {
     let mut turn = store.enter()?;
-    let is_worth = needed(turn.db()) <= turn.log_len() / 2;
+    let length = turn.log_len();
+    let is_worth = needed(turn.db()) <= length / 2;
     drop(turn);
-    if is_worth { compact(store).map(drop) } else { Ok(()) }
+    if is_worth && compact(store, limits) != Ok(true) {
+        store.kept.lock().unwrap_or_else(PoisonError::into_inner).look = length + length / 2;
+    }
+    Ok(())
 }
 
 /// How many bytes the log would have with only what is still there, but for a few for each table and each commit
@@ -54,12 +59,17 @@ fn needed(db: &mut Db) -> usize {
     all
 }
 
-/// Writes the shorter log, if no transaction is open, and says whether it did.
-pub fn compact(store: &Store) -> Result<bool, Error> {
-    store.shorten(|db| {
-        let xid = db.begin(false);
-        rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
-    })
+/// Writes the shorter log, and says whether it did. It can't beside a transaction that doesn't end.
+pub fn compact(store: &Store, limits: &Limits) -> Result<bool, Error> {
+    let mut turn = store.enter()?;
+    let is_alone = turn.try_alone(limits, &mut None)?;
+    if is_alone {
+        turn.shorten(|db| {
+            let xid = db.begin(false);
+            rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+        })?;
+    }
+    Ok(is_alone)
 }
 
 /// Another engine with all that the catalog names for this transaction, made from its own log. The transaction
@@ -215,33 +225,34 @@ fn has_nameless(db: &mut Db) -> bool {
 /// DROP INDEX, with its notices. The engine can't drop one, so this writes the log anew without it. That has to
 /// wait until no transaction is open.
 pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Error>, Error> {
-    let mut since = None;
-    loop {
-        let mut turn = store.enter()?;
-        let xid = turn.db().begin(false);
-        let found = named(turn.db(), xid, drop);
-        turn.db().abort(xid);
-        if turn.others() > 0 && found.is_ok() {
-            turn.wait(limits, &mut since)?;
+    let look = |db: &mut Db| {
+        let xid = db.begin(false);
+        let found = named(db, xid, drop);
+        db.abort(xid);
+        found
+    };
+    let mut turn = store.enter()?;
+    let mut found = look(turn.db());
+    if found.as_ref().is_ok_and(|(rows, _)| !rows.is_empty()) {
+        turn.alone(limits, &mut None)?;
+        // Another session can have dropped it meanwhile.
+        found = look(turn.db());
+    }
+    match found {
+        Ok((rows, notices)) if !rows.is_empty() => {
+            turn.shorten(|db| {
+                let xid = db.begin(false);
+                if !rows.iter().all(|id| db.delete(xid, SCHEMA, *id) == Outcome::Done) {
+                    db.abort(xid);
+                    return Err(internal("the catalog can't be changed"));
+                }
+                rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+            })?;
+            Ok(notices)
         }
-        turn.finish()?;
-        let (rows, notices) = found?;
-        if rows.is_empty() {
-            return Ok(notices);
-        }
-        let is_done = store.shorten(|db| {
-            let xid = db.begin(false);
-            let rows = named(db, xid, drop).map(|(rows, _)| rows);
-            let gone = rows.map(|rows| rows.into_iter().all(|id| db.delete(xid, SCHEMA, id) == Outcome::Done));
-            if gone != Ok(true) {
-                db.abort(xid);
-                gone?;
-                return Err(internal("the catalog can't be changed"));
-            }
-            rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
-        })?;
-        if is_done {
-            return Ok(notices);
+        nothing => {
+            turn.finish()?;
+            nothing.map(|(_, notices)| notices)
         }
     }
 }
@@ -280,6 +291,10 @@ mod tests {
     use super::*;
     use crate::Database;
     use lemmadb_core::lemma_core::ops::encode_ops;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_size_of_a_row_is_known_before_it_is_written() {
@@ -369,5 +384,90 @@ mod tests {
         }
         me.run("INSERT INTO t VALUES (0)").unwrap();
         assert!(db.log_bytes().unwrap().len() < log.len() / 4);
+    }
+
+    /// Does `work` while eight sessions have short transactions, of which one is open at any time. They go on until it
+    /// is done, but not for longer than 20 seconds. Then it wasn't done, and this fails.
+    fn beside_others(db: &Database, work: impl FnOnce()) {
+        let rows = "INSERT INTO busy SELECT n, 0 FROM generate_series(1, 8) n";
+        db.connect().run(&format!("CREATE TABLE busy (id int PRIMARY KEY, n int); {rows}")).unwrap();
+        let (all_are_open, is_done, start) = (Barrier::new(9), AtomicBool::new(false), Instant::now());
+        let is_late = || start.elapsed() > Duration::from_secs(20);
+        thread::scope(|scope| {
+            for id in 1..=8 {
+                let (mut me, all_are_open, is_done) = (db.connect(), &all_are_open, &is_done);
+                scope.spawn(move || {
+                    let update = format!("BEGIN; UPDATE busy SET n = n + 1 WHERE id = {id}");
+                    me.run(&update).unwrap();
+                    all_are_open.wait();
+                    while !is_done.load(Ordering::Relaxed) && !is_late() {
+                        thread::sleep(Duration::from_millis(2));
+                        me.run("COMMIT").unwrap();
+                        me.run(&update).unwrap();
+                    }
+                });
+            }
+            all_are_open.wait();
+            work();
+            is_done.store(true, Ordering::Relaxed);
+        });
+        assert!(!is_late(), "it never got a moment without the others");
+    }
+
+    #[test]
+    fn a_steady_load_gets_its_shorter_log() {
+        let db = Database::memory();
+        beside_others(&db, || {
+            let (mut last, start) = (0, Instant::now());
+            while start.elapsed() < Duration::from_secs(21) {
+                let now = db.log_bytes().unwrap().len();
+                if now < last {
+                    return;
+                }
+                last = now;
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+
+    #[test]
+    fn vacuum_and_drop_index_come_to_their_end_beside_a_steady_load() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (n int); INSERT INTO t VALUES (1); CREATE UNIQUE INDEX one ON t (n)").unwrap();
+        beside_others(&db, || {
+            assert!(me.run("VACUUM").unwrap()[0].notices.is_empty());
+            me.run("DROP INDEX one").unwrap();
+        });
+        me.run("INSERT INTO t VALUES (1)").unwrap();
+    }
+
+    /// A program with one thread can't end one transaction while the other session waits for that.
+    #[test]
+    fn beside_an_idle_transaction_the_next_try_comes_much_later() {
+        let db = Database::memory();
+        let (mut me, mut idle) = (db.connect(), db.connect());
+        me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
+        idle.run("BEGIN; SELECT n FROM t").unwrap();
+        let mut update = || {
+            me.run("UPDATE t SET n = n + 1").unwrap();
+            db.log_bytes().unwrap().len()
+        };
+        let one = update();
+        let one = update() - one;
+        let look = || db.store.kept.lock().unwrap().look;
+        while look() == 0 {
+            update();
+        }
+        let tried = look() / 3 * 2;
+        let mut last = tried;
+        while last + one <= look() {
+            let now = update();
+            assert!(now > last, "it got shorter beside an open transaction");
+            last = now;
+        }
+        assert!(last > tried + tried / 3 && last < tried + tried / 2 + one);
+        idle.run("COMMIT").unwrap();
+        assert!(update() < LONG);
     }
 }

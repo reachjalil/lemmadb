@@ -9,6 +9,9 @@
 //!
 //! There is one mutex. Nobody keeps it while they sleep or flush, except to put a shorter log in place.
 //! A second one has what `sql` remembers, and whoever wants both takes the engine first.
+//!
+//! A shorter log needs a moment without any open transaction, and under a steady load none would come. So there is
+//! a gate where new transactions wait, for a second at most, while those that are open come to their end.
 
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log};
@@ -37,7 +40,7 @@ pub struct Recovered {
 
 pub struct Store {
     engine: Mutex<Engine>,
-    /// Told each time that a transaction ends, and when nobody can go on
+    /// Told each time that a transaction ends or the gate opens, and when nobody can go on
     ended: Condvar,
     /// Told each time that a flush is over, however it went
     flushed: Condvar,
@@ -59,6 +62,12 @@ struct Engine {
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
     ends: u64,
+    /// Until when the gate is shut at most, if it is
+    shut: Option<Instant>,
+    /// Until when nobody may shut it again
+    rest: Option<Instant>,
+    /// How long it is shut at most, which only tests change
+    patience: Duration,
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
@@ -77,6 +86,11 @@ impl Engine {
 
     fn sound(&self) -> Result<(), Error> {
         self.broken.clone().map_or(Ok(()), Err)
+    }
+
+    /// Whether no transaction is open and nobody writes to the log.
+    fn is_quiet(&self) -> bool {
+        self.open == 0 && self.log.is_some()
     }
 
     /// Whether it is time for a VACUUM.
@@ -145,6 +159,13 @@ fn numbers(commit: &[u8]) -> Option<(u64, usize)> {
     (size <= commit.len().checked_sub(BEFORE_COMMIT)?).then_some((number, size))
 }
 
+/// New transactions wait at the gate for so long at most, since somebody can be idle in one that is open.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// If that wasn't enough, the gate stays open for this many times as long.
+const REST: u32 = 10;
+/// Without threads nobody can end a transaction while another session waits.
+const HAS_THREADS: bool = !cfg!(all(target_family = "wasm", not(target_feature = "atomics")));
+
 /// VACUUM reads every row, so it waits until this many were written and as many as half of all.
 const FEW: usize = 1000;
 /// VACUUM can take this many steps over old versions in the time that it needs to read a row.
@@ -178,6 +199,9 @@ impl Store {
             durable: good,
             open: 0,
             ends: 0,
+            shut: None,
+            rest: None,
+            patience: PATIENCE,
             written: 0,
             left,
             updated: HashMap::new(),
@@ -194,39 +218,6 @@ impl Store {
         let turn = Turn { store: self, engine: Some(checked(self.engine.lock())) };
         turn.engine().sound()?;
         Ok(turn)
-    }
-
-    /// Puts a shorter log in place of this one, if no transaction is open, and says whether it did.
-    ///
-    /// `build` makes another engine with the same content, and leaves this one as it is. Commits that weren't
-    /// durable yet are part of that content, so they are durable once the new log is. After most errors the
-    /// old log and the old engine go on.
-    pub fn shorten(&self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<bool, Error> {
-        let mut turn = self.enter()?;
-        while turn.engine().open == 0 && turn.engine().log.is_none() {
-            turn.sleep(&self.flushed);
-            turn.engine().sound()?;
-        }
-        let engine = turn.engine_mut();
-        if engine.open > 0 {
-            return Ok(false);
-        }
-        let db = build(&mut engine.db)?;
-        let log = engine.log.as_mut().expect("nobody writes to the log");
-        let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
-        // The same bytes needn't be written again. So if the log reads as the old one below, it is that one.
-        if db.log() != old
-            && let Err(error) = log.replace(db.log())
-        {
-            // A disk without room for a second log is no reason to stop, if the old one is still in place.
-            let is_old = log.read().is_ok_and(|now| now == old);
-            return Err(if is_old { error.into() } else { turn.break_with(error) });
-        }
-        engine.base = engine.end();
-        engine.db = db;
-        engine.count_anew();
-        engine.durable = engine.end();
-        Ok(true)
     }
 
     /// Waits until nobody can go on, and says why.
@@ -349,6 +340,7 @@ impl Turn<'_> {
         outcome
     }
 
+    /// Begins a transaction. If it can stay open after this turn, `pass` comes before.
     pub fn begin(&mut self, repeatable: bool) -> u64 {
         let engine = self.engine_mut();
         engine.open += 1;
@@ -401,19 +393,82 @@ impl Turn<'_> {
     /// `since` is when the first wait for the same thing began, and this sets it if that is this one.
     pub fn wait(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
         let store = self.store;
-        if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
+        if !HAS_THREADS {
             return Err(Error::new("55P03", "canceling statement due to lock timeout")
                 .detail("There are no threads here, so the other transaction can't end while this one waits."));
         }
         let before = self.engine().ends;
         while self.engine().ends == before {
-            match limits.wait(since)? {
-                Some(end) => self.sleep_until(&store.ended, end),
-                None => self.sleep(&store.ended),
-            }
-            self.engine().sound()?;
+            self.doze(&store.ended, None, limits, since)?;
         }
         Ok(())
+    }
+
+    /// Waits while the gate is shut.
+    pub fn pass(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
+        let store = self.store;
+        while let Some(end) = self.engine().shut.filter(|end| Instant::now() < *end) {
+            self.doze(&store.ended, Some(end), limits, since)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until no transaction is open and nobody writes to the log, however long that takes. From then on this
+    /// turn can change what all of them rest on. The session can't have one open itself.
+    pub fn alone(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
+        while !self.try_alone(limits, since)? {
+            // As long as none of them has ended there is no use in trying it again.
+            self.wait(limits, since)?;
+        }
+        Ok(())
+    }
+
+    /// Like `alone`, but this waits only for as long as the gate can be shut, and says whether that was enough. If it
+    /// wasn't, the gate stays open for a while, and until then this gives up at once if a transaction is open.
+    pub fn try_alone(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<bool, Error> {
+        // Another session may have shut it for a reason of its own.
+        self.pass(limits, since)?;
+        if self.engine().is_quiet() || !HAS_THREADS {
+            return Ok(self.engine().is_quiet());
+        }
+        let start = Instant::now();
+        if self.engine().open > 0 && self.engine().rest.is_some_and(|rest| start < rest) {
+            return Ok(false);
+        }
+        let end = start + self.engine().patience;
+        self.engine_mut().shut = Some(end);
+        let is_alone = self.quiet(end, limits, since);
+        self.engine_mut().shut = None;
+        if is_alone != Ok(true) {
+            self.engine_mut().rest = Some(Instant::now() + REST * start.elapsed());
+        }
+        self.store.ended.notify_all();
+        is_alone
+    }
+
+    /// Waits for the transactions that are open, and then for the flush that is on its way, but not beyond `end`.
+    fn quiet(&mut self, end: Instant, limits: &Limits, since: &mut Option<Instant>) -> Result<bool, Error> {
+        let store = self.store;
+        while !self.engine().is_quiet() && Instant::now() < end {
+            let until = if self.engine().open > 0 { &store.ended } else { &store.flushed };
+            self.doze(until, Some(end), limits, since)?;
+        }
+        Ok(self.engine().is_quiet())
+    }
+
+    /// Sleeps until `until` is told, but not beyond `end`, and not for longer than the statement may wait.
+    fn doze(
+        &mut self,
+        until: &Condvar,
+        end: Option<Instant>,
+        limits: &Limits,
+        since: &mut Option<Instant>,
+    ) -> Result<(), Error> {
+        match [end, limits.wait(since)?].into_iter().flatten().min() {
+            Some(end) => self.sleep_until(until, end),
+            None => self.sleep(until),
+        }
+        self.engine().sound()
     }
 
     fn sleep(&mut self, until: &Condvar) {
@@ -432,9 +487,30 @@ impl Turn<'_> {
         self.engine().db.log().len()
     }
 
-    /// How many transactions are open.
-    pub fn others(&self) -> usize {
-        self.engine().open
+    /// Puts a shorter log in place of this one. The turn has to be alone.
+    ///
+    /// `build` makes another engine with the same content, and leaves this one as it is. Commits that weren't
+    /// durable yet are part of that content, so they are durable once the new log is. After most errors the
+    /// old log and the old engine go on.
+    pub fn shorten(&mut self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<(), Error> {
+        let engine = self.engine_mut();
+        assert!(engine.is_quiet(), "the others would go on with the old engine");
+        let db = build(&mut engine.db)?;
+        let log = engine.log.as_mut().expect("nobody writes to the log");
+        let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
+        // The same bytes needn't be written again. So if the log reads as the old one below, it is that one.
+        if db.log() != old
+            && let Err(error) = log.replace(db.log())
+        {
+            // A disk without room for a second log is no reason to stop, if the old one is still in place.
+            let is_old = log.read().is_ok_and(|now| now == old);
+            return Err(if is_old { error.into() } else { self.break_with(error) });
+        }
+        engine.base = engine.end();
+        engine.db = db;
+        engine.count_anew();
+        engine.durable = engine.end();
+        Ok(())
     }
 
     /// Lets go of the engine, and returns once all that this turn has done or seen is durable. Call it
@@ -597,14 +673,18 @@ mod tests {
         }
     }
 
-    /// A store on this disk, with one table of numbers
+    /// Longer than any test takes
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// A store on this disk, with one table of numbers. Its gate doesn't open only because the machine is slow.
     fn open(disk: &Shared) -> Arc<Store> {
         let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
+        let mut turn = store.enter().unwrap();
+        turn.engine_mut().patience = HOUR;
         if found.good == 0 {
-            let mut turn = store.enter().unwrap();
             turn.db().create_table(1).unwrap();
-            turn.finish().unwrap();
         }
+        turn.finish().unwrap();
         Arc::new(store)
     }
 
@@ -623,8 +703,14 @@ mod tests {
 
     fn insert(store: &Store, number: i64) -> Result<(), Error> {
         let mut turn = store.enter()?;
+        turn.pass(&Limits::default(), &mut None)?;
         commit(&mut turn, number);
         turn.finish()
+    }
+
+    /// A transaction that stays open
+    fn begin(store: &Store) -> u64 {
+        store.enter().unwrap().begin(false)
     }
 
     fn numbers(db: &mut Db) -> Vec<i64> {
@@ -732,9 +818,9 @@ mod tests {
         }
     }
 
-    /// One session holds a row, one waits for it, one flushes, and one waits for that flush.
-    /// Gives the store, and what the last three get once the disk goes on.
-    fn four_sessions(disk: &Shared) -> (Arc<Store>, [Receiver<Result<(), Error>>; 3]) {
+    /// One session holds a row, one waits for it, one flushes, and one waits for that flush. One has shut the gate for
+    /// a shorter log, and one waits there. Gives the store, and what the last five get once the disk goes on.
+    fn six_sessions(disk: &Shared) -> (Arc<Store>, [Receiver<Result<(), Error>>; 5]) {
         let store = open(disk);
         insert(&store, 1).unwrap();
         let mut turn = store.enter().unwrap();
@@ -742,9 +828,7 @@ mod tests {
         assert_eq!(turn.db().delete(holder, 0, 1), Outcome::Done);
         turn.finish().unwrap();
         disk.hold(true);
-        let mut all = [1, 2, 3].map(|_| store.clone()).into_iter();
-        let mut next = || all.next().unwrap();
-        let (one, two, three) = (next(), next(), next());
+        let [one, two, three, four, five] = [(); 5].map(|_| store.clone());
         let waiter = session(move || {
             let mut turn = one.enter()?;
             let xid = turn.begin(false);
@@ -760,21 +844,31 @@ mod tests {
         let follower = session(move || insert(&three, 3));
         until(&store, 3);
         assert!(waits(&follower));
-        (store, [waiter, flusher, follower])
+        let shorter = session(move || shorten(&four).map(drop));
+        until_shut(&store);
+        let late = session(move || insert(&five, 4));
+        assert!(waits(&late));
+        (store, [waiter, flusher, follower, shorter, late])
+    }
+
+    fn until_shut(store: &Store) {
+        while store.enter().unwrap().engine().shut.is_none() {
+            thread::yield_now();
+        }
     }
 
     #[test]
     fn after_a_failed_write_everybody_gets_an_error() {
         for panics in [false, true] {
             let disk = Shared::default();
-            let (store, waiting) = four_sessions(&disk);
+            let (store, waiting) = six_sessions(&disk);
             (disk.disk().room, disk.disk().panics) = (Some(5), panics);
             disk.hold(false);
             let code = if panics { "58030" } else { "53100" };
-            assert_eq!(waiting.each_ref().map(|it| soon(it).unwrap_err().code), [code; 3]);
+            assert_eq!(waiting.each_ref().map(|it| soon(it).unwrap_err().code), [code; 5]);
             assert_eq!(insert(&store, 4).unwrap_err().code, code);
             assert_eq!(read(&store).unwrap_err().code, code);
-            assert_eq!(store.shorten(|_| Ok(Db::new())).unwrap_err().code, code);
+            assert_eq!(shorten(&store).unwrap_err().code, code);
             assert_eq!(disk.disk().late, 0);
             assert_eq!(read(&reopen(&disk)).unwrap(), [1]);
         }
@@ -783,14 +877,14 @@ mod tests {
     #[test]
     fn a_panic_in_a_statement_wakes_those_who_wait() {
         let disk = Shared::default();
-        let (store, [waiter, flusher, follower]) = four_sessions(&disk);
+        let (store, [waiter, flusher, follower, shorter, late]) = six_sessions(&disk);
         let other = store.clone();
         let panics = session(move || {
             let _turn = other.enter().unwrap();
             panic!("the test wants this panic");
         });
         assert!(panics.recv().is_err());
-        assert_eq!(soon(&waiter).unwrap_err().code, "XX000");
+        assert_eq!([waiter, shorter, late].map(|it| soon(&it).unwrap_err().code), ["XX000"; 3]);
         assert_eq!(read(&store).unwrap_err().code, "XX000");
         // This commit was whole before the panic, so its flush counts.
         disk.hold(false);
@@ -815,6 +909,16 @@ mod tests {
         Ok(new)
     }
 
+    /// As VACUUM does it
+    fn shorten(store: &Store) -> Result<bool, Error> {
+        let mut turn = store.enter()?;
+        let is_alone = turn.try_alone(&Limits::default(), &mut None)?;
+        if is_alone {
+            turn.shorten(rebuild)?;
+        }
+        Ok(is_alone)
+    }
+
     #[test]
     fn a_shorter_log_has_what_was_not_durable_yet() {
         let disk = Shared::default();
@@ -828,18 +932,19 @@ mod tests {
         for id in 1..=48 {
             assert_eq!(turn.db().delete(xid, 0, id), Outcome::Done);
         }
+        turn.engine_mut().patience = Duration::ZERO;
         drop(turn);
-        assert_eq!(store.shorten(rebuild), Ok(false), "a transaction was open");
+        assert_eq!(shorten(&store), Ok(false), "a transaction was open");
 
         // Nobody has flushed these two.
         let mut turn = store.enter().unwrap();
         assert_eq!(turn.commit(xid, 48), Outcome::Done);
         commit(&mut turn, 51);
         turn.abort(xid, 0);
-        assert_eq!(turn.others(), 0, "a transaction can end only once");
+        assert_eq!(turn.engine().open, 0, "a transaction can end only once");
         drop(turn);
         assert_eq!(disk.disk().after_a_power_cut().len(), 50);
-        assert_eq!(store.shorten(rebuild), Ok(true));
+        assert_eq!(shorten(&store), Ok(true));
         assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51]);
         assert!(store.enter().unwrap().log_len() < long / 5);
 
@@ -853,9 +958,9 @@ mod tests {
         assert_eq!(store.log_bytes().unwrap(), disk.disk().bytes);
 
         // The second time there is nothing to write, so it needs no room.
-        assert_eq!(store.shorten(rebuild), Ok(true));
+        assert_eq!(shorten(&store), Ok(true));
         disk.disk().room = Some(0);
-        assert_eq!(store.shorten(rebuild), Ok(true));
+        assert_eq!(shorten(&store), Ok(true));
         disk.disk().room = None;
         insert(&store, 53).unwrap();
         assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51, 52, 53]);
@@ -873,7 +978,7 @@ mod tests {
             until(&store, 1);
             let follower = session(move || insert(&two, 2));
             until(&store, 2);
-            let shorter = session(move || three.shorten(rebuild));
+            let shorter = session(move || shorten(&three));
             thread::sleep(Duration::from_millis(1));
             disk.hold(false);
             assert_eq!((soon(&flusher), soon(&follower), soon(&shorter)), (Ok(()), Ok(()), Ok(true)));
@@ -893,7 +998,7 @@ mod tests {
             // Nobody has flushed this one.
             commit(&mut store.enter().unwrap(), 4);
             disk.disk().room = Some(room);
-            let done = store.shorten(rebuild);
+            let done = shorten(&store);
             if done == Ok(true) {
                 break;
             }
@@ -905,6 +1010,101 @@ mod tests {
             assert_eq!(read(&reopen(&disk)).unwrap(), Vec::from_iter(1..=if went_on { 5 } else { 4 }));
         }
         assert_eq!(broken, 1, "only a flush that fails after the change leaves doubt");
+    }
+
+    #[test]
+    fn new_transactions_wait_until_the_open_ones_have_ended() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let xid = begin(&store);
+        let (one, two) = (store.clone(), store.clone());
+        let shorter = session(move || shorten(&one));
+        until_shut(&store);
+        let late = session(move || insert(&two, 2));
+        assert!(waits(&shorter) && waits(&late));
+        // Nothing holds up the one that is open.
+        let mut turn = store.enter().unwrap();
+        assert!(matches!(turn.db().insert(xid, 0, vec![Value::Int(1)]), Outcome::Row(_)));
+        assert_eq!(turn.commit(xid, 1), Outcome::Done);
+        turn.finish().unwrap();
+        assert_eq!((soon(&shorter), soon(&late)), (Ok(true), Ok(())));
+        assert_eq!(disk.disk().after_a_power_cut(), [1, 2]);
+    }
+
+    #[test]
+    fn an_idle_transaction_holds_up_the_others_only_for_a_while() {
+        let store = open(&Shared::default());
+        let xid = begin(&store);
+        let patience = Duration::from_millis(30);
+        store.enter().unwrap().engine_mut().patience = patience;
+        let (start, one) = (Instant::now(), store.clone());
+        assert_eq!(soon(&session(move || shorten(&one))), Ok(false));
+        assert!(start.elapsed() >= patience);
+        insert(&store, 1).unwrap();
+        // It opens again even if nobody does that.
+        store.enter().unwrap().engine_mut().shut = Some(Instant::now() + patience);
+        let two = store.clone();
+        soon(&session(move || insert(&two, 2))).unwrap();
+
+        // Then it stays open for longer than it was shut, and until then the next one doesn't wait at all.
+        let mut turn = store.enter().unwrap();
+        assert!(turn.engine().rest.unwrap() >= start + (1 + REST) * patience);
+        (turn.engine_mut().rest, turn.engine_mut().patience) = (Some(Instant::now() + HOUR), HOUR);
+        drop(turn);
+        let three = store.clone();
+        assert_eq!(soon(&session(move || shorten(&three))), Ok(false));
+        store.enter().unwrap().abort(xid, 0);
+        assert_eq!(shorten(&store), Ok(true));
+    }
+
+    #[test]
+    fn whoever_has_to_be_alone_waits_until_it_is() {
+        let store = open(&Shared::default());
+        let (first, second) = (begin(&store), begin(&store));
+        store.enter().unwrap().engine_mut().patience = Duration::from_millis(1);
+        let other = store.clone();
+        let alone = session(move || {
+            let mut turn = other.enter()?;
+            turn.alone(&Limits::default(), &mut None).map(|()| turn.engine().open)
+        });
+        for xid in [first, second] {
+            assert!(waits(&alone));
+            store.enter().unwrap().abort(xid, 0);
+        }
+        assert_eq!(soon(&alone), Ok(0));
+    }
+
+    #[test]
+    fn whoever_waits_at_the_gate_can_be_stopped() {
+        let short = Some(Duration::from_millis(100));
+        for (time, patience, code) in [(None, None, "57014"), (short, None, "57014"), (None, short, "55P03")] {
+            let store = open(&Shared::default());
+            begin(&store);
+            let stoppable = |work: fn(&mut Turn, &Limits) -> Result<(), Error>| {
+                let mut limits = Limits::default();
+                limits.start(time, patience);
+                let (token, store) = (limits.token(&store), store.clone());
+                (token, session(move || work(&mut store.enter()?, &limits)))
+            };
+            let stopped = |(token, waiting): (CancelToken, Receiver<Result<(), Error>>)| {
+                if time.or(patience).is_none() {
+                    token.cancel();
+                }
+                assert_eq!(soon(&waiting).unwrap_err().code, code);
+            };
+            // The one that has shut it opens it again, and tells those who wait there.
+            let holder = stoppable(|turn, limits| turn.alone(limits, &mut None));
+            thread::sleep(Duration::from_millis(20));
+            let other = store.clone();
+            let late = session(move || insert(&other, 1));
+            thread::sleep(Duration::from_millis(20));
+            stopped(holder);
+            soon(&late).unwrap();
+            assert!(store.enter().unwrap().engine().shut.is_none());
+
+            store.enter().unwrap().engine_mut().shut = Some(Instant::now() + HOUR);
+            stopped(stoppable(|turn, limits| turn.pass(limits, &mut None)));
+        }
     }
 
     /// The most versions that are there while one row changes 5,000 times, with this many others that stay as they are
@@ -1076,6 +1276,7 @@ mod tests {
         let (from, to) = ((note as u64) % ACCOUNTS + 1, (note as u64) / ACCOUNTS % ACCOUNTS + 1);
         'again: loop {
             let mut turn = store.enter()?;
+            turn.pass(&Limits::default(), &mut None)?;
             let xid = turn.begin(false);
             for (id, change) in [(from, -1), (to, 1)] {
                 loop {
@@ -1128,7 +1329,7 @@ mod tests {
                         }
                         acknowledged.push(note);
                         if random.below(5) == 0 {
-                            shorter += usize::from(store.shorten(rebuild) == Ok(true));
+                            shorter += usize::from(shorten(&store) == Ok(true));
                         }
                     }
                 })
