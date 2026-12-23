@@ -157,25 +157,47 @@ impl Folder {
     /// don't see each other's locks, and two machines on one network drive may not.
     fn check(&self) -> io::Result<()> {
         self.check_files()?;
-        let mut end = [0; 8];
-        let mut look = |mut file: &File| {
-            file.seek(SeekFrom::Start(HEAD as u64 + self.len))?;
-            // The file can end with the mark, and then this gives less than eight bytes.
-            file.read(&mut end)
+        // A log from before version 0.1 has no mark. Nothing is added to it, and it is only replaced.
+        if self.head.size == 0 {
+            return Ok(());
+        }
+        self.expect(self.behind(self.len, 8)?.strip_prefix(&[MARK]).is_some_and(is_room))
+    }
+
+    /// The same at a start, where the log has to end as `read` has found it. If the log is long, that was seconds ago,
+    /// and a program that doesn't see the lock can have gone on committing.
+    fn check_since_read(&self, mut len: u64, rest: &[u8]) -> io::Result<()> {
+        self.check_files()?;
+        // After damage the rest can be long, so this never has all of it in memory again.
+        for part in rest.chunks(1 << 20) {
+            self.expect(self.behind(len, part.len() as u64)? == part)?;
+            len += part.len() as u64;
+        }
+        let end = self.behind(len, u64::MAX)?;
+        self.expect(is_room(end.strip_prefix(&[MARK]).unwrap_or(&end)))
+    }
+
+    /// What the file has behind this many bytes of the log, but no more than `most` bytes of it
+    fn behind(&self, len: u64, most: u64) -> io::Result<Vec<u8>> {
+        let look = |mut file: &File| {
+            let mut found = Vec::new();
+            file.seek(SeekFrom::Start(self.head.size as u64 + len))?;
+            file.take(most).read_to_end(&mut found)?;
+            Ok(found)
         };
         // In a container, a file that is open can go on showing what it had before somebody else wrote to it. So this
         // opens it anew.
-        let done = match File::open(self.log()) {
+        let found = match File::open(self.log()) {
             // EMFILE and ENFILE: clients have taken all files that there can be. That is no reason to stop.
             Err(error) if matches!(error.raw_os_error(), Some(23 | 24)) => look(&self.file),
             file => file.and_then(|file| look(&file)),
         };
-        done.map_err(about(&self.log()))?;
-        // A log from before version 0.1 has no mark. Nothing is added to it, and it is only replaced.
-        if self.head.size > 0 && end != [MARK, 0, 0, 0, 0, 0, 0, 0] {
-            return Err(about(&self.log())(io::Error::other("another program has written to this log")));
-        }
-        Ok(())
+        found.map_err(about(&self.log()))
+    }
+
+    fn expect(&self, is_ours: bool) -> io::Result<()> {
+        let other = || about(&self.log())(io::Error::other("another program has written to this log"));
+        is_ours.then_some(()).ok_or_else(other)
     }
 
     /// Writes the end mark behind this many bytes of the log.
@@ -203,6 +225,10 @@ impl Folder {
         self.file.sync_data()?;
         self.file.set_len(HEAD as u64 + len + 1)
     }
+}
+
+fn is_room(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
 }
 
 /// The log in the bytes of its file, and the head before it. The end mark and the room are left out, so only what a
@@ -376,6 +402,7 @@ impl Log for Folder {
             );
             return Err(about(&self.log())(io::Error::new(ErrorKind::InvalidData, why)));
         }
+        self.check_since_read(good, rest)?;
         if !rest.is_empty() {
             let mut names = (1u64..).map(|n| self.path.join(format!("log.cut-{n}")));
             create(&names.find(|name| !name.exists()).expect("a folder can't hold 2^64 files"), &[rest])?;
@@ -385,11 +412,12 @@ impl Log for Folder {
             // An old log may have been written in one piece or not. Nobody can tell, so from now on it has to be whole.
             return self.replace(log);
         }
+        self.write_again(log).map_err(about(&self.log()))?;
+        // Up to here the log is as it was. What follows would harm a commit that somebody else has added meanwhile.
+        self.check_since_read(good, rest)?;
         // The last commit can be on the disk without its mark, so this writes one in any case.
-        self.write_again(log)
-            .and_then(|()| if rest.is_empty() { self.mark(good) } else { self.end_at(good) })
-            .and_then(|()| self.file.sync_all())
-            .map_err(about(&self.log()))?;
+        let done = if rest.is_empty() { self.mark(good) } else { self.end_at(good) };
+        done.and_then(|()| self.file.sync_all()).map_err(about(&self.log()))?;
         self.len = good;
         self.room = self.file.metadata()?.len();
         Ok(())
@@ -415,6 +443,9 @@ impl Log for Folder {
             let _ = self.file.set_len(start + 1);
             return done.map_err(about(&self.log()));
         }
+        // Another program that looked at the same moment as this one can have written to the same place since.
+        let first = &bytes[..bytes.len().min(BEFORE_COMMIT)];
+        self.expect(self.behind(self.len, first.len() as u64)? == first)?;
         self.len += bytes.len() as u64;
         self.room = self.room.max(start + all.len() as u64);
         Ok(())
@@ -458,8 +489,10 @@ mod tests {
     use super::*;
     use lemmadb_core::lemma_wal::append_frame;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::thread;
+    use std::time::{Duration, Instant};
+    use std::{iter, thread};
 
     /// A folder for one test, which is gone after it
     struct Place(PathBuf);
@@ -674,6 +707,90 @@ mod tests {
         }
     }
 
+    /// A program that doesn't see the lock can go on committing while this one reads the log.
+    #[test]
+    fn a_start_leaves_alone_what_was_written_while_it_read() {
+        let place = Place::new("meanwhile");
+        let path = place.0.join("log");
+        let (one, two) = (b"one".as_slice(), b"LMW1 half\0\0\0\0\0\0\0\0\0\0 and half".as_slice());
+        let after = file(0, &[one, two].concat());
+        // It has seen nothing of the other program's commit, the first part of it, or all but a page in the middle.
+        for rest in [b"", &two[..9], b"LMW1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 and half"] {
+            fs::write(&path, file(0, &[one, rest].concat())).unwrap();
+            let mut folder = Folder::open(&place.0).unwrap();
+            assert_eq!(folder.read().unwrap(), [one, rest].concat());
+            fs::write(&path, &after).unwrap();
+            let error = folder.cut(one, rest).unwrap_err().to_string();
+            assert!(error.contains("/log: another program has written to this log"), "{error}");
+            assert_eq!((place.has("log"), place.has("log.cut-1")), (Some(after.clone()), None));
+        }
+        // The other program can have put a shorter log in place, which has nothing where the old one ends.
+        let mut folder = Folder::open(&place.0).unwrap();
+        let bytes = folder.read().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, file(0, one)).unwrap();
+        assert!(folder.cut(&bytes, b"").is_err_and(|error| error.to_string().contains("the database open too")));
+        assert_eq!(place.has("log").unwrap(), file(0, one));
+    }
+
+    /// How often a test tries to let something happen at the right moment. The first time is nearly always enough, but
+    /// with one processor for all threads it can take hundreds.
+    fn tries() -> impl Iterator<Item = ()> {
+        let start = Instant::now();
+        iter::from_fn(move || (start.elapsed() < Duration::from_secs(10)).then_some(()))
+    }
+
+    /// Does the work while another thread does something else, again and again.
+    fn beside<T>(other: impl Fn() + Sync, work: impl FnOnce() -> T) -> T {
+        let (both, is_done) = (Barrier::new(2), AtomicBool::new(false));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                both.wait();
+                while !is_done.load(Relaxed) {
+                    other();
+                }
+            });
+            both.wait();
+            let done = work();
+            is_done.store(true, Relaxed);
+            done
+        })
+    }
+
+    /// To keep what is cut off takes a while, and the other program can go on then too.
+    #[test]
+    fn a_start_looks_again_before_it_cuts() {
+        let place = Place::new("again");
+        let (log, cut_off) = (place.0.join("log"), place.0.join("log.cut-1"));
+        let torn = vec![7; 4 << 20];
+        let is_refused = tries().any(|()| {
+            fs::write(&log, file(0, &torn)).unwrap();
+            let _ = fs::remove_file(&cut_off);
+            let mut folder = Folder::open(&place.0).unwrap();
+            assert_eq!(folder.read().unwrap(), torn);
+            let go_on = || {
+                if cut_off.exists() {
+                    fs::write(&log, file(0, &[&torn[..], b" and more"].concat())).unwrap();
+                }
+            };
+            beside(go_on, || folder.cut(b"", &torn)).is_err()
+        });
+        assert!(is_refused, "nobody looked after the rest was kept");
+    }
+
+    /// Two programs that look at the same moment both find the end of the log, and then one writes over the other.
+    #[test]
+    fn a_commit_that_is_not_there_is_not_confirmed() {
+        let place = Place::new("over");
+        let (mut folder, _) = place.open(0);
+        folder.append(b"one").unwrap();
+        // This one writes at the end of the file, wherever it should. So the commit isn't where it belongs either.
+        folder.file = OpenOptions::new().append(true).open(place.0.join("log")).unwrap();
+        let error = folder.append(b"two").unwrap_err().to_string();
+        assert!(error.contains("/log: another program has written to this log"), "{error}");
+        assert_eq!(folder.len, 3);
+    }
+
     /// The files in a folder and what is in them, or nothing if there is no such folder
     fn contents(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let Ok(files) = fs::read_dir(folder) else { return Vec::new() };
@@ -690,21 +807,14 @@ mod tests {
         folder.append(b"old").unwrap();
         let (lock, aside) = (place.0.join("lock"), place.0.join("aside"));
         let new = vec![7; 4 << 20];
-        // The other thread is nearly always fast enough at the first time.
-        let is_refused = (0..100).any(|_| {
-            let is_done = AtomicBool::new(false);
-            let done = thread::scope(|scope| {
-                scope.spawn(|| {
-                    while !is_done.load(Relaxed) && !place.0.join("log.new").exists() {
-                        thread::yield_now();
-                    }
-                    fs::rename(&lock, &aside).unwrap();
-                });
-                let done = folder.replace(&new);
-                is_done.store(true, Relaxed);
-                done
-            });
-            fs::rename(&aside, &lock).unwrap();
+        let is_refused = tries().any(|()| {
+            let take_away = || {
+                if place.0.join("log.new").exists() {
+                    let _ = fs::rename(&lock, &aside);
+                }
+            };
+            let done = beside(take_away, || folder.replace(&new));
+            let _ = fs::rename(&aside, &lock);
             done.is_err()
         });
         assert!(is_refused, "nobody looked while the new log was written");

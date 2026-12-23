@@ -70,9 +70,9 @@ The shorter log that LemmaDB writes from time to time is another matter. It need
 
 A running program holds the file `lock`, so that no other one opens the folder. Don't delete that file. Some things it can't prevent. Somebody can move or delete the folder of a running server. And a container and the Mac that it runs on don't see each other's locks, so both can open one folder that they share.
 
-So before each commit, LemmaDB looks whether `lock` and `log` are still the files that it has opened, and whether its last commit is still the end of the log. If not, the commit gets an error that says why, and LemmaDB stops as it does after a failed write. Without this look, both programs would go on confirming commits, and many of them would be lost.
+So before each commit, LemmaDB looks whether `lock` and `log` are still the files that it has opened, and whether its last commit is still the end of the log. After the flush it looks whether the new commit is still there, before it confirms it. If something is wrong, the commit gets an error that says why, and LemmaDB stops as it does after a failed write. A program that starts looks too, and gives up if somebody has written to the log since it began to read. Without all this, both programs would go on confirming commits, and many of them would be lost.
 
-That makes a mistake loud. It doesn't make it safe. Another program can still write in the moment between the look and the commit, and on some shared drives a program sees for a while what a file had before. So stop LemmaDB before you move or delete its folder, and never open one folder from two sides at the same time.
+That makes a mistake loud. It doesn't make it safe. If a program is held up right after a look, another one can still commit in that moment, and on some shared drives a program sees for a while what a file had before. So stop LemmaDB before you move or delete its folder, and never open one folder from two sides at the same time.
 
 ## A damaged log
 
