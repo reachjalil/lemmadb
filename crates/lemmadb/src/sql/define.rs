@@ -343,6 +343,8 @@ impl Work<'_> {
 
     /// Adds a row to the catalog. Two transactions that take the same name wait for each other here.
     fn add_entry(&mut self, row: Row) -> Result<(), Error> {
+        // All that has a name comes by here, so nothing can be the first in a database that has none itself.
+        self.settle(false)?;
         loop {
             match self.turn.db().insert(self.transaction.xid, SCHEMA, copy_row(&row)) {
                 Outcome::Row(_) => return self.wrote_definition(size_in_log(&row)),
@@ -625,7 +627,6 @@ impl Work<'_> {
 
     /// Makes a table with these rows.
     fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
-        self.settle(false)?;
         self.make(&mut table)?;
         for row in rows {
             self.limits.check()?;

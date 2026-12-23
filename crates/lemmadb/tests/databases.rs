@@ -275,12 +275,27 @@ fn every_use_counts() {
     }
 }
 
+/// Whatever has a name of its own can be the first thing in a new folder.
+#[test]
+fn whatever_is_made_first_gives_a_database_its_name() {
+    for sql in ["CREATE TABLE a (id int)", "CREATE TABLE a AS SELECT 1 AS id", "CREATE SEQUENCE a"] {
+        let folder = place("first thing");
+        let server = Server::start(&folder);
+        let (mut shop, mut test) = (server.connect("shop"), server.connect("test"));
+        assert!(!shop.ask(sql).contains("ERROR"), "{sql}");
+        assert_eq!(name(&folder).as_deref(), Some("shop\n"), "{sql}");
+        assert_eq!(test.ask("SELECT * FROM a"), GONE, "{sql}");
+        assert_eq!(server.refusal("test"), no("test"), "{sql}");
+    }
+}
+
 /// Test runs begin with taking all tables away, under a name of their own. If one is the first to come to a database
 /// that is older than names, that must not be its first use.
 #[test]
 fn an_older_database_is_not_taken_apart_under_its_first_name() {
     let folder = place("older");
-    shell(&folder, &format!("{TABLE}; CREATE INDEX item_name ON item (name); INSERT INTO item VALUES (1, 'lamp')"));
+    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket";
+    shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {others}"));
     let server = Server::start(&folder);
     let mut test = server.connect("shop_test");
     for sql in [
@@ -292,6 +307,8 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "BEGIN; DROP INDEX item_name",
         "ALTER INDEX item_name RENAME TO other",
         "CREATE INDEX ON item (id)",
+        "ALTER SEQUENCE ticket RESTART",
+        "DROP SEQUENCE ticket",
     ] {
         let said = test.ask(sql);
         assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");

@@ -64,7 +64,7 @@ The Tab key doesn't complete the names of tables and columns either. `psql` asks
 
 Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.
 
-The folder holds one database, and at first it has no name. The first client that uses a table gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
+The folder holds one database, and at first it has no name. The first client that uses a table or a sequence gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 shpo

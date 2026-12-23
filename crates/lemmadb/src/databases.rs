@@ -366,8 +366,8 @@ impl Seat {
         }
     }
 
-    /// Called before the session uses a table, and gives what to tell its client. `closes` is for a statement that drops
-    /// the table or changes it as a whole. That can't be the first use of an older database.
+    /// Called before the session uses a table or a sequence, and gives what to tell its client. `closes` is for a
+    /// statement that drops one or changes it as a whole. That can't be the first use of an older database.
     pub fn settle(&self, closes: bool) -> Result<Option<Error>, Error> {
         if self.is_settled.load(Ordering::Relaxed) {
             return Ok(None);
