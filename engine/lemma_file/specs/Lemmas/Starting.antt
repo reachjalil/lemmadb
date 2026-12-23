@@ -49,7 +49,7 @@ saves_worked (byte ∷ more) {before} runs none_ =
 
 -- ---- A start that finds a log
 
-start_is : (seen : List ℕ) (whole good : ℕ) → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen))
+pub start_is : (seen : List ℕ) (whole good : ℕ) → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen))
     → starts (some seen) good
       ≡ opens true (saves (drop good (log_in seen)) (written_again MOST whole (take good (log_in seen)) (drop good (log_in seen))))
 start_is seen whole good is enough =

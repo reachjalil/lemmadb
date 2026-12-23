@@ -8,3 +8,6 @@ pub mod Ends
 pub mod Starting
 pub mod Beginning
 pub mod Histories
+pub mod Kills
+pub mod Commits
+pub mod Open

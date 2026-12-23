@@ -151,13 +151,15 @@ same_byte whole other front back x y small small' is is' = go (dec_lt (length fr
           λ z. ap (λ l. front ++ z ∷ l) (sym (take-append-drop (15 - length front) back))
             ∙ sym (append_assoc front (z ∷ mid) end) in
         let sizes : (z n : ℕ) → head n ≡ front ++ z ∷ back → 16 ≡ length (front ++ z ∷ mid) =
-          λ z n is. omega only (early, ap (λ l. length l) is, length-append front (z ∷ back), length-append front (z ∷ mid), length-take (15 - length front) back) in
+          λ z n is. omega only (early, ap (λ l. length l) is, length-append front (z ∷ back),
+            length-append front (z ∷ mid), length-take (15 - length front) back) in
         let one = split (said whole) (front ++ x ∷ mid) (big_endian 4 (head_crc whole)) end (sizes x whole is)
               (append_assoc FORM (big_endian 8 whole) (big_endian 4 (head_crc whole)) ∙ is ∙ cut x) in
         let two = split (said other) (front ++ y ∷ mid) (big_endian 4 (head_crc other)) end (sizes y other is')
               (append_assoc FORM (big_endian 8 other) (big_endian 4 (head_crc other)) ∙ is' ∙ cut y) in
         let crc : head_crc whole ≡ head_crc other =
-          sym (four_bytes (head_crc whole) (crc_low whole)) ∙ ap of_big_endian (one.1 ∙ sym two.1) ∙ four_bytes (head_crc other) (crc_low other) in
+          sym (four_bytes (head_crc whole) (crc_low whole)) ∙ ap of_big_endian (one.1 ∙ sym two.1)
+            ∙ four_bytes (head_crc other) (crc_low other) in
         changed_byte x y front mid x_small y_small
           (ap crc32c (sym one.0) ∙ sym (crc_is whole) ∙ crc ∙ crc_is other ∙ ap crc32c two.0)
     go (no late) =

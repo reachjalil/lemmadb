@@ -1,0 +1,78 @@
+-- Which commits a start finds after a kill. The engine's own theorem about a log that was cut at any byte says that,
+-- `Lemmas.Recovering.torn` of lemma_wal, and it needs no checksum.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use File, Folder, NoneLost, Shown
+from Rattle.lemma_file.specs.Form use MARK, kind, log_in
+from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, killed_commit, killed_start
+from Rattle.lemma_file.specs.Steps use Outcome, Runs, appends, starts
+from Rattle.lemma_file.types use Headed
+from Rattle.lemma_wal.specs use Ends, Fits, frames, inside, recover, recover_from
+from Rattle.lemma_wal.specs.Lemmas.Recovering use
+    bad_tail, fits-append, frames-append, inside_is, round_trip, torn, with_tail
+from native.List use drop, drop_left, length, take, take-append, take_left, take_of_length-le
+from std.List use List, append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+-- Some commits, and the first bytes of others behind them
+first_part_of : (ps qs : List (List ℕ)) (m : ℕ) → Fits ps → Fits qs
+    → (n : ℕ) × ((recover (frames 1 ps ++ take m (frames (suc (length ps)) qs))).0 ≡ ps ++ take n qs)
+first_part_of ps qs m fits_ps fits_qs =
+    let A = frames 1 ps in
+    let B = frames (suc (length ps)) qs in
+    let count = length A + m in
+    let all : frames 1 (ps ++ qs) ≡ A ++ B =
+          frames-append 1 ps qs ∙ ap (λ n. A ++ frames n qs) (let one : 1 + length ps ≡ suc (length ps) = omega in one) in
+    let cut : A ++ take m B ≡ take count (frames 1 (ps ++ qs)) =
+          sym (ap (take count) all ∙ take-append count A B
+            ∙ ap₂ (λ s n. s ++ take n B) (take_of_length-le A {i = count} omega) (let left : count - length A ≡ m = omega in left)) in
+    let got = inside count (ps ++ qs) in
+    let later = (recover_from (suc (length ps)) (take m B)).0 in
+    let (lost, splits, _, _) = inside_is 1 count (ps ++ qs) in
+    let is_got : (recover (A ++ take m B)).0 ≡ got =
+          ap (λ l. (recover l).0) cut ∙ ap (λ r. r.0) (torn count (ps ++ qs) (fits-append ps qs fits_ps fits_qs)) in
+    let is_later : (recover (A ++ take m B)).0 ≡ ps ++ later = ap (λ r. r.0) (with_tail ps (take m B) fits_ps) in
+    let same : ps ++ qs ≡ ps ++ (later ++ lost) =
+          splits ∙ ap (λ l. l ++ lost) (sym is_got ∙ is_later) ∙ append_assoc ps later lost in
+    let qs_is : qs ≡ later ++ lost = sym (drop_left ps qs) ∙ ap (drop (length ps)) same ∙ drop_left ps (later ++ lost) in
+    (length later, is_later ∙ ap (λ l. ps ++ l) (sym (ap (take (length later)) qs_is ∙ take_left later lost)))
+
+-- The mark is no beginning of a commit.
+mark_ends : (lsn : ℕ) (more : List ℕ) → Ends lsn (MARK ∷ more)
+mark_ends lsn more payload rest _ is = absurd (grind only is)
+
+-- Commits were being written when the program was killed. The next start finds those that were there, and of the new
+-- ones the first `n`, whole. It finds nothing else.
+pub killed_in_commit : {whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
+    (ps : List (List ℕ)) (q : List ℕ) (qs : List (List ℕ)) → Fits ps → Fits (q ∷ qs)
+    → Shows (Resting (whole, frames 1 ps)) before
+    → Runs (appends (length (frames 1 ps)) room (frames (suc (length ps)) (q ∷ qs))) before outcome after
+    → after.log ≡ some file → NoneLost file.changes → Shown file seen
+    → (n : ℕ) × ((recover (log_in seen)).0 ≡ ps ++ take n (q ∷ qs))
+killed_in_commit {whole} {seen} {after} {file} ps q qs fits_ps fits_qs shows runs is none_ shown =
+    elim (killed_commit {first = 0x4C} {log = frames 1 ps} {after = after} {file = file}
+        (λ zero_. absurd (omega only zero_)) shows runs is none_ shown) [
+      | inl (m, reads) ↦ let (n, found) = first_part_of ps (q ∷ qs) m fits_ps fits_qs in
+          (n, ap (λ l. (recover l).0) reads ∙ found)
+      | inr (more, reads) ↦ (0, ap (λ l. (recover l).0) reads
+          ∙ ap (λ r. r.0) (bad_tail ps (MARK ∷ more) fits_ps (mark_ends (suc (length ps)) more)) ∙ sym (append-nil ps))
+    ]
+
+-- A start was killed, wherever that was. The next one finds the same bytes, or exactly the commits that this one had
+-- kept.
+pub killed_in_start : {whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome}
+    {file file' : File} (ps : List (List ℕ)) → Fits ps → take good (log_in seen) ≡ frames 1 ps
+    → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen
+    → Runs (starts (some seen) good) before outcome after
+    → after.log ≡ some file' → NoneLost file'.changes → Shown file' seen'
+    → (seen' ≡ seen) ⊎ (recover (log_in seen') ≡ (ps, length (frames 1 ps)))
+killed_in_start {before} {after} {file} {file'} ps fits kept kind_is first is shown runs is' none_ shown' =
+    elim (killed_start {before = before} {after = after} {file = file} {file' = file'} kind_is first is shown runs is' none_ shown') [
+      | inl same ↦ inl same
+      | inr (rest, reads, inl nothing) ↦ inr (ap recover (reads ∙ ap₂ (λ a b. a ++ b) kept nothing
+          ∙ append-nil (frames 1 ps)) ∙ round_trip ps fits)
+      | inr (rest, reads, inr (more, marked)) ↦ inr (ap recover (reads ∙ ap₂ (λ a b. a ++ b) kept marked)
+          ∙ bad_tail ps (MARK ∷ more) fits (mark_ends (suc (length ps)) more))
+    ]

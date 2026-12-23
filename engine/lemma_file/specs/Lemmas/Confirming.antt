@@ -160,16 +160,16 @@ after_again whole from sure log file (more, longer_) early (first, tail, _, is) 
       ∙ ap (λ at. make (Write at [ MARK ]) (all ++ rest)) (sym (size_of whole log))
       ∙ written_behind all [ MARK ] rest)
 
--- And if it ends behind the mark
-ended : (whole : ℕ) (log rest : List ℕ)
-    → make (SetLen (HEAD + length log + 1)) (head whole ++ (log ++ MARK ∷ rest)) ≡ head whole ++ (log ++ [ MARK ])
+-- And if it ends behind the next byte, whatever that is
+pub ended : (whole byte : ℕ) (log rest : List ℕ)
+    → make (SetLen (HEAD + length log + 1)) (head whole ++ (log ++ byte ∷ rest)) ≡ head whole ++ (log ++ [ byte ])
 unfolding replicate
-ended whole log rest =
-    let all = head whole ++ (log ++ [ MARK ]) in
+ended whole byte log rest =
+    let all = head whole ++ (log ++ [ byte ]) in
     let size : length all ≡ HEAD + length log + 1 =
-          omega only (size_of whole (log ++ [ MARK ]), length-append log [ MARK ]) in
-    let is : head whole ++ (log ++ MARK ∷ rest) ≡ all ++ rest =
-          ap (λ l. head whole ++ l) (sym (append_assoc log [ MARK ] rest)) in
+          omega only (size_of whole (log ++ [ byte ]), length-append log [ byte ]) in
+    let is : head whole ++ (log ++ byte ∷ rest) ≡ all ++ rest =
+          ap (λ l. head whole ++ l) (sym (append_assoc log [ byte ] rest)) in
     let gap : HEAD + length log + 1 - length (all ++ rest) ≡ 0 = omega only (size, length-append all rest) in
     ap (make (SetLen (HEAD + length log + 1))) is
     ∙ ap₂ (λ l n. l ++ replicate {A = ℕ} n 0)
@@ -209,7 +209,7 @@ again_confirms {most} {whole} {sure} {log} {rest} {before} {after} runs begins f
         let stored = flushed_less all_stored (λ _. refl) file.base (each data_stored file.changes) four older in
         let (more, both) = twice four (after_data file four stored) in
         (MARK, [], one, is1 ∙ ap (make (SetLen (HEAD + length log + 1)))
-            (is2 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is3 ∙ both) ∙ ended whole log more)
+            (is2 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is3 ∙ both) ∙ ended whole MARK log more)
     go : (rest : List ℕ) → Runs (written_again most whole log rest) before (Said Done) after
         → Holds (whole, log) after × (after.older ≡ before.older)
     go [] runs =

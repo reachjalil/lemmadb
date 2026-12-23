@@ -231,9 +231,11 @@ replace_goes runs = goes (put_goes runs)
     goes : {log : List ℕ} {before after : Folder} {outcome : Outcome}
         → Putting log (Then SyncFolder (End Done) (End Failed)) (End Failed) before outcome after
         → (Same before after × (outcome ≢ Said Done)) ⊎ New_one log before after outcome
-    goes {log} {before} {after} {outcome} (Taken between is runs) = inr (flushes {log = log} {before = before} {between = between} {after = after} is runs)
+    goes {log} {before} {after} {outcome} (Taken between is runs) =
+        inr (flushes {log = log} {before = before} {between = between} {after = after} is runs)
     goes {log} {before} (Unsure between is Ends) = stays {log = log} {before = before} {after = between} is failed_not_done
-    goes {log} {before} {after} (Cut_off is killed) = stays {log = log} {before = before} {after = after} is (λ done_. killed_not_done (sym killed ∙ done_))
+    goes {log} {before} {after} (Cut_off is killed) =
+        stays {log = log} {before = before} {after = after} is (λ done_. killed_not_done (sym killed ∙ done_))
 
 new_found : {log : List ℕ} (file : File) → WillHave file (new_file log) → (found : Option (List ℕ))
     → Left OnDisk (some (acted SyncAll file)) found → found ≡ some (new_file log)

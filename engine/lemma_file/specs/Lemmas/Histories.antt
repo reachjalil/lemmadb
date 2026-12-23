@@ -23,30 +23,30 @@ from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev AllOf {ℓ} : {A : Type ℓ} → (A → Type 0) → List A → Type 0
+abbrev pub AllOf {ℓ} : {A : Type ℓ} → (A → Type 0) → List A → Type 0
 AllOf _ [] = Unit {0}
 AllOf P (x ∷ rest) = P x × AllOf P rest
 
 -- The head says no more than there is, and its eight bytes are enough for that.
-abbrev Good : Kept → Type 0
+abbrev pub Good : Kept → Type 0
 Good it = (it.0 ≤ length it.1) × (it.0 < 2 ^ 64)
 
-abbrev SafeIn : Kept → Option File → Type 0
+abbrev pub SafeIn : Kept → Option File → Type 0
 SafeIn it none = it.1 ≡ []
 SafeIn it (some file) = Safe it file
 
 -- No crash takes one of these logs from the file.
-abbrev Each : List Kept → Option File → Type 0
+abbrev pub Each : List Kept → Option File → Type 0
 Each may file = AnyOf (λ it. SafeIn it file) may
 
 -- What a program can rely on that has the log open
-abbrev Open : Folder → List Kept → Bool → Type 0
+abbrev pub Open : Folder → List Kept → Bool → Type 0
 Open _ _ false = Unit {0}
 Open _ [] true = ⊥
 Open folder (it ∷ []) true = Holds it folder × (folder.older ≡ [])
 Open _ (_ ∷ _ ∷ _) true = ⊥
 
-abbrev Sound : Folder → List Kept → Bool → Type 0
+abbrev pub Sound : Folder → List Kept → Bool → Type 0
 Sound folder may is_open =
     AllOf Good may × Each may folder.log × AllOf (Each may) folder.older × Open folder may is_open
 
@@ -68,7 +68,7 @@ both [] f _ any = any
 both (x ∷ all) f (p, _) (inl q) = inl (f x p q)
 both (x ∷ all) f (_, rest) (inr any) = inr (both all f rest any)
 
-one_of : {A : Type 0} {P : A → Type 0} (x : A) (all : List A) → AllOf P all → AnyOf (λ it. it ≡ x) all → P x
+pub one_of : {A : Type 0} {P : A → Type 0} (x : A) (all : List A) → AllOf P all → AnyOf (λ it. it ≡ x) all → P x
 one_of {P} x (y ∷ all) (here, _) (inl is) = subst P is here
 one_of x (y ∷ all) (_, there) (inr any) = one_of x all there any
 one_of x [] _ any = absurd any

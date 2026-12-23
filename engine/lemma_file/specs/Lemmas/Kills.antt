@@ -1,0 +1,595 @@
+-- 2. A kill makes nothing up. If no flush has failed, what a killed program leaves behind the log is a first part of
+-- what it was writing, or begins with the mark. No checksum is needed to tell which commits that is.
+--
+-- After a flush that failed, or a power cut, it is another matter. Then bytes of a commit can be there without those
+-- before them, and only the checksum of the commit shows it.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    Act, AllLost, Broken, Call, Change, Copy, Create, DataLost, Do, Fate, File, FirstPart, Folder, Half, Log, Lost,
+    New, NoneLost, Nothing, PartOfLog, PartOfNew, Remove, Rename, SetLen, Shown, Stored, SyncAll, SyncData,
+    SyncFolder, Unheard, Waits, Write, acted, all_stored, data_stored, each, given_up, made, make, now, on_file,
+    worked
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
+from Rattle.lemma_file.specs.History use Kept
+from Rattle.lemma_file.specs.Lemmas.Changes use write_is
+from Rattle.lemma_file.specs.Lemmas.Confirming use ended, written_behind
+from Rattle.lemma_file.specs.Lemmas.Ends use used_at_rest, used_back, used_behind, used_on, used_part
+from Rattle.lemma_file.specs.Lemmas.Heads use headed_is
+from Rattle.lemma_file.specs.Lemmas.Replacing use failed_not_done, killed_not_done
+from Rattle.lemma_file.specs.Lemmas.Starting use start_is
+from Rattle.lemma_file.specs.Steps use
+    Done, End, Ends, Failed, Fails, Outcome, Plan, Runs, Said, Stops, Then, Works, appends, opens, saves, starts,
+    written_again
+from Rattle.lemma_file.types use Headed
+from native.Decide use dec_lt
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-replicate, length, length-append, length-replicate, length-take,
+    replicate, replicate-append-replicate, take, take-append, take-append-drop, take-append_of_le, take-length,
+    take-replicate, take-take, take_of_length-le
+from std.Bool use true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the system shows
+
+shown_made : (base : List ℕ) (changes : List (Fate × Change)) (found : List ℕ) → NoneLost changes
+    → Shown (record { base = base; changes = changes }) found → found ≡ made base changes
+shown_made base [] found _ is = is
+shown_made base ((Waits, change) ∷ older) found none_ (before, rest, is) =
+    is ∙ ap (make change) (shown_made base older before none_ rest)
+shown_made base ((Stored, change) ∷ older) found none_ (before, rest, is) =
+    is ∙ ap (make change) (shown_made base older before none_ rest)
+shown_made base ((Lost, _) ∷ _) found none_ _ = absurd none_
+
+pub shows_now : (file : File) (found : List ℕ) → NoneLost file.changes → Shown file found → found ≡ now file
+shows_now file found = shown_made file.base file.changes found
+
+-- A flush changes nothing of that, and what is lost stays lost.
+same_made : (f : Change → Fate → Fate) (base : List ℕ) (changes : List (Fate × Change))
+    → made base (each f changes) ≡ made base changes
+same_made f base [] = refl
+same_made f base ((fate, change) ∷ older) = ap (make change) (same_made f base older)
+
+still_lost : (f : Change → Fate → Fate) → ((change : Change) → f change Lost ≡ Lost)
+    → (changes : List (Fate × Change)) → NoneLost (each f changes) → NoneLost changes
+still_lost f keeps [] _ = tt
+still_lost f keeps ((Waits, change) ∷ older) none_ = still_lost f keeps older (behind (f change Waits) none_)
+  where
+    behind : (fate : Fate) → NoneLost ((fate, change) ∷ each f older) → NoneLost (each f older)
+    behind Waits none_ = none_
+    behind Stored none_ = none_
+    behind Lost none_ = absurd none_
+still_lost f keeps ((Stored, change) ∷ older) none_ = still_lost f keeps older (behind (f change Stored) none_)
+  where
+    behind : (fate : Fate) → NoneLost ((fate, change) ∷ each f older) → NoneLost (each f older)
+    behind Waits none_ = none_
+    behind Stored none_ = none_
+    behind Lost none_ = absurd none_
+still_lost f keeps ((Lost, change) ∷ older) none_ =
+    absurd (subst (λ fate. NoneLost ((fate, change) ∷ each f older)) (keeps change) none_)
+
+-- ---- One call after another
+
+-- What the system shows of the file `log`, if nothing of it is lost
+abbrev pub Shows : (P : List ℕ → Type 0) → Folder → Type 0
+Shows P folder = (file : File) × (folder.log ≡ some file) × (NoneLost file.changes → P (now file))
+
+-- A call that works takes this from P to Q,
+abbrev Whole : (P Q : List ℕ → Type 0) → Call → Type 0
+Whole P Q (Log (Do change)) = (b : List ℕ) → P b → Q (make change b)
+Whole P Q (Log SyncData) = (b : List ℕ) → P b → Q b
+Whole P Q (Log SyncAll) = (b : List ℕ) → P b → Q b
+Whole P Q (Create _) = (b : List ℕ) → P b → Q b
+Whole P Q (New _) = (b : List ℕ) → P b → Q b
+Whole P Q Remove = (b : List ℕ) → P b → Q b
+Whole P Q Rename = ⊥
+Whole P Q SyncFolder = (b : List ℕ) → P b → Q b
+
+-- and one that fails, or in the middle of which the program is killed, takes it to Q whatever it has done.
+abbrev Part : (P Q : List ℕ → Type 0) → Call → Type 0
+Part P Q (Log (Do (Write at bytes))) = (b : List ℕ) → P b → Q b × ((n : ℕ) → Q (make (Write at (take n bytes)) b))
+Part P Q (Log (Do (SetLen size))) = (b : List ℕ) → P b → Q b × Q (make (SetLen size) b)
+Part P Q (Log SyncData) = (b : List ℕ) → P b → Q b
+Part P Q (Log SyncAll) = (b : List ℕ) → P b → Q b
+Part P Q (Create _) = (b : List ℕ) → P b → Q b
+Part P Q (New _) = (b : List ℕ) → P b → Q b
+Part P Q Remove = (b : List ℕ) → P b → Q b
+Part P Q Rename = ⊥
+Part P Q SyncFolder = (b : List ℕ) → P b → Q b
+
+shows_flushed : (f : Change → Fate → Fate) → ((change : Change) → f change Lost ≡ Lost)
+    → {P Q : List ℕ → Type 0} (file : File) → ((b : List ℕ) → P b → Q b) → (NoneLost file.changes → P (now file))
+    → NoneLost (each f file.changes) → Q (made file.base (each f file.changes))
+shows_flushed f keeps {P = P} {Q = Q} file to shows none_ =
+    subst Q (sym (same_made f file.base file.changes)) (to (now file) (shows (still_lost f keeps file.changes none_)))
+
+shows_worked : {P Q : List ℕ → Type 0} (call : Call) (folder : Folder) → Whole P Q call → Shows P folder
+    → Shows Q (worked call folder)
+shows_worked (Log (Do change)) folder to (file, is, shows) =
+    (acted (Do change) file, ap (on_file (acted (Do change))) is, λ none_. to (now file) (shows none_))
+shows_worked {P} {Q} (Log SyncData) folder to (file, is, shows) =
+    (acted SyncData file, ap (on_file (acted SyncData)) is,
+      shows_flushed data_stored (elim [ Write _ _ ↦ refl | SetLen _ ↦ refl ]) {P = P} {Q = Q} file to shows)
+shows_worked {P} {Q} (Log SyncAll) folder to (file, is, shows) =
+    (acted SyncAll file, ap (on_file (acted SyncAll)) is, shows_flushed all_stored (λ _. refl) {P = P} {Q = Q} file to shows)
+shows_worked (Create _) folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+shows_worked (New _) folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+shows_worked Remove folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+shows_worked Rename folder never _ = absurd never
+shows_worked SyncFolder folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+
+shows_half : {P Q : List ℕ → Type 0} {act : Act} {file after : File} {folder : Folder} → Part P Q (Log act)
+    → (NoneLost file.changes → P (now file)) → Half act file after
+    → Shows Q (record folder { log = some after })
+shows_half {file} to shows (FirstPart {at} {bytes} n) =
+    (acted (Do (Write at (take n bytes))) file, refl, λ none_. (to (now file) (shows none_)).1 n)
+shows_half {P} {Q} {file} to shows DataLost =
+    (record file { changes = each given_up file.changes }, refl,
+      shows_flushed given_up (λ _. refl) {P = P} {Q = Q} file to shows)
+shows_half {P} {Q} {file} to shows AllLost =
+    (record file { changes = each given_up file.changes }, refl,
+      shows_flushed given_up (λ _. refl) {P = P} {Q = Q} file to shows)
+
+some_inj : {a b : File} → some a ≡ some b → a ≡ b
+some_inj e = cc
+
+shows_broken : {P Q : List ℕ → Type 0} {call : Call} {before after : Folder} → Part P Q call → Shows P before
+    → Broken call before after → Shows Q after
+shows_broken {call} to (file, is, shows) Nothing = (file, is, λ none_. stays call to (now file) (shows none_))
+  where
+    stays : {P Q : List ℕ → Type 0} (call : Call) → Part P Q call → (b : List ℕ) → P b → Q b
+    stays (Log (Do (Write _ _))) to b is = (to b is).0
+    stays (Log (Do (SetLen _))) to b is = (to b is).0
+    stays (Log SyncData) to b is = to b is
+    stays (Log SyncAll) to b is = to b is
+    stays (Create _) to b is = to b is
+    stays (New _) to b is = to b is
+    stays Remove to b is = to b is
+    stays Rename never b is = absurd never
+    stays SyncFolder to b is = to b is
+shows_broken {P} {Q} {call} {before} to shows Unheard = shows_worked call before (whole call to) shows
+  where
+    whole : {P Q : List ℕ → Type 0} (call : Call) → Part P Q call → Whole P Q call
+    whole {Q} (Log (Do (Write at bytes))) to =
+        λ b is. subst (λ l. Q (make (Write at l) b)) (take-length bytes) ((to b is).1 (length bytes))
+    whole (Log (Do (SetLen _))) to = λ b is. (to b is).1
+    whole (Log SyncData) to = to
+    whole (Log SyncAll) to = to
+    whole (Create _) to = to
+    whole (New _) to = to
+    whole Remove to = to
+    whole Rename never = never
+    whole SyncFolder to = to
+shows_broken {P} {Q} {before} to (file, is, shows) (PartOfLog {act} {file = other} {after} there half) =
+    let same : file ≡ other = some_inj (sym is ∙ there) in
+    shows_half {P = P} {Q = Q} {folder = before} to (subst (λ f. NoneLost f.changes → P (now f)) same shows) half
+shows_broken to (file, is, shows) (PartOfNew _ _) = (file, is, λ none_. to (now file) (shows none_))
+
+shows_to : {P Q : List ℕ → Type 0} (folder : Folder) → ((b : List ℕ) → P b → Q b) → Shows P folder → Shows Q folder
+shows_to folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+
+-- If P is shown before a plan, then Q however it goes, and R if it says `Done`
+abbrev pub Goes : (P : List ℕ → Type 0) → Plan → (Q R : List ℕ → Type 0) → Type 0
+Goes P plan Q R = (before after : Folder) (outcome : Outcome) → Shows P before → Runs plan before outcome after
+    → Shows Q after × (outcome ≡ Said Done → Shows R after)
+
+pub fails : (P Q R : List ℕ → Type 0) → ((b : List ℕ) → P b → Q b) → Goes P (End Failed) Q R
+fails P Q R to before _ _ shows Ends =
+    (shows_to {P = P} {Q = Q} before to shows, λ done_. absurd (failed_not_done done_))
+
+pub is_done_ : (P Q R : List ℕ → Type 0) → ((b : List ℕ) → P b → Q b) → ((b : List ℕ) → P b → R b)
+    → Goes P (End Done) Q R
+is_done_ P Q R to all before _ _ shows Ends =
+    (shows_to {P = P} {Q = Q} before to shows, λ _. shows_to {P = P} {Q = R} before all shows)
+
+pub calls : (P P' Q R : List ℕ → Type 0) (call : Call) (next other : Plan) → Whole P P' call → Part P Q call
+    → Goes P' next Q R → Goes Q other Q R → Goes P (Then call next other) Q R
+calls P P' Q R call next other whole part then_ else_ before after outcome shows (Works runs) =
+    then_ (worked call before) after outcome (shows_worked {P = P} {Q = P'} call before whole shows) runs
+calls P P' Q R call next other whole part then_ else_ before after outcome shows (Fails {between} broken runs) =
+    else_ between after outcome (shows_broken {P = P} {Q = Q} {before = before} {after = between} part shows broken) runs
+calls P P' Q R call next other whole part then_ else_ before after _ shows (Stops broken) =
+    (shows_broken {P = P} {Q = Q} {before = before} {after = after} part shows broken,
+      λ done_. absurd (killed_not_done done_))
+
+-- ---- In the middle of a commit
+
+-- What can stand behind the log then: a first part of the new bytes, all of them with the mark behind, or the mark in
+-- place of their first byte. Behind the first two are zeros at most.
+pub data Behind (bytes : List ℕ) (tail : List ℕ) : Type 0 where
+  APart : (m k : ℕ) → tail ≡ take (suc m) bytes ++ replicate k 0 → Behind bytes tail
+  All : (k : ℕ) → tail ≡ bytes ++ MARK ∷ replicate k 0 → Behind bytes tail
+  Marked : (more : List ℕ) → tail ≡ MARK ∷ more → Behind bytes tail
+
+-- The first `n` bytes of a commit, over the mark and the room
+torn_commit : (bytes : List ℕ) (z k n : ℕ) → let all = bytes ++ MARK ∷ replicate z 0 in
+    Behind bytes (take n all ++ drop (length (take n all)) (MARK ∷ replicate k 0))
+torn_commit bytes z k zero = Marked (replicate k 0) refl
+torn_commit bytes z k (suc m) = go (dec_lt m (length bytes))
+  where
+    all : List ℕ
+    all = bytes ++ MARK ∷ replicate z 0
+    old : List ℕ
+    old = MARK ∷ replicate k 0
+    go : Dec (m < length bytes) → Behind bytes (take (suc m) all ++ drop (length (take (suc m) all)) old)
+    go (yes early) =
+        let size : length (take (suc m) all) ≡ suc m =
+              omega only (length-take (suc m) all, length-append bytes (MARK ∷ replicate z 0), early) in
+        APart m (k - m) (ap₂ (λ a b. a ++ b)
+          (take-append_of_le (suc m) bytes (MARK ∷ replicate z 0) (omega only early))
+          (ap (λ n. drop n old) size ∙ drop-replicate m k 0))
+    go (no late) =
+        let r = m - length bytes in
+        let s = length bytes + min r z in
+        let start : take (suc m) all ≡ bytes ++ MARK ∷ replicate (min r z) 0 =
+              take-append (suc m) bytes (MARK ∷ replicate z 0)
+              ∙ ap₂ (λ a b. a ++ b) (take_of_length-le bytes {i = suc m} (omega only late))
+                (ap (λ n. take n (MARK ∷ replicate z 0)) (let one : suc m - length bytes ≡ suc r = omega only late in one)
+                  ∙ ap (λ l. MARK ∷ l) (take-replicate r z 0)) in
+        let size : length (take (suc m) all) ≡ suc s =
+              ap (λ l. length l) start ∙ length-append bytes (MARK ∷ replicate (min r z) 0)
+              ∙ ap (λ n. length bytes + suc n) (length-replicate (min r z) 0) ∙ omega in
+        All (min r z + (k - s)) (ap₂ (λ a b. a ++ b) start (ap (λ n. drop n old) size ∙ drop-replicate s k 0)
+          ∙ append_assoc bytes (MARK ∷ replicate (min r z) 0) (replicate (k - s) 0)
+          ∙ ap (λ l. bytes ++ MARK ∷ l) (replicate-append-replicate (min r z) (k - s) 0))
+
+-- ---- What each call of a commit does to the bytes behind the log
+
+to_end : (whole : ℕ) (log rest bytes : List ℕ)
+    → make (Write (HEAD + length log) bytes) (head whole ++ (log ++ rest))
+      ≡ head whole ++ (log ++ (bytes ++ drop (length bytes) rest))
+to_end whole log rest bytes =
+    ap (λ at. make (Write at bytes) ((head whole ++ log) ++ rest))
+      (let size : HEAD + length log ≡ length (head whole ++ log) = omega in size)
+    ∙ written_behind (head whole ++ log) bytes rest
+
+-- The mark over what stands there. A part of it is all of it or nothing.
+mark_over : (whole : ℕ) (log rest : List ℕ) (n : ℕ)
+    → (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ rest)) ≡ head whole ++ (log ++ rest))
+      ⊎ (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ rest))
+        ≡ head whole ++ (log ++ MARK ∷ drop 1 rest))
+mark_over whole log rest zero = inl (to_end whole log rest [])
+mark_over whole log rest (suc zero) = inr (to_end whole log rest [ MARK ])
+mark_over whole log rest (suc (suc n)) = inr (to_end whole log rest [ MARK ])
+
+-- What the system shows of the file while a commit is being written
+abbrev Writing : (it : Kept) (bytes : List ℕ) → List ℕ → Type 0
+Writing (whole, log) bytes b = (tail : List ℕ) × (b ≡ head whole ++ (log ++ tail)) × Behind bytes tail
+
+-- And when nobody writes to it: the log, the mark, and zeros as room
+abbrev pub Resting : Kept → List ℕ → Type 0
+Resting (whole, log) b = (n : ℕ) × (b ≡ head whole ++ (log ++ MARK ∷ replicate n 0))
+
+-- The commit's write, all of it and any first part
+commit_all : (whole : ℕ) (log bytes b : List ℕ) (z : ℕ) → Resting (whole, log) b
+    → Resting (whole, log ++ bytes) (make (Write (HEAD + length log) (bytes ++ MARK ∷ replicate z 0)) b)
+commit_all whole log bytes b z (k, is) =
+    let new = bytes ++ MARK ∷ replicate z 0 in
+    let s = length bytes + z in
+    let size : length new ≡ suc s = length-append bytes (MARK ∷ replicate z 0)
+          ∙ ap (λ n. length bytes + suc n) (length-replicate z 0) ∙ omega in
+    let tail : new ++ drop (length new) (MARK ∷ replicate k 0) ≡ bytes ++ MARK ∷ replicate (z + (k - s)) 0 =
+          ap (λ l. new ++ l) (ap (λ n. drop n (MARK ∷ replicate k 0)) size ∙ drop-replicate s k 0)
+          ∙ append_assoc bytes (MARK ∷ replicate z 0) (replicate (k - s) 0)
+          ∙ ap (λ l. bytes ++ MARK ∷ l) (replicate-append-replicate z (k - s) 0) in
+    (z + (k - s), ap (make (Write (HEAD + length log) new)) is ∙ to_end whole log (MARK ∷ replicate k 0) new
+      ∙ ap (λ l. head whole ++ l) (ap (λ l. log ++ l) tail
+        ∙ sym (append_assoc log bytes (MARK ∷ replicate (z + (k - s)) 0))))
+
+commit_part : (whole : ℕ) (log bytes b : List ℕ) (z n : ℕ) → Resting (whole, log) b
+    → Writing (whole, log) bytes (make (Write (HEAD + length log) (take n (bytes ++ MARK ∷ replicate z 0))) b)
+commit_part whole log bytes b z n (k, is) =
+    let new = take n (bytes ++ MARK ∷ replicate z 0) in
+    (new ++ drop (length new) (MARK ∷ replicate k 0),
+      ap (make (Write (HEAD + length log) new)) is ∙ to_end whole log (MARK ∷ replicate k 0) new,
+      torn_commit bytes z k n)
+
+-- And what cleans up after one that failed
+marks : (whole first : ℕ) (log bytes b : List ℕ) → Writing (whole, log) (first ∷ bytes) b
+    → Writing (whole, log) (first ∷ bytes) b
+      × ((n : ℕ) → Writing (whole, log) (first ∷ bytes) (make (Write (HEAD + length log) (take n [ MARK ])) b))
+marks whole first log bytes b (tail, is, behind) = ((tail, is, behind), λ n. go n (mark_over whole log tail n))
+  where
+    go : (n : ℕ) → (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ tail)) ≡ head whole ++ (log ++ tail))
+        ⊎ (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ tail))
+          ≡ head whole ++ (log ++ MARK ∷ drop 1 tail))
+        → Writing (whole, log) (first ∷ bytes) (make (Write (HEAD + length log) (take n [ MARK ])) b)
+    go n (inl same) = (tail, ap (make (Write (HEAD + length log) (take n [ MARK ]))) is ∙ same, behind)
+    go n (inr marked) = (MARK ∷ drop 1 tail, ap (make (Write (HEAD + length log) (take n [ MARK ]))) is ∙ marked,
+      Marked (drop 1 tail) refl)
+
+shortens : (whole first : ℕ) (log bytes b : List ℕ) → Writing (whole, log) (first ∷ bytes) b
+    → Writing (whole, log) (first ∷ bytes) (make (SetLen (HEAD + length log + 1)) b)
+unfolding replicate
+shortens whole first log bytes b (tail, is, behind) = go behind
+  where
+    size : ℕ
+    size = HEAD + length log + 1
+    one : (byte : ℕ) (rest : List ℕ) → tail ≡ byte ∷ rest → make (SetLen size) b ≡ head whole ++ (log ++ [ byte ])
+    one byte rest tail_is = ap (make (SetLen size)) (is ∙ ap (λ l. head whole ++ (log ++ l)) tail_is) ∙ ended whole byte log rest
+    go : Behind (first ∷ bytes) tail → Writing (whole, log) (first ∷ bytes) (make (SetLen size) b)
+    go (APart m k tail_is) = ([ first ], one first (take m bytes ++ replicate k 0) tail_is, APart 0 0 refl)
+    go (All k tail_is) = ([ first ], one first (bytes ++ MARK ∷ replicate k 0) tail_is, APart 0 0 refl)
+    go (Marked more tail_is) = ([ MARK ], one MARK more tail_is, Marked [] refl)
+
+-- However a commit goes, if nothing is lost
+pub commit_goes : (whole room first : ℕ) (log bytes : List ℕ) → Goes (Resting (whole, log))
+    (appends (length log) room (first ∷ bytes)) (Writing (whole, log) (first ∷ bytes)) (Resting (whole, log ++ first ∷ bytes))
+commit_goes whole room first log bytes =
+    calls Before New Mid New commit (Then (Log SyncData) (End Done) undone) undone
+      (λ b. commit_all whole log all b zeros) (λ b is. (rests b is, λ n. commit_part whole log all b zeros n is))
+      (calls New New Mid New (Log SyncData) (End Done) undone (λ b is. is) new_mid
+        (is_done_ New Mid New new_mid (λ b is. is)) undone_goes)
+      undone_goes
+  where
+    all : List ℕ
+    all = first ∷ bytes
+    zeros : ℕ
+    zeros = zeros_for (HEAD + length log + length all + 1) room
+    commit : Call
+    commit = Log (Do (Write (HEAD + length log) (all ++ MARK ∷ replicate zeros 0)))
+    shorter : Plan
+    shorter = Then (Log (Do (SetLen (HEAD + length log + 1)))) (End Failed) (End Failed)
+    undone : Plan
+    undone = Then (Log (Do (Write (HEAD + length log) [ MARK ]))) shorter shorter
+    Before : List ℕ → Type 0
+    Before = Resting (whole, log)
+    New : List ℕ → Type 0
+    New = Resting (whole, log ++ all)
+    Mid : List ℕ → Type 0
+    Mid = Writing (whole, log) all
+    rests : (b : List ℕ) → Before b → Mid b
+    rests b (k, is) = (MARK ∷ replicate k 0, is, Marked (replicate k 0) refl)
+    new_mid : (b : List ℕ) → New b → Mid b
+    new_mid b (k, is) = (all ++ MARK ∷ replicate k 0,
+      is ∙ ap (λ l. head whole ++ l) (append_assoc log all (MARK ∷ replicate k 0)), All k refl)
+    fails_ : Goes Mid (End Failed) Mid New
+    fails_ = fails Mid Mid New (λ b is. is)
+    shorter_goes : Goes Mid shorter Mid New
+    shorter_goes = calls Mid Mid Mid New (Log (Do (SetLen (HEAD + length log + 1)))) (End Failed) (End Failed)
+      (shortens whole first log bytes) (λ b is. (is, shortens whole first log bytes b is)) fails_ fails_
+    undone_goes : Goes Mid undone Mid New
+    undone_goes = calls Mid Mid Mid New (Log (Do (Write (HEAD + length log) [ MARK ]))) shorter shorter
+      (λ b is. (marks whole first log bytes b is).1 1) (marks whole first log bytes) shorter_goes shorter_goes
+
+-- ---- What a start reads then
+
+shown_as : {P : List ℕ → Type 0} {folder : Folder} {file : File} (seen : List ℕ) → Shows P folder
+    → folder.log ≡ some file → NoneLost file.changes → Shown file seen → P seen
+shown_as {P} {file} seen (file', is', shows) is none_ shown =
+    let same : file' ≡ file = some_inj (sym is' ∙ is) in
+    subst P (sym (shows_now file seen none_ shown)) (subst (λ f. NoneLost f.changes → P (now f)) same shows none_)
+
+-- A program was killed while it wrote a commit, or after it had cleaned up behind one that failed. The next start reads
+-- the log as it was, and behind it a first part of the new bytes, or something that begins with the mark.
+pub killed_commit : {whole room first : ℕ} {log bytes seen : List ℕ} {before after : Folder} {outcome : Outcome}
+    {file : File} → first ≢ 0 → Shows (Resting (whole, log)) before
+    → Runs (appends (length log) room (first ∷ bytes)) before outcome after
+    → after.log ≡ some file → NoneLost file.changes → Shown file seen
+    → ((m : ℕ) × (log_in seen ≡ log ++ take m (first ∷ bytes)))
+      ⊎ ((more : List ℕ) × (log_in seen ≡ log ++ MARK ∷ more))
+killed_commit {whole} {room} {first} {log} {bytes} {seen} {before} {after} {outcome} {file} some_ shows runs is none_ shown =
+    let shows = (commit_goes whole room first log bytes before after outcome shows runs).0 in
+    go (shown_as {P = Writing (whole, log) (first ∷ bytes)} {folder = after} {file = file} seen shows is none_ shown)
+  where
+    go : Writing (whole, log) (first ∷ bytes) seen → ((m : ℕ) × (log_in seen ≡ log ++ take m (first ∷ bytes)))
+        ⊎ ((more : List ℕ) × (log_in seen ≡ log ++ MARK ∷ more))
+    go (tail, seen_is, APart m k tail_is) =
+        let (n, now_) = used_part (take (suc m) (first ∷ bytes)) k in
+        inl (min n (suc m), ap log_in seen_is ∙ ap (λ l. used (log ++ l)) tail_is
+          ∙ used_on log (take m bytes ++ replicate k 0) first some_
+          ∙ ap (λ l. log ++ l) (now_ ∙ take-take n (suc m) (first ∷ bytes)))
+    go (tail, seen_is, All k tail_is) = inl (length (first ∷ bytes), ap log_in seen_is
+      ∙ ap (λ l. used (log ++ l)) tail_is ∙ ap used (sym (append_assoc log (first ∷ bytes) (MARK ∷ replicate k 0)))
+      ∙ used_at_rest (log ++ first ∷ bytes) k ∙ ap (λ l. log ++ l) (sym (take-length (first ∷ bytes))))
+    go (tail, seen_is, Marked more tail_is) =
+        let (rest, same, which) = used_behind log more MARK (λ (one : 1 ≡ 0). absurd (omega only one)) in
+        let reads = ap log_in seen_is ∙ ap (λ l. used (log ++ l)) tail_is ∙ same in
+        elim which [
+          | inl none_ ↦ inl (0, reads ∙ ap (λ l. log ++ l) none_)
+          | inr (others, rest_is) ↦ inr (others, reads ∙ ap (λ l. log ++ l) rest_is)
+        ]
+
+-- ---- In the middle of a start
+
+split_off : (bytes : List ℕ) (n : ℕ) → take n bytes ++ drop (length (take n bytes)) bytes ≡ bytes
+split_off bytes zero = refl
+split_off [] (suc n) = refl
+split_off (byte ∷ bytes) (suc n) = ap (λ l. byte ∷ l) (split_off bytes n)
+
+-- Bytes that are written over themselves, however many of them
+written_same : (at n : ℕ) (file : List ℕ) → at ≤ length file → make (Write at (take n (drop at file))) file ≡ file
+written_same at n file inside =
+    let part = take n (drop at file) in
+    write_is at part file inside
+    ∙ ap (λ l. take at file ++ (part ++ l)) (sym (drop-drop (length part) at file))
+    ∙ ap (λ l. take at file ++ l) (split_off (drop at file) n)
+    ∙ take-append-drop at file
+
+-- So writing the end of the log again changes nothing, wherever it stops.
+again_same : (whole from n : ℕ) (log tail : List ℕ) → from ≤ length log
+    → make (Write (HEAD + from) (take n (drop from log))) (head whole ++ (log ++ tail)) ≡ head whole ++ (log ++ tail)
+again_same whole from n log tail inside =
+    let file = head whole ++ (log ++ tail) in
+    let end = drop from log in
+    let there : drop (HEAD + from) file ≡ end ++ tail =
+          sym (drop-drop from HEAD file) ∙ drop-append_of_le from log tail inside in
+    let same : take n end ≡ take (min n (length end)) (drop (HEAD + from) file) =
+          ap (take n) (sym (take-length end)) ∙ take-take n (length end) end
+          ∙ sym (ap (take (min n (length end))) there ∙ take-append_of_le (min n (length end)) end tail omega) in
+    ap (λ l. make (Write (HEAD + from) l) file) same
+    ∙ written_same (HEAD + from) (min n (length end)) file (omega only (inside, length-append log tail))
+
+-- What the system shows of the file during a start: what it was, or the same log with the mark behind it
+abbrev pub Starting : (whole : ℕ) (log tail : List ℕ) → List ℕ → Type 0
+Starting whole log tail b = (b ≡ head whole ++ (log ++ tail)) ⊎ ((more : List ℕ) × (b ≡ head whole ++ (log ++ MARK ∷ more)))
+
+pub again_goes : (most whole : ℕ) (log rest tail : List ℕ) → whole ≤ length log
+    → (rest ≡ [] → (n : ℕ) × (drop 1 tail ≡ replicate n 0))
+    → Goes (λ b. b ≡ head whole ++ (log ++ tail)) (written_again most whole log rest) (Starting whole log tail)
+      (Resting (whole, log))
+unfolding replicate
+again_goes most whole log rest tail first zeros = go rest zeros
+  where
+    from : ℕ
+    from = again_from most whole (length log)
+    again : Call
+    again = Log (Do (Write (HEAD + from) (drop from log)))
+    mark : Call
+    mark = Log (Do (Write (HEAD + length log) [ MARK ]))
+    shorter : Call
+    shorter = Log (Do (SetLen (HEAD + length log + 1)))
+    Old : List ℕ → Type 0
+    Old b = b ≡ head whole ++ (log ++ tail)
+    Mid : List ℕ → Type 0
+    Mid = Starting whole log tail
+    Mark : List ℕ → Type 0
+    Mark b = (more : List ℕ) × (b ≡ head whole ++ (log ++ MARK ∷ more))
+    New : List ℕ → Type 0
+    New = Resting (whole, log)
+    fails_ : Goes Mid (End Failed) Mid New
+    fails_ = fails Mid Mid New (λ b is. is)
+    again_part : (b : List ℕ) (n : ℕ) → Old b → Old (make (Write (HEAD + from) (take n (drop from log))) b)
+    again_part b n is = ap (make (Write (HEAD + from) (take n (drop from log)))) is
+        ∙ again_same whole from n log tail (omega only first)
+    again_all : (b : List ℕ) → Old b → Old (make (Write (HEAD + from) (drop from log)) b)
+    again_all b is = subst (λ l. Old (make (Write (HEAD + from) l) b)) (take-length (drop from log))
+        (again_part b (length (drop from log)) is)
+    marked : (b : List ℕ) → Old b
+        → make (Write (HEAD + length log) [ MARK ]) b ≡ head whole ++ (log ++ MARK ∷ drop 1 tail)
+    marked b is = ap (make (Write (HEAD + length log) [ MARK ])) is ∙ to_end whole log tail [ MARK ]
+    mark_part_ : (b : List ℕ) → Old b
+        → Mid b × ((n : ℕ) → Mid (make (Write (HEAD + length log) (take n [ MARK ])) b))
+    mark_part_ b is = (inl is, λ n. one n (mark_over whole log tail n))
+      where
+        one : (n : ℕ)
+            → (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ tail)) ≡ head whole ++ (log ++ tail))
+              ⊎ (make (Write (HEAD + length log) (take n [ MARK ])) (head whole ++ (log ++ tail))
+                ≡ head whole ++ (log ++ MARK ∷ drop 1 tail))
+            → Mid (make (Write (HEAD + length log) (take n [ MARK ])) b)
+        one n (inl same) = inl (ap (make (Write (HEAD + length log) (take n [ MARK ]))) is ∙ same)
+        one n (inr now_) = inr (drop 1 tail, ap (make (Write (HEAD + length log) (take n [ MARK ]))) is ∙ now_)
+    new_mid : (b : List ℕ) → New b → Mid b
+    new_mid b (n, is) = inr (replicate n 0, is)
+    flush_goes : Goes New (Then (Log SyncAll) (End Done) (End Failed)) Mid New
+    flush_goes = calls New New Mid New (Log SyncAll) (End Done) (End Failed) (λ b is. is) new_mid
+      (is_done_ New Mid New new_mid (λ b is. is)) fails_
+    shortened : (b : List ℕ) → Mark b → New (make (SetLen (HEAD + length log + 1)) b)
+    shortened b (more, is) = (0, ap (make (SetLen (HEAD + length log + 1))) is ∙ ended whole MARK log more)
+    go : (rest : List ℕ) → (rest ≡ [] → (n : ℕ) × (drop 1 tail ≡ replicate n 0))
+        → Goes Old (written_again most whole log rest) Mid New
+    go [] zeros = calls Old Old Mid New again (Then mark (Then (Log SyncAll) (End Done) (End Failed)) (End Failed)) (End Failed)
+      again_all (λ b is. (inl is, λ n. inl (again_part b n is)))
+      (calls Old New Mid New mark (Then (Log SyncAll) (End Done) (End Failed)) (End Failed)
+        (λ b is. let (n, room) = zeros refl in (n, marked b is ∙ ap (λ l. head whole ++ (log ++ MARK ∷ l)) room))
+        mark_part_ flush_goes fails_)
+      fails_
+    go (_ ∷ _) _ =
+      let flush = Then (Log SyncAll) (End Done) (End Failed) in
+      let ends = Then (Log SyncData) (Then shorter flush (End Failed)) (End Failed) in
+      calls Old Old Mid New again (Then mark ends (End Failed)) (End Failed)
+        again_all (λ b is. (inl is, λ n. inl (again_part b n is)))
+        (calls Old Mark Mid New mark ends (End Failed) (λ b is. (drop 1 tail, marked b is)) mark_part_
+          (calls Mark Mark Mid New (Log SyncData) (Then shorter flush (End Failed)) (End Failed)
+            (λ b is. is) (λ b is. inr is)
+            (calls Mark New Mid New shorter flush (End Failed) shortened
+              (λ b is. (inr is, new_mid (make (SetLen (HEAD + length log + 1)) b) (shortened b is))) flush_goes fails_)
+            fails_)
+          fails_)
+        fails_
+
+-- What stands around these writes doesn't touch the log.
+opened : (P Q R : List ℕ → Type 0) (rest : List ℕ) (next : Plan) → ((b : List ℕ) → P b → Q b)
+    → Goes P next Q R → Goes P (opens true (saves rest next)) Q R
+opened P Q R rest next to goes =
+    calls P P Q R Remove (Then SyncFolder (saves rest next) (End Failed)) (End Failed) (λ b is. is) to
+      (calls P P Q R SyncFolder (saves rest next) (End Failed) (λ b is. is) to (saved rest) fails_) fails_
+  where
+    fails_ : Goes Q (End Failed) Q R
+    fails_ = fails Q Q R (λ b is. is)
+    gone : Plan
+    gone = Then Remove (End Failed) (End Failed)
+    gone_goes : Goes Q gone Q R
+    gone_goes = calls Q Q Q R Remove (End Failed) (End Failed) (λ b is. is) (λ b is. is) fails_ fails_
+    saved : (rest : List ℕ) → Goes P (saves rest next) Q R
+    saved [] = goes
+    saved (byte ∷ more) =
+        let named = Then SyncFolder next (End Failed) in
+        let flushed_ = Then (New SyncAll) named gone in
+        let write = New (Do (Write 0 (byte ∷ more))) in
+        calls P P Q R (Create Copy) (Then write flushed_ gone) (End Failed) (λ b is. is) to
+          (calls P P Q R write flushed_ gone (λ b is. is) to
+            (calls P P Q R (New SyncAll) named gone (λ b is. is) to
+              (calls P P Q R SyncFolder next (End Failed) (λ b is. is) to goes fails_) gone_goes)
+            gone_goes)
+          fails_
+
+pub start_goes : (seen : List ℕ) (whole good : ℕ) → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen))
+    → (tail : List ℕ) × (seen ≡ head whole ++ (take good (log_in seen) ++ tail))
+      × Goes (λ b. b ≡ seen) (starts (some seen) good) (Starting whole (take good (log_in seen)) tail)
+        (Resting (whole, take good (log_in seen)))
+start_goes seen whole good is first =
+    let (bytes, _, seen_is) = headed_is seen whole is in
+    let (n, back) = used_back bytes in
+    let split_ : used bytes ≡ log ++ rest = ap log_in (sym seen_is) ∙ sym (take-append-drop good (log_in seen)) in
+    found seen_is n split_ back
+  where
+    log : List ℕ
+    log = take good (log_in seen)
+    rest : List ℕ
+    rest = drop good (log_in seen)
+    Result : Type 0
+    Result = (tail : List ℕ) × (seen ≡ head whole ++ (log ++ tail))
+      × Goes (λ b. b ≡ seen) (starts (some seen) good) (Starting whole log tail) (Resting (whole, log))
+    plan : Plan
+    plan = written_again MOST whole log rest
+    around : (tail : List ℕ) → seen ≡ head whole ++ (log ++ tail) → (rest ≡ [] → (n : ℕ) × (drop 1 tail ≡ replicate n 0))
+        → Result
+    around tail seen_is zeros = (tail, seen_is, λ before after outcome shows runs.
+        opened Old (Starting whole log tail) (Resting (whole, log)) rest plan (λ b is. inl is)
+          (again_goes MOST whole log rest tail first zeros) before after outcome
+          (shows_to {P = λ b. b ≡ seen} {Q = Old} before (λ b is. is ∙ seen_is) shows)
+          (subst (λ p. Runs p before outcome after) (start_is seen whole good is first) runs))
+      where
+        Old : List ℕ → Type 0
+        Old b = b ≡ head whole ++ (log ++ tail)
+    found : {bytes : List ℕ} → seen ≡ head whole ++ bytes → (n : ℕ) → used bytes ≡ log ++ rest
+        → (bytes ≡ used bytes ++ replicate n 0) ⊎ (bytes ≡ used bytes ++ MARK ∷ replicate n 0) → Result
+    found seen_is n split_ (inl back) = around (rest ++ replicate n 0)
+      (seen_is ∙ ap (λ l. head whole ++ l) (back ∙ ap (λ l. l ++ replicate n 0) split_ ∙ append_assoc log rest (replicate n 0)))
+      (λ none_. (n - 1, ap (λ l. drop 1 (l ++ replicate n 0)) none_ ∙ drop-replicate 1 n 0))
+    found seen_is n split_ (inr back) = around (rest ++ MARK ∷ replicate n 0)
+      (seen_is ∙ ap (λ l. head whole ++ l) (back ∙ ap (λ l. l ++ MARK ∷ replicate n 0) split_
+        ∙ append_assoc log rest (MARK ∷ replicate n 0)))
+      (λ none_. (n, ap (λ l. drop 1 (l ++ MARK ∷ replicate n 0)) none_))
+
+-- What was read is what is there.
+pub reads_all : {folder : Folder} {file : File} {seen : List ℕ} → folder.log ≡ some file → Shown file seen
+    → Shows (λ b. b ≡ seen) folder
+reads_all {file} {seen} is shown = (file, is, λ none_. sym (shows_now file seen none_ shown))
+
+-- A program was killed in the middle of a start, wherever that was. The next start reads the same bytes, or the same
+-- log and nothing behind it but what begins with the mark.
+pub killed_start : {whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome} {file file' : File}
+    → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen
+    → Runs (starts (some seen) good) before outcome after
+    → after.log ≡ some file' → NoneLost file'.changes → Shown file' seen'
+    → (seen' ≡ seen) ⊎ ((rest : List ℕ) × (log_in seen' ≡ take good (log_in seen) ++ rest)
+      × ((rest ≡ []) ⊎ ((more : List ℕ) × (rest ≡ MARK ∷ more))))
+killed_start {whole} {good} {seen} {seen'} {before} {after} {outcome} {file} {file'} kind_is first is shown runs is' none_ shown' =
+    let (tail, seen_is, goes) = start_goes seen whole good kind_is first in
+    let shows = goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} is shown) runs in
+    go tail seen_is (shown_as {P = Starting whole log tail} {folder = after} {file = file'} seen' shows.0 is' none_ shown')
+  where
+    log : List ℕ
+    log = take good (log_in seen)
+    go : (tail : List ℕ) → seen ≡ head whole ++ (log ++ tail) → Starting whole log tail seen'
+        → (seen' ≡ seen) ⊎ ((rest : List ℕ) × (log_in seen' ≡ log ++ rest)
+          × ((rest ≡ []) ⊎ ((more : List ℕ) × (rest ≡ MARK ∷ more))))
+    go tail seen_is (inl same) = inl (same ∙ sym seen_is)
+    go tail _ (inr (more, now_)) =
+        let (rest, reads, which) = used_behind log more MARK (λ (one : 1 ≡ 0). absurd (omega only one)) in
+        inr (rest, ap log_in now_ ∙ reads, which)

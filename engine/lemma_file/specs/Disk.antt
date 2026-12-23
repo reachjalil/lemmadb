@@ -99,6 +99,21 @@ is_there Lost = false
 abbrev pub Shown : File → (found : List ℕ) → Type 0
 Shown file found = After is_there file.base file.changes found
 
+-- No flush of this file has failed. Then the system shows what the changes make of it, one after another, and nothing
+-- else (`Lemmas.Kills.shows_now`).
+abbrev pub NoneLost : List (Fate × Change) → Type 0
+NoneLost [] = Unit {0}
+NoneLost ((Waits, _) ∷ older) = NoneLost older
+NoneLost ((Stored, _) ∷ older) = NoneLost older
+NoneLost ((Lost, _) ∷ _) = ⊥
+
+abbrev pub made : (base : List ℕ) → List (Fate × Change) → List ℕ
+made base [] = base
+made base ((_, change) ∷ older) = make change (made base older)
+
+abbrev pub now : File → List ℕ
+now file = made file.base file.changes
+
 -- The power has gone. The disk has what a flush has stored.
 abbrev pub is_stored : Fate → Bool
 is_stored Waits = false

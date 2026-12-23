@@ -1,9 +1,11 @@
 -- How a database keeps its log in a file, and what a crash leaves of it.
 --
--- `Form` has the bytes of the file, `Disk` what a system and its disk do with it, `Steps` what the program does call for
--- call, and `History` what can happen one after another. The theorems are in `Lemmas`:
+-- `Form` has the bytes of the file, `Disk` what a system and its disk do with it, `Steps` what the program does call
+-- for call, and `History` what can happen one after another. The theorems are in `Lemmas`:
 --
 -- - `Histories.found_again`: whatever has happened, a start finds what was confirmed
+-- - `Open.nothing_made_up` and `Commits.killed_in_start`: if the program is only killed, a start finds the first ones
+--   of the commits that were being written, whole, and nothing else
 -- - `Starting.too_few` and `not_ours`: what a start refuses, and that it changes nothing then
 -- - `Starting.start_confirms`: after a start, no crash takes anything of what it has read
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
