@@ -64,7 +64,7 @@ So we measured what an empty LemmaDB server needs, next to PostgreSQL on
 |---|---:|---:|
 | Memory with an empty database | 1.7 MB | 29.9 MB |
 | From nothing to a first saved row | 3 ms | 550 ms |
-| Killed with 100,000 rows, until it answers again | 0.17 s | 0.51 s |
+| Killed with 100,000 rows, until it answers again | 0.17 s | 0.52 s |
 
 PostgreSQL’s 550 ms include the making of its files, which happens once. LemmaDB reads its whole log when it starts, so with
 more rows it takes longer. SQLite has no server, so it isn’t in the table, and it does better: inside a program it has the
