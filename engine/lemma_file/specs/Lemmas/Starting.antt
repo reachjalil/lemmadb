@@ -155,7 +155,7 @@ start_confirms {own} {whole} {good} {sure} {seen} {before} {after} {file} digit 
     let (holds, older) = again_confirms runs inside (same ∙ there) stays in
     (holds, older ∙ none_)
 
--- ---- 3. A start that refuses
+-- ---- A start that refuses
 
 -- The file has a good head that says so, with the program's own number or a smaller one.
 abbrev pub Says : (own : ℕ) (seen : List ℕ) (whole : ℕ) → Type 0

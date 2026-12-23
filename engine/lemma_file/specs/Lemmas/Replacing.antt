@@ -127,7 +127,7 @@ created_goes {name} {parts} {next} {failed} {before} {after} {outcome} (Works ru
 created_goes (Fails {between} broken runs) = Badly between (aside_broken broken tt) runs
 created_goes (Stops broken) = Dead (aside_broken broken tt) refl
 
--- ---- 5. The new log takes the place of the old one
+-- ---- The new log takes the place of the old one
 
 -- The file `log` is the new one now, whole and flushed. A power cut can still bring back what was there before.
 abbrev pub Replaced : (own : ℕ) (log : List ℕ) (before after : Folder) → Type 0

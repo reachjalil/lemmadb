@@ -37,8 +37,8 @@ from std.Path use ◌≡◌
 
 -- A program that has the database open
 pub record Program : Type 0 where
-  -- The engine, in memory. Its log has all commits, also those that the disk may not have yet. The real engine gives its
-  -- log to each flush and keeps none of it. This one stands for it, with all that it has given away in front again.
+  -- The engine, in memory. Its log has all commits, also those that the disk may not have yet. The real engine gives
+  -- its log to each flush and keeps none of it. This one stands for it, with all that it has given away in front again.
   -- `Lemmas.StoreLetsGo` proves that both do the same.
   pub db : Db
   -- The first bytes of that log. A flush has confirmed them.

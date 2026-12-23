@@ -142,9 +142,9 @@ written_again most whole log rest =
     ends (_ ∷ _) = Then (Log SyncData)
       (Then (Log (Do (SetLen (HEAD + length log + 1)))) flush (End Failed)) (End Failed)
 
--- The engine has said that `log` is good, and `rest` stands behind that. `whole` is what the head says. The program goes
--- on with a file that has its own number. Of any other it puts the log into a new file first. So it adds nothing to a
--- file with a smaller number, and an older version never meets a commit that it can't read behind a number that it
+-- The engine has said that `log` is good, and `rest` stands behind that. `whole` is what the head says. The program
+-- goes on with a file that has its own number. Of any other it puts the log into a new file first. So it adds nothing
+-- to a file with a smaller number, and an older version never meets a commit that it can't read behind a number that it
 -- knows.
 abbrev pub cuts : (own : ℕ) (is_own : Bool) (whole : ℕ) (log rest : List ℕ) → Plan
 cuts own is_own whole log rest =

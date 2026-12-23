@@ -219,8 +219,8 @@ pub data Call : Type 0 where
   -- To the file `log`
   Log : Act → Call
   -- A file with nothing in it. It is a new one, and `log.new` and its name are gone before that, if an earlier program
-  -- has left them. Only `log.first` is there already, and what stands in it goes. Until a flush has stored that, a power
-  -- cut could bring the old bytes back, but no start reads them.
+  -- has left them. Only `log.first` is there already, and what stands in it goes. Until a flush has stored that, a
+  -- power cut could bring the old bytes back, but no start reads them.
   Create : Name → Call
   -- To this new file
   New : Act → Call

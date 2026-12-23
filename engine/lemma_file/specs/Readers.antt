@@ -2,13 +2,13 @@
 --
 -- The engine shows a commit before the disk has it. So the program keeps two transactions that never end, the readers.
 -- When a flush begins, one of them takes a snapshot. Once the flush is over, the disk has what it sees, and the two
--- change places. A statement that only reads, outside a transaction, uses the one that sees what the disk has, and waits
--- for nothing. All others use a transaction that sees more, and wait for the disk if they have to.
+-- change places. A statement that only reads, outside a transaction, uses the one that sees what the disk has, and
+-- waits for nothing. All others use a transaction that sees more, and wait for the disk if they have to.
 --
 -- `Store` has the steps of the program on its files, and knows nothing of readers. Here each step says what becomes of
 -- them too. A read is no step. It changes nothing, and as long as it has the engine nobody else calls it, so any number
--- of reads can go on at the same time. `Lemmas.ReadersSee` has the theorems: what a reader shows, that no crash takes it
--- back, and that it has all that anybody was told of before.
+-- of reads can go on at the same time. `Lemmas.ReadersSee` has the theorems: what a reader shows, that no crash takes
+-- it back, and that it has all that anybody was told of before.
 --
 -- Two things are taken for granted. The Rust has a lock around the engine and a mutex around the files, and the steps
 -- here are what somebody can see who has either of them. And the numbers of `serial` columns are in a table that no
@@ -74,8 +74,8 @@ serving program folder = record {
 
 -- ---- What can happen next
 
--- `Reads t` says that a statement which only reads can show table `t`. In the program that is every table but one, which
--- has the last number of each `serial` column.
+-- `Reads t` says that a statement which only reads can show table `t`. In the program that is every table but one,
+-- which has the last number of each `serial` column.
 abbrev pub Leaves_them : (Reads : ℕ → Type 0) → (db after : Db) → Call db after → Type 0
 Leaves_them Reads db after call = (t : ℕ) → Reads t → Leaves t db after call
 
@@ -99,8 +99,8 @@ pub data Serves (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) (now
       → Step Same (Open now.program now.folder) (Open (record now.program { sure = next }) after)
       → Serves Same Reads now (record now { program = record now.program { sure = next }; folder = after })
 
-  -- All of them are, and the readers change places. With that `durable` moves too, in one step for everybody else, since
-  -- both are behind one mutex.
+  -- All of them are, and the readers change places. With that `durable` moves too, in one step for everybody else,
+  -- since both are behind one mutex.
   FlushEnds : {was : Db} → now.coming ≡ some was → now.program.sure ≡ was.log
       → Serves Same Reads now (record now { reader = now.other; other = now.reader; seen = was; coming = none })
 
@@ -139,8 +139,8 @@ pub data Served (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) (fir
       → Served Same Reads first next
 
 -- A start has opened the database, and can have added the tables of the catalog (`Store.Extends`). If so, the readers
--- show more than the disk has. So nobody is served before a flush has brought the disk up to there, and that flush is in
--- `prepares`. `first` is the moment from which the program serves sessions.
+-- show more than the disk has. So nobody is served before a flush has brought the disk up to there, and that flush is
+-- in `prepares`. `first` is the moment from which the program serves sessions.
 pub record Opens (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) (program : Program) (folder : Folder)
     (first : Serving) : Type 0 where
   pub fits : Fits (suc (length program.db.status))

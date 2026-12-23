@@ -1,12 +1,12 @@
--- Which names a folder has. They tell a start whether it may make a new database. If somebody has taken the log away, or
--- a disk has lost it, an empty database in its place would hide that. So a folder with a `lock`, which says that a
+-- Which names a folder has. They tell a start whether it may make a new database. If somebody has taken the log away,
+-- or a disk has lost it, an empty database in its place would hide that. So a folder with a `lock`, which says that a
 -- program was here, and neither `log` nor `log.first` has lost its log, and a start refuses it (`Folder::open` in
 -- crates/lemmadb/src/log.rs).
 --
 -- Only these three names count here, and nothing of what is in the files. The plans are those of `Steps`, and of a disk
--- the same is taken for granted as in `Disk`. A power cut can leave each change to a name or not, whatever has become of
--- those before it. But giving a file the name of another one is a single change, and after a flush of the folder without
--- an error all of them are there. Nobody else takes a name away or puts one there.
+-- the same is taken for granted as in `Disk`. A power cut can leave each change to a name or not, whatever has become
+-- of those before it. But giving a file the name of another one is a single change, and after a flush of the folder
+-- without an error all of them are there. Nobody else takes a name away or puts one there.
 --
 -- `Lemmas.NamesTell` proves what the names are for. No crash makes a folder look as if its log was lost
 -- (`no_false_alarm`). And once a start has said `Done`, whatever happens after that, a log that somebody takes away is
@@ -138,8 +138,8 @@ ended Shut = Shut
 ended Open = Shut
 
 pub data Has_been : Listing → Stage → Type 0 where
-  -- A folder that doesn't look as if its log was lost, whatever is in it: nothing, a copy of a log that somebody has put
-  -- there, or what an older version has left
+  -- A folder that doesn't look as if its log was lost, whatever is in it: nothing, a copy of a log that somebody has
+  -- put there, or what an older version has left
   Found : (names : Names) → looks_lost names ≡ false → Has_been (settled names) Untried
 
   -- A start, by any version that does all this

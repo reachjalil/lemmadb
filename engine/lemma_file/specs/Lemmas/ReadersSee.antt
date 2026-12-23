@@ -1,6 +1,7 @@
--- A statement that only reads waits for nothing. It shows what the disk has (`reads_what_is_kept`), and that is all that
--- anybody was told of before (`told_is_shown`). What the other statements show and wait for is in `others_show`,
--- `told_is_kept` and `from_one_moment`. `ReadersNeeded` has a run that all this is about, and what goes wrong otherwise.
+-- A statement that only reads waits for nothing. It shows only what the disk has (`reads_what_is_kept`), and nothing is
+-- missing there that anybody was told of before (`told_is_shown`). What the other statements show and wait for is in
+-- `others_show`, `told_is_kept` and `from_one_moment`. `ReadersNeeded` has a run that all this is about, and what goes
+-- wrong otherwise.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use
@@ -550,10 +551,10 @@ mod _ {Reads : ℕ → Type 0} where
         let (fine, there) = opens_fine (always_fine can.begins can.before) can.opens in
         (served_fine can.since fine, served_there can.since there)
 
-    -- A statement that only reads uses the first reader and gives its answer at once. It shows every table that was there
-    -- in `seen` as it was committed then, all of them at the same moment. And whatever happens after that, nothing of
-    -- `seen` is missing at any later moment: not in the engine that is open, and not in what a start recovers if a crash
-    -- comes at that moment.
+    -- A statement that only reads uses the first reader and gives its answer at once. It shows every table that was
+    -- there in `seen` as it was committed then, all of them at the same moment. And whatever happens after that,
+    -- nothing of `seen` is missing at any later moment: not in the engine that is open, and not in what a start
+    -- recovers if a crash comes at that moment.
     pub reads_what_is_kept : {now : Serving} → Can_be Same Reads now
         → ((t : ℕ) → Reads t → t < length now.seen.tables
             → scan now.reader t now.program.db ≡ some (table_of now.seen t).1)
@@ -564,8 +565,8 @@ mod _ {Reads : ℕ → Type 0} where
           let (fine, rests) = keeps_on it.fine (now.seen, it.seen_reach, itself, there) after in
           kept_there later fine rests)
 
-    -- Somebody looks at the database at `then`, or commits, and `was` is what the answer rests on. It goes out at `told`
-    -- or after it, once `durable` has come that far. Then nothing of `was` is missing at any later moment.
+    -- Somebody looks at the database at `then`, or commits, and `was` is what the answer rests on. It goes out at
+    -- `told` or after it, once `durable` has come that far. Then nothing of `was` is missing at any later moment.
     pub told_is_kept : {was : Db} {then told : Serving} {later : Moment} → Can_be Same Reads then → Reach was
         → Begins was.log then.program.db.log → Served Same Reads then told
         → then.program.base + length was.log ≤ durable told → Later Same (Open told.program told.folder) later
@@ -577,8 +578,8 @@ mod _ {Reads : ℕ → Type 0} where
               (rests_on (seen_by_then since reach begins far fine there) (served_there since there)) after in
         kept_there later fine rests
 
-    -- And nothing of it is missing for anybody who only reads then: in the same run of the program, or after a crash. So
-    -- whoever has committed sees that with the next SELECT, and so does everybody who has heard of it.
+    -- And nothing of it is missing for anybody who only reads then: in the same run of the program, or after a crash.
+    -- So whoever has committed sees that with the next SELECT, and so does everybody who has heard of it.
     pub told_is_shown : {was : Db} {then told now : Serving} → Can_be Same Reads then → Reach was
         → Begins was.log then.program.db.log → Served Same Reads then told
         → then.program.base + length was.log ≤ durable told → Afterwards Same Reads told now → Carries Same was now.seen
@@ -703,8 +704,9 @@ mod _ {Reads : ℕ → Type 0} where
         })
 
     -- Somebody looks again and again with the snapshot that was taken at `first`, and is answered as `Told` says. Then
-    -- all the answers are true of one moment, `one`, and whatever happens after the last of them, nothing of that moment
-    -- is missing at any later one: not in the engine that is open, and not in what a start recovers after a crash.
+    -- all the answers are true of one moment, `one`, and whatever happens after the last of them, nothing of that
+    -- moment is missing at any later one: not in the engine that is open, and not in what a start recovers after a
+    -- crash.
     pub from_one_moment : {Says : Type 0} {Holds : Says → Db → Type 0} {was : Db} {first now : Serving} {said : List Says}
         → Can_be Same Reads first → Reach was → Begins was.log first.program.db.log
         → Told Same Reads Holds was first said now
@@ -724,9 +726,9 @@ mod _ {Reads : ℕ → Type 0} where
 
   -- What a statement finds in another transaction, one that looks again for each statement: what is committed in `was`,
   -- with its own changes on top. `was` is the engine of now, or an earlier one if nobody has changed a table since that
-  -- a statement can show. So the last numbers for `serial` columns can be left out. The answer waits until `durable` has
-  -- come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. Or it goes
-  -- out at once, if the readers give the same answer (`Readers.May_go`), and then `from_one_moment` holds.
+  -- a statement can show. So the last numbers for `serial` columns can be left out. The answer waits until `durable`
+  -- has come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. Or it
+  -- goes out at once, if the readers give the same answer (`Readers.May_go`), and then `from_one_moment` holds.
   --
   -- A REPEATABLE READ transaction finds the same in all of its statements (`Isolation.repeatable` in lemma_core). There
   -- `was` is the engine as it was when it took its snapshot.

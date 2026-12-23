@@ -39,7 +39,7 @@ written_over all file at inside same =
     (rest, write_is at (drop at all) file inside ∙ ap (λ s. s ++ (drop at all ++ rest)) same
       ∙ sym (append_assoc (take at all) (drop at all) rest) ∙ ap (λ s. s ++ rest) (take-append-drop at all))
 
--- ---- 1. A commit
+-- ---- A commit
 
 pub size_of : (form whole : ℕ) (log : List ℕ) → length (head form whole ++ log) ≡ HEAD + length log
 size_of form whole log = omega
@@ -100,7 +100,7 @@ append_confirms {form} {whole} {room} {log} {bytes} {before} {after} runs (file,
         longer form whole log bytes zeros file safe),
       ap (λ f. f.older) ends)
 
--- ---- 4. A start
+-- ---- A start
 
 -- What the start takes for good begins with what the disk is sure to have, and the byte behind that isn't zero.
 abbrev pub Goes_on : (sure log : List ℕ) → Type 0
@@ -126,8 +126,8 @@ mark_harmless form whole sure log short zero low =
     (λ here. absurd (omega only (here, size_of form whole sure, short)), λ _ (is : 1 ≡ 0). absurd (omega only is))
 mark_harmless form whole sure log short (suc i) low = absurd (omega only low)
 
--- Whatever the start takes for good, and wherever it begins to write that again: it writes the bytes that were confirmed
--- over themselves, or doesn't come near them.
+-- Whatever the start takes for good, and wherever it begins to write that again: it writes the bytes that were
+-- confirmed over themselves, or doesn't come near them.
 pub written_again_harmless : (form most whole : ℕ) (sure log rest : List ℕ) → Goes_on sure log
     → HarmlessPlan (head form whole ++ sure) (written_again most whole log rest)
 written_again_harmless form most whole sure log rest goes = go rest

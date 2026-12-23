@@ -89,8 +89,8 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → Reached before may false → before.log ≡ none → Runs (starts own none 0) before outcome after
       → Reached after (if_done outcome [ (own, 0, []) ] ((own, 0, []) ∷ may)) (is_done outcome)
 
-  -- A start that has found a file without a head or with a smaller number, wherever that comes from, and has put its log
-  -- into a new one. From `Done` on that is a log like any other, whatever was in the folder before.
+  -- A start that has found a file without a head or with a smaller number, wherever that comes from, and has put its
+  -- log into a new one. From `Done` on that is a log like any other, whatever was in the folder before.
   Renew : {own good : ℕ} {before after : Folder} {seen log : List ℕ} → IsForm own → Anew own seen log
       → length (take good log) < 2 ^ 64 → Runs (starts own (some seen) good) before (Said Done) after
       → Reached after [ as_new own (take good log) ] true
@@ -119,8 +119,8 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → Runs (starts own (some seen) good) before outcome after
       → Reached after (if_done outcome [ (own, whole, take good (log_in seen)) ] may) (is_done outcome)
 
-  -- The same with a file that has a smaller number than this program. What the engine takes goes into a new file, all of
-  -- it. So nothing has to be on the disk already.
+  -- The same with a file that has a smaller number than this program. What the engine takes goes into a new file, all
+  -- of it. So nothing has to be on the disk already.
   Raise : {own form : ℕ} {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
       {sure seen : List ℕ} → IsForm own → form < own
       → Reached before may false → before.log ≡ some file → Shown file seen

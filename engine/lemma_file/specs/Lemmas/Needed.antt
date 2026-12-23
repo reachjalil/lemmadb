@@ -380,10 +380,10 @@ pub can_have_one : Reached one_byte [ (TODAY, 0, [ 5 ]) ] true
 can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
 
 -- A log was confirmed, and the engine takes less of it for good. The start cuts the rest off and says `Done`, and only
--- the file `log.cut-1` has it then, which no start reads. That could happen to a commit which this version of the engine
--- doesn't know. So the program refuses if there is a whole one that the engine can't use (`newer` in store.rs). A newer
--- version that writes other commits also has a larger number, and puts the log into a new file before it adds to it. From
--- then on the older one refuses the file because of its number (`Histories.older_refuse`).
+-- the file `log.cut-1` has it then, which no start reads. That could happen to a commit which this version of the
+-- engine doesn't know. So the program refuses if there is a whole one that the engine can't use (`newer` in store.rs).
+-- A newer version that writes other commits also has a larger number, and puts the log into a new file before it adds
+-- to it. From then on the older one refuses the file because of its number (`Histories.older_refuse`).
 pub takes_less_loses : Loses one_byte (starts TODAY (some (head TODAY 0 ++ [ 5, MARK ])) 0) [ (TODAY, 0, [ 5 ]) ] [ (TODAY, 0, [ 5 ]) ]
 unfolding replicate Rattle.lemma_file.specs.Form.head_crc
 takes_less_loses = Lose (all_work (starts TODAY (some (head TODAY 0 ++ [ 5, MARK ])) 0) one_byte) (as_written refl)
@@ -499,8 +499,8 @@ with_a_hole = (file, AfterKill (head TODAY 0 ++ [ MARK ], before, part), none_,
 -- ---- A flush that isn't needed
 
 -- A start that cuts something off flushes the mark before it makes the file shorter. Without this flush it would keep
--- and confirm the same. The byte behind the log that was confirmed is never zero, whether the mark is on the disk yet or
--- not, so a shorter file can't take away more than what nobody has been told of.
+-- and confirm the same. The byte behind the log that was confirmed is never zero, whether the mark is on the disk yet
+-- or not, so a shorter file can't take away more than what nobody has been told of.
 abbrev pub ended_at_once : (most whole : ℕ) (log : List ℕ) → Plan
 ended_at_once most whole log =
     let from = again_from most whole (length log) in

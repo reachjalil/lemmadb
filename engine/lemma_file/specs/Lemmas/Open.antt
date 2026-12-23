@@ -1,5 +1,5 @@
--- If no flush of the file has failed, it has the log, the mark and zeros between two steps of a program that has it open,
--- and nothing else. So `Commits` says what a kill leaves for every history.
+-- If no flush of the file has failed, it has the log, the mark and zeros between two steps of a program that has it
+-- open, and nothing else. So `Commits` says what a kill leaves for every history.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
@@ -118,8 +118,8 @@ rests_after_start {own} {whole} {good} {sure} {seen} {before} {after} {file} {ou
           (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
     (goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1
 
--- What a program that has the log open can rely on, besides that no crash takes the log (`Kills.Shows` says nothing if a
--- flush has failed)
+-- What a program that has the log open can rely on, besides that no crash takes the log (`Kills.Shows` says nothing if
+-- a flush has failed)
 abbrev pub Rests : Folder → List Kept → Bool → Type 0
 Rests _ _ false = Unit {0}
 Rests _ [] true = Unit {0}

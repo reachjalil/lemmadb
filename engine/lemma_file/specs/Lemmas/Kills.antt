@@ -1,4 +1,4 @@
--- 2. A kill makes nothing up. If no flush has failed, what a killed program leaves behind the log is a first part of
+-- A kill makes nothing up. If no flush has failed, what a killed program leaves behind the log is a first part of
 -- what it was writing, or begins with the mark. No checksum is needed to tell which commits that is.
 --
 -- After a flush that failed, or a power cut, it is another matter. Then bytes of a commit can be there without those

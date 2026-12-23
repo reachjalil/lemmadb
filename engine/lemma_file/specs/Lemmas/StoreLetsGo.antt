@@ -102,8 +102,8 @@ pub data InMemory (Same : (old new : Db) → Type 0) (first : Moment)
       → InMemory Same first given there program before → Step Same (Open program before) (Open next after)
       → next.db ≡ program.db → InMemory Same first given there next after
 
--- Whatever it does, the program of `Store` does it too, on the same files. So what is proved about that one holds of this
--- one. And with all that was handed over in front, the engine in memory is the one of `Store`.
+-- Whatever it does, the program of `Store` does it too, on the same files. So what is proved about that one holds of
+-- this one. And with all that was handed over in front, the engine in memory is the one of `Store`.
 pub is_in_store : {Same : (old new : Db) → Type 0} {first : Moment} {given : List ℕ} {there : Db} {program : Program}
     {folder : Folder} → InMemory Same first given there program folder
     → Later Same first (Open program folder) × (on_file given there ≡ program.db)
@@ -142,8 +142,8 @@ writes_the_rest given sure there (more, is) (late, all) =
 -- ---- That this can be, and what its premise is for
 
 mod _ {Same : (old new : Db) → Type 0} where
-  -- The program makes a table, a flush takes the log and stores it, and then it makes another table. The engine has both.
-  -- But of the two commits, 29 bytes each, only the second one is in memory.
+  -- The program makes a table, a flush takes the log and stores it, and then it makes another table. The engine has
+  -- both. But of the two commits, 29 bytes each, only the second one is in memory.
   pub can_let_go : (given : List ℕ) × (there : Db) × (program : Program) × (folder : Folder)
       × InMemory Same nothing given there program folder × Begins given program.sure
       × (committed there ≡ (1, []) ∷ (2, []) ∷ []) × (length program.db.log ≡ 58) × (length there.log ≡ 29)

@@ -14,15 +14,15 @@
 --   `Commits.confirmed_commits` says that of commits
 -- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, and no flush of this file has
 --   failed, a start finds the first ones of the commits that were being written, whole, and nothing else
--- - `Starting.too_few`, `not_ours` and `refuses_only`: what a start refuses, that it leaves the log alone then, and that
---   it refuses nothing else
+-- - `Starting.too_few`, `not_ours` and `refuses_only`: what a start refuses, that it leaves the log alone then, and
+--   that it refuses nothing else
 -- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
 --   it says `Done`, no crash takes anything of what it has read, if the disk has what stands before the last 64 MiB
 -- - `NamesTell.no_false_alarm` and `loss_is_noticed`: no crash makes a folder look as if its log was lost, and once a
 --   database was open in it, a start refuses the folder if somebody has taken the log away
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
--- - `Older.renewed_whole` and `renewed_leaves`: a start puts the log of an older file into a new one as a whole, also if
---   it is killed. That is a file without a head, or one with a smaller number than the program has
+-- - `Older.renewed_whole` and `renewed_leaves`: a start puts the log of an older file into a new one as a whole, also
+--   if it is killed. That is a file without a head, or one with a smaller number than the program has
 -- - `StoreKeeps.older_refuse`: once a newer version has opened the database, an older one refuses the file, whatever a
 --   crash leaves of it
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged

@@ -324,7 +324,7 @@ sound (Raise digit less r there shown among safe enough short runs) =
 sound (Begin digit r _ runs) = begin_sound digit (sound r) runs
 sound (Replace r small runs) = replace_sound (sound r) small runs
 
--- ---- 1. What was confirmed is found
+-- ---- What was confirmed is found
 
 pub sound_gives : {folder : Folder} {may : List Kept} {is_open : Bool} → Sound folder may is_open
     → (found : Option (List ℕ)) → Finds folder found → AnyOf (λ it. Gives it found) may

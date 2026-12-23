@@ -736,8 +736,8 @@ mod _ {Same : (old new : Db) → Type 0} where
         its.enough runs
 
   -- If every log that is still possible has a larger number than a program, the start of that one refuses the file,
-  -- whatever a crash leaves of it, and does nothing else. That is so as soon as a newer version has opened the database.
-  -- So no older one works with what that has written.
+  -- whatever a crash leaves of it, and does nothing else. That is so as soon as a newer version has opened the
+  -- database. So no older one works with what that has written.
   pub older_refuse : {other : ℕ} {first : Moment} {may : List Kept} {folder : Folder} {seen : List ℕ} → First first
       → Later Same first (Shut may folder) → AllOf (λ it. other < it.0) may → Finds folder (some seen) → (good : ℕ)
       → starts other (some seen) good ≡ End Refused
@@ -745,8 +745,9 @@ mod _ {Same : (old new : Db) → Type 0} where
       refused_by_older {folder = folder} {other = other} {may = may} {seen = seen} {is_open = false}
         (always_fine begin so_far).2
 
-  -- And if its calls all work, it opens the database, and then the file has its number. If that was a smaller one before,
-  -- the length of the log has to fit into the new head. After a flush that failed, `Store.Starts` asks for more.
+  -- And if its calls all work, it opens the database, and then the file has its number. If that was a smaller one
+  -- before, the length of the log has to fit into the new head. After a flush that failed, `Store.Starts` asks for
+  -- more.
   pub can_start : {own : ℕ} {first : Moment} {may : List Kept} {before : Folder} {file : File} {seen : List ℕ}
       → IsForm own → First first → Later Same first (Shut may before) → AllOf (λ it. it.0 ≤ own) may
       → before.log ≡ some file → Shown file seen → NoneLost file.changes

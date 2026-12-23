@@ -1,7 +1,7 @@
--- A whole run that the theorems of `ReadersSee` are about, and what goes wrong if the program does anything else with its
--- readers than `Readers.Serves` says. In each of these histories every call has worked. Somebody reads a row, the program
--- ends without a crash, and the next start doesn't find the row. At the end it is two answers of one transaction that
--- don't belong together.
+-- A whole run that the theorems of `ReadersSee` are about, and what goes wrong if the program does anything else with
+-- its readers than `Readers.Serves` says. In each of these histories every call has worked. Somebody reads a row, the
+-- program ends without a crash, and the next start doesn't find the row. At the end it is two answers of one
+-- transaction that don't belong together.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use abort, begin, commit, create_table, delete, hold, insert, recover, scan
@@ -295,7 +295,8 @@ with_two =
     let now = flush_ends with_table.program.db (flush_writes (flush_begins with_table)) in
     works (two_rows now.program.db) now
 
--- While these are on their way to the disk, somebody takes the first one away again. Then a transaction takes a snapshot.
+-- While these are on their way to the disk, somebody takes the first one away again. Then a transaction takes a
+-- snapshot.
 abbrev taken : Serving
 taken = let now = flush_writes (flush_begins with_two) in works (first_gone now.program.db) now
 
@@ -348,8 +349,8 @@ two_seen = made two_file.base two_file.changes
 
 -- Another program looks only at the first reader, also while a flush is under way. A transaction looks twice with one
 -- snapshot. It finds no row 1, and the first reader has none either, so that answer goes out at once. Then the flush is
--- over. It finds a row 2, and the first reader has that now too. So this one goes out at once as well. The program ends,
--- and the next start finds both rows. The two answers were true together only after a commit that is lost now.
+-- over. It finds a row 2, and the first reader has that now too. So this one goes out at once as well. The program
+-- ends, and the next start finds both rows. The two answers were true together only after a commit that is lost now.
 pub compares_with_one_loses : Can_be Never First_table taken × Served Never First_table taken two_there
     × (Has_there 1 none taken.program.db × Has_there 1 none taken.seen)
     × (Has_there 2 (some row) taken.program.db × Has_there 2 (some row) two_there.seen)
