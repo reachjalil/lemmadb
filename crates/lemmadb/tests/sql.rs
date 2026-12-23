@@ -9,7 +9,7 @@ use lemmadb_core::lemma_core::{Db, Outcome};
 use std::ops::Deref;
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Fresh(Database);
 
@@ -1491,6 +1491,31 @@ fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
     run(&mut third, "INSERT INTO account VALUES (5, 1)");
 }
 
+/// As in PostgreSQL, a statement that waits twice may wait as long as `lock_timeout` says each time.
+#[test]
+fn each_wait_has_the_whole_lock_timeout() {
+    let db = fresh();
+    let (mut me, mut other, mut third) = (db.connect(), db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int, v int); INSERT INTO t VALUES (1, 0), (2, 0)");
+    // Long enough for a slow machine to end the first wait in time
+    run(&mut other, "SET lock_timeout = '1s'");
+    for (mine, theirs, both) in [
+        ("UPDATE t SET v = 1 WHERE id = 1", "UPDATE t SET v = 1 WHERE id = 2", "UPDATE t SET v = 2"),
+        ("UPDATE t SET v = 1 WHERE id = 1", "CREATE TABLE taken (id int)", "CREATE INDEX taken ON t (v)"),
+    ] {
+        run(&mut me, &format!("BEGIN; {mine}"));
+        run(&mut third, &format!("BEGIN; {theirs}"));
+        let mut second = Instant::now();
+        let done = waits(&mut other, both, || {
+            second = Instant::now();
+            run(&mut me, "COMMIT");
+        });
+        assert_eq!(done, Err("55P03 canceling statement due to lock timeout".to_string()));
+        assert!(second.elapsed() >= Duration::from_secs(1), "{both} has waited for {:?}", second.elapsed());
+        run(&mut third, "ROLLBACK");
+    }
+}
+
 /// Under READ COMMITTED each statement looks at everything anew, so one that has only read holds nothing until the next.
 /// PostgreSQL lets it hold up VACUUM and DROP INDEX all the same.
 #[test]
@@ -1531,7 +1556,7 @@ fn an_index_gets_its_turn() {
 }
 
 /// Each statement writes the counters that have moved, also those of a session that waits. If that came between an
-/// index and its name, a crash there would leave an index that nobody can name.
+/// index and its name, a start after a crash there would have to make a shorter log. As it is, a start only cuts.
 #[test]
 fn nothing_comes_between_an_index_and_its_name() {
     let db = fresh();
@@ -1545,7 +1570,9 @@ fn nothing_comes_between_an_index_and_its_name() {
     assert_eq!(done, Ok("INSERT 0 1".to_string()));
     let log = db.log_bytes().unwrap();
     for end in 0..log.len() {
-        let mut me = Database::on(Memory(log[..end].to_vec())).unwrap().connect();
+        let again = Database::on(Memory(log[..end].to_vec())).unwrap();
+        assert!(log.starts_with(&again.log_bytes().unwrap()), "with the first {end} bytes of the log");
+        let mut me = again.connect();
         let wanted = match rows(&mut me, "SELECT name FROM lemma_schema WHERE parent = 't' ORDER BY name").as_str() {
             "" => Some("42P01"),
             "t" => None,

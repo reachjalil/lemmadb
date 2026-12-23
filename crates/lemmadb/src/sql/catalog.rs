@@ -463,8 +463,8 @@ impl Work<'_> {
         let named = CreateIndex { name: Some(name.clone()), if_not_exists: false, ..create.clone() };
         let definition = Statement::CreateIndex(named).to_string();
         self.add_entry(entry("index", &name.text, &table.name, table.indexes.len(), Some(definition)))?;
-        // The index and its name are two commits. After a crash between them a start only finds the first one if it is
-        // the last of the log, so the counters that others have moved may not come behind it.
+        // The index and its name are two commits. After a crash between them a start cuts the first one off if it is the
+        // last of the log. Otherwise it needs room for a shorter log. So the counters that others have moved go before.
         self.write_counters()?;
         match self.turn.db().create_index(table.number, columns.clone(), create.unique) {
             Outcome::Done => {}

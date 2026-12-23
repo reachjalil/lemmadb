@@ -54,13 +54,21 @@ fn text(text: &str) -> Value {
     Value::Text(text.into())
 }
 
-/// The row of the catalog for the table or the index with this name
+/// The row of the catalog for the table or the index with this name, as it is at the end
 fn entry<'a>(commits: &'a mut Commits, name: &str) -> &'a mut Vec<Value> {
-    let mut rows = commits.iter_mut().flatten().filter_map(|op| match op {
+    let mut rows = commits.iter_mut().flatten().rev().filter_map(|op| match op {
         Op::Put(0, _, row) => Some(row),
         _ => None,
     });
     rows.find(|row| matches!(&row[1], Value::Text(text) if text == name.as_bytes())).unwrap()
+}
+
+/// Gives `c` another name, number and definition, and its index one that fits them.
+fn define(commits: &mut Commits, name: &str, number: i64, columns: &str, key: &str) {
+    let definition = text(&format!("CREATE TABLE {name} ({columns})"));
+    *entry(commits, "c") = vec![text("table"), text(name), text(name), Value::Int(number), definition];
+    let index = entry(commits, "c_x");
+    (index[2], index[4]) = (text(name), text(&format!("CREATE UNIQUE INDEX c_x ON {name} ({key})")));
 }
 
 #[test]
@@ -72,17 +80,25 @@ fn a_catalog_that_does_not_fit_is_refused() {
         ("the catalog has one more index", Box::new(|all| all.push(vec![Op::AddIndex(0, true, vec![0])]))),
         ("the counters have one more", Box::new(|all| all.push(vec![Op::AddIndex(1, true, vec![2])]))),
         ("a table that belongs to another", Box::new(|all| entry(all, "c")[1] = text("zz"))),
-        (
-            "a table with the name of the catalog",
-            Box::new(|all| {
-                (entry(all, "c")[2], entry(all, "c")[1]) = (text("lemma_schema"), text("lemma_schema"));
-            }),
-        ),
+        ("the name of the catalog", Box::new(|all| define(all, "lemma_schema", 3, "x int, y text", "x"))),
+        ("the name of an index", Box::new(|all| define(all, "a_s", 3, "x int, y text", "x"))),
         ("a table without a name", Box::new(|all| entry(all, "c")[1] = Value::Null)),
         ("a name that isn't UTF-8", Box::new(|all| entry(all, "c_x")[1] = Value::Text(vec![0xff]))),
+        ("a number for a definition", Box::new(move |all| entry(all, "a_pkey")[4] = number(7))),
         ("no such table", Box::new(move |all| entry(all, "c")[3] = number(99))),
-        ("the table of the counters", Box::new(move |all| entry(all, "c")[3] = number(1))),
-        ("the table of another", Box::new(move |all| entry(all, "c")[3] = number(2))),
+        ("the table of the catalog", Box::new(|all| define(all, "c", 0, "k text, n text, p text, i int, s text", "n"))),
+        ("the table of the counters", Box::new(|all| define(all, "c", 1, "t int, c int, n int", "t, c"))),
+        ("the table of another", Box::new(|all| define(all, "c", 2, "x int, y int, z text", "x"))),
+        (
+            "two tables with each other's definition",
+            Box::new(|all| {
+                let (c, d) =
+                    ("CREATE TABLE c (y text CONSTRAINT d_pkey PRIMARY KEY)", "CREATE TABLE d (x int, y text)");
+                (entry(all, "c")[2], entry(all, "c")[4]) = (text("d"), text(c));
+                (entry(all, "d")[2], entry(all, "d")[4]) = (text("c"), text(d));
+                entry(all, "c_x")[4] = text("CREATE UNIQUE INDEX c_x ON d (x)");
+            }),
+        ),
         ("one column more", Box::new(|all| entry(all, "c")[4] = text("CREATE TABLE c (x int, y text, z int)"))),
         ("another name", Box::new(|all| entry(all, "c")[4] = text("CREATE TABLE d (x int, y text)"))),
         ("no table at all", Box::new(|all| entry(all, "c")[4] = text("SELECT 1"))),
@@ -93,8 +109,13 @@ fn a_catalog_that_does_not_fit_is_refused() {
         ("an index that isn't unique", Box::new(|all| entry(all, "c_x")[4] = text("CREATE INDEX c_x ON c (x)"))),
         ("an index on another column", Box::new(|all| entry(all, "c_x")[4] = text("CREATE UNIQUE INDEX c_x ON c (y)"))),
         ("an index with a gap before it", Box::new(move |all| entry(all, "c_x")[3] = number(1))),
-        ("an index without a table", Box::new(|all| entry(all, "c_x")[2] = text("d"))),
+        ("an index of another table", Box::new(|all| entry(all, "c_x")[2] = text("d"))),
+        ("an index without a table", Box::new(|all| entry(all, "c_x")[2] = text("nobody"))),
     ];
+    // Another name and other types that fit the same table are no reason.
+    let mut fine = commits();
+    define(&mut fine, "other", 3, "x bigint, y varchar", "x");
+    assert_eq!(open(&fine).unwrap().connect().run("SELECT * FROM other").unwrap()[0].rows.len(), 1);
     for (what, change) in changes {
         let mut all = commits();
         change(&mut all);
