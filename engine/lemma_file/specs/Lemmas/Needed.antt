@@ -10,8 +10,8 @@ from Rattle.lemma_file.specs.Disk use
 from Rattle.lemma_file.specs.Form use
     HEAD, IsForm, MARK, MOST, ROOM, TODAY, again_from, head, kind, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Enough, Gives, Kept, Raise, Reached, Renew, Replace, Safe, Start, Stays, as_new,
-    if_done, is_done
+    Adopt, Append, Begin, Empty, Enough, Enter, Gives, Kept, Raise, Reached, Renew, Replace, Safe, Start, Stays,
+    as_new, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, all_there, only_stored, stored
 from Rattle.lemma_file.specs.Lemmas.Confirming use
     Goes_on, after_again, ended, from_the_disk, within_one_write, written_again_harmless
@@ -22,8 +22,8 @@ from Rattle.lemma_file.specs.Lemmas.Histories use AllOf, found_again, one_is_saf
 from Rattle.lemma_file.specs.Lemmas.Older use old_commits, old_kind
 from Rattle.lemma_file.specs.Lemmas.Starting use Says, raise_reads, start_is, start_reads
 from Rattle.lemma_file.specs.Steps use
-    Answer, Done, End, Ends, Failed, Fails, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, appends,
-    cuts, opens, put, replaces, saves, starts, starts_with, written_again
+    Answer, Done, End, Ends, Failed, Fails, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works,
+    appends, cuts, enters, opens, put, replaces, saves, starts, starts_with, written_again
 from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frame, frames
 from native.Bool use ltb
@@ -56,7 +56,8 @@ abbrev pub first_start : Folder
 first_start = goes_well (starts TODAY none 0) (on_disk none)
 
 pub can_begin : Reached first_start [ (TODAY, 0, []) ] true
-can_begin = Begin (omega, omega) Empty refl (all_work (starts TODAY none 0) (on_disk none))
+can_begin = Begin (omega, omega) (Enter false Empty (all_work (enters false (End Done)) (on_disk none))) refl
+    (all_work (starts TODAY none 0) (on_disk none))
 
 -- and so can commits, and a shorter log.
 pub can_commit : {folder : Folder} {own whole first : ℕ} {log bytes : List ℕ} (room : ℕ)
@@ -393,7 +394,7 @@ takes_less_loses = Lose (all_work (starts TODAY (some (head TODAY 0 ++ [ 5, MARK
 -- The new file gets the name before it is flushed. A power cut can leave the name and none of its bytes.
 abbrev pub renamed_early : (log : List ℕ) → Plan
 renamed_early log =
-    Then (Create Draft) (Then (New (Do (Write 0 (new_file TODAY log)))) (Then Rename (Then (Log SyncAll)
+    Then (Create Draft) (Then (New (Do (Write 0 (new_file TODAY log)))) (Then (Rename Draft) (Then (Log SyncAll)
       (Then SyncFolder (End Done) (End Failed)) (End Failed)) (End Failed)) (End Failed)) (End Failed)
 
 pub renamed_early_loses : Loses one_byte (renamed_early [ 7 ]) [ (TODAY, 1, [ 7 ]) ] ((TODAY, 1, [ 7 ]) ∷ (TODAY, 0, [ 5 ]) ∷ [])

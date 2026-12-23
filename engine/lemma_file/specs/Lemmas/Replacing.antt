@@ -2,15 +2,15 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Disk use
-    AfterKill, AfterPowerCut, AnyOf, Broken, Call, Create, Do, File, Finds, Folder, Left, Log, Name, New, Nothing,
-    OnDisk, PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, Write, acted, make, on_file,
-    settled, worked
+    AfterKill, AfterPowerCut, AnyOf, Beside, Broken, Call, Create, Do, Draft, File, Finds, First, Folder, Left, Log,
+    Name, New, Nothing, OnDisk, PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, Write,
+    acted, make, on_file, settled, worked
 from Rattle.lemma_file.specs.Form use MARK, head, new_file
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use written_behind
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, created, put,
-    replaces, written
+    puts_first, replaces, written
 from native.List use drop-nil, length, length-append
 from std.Bool use Bool, false, false≢true, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
@@ -29,16 +29,18 @@ Aside (Log _) = ⊥
 Aside (Create _) = Unit {0}
 Aside (New _) = Unit {0}
 Aside Remove = Unit {0}
-Aside Rename = ⊥
+Aside (Rename _) = ⊥
 Aside SyncFolder = ⊥
+Aside (Beside _) = Unit {0}
 
 aside_worked : (call : Call) (folder : Folder) → Aside call → Same folder (worked call folder)
 aside_worked (Log _) folder aside = absurd aside
 aside_worked (Create _) folder _ = (refl, refl)
 aside_worked (New _) folder _ = (refl, refl)
 aside_worked Remove folder _ = (refl, refl)
-aside_worked Rename folder aside = absurd aside
+aside_worked (Rename _) folder aside = absurd aside
 aside_worked SyncFolder folder aside = absurd aside
+aside_worked (Beside _) folder _ = (refl, refl)
 
 pub aside_broken : {call : Call} {before after : Folder} → Broken call before after → Aside call → Same before after
 aside_broken Nothing _ = (refl, refl)
@@ -153,10 +155,11 @@ new_then : (own : ℕ) (log : List ℕ) (before between after : Folder) → OldO
 new_then own log before between after (inl same) same' = inl (then_same same same')
 new_then own log before between after (inr (file, is, has, older)) (one, two) = inr (file, one ∙ is, has, two ∙ older)
 
-renamed : {own : ℕ} {log : List ℕ} {folder : Folder} {file : File} → folder.new ≡ some (acted SyncAll file)
-    → WillHave file (new_file own log) → Replaced own log folder (worked Rename folder)
-renamed {folder} {file} new has =
-    let now = ap (λ (n : Option File). worked Rename (record { log = folder.log; older = folder.older; new = n })) new in
+renamed : {own : ℕ} {log : List ℕ} {folder : Folder} {file : File} (name : Name) → folder.new ≡ some (acted SyncAll file)
+    → WillHave file (new_file own log) → Replaced own log folder (worked (Rename name) folder)
+renamed {folder} {file} name new has =
+    let now = ap (λ (n : Option File).
+          worked (Rename name) (record { log = folder.log; older = folder.older; new = n })) new in
     (file, ap (λ f. f.log) now, has, ap (λ f. f.older) now)
 
 cleaned : {own : ℕ} {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome} (between : Folder)
@@ -168,21 +171,22 @@ cleaned {own} {log} {next} {failed} {before} {after} between is runs = elim (tak
 ]
 
 taken : (own : ℕ) (log : List ℕ) (before there : Folder) (file : File) → Same before there → there.new ≡ some (acted SyncAll file)
-    → WillHave file (new_file own log) → Replaced own log before (worked Rename there)
-taken own log before there file same new has = then_replaced own log before there (worked Rename there) same (renamed new has)
+    → WillHave file (new_file own log) → (name : Name) → Replaced own log before (worked (Rename name) there)
+taken own log before there file same new has name =
+    then_replaced own log before there (worked (Rename name) there) same (renamed name new has)
 
 rename_goes : {own : ℕ} {log : List ℕ} {next failed : Plan} {before there after : Folder} {outcome : Outcome} (file : File)
     → Same before there → there.new ≡ some (acted SyncAll file) → WillHave file (new_file own log)
-    → Runs (Then Rename next (Then Remove failed failed)) there outcome after
+    → Runs (Then (Rename Draft) next (Then Remove failed failed)) there outcome after
     → Putting own log next failed before outcome after
 rename_goes {own} {log} {before} {there} file same new has (Works runs) =
-    Taken (worked Rename there) (taken own log before there file same new has) runs
+    Taken (worked (Rename Draft) there) (taken own log before there file same new has Draft) runs
 rename_goes {there} file same new has (Fails Nothing runs) = cleaned there (inl same) runs
 rename_goes {own} {log} {before} {there} file same new has (Fails Unheard runs) =
-    cleaned (worked Rename there) (inr (taken own log before there file same new has)) runs
+    cleaned (worked (Rename Draft) there) (inr (taken own log before there file same new has Draft)) runs
 rename_goes file same new has (Stops Nothing) = Cut_off (inl same) refl
 rename_goes {own} {log} {before} {there} file same new has (Stops Unheard) =
-    Cut_off (inr (taken own log before there file same new has)) refl
+    Cut_off (inr (taken own log before there file same new has Draft)) refl
 
 pub put_goes : {own : ℕ} {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome}
     → Runs (put own log next failed) before outcome after → Putting own log next failed before outcome after
@@ -191,6 +195,31 @@ put_goes {own} {log} runs = elim (created_goes {parts = head own (length log) �
   | Badly there same runs ↦ Unsure there (inl same) runs
   | Dead same killed ↦ Cut_off (inl same) killed
 ]
+
+-- The same goes for the first log. But if something fails, its file stays under the other name.
+pub first_goes : {own : ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome}
+    → Runs (puts_first own next failed) before outcome after → Putting own [] next failed before outcome after
+first_goes {own} {next} {failed} {before} {after} {outcome} (Works runs) =
+    elim (written_goes [ new_file own [] ] [] (settled []) refl (λ found is. is) runs) [
+      | Well there file same new has runs ↦
+          named file same new (subst (WillHave file) (append-nil (new_file own [])) has) runs
+      | Badly there same runs ↦ Unsure there (inl same) runs
+      | Dead same killed ↦ Cut_off (inl same) killed
+    ]
+  where
+    named : {there after : Folder} {outcome : Outcome} (file : File) → Same before there
+        → there.new ≡ some (acted SyncAll file) → WillHave file (new_file own [])
+        → Runs (Then (Rename First) next failed) there outcome after → Putting own [] next failed before outcome after
+    named {there} file same new has (Works runs) =
+        Taken (worked (Rename First) there) (taken own [] before there file same new has First) runs
+    named {there} file same new has (Fails Nothing runs) = Unsure there (inl same) runs
+    named {there} file same new has (Fails Unheard runs) =
+        Unsure (worked (Rename First) there) (inr (taken own [] before there file same new has First)) runs
+    named file same new has (Stops Nothing) = Cut_off (inl same) refl
+    named {there} file same new has (Stops Unheard) =
+        Cut_off (inr (taken own [] before there file same new has First)) refl
+first_goes (Fails {between} broken runs) = Unsure between (inl (aside_broken broken tt)) runs
+first_goes (Stops broken) = Cut_off (inl (aside_broken broken tt)) refl
 
 is_said : Outcome → Bool
 is_said (Said Done) = true

@@ -8,7 +8,7 @@ from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
 from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, again_from, head, kind, log_in
 from Rattle.lemma_file.specs.Steps use
-    Anew, Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+    Anew, Done, End, Failed, Killed, Outcome, Refused, Runs, Said, appends, enters, replaces, starts
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use frame
 from native.List use length, take
@@ -79,6 +79,10 @@ if_done Killed _ else_ = else_
 pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 where
   -- A folder with no log in it
   Empty : Reached (on_disk none) [ (TODAY, 0, []) ] false
+
+  -- What every start does before it looks for the log (`Names`)
+  Enter : {before after : Folder} {may : List Kept} {outcome : Outcome} (has_lock : Bool) → Reached before may false
+      → Runs (enters has_lock (End Done)) before outcome after → Reached after may false
 
   -- A start that finds no log
   Begin : {own : ℕ} {before after : Folder} {may : List Kept} {outcome : Outcome} → IsForm own

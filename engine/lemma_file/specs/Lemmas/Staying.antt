@@ -116,7 +116,7 @@ pub start_spares : (own : ℕ) (seen : List ℕ) (whole good : ℕ) (first : Lis
     → AllowedPlan (Spares (head own whole ++ first)) (starts own (some seen) good)
 start_spares own seen whole good first is inside (more, longer) =
     subst (AllowedPlan (Spares sure)) (sym (start_is own seen whole good is inside))
-      (tt, (tt, saves_spares sure rest (written_again MOST whole log rest) (go rest), tt), tt)
+      (tt, (tt, (tt, saves_spares sure rest (written_again MOST whole log rest) (go rest), tt), tt), tt)
   where
     log : List ℕ
     log = take good (log_in seen)

@@ -6,10 +6,10 @@
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
-    Act, AllLost, Broken, Call, Change, Copy, Create, DataLost, Do, Fate, File, FirstPart, Folder, Half, Log, Lost,
-    New, NoneLost, Nothing, PartOfLog, PartOfNew, Remove, Rename, SetLen, Shown, Stored, SyncAll, SyncData,
-    SyncFolder, Unheard, Waits, Write, acted, all_stored, data_stored, each, given_up, made, make, now, on_file,
-    worked
+    Act, AllLost, Beside, Broken, Call, Change, Copy, Create, DataLost, Do, DropsFirst, Fate, File, FirstPart,
+    Folder, Half, Log, Lost, New, NoneLost, Nothing, PartOfLog, PartOfNew, Remove, Rename, SetLen, Shown, Stored,
+    SyncAll, SyncData, SyncFolder, Unheard, Waits, Write, acted, all_stored, data_stored, each, given_up, made,
+    make, now, on_file, worked
 from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
 from Rattle.lemma_file.specs.History use Kept
 from Rattle.lemma_file.specs.Lemmas.Changes use write_is
@@ -85,8 +85,9 @@ Whole P Q (Log SyncAll) = (b : List ℕ) → P b → Q b
 Whole P Q (Create _) = (b : List ℕ) → P b → Q b
 Whole P Q (New _) = (b : List ℕ) → P b → Q b
 Whole P Q Remove = (b : List ℕ) → P b → Q b
-Whole P Q Rename = ⊥
+Whole P Q (Rename _) = ⊥
 Whole P Q SyncFolder = (b : List ℕ) → P b → Q b
+Whole P Q (Beside _) = (b : List ℕ) → P b → Q b
 
 -- and one that fails, or in the middle of which the program is killed, takes it to Q whatever it has done.
 abbrev Part : (P Q : List ℕ → Type 0) → Call → Type 0
@@ -97,8 +98,9 @@ Part P Q (Log SyncAll) = (b : List ℕ) → P b → Q b
 Part P Q (Create _) = (b : List ℕ) → P b → Q b
 Part P Q (New _) = (b : List ℕ) → P b → Q b
 Part P Q Remove = (b : List ℕ) → P b → Q b
-Part P Q Rename = ⊥
+Part P Q (Rename _) = ⊥
 Part P Q SyncFolder = (b : List ℕ) → P b → Q b
+Part P Q (Beside _) = (b : List ℕ) → P b → Q b
 
 shows_flushed : (f : Change → Fate → Fate) → ((change : Change) → f change Lost ≡ Lost)
     → {P Q : List ℕ → Type 0} (file : File) → ((b : List ℕ) → P b → Q b) → (NoneLost file.changes → P (now file))
@@ -118,8 +120,9 @@ shows_worked {P} {Q} (Log SyncAll) folder to (file, is, shows) =
 shows_worked (Create _) folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
 shows_worked (New _) folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
 shows_worked Remove folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
-shows_worked Rename folder never _ = absurd never
+shows_worked (Rename _) folder never _ = absurd never
 shows_worked SyncFolder folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
+shows_worked (Beside _) folder to (file, is, shows) = (file, is, λ none_. to (now file) (shows none_))
 
 shows_half : {P Q : List ℕ → Type 0} {act : Act} {file after : File} {folder : Folder} → Part P Q (Log act)
     → (NoneLost file.changes → P (now file)) → Half act file after
@@ -148,8 +151,9 @@ shows_broken {call} to (file, is, shows) Nothing = (file, is, λ none_. stays ca
     stays (Create _) to b is = to b is
     stays (New _) to b is = to b is
     stays Remove to b is = to b is
-    stays Rename never b is = absurd never
+    stays (Rename _) never b is = absurd never
     stays SyncFolder to b is = to b is
+    stays (Beside _) to b is = to b is
 shows_broken {P} {Q} {call} {before} to shows Unheard = shows_worked call before (whole call to) shows
   where
     whole : {P Q : List ℕ → Type 0} (call : Call) → Part P Q call → Whole P Q call
@@ -161,8 +165,9 @@ shows_broken {P} {Q} {call} {before} to shows Unheard = shows_worked call before
     whole (Create _) to = to
     whole (New _) to = to
     whole Remove to = to
-    whole Rename never = never
+    whole (Rename _) never = never
     whole SyncFolder to = to
+    whole (Beside _) to = to
 shows_broken {P} {Q} {before} to (file, is, shows) (PartOfLog {act} {file = other} {after} there half) =
     let same : file ≡ other = some_inj (sym is ∙ there) in
     shows_half {P = P} {Q = Q} {folder = before} to (subst (λ f. NoneLost f.changes → P (now f)) same shows) half
@@ -510,8 +515,10 @@ again_goes form most whole log rest tail first zeros = go rest zeros
 opened : (own : ℕ) (P Q R : List ℕ → Type 0) (rest : List ℕ) (next : Plan) → ((b : List ℕ) → P b → Q b)
     → Goes P next Q R → Goes P (opens own true (saves rest next)) Q R
 opened own P Q R rest next to goes =
-    calls P P Q R Remove (Then SyncFolder (saves rest next) (End Failed)) (End Failed) (λ b is. is) to
-      (calls P P Q R SyncFolder (saves rest next) (End Failed) (λ b is. is) to (saved rest) fails_) fails_
+    let flush = Then SyncFolder (saves rest next) (End Failed) in
+    calls P P Q R Remove (Then (Beside DropsFirst) flush (End Failed)) (End Failed) (λ b is. is) to
+      (calls P P Q R (Beside DropsFirst) flush (End Failed) (λ b is. is) to
+        (calls P P Q R SyncFolder (saves rest next) (End Failed) (λ b is. is) to (saved rest) fails_) fails_) fails_
   where
     fails_ : Goes Q (End Failed) Q R
     fails_ = fails Q Q R (λ b is. is)

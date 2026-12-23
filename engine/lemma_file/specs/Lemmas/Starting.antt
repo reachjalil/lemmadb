@@ -36,7 +36,7 @@ saves_harmless sure (_ ∷ _) next harmless =
 
 opens_harmless : (own : ℕ) (sure : List ℕ) (next : Plan) → HarmlessPlan sure next
     → HarmlessPlan sure (opens own true next)
-opens_harmless own sure next harmless = (tt, (tt, harmless, tt), tt)
+opens_harmless own sure next harmless = (tt, (tt, (tt, harmless, tt), tt), tt)
 
 -- If something is cut off, that is stored and named before the log is touched. The names are flushed in any case.
 saves_worked : (rest : List ℕ) {next : Plan} {before after : Folder} → Runs (saves rest next) before (Said Done) after
@@ -148,7 +148,8 @@ start_confirms {own} {whole} {good} {sure} {seen} {before} {after} {file} digit 
     let next = written_again MOST whole log rest in
     let runs = subst (λ p. Runs p before (Said Done) after) (start_plan own whole good sure seen is goes first) runs in
     let named = worked SyncFolder (worked Remove before) in
-    let (between, same, none_, runs) = saves_worked rest {before = named} (first_worked (first_worked runs tt) tt) refl in
+    let runs = first_worked (first_worked (first_worked runs tt) tt) tt in
+    let (between, same, none_, runs) = saves_worked rest {before = named} runs refl in
     let inside : whole ≤ length log =
           omega only (first, ap (λ l. length l) goes.0.1, length-append sure goes.0.0) in
     let (holds, older) = again_confirms runs inside (same ∙ there) stays in
@@ -167,7 +168,7 @@ pub too_few : {own whole good : ℕ} {seen : List ℕ} {before after : Folder} {
     → (outcome ≢ Said Done) × (after.log ≡ before.log)
 too_few {own} {whole} {good} {seen} {before} {after} {outcome} says less runs =
     let runs = subst (λ p. Runs p before outcome after) (plan says) runs in
-    (not_done runs ((tt, tt), tt), leaves_log runs (tt, (tt, tt, tt), tt))
+    (not_done runs (((tt, tt), tt), tt), leaves_log runs (tt, (tt, (tt, tt, tt), tt), tt))
   where
     refuses : (is_own : Bool)
         → opens own true (cuts own is_own whole (take good (log_in seen)) (drop good (log_in seen))) ≡ opens own true (End Refused)
@@ -224,8 +225,8 @@ enough_goes_on : (own : ℕ) (is_own : Bool) (whole : ℕ) (log rest : List ℕ)
     → NoRefusal (opens own true (cuts own is_own whole log rest))
 enough_goes_on own is_own whole log rest enough =
     let next = cond is_own (written_again MOST whole log rest) (replaces own log) in
-    ((subst (λ t. NoRefusal (cond t (End Refused) (saves rest next))) (sym enough) (saves_goes_on rest next (go is_own)),
-      tt), tt)
+    (((subst (λ t. NoRefusal (cond t (End Refused) (saves rest next))) (sym enough) (saves_goes_on rest next (go is_own)),
+      tt), tt), tt)
   where
     go : (is_own : Bool) → NoRefusal (cond is_own (written_again MOST whole log rest) (replaces own log))
     go true = again_goes_on whole log rest

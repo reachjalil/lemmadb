@@ -8,8 +8,8 @@ from Rattle.lemma_file.specs.Lemmas.Confirming use again_confirms, within_one_wr
 from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, HarmlessPlan, Holds, plan_keeps, then_fewer
 from Rattle.lemma_file.specs.Lemmas.Replacing use
-    Cut_off, OldOrNew, Putting, Same, Taken, Unsure, WillHave, aside_broken, failed_not_done, killed_not_done,
-    put_goes
+    Cut_off, OldOrNew, Putting, Same, Taken, Unsure, WillHave, aside_broken, failed_not_done, first_goes,
+    killed_not_done
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Outcome, Plan, Runs, Said, Stops, Then, Works, starts, written_again
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -38,7 +38,7 @@ pub begin_goes : {own : ℕ} {before after : Folder} {outcome : Outcome} → Run
     → Nothing_yet before after outcome ⊎ First_log own before after outcome
 begin_goes (Fails broken Ends) = inl (aside_broken broken tt, failed_not_done)
 begin_goes (Stops broken) = inl (aside_broken broken tt, killed_not_done)
-begin_goes {own} {before} (Works runs) = go (put_goes runs)
+begin_goes {own} {before} (Works runs) = go (first_goes runs)
   where
     harmless : HarmlessPlan (head own 0 ++ []) after_it
     harmless = (tt, written_again_harmless own MOST 0 [] [] [] (([], refl), λ less. absurd (omega only less)), tt)

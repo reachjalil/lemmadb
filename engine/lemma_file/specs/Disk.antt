@@ -200,23 +200,37 @@ pub record Folder : Type 0 where
   -- The file that was made last under another name. No start reads it.
   pub new : Option File
 
--- The other names: `log.new` and `log.cut-N`
+-- The other names: `log.first`, `log.new` and `log.cut-N`
 pub data Name : Type 0 where
+  First : Name
   Draft : Name
   Copy : Name
+
+-- What a start does to the names `log.first` and `lock`. `Names` has what they are for.
+pub data Sign : Type 0 where
+  -- Makes `log.first`, if it isn't there. Nothing is written into it here.
+  MakesFirst : Sign
+  -- Makes `lock`, if it isn't there
+  MakesLock : Sign
+  -- Takes `log.first` away, if it is there
+  DropsFirst : Sign
 
 pub data Call : Type 0 where
   -- To the file `log`
   Log : Act → Call
-  -- A new file with nothing in it. `log.new` and its name are gone before that, if an earlier program has left them.
+  -- A file with nothing in it. It is a new one, and `log.new` and its name are gone before that, if an earlier program
+  -- has left them. Only `log.first` is there already, and what stands in it goes. Until a flush has stored that, a power
+  -- cut could bring the old bytes back, but no start reads them.
   Create : Name → Call
   -- To this new file
   New : Act → Call
   -- Takes its name away
   Remove : Call
-  -- Gives it the name `log`
-  Rename : Call
+  -- Gives it the name `log`, instead of this one
+  Rename : Name → Call
   SyncFolder : Call
+  -- To a name that has nothing to do with what is in the log
+  Beside : Sign → Call
 
 abbrev pub on_file : (File → File) → Option File → Option File
 on_file _ none = none
@@ -228,11 +242,12 @@ worked (Log act) folder = record folder { log = on_file (acted act) folder.log }
 worked (Create _) folder = record folder { new = some (settled []) }
 worked (New act) folder = record folder { new = on_file (acted act) folder.new }
 worked Remove folder = record folder { new = none }
-worked Rename folder = elim folder.new [
+worked (Rename _) folder = elim folder.new [
   | none ↦ folder
   | some file ↦ record { log = some file; older = folder.log ∷ folder.older; new = none }
 ]
 worked SyncFolder folder = record folder { older = [] }
+worked (Beside _) folder = folder
 
 -- What a call can have done that failed, or in the middle of which the program was killed
 pub data Broken : Call → (before after : Folder) → Type 0 where

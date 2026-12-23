@@ -12,13 +12,13 @@
 --   - Both ensure that what they say is the `first` thing of what is left then.
 --
 -- `Follows` is that. Then all that the code does with the loop around it is a run of that plan
--- (`Lemmas.Contracts.by_contract`), and that is what the theorems are about. Nobody can do less and satisfy it, since it
--- says which call comes next in each case. A contract that only says what isn't lost would be too little: a program that
--- does nothing satisfies it (`Lemmas.Needed.idle_loses_nothing`).
+-- (`Lemmas.Contracts.by_contract`), and that is what the theorems are about, those on the files and those on the names.
+-- Nobody can do less and satisfy it, since it says which call comes next in each case. A contract that only says what
+-- isn't lost would be too little: a program that does nothing satisfies it (`Lemmas.Needed.idle_loses_nothing`).
 --
--- A start knows only in the middle how much of the log is good, since the engine reads it there. So it can be two
--- functions, one for `opens` and one for `cuts`. `Lemmas.Contracts.and_then` puts their runs together to one of the
--- whole plan (`start_in_two`).
+-- A start learns on the way whether there is a log, and then how much of it is good, since the engine reads it there.
+-- So it can be three functions, one for each of `enters`, `opens` and `cuts`. `Lemmas.Contracts.and_then` puts their
+-- runs together to one of the whole plan (`all_of_a_start`, `start_in_two`).
 --
 -- Two things are beyond all this. The loop has to do each call as it is told, once, and to say truly whether it worked.
 -- And the code keeps two numbers from one step to the next, so its contracts have to say too what they are after an
@@ -27,7 +27,7 @@
 -- if it is too small, each commit writes zeros that are there already, and if it is too large, none are written, and
 -- each flush has to store a new length too.
 
-from Rattle.lemma_file.specs.Disk use Broken, Call, Folder, worked
+from Rattle.lemma_file.specs.Disk use Call
 from Rattle.lemma_file.specs.Steps use Answer, Done, End, Failed, Killed, Outcome, Plan, Refused, Said, Then
 from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
@@ -61,16 +61,18 @@ Follows {State} asks hears left =
     × ((state : State) (call : Call) (has_worked : Bool) → asks state ≡ Ask call
         → left (hears has_worked state) ≡ rest has_worked (left state))
 
--- The code and the loop around it, from a state on. As in `Steps.Runs`, a call can fail, or the program is killed in the
--- middle of it.
-pub data Loop {State : Type 0} (asks : State → Next) (hears : Bool → State → State)
-    : State → (before : Folder) → Outcome → (after : Folder) → Type 0 where
-  Tells : {state : State} {answer : Answer} {folder : Folder}
-      → asks state ≡ Tell answer → Loop asks hears state folder (Said answer) folder
-  Does : {state : State} {call : Call} {before after : Folder} {outcome : Outcome} → asks state ≡ Ask call
-      → Loop asks hears (hears true state) (worked call before) outcome after → Loop asks hears state before outcome after
-  DoesNot : {state : State} {call : Call} {before between after : Folder} {outcome : Outcome} → asks state ≡ Ask call
-      → Broken call before between → Loop asks hears (hears false state) between outcome after
-      → Loop asks hears state before outcome after
-  Dies : {state : State} {call : Call} {before after : Folder}
-      → asks state ≡ Ask call → Broken call before after → Loop asks hears state before Killed after
+-- The code and the loop around it, from a state on. As in `Steps.Runs_on`, a call can fail, or the program is killed in
+-- the middle of it. Here too the things that the calls change can be the files or the names.
+pub data Loop_on {Things : Type 0} (does : Call → Things → Things) (breaks : Call → (before after : Things) → Type 0)
+    {State : Type 0} (asks : State → Next) (hears : Bool → State → State)
+    : State → (before : Things) → Outcome → (after : Things) → Type 0 where
+  Tells : {state : State} {answer : Answer} {things : Things}
+      → asks state ≡ Tell answer → Loop_on does breaks asks hears state things (Said answer) things
+  Does : {state : State} {call : Call} {before after : Things} {outcome : Outcome} → asks state ≡ Ask call
+      → Loop_on does breaks asks hears (hears true state) (does call before) outcome after
+      → Loop_on does breaks asks hears state before outcome after
+  DoesNot : {state : State} {call : Call} {before between after : Things} {outcome : Outcome} → asks state ≡ Ask call
+      → breaks call before between → Loop_on does breaks asks hears (hears false state) between outcome after
+      → Loop_on does breaks asks hears state before outcome after
+  Dies : {state : State} {call : Call} {before after : Things}
+      → asks state ≡ Ask call → breaks call before after → Loop_on does breaks asks hears state before Killed after

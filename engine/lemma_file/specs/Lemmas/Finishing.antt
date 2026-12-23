@@ -1,7 +1,8 @@
 -- What a plan can't do, however it goes, and what a plan has done that says `Done`.
 
 from Rattle.lemma_file.specs.Disk use
-    Broken, Call, Create, Folder, Log, New, Nothing, PartOfLog, PartOfNew, Remove, Rename, SyncFolder, Unheard, worked
+    Beside, Broken, Call, Create, Folder, Log, New, Nothing, PartOfLog, PartOfNew, Remove, Rename, SyncFolder,
+    Unheard, worked
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works
 from std.Logic use ◌≢◌
@@ -46,8 +47,9 @@ NotLog (Log _) = ⊥
 NotLog (Create _) = Unit {0}
 NotLog (New _) = Unit {0}
 NotLog Remove = Unit {0}
-NotLog Rename = ⊥
+NotLog (Rename _) = ⊥
 NotLog SyncFolder = Unit {0}
+NotLog (Beside _) = Unit {0}
 
 abbrev pub LeavesLog : Plan → Type 0
 LeavesLog (End _) = Unit {0}
@@ -58,8 +60,9 @@ not_log (Log _) folder never = absurd never
 not_log (Create _) folder _ = refl
 not_log (New _) folder _ = refl
 not_log Remove folder _ = refl
-not_log Rename folder never = absurd never
+not_log (Rename _) folder never = absurd never
 not_log SyncFolder folder _ = refl
+not_log (Beside _) folder _ = refl
 
 pub not_log_broken : {call : Call} {before after : Folder} → Broken call before after → NotLog call → after.log ≡ before.log
 not_log_broken Nothing _ = refl

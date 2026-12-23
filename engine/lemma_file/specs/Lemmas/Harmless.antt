@@ -3,9 +3,9 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
-    Act, AllLost, Broken, Call, Change, Create, DataLost, Do, File, FirstPart, Folder, Half, Log, New, Nothing,
-    PartOfLog, PartOfNew, Partly, Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Unheard, Write, acted,
-    on_file, worked
+    Act, AllLost, Beside, Broken, Call, Change, Create, DataLost, Do, File, FirstPart, Folder, Half, Log, New,
+    Nothing, PartOfLog, PartOfNew, Partly, Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Unheard, Write,
+    acted, on_file, worked
 from Rattle.lemma_file.specs.Form use head
 from Rattle.lemma_file.specs.History use Has, Kept, Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, after_loss
@@ -104,8 +104,9 @@ mod _ (Allowed : Change → Type 0) where
   AllowedCall (Create _) = Unit {0}
   AllowedCall (New _) = Unit {0}
   AllowedCall Remove = Unit {0}
-  AllowedCall Rename = ⊥
+  AllowedCall (Rename _) = ⊥
   AllowedCall SyncFolder = Unit {0}
+  AllowedCall (Beside _) = Unit {0}
 
   abbrev pub AllowedPlan : Plan → Type 0
   AllowedPlan (End _) = Unit {0}
@@ -136,8 +137,9 @@ mod _ (Allowed : Change → Type 0) (F : File → Type 0)
   call_stays (Create _) folder _ has = (has, inl refl)
   call_stays (New _) folder _ has = (has, inl refl)
   call_stays Remove folder _ has = (has, inl refl)
-  call_stays Rename folder never _ = absurd never
+  call_stays (Rename _) folder never _ = absurd never
   call_stays SyncFolder folder _ has = (has, inr refl)
+  call_stays (Beside _) folder _ has = (has, inl refl)
 
   broken_stays : (call : Call) (before after : Folder) → AllowedCall Allowed call → Broken call before after
       → LogIs F before → LogIs F after × Fewer before.older after.older

@@ -6,8 +6,8 @@ from Rattle.lemma_file.specs.Disk use
     File, Folder, NoneLost, Remove, Shown, SyncAll, SyncFolder, acted, is_there, now, worked
 from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, head, log_in, new_file
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Raise, Reached, Renew, Replace, Safe,
-    Start, as_new, if_done, is_done
+    Adopt, Append, Begin, Empty, Enter, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Raise, Reached, Renew,
+    Replace, Safe, Start, as_new, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use used_at_rest
 from Rattle.lemma_file.specs.Lemmas.Histories use one_of, sound
@@ -15,7 +15,7 @@ from Rattle.lemma_file.specs.Lemmas.Kills use
     Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, shown_as, shows_to, start_goes
 from Rattle.lemma_file.specs.Lemmas.Older use renewed_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use
-    Cut_off, OldOrNew, Putting, Taken, Unsure, WillHave, aside_broken, failed_not_done, killed_not_done, put_goes,
+    Cut_off, OldOrNew, Putting, Taken, Unsure, WillHave, aside_broken, failed_not_done, first_goes, killed_not_done,
     replace_goes
 from Rattle.lemma_file.specs.Lemmas.Starting use raise_reads, start_reads
 from Rattle.lemma_file.specs.Steps use
@@ -60,7 +60,7 @@ pub shown_after_begin : {own : ℕ} {before after : Folder} {outcome : Outcome}
 unfolding replicate
 shown_after_begin (Fails broken Ends) = inl ((aside_broken broken tt).0, failed_not_done)
 shown_after_begin (Stops broken) = inl ((aside_broken broken tt).0, killed_not_done)
-shown_after_begin {own} {before} (Works runs) = go (put_goes runs)
+shown_after_begin {own} {before} (Works runs) = go (first_goes runs)
   where
     First : List ℕ → Type 0
     First b = b ≡ head own 0 ++ ([] ++ [ MARK ])
@@ -138,6 +138,7 @@ pub open_rests : {folder : Folder} {may : List Kept} {is_open : Bool} → Reache
 open_rests Empty = tt
 open_rests (Kill _) = tt
 open_rests (Forget _) = tt
+open_rests (Enter _ _ _) = tt
 open_rests (PowerCut _ _) = tt
 open_rests (LeaveOut _ _ _) = tt
 open_rests (Renew {good = good} {after = after} {seen = seen} _ anew _ runs) =

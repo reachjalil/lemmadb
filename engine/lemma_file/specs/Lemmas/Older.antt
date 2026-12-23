@@ -3,19 +3,19 @@
 
 from Prim.Native.Nat use suc, ℕ
 from Rattle.lemma_file.specs.Disk use
-    AfterKill, AfterPowerCut, AnyOf, Broken, Call, Create, File, Finds, Folder, Left, Log, New, Nothing, OnDisk,
-    PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, acted, worked
+    AfterKill, AfterPowerCut, AnyOf, Beside, Broken, Call, Create, File, Finds, Folder, Left, Log, New, Nothing,
+    OnDisk, PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, acted, worked
 from Rattle.lemma_file.specs.Form use kind, log_in, new_file, old_log_in, used, without_mark
 from Rattle.lemma_file.specs.History use Safe, as_new
 from Rattle.lemma_file.specs.Lemmas.Beginning use new_safe
 from Rattle.lemma_file.specs.Lemmas.Ends use only_zeros
-from Rattle.lemma_file.specs.Lemmas.Finishing use NotLog, not_log, not_log_broken
+from Rattle.lemma_file.specs.Lemmas.Finishing use LeavesLog, NotLog, not_log, not_log_broken
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, then_fewer
 from Rattle.lemma_file.specs.Lemmas.Replacing use
     failed_not_done, killed_not_done, refused_not_done, replace_goes, replaced_done, replaced_whole
 from Rattle.lemma_file.specs.Steps use
-    Anew, Done, End, Ends, Failed, Fails, Lower_number, No_head, Outcome, Plan, Refused, Runs, Said, Stops,
-    Then, Works, cuts, opens, replaces, saves, starts, starts_with
+    Anew, Done, End, Ends, Failed, Fails, Lower_number, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then,
+    Works, cuts, enters, opens, replaces, saves, starts, starts_with
 from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frames, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, zeros_end
@@ -49,8 +49,9 @@ names (Log _) folder never = absurd never
 names (Create _) folder _ = inl refl
 names (New _) folder _ = inl refl
 names Remove folder _ = inl refl
-names Rename folder never = absurd never
+names (Rename _) folder never = absurd never
 names SyncFolder folder _ = inr refl
+names (Beside _) folder _ = inl refl
 
 broken_names : {call : Call} {before after : Folder} → Broken call before after → NotLog call
     → Fewer before.older after.older
@@ -58,6 +59,23 @@ broken_names Nothing _ = inl refl
 broken_names {call} {before} Unheard aside = names call before aside
 broken_names (PartOfLog _ _) never = absurd never
 broken_names (PartOfNew _ _) _ = inl refl
+
+-- A plan of such calls leaves them as they are, however far it gets.
+pub leaves_all : {plan : Plan} {before after : Folder} {outcome : Outcome} → Runs plan before outcome after
+    → LeavesLog plan → Untouched before after
+leaves_all Ends _ = (refl, inl refl)
+leaves_all {before} (Works {call} runs) (aside, next, _) =
+    let (same, less) = leaves_all runs next in
+    (same ∙ not_log call before aside, then_fewer (names call before aside) less)
+leaves_all (Fails broken runs) (aside, _, other) =
+    let (same, less) = leaves_all runs other in
+    (same ∙ not_log_broken broken aside, then_fewer (broken_names broken aside) less)
+leaves_all (Stops broken) (aside, _, _) = (not_log_broken broken aside, broken_names broken aside)
+
+-- So does a start before it looks for the log.
+pub enters_leaves : (has_lock : Bool) → LeavesLog (enters has_lock (End Done))
+enters_leaves true = (tt, tt, tt)
+enters_leaves false = (tt, (tt, (tt, tt, tt), tt), tt)
 
 -- A plan that ends in `next`, or in another answer than `Done` before that. Until then it leaves the log alone.
 data Until (next : Plan) : Plan → Type 0 where
@@ -95,9 +113,10 @@ until (After aside one other) (Stops broken) =
 -- ---- The first start on such a file
 
 saved_first : (own : ℕ) (rest log : List ℕ) → Until (replaces own log) (opens own true (saves rest (replaces own log)))
-saved_first own [] log = After tt (After tt Here Fails_first) Fails_first
+saved_first own [] log = After tt (After tt (After tt Here Fails_first) Fails_first) Fails_first
 saved_first own (_ ∷ _) log =
-    After tt (After tt (After tt (After tt (After tt (After tt Here Fails_first) gone) gone) Fails_first) Fails_first) Fails_first
+    let saved = After tt (After tt (After tt (After tt Here Fails_first) gone) gone) Fails_first in
+    After tt (After tt (After tt saved Fails_first) Fails_first) Fails_first
   where
     gone : Until (replaces own log) (Then Remove (End Failed) (End Failed))
     gone = After tt Fails_first Fails_first
@@ -109,7 +128,7 @@ cut_first own whole log rest = go (ltb (length log) whole)
   where
     go : (few : Bool)
         → Until (replaces own log) (opens own true (cond few (End Refused) (saves rest (replaces own log))))
-    go true = After tt (After tt Refuses Fails_first) Fails_first
+    go true = After tt (After tt (After tt Refuses Fails_first) Fails_first) Fails_first
     go false = saved_first own rest log
 
 anew_first : {own : ℕ} {seen log : List ℕ} (good : ℕ) → Anew own seen log

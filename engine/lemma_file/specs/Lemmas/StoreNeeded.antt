@@ -9,14 +9,16 @@ from Rattle.lemma_core.specs.Sound use CreateTable, Reach, called, committed, re
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use File, Folder, is_there, on_disk, settled
 from Rattle.lemma_file.specs.Form use MARK, MOST, ROOM, TODAY, head
+from Rattle.lemma_file.specs.History use Kept
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
-from Rattle.lemma_file.specs.Steps use appends, replaces, starts
+from Rattle.lemma_file.specs.Steps use Done, End, appends, enters, replaces, starts
 from Rattle.lemma_file.specs.Store use
-    Calls, Creates, Ends, Flushes, Later, Moment, Open, Program, Shortens, Shut, Starts, Step, and_step, durable_to,
-    end_of, no_step, opened
+    Calls, Creates, Ends, Enters, Flushes, Later, Moment, Open, Program, Shortens, Shut, Starts, Step, and_step,
+    durable_to, end_of, no_step, opened
 from native.List use drop, length
+from std.Bool use Bool, false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use refl, ◌≡◌
@@ -31,8 +33,14 @@ abbrev pub new_program : Program
 new_program = opened TODAY 0 (recover []).0
 
 mod _ {Same : (old new : Db) → Type 0} where
+  -- What every start does first. If all works, a folder stays as it is whose names were flushed.
+  pub can_enter : (has_lock : Bool) {may : List Kept} (folder : Folder)
+      → Step Same (Shut may folder) (Shut may (goes_well (enters has_lock (End Done)) folder))
+  can_enter has_lock folder = Enters has_lock (all_work (enters has_lock (End Done)) folder)
+
   pub begun : Later Same nothing (Open new_program first_start)
-  begun = and_step no_step (Creates omega refl (all_work (starts TODAY none 0) (on_disk none)))
+  begun = and_step (and_step no_step (can_enter false (on_disk none)))
+      (Creates omega refl (all_work (starts TODAY none 0) (on_disk none)))
 
   -- One flush can confirm all commits that wait, as long as they fit into one write.
   pub can_flush : {program : Program} {folder : Folder} {first : ℕ} {bytes : List ℕ} (room : ℕ) → Reach program.db

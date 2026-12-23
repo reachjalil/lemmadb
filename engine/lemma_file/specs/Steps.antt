@@ -10,13 +10,16 @@
 -- (`make` in log.rs). It flushes the folder's own name at every start, since an earlier one can have been killed before
 -- it did.
 --
+-- What `log.first` and `lock` are for, and when a start refuses a folder without a log, is in `Names`.
+--
 -- `own` is the number that the program has for the form of its files (`Form`).
 
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.lemma_file.specs.Disk use
-    Broken, Call, Copy, Create, Do, Draft, Folder, Log, Name, New, Remove, Rename, SetLen, SyncAll, SyncData,
-    SyncFolder, Write, worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, old_log_in, zeros_for
+    Beside, Broken, Call, Copy, Create, Do, Draft, DropsFirst, First, Folder, Log, MakesFirst, MakesLock, Name, New,
+    Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Write, worked
+from Rattle.lemma_file.specs.Form use
+    HEAD, MARK, MOST, again_from, head, kind, log_in, new_file, old_log_in, zeros_for
 from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
 from native.Bool use ltb
 from native.List use drop, length, replicate, take
@@ -46,15 +49,23 @@ pub data Outcome : Type 0 where
   Said : Answer → Outcome
   Killed : Outcome
 
-pub data Runs : Plan → (before : Folder) → Outcome → (after : Folder) → Type 0 where
-  Ends : {answer : Answer} {folder : Folder} → Runs (End answer) folder (Said answer) folder
-  Works : {call : Call} {next other : Plan} {before after : Folder} {outcome : Outcome}
-      → Runs next (worked call before) outcome after → Runs (Then call next other) before outcome after
-  Fails : {call : Call} {next other : Plan} {before between after : Folder} {outcome : Outcome}
-      → Broken call before between → Runs other between outcome after
-      → Runs (Then call next other) before outcome after
-  Stops : {call : Call} {next other : Plan} {before after : Folder}
-      → Broken call before after → Runs (Then call next other) before Killed after
+-- `does` says what a call makes of the things that calls change, and `breaks` what it can have made of them if it
+-- failed, or if the program was killed in the middle of it.
+pub data Runs_on {Things : Type 0} (does : Call → Things → Things) (breaks : Call → (before after : Things) → Type 0)
+    : Plan → (before : Things) → Outcome → (after : Things) → Type 0 where
+  Ends : {answer : Answer} {things : Things} → Runs_on does breaks (End answer) things (Said answer) things
+  Works : {call : Call} {next other : Plan} {before after : Things} {outcome : Outcome}
+      → Runs_on does breaks next (does call before) outcome after
+      → Runs_on does breaks (Then call next other) before outcome after
+  Fails : {call : Call} {next other : Plan} {before between after : Things} {outcome : Outcome}
+      → breaks call before between → Runs_on does breaks other between outcome after
+      → Runs_on does breaks (Then call next other) before outcome after
+  Stops : {call : Call} {next other : Plan} {before after : Things}
+      → breaks call before after → Runs_on does breaks (Then call next other) before Killed after
+
+-- These things are the files of the folder. In `Names` they are its names.
+abbrev pub Runs : Plan → (before : Folder) → Outcome → (after : Folder) → Type 0
+Runs = Runs_on worked Broken
 
 -- ---- A new file
 
@@ -68,10 +79,16 @@ written at (part ∷ parts) next failed =
 abbrev pub created : Name → (parts : List (List ℕ)) (next failed : Plan) → Plan
 created name parts next failed = Then (Create name) (written 0 parts next (Then Remove failed failed)) failed
 
--- A new log takes the place of the old one, if there is one. The folder isn't flushed yet.
+-- A new log takes the place of the old one. The folder isn't flushed yet.
 abbrev pub put : (own : ℕ) (log : List ℕ) (next failed : Plan) → Plan
 put own log next failed =
-    created Draft (head own (length log) ∷ log ∷ [ MARK ] ∷ []) (Then Rename next (Then Remove failed failed)) failed
+    created Draft (head own (length log) ∷ log ∷ [ MARK ] ∷ []) (Then (Rename Draft) next (Then Remove failed failed)) failed
+
+-- The first log goes into `log.first`, which is there by then and gets the name `log`. If something fails, it stays
+-- there, and the next start writes it anew from its beginning.
+abbrev pub puts_first : (own : ℕ) (next failed : Plan) → Plan
+puts_first own next failed =
+    Then (Create First) (written 0 [ new_file own [] ] (Then (Rename First) next failed) failed) failed
 
 -- ---- The steps
 
@@ -89,12 +106,20 @@ appends len room bytes =
 abbrev pub replaces : (own : ℕ) (log : List ℕ) → Plan
 replaces own log = put own log (Then SyncFolder (End Done) (End Failed)) (End Failed)
 
--- A start takes away what an earlier program has left of a new log. If there is no log, it makes one. Then the names
--- are flushed.
+-- What a start does before it looks for the log. If there is no `lock`, there has to be a `log.first` before there is
+-- one, and the disk has to have it by then.
+abbrev pub enters : (has_lock : Bool) (next : Plan) → Plan
+enters has_lock next =
+    let locks = Then (Beside MakesLock) next (End Failed) in
+    cond has_lock locks (Then (Beside MakesFirst) (Then SyncFolder locks (End Failed)) (End Failed))
+
+-- Then it takes away what an earlier program has left of a new log, and also `log.first`, if there is a log. If there
+-- is none, it makes one. Then the names are flushed.
 abbrev pub opens : (own : ℕ) (is_there : Bool) (next : Plan) → Plan
 opens own is_there next =
     let flush = Then SyncFolder next (End Failed) in
-    Then Remove (cond is_there flush (put own [] flush (End Failed))) (End Failed)
+    let ready = cond is_there (Then (Beside DropsFirst) flush (End Failed)) (puts_first own flush (End Failed)) in
+    Then Remove ready (End Failed)
 
 -- What it cuts off is kept in a file of its own, if there is anything.
 abbrev pub saves : (rest : List ℕ) (next : Plan) → Plan
@@ -140,7 +165,7 @@ starts_with _ Damaged _ _ = End Refused
 starts_with _ Zeros _ _ = End Refused
 starts_with _ Other _ _ = End Refused
 
--- A start. `seen` is what it reads in the file `log`, if there is one.
+-- The rest of a start. `seen` is what it reads in the file `log`, if there is one.
 abbrev pub starts : (own : ℕ) (seen : Option (List ℕ)) (good : ℕ) → Plan
 starts own none _ = opens own false (cuts own true 0 [] [])
 starts own (some file) good = starts_with own (kind own file) file good

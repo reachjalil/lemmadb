@@ -23,22 +23,23 @@ from Rattle.lemma_file.specs.Lemmas.Heads use headed_is, one_head, read_lower
 from Rattle.lemma_file.specs.Lemmas.Histories use
     AllOf, Each, Good, Sound, adopt_sound, append_sound, begin_sound, empty_sound, forget_sound, go_on_sound,
     kill_sound, more_sound, one_of, power_sound, refused_by_older, renew_sound, renewal_sound, replace_sound,
-    sound_gives, start_sound
+    sound_gives, start_sound, untouched_sound
 from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, commit_goes
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, goes_well, start_says
+from Rattle.lemma_file.specs.Lemmas.Older use enters_leaves, leaves_all
 from Rattle.lemma_file.specs.Lemmas.Open use
     rests_after_begin, rests_after_renewal, rests_after_replace, rests_after_start
 from Rattle.lemma_file.specs.Lemmas.Starting use never_refused as file_not_refused
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use
-    Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready, longer,
-    power_ready, reads_it, renewal_ready, replace_ready, rest_ready, start_ready, taken
+    Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready,
+    longer, power_ready, reads_it, renewal_ready, replace_ready, rest_ready, same_ready, start_ready, taken
 from Rattle.lemma_file.specs.Steps use
     Anew, Done, End, Failed, Killed, Lower_number, Outcome, Refused, Runs, Said, replaces, starts
 from Rattle.lemma_file.specs.Store use
-    All_of_it, Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Exchanges, Extends, First, Flushes,
-    Forgets, GoesOn, Goes_on_with, Kept_at, Later, Moment, Nothing, Older, OneRun, OnlyAnIndex, Open, PowerCuts, Program,
-    Raises, Shortens, Shut, Starts, StartsWithout, Step, Without_half, and_more, and_shorter, and_step, and_without,
-    durable_to, end_of, itself, no_step, once_done, opened, recovered
+    All_of_it, Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Enters, Exchanges, Extends, First,
+    Flushes, Forgets, GoesOn, Goes_on_with, Kept_at, Later, Moment, Nothing, Older, OneRun, OnlyAnIndex, Open,
+    PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step, Without_half, and_more, and_shorter,
+    and_step, and_without, durable_to, end_of, itself, no_step, once_done, opened, recovered
 from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, MAX_PAYLOAD, frame, frames, recover as recovered_frames
@@ -430,6 +431,10 @@ step_fine (Open program folder) _ Stops_ fine = ((fine.commits, tt), open_ready 
       kill_sound {folder = folder} {may = [ (program.form, program.whole, program.sure) ]} {is_open = true} fine.files)
 step_fine (Shut may folder) _ Forgets (commits, ready, sound) =
     (commits, forget_ready {folder = folder} ready, forget_sound {folder = folder} sound)
+step_fine (Shut may before) _ (Enters {after} has_lock runs) (commits, ready, sound) =
+    let untouched = leaves_all runs (enters_leaves has_lock) in
+    (commits, same_ready {before = before} {after = after} untouched.0 ready,
+      untouched_sound may before after untouched sound)
 step_fine (Shut may folder) _ (PowerCuts {found} is) (commits, _, sound) =
     let sound = power_sound {folder = folder} {is_open = false} sound is in
     (commits, power_ready found (headed found sound), sound)
@@ -563,6 +568,7 @@ mod _ {Same : (old new : Db) → Type 0} where
   step_keeps (Open program folder) _ (Exchanges _ _ _) _ rests = rests
   step_keeps (Open program folder) _ Stops_ _ rests = (rests, tt)
   step_keeps (Shut may folder) _ Forgets _ rests = rests
+  step_keeps (Shut may folder) _ (Enters _ _) _ rests = rests
   step_keeps (Shut may folder) _ (PowerCuts _) _ rests = rests
   step_keeps (Shut may before) _ (Creates {own} {after = after} {outcome} _ none_ _) (_, _, (_, now, _, _)) rests =
       let empty_ = nothing_there may rests (subst (Each may) none_ now) in

@@ -24,7 +24,7 @@ from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost
 from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe, as_new
 from Rattle.lemma_file.specs.Steps use
-    Anew, Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+    Anew, Done, End, Failed, Killed, Outcome, Refused, Runs, Said, appends, enters, replaces, starts
 from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from native.List use length
@@ -152,9 +152,13 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       → AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older)
       → Step Same (Shut may folder) (Shut may (on_disk found))
 
-  -- A start that finds no log makes one. If another file in the folder says that a log was there, that log is lost, and
-  -- the program refuses. Such a sign mustn't get to the disk before the name `log` does, or a crash could leave it
-  -- alone. That isn't here. It is tested.
+  -- Every start begins with this, before it looks for the log. It touches only names that aren't here (`Names`), and it
+  -- can flush the folder. The rest of the start is one of the next steps.
+  Enters : {may : List Kept} {before after : Folder} {outcome : Outcome} (has_lock : Bool)
+      → Runs (enters has_lock (End Done)) before outcome after → Step Same (Shut may before) (Shut may after)
+
+  -- A start that finds no log makes one. But if there is a `lock` and no `log.first`, a log was there and is lost, and
+  -- the program refuses that. No crash can bring this about (`Lemmas.NamesTell.no_false_alarm`), so it is no step here.
   Creates : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome} → IsForm own → before.log ≡ none
       → Runs (starts own none 0) before outcome after
       → Step Same (Shut may before)

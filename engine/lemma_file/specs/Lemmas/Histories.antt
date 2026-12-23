@@ -6,15 +6,15 @@ from Rattle.lemma_file.specs.Disk use
     given_up, on_disk, on_file
 from Rattle.lemma_file.specs.Form use IsForm, TODAY, kind, log_in
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Enough, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Raise, Reached,
-    Renew, Replace, Safe, Start, as_new, if_done, is_done
+    Adopt, Append, Begin, Empty, Enough, Enter, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Raise,
+    Reached, Renew, Replace, Safe, Start, as_new, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use after_loss
 from Rattle.lemma_file.specs.Lemmas.Confirming use append_confirms, append_keeps
 from Rattle.lemma_file.specs.Lemmas.Ends use gives
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Holds
 from Rattle.lemma_file.specs.Lemmas.Heads use headed_is, read_newer
-from Rattle.lemma_file.specs.Lemmas.Older use Untouched, renewed_replaces
+from Rattle.lemma_file.specs.Lemmas.Older use Untouched, enters_leaves, leaves_all, renewed_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use New_one, Same, replace_goes, shown_found
 from Rattle.lemma_file.specs.Lemmas.Starting use raise_reads, start_confirms, start_keeps, start_reads
 from Rattle.lemma_file.specs.Steps use
@@ -97,7 +97,7 @@ either (Said Failed) after new old _ other = other
 either (Said Refused) after new old _ other = other
 either Killed after new old _ other = other
 
-untouched_sound : (may : List Kept) (before after : Folder) → Untouched before after → Sound before may false
+pub untouched_sound : (may : List Kept) (before after : Folder) → Untouched before after → Sound before may false
     → Sound after may false
 untouched_sound may before after (one, names) (good, log, older, _) =
     (good, subst (Each may) (sym one) log, fewer_all before.older after.older names older, tt)
@@ -307,6 +307,8 @@ pub sound : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached fol
 sound Empty = empty_sound
 sound (Kill {folder} r) = kill_sound {folder = folder} (sound r)
 sound (Forget {folder} r) = forget_sound {folder = folder} (sound r)
+sound (Enter {before} {after} {may} has_lock r runs) =
+    untouched_sound may before after (leaves_all runs (enters_leaves has_lock)) (sound r)
 sound (PowerCut {folder} r is) = power_sound {folder = folder} (sound r) is
 sound (LeaveOut {folder} {may} {form} {whole} {lsn} {log} {payload} r is enough) =
     let (digit, _, small) = one_of (form, whole, log ++ frame lsn payload) may (sound r).0 is in

@@ -2,12 +2,12 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Contract use
-    Ask, Dies, Does, DoesNot, Follows, Loop, Next, Tell, Tells, first, onto, rest
-from Rattle.lemma_file.specs.Disk use Call, Folder, worked
+    Ask, Dies, Does, DoesNot, Follows, Loop_on, Next, Tell, Tells, first, onto, rest
+from Rattle.lemma_file.specs.Disk use Call
 from Rattle.lemma_file.specs.Form use kind, log_in, old_log_in
 from Rattle.lemma_file.specs.Steps use
-    Answer, Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, cuts, opens,
-    starts, starts_with
+    Answer, Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs_on, Said, Stops, Then, Works, cuts,
+    enters, opens, starts, starts_with
 from Rattle.lemma_file.types use Headed, Lower, Old
 from native.List use drop, take
 from std.Bool use Bool, false, true
@@ -30,24 +30,28 @@ at_call (Then _ _ _) is = grind only is
 
 -- Whatever this code and the loop around it do from a state on is a run of the plan that is left there. So each theorem
 -- about the runs of a plan holds for them.
-pub by_contract : {State : Type 0} {asks : State → Next} {hears : Bool → State → State} (left : State → Plan)
-    → Follows asks hears left → {state : State} {before after : Folder} {outcome : Outcome}
-    → Loop asks hears state before outcome after → Runs (left state) before outcome after
-by_contract left (says, _) {state} (Tells {answer} {folder} is) =
-    subst (λ plan. Runs plan folder (Said answer) folder) (sym (at_end (left state) (sym (says state) ∙ is))) Ends
-by_contract left keeps {state} {before} {after} {outcome} (Does {call} is more) =
+pub by_contract : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {State : Type 0} {asks : State → Next} {hears : Bool → State → State} (left : State → Plan)
+    → Follows asks hears left → {state : State} {before after : Things} {outcome : Outcome}
+    → Loop_on does breaks asks hears state before outcome after → Runs_on does breaks (left state) before outcome after
+by_contract {does} {breaks} left (says, _) {state} (Tells {answer} {things} is) =
+    subst (λ plan. Runs_on does breaks plan things (Said answer) things)
+      (sym (at_end (left state) (sym (says state) ∙ is))) Ends
+by_contract {does} {breaks} left keeps {state} {before} {after} {outcome} (Does {call} is more) =
     let (says, goes_on) = keeps in
-    let next = subst (λ plan. Runs plan (worked call before) outcome after) (goes_on state call true is)
+    let next = subst (λ plan. Runs_on does breaks plan (does call before) outcome after) (goes_on state call true is)
       (by_contract left keeps more) in
-    subst (λ plan. Runs plan before outcome after) (sym (at_call (left state) (sym (says state) ∙ is))) (Works next)
-by_contract left keeps {state} {before} {after} {outcome} (DoesNot {call} {between} is broken more) =
+    subst (λ plan. Runs_on does breaks plan before outcome after)
+      (sym (at_call (left state) (sym (says state) ∙ is))) (Works next)
+by_contract {does} {breaks} left keeps {state} {before} {after} {outcome} (DoesNot {call} {between} is broken more) =
     let (says, goes_on) = keeps in
-    let other = subst (λ plan. Runs plan between outcome after) (goes_on state call false is)
+    let other = subst (λ plan. Runs_on does breaks plan between outcome after) (goes_on state call false is)
       (by_contract left keeps more) in
-    subst (λ plan. Runs plan before outcome after) (sym (at_call (left state) (sym (says state) ∙ is)))
-      (Fails broken other)
-by_contract left (says, _) {state} {before} {after} (Dies is broken) =
-    subst (λ plan. Runs plan before Killed after) (sym (at_call (left state) (sym (says state) ∙ is))) (Stops broken)
+    subst (λ plan. Runs_on does breaks plan before outcome after)
+      (sym (at_call (left state) (sym (says state) ∙ is))) (Fails broken other)
+by_contract {does} {breaks} left (says, _) {state} {before} {after} (Dies is broken) =
+    subst (λ plan. Runs_on does breaks plan before Killed after)
+      (sym (at_call (left state) (sym (says state) ∙ is))) (Stops broken)
 
 -- ---- The contracts can be met
 
@@ -56,8 +60,9 @@ pub can_follow : Follows first rest (λ plan. plan)
 can_follow = (λ _. refl, λ _ _ _ _. refl)
 
 -- and then the code does each run of the plan. So the contracts forbid none of those that the theorems are about.
-pub does_all : {plan : Plan} {before after : Folder} {outcome : Outcome}
-    → Runs plan before outcome after → Loop first rest plan before outcome after
+pub does_all : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {plan : Plan} {before after : Things} {outcome : Outcome}
+    → Runs_on does breaks plan before outcome after → Loop_on does breaks first rest plan before outcome after
 does_all Ends = Tells refl
 does_all (Works more) = Does refl (does_all more)
 does_all (Fails broken more) = DoesNot refl broken (does_all more)
@@ -66,15 +71,19 @@ does_all (Stops broken) = Dies refl broken
 -- ---- A step in two parts
 
 -- If the first part has said `Done`, the second one goes on from there.
-pub and_then : {plan next : Plan} {before between after : Folder} {outcome : Outcome}
-    → Runs plan before (Said Done) between → Runs next between outcome after → Runs (onto plan next) before outcome after
+pub and_then : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {plan next : Plan} {before between after : Things} {outcome : Outcome}
+    → Runs_on does breaks plan before (Said Done) between → Runs_on does breaks next between outcome after
+    → Runs_on does breaks (onto plan next) before outcome after
 and_then Ends then_ = then_
 and_then (Works more) then_ = Works (and_then more then_)
 and_then (Fails broken more) then_ = Fails broken (and_then more then_)
 
 -- Otherwise that is all.
-pub or_not : {plan next : Plan} {before after : Folder} {outcome : Outcome}
-    → Runs plan before outcome after → outcome ≢ Said Done → Runs (onto plan next) before outcome after
+pub or_not : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {plan next : Plan} {before after : Things} {outcome : Outcome}
+    → Runs_on does breaks plan before outcome after → outcome ≢ Said Done
+    → Runs_on does breaks (onto plan next) before outcome after
 or_not (Ends {answer = Done}) never = absurd (never refl)
 or_not (Ends {answer = Failed}) _ = Ends
 or_not (Ends {answer = Refused}) _ = Ends
@@ -82,7 +91,12 @@ or_not (Works more) other = Works (or_not more other)
 or_not (Fails broken more) other = Fails broken (or_not more other)
 or_not (Stops broken) _ = Stops broken
 
--- A start is `opens` and then `cuts`, for a file with the program's own number,
+-- A start is `enters` and then the rest,
+pub all_of_a_start : (has_lock : Bool) (next : Plan) → enters has_lock next ≡ onto (enters has_lock (End Done)) next
+all_of_a_start true next = refl
+all_of_a_start false next = refl
+
+-- and that is `opens` and then `cuts`, for a file with the program's own number,
 pub start_in_two : {own : ℕ} {seen : List ℕ} {whole : ℕ} (good : ℕ) → kind own seen ≡ Headed whole
     → starts own (some seen) good
       ≡ onto (opens own true (End Done)) (cuts own true whole (take good (log_in seen)) (drop good (log_in seen)))
