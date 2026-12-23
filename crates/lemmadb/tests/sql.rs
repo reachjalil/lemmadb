@@ -1350,6 +1350,43 @@ fn on_conflict_goes_by_the_first_key_that_is_taken() {
     assert_eq!(run(&mut other, "INSERT INTO t VALUES (1, 3) ON CONFLICT DO NOTHING"), "INSERT 0 1");
 }
 
+/// PostgreSQL's documentation promises it for ON CONFLICT DO UPDATE, and an UPDATE or DELETE does it after a wait. So
+/// whoever finds the condition false can count on that until the transaction ends.
+#[test]
+fn a_row_is_locked_too_if_it_does_not_meet_the_condition() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, v int); INSERT INTO t VALUES (1, 10)");
+    let done = |tag: &str| Ok(tag.to_string());
+    let upsert = "INSERT INTO t VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET v = 7 WHERE t.v > 50";
+    for level in ["READ COMMITTED", "REPEATABLE READ"] {
+        run(&mut me, &format!("BEGIN ISOLATION LEVEL {level}"));
+        assert_eq!(run(&mut me, upsert), "INSERT 0 0");
+        assert_eq!(waits(&mut other, "UPDATE t SET v = v + 1", || drop(run(&mut me, "COMMIT"))), done("UPDATE 1"));
+    }
+    for (sql, tag) in [("UPDATE t SET v = 7 WHERE v > 5", "UPDATE 0"), ("DELETE FROM t WHERE v > 5", "DELETE 0")] {
+        run(&mut me, "UPDATE t SET v = 10");
+        run(&mut me, "BEGIN; UPDATE t SET v = 0");
+        run(&mut other, "BEGIN");
+        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "COMMIT"))), done(tag));
+        assert_eq!(waits(&mut me, "UPDATE t SET v = 1", || drop(run(&mut other, "COMMIT"))), done("UPDATE 1"));
+    }
+    // Whoever has waited for such a lock finds another row, or none.
+    let gone = Err("40001 could not serialize access due to concurrent delete".to_string());
+    let changes = [
+        ("READ COMMITTED", "UPDATE t SET v = 60", done("INSERT 0 1")),
+        ("READ COMMITTED", "DELETE FROM t", done("INSERT 0 1")),
+        ("REPEATABLE READ", "DELETE FROM t", gone),
+    ];
+    for (level, change, wanted) in changes {
+        run(&mut me, &format!("BEGIN; {upsert}"));
+        run(&mut other, &format!("BEGIN ISOLATION LEVEL {level}"));
+        let end = || drop(run(&mut me, &format!("{change}; COMMIT")));
+        assert_eq!(waits(&mut other, upsert, end), wanted, "{level}, {change}");
+        run(&mut other, "COMMIT");
+    }
+}
+
 /// A snapshot can still have a row that is gone by now, and lacks those that came since. The error is about what is
 /// there. The rows of the transaction itself count too, and they are gone after the error.
 #[test]

@@ -60,6 +60,7 @@ def writing(rng, k):
         # A row that comes back after its id was deleted has a place at the end of the order, so new ids do too.
         f"INSERT INTO t VALUES ({k}, {n}, NULL)", f"INSERT INTO t VALUES ({rng.randint(5, 7)}, {n}, {u})",
         f"INSERT INTO t VALUES ({k}, {n}, NULL) ON CONFLICT (id) DO UPDATE SET v = t.v + excluded.v RETURNING v",
+        f"INSERT INTO t VALUES ({k}, {n}, NULL) ON CONFLICT (id) DO UPDATE SET v = excluded.v WHERE t.v > {x}",
         f"INSERT INTO t VALUES ({rng.choice([k, 5])}, {n}, {u}) ON CONFLICT DO NOTHING",
     ])
 

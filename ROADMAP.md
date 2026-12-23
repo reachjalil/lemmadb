@@ -21,7 +21,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.
 - **`SELECT .. FOR UPDATE` and foreign keys.** The engine has the locks on rows that both need, with theorems about them.
-  No SQL asks for one yet.
+  No SELECT asks for one yet.
 - **More of PostgreSQL's SQL,** such as `ALTER TABLE`, correlated subqueries, `numeric`, `interval`, `COPY` and
   savepoints. [A record](proofs/results/corpus.json) names many more.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.

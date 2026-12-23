@@ -12,6 +12,7 @@ use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
 use super::types::Type;
 use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
+use lemmadb_core::lemma_core::rowlock::RowMode;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use lemmadb_core::lemma_wal::MAX_PAYLOAD;
@@ -814,6 +815,10 @@ impl<'a> Work<'a> {
                         constrained values.";
             return Err(Error::new("21000", message).hint(hint));
         }
+        // Also if the condition isn't true, nobody else may change that row now.
+        if !self.lock_row(table, id, &old)? {
+            return Ok(None);
+        }
         let mut both = copy_row(&old);
         both.extend(copy_row(row));
         if let Some(filter) = filter
@@ -856,7 +861,7 @@ impl<'a> Work<'a> {
     }
 
     /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the
-    /// row again. If that is gone or doesn't meet the condition any more, nothing happens to it.
+    /// row again. If that doesn't meet the condition any more, it stays as it is, and if it is gone, nothing happens.
     fn change_row(
         &mut self,
         change: &Change,
@@ -868,10 +873,14 @@ impl<'a> Work<'a> {
         let (xid, number) = (self.transaction.xid, table.number);
         loop {
             if self.waited {
-                match self.turn.db().get(xid, number, id) {
-                    Some(now) if passes(conditions, &now, &self.limits)? => row = now,
-                    _ => return Ok(None),
+                let Some(now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
+                if !passes(conditions, &now, &self.limits)? {
+                    match self.lock_row(table, id, &now)? {
+                        true => return Ok(None),
+                        false => continue,
+                    }
                 }
+                row = now;
             }
             let new = match &change.set {
                 Some(set) => self.changed(table, set, &row, &row)?,
@@ -891,6 +900,22 @@ impl<'a> Work<'a> {
                 }
                 Outcome::Missing => return Ok(None),
                 other => self.wait_or_fail(other, table, &new, Some(id), before)?,
+            }
+        }
+    }
+
+    /// Locks a row until the end of the transaction, also if that then leaves it as it is. `false` means that the row can
+    /// be another one by now, or gone, and has to be looked at again.
+    fn lock_row(&mut self, table: &Table, id: u64, row: &Row) -> Result<bool, Error> {
+        loop {
+            match self.turn.db().lock(self.transaction.xid, table.number, id, RowMode::NoKeyUpdate, true) {
+                Outcome::Done => return Ok(true),
+                Outcome::Missing => return Ok(false),
+                other => self.wait_or_fail(other, table, row, Some(id), None)?,
+            }
+            // A snapshot has the same row as before, and the engine says if it has changed since.
+            if !self.transaction.repeatable {
+                return Ok(false);
             }
         }
     }
