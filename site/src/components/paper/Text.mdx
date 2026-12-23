@@ -339,7 +339,9 @@ program refuses a file that has lost some of it.
 None of this is proved. It's ordinary Rust, tested by killing the program, and on simulated disks that fail after any number of
 bytes or lose what wasn't flushed. Nobody has cut the power of a real machine yet. And behind it is a drive that has to mean what it says. If it confirms a flush
 too early, a power cut can lose a commit that a client has already heard of. It also has to leave alone what it has stored. A commit
-often begins in the sector in which the one before it ended, so that sector is written again. Nothing in this paper can prevent a loss there.
+often begins in the sector in which the one before it ended, so that sector is written again. And each start writes the end of the log
+again, up to 64 MiB of it, since after a flush that failed the system can go on showing bytes that the drive never got. Nothing in this
+paper can prevent a loss there.
 
 </Section>
 

@@ -14,7 +14,7 @@
 //! a gate where new transactions wait, for a second at most, while those that are open come to their end.
 
 use crate::Error;
-use crate::log::{BEFORE_COMMIT, Log};
+use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
@@ -157,6 +157,15 @@ fn numbers(commit: &[u8]) -> Option<(u64, usize)> {
     let size = u32::from_be_bytes(commit.get(4..8)?.try_into().ok()?) as usize;
     let number = u64::from_be_bytes(commit.get(8..16)?.try_into().ok()?);
     (size <= commit.len().checked_sub(BEFORE_COMMIT)?).then_some((number, size))
+}
+
+/// How many of these bytes one write takes: as many commits as it can have, and one in any case
+fn one_write(log: &[u8]) -> usize {
+    let mut end = 0;
+    while let Some((_, size)) = numbers(&log[end..]).filter(|it| end == 0 || end + BEFORE_COMMIT + it.1 <= MOST) {
+        end += BEFORE_COMMIT + size;
+    }
+    end
 }
 
 /// New transactions wait at the gate for so long at most, since somebody can be idle in one that is open.
@@ -537,11 +546,12 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// Writes all that isn't durable yet, for everybody who waits for it. The others work meanwhile.
+    /// Writes what isn't durable yet, for everybody who waits for it. The others work meanwhile.
     fn flush(&mut self, mut log: Box<dyn Log>) {
         let engine = self.engine.take().expect("a turn has the engine");
-        let bytes = engine.db.log()[(engine.durable - engine.base) as usize..].to_vec();
-        let end = engine.end();
+        let late = &engine.db.log()[(engine.durable - engine.base) as usize..];
+        let bytes = late[..one_write(late)].to_vec();
+        let end = engine.durable + bytes.len() as u64;
         drop(engine);
         // A log that panics has left nobody knows what, as one that fails.
         let done = catch_unwind(AssertUnwindSafe(|| log.append(&bytes)))
@@ -751,6 +761,27 @@ mod tests {
 
     fn waits<T>(answer: &Receiver<T>) -> bool {
         answer.recv_timeout(Duration::from_millis(50)).is_err()
+    }
+
+    /// A start writes the last of these writes again, so none may have more than that.
+    #[test]
+    fn one_write_has_whole_commits_and_not_too_many() {
+        let half = MOST / 2 - BEFORE_COMMIT;
+        let cases: [(&[usize], usize); 5] = [
+            (&[0, 5, 0], 3),
+            (&[half, half, 0], 2),
+            (&[half, half + 1, 0], 1),
+            (&[MOST - BEFORE_COMMIT, 0], 1),
+            (&[0, MOST - BEFORE_COMMIT], 1),
+        ];
+        for (sizes, count) in cases {
+            let mut log = Vec::new();
+            for size in sizes {
+                log.extend([&b"LMW1"[..], &(*size as u32).to_be_bytes(), &[0; 12]].concat());
+                log.resize(log.len() + size, 0);
+            }
+            assert_eq!(one_write(&log), sizes[..count].iter().map(|size| BEFORE_COMMIT + size).sum());
+        }
     }
 
     #[test]

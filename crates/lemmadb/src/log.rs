@@ -8,7 +8,7 @@
 //! None of this is proved. It is Rust over the operating system, and it is tested by
 //! killing the program and by cutting and damaging the files.
 
-use lemmadb_core::lemma_wal::{crc32c, recover};
+use lemmadb_core::lemma_wal::{MAX_PAYLOAD, crc32c, recover};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ pub trait Log: Send {
     /// can have left commits that were written and never flushed.
     fn cut(&mut self, good: u64, rest: &[u8]) -> io::Result<()>;
 
-    /// Adds bytes to the end, and returns once they are durable.
+    /// Adds bytes to the end, [`MOST`] or less, and returns once they are durable.
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
 
     /// Puts another log in place of this one. A crash at any moment leaves one or the other.
@@ -90,6 +90,8 @@ const MARK: u8 = 1;
 const COMMIT: &[u8] = b"LMW1";
 /// How many bytes the engine puts before what a commit does: these four, the length, the number and the checksum
 pub const BEFORE_COMMIT: usize = 20;
+/// The most that one `append` gets, which is enough for any commit
+pub const MOST: usize = BEFORE_COMMIT + MAX_PAYLOAD;
 
 /// The file's length is a multiple of this. If each commit made the file longer, each flush would have to store
 /// the new length too, in another place of the disk, and take about twice as long.
@@ -174,6 +176,22 @@ impl Folder {
     fn mark(&mut self, len: u64) -> io::Result<()> {
         self.file.seek(SeekFrom::Start(HEAD as u64 + len))?;
         self.file.write_all(&[MARK])
+    }
+
+    /// Writes the last bytes of the log anew, as many as one `append` can have written.
+    ///
+    /// After a flush that failed, the system can go on showing bytes that the disk never got, and say nothing at the
+    /// next flush. If the program was killed right then, nobody has taken them away. So a start doesn't believe that
+    /// what it reads there is stored, or will be with the next flush.
+    fn write_again(&mut self, len: u64) -> io::Result<()> {
+        // The bytes that were written in one piece took their place only after their flush.
+        let from = self.head.whole.max(len.saturating_sub(MOST as u64));
+        let place = SeekFrom::Start(HEAD as u64 + from);
+        let mut last = vec![0; (len - from) as usize];
+        self.file.seek(place)?;
+        self.file.read_exact(&mut last)?;
+        self.file.seek(place)?;
+        self.file.write_all(&last)
     }
 
     /// Takes away all that is behind this many bytes of the log.
@@ -368,8 +386,10 @@ impl Log for Folder {
             return self.replace(&log);
         }
         // The last commit can be on the disk without its mark, so this writes one in any case.
-        let done = if rest.is_empty() { self.mark(good) } else { self.end_at(good) };
-        done.and_then(|()| self.file.sync_all()).map_err(about(&self.log()))?;
+        self.write_again(good)
+            .and_then(|()| if rest.is_empty() { self.mark(good) } else { self.end_at(good) })
+            .and_then(|()| self.file.sync_all())
+            .map_err(about(&self.log()))?;
         self.len = good;
         self.room = self.file.metadata()?.len();
         Ok(())
@@ -388,9 +408,9 @@ impl Log for Folder {
         // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
         let done = at.and_then(|_| self.file.write_all(&all)).and_then(|()| self.file.sync_data());
         if done.is_err() {
-            // The system can go on showing bytes that the disk never got, and say nothing at the next flush. So
-            // they go, before a new start takes them for stored. This may fail too, and then nothing is lost: the byte
-            // behind the last commit stays in any case, as the mark or as the first of the new bytes.
+            // Nobody was told of these bytes, so they go. A new start would have to keep them, and on a full disk it
+            // couldn't. This may fail too, and then nothing is lost: the byte behind the last commit stays in any case,
+            // as the mark or as the first of the new bytes.
             let _ = self.mark(self.len);
             let _ = self.file.set_len(start + 1);
             return done.map_err(about(&self.log()));

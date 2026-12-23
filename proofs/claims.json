@@ -757,7 +757,7 @@
       "area": "storage",
       "label": "trusted",
       "says": "The operating system and the disk keep what they were told to flush.",
-      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Two more things are taken as given: a write at the end of the log harms no flushed byte beside it, though the sector with the end of the last commit is written again, and a flush that fails says so. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power.",
+      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Two more things are taken as given: a write harms no byte that was flushed before, neither beside it nor in its place, though each commit writes the last sector of the one before it again, and each start up to 64 MiB of the log's end; and a flush that fails says so once. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power.",
       "theorems": [],
       "tests": []
     },

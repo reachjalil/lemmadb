@@ -189,7 +189,7 @@ def record(program, root):
             before = rows or set()
             rows = before | {row} if row > 0 else before - {-row}
             contents.append(rows)
-        runs.append((contents, change, trace))
+        runs.append((contents, change, trace, is_killed))
     return runs
 
 
@@ -199,7 +199,7 @@ def disks(runs, root, forgets=None):
     """The disks to try: what is on them, which rows the table can have there, what has to be in one of the files, and
     where that was"""
     chance, disk, sure, kept = random.Random(1), Folder(), None, b""
-    for number, (contents, change, trace) in enumerate(runs, 1):
+    for number, (contents, change, trace, is_killed) in enumerate(runs, 1):
         if change:
             log = disk.now["db"].now["log"]
             log.flush()
@@ -218,6 +218,10 @@ def disks(runs, root, forgets=None):
                 if (key := hash((program.answers, frozenset(files.items())))) not in seen:
                     seen.add(key)
                     yield files, can_be, kept, f"run {number}, step {step}, {call[0]}"
+        if is_killed:
+            # Its last flush has failed. The next run reads these bytes all the same, since the system still has them.
+            # It has forgotten that the disk doesn't, so another flush alone won't bring them there.
+            disk.now["db"].now["log"].since = []
 
 
 def ask(program, folder, sql):
