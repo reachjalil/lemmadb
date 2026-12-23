@@ -307,7 +307,7 @@ CHECKS = {
     "tests": Check(
         "Does the Rust around the engine pass its tests?",
         ["cargo test --workspace"], tests,
-        ["Cargo.*", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt"], ("rustc",)),
+        ["Cargo.*", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt", "crates/lemmadb/tests/logs/*"], ("rustc",)),
     "crashes": Check(
         "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
         ["env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash"], tests,

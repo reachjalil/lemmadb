@@ -101,6 +101,10 @@ Take from it what you need, but don't go on with it as if nothing had happened. 
 
 The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose. LemmaDB refuses such a log if its definitions don't fit, but it can't know whether the rows are the ones that were once written.
 
+## A log from an older version
+
+Each version opens the databases of the versions before it, from 0.1.0 on. The tests have two logs that the program of 0.1.0 wrote. Every change to LemmaDB has to find in them what was stored: each row, the keys and the checks, the defaults, and the next number of each identity column. Before a release, the earlier programs also write databases with random statements, and the new one goes on with them.
+
 ## A log from a newer version
 
 A newer LemmaDB can write commits that this one can't use. Such a commit is whole, so it is no damage, and nothing is cut off. LemmaDB refuses to open the database, says why, and leaves the log as it is. The version that wrote it can still open the folder. So you can always go back to an older version and see whether it can read your data.

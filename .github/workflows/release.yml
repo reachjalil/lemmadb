@@ -65,6 +65,20 @@ jobs:
           "$lemmadb" "$RUNNER_TEMP/bank" -c "CREATE TABLE account (id int, balance int)"
           "$lemmadb" "$RUNNER_TEMP/bank" -c "INSERT INTO account VALUES (1, 100)"
           "$lemmadb" "$RUNNER_TEMP/bank" -c "SELECT balance FROM account" | grep -w 100
+      # crates/lemmadb/tests/older.rs opens the logs that are kept of each release. Here its program writes many more.
+      - name: It goes on with the databases of every release before it
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list --exclude-drafts --limit 1000 --json tagName \
+            --jq '.[].tagName | select(startswith("v") and . != env.GITHUB_REF_NAME)'); do
+            old=lemmadb-${tag#v}-$TARGET
+            ls "crates/lemmadb/tests/logs/${tag#v}.log"
+            gh release download "$tag" --dir "$tag" --pattern "$old.tar.gz" --pattern SHA256SUMS
+            (cd "$tag" && sha256sum --check --ignore-missing SHA256SUMS && tar -xzf "$old.tar.gz")
+            python3 tests/upgrade.py "$tag/$old/lemmadb" --program "target/$TARGET/release/lemmadb" --seconds 60
+          done
       - name: Pack it
         run: |
           mkdir "$NAME"

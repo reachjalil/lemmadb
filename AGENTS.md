@@ -78,7 +78,8 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
   which is an entry in the crate's `faults.json` that a test has to catch.
 - No dependencies, only Rust's `std`. No `unsafe`.
 - Bytes on disk outlive the program. A change to what is written there needs a version that older files
-  don't have, and a test that reads an older file.
+  don't have. `crates/lemmadb/tests/older.rs` opens the logs that earlier releases have written, and `tests/upgrade.py` lets
+  the program of such a release write more of them. Never change those logs.
 - Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
 - What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
 - Most functions have 5 to 40 lines, and all have plain names. A comment says why, in one sentence, for a stranger.

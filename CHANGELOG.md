@@ -1,7 +1,8 @@
 # Changelog
 
 What each version brings to somebody who uses LemmaDB. It is a research preview, so any version before 1.0 may
-change SQL behavior, the Rust interface or the files on disk, and says so here.
+change SQL behavior, the Rust interface or the files on disk, and says so here. But each version opens the databases
+of those before it, from 0.1.0 on.
 
 ## Unreleased
 

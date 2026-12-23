@@ -9,7 +9,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 
 - SQL for tables, keys, checks, indexes, joins, grouping and transactions, with PostgreSQL's answers and
   PostgreSQL's errors. The rest of SQL is refused with an error that names it.
-- A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte.
+- A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte. Each release
+  opens the logs of the ones before it, from 0.1.0 on.
 - PostgreSQL's protocol, so that `psql` can connect, and programs with a driver for PostgreSQL.
 - Theorems about the engine's design that anyone can check again with one command.
 - The engine's source, accepted by the Rattle compiler against its contracts, and
@@ -25,9 +26,6 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **More of PostgreSQL's SQL,** such as `ALTER TABLE`, correlated subqueries, `interval`, `COPY` and
   savepoints. [A record](proofs/results/corpus.json) names many more.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
-- **A log format that lasts.** A later release has to read every log of an earlier one. What is missing is this promise,
-  and old logs that every release is tested with. The other way round, a release refuses a log that it can't read whole,
-  and leaves it as it is.
 
 [PROMPTS.md](PROMPTS.md) has several of these as tasks for a coding agent.
 

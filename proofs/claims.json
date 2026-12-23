@@ -819,6 +819,15 @@
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/program.rs", "crates/lemmadb/tests/sql.rs"]
     },
     {
+      "id": "storage-older",
+      "area": "storage",
+      "label": "tested",
+      "says": "A log that version 0.1.0 has written opens, with the same rows, keys, checks, defaults and next numbers.",
+      "means": "For two logs of its released program that have each type, one of them with a part that VACUUM had written anew. They are opened, written to, and written anew. Before a release, its program also writes logs with random statements, and the new one goes on with them.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/older.rs", "tests/upgrade.py"]
+    },
+    {
       "id": "storage-shorter-log",
       "area": "storage",
       "label": "tested",

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Let an earlier LemmaDB write databases, and go on with them in this one.
+
+usage: upgrade.py OLD [--program PATH] [--seconds N] [--seed N] [--rounds N]
+       upgrade.py OLD --keep VERSION
+
+OLD is the program of an earlier release. A round is one seed, and a script of random statements. The old program does
+the first half and is killed. Then this one opens a copy of the log, and both do the second half, with the same answers.
+Then the old program opens what this one wrote, and has to find the same rows. At last this one also does what the old
+one didn't know. The old one has to refuse the tables that it can't read, find the rows of all others, and leave the
+file as it is.
+
+`--keep` makes the logs that crates/lemmadb/tests/older.rs opens, from what logs/VERSION.sql beside it says.
+"""
+import argparse
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from answers import same, text
+from random_statements import Step, Writer
+from servers import ROOT, LemmaDB, lemmadb_program
+
+LOGS = ROOT / "crates/lemmadb/tests/logs"
+REFUSED = "0A000"
+UNREADABLE = "can't be read by this version of LemmaDB"
+
+
+class Side(LemmaDB):
+    """A LemmaDB with one session, that can go on with the log of another one."""
+
+    def __init__(self, name, program):
+        super().__init__(program)
+        self.name = name
+
+    def start(self):
+        super().start()
+        self.client = self.connect()
+
+    def go_on_with(self, log):
+        self.kill()
+        shutil.rmtree(self.data, ignore_errors=True)
+        self.data.mkdir()
+        (self.data / "log").write_bytes(log)
+        self.start()
+
+    def log(self):
+        """The file, once nobody writes to it any more."""
+        self.kill()
+        return (self.data / "log").read_bytes()
+
+    def ask(self, step):
+        return self.client.ask(step.sql, step.params, step.binary)
+
+    def content(self):
+        """Each table and index with its definition, and the rows. It has an error in the place of what can't be read."""
+        found = {"what there is": self.ask(Step("SELECT kind, name, parent, sql FROM lemma_schema ORDER BY 1, 2"))}
+        for kind, name, _, _ in found["what there is"][0].rows:
+            if kind == "table":
+                found[name] = self.ask(Step(f"SELECT * FROM {name}"))
+        return found
+
+
+def compare(step, old, new, when):
+    if not same(step, old, new):
+        said = f"the old one says\n{text(old)}\nthis one says\n{text(new)}"
+        sys.exit(f"{when}: {step.sql} {step.params or ''}\n{said}")
+
+
+def compare_content(old, new, when, excuse=None):
+    """Compares all rows, but not those of a table that the old one refuses with these words."""
+    if old.keys() != new.keys():
+        sys.exit(f"{when}: the old one has {sorted(old)}, and this one {sorted(new)}")
+    for name in old:
+        [answer] = old[name]
+        if not (excuse and answer.error and excuse in answer.error["M"]):
+            compare(Step(f"the content of {name}"), old[name], new[name], when)
+
+
+def play(seed, old, new):
+    """One round, and how many answers were compared in it"""
+    # There is one crash here, in the middle. Any other in the script only ends its transaction.
+    steps = [Step("ROLLBACK") if step.crash else step for step in Writer(random.Random(seed)).script(80)]
+    half, newer = len(steps) // 2, []
+    shutil.rmtree(old.data, ignore_errors=True)
+    old.kill()
+    old.start()
+    for step in steps[:half]:
+        if old.ask(step)[-1].outcome == REFUSED:
+            newer.append(step)
+    log = old.log()
+    old.go_on_with(log)
+    new.go_on_with(log)
+    compare_content(old.content(), new.content(), f"Seed {seed}, after the old one was killed")
+    for step in steps[half:]:
+        one = old.ask(step)
+        if one[-1].outcome == REFUSED:
+            newer.append(step)
+            new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
+        else:
+            compare(step, one, new.ask(step), f"Seed {seed}, after a start with the old log")
+    content = new.content()
+    old.go_on_with(new.log())
+    compare_content(old.content(), content, f"Seed {seed}, as the old one opens the log of this one")
+    new.start()
+    for step in newer:
+        new.ask(step)
+    content, log = new.content(), new.log()
+    old.go_on_with(log)
+    compare_content(old.content(), content, f"Seed {seed}, as the old one opens a log with something newer", UNREADABLE)
+    if old.log() != log:
+        sys.exit(f"Seed {seed}: the old one has changed a log that it can't read whole")
+    return len(steps) - half
+
+
+def keep(old, version):
+    """Writes two logs, one without the script's VACUUM and one with it."""
+    script = (LOGS / f"{version}.sql").read_text()
+    for name, statements in (version, script.replace("\nVACUUM;\n", "\n")), (f"{version}-vacuum", script):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([old, folder], input=statements, text=True, check=True, stdout=subprocess.DEVNULL)
+            shutil.copyfile(Path(folder) / "log", LOGS / f"{name}.log")
+            print(f"wrote {(LOGS / name).relative_to(ROOT)}.log")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("old", type=Path)
+    parser.add_argument("--keep", metavar="VERSION")
+    parser.add_argument("--program", help="this version's program, which is built if this is left out")
+    parser.add_argument("--seconds", type=float, default=30)
+    parser.add_argument("--seed", type=int, default=1, help="the first round's seed")
+    parser.add_argument("--rounds", type=int, default=10**9)
+    args = parser.parse_args()
+    if args.keep:
+        return keep(args.old.resolve(), args.keep)
+    until, answers = time.monotonic() + args.seconds, 0
+    with Side("the old one", args.old.resolve()) as old, Side("this one", lemmadb_program(args.program)) as new:
+        for seed in range(args.seed, args.seed + args.rounds):
+            if time.monotonic() > until:
+                break
+            answers += play(seed, old, new)
+    print(f"{answers} answers are the same, seeds {args.seed} to {seed}")
+
+
+if __name__ == "__main__":
+    main()
