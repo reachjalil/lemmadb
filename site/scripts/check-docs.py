@@ -52,7 +52,8 @@ NOISE = re.compile(r"^bash: child setpgid .*\n", re.M)
 FENCE = re.compile(r"^```(\w+)([^\n]*)\n(.*?)^```$", re.M | re.S)
 # A path in `code`, or a link to a file or a folder of the repository
 PLACE = re.compile(r"`((?!target/)(?:[\w.-]+/)+[\w.-]*|[A-Z]+\.md)`|https://github\.com/reachjalil/lemmadb/(?:blob|tree)/main/([^)#\s]+)")
-PATIENCE = 10
+# Seconds that an example may take. A busy machine can need more than ten.
+PATIENCE = 60
 
 
 class Wrong(Exception):
