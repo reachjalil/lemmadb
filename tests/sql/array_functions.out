@@ -88,6 +88,16 @@ SELECT array_position(ARRAY[[1, 2]], 1);
 ERROR:  0A000: searching for elements in multidimensional arrays is not supported
 SELECT array_position(ARRAY[[1]], 1, NULL);
 ERROR:  0A000: searching for elements in multidimensional arrays is not supported
+SELECT array_position(ARRAY[1, 2], NULL, NULL), array_position('{}'::int[], 2, NULL), array_position('{}'::int[], NULL, NULL);
+ array_position | array_position | array_position 
+----------------+----------------+----------------
+                |                |               
+(1 row)
+
+SELECT array_position(ARRAY[1, NULL], NULL, NULL);
+ERROR:  22004: initial position must not be null
+SELECT array_position(ARRAY[NULL, 1], 1, NULL);
+ERROR:  22004: initial position must not be null
 SELECT array_positions(ARRAY[[1, 2]], 1);
 ERROR:  0A000: searching for elements in multidimensional arrays is not supported
 SELECT array_position(ARRAY[1, 2], 'a');

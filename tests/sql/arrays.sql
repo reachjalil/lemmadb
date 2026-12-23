@@ -156,3 +156,17 @@ SELECT id FROM city WHERE id = ANY ('1,2');
 SELECT id FROM city WHERE id = ANY ('{1,x}');
 SELECT id FROM city WHERE small = ANY ('{1,99999}');
 SELECT id FROM city WHERE id = ANY ();
+
+-- A month and 30 days are equal here too, and look different.
+CREATE TABLE pause (id int, lengths interval ARRAY DEFAULT '{1 day}', shortest interval);
+INSERT INTO pause VALUES (1, ARRAY[interval '1 month', '30 days', NULL], '30 days'), (2, '{"1 day 02:03:04","-3 mons",24:00:00}', '1 day'), (3, NULL, NULL), (4, '{}', '24 hours');
+INSERT INTO pause (id) VALUES (5) RETURNING *;
+SELECT lengths FROM pause ORDER BY lengths DESC, id;
+SELECT id FROM pause WHERE shortest = ANY (lengths) OR shortest <> ALL ('{1 month,1 day}') ORDER BY id;
+SELECT ARRAY[interval '1 month'] = ARRAY[interval '30 days'], '{1 month}'::interval[] < '{31 days}', '{1 month}'::interval[] @> '{30 days}', '{1 month}'::interval[] && '{29 days}';
+SELECT DISTINCT lengths FROM (VALUES (ARRAY[interval '1 month']), (ARRAY[interval '30 days'])) AS t (lengths);
+SELECT array_agg(DISTINCT shortest), array_agg(shortest ORDER BY shortest, id), max(lengths) FROM pause;
+SELECT array_position(ARRAY[interval '1 month', '30 days'], '30 days'), array_remove(ARRAY[interval '1 month', '30 days', '1 day'], '720:00');
+SET intervalstyle = 'iso_8601';
+SELECT lengths, lengths::text, lengths[1] FROM pause ORDER BY id;
+RESET intervalstyle;

@@ -848,6 +848,7 @@ fn a_statement_can_be_canceled() {
     for long in [
         format!("SELECT count(*) FROM {a}, {b}"),
         format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT 1 FROM {b})"),
+        format!("SELECT count(*) FROM {a}, unnest(array_fill(a, ARRAY[9000])) b WHERE a > b"),
         "WITH RECURSIVE x AS (SELECT 1 UNION ALL SELECT 1 FROM x) SELECT count(*) FROM x".to_string(),
     ] {
         client.send(&query(&long));

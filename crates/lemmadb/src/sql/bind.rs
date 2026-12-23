@@ -1634,6 +1634,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 }
                 return Ok(Typed::call(Op::Coalesce, args, Text, at));
             }
+            ("width_bucket", 2) if matches!(args[1].kind, Unknown | Type::Array(_)) => {
+                return Err(Error::unsupported("width_bucket with an array").at(at));
+            }
             // PostgreSQL has these for its interval or macaddr too, so without a type it could be more than one thing.
             ("date_part" | "date_trunc" | "extract", 2) | ("trunc", 1) if args[args.len() - 1].kind == Unknown => {
                 return Err(unclear_function(shown, &args, at));

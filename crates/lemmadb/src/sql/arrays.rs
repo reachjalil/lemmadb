@@ -131,6 +131,10 @@ impl Act {
                 let start = match start {
                     [] => i64::MIN,
                     [Value::Int(start)] => *start,
+                    // PostgreSQL only looks at this if there is something to find.
+                    _ if array.entries.iter().all(|entry| is_null(wanted) && !is_null(entry)) => {
+                        return Ok(Value::Null);
+                    }
                     _ => return Err(Error::new("22004", "initial position must not be null")),
                 };
                 let first = array.bounds.first().map_or(1, |(_, first)| i64::from(*first));
