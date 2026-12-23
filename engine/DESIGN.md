@@ -30,8 +30,8 @@ Its earlier history isn't public, so what stands here has to be judged by what c
 | `crates/lemmadb/` | SQL, sessions, the log on disk and PostgreSQL's protocol, in ordinary Rust |
 
 The engine is a state machine in memory. It opens no file, starts no thread and reads no
-clock. `Db::log` gives the bytes to store before anyone hears that a transaction committed,
-and whoever calls the engine has to do that.
+clock. `Db::log` shows the bytes to store before anyone hears that a transaction committed,
+and `Db::hand_over` gives them away. Whoever calls the engine has to store them.
 
 ## Try it
 
@@ -198,6 +198,17 @@ costs a million small steps, and never a pass over its table.
 
 `specs/Replaying.antt` describes that code, and `Lemmas/Replaying.antt` proves that it gives the same database as
 applying one record after another, which is what the theorems about recovery are about. No theorem is about time.
+
+## Who keeps the log
+
+Once the log is on the disk, nobody needs it in memory. `hand_over` gives everything that the engine has added since the
+last time, and keeps none of it. Only the number of the last commit stays, since the next one goes on from there.
+
+`Lemmas/HandingOver.antt` proves that this changes nothing else, however often it happens and between any calls. With all
+that was handed over in front of what is left, the database is one that has kept its whole log (`handed_reach`). So the
+theorems about recovery hold for the pieces together: `handed_durable` says that they bring back what was committed, and
+`handed_cut` what they give if they end too early. The model of the disk in the next section has a database that keeps its
+log, and by `handed_reach` it is that one.
 
 ## What a crash leaves
 

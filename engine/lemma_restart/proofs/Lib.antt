@@ -148,7 +148,7 @@ same_row-returns known = elim known.after-match.branch [
 
 pub restart-returns-clause-reach {𝓁} : needs.restart-returns-clause-reach-goal {𝓁}
 restart-returns-clause-reach known =
-    let reached = subst Reach (sym (ap (λ it. it.0) known.recover-again.ensures.value)) (recovers known.log.result.now) in
+    let reached = subst Reach (sym (ap (λ it. it.0) known.recover-again.ensures.value)) (recovers known.deref.result.now) in
     let begun = subst Reach (sym known.begin-its.ensures.unnamed-2) (called reached (Begin true)) in
     subst Reach (sym known.end-db) (does begun known.abort.ensures.value (Abort _ known.begin-its.range))
 

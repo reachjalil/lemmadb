@@ -1432,6 +1432,31 @@ fn a_unique_index_holds_in_every_longer_history() {
     every_history(std::env::var("LEMMA_MOVES").map_or(6, |n| n.parse().unwrap()));
 }
 
+/// One database keeps its log, and its twin hands it over now and then.
+#[test]
+fn a_log_in_pieces_is_the_same_log() {
+    let mut rng = Rng(11);
+    for _ in 0..200 {
+        let (mut whole, mut twin, mut pieces) = (one_row(), one_row(), Vec::new());
+        for step in 0..30 {
+            let (rows, keeps) = (rng.below(4) as i64, rng.below(4) > 0);
+            for db in [&mut whole, &mut twin] {
+                let xid = db.begin(false);
+                for n in 0..rows {
+                    assert!(matches!(db.insert(xid, 0, int(100 * step + n)), Outcome::Row(_)));
+                }
+                assert_eq!(if keeps { db.commit(xid) } else { db.abort(xid) }, Outcome::Done);
+            }
+            if rng.below(3) == 0 {
+                pieces.extend(twin.hand_over());
+                assert!(twin.log().is_empty());
+            }
+            assert_eq!([&pieces, twin.log()].concat(), whole.log());
+        }
+        assert_eq!(Db::recover(&[&pieces, twin.log()].concat()).1, whole.log().len());
+    }
+}
+
 #[test]
 fn recovery_stops_at_a_damaged_byte() {
     let mut db = Db::new();

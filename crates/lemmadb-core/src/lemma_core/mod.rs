@@ -411,6 +411,11 @@ impl Db {
         &self.log
     }
 
+    /// Gives the log since the last time to whoever writes it to the disk, and keeps none of it.
+    pub fn hand_over(&mut self) -> Vec<u8> {
+        mem::take(&mut self.log)
+    }
+
     fn fresh_snapshot(&self, xid: u64) -> Snapshot {
         Snapshot { own: xid, next: self.status.len() as u64, running: running(&self.active) }
     }
@@ -943,7 +948,7 @@ impl Db {
 
     // ---- Recovery
 
-    /// The database that a log describes, and how much of the log is good.
+    /// The database that a log describes, and how much of the log is good. `hand_over` gives that part again.
     ///
     /// It keeps one version of each row, made by transaction 1, which stands for everyone before.
     pub fn recover(log: &[u8]) -> (Db, usize) {
