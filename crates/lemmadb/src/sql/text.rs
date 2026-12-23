@@ -1,0 +1,163 @@
+//! Functions that write a value in another way: `format`, `quote_literal`, `encode`, `translate` and the like.
+
+use super::eval::{check_size, padding};
+use super::print::quoted_name;
+use super::types::{check_text, from_hex, hex, unescape};
+use crate::{Error, Value};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::iter::repeat;
+
+fn wrong(message: impl Into<String>) -> Error {
+    Error::new("22023", message)
+}
+
+/// `format`: the text with a value for each `%s`, `%I` and `%L`. Between those two characters can stand which value it
+/// is, as in `%2$s`, and how wide it gets, with a `-` if the blanks come behind it.
+pub fn formatted(format: &str, values: &[Value]) -> Result<String, Error> {
+    let (mut all, mut rest, mut next) = (String::new(), format, 0);
+    while let Some((before, behind)) = rest.split_once('%') {
+        all += before;
+        if let Some(behind) = behind.strip_prefix('%') {
+            all.push('%');
+            rest = behind;
+            continue;
+        }
+        let ((mut width, mut behind), mut is_left) = (number(behind)?, false);
+        if let (Some(place), Some(others)) = (width, behind.strip_prefix('$')) {
+            let zero = || wrong("format specifies argument 0, but arguments are numbered from 1");
+            next = place.checked_sub(1).ok_or_else(zero)?;
+            (width, behind) = (None, others);
+        }
+        if width.is_none() {
+            is_left = behind.starts_with('-');
+            (width, behind) = number(behind.trim_start_matches('-'))?;
+            if behind.starts_with('*') && width.is_none() {
+                return Err(Error::unsupported("a width from an argument, as in \"%*s\","));
+            }
+        }
+        let mut letters = behind.chars();
+        let text = written(letters.next(), values.get(next))?;
+        let blanks = padding(" ", width.unwrap_or(0).saturating_sub(text.chars().count()))?;
+        check_size(all.len() + blanks.len() + text.len())?;
+        all.extend(if is_left { [&text[..], &blanks] } else { [&blanks[..], &text] });
+        (rest, next) = (letters.as_str(), next + 1);
+    }
+    Ok(all + rest)
+}
+
+/// The number at the start of a text, and what comes behind it
+fn number(text: &str) -> Result<(Option<usize>, &str), Error> {
+    let rest = text.trim_start_matches(|next: char| next.is_ascii_digit());
+    let digits = &text[..text.len() - rest.len()];
+    match digits.parse::<i32>() {
+        _ if digits.is_empty() => Ok((None, rest)),
+        Ok(number) => Ok((Some(number as usize), rest)),
+        Err(_) => Err(Error::new("22003", "number is out of range")),
+    }
+}
+
+/// A value as the letter of `format` wants it: as it is, as a name, or as a literal
+fn written(letter: Option<char>, value: Option<&Value>) -> Result<Cow<'_, str>, Error> {
+    let hint = "For a single \"%\" use \"%%\".";
+    let text = if let Some(Value::Text(text)) = value { Some(check_text(text)?) } else { None };
+    Ok(match (letter, text) {
+        (None, _) => return Err(wrong("unterminated format() type specifier").hint(hint)),
+        (Some(letter), _) if !"sIL".contains(letter) => {
+            return Err(wrong(format!("unrecognized format() type specifier \"{letter}\"")).hint(hint));
+        }
+        _ if value.is_none() => return Err(wrong("too few arguments for format()")),
+        (Some('I'), Some(name)) => quoted_name(name).into(),
+        (Some('I'), None) => return Err(Error::new("22004", "null values cannot be formatted as an SQL identifier")),
+        (Some('L'), text) => text.map_or("NULL".into(), |text| quoted_text(text).into()),
+        (_, text) => text.unwrap_or_default().into(),
+    })
+}
+
+/// A literal for this text. With a `\` in it, it starts with an E, and so means the same whatever the settings are.
+pub fn quoted_text(text: &str) -> String {
+    let start = if text.contains('\\') { "E" } else { "" };
+    format!("{start}'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// Each character that is in `old` becomes the one at the same place in `new`, or goes away if there is none.
+pub fn translate(text: &str, old: &str, new: &str) -> Result<String, Error> {
+    let pairs: Vec<_> = old.chars().zip(new.chars().map(Some).chain(repeat(None))).collect();
+    // From the end, so that the first place counts for a character that is there twice
+    let news: HashMap<_, _> = pairs.into_iter().rev().collect();
+    let all = text.chars().filter_map(|letter| *news.get(&letter).unwrap_or(&Some(letter)));
+    check_size(all.clone().map(char::len_utf8).sum())?;
+    Ok(all.collect())
+}
+
+type Encoding = (&'static str, fn(&[u8]) -> Result<String, Error>, fn(&str) -> Result<Vec<u8>, Error>);
+
+/// The texts that bytes can become: a name, what `encode` does, and what `decode` does
+const ENCODINGS: [Encoding; 3] = [
+    ("hex", |bytes| Ok(hex(bytes)), from_hex),
+    ("base64", |bytes| Ok(base64(bytes)), from_base64),
+    ("escape", escape, unescape),
+];
+
+pub fn encoding(name: &str) -> Result<&'static Encoding, Error> {
+    let found = ENCODINGS.iter().find(|encoding| encoding.0.eq_ignore_ascii_case(name));
+    found.ok_or_else(|| wrong(format!("unrecognized encoding: \"{name}\"")))
+}
+
+/// Zero and what isn't ASCII become `\ooo`, and `\` becomes two of them.
+fn escape(bytes: &[u8]) -> Result<String, Error> {
+    let digit = |bits: u8| char::from(b'0' + (bits & 7));
+    let mut text = String::new();
+    for byte in bytes {
+        match byte {
+            0 | 0x80.. => text.extend(['\\', digit(byte >> 6), digit(byte >> 3), digit(*byte)]),
+            b'\\' => text += "\\\\",
+            _ => text.push(char::from(*byte)),
+        }
+        check_size(text.len())?;
+    }
+    Ok(text)
+}
+
+const DIGITS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for line in bytes.chunks(57) {
+        for three in line.chunks(3) {
+            let bits = (0..3).fold(0, |bits, at| bits << 8 | usize::from(*three.get(at).unwrap_or(&0)));
+            for at in 0..4 {
+                text += if at > three.len() { "=" } else { &DIGITS[bits >> (18 - 6 * at) & 63..][..1] };
+            }
+        }
+        // A line has 76 digits, as in a mail, and even the last one ends with this if it is full.
+        if line.len() == 57 {
+            text.push('\n');
+        }
+    }
+    text
+}
+
+fn from_base64(text: &str) -> Result<Vec<u8>, Error> {
+    let (mut bytes, mut bits, mut place, mut count) = (Vec::new(), 0, 0, 3);
+    for sign in text.chars().filter(|sign| !matches!(sign, ' ' | '\n' | '\t' | '\r')) {
+        let digit = match DIGITS.find(sign) {
+            Some(digit) => digit as u32,
+            None if sign == '=' && count < 3 => 0,
+            // The first one says how many bytes four digits give. PostgreSQL keeps to that for all behind them too.
+            None if sign == '=' && place > 1 => {
+                count = place - 1;
+                0
+            }
+            None if sign == '=' => return Err(wrong("unexpected \"=\" while decoding base64 sequence")),
+            None => return Err(wrong(format!("invalid symbol \"{sign}\" found while decoding base64 sequence"))),
+        };
+        (bits, place) = (bits << 6 | digit, place + 1);
+        if place == 4 {
+            bytes.extend(&bits.to_be_bytes()[1..=count]);
+            (bits, place) = (0, 0);
+        }
+    }
+    let hint = "Input data is missing padding, is truncated, or is otherwise corrupted.";
+    if place == 0 { Ok(bytes) } else { Err(wrong("invalid base64 end sequence").hint(hint)) }
+}

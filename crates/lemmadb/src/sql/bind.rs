@@ -190,6 +190,8 @@ type Way = (Vec<Type>, Type, Op);
 /// text is a regular expression, and not a number.
 const FUNCTIONS: &[Function] = &[
     ("ascii", &[Text], Int4, Op::Ascii),
+    ("bit_length", &[Text], Int4, Op::Size(8)),
+    ("bit_length", &[Bytea], Int4, Op::Size(8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
     ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
@@ -209,6 +211,8 @@ const FUNCTIONS: &[Function] = &[
     ("date_trunc", &[Text, Timestamp], Timestamp, Op::Begin(Timestamp)),
     ("date_trunc", &[Text, Timestamptz], Timestamptz, Op::Begin(Timestamptz)),
     ("date_trunc", &[Text, Timestamptz, Text], Timestamptz, Op::Missing),
+    ("decode", &[Text, Text], Bytea, Op::Decode),
+    ("encode", &[Bytea, Text], Text, Op::Encode),
     ("extract", &[Text, Date], NUMERIC, Op::Extract(Date)),
     ("extract", &[Text, Timestamp], NUMERIC, Op::Extract(Timestamp)),
     ("extract", &[Text, Timestamptz], NUMERIC, Op::Extract(Timestamptz)),
@@ -225,7 +229,7 @@ const FUNCTIONS: &[Function] = &[
     ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
-    ("length", &[Bytea], Int4, Op::Size),
+    ("length", &[Bytea], Int4, Op::Size(1)),
     ("length", &[Bytea, Text], Int4, Op::Missing),
     ("lower", &[Text], Text, Op::Lower),
     ("lpad", &[Text, Int4], Text, Op::Pad(true)),
@@ -233,14 +237,21 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("md5", &[Text], Text, Op::Md5),
+    ("md5", &[Bytea], Text, Op::Md5),
     ("now", &[], Timestamptz, Op::Known),
-    ("octet_length", &[Text], Int4, Op::Size),
-    ("octet_length", &[Char(None)], Int4, Op::Size),
-    ("octet_length", &[Bytea], Int4, Op::Size),
+    ("octet_length", &[Text], Int4, Op::Size(1)),
+    ("octet_length", &[Char(None)], Int4, Op::Size(1)),
+    ("octet_length", &[Bytea], Int4, Op::Size(1)),
+    ("overlay", &[Text, Text, Int4], Text, Op::Overlay),
+    ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
+    ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Missing),
+    ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Missing),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Missing),
+    ("quote_ident", &[Text], Text, Op::QuoteName),
     ("random", &[], Float8, Op::Random),
     ("random", &[Int4, Int4], Int4, Op::Random),
     ("random", &[Int8, Int8], Int8, Op::Missing),
@@ -258,6 +269,10 @@ const FUNCTIONS: &[Function] = &[
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
     ("set_config", &[Text, Text, Bool], Text, Op::Configure),
+    ("sha224", &[Bytea], Bytea, Op::Sha(224)),
+    ("sha256", &[Bytea], Bytea, Op::Sha(256)),
+    ("sha384", &[Bytea], Bytea, Op::Sha(384)),
+    ("sha512", &[Bytea], Bytea, Op::Sha(512)),
     ("split_part", &[Text, Text, Int4], Text, Op::Split),
     ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("strpos", &[Text, Text], Int4, Op::Find),
@@ -271,7 +286,10 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Text, Text, Text], Text, Op::Missing),
     ("substring", &[Bytea, Int4], Bytea, Op::Missing),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
+    ("to_hex", &[Int4], Text, Op::Hex(Int4)),
+    ("to_hex", &[Int8], Text, Op::Hex(Int8)),
     ("transaction_timestamp", &[], Timestamptz, Op::Known),
+    ("translate", &[Text, Text, Text], Text, Op::Translate),
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
@@ -326,7 +344,7 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `function` has a rule of its own
-const OTHERS: [&str; 3] = ["concat", "concat_ws", "pg_typeof"];
+const OTHERS: [&str; 6] = ["concat", "concat_ws", "format", "pg_typeof", "quote_literal", "quote_nullable"];
 
 const AGGREGATES: [&str; 7] = ["bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
@@ -1199,17 +1217,32 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value.exp];
                 return Ok(Typed::call(Op::Case, args, value.kind, at));
             }
-            ("concat", 1..) | ("concat_ws", 2..) => {
-                let is_listed = name == "concat_ws";
-                if is_listed && args[0].kind != Unknown && !args[0].kind.is_text() {
+            ("concat" | "format", 1..) | ("concat_ws", 2..) => {
+                let (op, has_text) = match name {
+                    "concat" => (Op::Concat, false),
+                    "concat_ws" => (Op::Listed, true),
+                    _ => (Op::Format, true),
+                };
+                if has_text && args[0].kind != Unknown && !args[0].kind.is_text() {
                     return Err(no_function(shown, &args, at));
                 }
                 let mut texts = Vec::new();
-                for (place, arg) in args.into_iter().enumerate() {
-                    let arg = if is_listed && place == 0 { self.settle(arg, Text)? } else { self.any(arg)? };
-                    texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
+                for arg in args {
+                    texts.push(if has_text && texts.is_empty() {
+                        self.convert(arg, Text)?.exp
+                    } else {
+                        let arg = self.any(arg)?;
+                        Exp::Call(Op::Show(arg.kind), vec![arg.exp])
+                    });
                 }
-                return Ok(Typed::call(if is_listed { Op::Listed } else { Op::Concat }, texts, Text, at));
+                return Ok(Typed::call(op, texts, Text, at));
+            }
+            ("quote_literal" | "quote_nullable", 1) => {
+                let mut args = vec![Exp::Call(Op::QuoteText, self.convert_all(args, Text)?)];
+                if name == "quote_nullable" {
+                    args.push(Exp::value(Value::Text("NULL".into())));
+                }
+                return Ok(Typed::call(Op::Coalesce, args, Text, at));
             }
             // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
             ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {

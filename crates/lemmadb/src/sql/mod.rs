@@ -9,6 +9,8 @@
 //! | [`types`] | SQL types, and how the engine keeps them |
 //! | `bind` | Names and types: which column is meant, and which operation of which type |
 //! | `eval` | What an expression gives for a row |
+//! | `text` | Functions that write a value in another way, such as `format` and `encode` |
+//! | `sums` | md5 and SHA-2 |
 //! | `select` | Queries: joins, groups, order, and which index helps |
 //! | `subquery` | What a subquery gets from the query around it, and when it runs |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
@@ -32,6 +34,8 @@ mod run;
 mod select;
 mod settings;
 mod subquery;
+mod sums;
+mod text;
 pub mod types;
 
 use crate::databases;

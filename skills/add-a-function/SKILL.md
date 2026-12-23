@@ -26,10 +26,10 @@ python3 tests/compare.py text                 # shows where LemmaDB differs
    its result, and an operation. One line for each signature. The list goes by the alphabet, and the rules that choose
    among several signatures are PostgreSQL's and are there already.
    A function of one number or two goes into `MATH` below it, with all types that it takes.
-4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `on_text`. One of `MATH` gets a new
-   `Math` instead, and an arm in `call` in `sql/types/float.rs` or `sql/types/numeric.rs`. It gets values of the types
-   that you named. If an argument is NULL, so is the result, and your arm isn't asked. Only the operations up to
-   `Concat` have their own idea of NULL.
+4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `on_text`. What takes more than a few
+   lines has a function in `sql/text.rs`, as `translate` does. One of `MATH` gets a new `Math` instead, and an arm in
+   `call` in `sql/types/float.rs` or `sql/types/numeric.rs`. It gets values of the types that you named. If an argument
+   is NULL, so is the result, and your arm isn't asked. Only the operations up to `Concat` have their own idea of NULL.
 5. **Tell others**: give it a line in the table of functions in `site/src/content/docs/sql.md`, whose examples `./check`
    tries, one in `tests/random_statements.py`, so that random questions use it, and a word in `CHANGELOG.md`.
 6. **Check** `python3 tests/compare.py text`, then `./check` and `./check postgres`.

@@ -37,7 +37,7 @@ Compare these two:
 
 > Add support for arrays.
 
-> Add `translate(text, old, new)`. It replaces each character of the text that is in `old` with the one at the same place in `new`. If `new` is shorter, a character without a partner is left out. If a character is in `old` twice, the first one counts. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
+> Add `get_byte(bytes, place)`. It gives the byte at this place of a `bytea` as an `integer`, where the first one has the number 0. A place that isn't there is an error with PostgreSQL's code and words, and `NULL` in either argument gives `NULL`. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
 
 The first one hides a hundred decisions, and the agent will make them without you. The second is one thing, with its edges, its limits and its end. A task like that answers four questions:
 

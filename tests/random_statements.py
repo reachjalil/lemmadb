@@ -52,6 +52,7 @@ FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 CURVES = ["sin", "cos", "tan", "cot", "atan", "cbrt", "degrees", "radians"]
+ENCODINGS = ["hex", "base64", "escape"]
 # Settings with some values, as SET takes them. With each of them, the other statements give what they gave before.
 SETTINGS = {
     "application_name": ["a", "'it''s'", "é", "''"],
@@ -223,9 +224,9 @@ class Writer:
         more = {
             "boolean": [lambda: f"({self.condition(depth)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
-                        lambda: f"ascii({self.safe('text', depth - 1)})",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
-                        lambda: f"octet_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
+                        lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
+                        lambda: f"ascii({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
                         lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
@@ -263,7 +264,17 @@ class Writer:
                      lambda: f"split_part({some()}, {self.atom(kind)}, {rng.choice([-2, -1, 1, 2, 3])})",
                      lambda: f"substr({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
                      lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",
-                     lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
+                     lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})",
+                     lambda: f"translate({some()}, {self.atom(kind)}, {self.atom(kind)})",
+                     lambda: f"overlay({some()} PLACING {self.atom(kind)} FROM {rng.randint(1, 4)}"
+                             f"{rng.choice(['', ' FOR 0', ' FOR 2', ' FOR -1'])})",
+                     lambda: f"quote_{rng.choice(['literal', 'nullable'])}({any_kind()})", lambda: f"quote_ident({some()})",
+                     lambda: f"format('{self.place()}{self.place()}%%', {any_kind()}, {some()}, {any_kind()})",
+                     lambda: f"md5({self.safe(rng.choice(['bytea', 'text']), depth - 1)})",
+                     lambda: f"to_hex({self.safe(rng.choice(WHOLE[1:]), depth - 1)})",
+                     lambda: f"encode({self.safe('bytea', depth - 1)}, '{rng.choice(ENCODINGS)}')"],
+            "bytea": [lambda: f"sha{rng.choice([224, 256, 384, 512])}({some()})",
+                      lambda: f"decode(md5({self.safe('text', depth - 1)}), '{rng.choice(ENCODINGS)}')"],
             "name": [lambda: f"{any_kind()}::name"],
             "character(4)": [lambda: f"{any_kind()}::{kind}"],
             "bpchar": [lambda: f"{any_kind()}::bpchar",
@@ -279,6 +290,11 @@ class Writer:
             ways += [lambda: f"({some()} {rng.choice('&|#')} {some()})", lambda: f"(~{some()})",
                      lambda: f"({some()} {rng.choice(['<<', '>>'])} {self.safe(rng.choice(WHOLE[:2]), depth - 1)})"]
         return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def place(self):
+        """One value for format, which has three of them and gets two of these"""
+        rng = self.rng
+        return f"%{rng.choice(['', '1$', '2$'])}{rng.choice(['', '-'])}{rng.choice(['', '', '4'])}{rng.choice('sL')}"
 
     def time(self, depth):
         return self.safe(self.rng.choice(["date", "timestamp", "timestamptz"]), depth)
@@ -338,7 +354,9 @@ class Writer:
                 f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END"]
         text = self.column(["text", "varchar(4)", *PADDED])
         if text and self.some(0.15):
-            return f"{text}::integer"
+            return rng.choice([f"{text}::integer", f"length(decode({text}, '{rng.choice(ENCODINGS)}'))",
+                               f"length(format({text}, {name}))", f"ascii(chr({name}::integer))",
+                               f"length(overlay({text} PLACING 'xy' FROM {name}::integer))"])
         broken = self.column(["double precision", "numeric"])
         if broken and self.some(0.3):
             bounds = rng.choice(["-2, 3", "3, -2", "-2.25, 1.5", "0, 100"])

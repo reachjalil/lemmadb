@@ -178,3 +178,14 @@ SELECT chr(57343);
 ERROR:  54000: requested character not valid for encoding: 57343
 SELECT chr(1114112);
 ERROR:  54000: requested character too large for encoding: 1114112
+SELECT ascii('日本'), ascii('  '::char(2)), ascii(NULL), chr(26085), chr(97::smallint), chr(NULL);
+ ascii | ascii | ascii | chr | chr | chr 
+-------+-------+-------+-----+-----+-----
+ 26085 |     0 |       | 日  | a   | 
+(1 row)
+
+SELECT chr(97::bigint);
+ERROR:  42883: function chr(bigint) does not exist
+LINE 1: SELECT chr(97::bigint);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.

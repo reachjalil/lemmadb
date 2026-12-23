@@ -109,7 +109,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
 /// Where a value could stand
 const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
-    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|overlay (|row (|some (|\
+    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
@@ -1953,6 +1953,17 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// `PLACING b FROM 2 FOR 3` inside of `overlay(a PLACING b FROM 2 FOR 3)`, which is `overlay(a, b, 2, 3)`
+    fn placing(&mut self, args: &mut Vec<Expr>) -> Parsed<()> {
+        if self.eat("placing") {
+            args.push(self.expr()?);
+            self.expect("from")?;
+            args.push(self.expr()?);
+            args.extend(self.optional("for")?);
+        }
+        Ok(())
+    }
+
     fn call(&mut self, name: Name) -> Parsed<Expr> {
         let at = name.at;
         let mut call = Box::new(Call { name, args: Vec::new(), star: false, distinct: false });
@@ -1965,8 +1976,10 @@ impl Parser<'_> {
                 self.eat("all");
             }
             call.args = self.list(Self::expr)?;
-            if call.name.text == "substring" && call.args.len() == 1 {
-                self.span(&mut call.args)?;
+            match &call.name.text[..] {
+                "substring" if call.args.len() == 1 => self.span(&mut call.args)?,
+                "overlay" if call.args.len() == 1 => self.placing(&mut call.args)?,
+                _ => {}
             }
         }
         self.without("for|from|order by|similar")?;

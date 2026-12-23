@@ -897,9 +897,14 @@ fn an_expression_cannot_use_up_the_memory() {
     assert_eq!(error(&mut me, &format!("SELECT string_agg({million}, '') FROM generate_series(1, 70)")), refused);
     assert_eq!(error(&mut me, &format!("SELECT length({})", vec![&million[..]; 70].join(" || "))), refused);
     assert_eq!(error(&mut me, &format!("SELECT concat_ws(',', {})", vec![&million[..]; 70].join(", "))), refused);
-    for large in
-        ["repeat('abc', 30000000)", "lpad('a', 2000000000)", "rpad('a', 2000000000, 'b')", "lpad('', 40000000, 'äöü')"]
-    {
+    assert_eq!(error(&mut me, &format!("SELECT format(repeat('%1$s', 70), {million})")), refused);
+    for large in [
+        "repeat('abc', 30000000)",
+        "lpad('a', 2000000000)",
+        "rpad('a', 2000000000, 'b')",
+        "lpad('', 40000000, 'äöü')",
+        "format('%-2000000000s', 'a')",
+    ] {
         assert_eq!(error(&mut me, &format!("SELECT {large}")), refused, "{large}");
     }
     // Each text here is small enough, but all of them are there at once.

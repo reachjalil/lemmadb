@@ -58,6 +58,21 @@ impl Display for Name {
     }
 }
 
+/// Words that can be the name of a column and not of a function. `quote_ident` has quotes for them too.
+const COLUMN_WORDS: &str = "between bigint bit boolean char character coalesce dec decimal exists extract float \
+    greatest grouping inout int integer interval json json_array json_arrayagg json_exists json_object json_objectagg \
+    json_query json_scalar json_serialize json_table json_value least merge_action national nchar none normalize nullif \
+    numeric out overlay position precision real row setof smallint substring time timestamp treat trim values varchar \
+    xmlattributes xmlconcat xmlelement xmlexists xmlforest xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable";
+
+/// A name as `quote_ident` writes it
+pub fn quoted_name(name: &str) -> String {
+    match COLUMN_WORDS.split(' ').any(|word| word == name) {
+        true => format!("\"{name}\""),
+        false => Name::new(name, 0).to_string(),
+    }
+}
+
 impl Display for Isolation {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         out.write_str(match self {

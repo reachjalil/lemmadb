@@ -443,7 +443,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a = ANY (b)", 11, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
-        ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("SELECT ARRAY[1]", 7, "ARRAY"),
         ("SELECT a[1]", 8, "an array"),

@@ -341,6 +341,7 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `chr` | `chr(128512)` | `😀` |
 | `length`, `char_length`, `character_length` | `length('Zürich')` | `6` |
 | `octet_length` | `octet_length('Zürich')` | `7` |
+| `bit_length` | `bit_length('Zürich')` | `56` |
 | `lower`, `upper` | `upper('oslo')` | `OSLO` |
 | `initcap` | `initcap('new york')` | `New York` |
 | `left`, `right` | `right('LemmaDB', 2)` | `DB` |
@@ -351,6 +352,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `starts_with` | `starts_with('LemmaDB', 'Lemma')` | `t` |
 | `split_part` | `split_part('a-b-c', '-', 2)` | `b` |
 | `replace` | `replace('a-b-c', '-', '+')` | `a+b+c` |
+| `translate` | `translate('a-b_c', '-_', '+')` | `a+bc` |
+| `overlay` | `overlay('Lemma--' PLACING 'DB' FROM 6)` | `LemmaDB` |
 | `reverse` | `reverse('LemmaDB')` | `BDammeL` |
 | `repeat` | `repeat('ab', 3)` | `ababab` |
 | `lpad`, `rpad` | `lpad('42', 5, '0')` | `00042` |
@@ -358,6 +361,13 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `btrim`, `ltrim`, `rtrim` | `btrim('xxhixx', 'x')` | `hi` |
 | `concat` | `concat('a', NULL, 1)` | `a1` |
 | `concat_ws` | `concat_ws(', ', 'Oslo', NULL, 'Norway')` | `Oslo, Norway` |
+| `format` | `format('INSERT INTO %I VALUES (%L)', 'My table', 'it''s')` | `INSERT INTO "My table" VALUES ('it''s')` |
+| `quote_ident` | `quote_ident('My table')` | `"My table"` |
+| `quote_literal`, `quote_nullable` | `quote_literal('it''s')` | `'it''s'` |
+| `to_hex` | `to_hex(255)` | `ff` |
+| `encode`, `decode` | `encode('Oslo'::bytea, 'base64')` | `T3Nsbw==` |
+| `md5` | `md5('Oslo')` | `f4830432874f86d2e2a1a5f2dbebbc80` |
+| `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
@@ -371,6 +381,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
 | `current_setting` | `current_setting('DateStyle')` | `ISO, MDY` |
 | `set_config` | `set_config('work_mem', '8MB', false)` | `8MB` |
+
+`format` puts its other arguments where a `%` stands: `%s` as they are, `%I` as a name and `%L` as a literal, each with quotes where it needs them. `%2$s` is the second of them. `%10s` makes it 10 characters wide, and `%-10s` puts the blanks behind it. LemmaDB refuses `%*s`, where the width is an argument too. `encode` and `decode` know `hex`, `base64` and `escape`.
 
 `date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 

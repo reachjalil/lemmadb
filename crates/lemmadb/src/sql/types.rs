@@ -455,9 +455,13 @@ fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
 
 /// PostgreSQL's two ways to write bytes: `\x` and hexadecimal digits, or the bytes as they are, with `\\` and `\ooo`.
 fn parse_bytes(text: &str) -> Result<Vec<u8>, Error> {
-    let Some(digits) = text.strip_prefix("\\x") else {
-        return unescape(text.as_bytes()).ok_or_else(|| Error::new("22P02", "invalid input syntax for type bytea"));
-    };
+    match text.strip_prefix("\\x") {
+        Some(digits) => from_hex(digits),
+        None => unescape(text),
+    }
+}
+
+pub fn from_hex(digits: &str) -> Result<Vec<u8>, Error> {
     let wrong = |digit: char| Error::new("22023", format!("invalid hexadecimal digit: \"{digit}\""));
     let odd = || Error::new("22023", "invalid hexadecimal data: odd number of digits");
     let mut bytes = Vec::with_capacity(digits.len() / 2);
@@ -471,16 +475,17 @@ fn parse_bytes(text: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn unescape(mut text: &[u8]) -> Option<Vec<u8>> {
+pub fn unescape(text: &str) -> Result<Vec<u8>, Error> {
+    let mut text = text.as_bytes();
     let mut bytes = Vec::with_capacity(text.len());
     loop {
         let (byte, rest) = match text {
-            [] => return Some(bytes),
+            [] => return Ok(bytes),
             [b'\\', b'\\', rest @ ..] => (b'\\', rest),
             [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', rest @ ..] => {
                 ((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'), rest)
             }
-            [b'\\', ..] => return None,
+            [b'\\', ..] => return Err(Error::new("22P02", "invalid input syntax for type bytea")),
             [byte, rest @ ..] => (*byte, rest),
         };
         bytes.push(byte);
@@ -516,7 +521,7 @@ fn print_uuid(bytes: &[u8]) -> String {
     text
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     let halves = bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]);
     halves.map(|half| b"0123456789abcdef"[half as usize] as char).collect()
 }

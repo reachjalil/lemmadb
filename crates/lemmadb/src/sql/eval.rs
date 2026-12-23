@@ -4,10 +4,14 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
+use super::print::quoted_name;
 use super::run::Work;
 use super::subquery::Sub;
+use super::sums::{md5, sha};
+use super::text::{encoding, formatted, quoted_text, translate};
 use super::types::{
-    DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, numeric, part, to_float,
+    DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric, part,
+    to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -109,6 +113,7 @@ pub enum Op {
     Distinct,
     /// The greatest argument, or the least if the flag isn't set
     Most(bool, Type),
+    Format,
     /// `concat_ws`
     Listed,
     Concat,
@@ -149,8 +154,8 @@ pub enum Op {
     /// `starts_with`
     Starts,
     Length,
-    /// How many bytes a text or a `bytea` has
-    Size,
+    /// How many bytes a text or a `bytea` has, times this number
+    Size(i64),
     Substring,
     Left,
     Right,
@@ -158,6 +163,19 @@ pub enum Op {
     Trim(bool, bool),
     Replace,
     Find,
+    /// `to_hex`
+    Hex(Type),
+    Translate,
+    Overlay,
+    /// `quote_ident`
+    QuoteName,
+    /// `quote_literal`
+    QuoteText,
+    Encode,
+    Decode,
+    Md5,
+    /// `sha256` and the others, by how many bits the sum has
+    Sha(usize),
     /// `width_bucket`
     Bucket(Type),
     Random,
@@ -321,10 +339,8 @@ impl Op {
             Op::Any(how) => return one_of(how, args, row, room),
             Op::Case => return case(args, row, room),
             Op::Coalesce => return coalesce(args, row, room),
-            Op::Listed => return listed(args, row, room),
             Op::Concat | Op::Join => return joined(self == Op::Join, args, row, room),
             Op::Most(greatest, kind) => return most(greatest, kind, args, row, room),
-            Op::Bucket(kind) => return bucket(kind, args, row, room),
             Op::Setting | Op::Configure => return setting(self == Op::Configure, args, row, room),
             Op::Schema => {
                 let path = room.work.context.settings.borrow().path();
@@ -332,15 +348,21 @@ impl Op {
             }
             _ => {}
         }
-        // None of the others has more arguments, and a list on the heap would take longer than most of them.
-        let mut values = [const { Value::Null }; 3];
+        // Few of the others have more arguments, and a list on the heap would take longer than most of them.
+        let (mut few, mut many) = ([const { Value::Null }; 3], Vec::new());
+        let values = if args.len() <= few.len() {
+            &mut few[..args.len()]
+        } else {
+            many.resize_with(args.len(), || Value::Null);
+            &mut many[..]
+        };
         for (value, arg) in values.iter_mut().zip(args) {
             *value = arg.within(row, room)?;
             if let Value::Text(text) = value {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(&values[..args.len()], &room.work.limits, room.work.context.date_order.get())?;
+        let value = self.apply(values, &room.work.limits, room.work.context.date_order.get())?;
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
@@ -352,6 +374,12 @@ impl Op {
             (Op::IsNull, [it]) => Flag(is_null(it)),
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
+            (Op::Listed, [Text(between), texts @ ..]) => {
+                let there = texts.iter().filter_map(|text| if let Text(text) = text { Some(&text[..]) } else { None });
+                check_size(there.clone().map(|text| text.len() + between.len()).sum())?;
+                Text(there.collect::<Vec<_>>().join(&between[..]))
+            }
+            (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
@@ -390,7 +418,13 @@ impl Op {
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Ascii, [Text(it)]) => Int(check_text(it)?.chars().next().map_or(0, |c| c as i64)),
             (Op::Chr, [Int(code)]) => Text(character(*code)?.to_string().into()),
-            (Op::Size, [Text(it)]) => Int(it.len() as i64),
+            (Op::Size(unit), [Text(it)]) => Int(it.len() as i64 * unit),
+            (Op::Bucket(kind), _) => bucket(kind, args)?,
+            (Op::Hex(Type::Int4), [Int(it)]) => Text(format!("{:x}", *it as i32).into()),
+            (Op::Hex(_), [Int(it)]) => Text(format!("{it:x}").into()),
+            (Op::Md5, [Text(bytes)]) => Text(hex(&md5(bytes)).into()),
+            (Op::Sha(bits), [Text(bytes)]) => Text(sha(bits, bytes)),
+            (Op::Encode, [Text(bytes), Text(name)]) => Text(encoding(check_text(name)?)?.1(bytes)?.into()),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
@@ -441,6 +475,20 @@ impl Op {
                     if let [Text(away)] = more { check_text(away)? } else { " " }.chars().collect();
                 let text = if start { text.trim_start_matches(|it| away.contains(&it)) } else { text };
                 Text(if end { text.trim_end_matches(|it| away.contains(&it)) } else { text }.into())
+            }
+            (Op::QuoteName, []) => Text(quoted_name(text).into()),
+            (Op::QuoteText, []) => Text(quoted_text(text).into()),
+            (Op::Decode, [Text(name)]) => Text(encoding(check_text(name)?)?.2(text)?),
+            (Op::Translate, [Text(old), Text(new)]) => {
+                Text(translate(text, check_text(old)?, check_text(new)?)?.into())
+            }
+            (Op::Overlay, [_, Int(..1), ..]) => {
+                return Err(Error::new("22011", "negative substring length not allowed"));
+            }
+            (Op::Overlay, [Text(new), Int(start), more @ ..]) => {
+                let count = if let [Int(count)] = more { *count } else { check_text(new)?.chars().count() as i64 };
+                Type::Int4.fits(Int(start + count))?;
+                Text([&cut(text, 1, *start), &new[..], &cut(text, start + count, i64::MAX)].concat())
             }
             (Op::Replace, [Text(old), Text(new)]) => Text(replace(text, check_text(old)?, check_text(new)?)?.into()),
             (Op::Find, [Text(part)]) => {
@@ -569,22 +617,6 @@ fn coalesce(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
     Ok(Value::Null)
 }
 
-/// `concat_ws`: the texts with the first one between them, without those that are NULL
-fn listed(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
-    let first = args[0].within(row, room)?;
-    let separator = if let Value::Text(separator) = &first { &separator[..] } else { &[] };
-    let (mut all, mut between) = (Vec::new(), &[][..]);
-    for arg in &args[1..] {
-        if let Value::Text(text) = arg.within(row, room.beside(separator.len() + all.len())?)? {
-            check_size(all.len() + between.len() + text.len())?;
-            all.extend_from_slice(between);
-            all.extend(text);
-            between = separator;
-        }
-    }
-    Ok(if is_null(&first) { Value::Null } else { Value::Text(all) })
-}
-
 /// `||`, or `concat`, which leaves out what is NULL
 fn joined(is_strict: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
     let (mut all, mut has_null) = (Vec::new(), false);
@@ -702,7 +734,7 @@ fn capitals(text: &str) -> String {
 }
 
 /// So many characters of a text that is repeated for as long as it takes, or none if it is empty
-fn padding(fill: &str, count: usize) -> Result<String, Error> {
+pub fn padding(fill: &str, count: usize) -> Result<String, Error> {
     check_size((count / fill.chars().count().max(1)).saturating_mul(fill.len()))?;
     Ok(fill.chars().cycle().take(count).collect())
 }
@@ -842,12 +874,8 @@ fn ends(text: &str, part: &str, limits: &Limits) -> Result<bool, Error> {
 
 /// Which of some equal parts between two bounds a number is in. They count from 1, and what is outside is in one part
 /// more at either end.
-fn bucket(kind: Type, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
-    let values = args.iter().map(|arg| arg.within(row, room)).collect::<Result<Vec<_>, _>>()?;
-    let [number, first, last, Value::Int(parts)] = &values[..] else { return Ok(Value::Null) };
-    if values.iter().any(is_null) {
-        return Ok(Value::Null);
-    }
+fn bucket(kind: Type, values: &[Value]) -> Result<Value, Error> {
+    let [number, first, last, Value::Int(parts)] = values else { return Ok(Value::Null) };
     let wrong = |message| Err(Error::new("2201G", message));
     let is = |text, values: &[Value]| {
         kind.parse(text).is_ok_and(|other| values.iter().any(|value| kind.compare(value, &other) == 1))

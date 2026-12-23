@@ -50,3 +50,5 @@ SELECT chr(0);
 SELECT chr(55296);
 SELECT chr(57343);
 SELECT chr(1114112);
+SELECT ascii('日本'), ascii('  '::char(2)), ascii(NULL), chr(26085), chr(97::smallint), chr(NULL);
+SELECT chr(97::bigint);
