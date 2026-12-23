@@ -699,6 +699,24 @@ fn whoever_is_alone_in_a_database_can_rename_it() {
     assert_eq!(server.connect("postgres").ask("SELECT * FROM lemma_schema"), "SELECT 0");
 }
 
+/// In a new folder somebody can be in a database that has no name yet. It is there for whoever renames it.
+#[test]
+fn a_database_can_be_renamed_before_its_first_use() {
+    let folder = place("new name");
+    let server = Server::start(&folder);
+    let (mut me, mut you) = (server.connect("me"), server.connect("you"));
+    let error = "ERROR 55006 database \"me\" is being accessed by other users";
+    assert_eq!(you.ask("ALTER DATABASE me RENAME TO shop"), error);
+    assert_eq!(you.ask("ALTER DATABASE nothing RENAME TO shop"), no("nothing").replace("FATAL", "ERROR"));
+    assert_eq!(me.ask("ALTER DATABASE me RENAME TO shop"), "ALTER DATABASE");
+    assert_eq!(name(&folder).as_deref(), Some("shop\n"));
+    assert_eq!((me.ask("SELECT 1"), you.ask("SELECT 1")), (GONE.to_string(), GONE.to_string()));
+    for database in ["me", "you"] {
+        assert_eq!(server.refusal(database), no(database));
+    }
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+}
+
 /// Whatever a session is at, it ends, and its client hears why without asking.
 #[test]
 fn force_ends_every_session() {

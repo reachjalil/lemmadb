@@ -253,7 +253,8 @@ impl Databases {
         let folder = self.find(names, name)?;
         // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
         // both are there, and DROP has nothing to do.
-        if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
+        let is_unknown = folder.is_none() && names.users(name).is_empty();
+        if is_unknown && (new.is_some() || names.first.is_some() && name != ALWAYS) {
             return Err(self.unknown(names, name));
         }
         new.map_or(Ok(()), |new| self.check_new(names, new))?;
@@ -415,7 +416,13 @@ pub(crate) fn act(
                 done => done?,
             }
         }
-        DatabaseAction::RenameTo(new) => seat.all.change(seat, &name.text, Some(&new.text), false, limits)?,
+        DatabaseAction::RenameTo(new) => {
+            if seat.name == name.text {
+                // It can still have no name at all.
+                seat.settle(true)?;
+            }
+            seat.all.change(seat, &name.text, Some(&new.text), false, limits)?;
+        }
         DatabaseAction::SetUtc => {
             let names = seat.all.names();
             if seat.name != name.text && seat.all.find(&names, &name.text)?.is_none() {
