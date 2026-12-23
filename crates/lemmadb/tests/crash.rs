@@ -464,6 +464,27 @@ fn a_file_goes_on_if_no_other_can_take_its_place() {
     assert_eq!(ask(&folder, "SELECT n FROM a ORDER BY n"), [[2], [3]]);
 }
 
+/// A server can run on while somebody deletes its folder, and starts another one in the same place.
+#[test]
+fn a_database_stops_when_its_folder_is_gone() {
+    let (folder, _one) = place("gone");
+    for sql in ["INSERT INTO a VALUES (2)", "VACUUM"] {
+        let old = Database::open(&folder).unwrap();
+        let mut me = old.connect();
+        me.run("CREATE TABLE a (n int); INSERT INTO a VALUES (1), (2); DELETE FROM a WHERE n = 2").unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let new = Database::open(&folder).unwrap();
+        new.connect().run("CREATE TABLE b (n int); INSERT INTO b VALUES (1)").unwrap();
+        assert!(me.run(sql).err().unwrap().message.contains("/lock: this file or its folder was moved or deleted"));
+        // It doesn't go on, not even with reading.
+        assert_eq!(me.run("SELECT n FROM a").err().unwrap().code, "58030");
+        new.connect().run("INSERT INTO b VALUES (2)").unwrap();
+        drop(new);
+        assert_eq!(ask(&folder, "SELECT n FROM b ORDER BY n"), [[1], [2]]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
 /// Others can see a commit that is still on its way to the disk. Whatever they learn from it, an error too,
 /// has to wait as long as the commit itself.
 #[test]

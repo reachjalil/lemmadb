@@ -68,8 +68,8 @@ pub struct Folder {
     len: u64,
     /// How long the file is
     room: u64,
-    // The lock ends when this file is closed.
-    _lock: File,
+    /// The lock ends when this file is closed.
+    lock: File,
 }
 
 /// What stands before the log in its file
@@ -108,9 +108,14 @@ impl Folder {
         let lock = path.join("lock");
         let lock = files().create(true).truncate(false).open(&lock).map_err(about(&lock))?;
         lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => {
-                io::Error::new(ErrorKind::WouldBlock, format!("the database in {} is already open", path.display()))
-            }
+            TryLockError::WouldBlock => io::Error::new(
+                ErrorKind::WouldBlock,
+                format!(
+                    "the database in {} is already open. Don't delete its file `lock`, since two programs at once \
+                     would lose each other's commits.",
+                    path.display()
+                ),
+            ),
             TryLockError::Error(error) => about(&path)(error),
         })?;
         let found = find(&path.join("log"))?;
@@ -122,15 +127,47 @@ impl Folder {
         let (head, file) = match found {
             Some(found) => found,
             // A new database gets its first log as a whole too, so a crash never leaves a part of a head.
-            None => (Head { size: HEAD, whole: 0 }, put(&path, &[])?),
+            None => (Head { size: HEAD, whole: 0 }, put(&path, &[], || Ok(()))?),
         };
         flush(&path)?;
         let room = file.metadata()?.len();
-        Ok(Folder { path, file, head, len: 0, room, _lock: lock })
+        Ok(Folder { path, file, head, len: 0, room, lock })
     }
 
     fn log(&self) -> PathBuf {
         self.path.join("log")
+    }
+
+    /// Looks whether `lock` and `log` are still the files that this program has opened. No lock keeps anybody from
+    /// moving or deleting them, and then a new database can take their place.
+    fn check_files(&self) -> io::Result<()> {
+        for (name, opened) in [("lock", &self.lock), ("log", &self.file)] {
+            let path = self.path.join(name);
+            if !is_at(&path, opened).map_err(about(&path))? {
+                let why = "this file or its folder was moved or deleted, or another program has the database open too";
+                return Err(about(&path)(io::Error::other(why)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks whether nobody else has written behind the last commit, either. A container and the Mac that it runs on
+    /// don't see each other's locks, and two machines on one network drive may not.
+    fn check(&self) -> io::Result<()> {
+        self.check_files()?;
+        let mut end = [0; 8];
+        // In a container, a file that is open can go on showing what it had before somebody else wrote to it. So this
+        // opens it anew. It can end with the mark, and then it gives less than eight bytes.
+        let done = File::open(self.log()).and_then(|mut file| {
+            file.seek(SeekFrom::Start(HEAD as u64 + self.len))?;
+            file.read(&mut end)
+        });
+        done.map_err(about(&self.log()))?;
+        // A log from before version 0.1 has no mark. Nothing is added to it, and it is only replaced.
+        if self.head.size > 0 && end != [MARK, 0, 0, 0, 0, 0, 0, 0] {
+            return Err(about(&self.log())(io::Error::other("another program has written to this log")));
+        }
+        Ok(())
     }
 
     /// Writes the end mark behind this many bytes of the log.
@@ -227,15 +264,34 @@ fn find(log: &Path) -> io::Result<Option<(Head, File)>> {
 }
 
 /// Writes a new log and puts it in place of the old one, if there is any. The folder isn't flushed yet.
-fn put(folder: &Path, log: &[u8]) -> io::Result<File> {
+///
+/// Writing can take seconds. So `check` is asked right before the new log takes the place of the other.
+fn put(folder: &Path, log: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<File> {
     let draft = folder.join("log.new");
     let head = Head { size: HEAD, whole: log.len() as u64 };
     let file = create(&draft, &[&head.bytes(), log, &[MARK]])?;
-    if let Err(error) = fs::rename(&draft, folder.join("log")) {
+    let done = check().and_then(|()| fs::rename(&draft, folder.join("log")).map_err(about(&draft)));
+    if done.is_err() && is_at(&draft, &file).unwrap_or(false) {
         let _ = fs::remove_file(&draft);
-        return Err(about(&draft)(error));
     }
-    Ok(file)
+    done.map(|()| file)
+}
+
+/// Whether the file that was opened still has this name
+fn is_at(path: &Path, opened: &File) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        there => Ok(id(&there?) == id(&opened.metadata()?)),
+    }
+}
+
+/// The disk of a file and its number there, which it keeps under another name
+fn id(file: &fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    return (std::os::unix::fs::MetadataExt::dev(file), std::os::unix::fs::MetadataExt::ino(file));
+    // Nobody can open a folder there.
+    #[cfg(not(unix))]
+    (0, file.len())
 }
 
 /// Writes a file that wasn't there and flushes it, or leaves none.
@@ -280,6 +336,7 @@ fn make(folder: &Path) -> io::Result<()> {
 
 impl Log for Folder {
     fn read(&mut self) -> io::Result<Vec<u8>> {
+        self.check_files()?;
         let mut file = Vec::new();
         let done = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.read_to_end(&mut file));
         let found = done.and_then(|_| inside(&file)).map_err(about(&self.log()))?;
@@ -319,6 +376,7 @@ impl Log for Folder {
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.check()?;
         let start = HEAD as u64 + self.len;
         let mut all = [bytes, &[MARK]].concat();
         let end = start + all.len() as u64;
@@ -343,7 +401,8 @@ impl Log for Folder {
     }
 
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file = put(&self.path, bytes)?;
+        self.check()?;
+        self.file = put(&self.path, bytes, || self.check())?;
         self.len = bytes.len() as u64;
         self.head = Head { size: HEAD, whole: self.len };
         self.room = HEAD as u64 + self.len + 1;
@@ -379,6 +438,8 @@ mod tests {
     use super::*;
     use lemmadb_core::lemma_wal::append_frame;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::thread;
 
     /// A folder for one test, which is gone after it
     struct Place(PathBuf);
@@ -538,15 +599,10 @@ mod tests {
         assert_eq!(place.has("log").unwrap(), file(5, b"short"));
         folder.append(b"er").unwrap();
         place.is_long(1);
-        // A folder is in the way, first of the new file and then of its last name. The old log goes on.
-        fs::rename(place.0.join("log"), place.0.join("old")).unwrap();
-        for name in ["log.new", "log"] {
-            fs::create_dir(place.0.join(name)).unwrap();
-            assert!(folder.replace(b"new").unwrap_err().to_string().contains("/log.new: "));
-            fs::remove_dir(place.0.join(name)).unwrap();
-        }
-        assert_eq!(place.has("log.new"), None);
-        fs::rename(place.0.join("old"), place.0.join("log")).unwrap();
+        // Something is in the way of the new file. The old log goes on.
+        fs::create_dir(place.0.join("log.new")).unwrap();
+        assert!(folder.replace(b"new").unwrap_err().to_string().contains("/log.new: "));
+        fs::remove_dir(place.0.join("log.new")).unwrap();
         assert_eq!(folder.read().unwrap(), b"shorter");
         folder.append(b" and longer").unwrap();
         place.is(5, b"shorter and longer");
@@ -556,6 +612,85 @@ mod tests {
         assert_eq!(place.open(5).1, b"newer");
         place.is(3, b"newer");
         assert_eq!(place.has("log.new"), None);
+    }
+
+    /// Whoever takes the folder away or writes to it, this program stops there and changes nothing.
+    #[test]
+    fn a_folder_that_is_no_longer_ours_is_left_alone() {
+        let place = Place::new("ours");
+        let (db, aside) = (place.0.join("db"), place.0.join("aside"));
+        let remove_lock = || fs::remove_file(db.join("lock")).unwrap();
+        let move_away = || fs::rename(&db, &aside).unwrap();
+        let open_too = || drop(Folder::open(&db).unwrap());
+        let write_log = || {
+            fs::write(db.join("log.new"), file(3, b"new")).unwrap();
+            fs::rename(db.join("log.new"), db.join("log")).unwrap();
+        };
+        let write_behind = || {
+            let mut log = files().open(db.join("log")).unwrap();
+            log.seek(SeekFrom::Start(HEAD as u64 + 3)).unwrap();
+            log.write_all(b"LMW1").unwrap();
+        };
+        let cases: [(&str, &dyn Fn()); 6] = [
+            ("/db/lock: this file or its folder was moved", &remove_lock),
+            ("/db/lock: this file or its folder was moved", &|| (remove_lock(), open_too()).1),
+            ("/db/lock: this file or its folder was moved", &move_away),
+            ("/db/lock: this file or its folder was moved", &|| (move_away(), open_too()).1),
+            ("/db/log: this file or its folder was moved", &write_log),
+            ("/db/log: another program has written to this log", &write_behind),
+        ];
+        for ((why, happens), replaces) in cases.iter().flat_map(|case| [(case, false), (case, true)]) {
+            let mut folder = Folder::open(&db).unwrap();
+            folder.cut(0, b"").unwrap();
+            folder.append(b"one").unwrap();
+            happens();
+            let before = (contents(&db), contents(&aside));
+            let done = if replaces { folder.replace(b"two") } else { folder.append(b"two") };
+            assert!(done.unwrap_err().to_string().contains(why), "{why}");
+            assert_eq!((contents(&db), contents(&aside)), before, "{why}");
+            // Whoever asks whether the old log is still in place gets no for an answer.
+            assert!(!folder.read().is_ok_and(|log| log == b"one"), "{why}");
+            let _ = (fs::remove_dir_all(&db), fs::remove_dir_all(&aside));
+        }
+    }
+
+    /// The files in a folder and what is in them, or nothing if there is no such folder
+    fn contents(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let Ok(files) = fs::read_dir(folder) else { return Vec::new() };
+        let mut files = Vec::from_iter(files.map(|file| file.unwrap().path()));
+        files.sort();
+        files.into_iter().map(|file| (file.clone(), fs::read(file).unwrap())).collect()
+    }
+
+    /// Writing a new log takes a while, and the folder can be taken away meanwhile.
+    #[test]
+    fn a_new_log_looks_again_before_it_takes_the_place_of_the_old() {
+        let place = Place::new("late");
+        let (mut folder, _) = place.open(0);
+        folder.append(b"old").unwrap();
+        let (lock, aside) = (place.0.join("lock"), place.0.join("aside"));
+        let new = vec![7; 4 << 20];
+        // The other thread is nearly always fast enough at the first time.
+        let is_refused = (0..100).any(|_| {
+            let is_done = AtomicBool::new(false);
+            let done = thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !is_done.load(Relaxed) && !place.0.join("log.new").exists() {
+                        thread::yield_now();
+                    }
+                    fs::rename(&lock, &aside).unwrap();
+                });
+                let done = folder.replace(&new);
+                is_done.store(true, Relaxed);
+                done
+            });
+            fs::rename(&aside, &lock).unwrap();
+            done.is_err()
+        });
+        assert!(is_refused, "nobody looked while the new log was written");
+        assert_eq!(place.has("log.new"), None);
+        // The lock is back, so the old log can go on.
+        folder.append(b"er").unwrap();
     }
 
     /// A shorter log can have one transaction in several commits, so a part of it is worse than nothing.

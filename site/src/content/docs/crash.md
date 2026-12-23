@@ -62,6 +62,14 @@ A server ends in the same way if a mistake in LemmaDB breaks off a statement in 
 
 The shorter log that LemmaDB writes from time to time is another matter. It needs room for a second log, and if there is none, the old one stays and the work goes on.
 
+## A folder that was taken away
+
+A running program holds the file `lock`, so that no other one opens the folder. Don't delete that file. Some things it can't prevent. Somebody can move or delete the folder of a running server. And a container and the Mac that it runs on don't see each other's locks, so both can open one folder that they share.
+
+So before each commit, LemmaDB looks whether `lock` and `log` are still the files that it has opened, and whether its last commit is still the end of the log. If not, the commit gets an error that says why, and LemmaDB stops as it does after a failed write. Without this look, both programs would go on confirming commits, and many of them would be lost.
+
+That makes a mistake loud. It doesn't make it safe. Another program can still write in the moment between the look and the commit, and on some shared drives a program sees for a while what a file had before. So stop LemmaDB before you move or delete its folder, and never open one folder from two sides at the same time.
+
 ## A damaged log
 
 When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was.

@@ -748,9 +748,9 @@
       "area": "storage",
       "label": "tested",
       "says": "Only one program at a time can open the folder of a database.",
-      "means": "A second one gets an error and changes nothing. Only lemmadb inspect reads the log all the same, and it changes nothing either. This rests on the operating system's file locks, which some network file systems don't have.",
+      "means": "A second one gets an error and changes nothing. Only lemmadb inspect reads the log all the same, and it changes nothing either. This rests on the operating system's file locks, which some network file systems don't have, and which a container and the Mac that it runs on don't see of each other. If another program has the folder all the same, or if it was moved or deleted, the next commit gets an error and the database stops. A look right before each write sees to that, so it can miss what happens in the moment between the two.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/log.rs"]
+      "tests": ["crates/lemmadb/src/log.rs", "crates/lemmadb/tests/crash.rs"]
     },
     {
       "id": "storage-disk",

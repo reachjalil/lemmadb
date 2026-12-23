@@ -42,6 +42,8 @@ LEMMADB_PORT=5433 docker compose up -d
 ```
 
 One program at a time can have the database open. Stop the server with `docker compose down` before you use the shell.
+If you keep the database in a folder of your Mac instead of a volume, never open it from the Mac and from a container
+at the same time. Neither sees that the other has it open, and commits can be lost.
 
 ### Kill it
 
