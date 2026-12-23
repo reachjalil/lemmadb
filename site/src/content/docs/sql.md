@@ -53,8 +53,8 @@ DROP INDEX city_name;
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
-- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. `OR`, `LIKE` and an `IN` with several values don't use an index.
-- To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`.
+- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. `LIKE` doesn't use an index.
+- To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
 - To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
@@ -120,7 +120,7 @@ VACUUM;
 
 After an error, a transaction only takes its end, as in PostgreSQL, with [one exception](#differences-from-postgresql). A `COMMIT` rolls it back then, just as a `ROLLBACK` does.
 
-`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute.
+`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
 ## Types
 
@@ -308,7 +308,7 @@ These run, and do something else than in PostgreSQL:
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
-| `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
+| `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the `DROP` is committed, others read the old rows, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
@@ -317,6 +317,7 @@ These run, and do something else than in PostgreSQL:
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
+| `ON CONFLICT DO UPDATE … WHERE`, if the condition isn't true for the row that is there | Changes nothing, but nobody else can change that row until the transaction ends | Changes nothing, and others can change the row |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
@@ -328,7 +329,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | What | How much |
 |---|---|
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
-| Memory that each transaction leaves behind, also a single `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
+| Memory that each transaction leaves behind, and also each `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
@@ -341,4 +342,4 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |
-| Statements at work at the same time | One. The others wait for their turn |
+| Statements at work at the same time | One. The others wait for their turn, and these come in no certain order |

@@ -328,6 +328,8 @@ fn some_errors_have_a_code_of_their_own() {
         ("SELECT $0", "42P02", Some(7), "there is no parameter $0"),
         ("CREATE TABLE t (a foo)", "42704", Some(18), "type \"foo\" does not exist"),
         ("CREATE TABLE t (a varchar(0))", "22023", Some(18), "length for type varchar must be at least 1"),
+        ("CREATE TABLE t (a int(11))", "42601", Some(21), "syntax error at or near \"(\""),
+        ("CREATE TABLE t (a text(9))", "42601", Some(18), "type modifier is not allowed for type \"text\""),
         (
             "CREATE TABLE t (a text GENERATED ALWAYS AS IDENTITY)",
             "22023",

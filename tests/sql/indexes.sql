@@ -22,6 +22,28 @@ SELECT id FROM part WHERE size BETWEEN 6 AND 9 ORDER BY id;
 SELECT id FROM part WHERE colour IS NULL;
 SELECT size FROM part WHERE colour <> 'red' ORDER BY size LIMIT 2;
 
+-- Several values, and rows that meet more than one of the conditions.
+SELECT id FROM part WHERE size IN (9, 5, NULL, 5) ORDER BY id;
+SELECT id FROM part WHERE colour = 'blue' OR size IN (5, 7) OR colour = 'red' AND size = 5 ORDER BY id;
+SELECT id FROM part WHERE colour IN ('red', 'blue') AND size IN (5, 9) ORDER BY id DESC LIMIT 2;
+SELECT id FROM part WHERE colour IN ('red', 'blue') ORDER BY size DESC NULLS LAST LIMIT 1;
+SELECT id FROM part WHERE NOT (size = 5 OR size = 7) ORDER BY id;
+
+-- The least and the greatest value, where NULL is neither.
+SELECT min(size), max(size), min(colour) FROM part;
+BEGIN;
+INSERT INTO part SELECT n + 10, 'green', n FROM generate_series(1, 20) AS n;
+INSERT INTO part SELECT n + 30, 'white' FROM generate_series(1, 20) AS n;
+SELECT min(size), max(size), max(size) - min(size) FROM part;
+SELECT min(size), max(size) FROM part WHERE colour = 'red';
+SELECT min(size), max(size) FROM part WHERE colour = 'white';
+SELECT min(size), max(size) FROM part WHERE colour = 'black';
+SELECT max(size) FROM part WHERE size < 20 AND id <> 29 HAVING max(size) > 3;
+SELECT max(size) FROM part HAVING max(size) > 20;
+SELECT max(size), count(*) FROM part;
+SELECT 1 FROM part WHERE 1 / (size - size) = 1 HAVING true;
+ROLLBACK;
+
 -- A key that no value can equal, and two conditions that can't both be met.
 SELECT id FROM part WHERE size = NULL;
 SELECT id FROM part WHERE size = 5 AND size = 7;

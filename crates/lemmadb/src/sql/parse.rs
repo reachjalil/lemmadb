@@ -776,12 +776,21 @@ impl Parser<'_> {
             }
             return stop(Error::new("42704", format!("type \"{name}\" does not exist")).at(at));
         };
-        if !self.eat("(") {
+        if !self.is("(") {
             return Ok(kind);
         }
         if kind != Type::Varchar(None) {
-            return stop(Error::unsupported(format!("an argument of the type {name}")).at(at));
+            return match name.as_str() {
+                "float" | "timestamp" | "timestamptz" => {
+                    stop(Error::unsupported(format!("an argument of the type {name}")).at(at))
+                }
+                // These are words of PostgreSQL's grammar, which has no place for one behind them.
+                "bigint" | "boolean" | "int" | "integer" | "smallint" => Err(self.unexpected()),
+                long if long.contains(' ') => Err(self.unexpected()),
+                _ => stop(Error::new("42601", format!("type modifier is not allowed for type \"{name}\"")).at(at)),
+            };
         }
+        self.next += 1;
         let length = self.word(0).text.parse::<i32>().ok().filter(|_| self.word(0).kind == Kind::Number);
         let Some(length) = length else { return Err(self.unexpected()) };
         self.next += 1;

@@ -61,6 +61,8 @@ SELECT CASE WHEN 1 THEN 2 END;
 SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' END FROM tree;
 SELECT kind IN (1, 2) FROM tree;
 SELECT height BETWEEN 1 AND 'high' FROM tree;
+SELECT id FROM tree LIMIT height;
+SELECT id FROM tree LIMIT kind;
 
 -- A function is looked for before anything else is said of the call.
 SELECT no_such_function(1);

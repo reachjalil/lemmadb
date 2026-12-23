@@ -137,30 +137,34 @@ fn index_on(column: &str, unique: &str) -> String {
 
 impl Table {
     /// Reads the definition from the rows of the catalog, the table's own first.
-    fn read(rows: &[(u64, Row)]) -> Result<Table, Error> {
-        let broken = || internal("the catalog has a definition that can't be read");
+    pub fn read(rows: &[(u64, Row)]) -> Result<Table, Error> {
         let own = &rows[0].1;
-        let Some(Statement::CreateTable(create)) = statement(own)? else {
-            return Err(broken());
+        let name = text_at(own, 1);
+        let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
+        let create = match statement(own)? {
+            Some(Statement::CreateTable(create)) if create.name.text == name => create,
+            _ => return Err(wrong()),
         };
-        let place = |name: &str| create.columns.iter().position(|column| column.name.text == name);
+        let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
         let mut indexes = Vec::new();
         for (_, row) in &rows[1..] {
-            let name = text_at(row, 1).to_string();
-            let key = create.keys.iter().find(|key| key.name.text == name);
+            let index = text_at(row, 1);
+            let key = create.keys.iter().find(|key| key.name.text == index);
             let (columns, unique) = match (key, statement(row)?) {
-                (Some(key), None) => (&key.columns, true),
-                (_, Some(Statement::CreateIndex(index))) => (&index.columns.clone(), index.unique),
-                _ => return Err(broken()),
+                (Some(key), None) => (key.columns.clone(), true),
+                (None, Some(Statement::CreateIndex(made))) if made.table.text == name => (made.columns, made.unique),
+                _ => return Err(wrong()),
             };
-            let columns = columns.iter().map(|name| place(&name.text)).collect::<Option<_>>().ok_or_else(broken)?;
+            let columns = columns.iter().map(place).collect::<Option<_>>().ok_or_else(wrong)?;
             let primary = key.is_some_and(|key| key.primary);
-            indexes.push(Index { name, number: number_at(row, 3), columns, unique, primary });
+            indexes.push(Index { name: index.to_string(), number: number_at(row, 3), columns, unique, primary });
+        }
+        if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
+            return Err(wrong());
         }
         let mut checks = create.checks;
         checks.sort_by(|one, other| one.name.text.cmp(&other.name.text));
-        let (name, number) = (text_at(own, 1).to_string(), number_at(own, 3));
-        Ok(Table { name, number, columns: create.columns, checks, indexes })
+        Ok(Table { name: name.to_string(), number: number_at(own, 3), columns: create.columns, checks, indexes })
     }
 
     pub fn column(&self, name: &str) -> Option<usize> {
@@ -175,33 +179,34 @@ impl Table {
 
 /// The statement in a row of the catalog. The index of a key has none, since its table's text has the key.
 fn statement(row: &[Value]) -> Result<Option<Statement>, Error> {
-    Ok(parse(text_at(row, 4))?.pop().map(|(_, statement)| statement))
+    let unread = |error: Error| {
+        let message = format!("the definition of \"{}\" can't be read by this version of LemmaDB", text_at(row, 1));
+        let detail = format!("A newer version may have written it. This one says: {}", error.message);
+        Error::new("0A000", message).detail(detail)
+    };
+    Ok(parse(text_at(row, 4)).map_err(unread)?.pop().map(|(_, statement)| statement))
 }
 
-/// Whether the engine has an index with this number. It only answers to a key of the right length.
-pub fn has_index(db: &Db, xid: u64, table: usize, index: usize) -> bool {
-    let nulls: Vec<Value> = (0..MOST_KEYS).map(|_| Null).collect();
-    (1..=MOST_KEYS).any(|columns| db.index_scan(xid, table, index, &nulls[..columns]).is_some())
+/// The error for a log that LemmaDB can't have written
+pub fn misfit(what: &str) -> Error {
+    Error::new("XX001", format!("this log can't be used, since its catalog doesn't fit its tables: {what}"))
 }
 
-/// Makes the two tables of the catalog, or what a crash has left out of them.
+/// Makes the two tables of the catalog, or what a crash has left out of them. They are what every log begins with.
 pub fn prepare(db: &mut Db) -> Result<(), Error> {
-    for (table, columns, indexes) in
-        [(SCHEMA, 5, &[(vec![1], true), (vec![2], false)][..]), (COUNTERS, 3, &[(vec![0, 1], true)][..])]
-    {
-        let xid = db.begin(false);
-        let is_there = db.scan(xid, table).is_some();
-        let missing: Vec<_> = (0..indexes.len()).filter(|index| !has_index(db, xid, table, *index)).collect();
-        db.abort(xid);
-        if !is_there && db.create_table(columns) != Some(table) {
-            return Err(internal("the catalog can't be made"));
-        }
-        for index in missing {
-            let (columns, unique) = &indexes[index];
-            if db.create_index(table, columns.clone(), *unique) != Outcome::Done {
-                return Err(internal("the catalog can't be made"));
-            }
-        }
+    let mut new = Db::new();
+    let is_made = new.create_table(5) == Some(SCHEMA)
+        && new.create_index(SCHEMA, vec![1], true) == Outcome::Done
+        && new.create_index(SCHEMA, vec![2], false) == Outcome::Done
+        && new.create_table(3) == Some(COUNTERS)
+        && new.create_index(COUNTERS, vec![0, 1], true) == Outcome::Done;
+    if !is_made {
+        return Err(internal("the catalog can't be made"));
+    }
+    if new.log().starts_with(db.log()) {
+        *db = new;
+    } else if !db.log().starts_with(new.log()) {
+        return Err(misfit("the catalog's own aren't the first ones"));
     }
     Ok(())
 }

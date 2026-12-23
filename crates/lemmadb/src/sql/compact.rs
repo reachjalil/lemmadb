@@ -6,16 +6,13 @@
 //! while all rows are in memory twice.
 
 use super::ast::Drop;
-use super::catalog::{COUNTERS, Kept, SCHEMA, Table, has_index, number_at, prepare, row_named, rows_of, text_at};
+use super::catalog::{COUNTERS, Kept, SCHEMA, Table, number_at, prepare, row_named, rows_of, text_at};
 use super::eval::internal;
 use super::run::{Row, size_in_log};
-use crate::log::BEFORE_COMMIT;
 use crate::store::{Limits, Store, Turn};
 use crate::{Error, Value};
-use lemmadb_core::lemma_core::ops::{Op, decode_ops};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::compare_rows;
-use lemmadb_core::lemma_wal;
 use std::sync::PoisonError;
 
 /// A log that is shorter than this can stay as it is. Tests have short ones.
@@ -195,33 +192,6 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
     all
 }
 
-/// Where the last commit of a log begins, if a crash came in the middle of CREATE INDEX. The engine's index has a
-/// commit of its own, and the one with its name comes right behind it. An index without a name would go on refusing
-/// rows if it is unique, and nobody could drop it.
-pub fn half_an_index(db: &mut Db, log: &[u8]) -> Option<usize> {
-    if !has_nameless(db) {
-        return None;
-    }
-    let (commits, _) = lemma_wal::recover(log);
-    let last = commits.last()?;
-    matches!(decode_ops(last)?[..], [Op::AddIndex(..)]).then(|| log.len() - BEFORE_COMMIT - last.len())
-}
-
-/// Whether the engine has an index that the catalog doesn't name.
-fn has_nameless(db: &mut Db) -> bool {
-    let xid = db.begin(false);
-    let is_nameless = |row: &Row| {
-        let rows = rows_of(db, xid, text_at(row, 1));
-        let numbers: Vec<usize> = rows[1..].iter().map(|(_, row)| number_at(row, 3)).collect();
-        let table = number_at(row, 3);
-        (0..=numbers.len()).any(|index| !numbers.contains(&index) && has_index(db, xid, table, index))
-    };
-    let rows = db.scan(xid, SCHEMA).unwrap_or_default();
-    let found = rows.iter().any(|(_, row)| text_at(row, 0) == "table" && is_nameless(row));
-    db.abort(xid);
-    found
-}
-
 /// DROP INDEX, with its notices. The engine can't drop one, so this writes the log anew without it. That has to
 /// wait until no transaction is open.
 pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Error>, Error> {
@@ -290,7 +260,8 @@ fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error
 mod tests {
     use super::*;
     use crate::Database;
-    use lemmadb_core::lemma_core::ops::encode_ops;
+    use lemmadb_core::lemma_core::ops::{Op, decode_ops, encode_ops};
+    use lemmadb_core::lemma_wal;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
@@ -461,7 +432,7 @@ mod tests {
         let db = Database::memory();
         let (mut me, mut idle) = (db.connect(), db.connect());
         me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
-        idle.run("BEGIN; SELECT n FROM t").unwrap();
+        idle.run("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT n FROM t").unwrap();
         let mut update = || {
             me.run("UPDATE t SET n = n + 1").unwrap();
             db.log_bytes().unwrap().len()

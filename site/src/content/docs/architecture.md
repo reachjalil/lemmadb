@@ -184,7 +184,7 @@ Each change makes the log longer, also when it takes something away. So from tim
 
 LemmaDB does this by itself after a commit, if the log is longer than 64 MiB and at least half of it is old. If more is still needed, it looks again when the log is twice as long. `VACUUM` always writes a new log, and `DROP INDEX` writes one without the index.
 
-This needs a moment at which no transaction is open. So new ones wait at a gate, and those that are open go on to their end. If that takes longer than a second, somebody may be idle in one of them. Then the gate opens again, and the log stays as it is. The next try comes when the log is half as long again, and `DROP INDEX` waits for at least ten seconds before it shuts the gate again.
+This needs a moment at which no transaction is open. Those under `READ COMMITTED` that have only read so far don't count, since they hold nothing between two statements. So new ones wait at a gate, and those that are open go on to their end. If that takes longer than a second, somebody may be idle in one of them. Then the gate opens again, and the log stays as it is. The next try comes when the log is half as long again, and `DROP INDEX` waits for at least ten seconds before it shuts the gate again.
 
 ## How SQL's types are kept
 

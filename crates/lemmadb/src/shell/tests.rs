@@ -232,6 +232,14 @@ fn exit_ends_the_shell_between_statements_only() {
     assert_eq!(typed(statements.as_bytes()), "one\nexit\n");
 }
 
+/// In PostgreSQL too, the mark is a letter like others in any other place.
+#[test]
+fn a_mark_at_the_start_of_a_file_is_skipped() {
+    let input = "\u{feff}CREATE TABLE t (a text);
+        INSERT INTO t VALUES ('one\u{feff}');\n\u{feff}INSERT INTO t VALUES ('two');\n";
+    assert_eq!(typed(input.as_bytes()), "one\u{feff}");
+}
+
 /// Otherwise the lines behind the wrong one could do something else without it.
 #[test]
 fn a_statement_with_wrong_bytes_is_refused_as_a_whole() {

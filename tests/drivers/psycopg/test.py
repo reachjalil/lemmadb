@@ -58,5 +58,7 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
         except errors.SerializationFailure:
             other.rollback()
 
+    # Once a table is gone, this driver forgets what it has prepared, and says so with DEALLOCATE ALL.
+    connection.execute("SELECT count(*) FROM item", prepare=True)
     connection.execute("DROP TABLE item")
 print("psycopg: fine")

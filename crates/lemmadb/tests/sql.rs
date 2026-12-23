@@ -674,7 +674,7 @@ fn explain_tells_which_index_is_used() {
 
 /// The engine decides whether a range is worth an index, so this needs enough rows.
 #[test]
-fn a_range_is_read_through_an_index() {
+fn conditions_are_met_through_an_index() {
     let db = fresh();
     let mut me = db.connect();
     run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int, at int)");
@@ -705,6 +705,46 @@ fn a_range_is_read_through_an_index() {
             "SELECT at FROM event WHERE tenant = 3 ORDER BY at DESC LIMIT 2",
             "Limit\n  ->  Index Scan Backward using by_at on event\n        Index Cond: (tenant = 3)",
             "4999\n4995",
+        ),
+        (
+            "SELECT id FROM event WHERE id IN (7, 4, 9, 7) AND tenant IN (4, 9) AND id % 2 = 1",
+            "Index Scan using event_pkey on event\n  Index Cond: (id IN (7, 4, 9, 7))\n  \
+             Filter: ((tenant IN (4, 9)) AND (id % 2 = 1))",
+            "9",
+        ),
+        (
+            "SELECT id FROM event WHERE tenant = 3 AND at < 30 OR id = 1433 OR id = 9",
+            "Index Scan using by_at, event_pkey on event\n  \
+             Index Cond: (tenant = 3 AND at < 30 OR id = 1433 OR id = 9)",
+            "3\n9\n1433\n2863",
+        ),
+        (
+            "SELECT count(*) FROM event WHERE tenant IN (4, 5) OR id = 7",
+            "Aggregate\n  ->  Seq Scan on event\n        Filter: (tenant IN (4, 5) OR id = 7)",
+            "1001",
+        ),
+        (
+            "SELECT id FROM event WHERE at IN (1, 28) AND id < 4000 AND tenant = 4 ORDER BY id DESC LIMIT 1",
+            "Limit\n  ->  Sort\n        Sort Key: id DESC\n        ->  Index Scan using by_at on event\n              \
+             Index Cond: ((tenant = 4) AND (at IN (1, 28)))\n              Filter: (id < 4000)",
+            "4",
+        ),
+        (
+            "SELECT min(id), max(id) FROM event WHERE tenant = 3",
+            "Aggregate\n  ->  Index Scan using event_pkey on event\n        Filter: (tenant = 3)\n  \
+             ->  Index Scan Backward using event_pkey on event\n        Filter: (tenant = 3)",
+            "3|4993",
+        ),
+        (
+            "SELECT max(at) FROM event WHERE tenant = 3 HAVING max(at) > 1",
+            "Aggregate\n  Filter: (max(at) > 1)\n  ->  Index Scan Backward using by_at on event\n        \
+             Index Cond: (tenant = 3)",
+            "4999",
+        ),
+        (
+            "SELECT max(id), count(*) FROM event WHERE id > 4998",
+            "Aggregate\n  ->  Index Scan using event_pkey on event\n        Index Cond: (id > 4998)",
+            "5000|2",
         ),
         (
             "UPDATE event SET tenant = 11 WHERE id BETWEEN 5 AND 6 RETURNING id",
@@ -984,8 +1024,8 @@ fn an_index_waits_for_those_who_write() {
     let index = "CREATE INDEX i ON account (balance)";
     assert_eq!(waits(&mut other, index, || drop(run(&mut me, "COMMIT"))), Ok("CREATE INDEX".to_string()));
     assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100"), "1\n2\n3");
-    // DROP INDEX writes the log anew, and so it waits for everybody.
-    run(&mut me, "BEGIN; SELECT 1");
+    // DROP INDEX writes the log anew, and so it waits for everybody who holds something.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
     let drop_index = "DROP INDEX i";
     assert_eq!(waits(&mut other, drop_index, || drop(run(&mut me, "COMMIT"))), Ok("DROP INDEX".to_string()));
 }
@@ -1213,6 +1253,30 @@ fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
     run(&mut third, "INSERT INTO account VALUES (5, 1)");
 }
 
+/// Under READ COMMITTED each statement looks at everything anew, so one that has only read holds nothing until the next.
+/// PostgreSQL lets it hold up VACUUM and DROP INDEX all the same.
+#[test]
+fn an_idle_transaction_is_in_the_way_only_if_it_holds_something() {
+    let db = fresh();
+    let (mut me, mut idle) = accounts(&db);
+    for (begin, is_in_the_way) in [
+        ("BEGIN; SELECT * FROM account", false),
+        ("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account", true),
+        // It finds no row, but nobody may drop the table now.
+        ("BEGIN; UPDATE account SET balance = 1 WHERE id = 9", true),
+        ("BEGIN; CREATE TABLE new (a int)", true),
+    ] {
+        run(&mut idle, begin);
+        assert_eq!(me.run("VACUUM").unwrap()[0].notices.len() == 1, is_in_the_way, "{begin}");
+        run(&mut idle, "ROLLBACK");
+    }
+    // It is one transaction in all that can be seen of it.
+    let start = rows(&mut idle, "BEGIN; SELECT now()");
+    assert_eq!(rows(&mut idle, "SELECT now()"), start);
+    let late = "25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+    assert_eq!(error(&mut idle, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), late);
+}
+
 /// On a busy table somebody always writes. So new writers wait behind an index that waits for those who are there.
 #[test]
 fn an_index_gets_its_turn() {
@@ -1328,7 +1392,7 @@ fn vacuum_makes_the_log_short_again() {
     // The log can't get shorter under a transaction that is open.
     run(&mut db.connect(), "SELECT 1");
     let mut other = db.connect();
-    run(&mut other, "BEGIN; SELECT * FROM t");
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM t");
     assert_eq!(me.run("VACUUM").unwrap()[0].notices.len(), 1);
     assert_eq!(error(&mut other, "VACUUM"), "25001 VACUUM cannot run inside a transaction block");
 }
@@ -1341,10 +1405,20 @@ fn an_index_without_a_name_is_gone_after_the_next_start() {
     let mut me = db.connect();
     run(&mut me, "CREATE TABLE t (a int); INSERT INTO t VALUES (1)");
     let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name = 't'").parse().unwrap();
-    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
-    engine.create_index(number, vec![0], true);
-    let again = Database::on(Memory(engine.log().to_vec())).unwrap();
-    assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+    for is_last in [true, false] {
+        let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+        engine.create_index(number, vec![0], true);
+        if !is_last {
+            let xid = engine.begin(false);
+            assert!(matches!(engine.insert(xid, number, vec![Value::Int(2)]), Outcome::Row(_)));
+            assert_eq!(engine.commit(xid), Outcome::Done);
+        }
+        let again = Database::on(Memory(engine.log().to_vec())).unwrap();
+        assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+        run(&mut again.connect(), "CREATE INDEX ON t (a)");
+        let found = rows(&mut reopened(&again).connect(), "SELECT a FROM t WHERE a = 1");
+        assert_eq!(found, "1\n1");
+    }
 }
 
 /// A newer version may know more types. The table that has one is of no use here, and all others are.
@@ -1362,12 +1436,24 @@ fn a_table_with_an_unknown_type_leaves_the_others_alone() {
     let again = Database::on(Memory(engine.log().to_vec())).unwrap();
     let mut me = again.connect();
     assert_eq!(rows(&mut me, "SELECT a FROM t"), "1");
-    assert_eq!(error(&mut me, "SELECT * FROM moon"), "42704 type \"lunar\" does not exist");
+    let unread = "0A000 the definition of \"moon\" can't be read by this version of LemmaDB A newer version may have \
+                  written it. This one says: type \"lunar\" does not exist";
+    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)"] {
+        assert_eq!(error(&mut me, sql), unread);
+    }
+    run(&mut me, "CREATE UNIQUE INDEX t_a ON t (a)");
     // A shorter log would lose the table, so the old one stays.
-    assert_eq!(error(&mut me, "VACUUM"), "42704 type \"lunar\" does not exist");
-    assert_eq!(again.log_bytes().unwrap(), engine.log());
+    let before = again.log_bytes().unwrap();
+    for sql in ["VACUUM", "DROP INDEX t_a"] {
+        assert_eq!(error(&mut me, sql), unread);
+    }
+    assert_eq!(again.log_bytes().unwrap(), before);
+    assert!(error(&mut me, "INSERT INTO t VALUES (1)").starts_with("23505"));
     run(&mut me, "INSERT INTO t VALUES (2)");
     assert_eq!(rows(&mut reopened(&again).connect(), "SELECT a FROM t ORDER BY a"), "1\n2");
+    // Its name can be free again.
+    run(&mut me, "DROP TABLE moon; CREATE TABLE moon (phase int)");
+    assert_eq!(rows(&mut me, "SELECT * FROM moon"), "");
 }
 
 // ---- Prepared statements and settings
@@ -1417,6 +1503,24 @@ fn prepared_statements_are_one_transaction_until_the_next_sync() {
     let all = me.prepare("SELECT * FROM account", &[]).unwrap();
     run(&mut me, "DROP TABLE account; CREATE TABLE account (id text)");
     assert!(me.execute(&all, &[]).is_err_and(|error| error.message == "cached plan must not change result type"));
+}
+
+/// To prepare a statement in a transaction has its snapshot taken, and the table that it writes to stays there.
+#[test]
+fn a_transaction_begins_with_the_first_statement_that_is_prepared() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    me.prepare("SELECT 1", &[]).unwrap();
+    run(&mut other, "DELETE FROM account WHERE id = 1");
+    assert_eq!(rows(&mut me, BALANCES), "100\n100");
+    run(&mut me, "COMMIT; BEGIN");
+    let add = me.prepare("INSERT INTO account VALUES ($1, 0)", &[]).unwrap();
+    let dropped = waits(&mut other, "DROP TABLE account", || {
+        me.execute(&add, &[Value::Int(3)]).unwrap();
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(dropped, Ok("DROP TABLE".to_string()));
 }
 
 /// A driver can send the zone of its machine as it connects. It isn't turned away, but gets to know the real one.

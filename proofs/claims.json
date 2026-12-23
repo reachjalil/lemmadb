@@ -801,6 +801,15 @@
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
     {
+      "id": "storage-crafted",
+      "area": "storage",
+      "label": "tested",
+      "says": "A log with right checksums whose definitions don't fit its tables and indexes is refused.",
+      "means": "For each of some twenty contradictions. And with one or two random changes in each of a thousand small logs, no start and no statement after it made the program panic or run without end. Somebody who changes rows in a log and computes new checksums isn't noticed.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/crafted.rs"]
+    },
+    {
       "id": "storage-newer",
       "area": "storage",
       "label": "tested",

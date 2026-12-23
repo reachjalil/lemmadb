@@ -65,7 +65,7 @@ struct Engine {
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
     ends: u64,
-    /// Until when the gate is shut at most, if it is
+    /// Until when the gate is shut, if a transaction stays open for so long. Whoever has shut it opens it again.
     shut: Option<Instant>,
     /// Until when nobody may shut it again
     rest: Option<Instant>,
@@ -96,6 +96,12 @@ impl Engine {
     /// Whether no transaction is open and nobody writes to the log.
     fn is_quiet(&self) -> bool {
         self.open == 0 && self.log.is_some()
+    }
+
+    /// Whether new transactions have to wait. The gate opens by itself if an open one doesn't end in time. If none is
+    /// open, only a flush is on its way. Nobody gets an answer before that anyway, and a new commit would need one more.
+    fn is_shut(&self) -> bool {
+        self.shut.is_some_and(|end| self.open == 0 || Instant::now() < end)
     }
 
     /// Whether it is time for a VACUUM.
@@ -198,7 +204,7 @@ impl Store {
             behind = commits_in(&bytes[good..], commits.len() as u64);
         }
         // CREATE INDEX happened as a whole or not at all, like any other statement.
-        if let Some(before) = half_an_index(&mut db, &bytes[..good]) {
+        if let Some(before) = half_an_index(&bytes[..good]) {
             // This one goes first, so that there are never two in memory.
             drop(db);
             (db, good) = Db::recover(&bytes[..before]);
@@ -475,8 +481,9 @@ impl Turn<'_> {
     /// Waits while the gate is shut.
     pub fn pass(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<(), Error> {
         let store = self.store;
-        while let Some(end) = self.engine().shut.filter(|end| Instant::now() < *end) {
-            self.doze(&store.ended, Some(end), limits, since)?;
+        while self.engine().is_shut() {
+            let end = self.engine().shut.filter(|_| self.engine().open > 0);
+            self.doze(&store.ended, end, limits, since)?;
         }
         Ok(())
     }
@@ -519,7 +526,7 @@ impl Turn<'_> {
         let store = self.store;
         while !self.engine().is_quiet() {
             if self.engine().open == 0 {
-                // A flush comes to its end by itself, and nobody else gets an answer before that either.
+                // A flush comes to its end by itself.
                 self.doze(&store.flushed, None, limits, since)?;
             } else if Instant::now() < end {
                 self.doze(&store.ended, Some(end), limits, since)?;
@@ -1141,20 +1148,21 @@ mod tests {
         assert_eq!(soon(&session(move || shorten(&one))), Ok(false));
         assert!(start.elapsed() >= patience);
         insert(&store, 1).unwrap();
-        // It opens again even if nobody does that.
+        // It opens in time even if the one that has shut it is late.
         store.enter().unwrap().engine_mut().shut = Some(Instant::now() + patience);
         let two = store.clone();
         soon(&session(move || insert(&two, 2))).unwrap();
 
         // Then it stays open for longer than it was shut, and until then the next one doesn't wait at all.
         let mut turn = store.enter().unwrap();
+        turn.engine_mut().shut = None;
         assert!(turn.engine().rest.unwrap() >= start + (1 + REST) * patience);
         (turn.engine_mut().rest, turn.engine_mut().patience) = (Some(Instant::now() + HOUR), HOUR);
         drop(turn);
-        let three = store.clone();
+        let (three, four) = (store.clone(), store.clone());
         assert_eq!(soon(&session(move || shorten(&three))), Ok(false));
         store.enter().unwrap().abort(xid, 0);
-        assert_eq!(shorten(&store), Ok(true));
+        assert_eq!(soon(&session(move || shorten(&four))), Ok(true));
     }
 
     #[test]
@@ -1180,15 +1188,19 @@ mod tests {
         let store = open(&disk);
         store.enter().unwrap().engine_mut().patience = Duration::from_millis(1);
         disk.hold(true);
-        let (one, two, three) = (store.clone(), store.clone(), store.clone());
+        let (one, two, three, four) = (store.clone(), store.clone(), store.clone(), store.clone());
         let writer = session(move || insert(&one, 1));
         until(&store, 1);
         // No transaction is open any more, so none will tell them of its end.
         let shorter = session(move || shorten(&two));
         let alone = session(move || three.enter()?.alone(&Limits::default(), &mut None));
         assert!(waits(&shorter) && waits(&alone));
+        // With new commits there would be one flush after the other.
+        let late = session(move || insert(&four, 2));
+        assert!(waits(&late));
+        assert_eq!(numbers(store.enter().unwrap().db()), [1], "the gate has to stay shut");
         disk.hold(false);
-        assert_eq!((soon(&writer), soon(&shorter), soon(&alone)), (Ok(()), Ok(true), Ok(())));
+        assert_eq!((soon(&writer), soon(&shorter), soon(&alone), soon(&late)), (Ok(()), Ok(true), Ok(()), Ok(())));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
 use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
 use std::mem;
 use std::sync::Arc;
@@ -22,7 +22,8 @@ use std::sync::Arc;
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
 
-/// Up to this many rows on the left, a join looks for the partners of each one in an index.
+/// Up to this many times, a step asks the engine for rows that an index finds: for each row on the left of a join, or
+/// for each value of an IN.
 const LOOKUPS: usize = 1000;
 
 /// A join that looks at more pairs of rows than this would keep all other sessions waiting for minutes.
@@ -453,6 +454,25 @@ fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
     }
 }
 
+/// The conditions that an OR or an IN puts together, of which one has to be true
+fn choices(exp: &Exp) -> Vec<Exp> {
+    let equal = |one: &Exp, other: &Exp| Exp::Call(Op::Compare(Binary::Equal), vec![one.clone(), other.clone()]);
+    match exp {
+        Exp::Call(Op::Or, args) => args.iter().flat_map(choices).collect(),
+        Exp::Call(Op::In, args) => args[1..].iter().map(|value| equal(&args[0], value)).collect(),
+        _ => vec![exp.clone()],
+    }
+}
+
+fn is_choice(exp: &Exp) -> bool {
+    matches!(exp, Exp::Call(Op::Or | Op::In, _))
+}
+
+/// Whether a value is in the column, which leaves out NULL
+fn is_known(column: usize) -> Pred {
+    Pred::Not(Box::new(Pred::IsNull(column)))
+}
+
 fn comparisons(pred: &Pred) -> usize {
     match pred {
         Pred::And(one, other) | Pred::Or(one, other) => comparisons(one) + comparisons(other),
@@ -518,6 +538,18 @@ fn in_bounds<'c, 'q>(
     (key, rest)
 }
 
+/// The index that the engine takes for the order of a column. It is the one on the most columns, of which it is the
+/// last one, and the condition gives each one before it a value.
+fn ordered<'t>(table: &'t Table, pred: &Pred, column: usize) -> Option<&'t Index> {
+    let has_order = |index: &&Index| {
+        let is_given = |(last, before): (&usize, &[usize])| {
+            *last == column && before.iter().all(|at| limit(pred, *at) == Some(true))
+        };
+        index.columns.split_last().is_some_and(is_given)
+    };
+    table.indexes.iter().filter(has_order).rev().max_by_key(|index| index.columns.len())
+}
+
 /// The two sides of an equation, if one uses only the columns before this one and the other only those from it on
 fn sides(exp: &Exp, first: usize) -> Option<(&Exp, &Exp)> {
     let Exp::Call(Op::Compare(Binary::Equal), args) = exp else { return None };
@@ -547,20 +579,30 @@ fn line(what: &str, conditions: &[&Condition]) -> Vec<String> {
     if conditions.is_empty() { Vec::new() } else { vec![format!("  {what}: {}", text_of(conditions))] }
 }
 
-/// What EXPLAIN says about reading a table, with the conditions that the index sees to and the others
+/// What EXPLAIN says about reading a table, with the conditions that the indexes see to and the others
 fn scan_lines(
     table: &Table,
     name: &str,
-    index: Option<&Index>,
+    indexes: &[&Index],
     (key, rest): (Vec<&Condition>, Vec<&Condition>),
 ) -> Vec<String> {
     let label = if name == table.name { name.to_string() } else { format!("{} {name}", table.name) };
-    let mut lines = vec![match index {
-        Some(index) => format!("Index Scan using {} on {label}", index.name),
-        None => format!("Seq Scan on {label}"),
+    let names: Vec<&str> = indexes.iter().map(|index| &index.name[..]).collect();
+    let mut lines = vec![match names[..] {
+        [] => format!("Seq Scan on {label}"),
+        _ => format!("Index Scan using {} on {label}", names.join(", ")),
     }];
     lines.extend(line("Index Cond", &key));
     lines.extend(line("Filter", &rest));
+    lines
+}
+
+fn group_lines(select: &Select) -> Vec<String> {
+    let mut lines = vec![if select.group.is_empty() { "Aggregate" } else { "HashAggregate" }.to_string()];
+    if !select.group.is_empty() {
+        lines.push(format!("  Group Key: {}", list(&select.group)));
+    }
+    lines.extend(select.having.iter().map(|having| format!("  Filter: ({having})")));
     lines
 }
 
@@ -621,9 +663,13 @@ impl Work<'_> {
         conditions: &[&Condition],
         first: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
+        let exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+        if let Some((at, preds)) = self.by_choices(table, &exps) {
+            return self.fetch_choices(table, name, conditions, first, at, &preds);
+        }
         let xid = self.transaction.xid;
         let (mut known, mut others, mut count) = (Vec::new(), Vec::new(), 0);
-        for exp in conditions.iter().map(|condition| shifted(&condition.exp, first)) {
+        for exp in exps {
             match pred(&exp, &self.limits).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
                 Some(pred) => {
                     count += comparisons(&pred);
@@ -641,9 +687,67 @@ impl Work<'_> {
             let number = known.and_then(|pred| plan::uses_index(self.turn.db(), table.number, &pred));
             let index = table.indexes.iter().find(|index| Some(index.number) == number);
             let parts = in_bounds(index, conditions, first, &self.limits);
-            self.step(|| scan_lines(table, name, index, parts));
+            self.step(|| scan_lines(table, name, index.as_slice(), parts));
         }
         self.kept_rows(rows.unwrap_or_default(), &others)
+    }
+
+    /// The number of a condition with OR or IN, and a question for the engine about each of its choices, since it
+    /// would read the whole table for all of them together. `None` if it did so for a single one too, or if it finds
+    /// an index for the other conditions.
+    fn by_choices(&mut self, table: &Table, exps: &[Exp]) -> Option<(usize, Vec<Pred>)> {
+        let mut open = (0..exps.len()).filter(|at| is_choice(&exps[*at])).peekable();
+        open.peek()?;
+        let (db, limits) = (self.turn.db(), &self.limits);
+        let has_index = |pred: &Pred| plan::uses_index(db, table.number, pred).is_some();
+        // What an index can have its bounds from
+        let others = || {
+            let all = exps.iter().filter(|exp| !is_choice(exp)).filter_map(|exp| pred(exp, limits));
+            all.filter(|pred| comparisons(pred) == 1)
+        };
+        if all_preds(others().collect(), true).is_some_and(|pred| has_index(&pred)) {
+            return None;
+        }
+        let ask = |choice: &Exp| all_preds(others().chain([pred(choice, limits)?]).collect(), true).filter(has_index);
+        open.find_map(|at| {
+            let choices = Some(choices(&exps[at])).filter(|choices| choices.len() <= LOOKUPS)?;
+            Some((at, choices.iter().map(&ask).collect::<Option<_>>()?))
+        })
+    }
+
+    /// The same as `fetch`, with one question for each choice of the condition with this number
+    fn fetch_choices(
+        &mut self,
+        table: &Table,
+        name: &str,
+        conditions: &[&Condition],
+        first: usize,
+        at: usize,
+        preds: &[Pred],
+    ) -> Result<Vec<(u64, Row)>, Error> {
+        // A row can meet more than one of them.
+        let mut found = BTreeMap::new();
+        for pred in preds {
+            self.limits.check()?;
+            found.extend(plan::matching(self.turn.db(), self.transaction.xid, table.number, pred).unwrap_or_default());
+        }
+        if self.plan.is_some() {
+            let mut indexes: Vec<&Index> = Vec::new();
+            for pred in preds {
+                let number = plan::uses_index(self.turn.db(), table.number, pred);
+                let known = |index: &&Index| Some(index.number) == number;
+                indexes.extend(table.indexes.iter().find(known).filter(|_| !indexes.iter().any(known)));
+            }
+            // The index of the first choice has its bounds from that one.
+            let choice = Condition { exp: choices(&conditions[at].exp).swap_remove(0), ..*conditions[at] };
+            let mut all = conditions.to_vec();
+            all[at] = &choice;
+            let parts = in_bounds(indexes.first().copied(), &all, first, &self.limits);
+            self.step(|| scan_lines(table, name, &indexes, parts));
+        }
+        let others = (0..conditions.len()).filter(|other| *other != at);
+        let others: Vec<Exp> = others.map(|other| shifted(&conditions[other].exp, first)).collect();
+        self.kept_rows(found.into_iter().collect(), &others)
     }
 
     /// The rows of a query, before anything is grouped
@@ -751,7 +855,7 @@ impl Work<'_> {
                 let is_key = |it: &&&Condition| {
                     sides(&it.exp, first).is_some_and(|(_, it)| matches!(it, Exp::Column(at) if key.contains(at)))
                 };
-                scan_lines(table, &query.sources[at].name, Some(index), tests.iter().partition(is_key))
+                scan_lines(table, &query.sources[at].name, &[index], tests.iter().partition(is_key))
             });
             return Ok(Way::Lookup(table, preds, Vec::new()));
         }
@@ -1101,43 +1205,41 @@ impl Work<'_> {
         Ok(rows)
     }
 
+    /// The only table of a query, and all of its conditions in the engine's words, if it has them
+    fn question<'t>(&self, query: &'t Query, more: Option<Pred>) -> Option<(&'t Table, Pred)> {
+        let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
+        let mut all = query.conditions.iter().map(|it| pred(&it.exp, &self.limits)).collect::<Option<Vec<_>>>()?;
+        all.extend(more);
+        if all.is_empty() {
+            // One that is always true: a value is NULL or it isn't.
+            all.push(Pred::Or(Box::new(Pred::IsNull(0)), Box::new(is_known(0))));
+        }
+        Some((table, all_preds(all, true).filter(|pred| comparisons(pred) <= MOST_COMPARISONS)?))
+    }
+
     /// The first rows of one table in the order of one column, which the engine finds by itself.
     fn by_plan(&mut self, query: &Query, end: usize) -> Option<Vec<Row>> {
-        let ([Input { from: Reads::Table(table), .. }], [(item, descending)]) = (&query.inputs[..], &query.order[..])
-        else {
-            return None;
-        };
-        let Exp::Column(column) = query.items[*item] else { return None };
+        let [(item, down)] = query.order[..] else { return None };
+        let Exp::Column(column) = query.items[item] else { return None };
         if end == usize::MAX || query.groups.is_some() || query.select.distinct {
             return None;
         }
-        // Without a condition, one that is always true: a value is NULL or it isn't.
-        let mut all = query.conditions.iter().map(|it| pred(&it.exp, &self.limits)).collect::<Option<Vec<_>>>()?;
-        if all.is_empty() {
-            let always = Pred::Or(Box::new(Pred::IsNull(0)), Box::new(Pred::Not(Box::new(Pred::IsNull(0)))));
-            all.push(always);
+        let (table, pred) = self.question(query, None)?;
+        let (xid, number) = (self.transaction.xid, table.number);
+        let conditions: Vec<Exp> = query.conditions.iter().map(|it| it.exp.clone()).collect();
+        let has_choice = conditions.iter().any(is_choice);
+        let is_early = (has_choice || self.plan.is_some())
+            && plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
+        if has_choice && !is_early && self.by_choices(table, &conditions).is_some() {
+            return None;
         }
-        let pred = all_preds(all, true).filter(|pred| comparisons(pred) <= MOST_COMPARISONS)?;
-        let (xid, number, down) = (self.transaction.xid, table.number, *descending);
         let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
         if self.plan.is_some() {
-            let is_early = plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
             let used = plan::uses_index(self.turn.db(), number, &pred);
-            let has_order = |index: &Index| {
-                let (last, before) = index.columns.split_last()?;
-                Some(*last == column && before.iter().all(|at| limit(&pred, *at) == Some(true)))
-            };
-            let is_it = |it: &&Index| if is_early { has_order(it) == Some(true) } else { Some(it.number) == used };
-            let index = table.indexes.iter().find(is_it);
-            let conditions: Vec<&Condition> = query.conditions.iter().collect();
-            let parts = in_bounds(index, &conditions, 0, &self.limits);
-            self.step(|| {
-                let mut lines = scan_lines(table, &query.sources[0].name, index, parts);
-                if is_early && down {
-                    lines[0] = lines[0].replacen("Scan", "Scan Backward", 1);
-                }
-                lines
-            });
+            let used = table.indexes.iter().find(|index| Some(index.number) == used);
+            let index = if is_early { ordered(table, &pred, column) } else { used };
+            let lines = self.table_lines(query, table, index, is_early && down);
+            self.step(|| lines);
             if !is_early {
                 self.sort_step(query);
             }
@@ -1145,24 +1247,65 @@ impl Work<'_> {
         Some(rows)
     }
 
+    /// What EXPLAIN says about reading the only table of a query, from the end of an index or as usual
+    fn table_lines(&self, query: &Query, table: &Table, index: Option<&Index>, down: bool) -> Vec<String> {
+        let conditions: Vec<&Condition> = query.conditions.iter().collect();
+        let parts = in_bounds(index, &conditions, 0, &self.limits);
+        let mut lines = scan_lines(table, &query.sources[0].name, index.as_slice(), parts);
+        if down {
+            lines[0] = lines[0].replacen("Scan", "Scan Backward", 1);
+        }
+        lines
+    }
+
+    /// What `min` and `max` give for all rows of a query, if an index has each of these values at one of its ends
+    fn ends(&mut self, query: &Query, aggregates: &[Aggregate]) -> Option<Row> {
+        let end = |aggregate: &Aggregate| match (aggregate.what, &aggregate.args[..]) {
+            (what @ (Total::Least | Total::Greatest), [Exp::Column(column)]) => {
+                Some((*column, what == Total::Greatest))
+            }
+            _ => None,
+        };
+        let ends = aggregates.iter().map(end).collect::<Option<Vec<_>>>()?;
+        let (mut row, mut lines) = (Row::new(), group_lines(query.select));
+        for (column, down) in ends {
+            let (table, pred) = self.question(query, Some(is_known(column)))?;
+            let (db, xid, number) = (self.turn.db(), self.transaction.xid, table.number);
+            if !plan::stops_early(db, xid, number, &pred, column, down, 1) {
+                return None;
+            }
+            let rows = plan::query(db, xid, number, &pred, column, down, 1)?;
+            row.push(rows.first().map_or(Value::Null, |row| copy_value(&row[column])));
+            if self.plan.is_some() {
+                lines.extend(under(self.table_lines(query, table, ordered(table, &pred, column), down)));
+            }
+        }
+        if let Some(plan) = &mut self.plan {
+            *plan = lines;
+        }
+        Some(row)
+    }
+
     fn sort_step(&mut self, query: &Query) {
         self.step(|| vec!["Sort".to_string(), format!("  Sort Key: {}", list(&query.select.order))]);
     }
 
-    fn by_steps(&mut self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
-        let mut rows = self.rows_of(query)?;
-        if let Some((keys, aggregates)) = &query.groups {
-            rows = self.group(rows, keys, aggregates)?;
-            self.step(|| {
-                let select = query.select;
-                let mut lines = vec![if select.group.is_empty() { "Aggregate" } else { "HashAggregate" }.to_string()];
-                if !select.group.is_empty() {
-                    lines.push(format!("  Group Key: {}", list(&select.group)));
-                }
-                lines.extend(select.having.iter().map(|having| format!("  Filter: ({having})")));
-                lines
-            });
+    /// The rows of a query up to HAVING, which are groups if there are any
+    fn grouped(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+        let Some((keys, aggregates)) = &query.groups else { return self.rows_of(query) };
+        if keys.is_empty()
+            && let Some(row) = self.ends(query, aggregates)
+        {
+            return Ok(vec![row]);
         }
+        let rows = self.rows_of(query)?;
+        let rows = self.group(rows, keys, aggregates)?;
+        self.step(|| group_lines(query.select));
+        Ok(rows)
+    }
+
+    fn by_steps(&mut self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
+        let mut rows = self.grouped(query)?;
         if let Some(having) = &query.having {
             let kept = rows.into_iter().map(|row| (0, row)).collect();
             rows = self.kept_rows(kept, std::slice::from_ref(having))?.into_iter().map(|(_, row)| row).collect();

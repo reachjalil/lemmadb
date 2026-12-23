@@ -12,12 +12,14 @@
 //! | `select` | Queries: joins, groups, order, and which index helps |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
+//! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |
 
 pub mod ast;
 mod bind;
 mod catalog;
+mod check;
 mod compact;
 mod eval;
 mod lex;
@@ -34,7 +36,7 @@ use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
-pub(crate) use compact::half_an_index;
+pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
@@ -80,6 +82,9 @@ pub struct Connection {
     isolation: Isolation,
     /// When the transaction began, which is what `now()` gives
     now: i64,
+    /// Whether the transaction has had a statement that reads or writes, so that its isolation can't change any more
+    has_begun: bool,
+    /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
     settings: Settings,
     /// The settings before the transaction, which come back if it fails
@@ -111,7 +116,13 @@ pub struct Prepared {
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(turn.db())?;
-    turn.finish()
+    let has_nameless = check::check(turn.db())?;
+    turn.finish()?;
+    if has_nameless {
+        // It would go on refusing rows if it is unique. The engine can't drop it, but a shorter log leaves it out.
+        compact::compact(store, &Limits::default())?;
+    }
+    Ok(())
 }
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.
@@ -135,6 +146,7 @@ impl Connection {
             state: State::Idle,
             isolation: Isolation::ReadCommitted,
             now: 0,
+            has_begun: false,
             transaction: None,
             before: Settings::default(),
             limits: Limits::default(),
@@ -230,18 +242,12 @@ impl Connection {
         }
         let store = self.store.clone();
         let mut turn = store.enter()?;
-        // Outside of a transaction this takes one only to look things up.
-        let is_own = self.transaction.is_none();
         let transaction = self.take(&mut turn)?;
         let context = Context::new(self.login.clone(), self.now, params, None);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
-        if is_own || columns.is_err() {
-            turn.abort(transaction.xid, transaction.written);
-        } else {
-            self.transaction = Some(transaction);
-        }
+        self.keep(&mut turn, transaction, columns.is_ok());
         turn.finish()?;
         let columns = columns?;
         context.check_params()?;
@@ -409,6 +415,7 @@ impl Connection {
         self.state = State::Implicit;
         self.now = now();
         self.isolation = self.settings.isolation();
+        self.has_begun = false;
         self.before = self.settings.clone();
     }
 
@@ -443,7 +450,7 @@ impl Connection {
     }
 
     fn set_isolation(&mut self, isolation: Isolation) -> Result<(), Error> {
-        if self.transaction.is_some() && isolation != self.isolation {
+        if self.has_begun && isolation != self.isolation {
             return Err(Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query"));
         }
         self.isolation = isolation;
@@ -501,12 +508,23 @@ impl Connection {
 
     /// The transaction that is open, or a new one. That one can stay open while the statement waits for others.
     fn take(&mut self, turn: &mut Turn) -> Result<Transaction, Error> {
+        self.has_begun = true;
         if let Some(transaction) = self.transaction.take() {
             return Ok(transaction);
         }
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
         Ok(Transaction::new(turn.begin(repeatable), repeatable))
+    }
+
+    /// Keeps a transaction for the next statement of the session, if there is one to come that needs it. Otherwise it
+    /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone.
+    fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) {
+        if goes_on && self.state != State::Idle && transaction.is_needed() {
+            self.transaction = Some(transaction);
+        } else {
+            turn.abort(transaction.xid, transaction.written);
+        }
     }
 
     /// Runs a statement in the engine. It has the engine from here to the end, except while it waits, and
@@ -526,14 +544,11 @@ impl Connection {
             work.run(&ready)
         });
         let Work { mut turn, transaction, .. } = work;
-        if answer.is_err() {
-            turn.abort(transaction.xid, transaction.written);
-            turn.finish()?;
-        } else if call.is_last && self.state == State::Implicit {
+        if answer.is_ok() && call.is_last && self.state == State::Implicit {
             self.state = State::Idle;
             self.close(&store, turn, transaction)?;
         } else {
-            self.transaction = Some(transaction);
+            self.keep(&mut turn, transaction, answer.is_ok());
             turn.finish()?;
         }
         answer

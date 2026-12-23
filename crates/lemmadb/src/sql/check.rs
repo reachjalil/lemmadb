@@ -1,0 +1,143 @@
+//! Whether the catalog fits the engine's tables, which each start looks at.
+//!
+//! The log's checksums find accidents. But somebody can make a log with right ones in which the catalog says one
+//! thing and the engine does another. All that `sql` does rests on the two being the same, so such a log is refused.
+
+use super::catalog::{COUNTERS, SCHEMA, SCHEMA_NAME, Table, misfit, number_at, rows_of, text_at};
+use super::run::Row;
+use crate::log::BEFORE_COMMIT;
+use crate::{Error, Value};
+use lemmadb_core::lemma_core::Db;
+use lemmadb_core::lemma_core::ops::{Op, decode_ops, word_at};
+use std::collections::HashSet;
+use std::iter;
+
+/// What the engine has for a table: how many columns, and for each index its columns and whether it is unique
+struct Shape {
+    columns: usize,
+    indexes: Vec<(Vec<usize>, bool)>,
+}
+
+/// The operations of each commit in a sound log, and where the commit begins
+fn commits(log: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let mut end = 0;
+    iter::from_fn(move || {
+        let start = end;
+        let size = u32::from_be_bytes(log.get(start + 4..start + 8)?.try_into().ok()?);
+        end = start + BEFORE_COMMIT + size as usize;
+        Some((start, log.get(start + BEFORE_COMMIT..end)?))
+    })
+}
+
+/// Where the last commit of a log begins, if a crash came in the middle of CREATE INDEX. The engine's index has a
+/// commit of its own, and the one with its name comes right behind it. An index without a name would go on refusing
+/// rows if it is unique, and nobody could drop it.
+pub fn half_an_index(log: &[u8]) -> Option<usize> {
+    let (start, ops) = commits(log).last()?;
+    // What a new database begins with ends with an index too, and nothing is missing there.
+    let is_half = |ops: Vec<Op>| matches!(ops[..], [Op::AddIndex(table, ..)] if table > COUNTERS);
+    (ops.first() == Some(&2) && decode_ops(ops).is_some_and(is_half)).then_some(start)
+}
+
+/// The engine's tables. It can't be asked for them, but its log has them. Nearly all of that are rows, and this
+/// steps over each.
+fn shapes(log: &[u8]) -> Option<Vec<Shape>> {
+    let mut tables: Vec<Shape> = Vec::new();
+    for (_, ops) in commits(log) {
+        let mut at = 0;
+        while at < ops.len() {
+            let word = |place| word_at(ops, at + place).map(|word| word as usize);
+            let size = match ops[at] {
+                1 => 9,
+                2 => 18 + 8 * word(10)?,
+                3 => 25 + word(17)?,
+                _ => 17,
+            };
+            if ops[at] < 3 {
+                match decode_ops(ops.get(at..at + size)?)?.pop()? {
+                    Op::AddTable(columns) => tables.push(Shape { columns, indexes: Vec::new() }),
+                    Op::AddIndex(table, unique, columns) => tables.get_mut(table)?.indexes.push((columns, unique)),
+                    _ => {}
+                }
+            }
+            at += size;
+        }
+    }
+    Some(tables)
+}
+
+/// Refuses a log whose catalog doesn't fit the engine's tables. The result is whether the engine has an index that the
+/// catalog doesn't name.
+pub fn check(db: &mut Db) -> Result<bool, Error> {
+    let shapes = shapes(db.log()).ok_or_else(|| misfit("they can't be read"))?;
+    if shapes[SCHEMA].indexes.len() != 2 || shapes[COUNTERS].indexes.len() != 1 {
+        return Err(misfit("the catalog's own have an index too many"));
+    }
+    let xid = db.begin(false);
+    let result = check_rows(db, xid, &shapes);
+    db.abort(xid);
+    result
+}
+
+fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
+    let rows = db.scan(xid, SCHEMA).unwrap_or_default();
+    // Nothing else can have the name of the catalog, or the number of one of its two tables.
+    let (mut names, mut numbers) = (HashSet::from([SCHEMA_NAME]), HashSet::from([SCHEMA, COUNTERS]));
+    for (_, row) in &rows {
+        let name = text_at(row, 1);
+        if !has_right_kinds(row) || !names.insert(name) {
+            return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
+        }
+        if !matches!(text_at(row, 0), "table" | "index") {
+            return Err(unknown(name));
+        }
+    }
+    let (mut named, mut has_nameless) = (0, false);
+    for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "table") {
+        let (name, number) = (text_at(row, 1), number_at(row, 3));
+        let own = rows_of(db, xid, name);
+        let Some(shape) = shapes.get(number).filter(|shape| numbers.insert(number) && fits(name, &own, shape)) else {
+            return Err(misfit(&format!("\"{name}\" has other columns or indexes than its definition")));
+        };
+        named += own.len();
+        has_nameless |= own.len() <= shape.indexes.len();
+    }
+    if named < rows.len() {
+        return Err(misfit("there is an index without a table"));
+    }
+    Ok(has_nameless)
+}
+
+/// The error for something in the catalog that is neither a table nor an index. That is no damage.
+fn unknown(name: &str) -> Error {
+    let message = format!(
+        "this version of LemmaDB doesn't know what \"{name}\" in the catalog is. A newer version may have written it, \
+         and that one can open the database."
+    );
+    Error::new("0A000", message)
+}
+
+/// Whether a row of the catalog has the kinds of values that LemmaDB writes there
+fn has_right_kinds(row: &[Value]) -> bool {
+    let is_text = |value: &Value| matches!(value, Value::Text(text) if std::str::from_utf8(text).is_ok());
+    row[..3].iter().all(is_text)
+        && matches!(row[3], Value::Int(_))
+        && (is_text(&row[4]) || matches!(row[4], Value::Null))
+}
+
+/// Whether the engine has what these rows of the catalog say, the table's own first
+fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
+    let Some(((_, own), indexes)) = rows.split_first() else { return false };
+    let is_next = |(at, (_, row)): (usize, &(u64, Row))| text_at(row, 0) == "index" && number_at(row, 3) == at;
+    if text_at(own, 1) != name || indexes.len() > shape.indexes.len() || !indexes.iter().enumerate().all(is_next) {
+        return false;
+    }
+    match Table::read(rows) {
+        Ok(table) => {
+            let said = table.indexes.into_iter().map(|index| (index.columns, index.unique));
+            table.columns.len() == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
+        }
+        // A newer version can have written this. Then only those who use the table get an error.
+        Err(error) => error.code == "0A000",
+    }
+}

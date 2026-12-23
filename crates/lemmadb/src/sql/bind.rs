@@ -479,14 +479,14 @@ impl<'a> Binder<'a> {
     /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
     pub fn count(&mut self, expr: &Expr, what: &str) -> Result<Exp, Error> {
         let mut it = self.expr(expr)?;
-        if it.exp.has(&|part| matches!(part, Exp::Column(_))) {
-            let at = self.places.last().map_or(it.at, |(_, at)| *at);
-            return Err(Error::new("42P10", format!("argument of {what} must not contain variables")).at(at));
-        }
         settle_decimals(slice::from_mut(&mut it))?;
         if it.kind != Unknown && !can_store(it.kind, Int8) {
             let message = format!("argument of {what} must be type bigint, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
+        }
+        if it.exp.has(&|part| matches!(part, Exp::Column(_))) {
+            let at = self.places.last().map_or(it.at, |(_, at)| *at);
+            return Err(Error::new("42P10", format!("argument of {what} must not contain variables")).at(at));
         }
         Ok(self.convert(it, Int8)?.exp)
     }

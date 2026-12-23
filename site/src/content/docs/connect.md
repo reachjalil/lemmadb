@@ -120,10 +120,11 @@ These are all the drivers that we have tried:
 
 Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
 
-Two things are missing that many programs ask for:
+Three things are missing that many programs ask for:
 
 - `pg_catalog`, PostgreSQL's own tables about tables. Graphical clients read them, and so do most tools that make a schema for you.
 - `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
+- `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
 
 A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.
 
@@ -140,7 +141,7 @@ A pool keeps connections open and lends them to one part of your program after a
 | Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `search_path` and others that drivers go by. `SET` and `RESET` [are on another page](/docs/sql#settings) |
 | Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout=5s`. Other options of PostgreSQL's command line are refused |
 | Protocol version | 3.0 to 3.2 |
-| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
+| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statement at work has ended. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |

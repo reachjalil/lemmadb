@@ -96,6 +96,105 @@ SELECT size FROM part WHERE colour <> 'red' ORDER BY size LIMIT 2;
     9
 (2 rows)
 
+-- Several values, and rows that meet more than one of the conditions.
+SELECT id FROM part WHERE size IN (9, 5, NULL, 5) ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+  6
+  7
+(5 rows)
+
+SELECT id FROM part WHERE colour = 'blue' OR size IN (5, 7) OR colour = 'red' AND size = 5 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+SELECT id FROM part WHERE colour IN ('red', 'blue') AND size IN (5, 9) ORDER BY id DESC LIMIT 2;
+ id 
+----
+  7
+  6
+(2 rows)
+
+SELECT id FROM part WHERE colour IN ('red', 'blue') ORDER BY size DESC NULLS LAST LIMIT 1;
+ id 
+----
+  6
+(1 row)
+
+SELECT id FROM part WHERE NOT (size = 5 OR size = 7) ORDER BY id;
+ id 
+----
+  6
+(1 row)
+
+-- The least and the greatest value, where NULL is neither.
+SELECT min(size), max(size), min(colour) FROM part;
+ min | max | min  
+-----+-----+------
+   5 |   9 | blue
+(1 row)
+
+BEGIN;
+INSERT INTO part SELECT n + 10, 'green', n FROM generate_series(1, 20) AS n;
+INSERT INTO part SELECT n + 30, 'white' FROM generate_series(1, 20) AS n;
+SELECT min(size), max(size), max(size) - min(size) FROM part;
+ min | max | ?column? 
+-----+-----+----------
+   1 |  20 |       19
+(1 row)
+
+SELECT min(size), max(size) FROM part WHERE colour = 'red';
+ min | max 
+-----+-----
+   5 |   7
+(1 row)
+
+SELECT min(size), max(size) FROM part WHERE colour = 'white';
+ min | max 
+-----+-----
+     |    
+(1 row)
+
+SELECT min(size), max(size) FROM part WHERE colour = 'black';
+ min | max 
+-----+-----
+     |    
+(1 row)
+
+SELECT max(size) FROM part WHERE size < 20 AND id <> 29 HAVING max(size) > 3;
+ max 
+-----
+  18
+(1 row)
+
+SELECT max(size) FROM part HAVING max(size) > 20;
+ max 
+-----
+(0 rows)
+
+SELECT max(size), count(*) FROM part;
+ max | count 
+-----+-------
+  20 |    47
+(1 row)
+
+SELECT 1 FROM part WHERE 1 / (size - size) = 1 HAVING true;
+ ?column? 
+----------
+        1
+(1 row)
+
+ROLLBACK;
 -- A key that no value can equal, and two conditions that can't both be met.
 SELECT id FROM part WHERE size = NULL;
  id 

@@ -347,14 +347,20 @@ class Writer:
         return [(name, kinds[name]) for name in self.rng.choice(indexes)]
 
     def bounds(self, columns):
-        """What an index over these columns can look up: a value for each of the first, and then a range."""
+        """What an index over these columns can look up: values for each of the first, and then a range."""
         rng = self.rng
         fixed = rng.randint(0, len(columns))
-        parts = [f"{name} = {self.literal(kind, 0.03, settled=True)}" for name, kind in columns[:fixed]]
+        parts = [self.equal(name, kind) for name, kind in columns[:fixed]]
+        if fixed and self.some(0.2):  # Another index may find what has the other value.
+            parts[0] = f"({parts[0]} OR {self.equal(*rng.choice(columns))})"
         for name, kind in columns[fixed:fixed + 1]:
             signs = rng.sample(["<", "<=", ">", ">="], rng.randint(0, 2))
             parts += [f"{name} {sign} {self.literal(kind, 0.03, settled=True)}" for sign in signs]
         return f" WHERE {' AND '.join(parts)}" if parts else ""
+
+    def equal(self, name, kind):
+        values = [self.literal(kind, 0.03, settled=True) for _ in range(self.rng.choice([1, 1, 1, 2, 3]))]
+        return f"{name} = {values[0]}" if len(values) == 1 else f"{name} IN ({', '.join(values)})"
 
     def update(self):
         rng = self.rng
@@ -449,6 +455,9 @@ class Writer:
         self.scope = table.columns
         groups = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 1)) for _ in range(rng.randint(0, 2))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
+        ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid")]
+        if ends and not groups and self.some(0.5):  # An index may have these at its ends.
+            items = [f"{rng.choice(['min', 'max'])}({rng.choice(ends)})" for _ in items]
         order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
         by = f" GROUP BY {', '.join(str(n + 1) for n in range(len(groups)))}" if groups else ""
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
