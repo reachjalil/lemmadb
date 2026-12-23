@@ -82,6 +82,9 @@ fn one_statement_has_many_spellings() {
         ("SELECT 1 EXCEPT ALL SELECT 2 EXCEPT SELECT 3", "(SELECT 1 EXCEPT ALL SELECT 2) EXCEPT SELECT 3"),
         ("SELECT 1 EXCEPT SELECT 2 UNION SELECT 3", "(SELECT 1 EXCEPT SELECT 2) UNION SELECT 3"),
         ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", "SELECT 1 UNION (SELECT 2 INTERSECT SELECT 3)"),
+        ("(VALUES (1), (2))", "VALUES (1), (2)"),
+        ("INSERT INTO t (VALUES (1), (DEFAULT))", "INSERT INTO t VALUES (1), (DEFAULT)"),
+        ("INSERT INTO t VALUES (1) UNION SELECT 2 LIMIT 1", "INSERT INTO t (VALUES (1) UNION SELECT 2 LIMIT 1)"),
         ("SELECT ((SELECT 1) UNION SELECT 2) + 1", "SELECT (SELECT 1 UNION SELECT 2) + 1"),
         ("SELECT a IN ((SELECT 1) UNION SELECT 2)", "SELECT a IN (SELECT 1 UNION SELECT 2)"),
         ("SELECT * FROM (((SELECT 1)) UNION SELECT 2) AS x", "SELECT * FROM (SELECT 1 UNION SELECT 2) AS x"),
@@ -268,7 +271,9 @@ SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c)
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
 (SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
-((SELECT 1) EXCEPT ALL (SELECT 2)) UNION ALL ((SELECT 3) INTERSECT ALL (SELECT 4) INTERSECT ALL (SELECT 5))
+VALUES (1, 'a'), (2, a + 1) ORDER BY column1 LIMIT 1
+SELECT a IN (VALUES (1)), (VALUES (1)) FROM (VALUES (1), (2)) AS x
+((SELECT 1) EXCEPT ALL (VALUES (2))) UNION ALL ((SELECT 3) INTERSECT ALL (SELECT 4) INTERSECT ALL (SELECT 5))
 SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"('year', a), \"select\"(a), \"exists\"(a), \"position\"(a, 'b')";
     for sql in statements.lines() {
         // Only the words of the program are written in capitals here, and `TRUE` in the tree is a flag.
@@ -399,7 +404,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
         ("SELECT * FROM (SELECT 1)", 14, "a subquery in FROM without an alias"),
         ("SELECT * FROM (SELECT 1) x (a)", 27, "a list of columns behind an alias"),
-        ("SELECT a IN (VALUES (1))", 13, "VALUES"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
         ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
@@ -611,19 +615,14 @@ impl Random {
     }
 
     fn select(&mut self) -> Select {
-        if self.below(5) == 0 {
+        if self.below(4) == 0 {
             let mut parts = vec![self.select()];
             parts.extend(self.some(1, Random::select));
-            let kind = self.one_of(&[SetKind::Union, SetKind::Intersect, SetKind::Except]);
-            let source = Source { from: From::Set(kind, self.flag(), parts), alias: None };
-            let items = vec![Item::All(Name { text: "*".to_string(), at: 0 })];
-            let limit = self.maybe(|random| random.expr(1));
-            return Select {
-                items,
-                from: vec![Join { kind: JoinKind::Comma, source, on: None }],
-                limit,
-                ..Select::default()
-            };
+            let (kinds, is_all) = ([SetKind::Union, SetKind::Intersect, SetKind::Except], self.flag());
+            let rows = self.some(1, |random| random.some(1, |random| random.expr(2)));
+            let set = From::Set(self.one_of(&kinds), is_all, parts);
+            let body = self.one_of(&[set, From::Values(rows)]);
+            return Select { limit: self.maybe(|random| random.expr(1)), ..Select::around(body, 0) };
         }
         let mut from = self.some(0, |random| {
             let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
@@ -671,7 +670,13 @@ impl Random {
     fn insert(&mut self) -> Insert {
         let rows = match self.below(3) {
             0 => Rows::Defaults,
-            1 => Rows::Select(Box::new(self.select())),
+            1 => loop {
+                let select = self.select();
+                // A VALUES with nothing behind it has a form of its own here.
+                if !select.is_values() || select.limit.is_some() {
+                    break Rows::Select(Box::new(select));
+                }
+            },
             _ => Rows::Values(self.some(1, |random| random.some(1, |random| random.assign().value))),
         };
         let conflict = self.maybe(|random| {

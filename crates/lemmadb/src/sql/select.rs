@@ -4,7 +4,7 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label, plain};
+use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true, size};
 use super::run::{Row, Work};
@@ -84,6 +84,8 @@ enum Reads<'q> {
     Query(Box<Query<'q>>),
     /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
     Set(SetKind, bool, Vec<Part<'q>>),
+    /// The rows of a VALUES
+    Values(Vec<Vec<Exp>>),
 }
 
 /// One of the queries of a UNION or the like
@@ -280,6 +282,10 @@ fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sou
             // The name of the first one in PostgreSQL's messages
             (&"*SELECT* 1".to_string(), Reads::Set(*kind, *is_all, parts), columns)
         }
+        From::Values(rows) => {
+            let (rows, columns) = values(work, rows)?;
+            (&"*VALUES*".to_string(), Reads::Values(rows), columns)
+        }
     };
     let alias = join.source.alias.as_ref().map(|alias| &alias.text);
     let source = Source { name: alias.unwrap_or(name).clone(), hidden: alias.map(|_| name.clone()), columns, first };
@@ -322,6 +328,30 @@ fn set<'q>(work: &mut Work, kind: SetKind, selects: &'q [Select]) -> Result<(Vec
     Ok((parts.into_iter().map(part).collect(), columns))
 }
 
+/// The rows of a VALUES, and its columns. PostgreSQL settles the type of each column with all rows at once.
+fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec<Column>), Error> {
+    let mut binder = Binder::new(&[], work, "VALUES");
+    let mut found: Vec<Vec<Typed>> = rows[0].iter().map(|_| Vec::new()).collect();
+    for row in rows {
+        let row = row.iter().map(|expr| binder.expr(expr)).collect::<Result<Vec<_>, _>>()?;
+        if row.len() != found.len() {
+            return Err(Error::new("42601", "VALUES lists must all be the same length").at(row[0].at));
+        }
+        found.iter_mut().zip(row).for_each(|(column, it)| column.push(it));
+    }
+    check_columns(found.len())?;
+    let (mut all, mut columns) = (vec![Vec::new(); rows.len()], Vec::new());
+    for (at, column) in (1..).zip(found) {
+        let (exps, kind) = binder.same_type(column, "VALUES")?;
+        columns.push(Column { name: format!("column{at}"), kind });
+        for (row, mut exp) in all.iter_mut().zip(exps) {
+            plain(&mut exp);
+            row.push(exp);
+        }
+    }
+    Ok((all, columns))
+}
+
 pub fn columns_of(table: &Table) -> Vec<Column> {
     table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
 }
@@ -336,7 +366,7 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec
                 if !is_open {
                     it = binder.settled(it)?;
                 }
-                all.push((name.as_ref().map_or(label(expr), |name| &name.text).to_string(), it));
+                all.push((name.as_ref().map_or(binder.label(expr), |name| name.text.clone()), it));
             }
             Item::All(star) if binder.sources.is_empty() => {
                 return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
@@ -906,6 +936,10 @@ impl Work<'_> {
                 self.kept_rows(rows, |row| row, &alone())
             }
             Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts),
+            Reads::Values(rows) => {
+                self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
+                rows.iter().map(|row| self.values(&Vec::new(), row)).collect()
+            }
         }
     }
 

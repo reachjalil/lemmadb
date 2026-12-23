@@ -123,6 +123,14 @@ SELECT count(*) FROM (
 
 Each of them gives equal rows only once. With `ALL` behind it, `UNION` gives all rows, and a row in one query of the other two stands for a single one in the other. `INTERSECT` binds more tightly than the others. An `ORDER BY` or a `LIMIT` at the end is for all rows together. Put a query in parentheses to give it its own.
 
+`VALUES` is a query too, with rows that you write yourself. Its columns are called `column1`, `column2` and so on:
+
+```sql run
+VALUES (1, 'one'), (2, 'two') ORDER BY column1 DESC;
+SELECT c.name, x.column2 AS visits
+  FROM city c JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS x ON x.column1 = c.name;
+```
+
 ## Transactions
 
 ```sql run

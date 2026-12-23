@@ -202,10 +202,27 @@ pub struct Select {
 }
 
 impl Select {
-    /// Whether it only stands around those that UNION or the like puts together, for the ORDER BY and the limits
-    /// behind them
+    /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
+    pub fn around(body: From, at: usize) -> Select {
+        let items = vec![Item::All(Name { text: "*".to_string(), at })];
+        let source = Source { from: body, alias: None };
+        Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
+    }
+
+    /// What it only stands around, if it does
+    pub fn body(&self) -> Option<&From> {
+        match &self.from[..] {
+            [Join { source: Source { from: body @ (From::Set(..) | From::Values(_)), .. }, .. }] => Some(body),
+            _ => None,
+        }
+    }
+
     pub fn is_set(&self) -> bool {
-        matches!(&self.from[..], [Join { source: Source { from: From::Set(..), .. }, .. }])
+        matches!(self.body(), Some(From::Set(..)))
+    }
+
+    pub fn is_values(&self) -> bool {
+        matches!(self.body(), Some(From::Values(_)))
     }
 }
 
@@ -251,6 +268,8 @@ pub enum From {
     Query(Name, Box<Select>),
     /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set
     Set(SetKind, bool, Vec<Select>),
+    /// `VALUES (1, 'a'), (2, 'b')`
+    Values(Vec<Vec<Expr>>),
 }
 
 /// What puts the rows of queries together

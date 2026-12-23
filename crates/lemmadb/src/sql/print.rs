@@ -30,6 +30,12 @@ fn value_or_default(value: &Option<Expr>) -> String {
     value.as_ref().map_or("DEFAULT".to_string(), Expr::to_string)
 }
 
+/// `VALUES (1, 'a'), (2, 'b')`
+fn values<T>(rows: &[Vec<T>], one: fn(&T) -> String) -> String {
+    let row = |row: &Vec<T>| format!("({})", list(&row.iter().map(one).collect::<Vec<_>>()));
+    format!("VALUES {}", list(&rows.iter().map(row).collect::<Vec<_>>()))
+}
+
 /// Quotes stay away where PostgreSQL would leave them away too.
 impl Display for Name {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
@@ -138,10 +144,7 @@ impl Display for Insert {
         match &self.rows {
             Rows::Defaults => out.write_str(" DEFAULT VALUES")?,
             Rows::Select(select) => write!(out, " {select}")?,
-            Rows::Values(rows) => {
-                let row = |row: &Vec<_>| format!("({})", list(&row.iter().map(value_or_default).collect::<Vec<_>>()));
-                write!(out, " VALUES {}", list(&rows.iter().map(row).collect::<Vec<_>>()))?;
-            }
+            Rows::Values(rows) => write!(out, " {}", values(rows, value_or_default))?,
         }
         if let Some(conflict) = &self.conflict {
             out.write_str(" ON CONFLICT")?;
@@ -183,7 +186,7 @@ impl Display for Delete {
 
 impl Display for Select {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        if self.is_set() {
+        if self.body().is_some() {
             self.from[0].source.fmt(out)?;
         } else {
             self.fmt_one(out)?;
@@ -236,6 +239,7 @@ impl Display for Source {
                 let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();
                 out.write_str(&parts.join(&format!(" {kind}{} ", when(*is_all, " ALL"))))
             }
+            From::Values(rows) => out.write_str(&values(rows, Expr::to_string)),
         }
     }
 }

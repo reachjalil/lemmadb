@@ -877,7 +877,7 @@
       "area": "sql",
       "label": "missing",
       "says": "There are no correlated subqueries, and there is no WITH, window function, or RIGHT and FULL join.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries that don't use the query around them, UNION, INTERSECT, EXCEPT, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries that don't use the query around them, UNION, INTERSECT, EXCEPT, VALUES, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

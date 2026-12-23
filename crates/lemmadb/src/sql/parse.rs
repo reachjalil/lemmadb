@@ -59,7 +59,7 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
 
 const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|values|with";
+    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -390,11 +390,11 @@ impl Parser<'_> {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "select|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain|\
-            deallocate|discard all",
+            "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
+            explain|deallocate|discard all",
         );
         match first {
-            Some("select") => self.select().map(|select| Statement::Select(Box::new(select))),
+            Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
             Some("insert") => self.insert().map(Statement::Insert),
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
@@ -911,14 +911,16 @@ impl Parser<'_> {
     fn set_of(&mut self, (kind, is_all): (SetKind, bool), parts: Vec<Select>, at: usize) -> Parsed<Select> {
         self.height += 10;
         self.check_depth()?;
-        let source = Source { from: From::Set(kind, is_all, parts), alias: None };
-        let items = vec![Item::All(Name { text: "*".to_string(), at })];
-        Ok(Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() })
+        Ok(Select::around(From::Set(kind, is_all, parts), at))
     }
 
-    /// `SELECT` with its clauses up to HAVING
+    /// `VALUES` with its rows, or `SELECT` with its clauses up to HAVING
     fn one_select(&mut self) -> Parsed<Select> {
-        self.without("table|values|with")?;
+        self.without("table|with")?;
+        let at = self.at();
+        if self.eat("values") {
+            return Ok(Select::around(From::Values(self.list(|parser| parser.tuple(Self::no_default))?), at));
+        }
         self.expect("select")?;
         let distinct = self.eat("distinct");
         if distinct && self.is("on") {
@@ -1077,8 +1079,8 @@ impl Parser<'_> {
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
         let rows = if self.begins("default values")? {
             Rows::Defaults
-        } else if self.eat("values") {
-            Rows::Values(self.list(|parser| parser.tuple(Self::value))?)
+        } else if let Some(rows) = self.rows()? {
+            Rows::Values(rows)
         } else {
             Rows::Select(Box::new(self.select()?))
         };
@@ -1091,9 +1093,28 @@ impl Parser<'_> {
         if self.is(".") { self.refuse("a field of a column") } else { Ok(name) }
     }
 
+    /// The rows of a VALUES, if nothing is added to them. Otherwise they are a query, in which no DEFAULT can stand.
+    fn rows(&mut self) -> Parsed<Option<Vec<Vec<Option<Expr>>>>> {
+        let start = self.next;
+        let is_inside = self.is("( values (") && self.eat("(");
+        if self.eat("values") {
+            let rows = self.list(|parser| parser.tuple(Self::value))?;
+            if !self.is(BEHIND) && (!is_inside || self.eat(")")) && !self.is(BEHIND) {
+                return Ok(Some(rows));
+            }
+        }
+        self.next = start;
+        Ok(None)
+    }
+
     /// An expression, or `None` for DEFAULT
     fn value(&mut self) -> Parsed<Option<Expr>> {
         if self.eat("default") { Ok(None) } else { self.expr().map(Some) }
+    }
+
+    fn no_default(&mut self) -> Parsed<Expr> {
+        let error = Error::new("42601", "DEFAULT is not allowed in this context").at(self.at());
+        self.value()?.map_or(stop(error), Ok)
     }
 
     fn conflict(&mut self) -> Parsed<Conflict> {

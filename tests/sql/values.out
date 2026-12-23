@@ -1,0 +1,248 @@
+-- VALUES is a query of its own. Its columns are called column1, column2 and so on.
+VALUES (1, 'a'), (2, 'b');
+ column1 | column2 
+---------+---------
+       1 | a
+       2 | b
+(2 rows)
+
+VALUES (1, 'a'), (2, NULL) ORDER BY 1 DESC LIMIT 1;
+ column1 | column2 
+---------+---------
+       2 | 
+(1 row)
+
+VALUES (1, 'a'), (2, 'b') ORDER BY column2 DESC OFFSET 1;
+ column1 | column2 
+---------+---------
+       1 | a
+(1 row)
+
+VALUES (1), (2), (3) ORDER BY -column1 FETCH FIRST 2 ROWS ONLY;
+ column1 
+---------
+       3
+       2
+(2 rows)
+
+VALUES (1 + 1, current_date > '2026-01-01', upper('x') || 'y');
+ column1 | column2 | column3 
+---------+---------+---------
+       2 | t       | Xy
+(1 row)
+
+(VALUES (1), (2)) ORDER BY 1 DESC;
+ column1 
+---------
+       2
+       1
+(2 rows)
+
+-- Each column has one type that has room for all of its values.
+SELECT pg_typeof(column1), column1 FROM (VALUES (1), (2::bigint), (NULL)) AS x;
+ pg_typeof | column1 
+-----------+---------
+ bigint    |       1
+ bigint    |       2
+ bigint    |        
+(3 rows)
+
+SELECT pg_typeof(column1), pg_typeof(column2) FROM (VALUES (NULL, 'a'::varchar(3)), (NULL, 'b'::varchar(4))) AS x;
+ pg_typeof |     pg_typeof     
+-----------+-------------------
+ text      | character varying
+ text      | character varying
+(2 rows)
+
+VALUES (1), (2.5::float8), ('3');
+ column1 
+---------
+       1
+     2.5
+       3
+(3 rows)
+
+VALUES (1), ('x');
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: VALUES (1), ('x');
+                     ^
+VALUES ('x'), (1);
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: VALUES ('x'), (1);
+                ^
+VALUES (1), (2), ('x'::text);
+ERROR:  42804: VALUES types integer and text cannot be matched
+LINE 1: VALUES (1), (2), ('x'::text);
+                          ^
+VALUES (1), (2, 3);
+ERROR:  42601: VALUES lists must all be the same length
+LINE 1: VALUES (1), (2, 3);
+                     ^
+VALUES (1, 2), (3);
+ERROR:  42601: VALUES lists must all be the same length
+LINE 1: VALUES (1, 2), (3);
+                        ^
+VALUES (DEFAULT);
+ERROR:  42601: DEFAULT is not allowed in this context
+LINE 1: VALUES (DEFAULT);
+                ^
+VALUES ();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: VALUES ();
+                ^
+VALUES (1), (2) WHERE true;
+ERROR:  42601: syntax error at or near "WHERE"
+LINE 1: VALUES (1), (2) WHERE true;
+                        ^
+VALUES (count(*));
+ERROR:  42803: aggregate functions are not allowed in VALUES
+LINE 1: VALUES (count(*));
+                ^
+VALUES (a);
+ERROR:  42703: column "a" does not exist
+LINE 1: VALUES (a);
+                ^
+VALUES (1), (2) LIMIT column1;
+ERROR:  42P10: argument of LIMIT must not contain variables
+LINE 1: VALUES (1), (2) LIMIT column1;
+                              ^
+VALUES (1, 2), (3, 4) ORDER BY 3;
+ERROR:  42P10: ORDER BY position 3 is not in select list
+LINE 1: VALUES (1, 2), (3, 4) ORDER BY 3;
+                                       ^
+-- It can stand wherever a query can.
+SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS x WHERE column1 > 1;
+ column1 | column2 
+---------+---------
+       2 | b
+(1 row)
+
+SELECT x.column2, count(*) FROM (VALUES (1, 'a'), (2, 'b'), (3, 'a')) AS x GROUP BY column2 ORDER BY 1;
+ column2 | count 
+---------+-------
+ a       |     2
+ b       |     1
+(2 rows)
+
+SELECT * FROM (VALUES (1), (2)) AS x JOIN (VALUES (2, 'two'), (3, 'three')) AS y ON x.column1 = y.column1;
+ column1 | column1 | column2 
+---------+---------+---------
+       2 |       2 | two
+(1 row)
+
+SELECT 1 IN (VALUES (1), (2)), 3 NOT IN (VALUES (1), (2)), EXISTS (VALUES (1)), EXISTS (VALUES (1) LIMIT 0);
+ ?column? | ?column? | exists | exists 
+----------+----------+--------+--------
+ t        | t        | t      | f
+(1 row)
+
+SELECT (VALUES (1)), (VALUES (2)) + 1, (VALUES ('x'))::varchar(2);
+ column1 | ?column? | column1 
+---------+----------+---------
+       1 |        3 | x
+(1 row)
+
+SELECT (VALUES (1), (2));
+ERROR:  21000: more than one row returned by a subquery used as an expression
+VALUES ((SELECT 1), (VALUES ('x')));
+ column1 | column2 
+---------+---------
+       1 | x
+(1 row)
+
+VALUES (1), (2) UNION SELECT 3 ORDER BY 1;
+ column1 
+---------
+       1
+       2
+       3
+(3 rows)
+
+SELECT 1 AS n UNION ALL VALUES (1), (2) ORDER BY n;
+ n 
+---
+ 1
+ 1
+ 2
+(3 rows)
+
+VALUES (1), (2) EXCEPT VALUES (1);
+ column1 
+---------
+       2
+(1 row)
+
+VALUES ($1, 1), (2, $2) \bind 2 1 \g
+ column1 | column2 
+---------+---------
+       2 |       1
+       2 |       1
+(2 rows)
+
+VALUES ($1::int), ($2) ORDER BY 1 \bind 2 1 \g
+ column1 
+---------
+       1
+       2
+(2 rows)
+
+-- What a subquery gives has the name of its column, whatever kind of query it is.
+SELECT (SELECT 1 AS a UNION SELECT 1), (SELECT * FROM (SELECT 1 AS b) AS x), (SELECT c.* FROM (SELECT 1 AS c) AS c);
+ a | b | c 
+---+---+---
+ 1 | 1 | 1
+(1 row)
+
+-- In an INSERT, VALUES can have a DEFAULT, and a literal gets the type of its column. With anything behind it, it is a
+-- query, and that settles the types.
+CREATE TABLE t (a int DEFAULT 7, b text DEFAULT 'd', c date);
+INSERT INTO t (VALUES (1, 'a', '2026-01-01'), (DEFAULT, 'b', '2026-01-02')) RETURNING *;
+ a | b |     c      
+---+---+------------
+ 1 | a | 2026-01-01
+ 7 | b | 2026-01-02
+(2 rows)
+
+INSERT INTO t VALUES (3, 'x'), (4, 'y') ORDER BY 1 DESC LIMIT 1 RETURNING *;
+ a | b | c 
+---+---+---
+ 4 | y | 
+(1 row)
+
+INSERT INTO t VALUES (5, 'z') UNION SELECT 5, 'z' RETURNING *;
+ a | b | c 
+---+---+---
+ 5 | z | 
+(1 row)
+
+INSERT INTO t (a) (VALUES (6), ('7')) ORDER BY 1 RETURNING a;
+ a 
+---
+ 6
+ 7
+(2 rows)
+
+INSERT INTO t SELECT column2, column1 FROM (VALUES ('p', 8), ('q', 9)) AS x RETURNING a, b;
+ a | b 
+---+---
+ 8 | p
+ 9 | q
+(2 rows)
+
+INSERT INTO t VALUES (1, 'a', '2026-01-01') LIMIT 1;
+ERROR:  42804: column "c" is of type date but expression is of type text
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO t VALUES (1, 'a'), (DEFAULT, 'c') LIMIT 1;
+ERROR:  42601: DEFAULT is not allowed in this context
+LINE 1: INSERT INTO t VALUES (1, 'a'), (DEFAULT, 'c') LIMIT 1;
+                                        ^
+INSERT INTO t VALUES (1, 'a', NULL, 4) LIMIT 1;
+ERROR:  42601: INSERT has more expressions than target columns
+INSERT INTO t (a, b) VALUES (1) LIMIT 1;
+ERROR:  42601: INSERT has more target columns than expressions
+LINE 1: INSERT INTO t (a, b) VALUES (1) LIMIT 1;
+                          ^
+INSERT INTO t VALUES (1, 'a') WHERE true;
+ERROR:  42601: syntax error at or near "WHERE"
+LINE 1: INSERT INTO t VALUES (1, 'a') WHERE true;
+                                      ^

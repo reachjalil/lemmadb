@@ -108,6 +108,8 @@ class Writer:
         found = [(table, name) for table in self.tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
+        if not one and self.some(0.15):
+            return f"({self.values([self.rng.choice(kinds)])})"
         outer = self.scope
         table, name = self.rng.choice(found)
         self.scope = table.columns
@@ -119,6 +121,13 @@ class Writer:
         if not one and self.some(0.2):
             text = f"({text}){self.rng.choice(SETS)}SELECT {self.literal(kinds[0])}"
         return f"({text})"
+
+    def values(self, kinds):
+        """A VALUES with a column for each of these types"""
+        outer, self.scope = self.scope, []
+        rows = [", ".join(self.beside(kind) for kind in kinds) for _ in range(self.rng.randint(1, 4))]
+        self.scope = outer
+        return f"VALUES ({'), ('.join(rows)})"
 
     # ---- Expressions that can't fail
 
@@ -545,10 +554,13 @@ class Writer:
         """What UNION and the like make of some queries. Their columns can have types that have to become one."""
         rng = self.rng
         kinds = [rng.choice(list(VALUES)) for _ in range(rng.randint(1, 3))]
-        text = ""
-        for _ in range(rng.choice([2, 2, 3, 4])):
+        text, items = "", None
+        for _ in range(rng.choice([1, 2, 2, 3, 4])):
             text += rng.choice(SETS) if text else ""
-            if not text or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
+            if self.some(0.15):
+                text += self.values(kinds)
+                continue
+            if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
                 table = rng.choice(self.tables)
                 self.scope = table.columns
                 items = [self.beside(kind) for kind in kinds]
