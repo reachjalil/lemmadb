@@ -404,7 +404,7 @@ impl Hello {
 }
 
 /// The settings in the startup option `options`, which has words of PostgreSQL's command line: `-c name=value` or
-/// `--name=value`. Connection strings have them, as in `options=-c%20statement_timeout=5s`.
+/// `--name=value`. Connection strings have them, as in `options=-c%20statement_timeout%3D5s`.
 fn switches(options: &str) -> Result<Vec<(String, String)>, Error> {
     let mut words = split_words(options).into_iter();
     let mut settings = Vec::new();
@@ -763,12 +763,34 @@ fn check_room(count: usize, what: &str) -> Result<(), Error> {
     Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))
 }
 
+/// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.
+const LACKING: [(u32, &str); 14] = [
+    (114, "json"),
+    (700, "real"),
+    (1000, "boolean[]"),
+    (1005, "smallint[]"),
+    (1007, "integer[]"),
+    (1009, "text[]"),
+    (1016, "bigint[]"),
+    (1022, "double precision[]"),
+    (1042, "character"),
+    (1083, "time"),
+    (1186, "interval"),
+    (1700, "numeric"),
+    (2951, "uuid[]"),
+    (3802, "jsonb"),
+];
+
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
 fn param_type(oid: u32) -> Result<Option<Type>, Error> {
     match Type::from_oid(oid) {
         Some(Type::Unknown) => Ok(None),
         None if oid == 0 => Ok(None),
-        None => Err(Error::unsupported(format!("a parameter of the type with OID {oid}"))),
+        None => {
+            let name = LACKING.iter().find(|(number, _)| *number == oid);
+            let name = name.map_or_else(|| format!("with OID {oid}"), |(_, name)| name.to_string());
+            Err(Error::unsupported(format!("a parameter of the type {name}")))
+        }
         kind => Ok(kind),
     }
 }

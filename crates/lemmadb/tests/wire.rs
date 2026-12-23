@@ -265,7 +265,7 @@ fn a_client_can_bring_its_settings() {
     );
 }
 
-/// Connection strings have these as `options=-c%20statement_timeout=5s`.
+/// Connection strings have these as `options=-c%20statement_timeout%3D5s`.
 #[test]
 fn a_client_can_bring_options_of_the_command_line() {
     let address = server();
@@ -818,6 +818,16 @@ fn a_statement_runs_with_parameters() {
             "Z I"
         ]
     );
+}
+
+/// psycopg sends numeric for a `Decimal`, and an array for a list.
+#[test]
+fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
+    let mut client = Client::connect(server());
+    for (oid, name) in [(1700, "numeric"), (1009, "text[]"), (600, "with OID 600")] {
+        let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
+        assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
+    }
 }
 
 /// A name that is too long is cut if it comes as a text, and refused in binary.
