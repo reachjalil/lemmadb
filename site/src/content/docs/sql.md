@@ -120,7 +120,7 @@ VACUUM;
 
 After an error, a transaction only takes its end, as in PostgreSQL, with [one exception](#differences-from-postgresql). A `COMMIT` rolls it back then, just as a `ROLLBACK` does.
 
-`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. Only a transaction under `READ COMMITTED` that has written nothing yet isn't in the way. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute.
+`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
 ## Types
 
@@ -308,7 +308,7 @@ These run, and do something else than in PostgreSQL:
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
-| `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has written nothing yet. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
+| `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the `DROP` is committed, others read the old rows, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
