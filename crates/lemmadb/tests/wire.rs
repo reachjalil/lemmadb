@@ -773,6 +773,15 @@ fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
     assert_eq!(client.answers(), [ended]);
     let mut other = Client::connect(address);
     assert_eq!(other.query("INSERT INTO idle VALUES (1)"), ["C INSERT 0 1", "Z I"]);
+    // It is idle too if it has said a part of its next message and then nothing more.
+    let next = query("SELECT 1");
+    for end in [1, 3, 5, next.len() - 1] {
+        let mut client = Client::connect(address);
+        client.query("SET idle_in_transaction_session_timeout = '60ms'; BEGIN; DELETE FROM idle");
+        client.send(&next[..end]);
+        assert_eq!(client.answers(), [ended], "after {end} bytes");
+        assert_eq!(other.query("UPDATE idle SET id = 1"), ["C UPDATE 1", "Z I"]);
+    }
 }
 
 #[test]

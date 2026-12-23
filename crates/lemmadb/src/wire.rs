@@ -239,17 +239,23 @@ impl Client {
         Ok(())
     }
 
-    /// The next message: its kind and what is in it. It has to begin within this time.
+    /// The next message: its kind and what is in it. All of it has to come in within this time, since a client that
+    /// stops within a message would otherwise keep what its transaction has locked for good.
     fn message(&mut self, patience: Option<Duration>) -> Result<(u8, Vec<u8>), Stop> {
-        let mut kind = [0];
         self.wait_for(patience)?;
-        self.input.read_exact(&mut kind).map_err(|error| match error.kind() {
-            ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+        let message = self.next_message().map_err(|stop| match stop {
+            Stop::Gone(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
                 Stop::Fatal(Error::new("25P03", "terminating connection due to idle-in-transaction timeout"))
             }
-            _ => Stop::Gone(error),
+            _ => stop,
         })?;
         self.wait_for(None)?;
+        Ok(message)
+    }
+
+    fn next_message(&mut self) -> Result<(u8, Vec<u8>), Stop> {
+        let mut kind = [0];
+        self.input.read_exact(&mut kind)?;
         let [kind] = kind;
         if !b"BCDEFHPQSXcdf".contains(&kind) {
             return Err(Stop::Fatal(violation(format!("invalid frontend message type {kind}"))));
