@@ -1,7 +1,7 @@
 ---
 /** A page of the documentation: the list of pages, a search, the text, and the way to the next page. */
 import Page from './Page.astro';
-import { type Doc, docs, grouped } from '../lib/docs';
+import { type Doc, ahead, docs, grouped } from '../lib/docs';
 
 interface Props {
   doc?: Doc;
@@ -47,6 +47,11 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
       <article class="prose">
         <h1>{title}</h1>
         <p class="lead soft">{description}</p>
+        {doc && ahead && (
+          <p class="small soft">
+            This page follows the newest source. <a href={ahead.link}>The changelog</a> has what the last release, {ahead.release}, can't do yet.
+          </p>
+        )}
         <slot />
       </article>
       <nav class="turn" aria-label="Next and previous page">

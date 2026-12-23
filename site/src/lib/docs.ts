@@ -5,6 +5,7 @@ import { parts } from '../content.config';
 import corpus from '../../../proofs/results/corpus.json';
 import checked from '../../../proofs/results/theorems.json';
 import { all, code as verdict, count, parts as engine } from './facts';
+import { repository } from './repository';
 
 export type Doc = CollectionEntry<'docs'>;
 
@@ -33,6 +34,10 @@ const facts: Record<string, string> = {
   'real differences': count(corpus.counts['real differences']),
   ...Object.fromEntries(engine.map((it) => [`lines of ${it.name}`, count(it.rattle)])),
 };
+
+/** What stands in the changelog without a version yet. As long as there is any, these pages are ahead of the last release. */
+const isAhead = /^## Unreleased$/m.test(readFileSync('../CHANGELOG.md', 'utf8'));
+export const ahead = isAhead ? { release: facts.version, link: `${repository}/blob/main/CHANGELOG.md#unreleased` } : undefined;
 
 function fact(name: string): string {
   if (!(name in facts)) throw new Error(`no fact is called ${name}`);
@@ -116,7 +121,8 @@ export function markdown(doc: Doc): string {
     .replaceAll('](#', `](/docs/${doc.id}#`)
     .replace(/\]\((\/[^)#]*)(#[^)]*)?\)/g, (_, path, place = '') =>
       `](${site}${path}${path.startsWith('/docs') ? '.md' : ''}${place})`);
-  return `# ${doc.data.title}\n\n> ${doc.data.description}\n\n${body.trim()}\n`;
+  const note = ahead ? `This page follows the newest source. What the last release, ${ahead.release}, doesn't have yet is in ${ahead.link}\n\n` : '';
+  return `# ${doc.data.title}\n\n> ${doc.data.description}\n\n${note}${body.trim()}\n`;
 }
 
 export interface Section {
