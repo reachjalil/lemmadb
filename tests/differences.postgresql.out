@@ -97,6 +97,30 @@ CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND 2);
 ERROR:  42601: syntax error at or near "BETWEEN"
 LINE 1: CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND ...
                                                       ^
+-- If a constant settles a result, PostgreSQL leaves out what stands next to it. LemmaDB works out the parts from left to
+-- right.
+SELECT 1 / (small - 1) + NULL AS nothing FROM much WHERE small = 1;
+ nothing 
+---------
+        
+(1 row)
+
+SELECT NULL + 1 / (small - 1) AS nothing FROM much WHERE small = 1;
+ nothing 
+---------
+        
+(1 row)
+
+SELECT small FROM much WHERE 1 / (small - 1) > 0 AND false;
+ small 
+-------
+(0 rows)
+
+SELECT small FROM much WHERE false AND 1 / (small - 1) > 0;
+ small 
+-------
+(0 rows)
+
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
  pg_typeof | pg_typeof 
