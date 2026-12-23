@@ -2,21 +2,21 @@
   "check": "rattle-again",
   "asks": "Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up?",
   "command": "python3 engine/tools/recheck.py --rattle $RATTLE --out /tmp/rattle",
-  "commit": "ac58c4d95f5071d941819e1645465e375e5eee80",
-  "date": "2026-12-23T05:34:20Z",
-  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
+  "commit": "86784abaf31101b5bcff7ec2ae7053877521fbfa",
+  "date": "2026-12-23T06:08:17Z",
+  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "compiler": "sha256 f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
     "antt-core": "sha256 a9dbc56507fe817c40439b587ba354da13e60685043ef237699cc189608c1586",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51257078859",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51262512952",
   "counts": {
     "files": 7636,
     "items": 1427448,
     "items that the verdict rests on": 121134
   },
-  "seconds": 518.7,
+  "seconds": 520.2,
   "outcome": "passed",
   "reads": {
     "files": 201,
