@@ -29,6 +29,6 @@ body:
     id: version
     attributes:
       label: Version or commit, system, and the kind of disk and file system
-      placeholder: 0.1.0 on Linux x86-64, ext4 on an NVMe disk
+      placeholder: 0.2.0 on Linux x86-64, ext4 on an NVMe disk
     validations:
       required: true

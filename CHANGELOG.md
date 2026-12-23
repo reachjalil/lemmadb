@@ -4,42 +4,49 @@ What each version brings to somebody who uses LemmaDB. It is a research preview,
 change SQL behavior, the Rust interface or the files on disk, and says so here. But each version opens the databases
 of those before it, from 0.1.0 on.
 
-## Unreleased
+## 0.2.0
 
-- **Dates and times** accept slash dates in the session’s date order, English month names, AM and PM, and fixed
-  offsets such as UTC and PST. A prepared statement keeps the order it used to read its date literals.
-- **Numbers** accept hexadecimal integers up to 128 bits as input for `real` and `double precision`.
-- **Settings** include `work_mem` for caching subquery answers during reads and `IntervalStyle` for drivers.
-  Sorts and joins still run in memory. There is no `interval` type yet.
-- **Text**: `ascii` gives the Unicode code point of the first character, or zero for empty text. `chr` turns a
-  code point into a character. PostgreSQL text cannot contain the zero character, so `chr(0)` raises an error.
+LemmaDB takes much more of PostgreSQL's SQL now, and needs less memory. It opens the databases of 0.1.0 as they are. The
+file keeps its form, so 0.1.0 can also go on with a database that this version has written. Only a table with one of the
+new types is refused there, with the name of the type, and stays as it is.
+
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
   so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
   as `character(n)` and `bpchar`.
-- **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
-  FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
-  Subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of one. The
-  schema can stand in front of a column too, as in `public.city.name`.
-- **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
-  statements can be executed by their names, and the other way round.
-- **Making tables** of a query, with `CREATE TABLE .. AS`. `UNLOGGED` and `WITH (fillfactor = 75)` are taken too, and
-  make no difference.
 - **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
   RENAME TO`. `CREATE INDEX` and `DROP INDEX` in a transaction with other statements. What gives a table other columns
   writes all of its rows again, and so it is refused for more than 64 MiB of them. `TRUNCATE` empties tables of any
-  size, also with `RESTART IDENTITY`.
+  size, also with `RESTART IDENTITY`. `CREATE TABLE .. AS` makes a table of a query. `UNLOGGED` and `WITH (fillfactor =
+  75)` are taken too, and make no difference.
+- **Queries**: subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of
+  one. `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in FROM. Names
+  for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias. The schema can
+  stand in front of a column too, as in `public.city.name`.
+- **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
+  statements can be executed by their names, and the other way round.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
 - **Operators** on the bits of integers: `&`, `|`, `#`, `~`, `<<` and `>>`. And `^`, a power.
 - **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
-  `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. The
-  aggregates `stddev` and `variance`, each also for all values and not only for a sample, and `bit_and`, `bit_or` and
-  `bit_xor`.
+  `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. `ascii` and
+  `chr` go from a character to its number in Unicode and back. The aggregates `stddev` and `variance`, each also for all
+  values and not only for a sample, and `bit_and`, `bit_or` and `bit_xor`.
+- **Dates, times and numbers in texts**: dates with slashes in the order of `DateStyle`, the names of months, AM and PM,
+  and zones such as UTC and PST that have one distance from UTC all year. `real` and `double precision` read hexadecimal
+  integers. A prepared statement goes on reading its dates in the order that it began with.
+- **Settings**: `IntervalStyle`, which some drivers set as they connect, and `work_mem`, up to which a query keeps the
+  answers of its subqueries. There is no type `interval` yet, and sorts and joins stay in memory whatever `work_mem` says.
+- **Memory**: a row takes only the room that it needs, the pages of an index with rising keys stay full, and the log is no
+  longer kept in memory once it is on the disk.
 - **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
   transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
   its updates it takes a second now.
 - **Repairs**: a file `log` with nothing in it, as a copy to a full disk can leave it, is refused now, and stays as it is.
-  0.1.0 opened a new database in its place. And an empty query commits what a pipeline has done before it. 0.1.0 said
-  that no transaction was open, while the rows weren't committed yet.
+  0.1.0 opened a new database in its place. An empty query commits what a pipeline has done before it. 0.1.0 said that no
+  transaction was open, while the rows weren't committed yet. A prepared `INSERT .. ON CONFLICT` finds the index that it
+  names when it runs, also one that was made after it. `DEALLOCATE` as the first statement of a `REPEATABLE READ`
+  transaction takes its snapshot, as in PostgreSQL.
+- **Tests**: [Jepsen's test for transactions](https://lemmadb.com/notes/jepsen) runs against LemmaDB, and its results are in
+  the repository.
 
 ## 0.1.0
 

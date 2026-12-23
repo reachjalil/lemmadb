@@ -30,6 +30,6 @@ body:
     id: version
     attributes:
       label: Version or commit, and system
-      placeholder: 0.1.0 on Linux x86-64
+      placeholder: 0.2.0 on Linux x86-64
     validations:
       required: true
