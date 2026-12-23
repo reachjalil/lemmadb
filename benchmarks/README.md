@@ -75,6 +75,7 @@ money came or went, there is no result.
 |---|---|
 | `new_seconds` | From nothing to a database that has stored a row and read it back. For a server this has the start of its program in it, and for PostgreSQL `initdb` too. |
 | `open_seconds` | After the program was killed: from the start until it has counted the 100,000 rows. PostgreSQL is stopped with `immediate`, which is the same to its data. |
+| `open_after_work_seconds` | The same after all rounds, when there are more rows and many of them have changed. LemmaDB then also reads each change that is still in its log. The first published result doesn't have this field yet. |
 | `memory_new_bytes` | What the program takes with an empty database. For PostgreSQL that is all its processes, and what they share counts once. On Linux this is `Pss`, on a Mac what `footprint` says. |
 | `memory_filled_bytes` | The same once it has the 100,000 rows |
 | `server_bytes` | The size of the program, without what only a debugger reads. PostgreSQL's also needs libraries and a folder of files that aren't counted here. |
@@ -88,10 +89,12 @@ money came or went, there is no result.
 
 - **Everything is in memory.** A database has to fit, and its rows take more room there than in a file. The
   others keep in memory only what they use.
-- **It reads its whole log to open.** That takes longer the more there is. PostgreSQL reads what was written
-  since its last checkpoint.
-- **One statement at a time.** Sessions share one engine, and a statement has it alone while it runs. So more
-  clients don't read more, and one long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
+- **It reads its whole log to open.** That takes longer the more there is, and rows that have changed count each
+  time until LemmaDB writes a shorter log. PostgreSQL reads what was written since its last checkpoint.
+- **One statement at a time.** Sessions share one engine, and a statement has it alone while it runs. Only what is
+  around it, such as the protocol, goes on at the same time. So in the first published result 16 clients of the server
+  read 2.7 times as much as one, and with PostgreSQL 4 times. Inside one program 16 threads read less than one alone.
+  One long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
 - **A statement waits for the commits of others that are still on their way to the disk**, since it may have seen
   them. PostgreSQL shows a commit to others only once it is there. So with 16 clients both updates of a transfer
   can wait for a flush, and then its `COMMIT` waits for another.

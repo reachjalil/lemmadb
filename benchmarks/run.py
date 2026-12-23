@@ -159,7 +159,8 @@ class Served:
                 assert stored == done, f"{self.name} has {stored} of {done} inserts"
                 assert client.rows("SELECT sum(balance) FROM account") == money, "money came or went"
         client.close()
-        self.server.stop()
+        # What comes after the last round begins with a kill.
+        self.server.kill()
 
     def run(self, work, clients):
         with tempfile.TemporaryDirectory() as folder:
@@ -249,17 +250,23 @@ def once(database):
     database.fill()
     found["memory_filled_bytes"] = database.memory()
     database.kill()
+    found["open_seconds"] = open_again(database)
+    return {"database": database.name, "through": database.through, **found}
+
+
+def open_again(database):
+    """How long a database that was killed takes to open, a few times."""
     # The files are put back each time, since the first start can leave less to do for the second.
     killed = database.files.with_name("killed")
     shutil.copytree(database.files, killed)
-    found["open_seconds"] = []
+    times = []
     for _ in range(REPEATS):
         shutil.rmtree(database.files)
         shutil.copytree(killed, database.files)
-        found["open_seconds"].append(database.open())
+        times.append(database.open())
         database.kill()
     shutil.rmtree(killed)
-    return {"database": database.name, "through": database.through, **found}
+    return times
 
 
 def sqlite_source():
@@ -310,10 +317,11 @@ def print_tables(report):
         cells = [one["work"], str(one["clients"]), one["through"], one["database"], f"{one['per_second']:,.0f}"]
         cells += [f"{one[key]:,.1f} µs" for key in ("median_us", "p95_us", "p99_us")]
         print("|", " | ".join(cells), "|")
-    print("\n| Through | Database | New | Open after a kill | Memory when new | Memory when filled |")
-    print("|---|---|--:|--:|--:|--:|")
+    print("\n| Through | Database | New | Open after a kill | And after the work | Memory when new | Memory when filled |")
+    print("|---|---|--:|--:|--:|--:|--:|")
     for one in report["once"]:
-        times = [f"{statistics.median(one[key]) * 1000:,.1f} ms" for key in ("new_seconds", "open_seconds")]
+        fields = ("new_seconds", "open_seconds", "open_after_work_seconds")
+        times = [f"{statistics.median(one[key]) * 1000:,.1f} ms" for key in fields]
         sizes = [f"{one[key] / 2**20:,.1f} MiB" for key in ("memory_new_bytes", "memory_filled_bytes")]
         print("|", " | ".join([one["through"], one["database"], *times, *sizes]), "|")
     print()
@@ -335,6 +343,8 @@ def measure(databases, args):
                 print(f"round {number + 1} of {args.rounds}: {database.name} ({database.through})", file=sys.stderr)
                 for run in database.work():
                     runs[run["work"], run["clients"], run["through"], run["database"]].append(run)
+        for database, one in zip(databases, found):
+            one["open_after_work_seconds"] = open_again(database)
     order = sorted(runs, key=lambda key: (key[2] == "library", key[1], WORK.index(key[0])))
     return found, [summary(runs[key]) for key in order]
 

@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
-use std::{env, fs, io, thread};
+use std::{env, fs, io, process, thread};
 
 /// What went wrong, for a person
 pub type Problem = Box<dyn std::error::Error + Send + Sync>;
@@ -103,7 +103,8 @@ fn work<D: Database>(path: &Path, rows: i64, seconds: f64) -> Result<(), Problem
             Ok(())
         })?;
     }
-    Ok(())
+    // Nothing is closed, so the files are as they are after a kill.
+    process::exit(0)
 }
 
 /// Lets each thread do one piece of work after the other, prints how long they took, and gives how many were done.
