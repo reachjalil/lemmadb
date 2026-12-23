@@ -22,6 +22,7 @@ of those before it, from 0.1.0 on.
   is always there. A database of 0.1.0 or 0.2.0 gets its name from the first client that reads or writes a table there.
   So after the update, let your program connect before its tests. Both versions still open the folder.
 - **Memory**: the log no longer stays in memory once it is on the disk.
+- **A damaged end of a log**: if a start cuts one off, the warning names the file that keeps it.
 
 ## 0.2.0
 
