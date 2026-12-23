@@ -371,6 +371,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("DROP SCHEMA s", 5, "SCHEMA"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
         ("SAVEPOINT s", 0, "SAVEPOINT"),
+        ("SET SCHEMA 'public'", 4, "SCHEMA"),
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT 1 UNION SELECT 2", 9, "UNION"),

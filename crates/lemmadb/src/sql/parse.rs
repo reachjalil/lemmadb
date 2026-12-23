@@ -472,7 +472,7 @@ impl Parser<'_> {
             return self.refuse("SET LOCAL");
         }
         self.eat("session");
-        self.without("authorization|constraints|role")?;
+        self.without("authorization|constraints|role|schema")?;
         if default || self.is("transaction") {
             self.expect("transaction")?;
             let Some(isolation) = self.modes()? else {

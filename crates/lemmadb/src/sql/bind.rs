@@ -834,9 +834,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         let is_sum = how == Binary::Plus && (is_time(left.kind) || is_time(right.kind));
         let kinds = match (left.kind, right.kind) {
             (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign(how), "unknown", at)),
-            (Unknown, _) | (_, Unknown) if is_sum => {
+            (Unknown, Date) | (Date, Unknown) if is_sum => {
                 return Err(unclear_operator(&format!("{} ", left.kind.name()), sign(how), right.kind.name(), at));
             }
+            // Nothing else can be added to a timestamp.
+            (Unknown, _) | (_, Unknown) if is_sum => return Err(Error::unsupported("the type interval").at(at)),
             (Unknown, kind) | (kind, Unknown) => (kind, kind),
             kinds => kinds,
         };

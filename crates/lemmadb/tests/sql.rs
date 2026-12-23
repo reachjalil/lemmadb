@@ -538,6 +538,17 @@ fn some_parts_of_a_time_are_refused() {
     }
 }
 
+/// A bare text beside a timestamp is an interval for PostgreSQL. Beside a date it could be other things too.
+#[test]
+fn what_needs_an_interval_says_so() {
+    let mut me = Database::memory().connect();
+    for sql in ["now() - now()", "now() + '1 day'", "'1 day' + now()", "'2024-02-29'::timestamp + NULL"] {
+        let wanted = "0A000 the type interval is not supported by LemmaDB yet";
+        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+    assert_eq!(error(&mut me, "SELECT '2024-02-29'::date + '1'"), "42725 operator is not unique: date + unknown");
+}
+
 /// Where one of several values is the answer, all of them get the same type. So do two that are compared.
 #[test]
 fn values_that_belong_together_get_one_type() {
