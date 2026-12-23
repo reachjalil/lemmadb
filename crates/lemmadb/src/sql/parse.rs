@@ -7,7 +7,8 @@ use super::bind::short_name;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::{Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
+use super::types::interval::Interval;
+use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
 use crate::Error;
 use std::mem;
 
@@ -126,11 +127,15 @@ pub(super) const BARE: &str =
     "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "\"char\"|aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
+    inet|int2vector|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
     regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";
+
+/// The fields that an interval can have
+const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour to minute|hour to second|\
+    minute to second|year|month|day|hour|minute|second";
 
 /// A label can't be one of these words without AS, since the query could go on with them.
 const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|for|from|grant|group|having|hour|\
@@ -1248,6 +1253,9 @@ impl Parser<'_> {
         if is_word && name == "timestamp" {
             return self.timestamp();
         }
+        if kind == Type::Interval && (self.is("(") || self.is(SPANS)) {
+            return self.refuse("an interval type with fields or digits");
+        }
         if !self.is("(") {
             return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
         }
@@ -2274,8 +2282,34 @@ impl Parser<'_> {
         let kind = self.kind()?;
         // In front of a literal, a `char` that says no length has any.
         let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
-        let literal = Box::new(self.value_or_name()?);
-        self.node(at, Node::Cast(literal, kind))
+        let mut literal = self.value_or_name()?;
+        if kind == Type::Interval {
+            self.fields(&mut literal)?;
+        }
+        self.node(at, Node::Cast(Box::new(literal), kind))
+    }
+
+    /// The fields behind an interval, as in `interval '1' day` or `interval '2:30' hour to minute`. The last one says what
+    /// a number counts that has no unit.
+    fn fields(&mut self, literal: &mut Expr) -> Parsed<()> {
+        let at = self.at();
+        let Some(fields) = self.phrase(SPANS) else { return Ok(()) };
+        self.next += fields.split(' ').count();
+        if self.is("(") {
+            return self.refuse("an interval type with fields or digits");
+        }
+        let Node::Text(text) = &mut literal.node else { return Ok(()) };
+        let whole = |text: &str| Interval::parse(text, Style::default()).ok();
+        let last = fields.rsplit(' ').next().unwrap_or(fields);
+        let named = [text.clone(), format!("{text} {last}")].into_iter().rev().find(|text| whole(text).is_some());
+        if let Some(named) = named {
+            // PostgreSQL leaves out what is smaller than the last field, and reads `1:02` as minutes and seconds there.
+            if fields == "minute to second" || whole(&named).is_some_and(|it| it.begin(last) != Ok(it)) {
+                return stop(Error::unsupported(format!("the interval '{text}' {fields}")).at(at));
+            }
+            *text = named;
+        }
+        Ok(())
     }
 
     fn exists(&mut self) -> Parsed<Expr> {

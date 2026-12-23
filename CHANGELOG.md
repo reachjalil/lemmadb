@@ -47,10 +47,17 @@ of those before it, from 0.1.0 on.
   from a moment to the time that the clocks of a zone show and back, a text can name a zone, and `date_trunc` and
   `extract` go by the clocks of the session. The rules come from the files of the system, and the container has them. A
   zone without rules is an error, also as a client connects.
+- **Intervals**: the type `interval`, in the text and the binary format and in all four forms that `IntervalStyle` names.
+  `now() - interval '1 day'`, the difference of two timestamps, an interval times a number, `sum` and `avg`, `age`,
+  `justify_days`, `justify_hours` and `justify_interval`. A month after 31 January is the last day of February, and a day
+  later is the same time on the next day in the session's zone, also if the clocks are changed in between.
+- **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
+  `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed. `Connection::fail` gives a `Result`, which says if the disk has failed.
+  A program that names them has to be changed. `Type::Interval` is new. `Connection::fail` gives a `Result`, which says
+  if the disk has failed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and

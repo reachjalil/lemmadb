@@ -16,16 +16,19 @@
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
+//! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
 pub mod array;
 pub mod float;
+pub mod interval;
 pub mod numeric;
 mod time;
 mod zone;
 
 use crate::{Error, Value};
 use array::Array;
+use interval::Interval;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use numeric::Numeric;
 use std::ops::RangeInclusive;
@@ -63,6 +66,8 @@ pub enum Type {
     Timestamp(Option<u8>),
     /// A moment, which each session shows in its own time zone
     Timestamptz(Option<u8>),
+    /// So many months, days and microseconds
+    Interval,
     /// An array with entries of one type. Each value has dimensions of its own.
     Array(Element),
     /// A literal or a parameter whose type nothing has settled. PostgreSQL calls it `unknown`.
@@ -84,7 +89,7 @@ pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 18] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Name, 19, 1003, 64, &["name"]),
@@ -101,6 +106,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
     (Type::Date, 1082, 1182, 4, &["date"]),
     (TIMESTAMP, 1114, 1115, 8, &["timestamp without time zone", "timestamp"]),
     (TIMESTAMPTZ, 1184, 1185, 8, &["timestamp with time zone", "timestamptz"]),
+    (Type::Interval, 1186, 1187, 16, &["interval"]),
     (NUMERIC, 1700, 1231, -1, &["numeric", "decimal", "dec"]),
     (Type::Uuid, 2950, 2951, 16, &["uuid"]),
 ];
@@ -249,6 +255,7 @@ impl Type {
             Type::Date | Type::Timestamp(_) | Type::Timestamptz(_) => {
                 self.fits(Value::Int(self.parse_time(text, style)?))?
             }
+            Type::Interval => Interval::parse(text, style)?.keep(),
             Type::Array(_) => array::parse(self.each(), text, style)?.keep(self.each()),
         })
     }
@@ -356,6 +363,7 @@ impl Type {
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
+            (Type::Interval, _) => Interval::of(value).print(style.look),
             (Type::Char(Some(length)), Value::Text(bytes)) => {
                 let text = String::from_utf8_lossy(bytes);
                 let blanks = (length as usize).saturating_sub(text.chars().count());
@@ -377,6 +385,7 @@ impl Type {
             Type::Float4 => Value::Int(from_float(f32::from_be_bytes(exactly(bytes)?).into())),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
+            Type::Interval => Interval::receive(exactly(bytes)?).keep(),
             Type::Bytea => Value::Text(bytes.to_vec()),
             Type::Name if bytes.len() > 63 => {
                 let detail = "Identifier must be less than 64 characters.";
@@ -397,6 +406,7 @@ impl Type {
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
+            (Type::Interval, _) => Interval::of(value).send(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
@@ -424,10 +434,10 @@ impl Type {
         }
     }
 
-    /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do. Then all that sorts values or
+    /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do, or 1 month and 30 days. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        matches!(self.each(), NUMERIC | Type::Char(None))
+        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval)
     }
 
     /// The part of a value that counts when it is compared
@@ -435,6 +445,7 @@ impl Type {
         match self {
             NUMERIC => numeric::bare(kept),
             Type::Char(None) => without_blanks(kept),
+            Type::Interval => interval::bare(kept),
             Type::Array(_) if self.has_twins() => array::bare(kept),
             _ => kept,
         }

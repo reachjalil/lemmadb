@@ -1,0 +1,538 @@
+-- Intervals: how they are read and printed, and what can be counted with them.
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval AS a, interval '-1 day +2 hours' AS b, '1.5 hours'::interval AS c;
+                 a                 |         b         |    c     
+-----------------------------------+-------------------+----------
+ 1 year 2 mons 3 days 04:05:06.789 | -1 days +02:00:00 | 01:30:00
+(1 row)
+
+SELECT '2 weeks'::interval AS a, '1-2'::interval AS b, '-1-2 +3 -4:05:06'::interval AS c, '1 2:03'::interval AS d;
+    a    |       b       |                 c                  |       d        
+---------+---------------+------------------------------------+----------------
+ 14 days | 1 year 2 mons | -1 years -2 mons +3 days -04:05:06 | 1 day 02:03:00
+(1 row)
+
+SELECT '@ 1 hour 30 mins ago'::interval AS a, 'P1Y2M3DT4H5M6.5S'::interval AS b, 'P-1D'::interval AS c, 'PT-5M'::interval AS d;
+     a     |                b                |    c    |     d     
+-----------+---------------------------------+---------+-----------
+ -01:30:00 | 1 year 2 mons 3 days 04:05:06.5 | -1 days | -00:05:00
+(1 row)
+
+SELECT '1 day, 2:00:00'::interval AS a, '1d2h'::interval AS b, '5'::interval AS c, '1:02.5'::interval AS d, '0'::interval AS e;
+       a        |       b        |    c     |     d      |    e     
+----------------+----------------+----------+------------+----------
+ 1 day 02:00:00 | 1 day 02:00:00 | 00:00:05 | 00:01:02.5 | 00:00:00
+(1 row)
+
+SELECT '1 millennium 2 centuries 3 decades'::interval AS a, '1.5 years'::interval AS b, '1.5 months'::interval AS c,
+  '0.7 weeks'::interval AS d, '1.0000015 seconds'::interval AS e, '3 ms 4 us'::interval AS f;
+     a      |       b       |       c       |        d        |        e        |        f        
+------------+---------------+---------------+-----------------+-----------------+-----------------
+ 1230 years | 1 year 6 mons | 1 mon 15 days | 4 days 21:36:00 | 00:00:01.000001 | 00:00:00.003004
+(1 row)
+
+SELECT 'infinity'::interval AS a, '-infinity'::interval AS b, -'infinity'::interval AS c, 'infinity'::interval > '1000 years' AS d;
+    a     |     b     |     c     | d 
+----------+-----------+-----------+---
+ infinity | -infinity | -infinity | t
+(1 row)
+
+SELECT '1 foo'::interval;
+ERROR:  22007: invalid input syntax for type interval: "1 foo"
+LINE 1: SELECT '1 foo'::interval;
+               ^
+SELECT ''::interval;
+ERROR:  22007: invalid input syntax for type interval: ""
+LINE 1: SELECT ''::interval;
+               ^
+SELECT '1 day 2 days'::interval;
+ERROR:  22007: invalid input syntax for type interval: "1 day 2 days"
+LINE 1: SELECT '1 day 2 days'::interval;
+               ^
+SELECT '1 hour 1:00'::interval;
+ERROR:  22007: invalid input syntax for type interval: "1 hour 1:00"
+LINE 1: SELECT '1 hour 1:00'::interval;
+               ^
+SELECT '2147483648 days'::interval;
+ERROR:  22015: interval field value out of range: "2147483648 days"
+LINE 1: SELECT '2147483648 days'::interval;
+               ^
+SELECT '178956971 years'::interval;
+ERROR:  22008: interval out of range
+LINE 1: SELECT '178956971 years'::interval;
+               ^
+SELECT '1:60'::interval;
+ERROR:  22015: interval field value out of range: "1:60"
+LINE 1: SELECT '1:60'::interval;
+               ^
+SELECT '9223372036854775808 microseconds'::interval;
+ERROR:  22015: interval field value out of range: "9223372036854775808 microseconds"
+LINE 1: SELECT '9223372036854775808 microseconds'::interval;
+               ^
+SELECT '2147483647 months 2147483647 days 9223372036854775806 us'::interval AS longest,
+  '-2147483648 months -2147483648 days -9223372036854775807 us'::interval AS shortest;
+                            longest                             |                              shortest                              
+----------------------------------------------------------------+--------------------------------------------------------------------
+ 178956970 years 7 mons 2147483647 days 2562047788:00:54.775806 | -178956970 years -8 mons -2147483648 days -2562047788:00:54.775807
+(1 row)
+
+-- With fields behind it, a number needs no unit.
+SELECT INTERVAL '1' DAY, INTERVAL '2' hour to minute, interval '1-2' YEAR TO MONTH, INTERVAL '-30' SECOND, INTERVAL '1 2:03' DAY TO MINUTE;
+ interval | interval |   interval    | interval  |    interval    
+----------+----------+---------------+-----------+----------------
+ 1 day    | 00:02:00 | 1 year 2 mons | -00:00:30 | 1 day 02:03:00
+(1 row)
+
+SELECT date '2024-01-31' + INTERVAL '1' MONTH AS a, INTERVAL '1' year AS "interval";
+          a          | interval 
+---------------------+----------
+ 2024-02-29 00:00:00 | 1 year
+(1 row)
+
+SELECT INTERVAL 'x' DAY;
+ERROR:  22007: invalid input syntax for type interval: "x"
+LINE 1: SELECT INTERVAL 'x' DAY;
+                        ^
+-- The four styles, which change what is printed, and one of them also what is read
+CREATE TABLE length (id int PRIMARY KEY, span interval);
+INSERT INTO length VALUES (1, '1 year 2 mons'), (2, '3 days 04:05:06.5'), (3, '-1 year +2 days -00:00:01'), (4, '0'),
+  (5, '-3 days -04:00'), (6, '1 mon'), (7, '30 days'), (8, '720:00'), (9, 'infinity'), (10, '-00:00:01'), (11, NULL),
+  (12, '1 day -00:00:01'), (13, '-1 mon -1 day');
+SELECT * FROM length ORDER BY id;
+ id |            span            
+----+----------------------------
+  1 | 1 year 2 mons
+  2 | 3 days 04:05:06.5
+  3 | -1 years +2 days -00:00:01
+  4 | 00:00:00
+  5 | -3 days -04:00:00
+  6 | 1 mon
+  7 | 30 days
+  8 | 720:00:00
+  9 | infinity
+ 10 | -00:00:01
+ 11 | 
+ 12 | 1 day -00:00:01
+ 13 | -1 mons -1 days
+(13 rows)
+
+SET IntervalStyle = postgres_verbose;
+SELECT * FROM length ORDER BY id;
+ id |               span               
+----+----------------------------------
+  1 | @ 1 year 2 mons
+  2 | @ 3 days 4 hours 5 mins 6.5 secs
+  3 | @ 1 year -2 days 1 sec ago
+  4 | @ 0
+  5 | @ 3 days 4 hours ago
+  6 | @ 1 mon
+  7 | @ 30 days
+  8 | @ 720 hours
+  9 | infinity
+ 10 | @ 1 sec ago
+ 11 | 
+ 12 | @ 1 day -1 sec
+ 13 | @ 1 mon 1 day ago
+(13 rows)
+
+SELECT span::text, '-1 2:00'::interval FROM length WHERE id < 4 ORDER BY id;
+               span               |       interval       
+----------------------------------+----------------------
+ @ 1 year 2 mons                  | @ 1 day -2 hours ago
+ @ 3 days 4 hours 5 mins 6.5 secs | @ 1 day -2 hours ago
+ @ 1 year -2 days 1 sec ago       | @ 1 day -2 hours ago
+(3 rows)
+
+SET IntervalStyle = sql_standard;
+SELECT * FROM length ORDER BY id;
+ id |       span       
+----+------------------
+  1 | 1-2
+  2 | 3 4:05:06.5
+  3 | -1-0 +2 -0:00:01
+  4 | 0
+  5 | -3 4:00:00
+  6 | 0-1
+  7 | 30 0:00:00
+  8 | 720:00:00
+  9 | infinity
+ 10 | -0:00:01
+ 11 | 
+ 12 | +0-0 +1 -0:00:01
+ 13 | -0-1 -1 +0:00:00
+(13 rows)
+
+SELECT '-1 2:00'::interval, '-1 day +2:00'::interval, '-1 year 2 mons'::interval;
+  interval  |     interval     | interval 
+------------+------------------+----------
+ -1 2:00:00 | +0-0 -1 +2:00:00 | -1-2
+(1 row)
+
+SET IntervalStyle = iso_8601;
+SELECT * FROM length ORDER BY id;
+ id |     span     
+----+--------------
+  1 | P1Y2M
+  2 | P3DT4H5M6.5S
+  3 | P-1Y2DT-1S
+  4 | PT0S
+  5 | P-3DT-4H
+  6 | P1M
+  7 | P30D
+  8 | PT720H
+  9 | infinity
+ 10 | PT-1S
+ 11 | 
+ 12 | P1DT-1S
+ 13 | P-1M-1D
+(13 rows)
+
+SELECT ARRAY[span, '1 day'], concat(span) FROM length WHERE id < 4 ORDER BY id;
+       array        |    concat    
+--------------------+--------------
+ {P1Y2M,P1D}        | P1Y2M
+ {P3DT4H5M6.5S,P1D} | P3DT4H5M6.5S
+ {P-1Y2DT-1S,P1D}   | P-1Y2DT-1S
+(3 rows)
+
+RESET IntervalStyle;
+-- 1 month, 30 days and 720 hours are equal, and print differently.
+SELECT id, span FROM length ORDER BY span, id;
+ id |            span            
+----+----------------------------
+  3 | -1 years +2 days -00:00:01
+ 13 | -1 mons -1 days
+  5 | -3 days -04:00:00
+ 10 | -00:00:01
+  4 | 00:00:00
+ 12 | 1 day -00:00:01
+  2 | 3 days 04:05:06.5
+  6 | 1 mon
+  7 | 30 days
+  8 | 720:00:00
+  1 | 1 year 2 mons
+  9 | infinity
+ 11 | 
+(13 rows)
+
+SELECT id FROM length WHERE span = '1 mon' ORDER BY id;
+ id 
+----
+  6
+  7
+  8
+(3 rows)
+
+SELECT id FROM length WHERE span IN ('24 hours', '720 hours') ORDER BY id;
+ id 
+----
+  6
+  7
+  8
+(3 rows)
+
+SELECT count(*), count(DISTINCT span), count(span) FROM length;
+ count | count | count 
+-------+-------+-------
+    13 |    10 |    12
+(1 row)
+
+SELECT count(*) FROM length GROUP BY span ORDER BY 1;
+ count 
+-------
+     1
+     1
+     1
+     1
+     1
+     1
+     1
+     1
+     1
+     1
+     3
+(11 rows)
+
+SELECT DISTINCT span = '30 days' AS a FROM length ORDER BY a;
+ a 
+---
+ f
+ t
+ 
+(3 rows)
+
+SELECT a.id, b.id FROM length a JOIN length b ON a.span = b.span AND a.id < b.id ORDER BY a.id, b.id;
+ id | id 
+----+----
+  6 |  7
+  6 |  8
+  7 |  8
+(3 rows)
+
+SELECT span FROM length WHERE id IN (6, 7) UNION SELECT '720:00'::interval;
+ span  
+-------
+ 1 mon
+(1 row)
+
+SELECT min(span), max(span) FROM length;
+            min             |   max    
+----------------------------+----------
+ -1 years +2 days -00:00:01 | infinity
+(1 row)
+
+SELECT sum(span), avg(span) FROM length WHERE id < 9;
+            sum             |          avg          
+----------------------------+-----------------------
+ 3 mons 32 days 720:05:05.5 | 15 days 96:00:38.1875
+(1 row)
+
+SELECT sum(span), avg(span) FROM length WHERE id > 20;
+ sum | avg 
+-----+-----
+     | 
+(1 row)
+
+SELECT interval '1 day' = interval '24 hours' AS a, '1 day'::interval IS DISTINCT FROM '24:00' AS b,
+  nullif('1 day'::interval, '24:00') AS c, greatest('1 mon'::interval, '30 days') AS d, least('1 mon'::interval, '31 days') AS e;
+ a | b | c |   d   |   e   
+---+---+---+-------+-------
+ t | f |   | 1 mon | 1 mon
+(1 row)
+
+-- Sums, products and parts
+SELECT interval '1 mon 2 days' + '3:00' AS a, interval '1 day' - interval '1 mon' AS b, -interval '1 mon -2 days' AS c;
+           a           |       b        |        c        
+-----------------------+----------------+-----------------
+ 1 mon 2 days 03:00:00 | -1 mons +1 day | -1 mons +2 days
+(1 row)
+
+SELECT interval '1 day' * 2 AS a, 1.5 * interval '1 mon' AS b, interval '1 day' / 3 AS c, interval '10 days' * '0.5' AS d;
+   a    |       b       |    c     |   d    
+--------+---------------+----------+--------
+ 2 days | 1 mon 15 days | 08:00:00 | 5 days
+(1 row)
+
+SELECT interval '1 day' / 0;
+ERROR:  22012: division by zero
+SELECT interval '1000000 years' * 1000;
+ERROR:  22008: interval out of range
+SELECT interval 'infinity' - interval 'infinity';
+ERROR:  22008: interval out of range
+SELECT interval '1 day' * interval '1 day';
+ERROR:  42883: operator does not exist: interval * interval
+LINE 1: SELECT interval '1 day' * interval '1 day';
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT interval '1 day' + 1;
+ERROR:  42883: operator does not exist: interval + integer
+LINE 1: SELECT interval '1 day' + 1;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 1 - interval '1 day';
+ERROR:  42883: operator does not exist: integer - interval
+LINE 1: SELECT 1 - interval '1 day';
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT justify_days('35 days'), justify_hours('27 hours'), justify_interval('1 mon -1 hour'), justify_interval('-1 day 1 hour');
+ justify_days | justify_hours  | justify_interval | justify_interval 
+--------------+----------------+------------------+------------------
+ 1 mon 5 days | 1 day 03:00:00 | 29 days 23:00:00 | -23:00:00
+(1 row)
+
+SELECT extract(epoch FROM interval '1 year 2 mons 3 days 04:05:06.789') AS a, extract(day FROM interval '40 days') AS b,
+  extract(hours FROM interval '100:20') AS c, extract(quarter FROM interval '7 mons') AS d, date_part('second', interval '-1.5 s') AS e;
+        a        | b  |  c  | d |  e   
+-----------------+----+-----+---+------
+ 37015506.789000 | 40 | 100 | 3 | -1.5
+(1 row)
+
+SELECT extract(dow FROM interval '1 day');
+ERROR:  0A000: unit "dow" not supported for type interval
+SELECT extract(foo FROM interval '1 day');
+ERROR:  22023: unit "foo" not recognized for type interval
+SELECT date_trunc('hour', interval '3 days 04:05:06') AS a, date_trunc('year', interval '30 mons') AS b, date_trunc('quarter', interval '5 mons') AS c;
+        a        |    b    |   c    
+-----------------+---------+--------
+ 3 days 04:00:00 | 2 years | 3 mons
+(1 row)
+
+SELECT date_trunc('week', interval '3 days');
+ERROR:  0A000: unit "week" not supported for type interval
+DETAIL:  Months usually have fractional weeks.
+-- Days and moments. The 31st becomes the last day of a shorter month, before the days are counted.
+SELECT date '2024-01-31' + interval '1 month' AS a, timestamp '2023-01-30 10:00' + interval '1 month 1 day' AS b,
+  interval '1 year' + date '2024-02-29' AS c, timestamp '2024-03-31' - interval '1 month' AS d;
+          a          |          b          |          c          |          d          
+---------------------+---------------------+---------------------+---------------------
+ 2024-02-29 00:00:00 | 2023-03-01 10:00:00 | 2025-02-28 00:00:00 | 2024-02-29 00:00:00
+(1 row)
+
+SELECT timestamp '2024-03-01 10:00' - timestamp '2024-02-28 12:30' AS a, timestamp '2024-02-28' - date '2024-03-01' AS b,
+  date '2024-03-01' - date '2024-02-28' AS c, timestamptz '2024-03-01 00:00+01' - '2024-03-01 00:00+00' AS d;
+       a        |    b    | c |     d     
+----------------+---------+---+-----------
+ 1 day 21:30:00 | -2 days | 2 | -01:00:00
+(1 row)
+
+SELECT timestamp '2024-01-01' + '1 day', '1 day' + timestamp '2024-01-01', '1 day' + interval '1 day';
+      ?column?       |      ?column?       | ?column? 
+---------------------+---------------------+----------
+ 2024-01-02 00:00:00 | 2024-01-02 00:00:00 | 2 days
+(1 row)
+
+SELECT date '2024-01-01' + '1 day';
+ERROR:  42725: operator is not unique: date + unknown
+LINE 1: SELECT date '2024-01-01' + '1 day';
+                                 ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT date '2024-01-01' - 'infinity'::interval AS a, 'infinity'::timestamp - timestamp '2024-01-01' AS b, 'infinity'::date + interval '1 day' AS c;
+     a     |    b     |    c     
+-----------+----------+----------
+ -infinity | infinity | infinity
+(1 row)
+
+SELECT 'infinity'::timestamp - 'infinity'::timestamp;
+ERROR:  22008: interval out of range
+SELECT 'infinity'::timestamp - 'infinity'::interval;
+ERROR:  22008: timestamp out of range
+SELECT timestamp '294276-12-31' + interval '1 day';
+ERROR:  22008: timestamp out of range
+SELECT date '5874897-12-31' + interval '1 day';
+ERROR:  22008: date out of range for timestamp
+SELECT timestamp '294276-12-31' - timestamp '4714-11-24 BC';
+ERROR:  22008: interval out of range
+SELECT age(timestamp '2024-03-01', timestamp '2023-01-31') AS a, age(date '2023-01-31', '2024-03-01') AS b,
+  age(timestamp 'infinity', timestamp '2024-01-01') AS c, age(current_date::timestamp) AS d;
+         a          |            b             |    c     |    d     
+--------------------+--------------------------+----------+----------
+ 1 year 1 mon 1 day | -1 years -1 mons -1 days | infinity | 00:00:00
+(1 row)
+
+SELECT now() - interval '1 day' < now() AS a, now() - now() AS b, statement_timestamp() - now() AS c, clock_timestamp() - now() < '1 min' AS d;
+ a |    b     |    c     | d 
+---+----------+----------+---
+ t | 00:00:00 | 00:00:00 | t
+(1 row)
+
+SELECT date(timestamp '2024-01-31 23:59') + interval '1 day' AS a, date('2024-01-31') AS date, date(now()) = current_date AS b;
+          a          |    date    | b 
+---------------------+------------+---
+ 2024-02-01 00:00:00 | 2024-01-31 | t
+(1 row)
+
+BEGIN;
+SELECT count(*) FROM generate_series(1, 20000) WHERE statement_timestamp() < now();
+ count 
+-------
+     0
+(1 row)
+
+SELECT now() < statement_timestamp() AS a, statement_timestamp() < clock_timestamp() AS b;
+ a | b 
+---+---
+ t | t
+(1 row)
+
+COMMIT;
+-- A day is a day of the session's zone, also where its clocks are changed, and 24 hours are not.
+SET TimeZone = 'America/New_York';
+SELECT timestamptz '2024-03-09 12:00' + interval '1 day' AS a, timestamptz '2024-03-09 12:00' + interval '24 hours' AS b,
+  timestamptz '2024-03-10 01:30' + interval '1 hour' AS c, timestamptz '2024-10-10 01:30' + interval '1 mon' AS d;
+           a            |           b            |           c            |           d            
+------------------------+------------------------+------------------------+------------------------
+ 2024-03-10 12:00:00-04 | 2024-03-10 13:00:00-04 | 2024-03-10 03:30:00-04 | 2024-11-10 01:30:00-05
+(1 row)
+
+SELECT timestamptz '2024-03-11' - timestamptz '2024-03-10' AS a, age(timestamptz '2024-03-11', '2024-03-10') AS b,
+  date '2024-03-10' + interval '3 hours' - timestamptz '2024-03-10' AS c;
+    a     |   b   |    c     
+----------+-------+----------
+ 23:00:00 | 1 day | 02:00:00
+(1 row)
+
+RESET TimeZone;
+-- In tables
+CREATE TABLE job (id serial PRIMARY KEY, every interval NOT NULL DEFAULT '1 day' CHECK (every > '00:01'), pauses interval[], ends timestamptz);
+INSERT INTO job (pauses, ends) VALUES ('{"1 day 02:00",00:30}', '2024-01-31 12:00+00');
+INSERT INTO job (every, ends) VALUES ('1 mon', '2024-01-31 12:00+00'), (interval '5 min' * 3, NULL);
+INSERT INTO job (every) VALUES ('10 s');
+ERROR:  23514: new row for relation "job" violates check constraint "job_every_check"
+DETAIL:  Failing row contains (4, 00:00:10, null, null).
+SCHEMA NAME:  public
+TABLE NAME:  job
+CONSTRAINT NAME:  job_every_check
+INSERT INTO job (every) VALUES (5);
+ERROR:  42804: column "every" is of type interval but expression is of type integer
+LINE 1: INSERT INTO job (every) VALUES (5);
+                                        ^
+HINT:  You will need to rewrite or cast the expression.
+SELECT id, every, pauses, pauses[2] * 2 AS twice, ends + every AS next FROM job ORDER BY id;
+ id |  every   |           pauses            |  twice   |          next          
+----+----------+-----------------------------+----------+------------------------
+  1 | 1 day    | {"1 day 02:00:00",00:30:00} | 01:00:00 | 2024-02-01 12:00:00+00
+  2 | 1 mon    |                             |          | 2024-02-29 12:00:00+00
+  3 | 00:15:00 |                             |          | 
+(3 rows)
+
+UPDATE job SET every = every + '1 hour' WHERE ends IS NOT NULL RETURNING id, every;
+ id |     every      
+----+----------------
+  1 | 1 day 01:00:00
+  2 | 1 mon 01:00:00
+(2 rows)
+
+SELECT every, count(*) FROM job GROUP BY every HAVING every > '1 hour' ORDER BY every;
+     every      | count 
+----------------+-------
+ 1 day 01:00:00 |     1
+ 1 mon 01:00:00 |     1
+(2 rows)
+
+SELECT id FROM job WHERE ends - every < timestamptz '2024-01-01' ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+ALTER TABLE job DROP CONSTRAINT job_every_check, ALTER every TYPE text;
+SELECT every, every::interval / 2 AS half FROM job ORDER BY id;
+     every      |       half       
+----------------+------------------
+ 1 day 01:00:00 | 12:30:00
+ 1 mon 01:00:00 | 15 days 00:30:00
+ 00:15:00       | 00:07:30
+(3 rows)
+
+PREPARE later (interval) AS SELECT date '2024-01-01' + $1, $1::text;
+EXECUTE later ('1 mon 1 day');
+      ?column?       |    text     
+---------------------+-------------
+ 2024-02-02 00:00:00 | 1 mon 1 day
+(1 row)
+
+EXECUTE later (interval '1 hour' * 25);
+      ?column?       |   text   
+---------------------+----------
+ 2024-01-02 01:00:00 | 25:00:00
+(1 row)
+
+SELECT pg_typeof(interval '1 day'), '1 day'::interval::text || '!', CAST(NULL AS interval) IS NULL AS a;
+ pg_typeof | ?column? | a 
+-----------+----------+---
+ interval  | 1 day!   | t
+(1 row)
+
+SELECT coalesce(NULL, interval '1 day') AS a, CASE WHEN true THEN '2 days' ELSE interval '1 day' END AS b;
+   a   |   b    
+-------+--------
+ 1 day | 2 days
+(1 row)
+
+SELECT 5::interval;
+ERROR:  42846: cannot cast type integer to interval
+LINE 1: SELECT 5::interval;
+                ^
+SELECT interval '1 day'::int;
+ERROR:  42846: cannot cast type interval to integer
+LINE 1: SELECT interval '1 day'::int;
+                               ^

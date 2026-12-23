@@ -111,9 +111,10 @@ fn check_scales(table: &Table, columns: &[usize]) -> Result<(), Error> {
     };
     let (kind, hint) = match column.kind.each() {
         Type::Char(_) => ("bpchar without a length", "Say how many characters it has, such as char(20)."),
+        Type::Interval => ("interval", "Keep its seconds instead, such as 300 for 5 minutes."),
         _ => ("numeric without a scale", "Say how many digits it can have, such as numeric(20, 6)."),
     };
-    let a = if column.kind.element().is_some() { "an array of" } else { "a" };
+    let a = if column.kind.element().is_some() { "an array of" } else { ["a", "an"][usize::from(kind == "interval")] };
     let what = format!("an index on column \"{}\", {a} {kind},", column.name.text);
     Err(Error::unsupported(what).hint(hint))
 }
@@ -677,7 +678,7 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The times in a new definition that have to be written in another way, so that sessions in all zones read the same
+    /// The times in a new definition that have to be written in another way, so that all sessions read the same
     fn rewritten(&mut self, bind: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Vec<(usize, String)>, Error> {
         self.context.rewritten = Some(Vec::new());
         let result = bind(self);

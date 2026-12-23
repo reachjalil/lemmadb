@@ -12,7 +12,8 @@ use super::run::{Row, Work};
 use super::sequence::Phase;
 use super::subquery::{Args, Stack};
 use super::types::array::Array;
-use super::types::{NUMERIC, Type, numeric, to_float};
+use super::types::interval::Interval;
+use super::types::{Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, plan};
@@ -1557,7 +1558,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
         Total::Count => Value::Int(count_sum(rows, first).0 as i64),
         Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
             // Of 1.0 and 1.00, PostgreSQL gives the one that comes last, and of two texts the one that comes first.
-            let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, aggregate.kind == NUMERIC);
+            let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, !aggregate.kind.is_text());
             let better = |best, next| match aggregate.kind.compare(next, best) {
                 order if order == wins || order == 1 && last => next,
                 _ => best,
@@ -1580,6 +1581,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
             let values = known().map(|row| &row[first]);
             match (what, aggregate.kind) {
                 (_, kind) if kind.is_float() => return sum_of(values.filter_map(as_float), kind, what),
+                (_, Type::Interval) => return sum_of_intervals(values, what),
                 (_, Type::Numeric(_)) | (Total::Spread(..), _) => {
                     return sum_of_numerics(values, aggregate.kind, what, limits);
                 }
@@ -1622,6 +1624,18 @@ fn distinct(rows: Vec<Row>, kinds: &[Type], limits: &Limits) -> Result<Vec<Row>,
 
 fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
+}
+
+fn sum_of_intervals<'v>(values: impl Iterator<Item = &'v Value>, what: Total) -> Result<Value, Error> {
+    let (mut sum, mut count) = (Interval::default(), 0);
+    for value in values {
+        (sum, count) = (sum.plus(Interval::of(value))?, count + 1);
+    }
+    Ok(match what {
+        _ if count == 0 => Value::Null,
+        Total::Average => sum.times(f64::from(count), true)?.keep(),
+        _ => sum.keep(),
+    })
 }
 
 /// The sum of numbers, their mean or how far they are spread. The answer is a numeric.

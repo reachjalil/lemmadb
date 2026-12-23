@@ -102,8 +102,9 @@ pub struct Connection {
     login: Arc<Login>,
     state: State,
     isolation: Isolation,
-    /// When the transaction began, which is what `now()` gives
+    /// When the transaction began, which is what `now()` gives, and when the client's message came
     now: i64,
+    came: i64,
     /// Once the transaction has taken a snapshot, its isolation can't change.
     has_begun: bool,
     /// The engine's transaction, if the next statement needs the same one
@@ -198,6 +199,7 @@ impl Connection {
             state: State::Idle,
             isolation: Isolation::ReadCommitted,
             now: 0,
+            came: 0,
             has_begun: false,
             transaction: None,
             savepoints: Savepoints::default(),
@@ -237,7 +239,7 @@ impl Connection {
     /// Like `run`, but hands out each answer as it comes, so those before an error aren't lost. The last
     /// one comes after the commit is durable.
     pub fn run_each(&mut self, sql: &str, each: &mut dyn FnMut(Answer)) -> Result<(), Error> {
-        self.limits.forget();
+        self.begin_message();
         let statements = self.read(sql)?;
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
@@ -246,6 +248,12 @@ impl Connection {
             each(self.step(statement, call).map_err(|error| self.failed(error))?);
         }
         Ok(())
+    }
+
+    /// All that a message has us do is at the same time. A request to stop the one before comes too late now.
+    fn begin_message(&mut self) {
+        self.limits.forget();
+        self.came = now();
     }
 
     /// The statements of a text. If it can't be read, an open transaction fails as after any error, unless the text is
@@ -276,7 +284,7 @@ impl Connection {
     /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
     /// open transaction: drivers send such a text at any time, to see if the server is there.
     pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
-        self.limits.forget();
+        self.begin_message();
         let mut statements = self.read(sql)?;
         let several = Error::new("42601", "cannot insert multiple commands into a prepared statement");
         let last = statements.pop().map(|(_, statement)| statement);
@@ -331,7 +339,7 @@ impl Connection {
     pub(crate) fn describe_again(&mut self, text: &PreparedText) -> Result<(), Error> {
         let is_old = |prepared: &&Prepared| prepared.seen.load(Ordering::Relaxed) != self.store.defined();
         let Some(prepared) = text.prepared.as_ref().filter(is_old) else { return Ok(()) };
-        self.limits.forget();
+        self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
         let now = self.describe(prepared.statement.clone(), &params);
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
@@ -360,7 +368,7 @@ impl Connection {
     }
 
     fn call(&mut self, prepared: &Prepared, params: &[Value], is_last: bool) -> Result<Answer, Error> {
-        self.limits.forget();
+        self.begin_message();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
@@ -452,9 +460,9 @@ impl Connection {
 
     /// How dates and times are read and printed now
     pub(crate) fn style(&self) -> Style {
-        // A transaction would begin at this moment.
-        let now = if self.state == State::Idle { now() } else { self.now };
-        Style { now, ..self.settings.style() }
+        // Without a transaction, one would begin with this message.
+        let now = if self.state == State::Idle { self.came } else { self.now };
+        Style { now, came: self.came, ..self.settings.style() }
     }
 
     /// What the expressions of a statement can ask for
@@ -569,7 +577,7 @@ impl Connection {
 
     fn start(&mut self) {
         self.state = State::Implicit;
-        self.now = now();
+        self.now = self.came;
         self.isolation = self.settings.isolation();
         self.has_begun = false;
         self.before = self.settings.clone();
@@ -911,8 +919,8 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
-            // Only one string of bytes stands for each number and each array, and that is what its text gives.
-            Value::Text(_) if *kind == NUMERIC || kind.element().is_some() => {
+            // Only one string of bytes stands for each of these, and that is what its text gives.
+            Value::Text(_) if matches!(*kind, NUMERIC | Type::Interval | Type::Array(_)) => {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,

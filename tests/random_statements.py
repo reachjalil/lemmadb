@@ -40,6 +40,8 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00",
                     "2024-11-03 06:30:00+00"],
     "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
+    "interval": ["1 day", "24:00:00", "-1 mon", "00:00:00", "30 days", "1 mon", "1 year 2 mons 3 days 04:05:06.789",
+                 "-1 2:03:04.000001"],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -52,7 +54,7 @@ PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar", "numeric[]"]
+LOOSE = ["numeric", "bpchar", "interval", "numeric[]"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
@@ -71,6 +73,7 @@ SETTINGS = {
     "work_mem": ["8192", "'8MB'", "much"],
     "DateStyle": ["ISO, DMY", "ymd", "ISO"],
     "TimeZone": ["utc", "'Etc/GMT'", "'america/new_york'", "'Europe/Dublin'", "'Asia/Kolkata'", "'-3.5'", "'+00:00'"],
+    "IntervalStyle": ["postgres_verbose", "'SQL_standard'", "iso_8601", "postgres"],
     "search_path": ["public", '"$user", public', "PUBLIC, pg_catalog", "DEFAULT"],
     "row_security": ["off", "'yes'", "0", "DEFAULT"],
     "xmloption": ["document", "'Content'", "text"],
@@ -234,7 +237,7 @@ class Writer:
     def even(self, kind, text):
         """An expression that shows equal values alike"""
         ways = {"numeric": f"round({text}, 3)", "bpchar": f"CAST({text} AS character(4))",
-                "numeric[]": f"CAST({text} AS numeric(12, 3)[])"}
+                "interval": f"justify_interval({text})", "numeric[]": f"CAST({text} AS numeric(12, 3)[])"}
         return ways.get(kind, text)
 
     # ---- Expressions that can't fail
@@ -289,7 +292,8 @@ class Writer:
                                  lambda: f"(sqrt(abs({some()})) ^ {rng.randint(0, 2)})",
                                  lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
-                                 lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})"],
+                                 lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})",
+                                 lambda: f"date_part('{rng.choice([*UNITS, *FINER, 'epoch'])}', {self.safe('interval', depth - 1)})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
@@ -333,10 +337,19 @@ class Writer:
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
                           lambda: f"({self.safe(rng.choice(TIMES[3:]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
-                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
+                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})",
+                          lambda: f"({self.atom(rng.choice(['date', kind]))} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
             "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})",
                             lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()}, '{rng.choice(ZONES)}')",
-                            lambda: f"({self.safe(rng.choice(TIMES[1:3]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')"],
+                            lambda: f"({self.safe(rng.choice(TIMES[1:3]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
+                            lambda: f"({self.atom(kind)} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
+            # None of these is much longer than what is in it.
+            "interval": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})", lambda: f"-({some()})",
+                         lambda: f"({some()} {rng.choice(['* 0.5', '* -1', '/ 3', '/ 0.9'])})",
+                         lambda: f"justify_{rng.choice(['days', 'hours', 'interval'])}({some()})",
+                         lambda: f"date_trunc('{rng.choice(['year', 'quarter', 'month', 'day', *FINER])}', {some()})",
+                         lambda: f"({self.time(depth - 1)} - {self.safe(rng.choice(TIMES[1:]), depth - 1)})",
+                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }
@@ -1001,6 +1014,9 @@ class Writer:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:
             ways += [f"string_agg(DISTINCT {name}, ',')" + some]  # To find equal ones, they are sorted.
+        if kind == "interval":
+            ways += [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, f"sum(DISTINCT {name}){some}"),
+                     f"{rng.choice(['min', 'max'])}({name} ORDER BY {name}{self.end()}, {name}::text){some}"]
         if kind in NUMBERS:
             distinct = f"{rng.choice(['sum', 'avg'])}(DISTINCT {name}){some}"
             sums = [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, distinct)]
@@ -1032,10 +1048,11 @@ class Writer:
         self.scope = self.named(table)
         groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
                   for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
-        exact = self.column(["numeric"])
+        loose = [(kind, name) for name, kind in self.scope if kind in ("numeric", "interval")]
         by = [str(n + 1) for n in range(len(groups))]
-        if exact and self.some(0.5):
-            groups, by = [self.even("numeric", exact), *groups], [exact, *(str(n + 2) for n in range(len(groups)))]
+        if loose and self.some(0.5):
+            kind, name = rng.choice(loose)
+            groups, by = [self.even(kind, name), *groups], [name, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
         ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid", "bpchar")]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
@@ -1448,8 +1465,8 @@ def binary(kind, value):
         return bytes.fromhex(value.replace("-", ""))
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
-    if kind.endswith("[]"):
-        return value  # As a text. The tests of the types send arrays in binary.
+    if kind == "interval" or kind.endswith("[]"):
+        return value  # As a text. The tests of the types send these in binary.
     if kind in TIMES:
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))

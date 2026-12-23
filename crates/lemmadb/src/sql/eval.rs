@@ -5,6 +5,7 @@
 
 use super::arrays::Act;
 use super::ast::Binary;
+use super::bind::now;
 use super::print::quoted_name;
 use super::run::Work;
 use super::sequence::Ask;
@@ -13,6 +14,7 @@ use super::subquery::Sub;
 use super::sums::{md5, sha};
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
 use super::types::array::Array;
+use super::types::interval::Interval;
 use super::types::{
     Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, numeric,
     to_float,
@@ -137,7 +139,7 @@ pub enum Op {
     Bare(Type),
     /// The value as PostgreSQL prints it
     Show(Type),
-    /// On one number or two of this type, or on a date and a number of days
+    /// On one number or two of this type, on a date and a number of days, or on a time and an interval
     Math(Math, Type),
     /// The days between two dates
     Days,
@@ -148,6 +150,10 @@ pub enum Op {
     Begin(Type),
     /// `AT TIME ZONE`, for a value of this type
     Zone(Type),
+    /// `age`, since today began or since the second argument
+    Age(Type),
+    /// `justify_days`, `justify_hours`, or both
+    Justify(bool, bool),
     Join,
     Ascii,
     Chr,
@@ -198,6 +204,8 @@ pub enum Op {
     Bucket(Type),
     Random,
     RandomUuid,
+    /// `clock_timestamp()`, which goes on while a statement runs
+    Clock,
     /// `current_setting`
     Setting,
     /// `set_config`
@@ -236,7 +244,7 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Configure | Op::Count(_), _))
+    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Clock | Op::Configure | Op::Count(_), _))
         || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
@@ -284,7 +292,7 @@ impl Exp {
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         // What these give goes by the settings that the session has when the statement runs.
-        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_));
+        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
         let has_style = match op {
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
             Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
@@ -434,6 +442,17 @@ impl Op {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
                 kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
+            (Op::Math(math, kind), [a, more @ ..])
+                if kind == Type::Interval || kind.is_time() && kind != Type::Date =>
+            {
+                kind.on_times(math, a, more.first().unwrap_or(&Null), style.zone)?
+            }
+            (Op::Age(kind), [Int(from)]) => {
+                let today = Type::Date.turn(kind, TIMESTAMPTZ.turn(Type::Date, style.now, style.zone)?, style.zone)?;
+                kind.age(today, *from, style.zone)?.keep()
+            }
+            (Op::Age(kind), [Int(to), Int(from)]) => kind.age(*to, *from, style.zone)?.keep(),
+            (Op::Justify(days, hours), [it]) => Interval::of(it).justified(days, hours)?.keep(),
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
             }
@@ -450,6 +469,17 @@ impl Op {
                     (kind, *value)
                 };
                 kind.date_part(&name, value, style.zone)?.map_or(Null, |number| Int(from_float(number)))
+            }
+            (Op::Part(_), [Text(name), it]) => {
+                let part = Interval::of(it).date_part(&check_text(name)?.to_ascii_lowercase())?;
+                part.map_or(Null, |number| Int(from_float(number)))
+            }
+            (Op::Extract(_), [Text(name), it @ Text(_)]) => {
+                let part = Interval::of(it).extract(&check_text(name)?.to_ascii_lowercase())?;
+                part.map_or(Null, |number| number.keep())
+            }
+            (Op::Begin(_), [Text(name), it @ Text(_)]) => {
+                Interval::of(it).begin(&check_text(name)?.to_ascii_lowercase())?.keep()
             }
             (Op::Extract(kind), [Text(name), Int(value)]) => {
                 let name = check_text(name)?.to_ascii_lowercase();
@@ -473,6 +503,7 @@ impl Op {
             }
             (Op::Random, [Int(least), Int(most)]) => Int(least + (chance() * (most - least + 1) as f64) as i64),
             (Op::RandomUuid, []) => random_uuid()?,
+            (Op::Clock, []) => Int(now()),
             (Op::Ascii, [Text(it)]) => Int(check_text(it)?.chars().next().map_or(0, |c| c as i64)),
             (Op::Chr, [Int(code)]) => Text(character(*code)?.to_string().into()),
             (Op::Size(unit), [Text(it)]) => Int(it.len() as i64 * unit),

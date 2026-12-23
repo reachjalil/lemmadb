@@ -205,3 +205,4 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `uuid` | Its 16 bytes |
 | `date` | Days since the beginning of 2000 |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |
+| `interval` | Bytes: how many microseconds it has if a month has 30 days and a day 24 hours, then its months and its days. No comparison looks at these two |

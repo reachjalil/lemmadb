@@ -360,6 +360,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
+| `interval` | | [How long something takes](#intervals): months, days and microseconds, and `infinity` of both signs |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -382,6 +383,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 | `'2026-12-22 10:00:00.25'::timestamp(1)` | `2026-12-22 10:00:00.3` |
+| `timestamp '2026-03-01 10:00' - timestamp '2026-02-27 12:30'` | `1 day 21:30:00` |
+| `'1.5 hours'::interval` | `01:30:00` |
 | `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
 | `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
@@ -498,10 +501,15 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `localtimestamp` | `localtimestamp = now()::timestamp` | `t` |
 | Either of the two with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
+| `statement_timestamp` | `statement_timestamp() = now()` | `t` |
+| `clock_timestamp` | `clock_timestamp() >= now()` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
+| `date`, and the other short names of types | `date(timestamp '2026-12-22 10:20:30')` | `2026-12-22` |
 | `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
 | `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
+| `age` | `age(date '2026-12-22', date '2024-02-29')` | `2 years 9 mons 22 days` |
+| `justify_days`, `justify_hours`, `justify_interval` | `justify_interval('36 hours')` | `1 day 12:00:00` |
 | `AT TIME ZONE`, `timezone` | `'2026-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo'` | `2026-07-01 14:00:00` |
 | `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
 | `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
@@ -528,7 +536,7 @@ A `bytea` can stand in place of a text in `length`, `octet_length`, `bit_length`
 
 An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, where `cardinality(tags)` is `0`. `array_to_string` leaves out each `NULL`, unless a third argument says what to write for it.
 
-`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For a `timestamptz` the day is that of the session's [time zone](#time-zones), or of one that comes as a third argument, as in `date_trunc('day', added, 'Asia/Tokyo')`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`, and for a `timestamptz` also `timezone`, `timezone_hour` and `timezone_minute`. `extract` gives a `numeric`, and `date_part` a `double precision`.
+`now()` stays the same for a whole transaction, `statement_timestamp()` is when the statement came, and `clock_timestamp()` goes on while it runs. `date_trunc` goes back to the beginning of a `millennium`, `century`, `decade`, `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For a `timestamptz` the day is that of the session's [time zone](#time-zones), or of one that comes as a third argument, as in `date_trunc('day', added, 'Asia/Tokyo')`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`, and for a `timestamptz` also `timezone`, `timezone_hour` and `timezone_minute`. Of an `interval`, only `week` can't be a beginning, and `isoyear`, `dow`, `isodow`, `doy` and the parts of a zone are missing. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
@@ -541,8 +549,8 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real` and `double precision` |
-| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, and a `numeric` for the others |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval` |
+| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for an `interval`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
@@ -570,7 +578,7 @@ These give many rows, and only stand in `FROM`:
 | `TimeZone` | The name of a [time zone](#time-zones), or how many hours one is ahead of UTC |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. A date in a default or a check stays the day that it was for the session that wrote it |
-| `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
+| `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`: how an [interval](#intervals) is shown |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `role`, `session_authorization` | The name with which you connected, since nobody can be somebody else here. `role` can also be `none` |
@@ -613,6 +621,28 @@ RESET TIME ZONE;
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
+## Intervals
+
+An `interval` has months, days and microseconds. They stay apart, since a month has no certain number of days, and a day on which the clocks are changed doesn't have 24 hours. So a day later is the same time on the next day in the session's [time zone](#time-zones), and 24 hours later can be another one:
+
+```sql run
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2026-03-07 12:00' + interval '1 day' AS a_day, timestamptz '2026-03-07 12:00' + interval '24 hours' AS hours,
+  date '2026-01-30' + interval '1 month 1 day' AS a_month_and_a_day;
+RESET TIME ZONE;
+```
+
+The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days.
+
+| Written as | What it means |
+|---|---|
+| `'1 year 2 months 3 days 04:05:06'`, `'1.5 hours'`, `'3 days ago'` | Numbers with units, from `microseconds` to `millennia`, and one time of hours, minutes and seconds |
+| `'P1Y2M3DT4H5M6S'` | The same in ISO 8601. It needs a letter behind each number, so `'P0001-02-03'` is an error |
+| `'1-2'` | A year and two months |
+| `INTERVAL '90' MINUTE`, `INTERVAL '1-2' YEAR TO MONTH` | The unit stands behind the text |
+
+A comparison takes a month for 30 days, and a day for 24 hours. So `interval '1 month' = interval '30 days'` is true, though both look different and do different things, and no key and no index can have an `interval`. A sum, a product or a difference that is too large is an error (`22008`).
+
 ## What is missing
 
 Each of these is refused by name:
@@ -642,9 +672,9 @@ Each of these is refused by name:
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, and for arrays of both |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
+| `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb)` | `text` |
-| `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |

@@ -15,7 +15,9 @@ SELECT 1::money
 CREATE TABLE n (a bpchar UNIQUE)
 CREATE TABLE n (a bit(3))
 CREATE TABLE n (a \"char\")
-CREATE TABLE n (a interval)
+CREATE TABLE n (a interval PRIMARY KEY)
+CREATE TABLE n (a interval day to second)
+CREATE TABLE n (a interval(3))
 CREATE TABLE n (a time)
 CREATE TABLE n (a timestamp(7))
 SELECT * FROM current_timestamp(3)
@@ -145,6 +147,8 @@ fn a_missing_function_is_refused_by_its_name() {
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));
     }
+    let error = me.run("SELECT extract(julian FROM now())").err().unwrap();
+    assert_eq!(error.to_string(), "ERROR 0A000: the unit \"julian\" is not supported by LemmaDB yet");
     let error = me.run("SELECT date_trunk('day', now())").err().unwrap();
     assert_eq!(error.code, "42883", "{error}");
 }

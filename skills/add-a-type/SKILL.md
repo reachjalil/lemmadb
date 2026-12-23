@@ -1,6 +1,6 @@
 ---
 name: add-a-type
-description: Add an SQL type to LemmaDB, such as time, interval or json. Covers how its values are kept, read, printed, cast and tested against PostgreSQL.
+description: Add an SQL type to LemmaDB, such as time or json. Covers how its values are kept, read, printed, cast and tested against PostgreSQL.
 ---
 
 # Add a type
@@ -50,7 +50,7 @@ The time of day isn't there yet. Its image is the microseconds since midnight. M
 ```rust
 (Type::Time, 1083, 1183, 8, &["time without time zone", "time"]),            // TYPES
 Type::Time => Value::Int(self.parse_clock(text)?),                           // parse, with read_clock in types/time.rs
-(Type::Time, Value::Int(number)) => time::print_clock(*number).trim_start().to_string(),                  // print
+(Type::Time, Value::Int(number)) => time::print_clock(*number as u64, 2),    // print
 Type::Time => 0..=DAY,                                                       // range
 ```
 

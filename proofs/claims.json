@@ -853,7 +853,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, time zones have the rules of the system's files, and text sorts by its bytes.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, intervals in all forms but those of ISO 8601 without letters, time zones have the rules of the system's files, and text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
@@ -1080,10 +1080,19 @@
       "tests": ["tests/sql/numeric.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },
     {
+      "id": "sql-times",
+      "area": "sql",
+      "label": "tested",
+      "says": "Counting with dates, timestamps, intervals and time zones gives what PostgreSQL 18 gives.",
+      "means": "For the tests' cases and random ones: sums, differences, products, ages, parts and beginnings, at the ends of the ranges and on days when clocks are changed. An interval can't be in a key or an index, and is refused there by name. The rules of the zones are those of the system's files, and nothing here says that these are right.",
+      "theorems": [],
+      "tests": ["tests/sql/intervals.sql", "tests/sql/zones.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
+    },
+    {
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n), time, interval, json or enum.",
+      "says": "There is no bit(n), time, json or enum.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

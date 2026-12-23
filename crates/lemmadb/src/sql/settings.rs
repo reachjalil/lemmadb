@@ -5,6 +5,7 @@
 
 use super::ast::{Isolation, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
+use super::types::interval::Look;
 use super::types::{DateOrder, Style, Type, Zone, parse_bool};
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
@@ -377,7 +378,14 @@ impl Settings {
             _ => DateOrder::Mdy,
         };
         let zone = self.now.get("TimeZone").and_then(|name| Zone::setting(name).ok());
-        self.style = Style { order, zone: zone.map_or(Zone::default(), |(_, zone)| zone), now: 0 };
+        let look = match self.now.get("IntervalStyle").map(String::as_str) {
+            Some("postgres_verbose") => Look::Verbose,
+            Some("sql_standard") => Look::Sql,
+            Some("iso_8601") => Look::Iso,
+            _ => Look::Postgres,
+        };
+        let zone = zone.map_or(Zone::default(), |(_, zone)| zone);
+        self.style = Style { order, zone, look, ..Style::default() };
     }
 
     /// How dates and times are read and printed. When the transaction began is for the caller to say.
@@ -479,7 +487,8 @@ impl Context {
         if is_local && new != old {
             return Err(Error::unsupported("set_config for one transaction only"));
         }
-        self.style.set(Style { now: self.style.get().now, ..self.settings.borrow().style() });
+        let Style { now, came, .. } = self.style.get();
+        self.style.set(Style { now, came, ..self.settings.borrow().style() });
         Ok(new)
     }
 }

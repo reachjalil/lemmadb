@@ -773,9 +773,9 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
-/// A caller of the library makes a numeric from its text, and has to give it back as it is kept.
+/// A caller of the library makes a numeric or an interval from its text, and has to give it back as it is kept.
 #[test]
-fn a_parameter_beside_a_numeric_is_one() {
+fn a_parameter_is_a_value_of_its_type() {
     let mut me = Database::memory().connect();
     run(&mut me, "CREATE TABLE sale (id int, cents bigint, price numeric(8, 2)); INSERT INTO sale VALUES (1, 7, 1.5)");
     let numeric = Type::named("numeric").unwrap();
@@ -792,6 +792,14 @@ fn a_parameter_beside_a_numeric_is_one() {
     for wrong in [&[3, 16, 0, 0x9c, 0x40, 0, 0][..], &[3, 16, 0, 0, 0, 0, 0], &[3, 16, 0], &[]] {
         let error = me.execute(&sum, &[Value::Text(wrong.to_vec())]).err().unwrap();
         assert_eq!(error.to_string(), "ERROR 42804: parameter $1 is not a value of type numeric", "{wrong:?}");
+    }
+    // The first bytes of an interval follow from the others.
+    let later = me.prepare("SELECT date '2024-01-01' + $1::interval", &[]).unwrap();
+    let day = later.params[0].parse("1 day").unwrap();
+    assert_eq!(me.execute(&later, &[day]).unwrap().text(0, 0).as_deref(), Some("2024-01-02 00:00:00"));
+    for wrong in [&[][..], &[0; 10], &[0; 18]] {
+        let error = me.execute(&later, &[Value::Text(wrong.to_vec())]).err().unwrap();
+        assert_eq!(error.to_string(), "ERROR 42804: parameter $1 is not a value of type interval", "{wrong:?}");
     }
 }
 
@@ -836,31 +844,6 @@ fn a_char_is_found_through_its_index() {
     let land = me.execute(&find, &[Value::Text(b"DE  ".to_vec())]).unwrap();
     assert!(matches!(&land.rows[0][0], Value::Text(code) if code == b"DE"));
     assert_eq!(land.text(0, 0).as_deref(), Some("DE "));
-}
-
-/// PostgreSQL has more names for the parts of a time.
-#[test]
-fn some_parts_of_a_time_are_refused() {
-    let mut me = Database::memory().connect();
-    for (sql, wanted) in [
-        ("date_part('century', now())", "the unit \"century\""),
-        ("date_trunc('mins', now())", "the unit \"mins\""),
-        ("extract(julian FROM current_date)", "the unit \"julian\""),
-    ] {
-        let wanted = format!("0A000 {wanted} is not supported by LemmaDB yet");
-        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
-    }
-}
-
-/// A bare text beside a timestamp is an interval for PostgreSQL. Beside a date it could be other things too.
-#[test]
-fn what_needs_an_interval_says_so() {
-    let mut me = Database::memory().connect();
-    for sql in ["now() - now()", "now() + '1 day'", "'1 day' + now()", "'2024-02-29'::timestamp + NULL"] {
-        let wanted = "0A000 the type interval is not supported by LemmaDB yet";
-        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
-    }
-    assert_eq!(error(&mut me, "SELECT '2024-02-29'::date + '1'"), "42725 operator is not unique: date + unknown");
 }
 
 /// Where one of several values is the answer, all of them get the same type. So do two that are compared.
