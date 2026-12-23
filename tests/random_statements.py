@@ -1427,7 +1427,7 @@ class Writer:
     def script(self, size):
         steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
         steps += [self.insert(table) for table in self.tables for _ in range(6)]
-        is_open, names = False, []
+        is_open, names, level = False, [], ""
         while len(steps) < size:
             if is_open and self.some(0.2):
                 steps.append(Step(saving(self.rng, names)))
@@ -1444,7 +1444,8 @@ class Writer:
                 steps += [self.forget(), *self.redefine()] if self.some(0.6) else [self.drop_index()]
             elif choice < 0.15 and not is_open:
                 steps += [self.forget(), *self.alter()]
-            elif choice < 0.17:
+            elif choice < 0.17 and not (is_open and level):
+                # Under REPEATABLE READ LemmaDB refuses another definition of what the transaction has changed.
                 steps += [self.forget(), *([self.define_sequence()] if self.some(0.6) else self.identify())]
             elif choice < 0.19 and not is_open:
                 steps.append(Step("VACUUM"))
