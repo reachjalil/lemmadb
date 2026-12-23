@@ -48,4 +48,4 @@ log
 
 The folder `first` is the database, and `log` in it has the data. To get rid of a database, delete its folder.
 
-LemmaDB is a research preview, and nobody promises yet that a later version can read the folder of an earlier one. The other way round it's worse: an earlier version may not know everything that a later one wrote. So copy the folder before you change the version, and keep a way to make your data again.
+LemmaDB is a research preview, and nobody promises yet that a later version can read the folder of an earlier one. An earlier version [refuses the log of a later one](/docs/crash#a-log-from-a-newer-version) if there is something in it that it doesn't know. So copy the folder before you change the version, and keep a way to make your data again.

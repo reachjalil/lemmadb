@@ -29,7 +29,7 @@ const chain: ([node: string, more: string] | { kind: string; says: string })[] =
       : <li class={`link ${it.kind}`}><i aria-hidden="true"></i><p set:html={it.says} /></li>)}
   </ol>
   <Fragment slot="says">
-    Green is checked by machine, blue is tested, and dotted is trusted. What the paper says is true of the database in front of
-    you if every link holds.
+    Green is checked by machine,{step.kind === 'tested' && ' blue is tested,'} and dotted is trusted. What the paper says is true
+    of the database in front of you if every link holds.
   </Fragment>
 </Figure>

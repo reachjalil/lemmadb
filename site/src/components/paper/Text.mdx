@@ -174,13 +174,13 @@ proof, and it has no opinion on whether a theorem is worth having. {checked && <
 
 ### From the definitions to the code
 
-{nothing ? 'Nobody has proved yet that the code keeps its contracts.' : code.short} That's the work of the Rattle
+{nothing ? 'Nobody has proved yet that the code keeps its contracts. That’s' : code.all ? 'That the code keeps its contracts is' : `${code.short} That’s`} the work of the Rattle
 compiler. It turns each function into goals: for `seen`, that each of its four ways out returns what the definition
 gives. For a loop it also needs an invariant, a statement that holds each time round. We've written the invariants,
 and proofs for the goals that {nothing ? 'we don’t expect it to settle by itself. Only the compiler can say whether they’re right' : 'it doesn’t settle by itself, and AnTT has checked them all'}. It runs on x86-64 Linux with AVX2, and
 nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
 
-{code.all && compiled && <>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out. All of this is about the engine as a library, and some of the compiler’s checks run only on a whole program (<See section="limits" />).</>}
+{code.all && compiled && <p>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out. All of this is about the engine as a library, and some of the compiler’s checks run only on a whole program (<See section="limits" />).</p>}
 
 {nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the definitions with the program that Rust’s compiler builds.'} The definitions can be computed. So a script lets the code make random calls, and
 the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
@@ -219,7 +219,9 @@ Recovery starts at the first byte and expects frame 1, then frame 2, and so on. 
 frame with the next number begins. Perhaps too few bytes are left, or the mark isn't there, the length is impossible, the
 number is another one or the checksum doesn't match. It stops as well at a good frame that says what can't be, such as a row for a
 table that isn't there, which the engine never writes. Whatever comes after that place is not used, even if there are good
-frames in it. They were written by transactions that may have read what is now gone.
+frames in it. They were written by transactions that may have read what is now gone. The program opens the database without
+them, but not if it stopped at a good frame. That one can be from a newer version, so the program refuses the log and leaves
+it as it is.
 
 ### A crash in the middle of a commit
 
