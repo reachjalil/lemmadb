@@ -3,7 +3,7 @@
 //! The parser makes these and the rest of `sql` reads them. A statement prints as SQL again,
 //! since the catalog keeps each table and index as the text that makes it.
 
-use super::types::Type;
+use super::types::{Math, Type};
 
 /// A name, folded to lower case unless it was quoted, and its byte offset in the text
 #[derive(Clone, Debug)]
@@ -324,7 +324,8 @@ pub enum Node {
     /// A column, with its table if that was written
     Column(Option<Name>, Name),
     Not(Box<Expr>),
-    Minus(Box<Expr>),
+    /// `-x` or `~x`
+    Prefix(Math, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     /// `IS NULL`, or `IS NOT NULL` if the flag is set
     IsNull(Box<Expr>, bool),
@@ -388,9 +389,6 @@ pub enum Binary {
     GreaterEqual,
     /// `||`
     Concat,
-    Plus,
-    Minus,
-    Times,
-    Divide,
-    Modulo,
+    /// `+`, `&` and all others that calculate
+    Math(Math),
 }

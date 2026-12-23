@@ -6,7 +6,7 @@
 use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain, ways};
 use super::catalog::{Index, Table};
-use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, size};
+use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::run::{Row, Work};
 use super::types::{NUMERIC, Type, numeric, to_float};
 use crate::store::Limits;
@@ -1419,6 +1419,16 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
         }
         Total::Least => min_max(rows, first).0,
         Total::Greatest => min_max(rows, first).1,
+        Total::Bits(math) => {
+            let mut all = Value::Null;
+            for row in known() {
+                all = match (&all, &row[first]) {
+                    (Value::Int(all), Value::Int(next)) => on_integers(math, aggregate.kind, *all, *next)?,
+                    (_, next) => copy_value(next),
+                };
+            }
+            all
+        }
         what @ (Total::Sum | Total::Average | Total::Spread(..)) => {
             let values = known().map(|row| &row[first]);
             match (what, aggregate.kind) {

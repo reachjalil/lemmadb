@@ -427,7 +427,7 @@ impl Op {
 }
 
 /// What an operator or a function gives for integers, or for a date and a number of days
-fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Error> {
+pub fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Error> {
     let result = match math {
         // An infinite date stays as it is.
         _ if kind == Type::Date && is_endless(a) => return Ok(Value::Int(a)),
@@ -439,6 +439,21 @@ fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Error> {
         Math::Modulo => Some(a.wrapping_rem(b)),
         Math::Negate => a.checked_neg(),
         Math::Abs => a.checked_abs(),
+        Math::And => Some(a & b),
+        Math::Or => Some(a | b),
+        Math::Xor => Some(a ^ b),
+        Math::Not => Some(!a),
+        Math::Left | Math::Right => {
+            // PostgreSQL leaves this to the processor, which takes the last 5 bits of the count, or 6 for a bigint.
+            let count = b & if kind == Type::Int8 { 63 } else { 31 };
+            let moved = if math == Math::Left { a << count } else { a >> count };
+            // The bits that have no room are gone.
+            Some(match kind {
+                Type::Int2 => i64::from(moved as i16),
+                Type::Int4 => i64::from(moved as i32),
+                _ => moved,
+            })
+        }
         Math::Gcd | Math::Lcm => {
             let (a, b) = (i128::from(a).abs(), i128::from(b).abs());
             let (mut one, mut other) = (a, b);

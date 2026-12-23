@@ -15,9 +15,11 @@ of those before it, from 0.1.0 on.
 - **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
   statements can be executed by their names, and the other way round.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
+- **Operators** on the bits of integers: `&`, `|`, `#`, `~`, `<<` and `>>`. And `^`, a power.
 - **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
   `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. The
-  aggregates `stddev` and `variance`, each also for all values and not only for a sample.
+  aggregates `stddev` and `variance`, each also for all values and not only for a sample, and `bit_and`, `bit_or` and
+  `bit_xor`.
 - **Repairs**: a file `log` with nothing in it, as a copy to a full disk can leave it, is refused now, and stays as it is.
   0.1.0 opened a new database in its place. And an empty query commits what a pipeline has done before it. 0.1.0 said
   that no transaction was open, while the rows weren't committed yet.

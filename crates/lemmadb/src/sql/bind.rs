@@ -124,6 +124,8 @@ pub enum Total {
     Least,
     /// Also `bool_or`
     Greatest,
+    /// `bit_and` and its like
+    Bits(Math),
     /// `string_agg`
     Join,
 }
@@ -214,6 +216,7 @@ const FUNCTIONS: &[Function] = &[
     ("width_bucket", &[NUMERIC, NUMERIC, NUMERIC, Int4], Int4, Op::Bucket(NUMERIC)),
 ];
 
+const INTEGERS: &[Type] = &[Int2, Int4, Int8];
 const WHOLE: &[Type] = &[Int4, Int8, NUMERIC];
 const EXACT: &[Type] = &[NUMERIC];
 const FLOAT: &[Type] = &[Float8];
@@ -265,8 +268,11 @@ const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"
 const AGGREGATES: [&str; 7] = ["bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
 /// The aggregates that only numbers have
-const SUMS: [(&str, Total); 8] = [
+const SUMS: [(&str, Total); 11] = [
     ("avg", Total::Average),
+    ("bit_and", Total::Bits(Math::And)),
+    ("bit_or", Total::Bits(Math::Or)),
+    ("bit_xor", Total::Bits(Math::Xor)),
     ("stddev", Total::Spread(true, true)),
     ("stddev_pop", Total::Spread(false, true)),
     ("stddev_samp", Total::Spread(true, true)),
@@ -424,36 +430,27 @@ fn unclear_operator(left: &str, operator: &str, right: &str, at: usize) -> Error
         .at(at)
 }
 
+/// Whether this is an operator, and not a function
+fn is_sign(name: &str) -> bool {
+    name.starts_with(|first| "&|#<>^".contains(first))
+}
+
 fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
+    if let (true, [before, after]) = (is_sign(name), args) {
+        return no_operator(Some(before), name, after, at);
+    }
     Error::new("42883", format!("function {name}({}) does not exist", names(args)))
         .hint("No function matches the given name and argument types. You might need to add explicit type casts.")
         .at(at)
 }
 
 fn unclear_function(name: &str, args: &[Typed], at: usize) -> Error {
+    if let (true, [before, after]) = (is_sign(name), args) {
+        return unclear_operator(&format!("{} ", before.kind.name()), name, after.kind.name(), at);
+    }
     Error::new("42725", format!("function {name}({}) is not unique", names(args)))
         .hint("Could not choose a best candidate function. You might need to add explicit type casts.")
         .at(at)
-}
-
-/// The sign of an operator in a message
-fn sign(operator: Binary) -> &'static str {
-    match operator {
-        Binary::Or => "OR",
-        Binary::And => "AND",
-        Binary::Equal => "=",
-        Binary::NotEqual => "<>",
-        Binary::Less => "<",
-        Binary::LessEqual => "<=",
-        Binary::Greater => ">",
-        Binary::GreaterEqual => ">=",
-        Binary::Concat => "||",
-        Binary::Plus => "+",
-        Binary::Minus => "-",
-        Binary::Times => "*",
-        Binary::Divide => "/",
-        Binary::Modulo => "%",
-    }
 }
 
 /// The comparison that is true where this one is false
@@ -651,7 +648,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_ref(), name),
             Node::Not(inner) => unless(true, self.condition(inner, "NOT")?),
-            Node::Minus(inner) => self.minus(inner, at),
+            Node::Prefix(math, inner) => self.prefix(*math, inner, at),
             Node::Binary(how @ (Binary::And | Binary::Or), left, right) => {
                 let (op, what) = if *how == Binary::And { (Op::And, "AND") } else { (Op::Or, "OR") };
                 let args = vec![self.condition(left, what)?, self.condition(right, what)?];
@@ -689,7 +686,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::AnyQuery(how, left, select, is_all) => {
                 // It is true of all if the opposite isn't true of any.
                 let asked = if *is_all { opposite(*how) } else { *how };
-                unless(*is_all, self.any_query(asked, sign(*how), left, select, at)?)
+                unless(*is_all, self.any_query(asked, how.written().0, left, select, at)?)
             }
             Node::Exists(select) => {
                 let (query, args) = self.subquery(select, at)?;
@@ -851,16 +848,20 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
     }
 
-    fn minus(&mut self, inner: &Expr, at: usize) -> Result<Typed, Error> {
+    fn prefix(&mut self, math: Math, inner: &Expr, at: usize) -> Result<Typed, Error> {
         let inner = self.expr(inner)?;
+        let (sign, is_there) = match math {
+            Math::Not => ("~", INTEGERS.contains(&inner.kind)),
+            _ => ("-", inner.kind.is_number()),
+        };
         if inner.kind == Unknown {
-            return Err(unclear_operator("", "-", "unknown", at));
+            return Err(unclear_operator("", sign, "unknown", at));
         }
-        if !inner.kind.is_number() {
-            return Err(no_operator(None, "-", &inner, at));
+        if !is_there {
+            return Err(no_operator(None, sign, &inner, at));
         }
         let kind = inner.kind.plain();
-        Ok(Typed::call(Op::Math(Math::Negate, kind), vec![inner.cast(kind, false).exp], kind, at))
+        Ok(Typed::call(Op::Math(math, kind), vec![inner.cast(kind, false).exp], kind, at))
     }
 
     /// Values that are compared with each other, all as one type
@@ -926,13 +927,30 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let sign = how.written().0;
         match how {
             Binary::Concat => self.join(left, right, at),
-            Binary::Plus | Binary::Minus | Binary::Times | Binary::Divide | Binary::Modulo => {
-                self.math(how, left, right, at)
-            }
-            _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign(how), at)?.0, Bool, at)),
+            Binary::Math(math) if is_sign(sign) => self.bits(math, sign, left, right, at),
+            Binary::Math(math) => self.math(math, sign, left, right, at),
+            _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign, at)?.0, Bool, at)),
         }
+    }
+
+    /// `^`, and what goes by the bits of integers. PostgreSQL looks for such an operator as it does for a function.
+    fn bits(&mut self, math: Math, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let is_shift = matches!(math, Math::Left | Math::Right);
+        let kinds = match (left.kind, right.kind) {
+            _ if math == Math::Power => BROKEN,
+            // An operator is first tried with one type on both sides.
+            (Unknown, Int4) if is_shift => &[Int4],
+            _ => INTEGERS,
+        };
+        let ways = kinds.iter().map(|kind| {
+            let count = if is_shift { Int4 } else { *kind };
+            (vec![*kind, count], *kind, Op::Math(math, *kind))
+        });
+        let (args, (_, kind, op)) = self.choose(ways.collect(), sign, vec![left, right], at)?;
+        Ok(Typed::call(op, args, kind, at))
     }
 
     /// `||` takes any type on one side if there is a text on the other.
@@ -946,40 +964,33 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(Typed::call(Op::Join, self.convert_all([left, right], kind)?, kind, at))
     }
 
-    fn math(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
-        let missing = || no_operator(Some(&left), sign(how), &right, at);
-        let math = match how {
-            Binary::Plus => Math::Plus,
-            Binary::Minus => Math::Minus,
-            Binary::Times => Math::Times,
-            Binary::Divide => Math::Divide,
-            _ => Math::Modulo,
-        };
+    fn math(&mut self, math: Math, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let missing = || no_operator(Some(&left), sign, &right, at);
         // What has no type takes the other's, except that a date has no sum with another date.
-        let is_sum = how == Binary::Plus && (is_time(left.kind) || is_time(right.kind));
+        let is_sum = math == Math::Plus && (is_time(left.kind) || is_time(right.kind));
         let kinds = match (left.kind, right.kind) {
-            (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign(how), "unknown", at)),
+            (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign, "unknown", at)),
             (Unknown, Date) | (Date, Unknown) if is_sum => {
-                return Err(unclear_operator(&format!("{} ", left.kind.name()), sign(how), right.kind.name(), at));
+                return Err(unclear_operator(&format!("{} ", left.kind.name()), sign, right.kind.name(), at));
             }
             // Nothing else can be added to a timestamp.
             (Unknown, _) | (_, Unknown) if is_sum => return Err(Error::unsupported("the type interval").at(at)),
             (Unknown, kind) | (kind, Unknown) => (kind, kind),
             kinds => kinds,
         };
-        let (op, kind, wanted) = match (how, kinds.0, kinds.1) {
+        let (op, kind, wanted) = match (math, kinds.0, kinds.1) {
             // PostgreSQL has this for a numeric, and not for a float.
-            (Binary::Modulo, one, other) if one.is_float() || other.is_float() => return Err(missing()),
+            (Math::Modulo, one, other) if one.is_float() || other.is_float() => return Err(missing()),
             (_, one, other) if one.is_number() && other.is_number() => {
                 let kind = common(one, other).ok_or_else(missing)?;
                 (Op::Math(math, kind), kind, kind)
             }
-            (Binary::Plus | Binary::Minus, Date, Int2 | Int4) => (Op::Math(math, Date), Date, Unknown),
-            (Binary::Plus, Int2 | Int4, Date) => {
+            (Math::Plus | Math::Minus, Date, Int2 | Int4) => (Op::Math(math, Date), Date, Unknown),
+            (Math::Plus, Int2 | Int4, Date) => {
                 return Ok(Typed::call(Op::Math(math, Date), vec![right.exp, left.exp], Date, at));
             }
-            (Binary::Minus, Date, Date) => (Op::Days, Int4, Date),
-            (Binary::Minus, one, other) if is_time(one) && is_time(other) => {
+            (Math::Minus, Date, Date) => (Op::Days, Int4, Date),
+            (Math::Minus, one, other) if is_time(one) && is_time(other) => {
                 return Err(Error::unsupported("the type interval").at(at));
             }
             _ => return Err(missing()),
@@ -1227,6 +1238,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {
             let (wanted, kind) = match (what, *kind) {
+                (Total::Bits(_), kind) if INTEGERS.contains(&kind) => (kind, kind),
+                (Total::Bits(_), kind) if kind != Unknown => return Err(no_function(name, &args, at)),
                 (Total::Sum, kind @ (Int2 | Int4)) => (kind, Int8),
                 (Total::Sum, Float4) => (Float4, Float4),
                 (_, kind @ (Int2 | Int4 | Int8 | Numeric(_))) => (kind, NUMERIC),

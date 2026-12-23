@@ -6,7 +6,7 @@ use super::ast::*;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::{NUMERIC, Type};
+use super::types::{Math, NUMERIC, Type};
 use crate::Error;
 use std::collections::HashSet;
 use std::mem;
@@ -34,10 +34,11 @@ pub(super) const MATCH: u8 = 6;
 pub(super) const OTHER: u8 = 7;
 pub(super) const ADD: u8 = 8;
 pub(super) const MULTIPLY: u8 = 9;
-pub(super) const SIGN: u8 = 10;
-pub(super) const CAST: u8 = 11;
+const POWER: u8 = 10;
+pub(super) const SIGN: u8 = 11;
+pub(super) const CAST: u8 = 12;
 
-pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
+static OPERATORS: [(&str, Binary, u8); 21] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -48,12 +49,26 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
     (">", Binary::Greater, COMPARE),
     (">=", Binary::GreaterEqual, COMPARE),
     ("||", Binary::Concat, OTHER),
-    ("+", Binary::Plus, ADD),
-    ("-", Binary::Minus, ADD),
-    ("*", Binary::Times, MULTIPLY),
-    ("/", Binary::Divide, MULTIPLY),
-    ("%", Binary::Modulo, MULTIPLY),
+    ("&", Binary::Math(Math::And), OTHER),
+    ("|", Binary::Math(Math::Or), OTHER),
+    ("#", Binary::Math(Math::Xor), OTHER),
+    ("<<", Binary::Math(Math::Left), OTHER),
+    (">>", Binary::Math(Math::Right), OTHER),
+    ("+", Binary::Math(Math::Plus), ADD),
+    ("-", Binary::Math(Math::Minus), ADD),
+    ("*", Binary::Math(Math::Times), MULTIPLY),
+    ("/", Binary::Math(Math::Divide), MULTIPLY),
+    ("%", Binary::Math(Math::Modulo), MULTIPLY),
+    ("^", Binary::Math(Math::Power), POWER),
 ];
+
+impl Binary {
+    /// How it is written, and how tightly it binds
+    pub(super) fn written(self) -> (&'static str, u8) {
+        let entry = OPERATORS.iter().find(|entry| entry.1 == self).expect("every operator is in the list");
+        (entry.0, entry.2)
+    }
+}
 
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
@@ -1451,8 +1466,9 @@ impl Parser<'_> {
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
     fn operand(&mut self) -> Parsed<Expr> {
-        match self.phrase("not|-|+|(|case|cast (") {
+        match self.phrase("not|~|-|+|(|case|cast (") {
             Some("not") => self.not(),
+            Some("~") => self.invert(),
             Some("-") => self.minus(),
             Some("+") => self.plus(),
             Some("(") => self.parentheses(),
@@ -1469,6 +1485,13 @@ impl Parser<'_> {
         self.node(at, Node::Not(inner))
     }
 
+    fn invert(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("~")?;
+        let inner = Box::new(self.operators(ADD)?);
+        self.node(at, Node::Prefix(Math::Not, inner))
+    }
+
     /// A number behind a minus is one literal, as in PostgreSQL. Even `-(5)` is.
     fn minus(&mut self) -> Parsed<Expr> {
         let at = self.at();
@@ -1477,7 +1500,7 @@ impl Parser<'_> {
         let text = match &inner.node {
             Node::Int(number) => number.to_string(),
             Node::Decimal(text) => text.clone(),
-            _ => return self.node(at, Node::Minus(Box::new(inner))),
+            _ => return self.node(at, Node::Prefix(Math::Negate, Box::new(inner))),
         };
         Ok(Expr { node: number(text.strip_prefix('-').map_or(format!("-{text}"), str::to_string)), at })
     }

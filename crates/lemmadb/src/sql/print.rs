@@ -2,7 +2,8 @@
 
 use super::ast::*;
 use super::lex::{Class, class};
-use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OPERATORS, OR, OTHER, SIGN, is_special};
+use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OR, OTHER, SIGN, is_special};
+use super::types::Math;
 use std::fmt::{Display, Formatter, Result};
 
 fn list<T: Display>(parts: &[T]) -> String {
@@ -275,21 +276,16 @@ impl Display for Operand<'_> {
 
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
-        Node::Binary(operator, ..) | Node::AnyQuery(operator, ..) => written(*operator).1,
+        Node::Binary(operator, ..) | Node::AnyQuery(operator, ..) => operator.written().1,
+        Node::Prefix(Math::Not, _) => OTHER,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
         Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
-        Node::Minus(_) | Node::Int(..0) => SIGN,
+        Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
         Node::Cast(..) => CAST,
         _ => u8::MAX,
     }
-}
-
-/// How an operator is written, and how tightly it binds
-fn written(operator: Binary) -> (&'static str, u8) {
-    let entry = OPERATORS.iter().find(|entry| entry.1 == operator).expect("every operator is in the list");
-    (entry.0, entry.2)
 }
 
 /// How many terms a chain of AND or OR has, if the parser would make this tree of it
@@ -314,10 +310,12 @@ impl Display for Expr {
             Node::Param(number) => write!(out, "${number}"),
             Node::Column(None, name) => name.fmt(out),
             Node::Column(Some(table), name) => write!(out, "{table}.{name}"),
-            Node::Minus(inner) => write!(out, "-{}", Operand(inner, CAST)),
+            Node::Prefix(math, inner) => {
+                write!(out, "{}{}", if *math == Math::Not { "~" } else { "-" }, Operand(inner, CAST))
+            }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Binary(operator, left, right) => {
-                let (text, level) = written(*operator);
+                let (text, level) = operator.written();
                 let (before, behind) = match level {
                     OR | AND if terms(self, *operator).is_some() => (level, level),
                     OR | AND | COMPARE => (level + 1, level + 1),
@@ -356,7 +354,7 @@ impl Expr {
             Node::InQuery(inner, select, not) => write!(out, "{} {}IN ({select})", part(inner), or_not(not)),
             Node::AnyQuery(how, inner, select, is_all) => {
                 let word = if *is_all { "ALL" } else { "ANY" };
-                write!(out, "{} {} {word} ({select})", part(inner), written(*how).0)
+                write!(out, "{} {} {word} ({select})", part(inner), how.written().0)
             }
             Node::Between(inner, low, high, not) => {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))

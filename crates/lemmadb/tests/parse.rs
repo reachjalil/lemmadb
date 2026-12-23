@@ -4,6 +4,7 @@
 
 use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::parse;
+use lemmadb::sql::types::Math;
 use lemmadb::{Error, Type};
 use std::time::{Duration, Instant};
 
@@ -124,6 +125,12 @@ fn operators_bind_as_in_postgresql() {
         ("a + b * c / d % e", "a + (((b * c) / d) % e)"),
         ("- a * b", "(- a) * b"),
         ("- a::int", "- (a::int)"),
+        ("a & b + c = d", "(a & (b + c)) = d"),
+        ("a | b & c || d # e", "(((a | b) & c) || d) # e"),
+        ("a << b >> c IS NULL", "((a << b) >> c) IS NULL"),
+        ("~ a + b & c", "(~ (a + b)) & c"),
+        ("- ~ a + b * ~ c - d", "- (~ (a + (b * (~ (c - d)))))"),
+        ("a * - b ^ c ^ d::int", "a * (((- b) ^ c) ^ (d::int))"),
         ("a::text::int", "(a::text)::int"),
         ("a AND b AND c", "(a AND b) AND c"),
         ("a AND b AND c AND d", "(a AND b) AND (c AND d)"),
@@ -443,10 +450,11 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 18] = [
+    let nests: [(usize, Nest); 19] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
+        (199, |n| "~ ".repeat(n) + "a"),
         (199, |n| "1".to_string() + &" + 1".repeat(n)),
         (199, |n| "a".to_string() + &" IS NULL".repeat(n)),
         (199, |n| "a AND (".repeat(n) + "a" + &")".repeat(n)),
@@ -577,16 +585,18 @@ impl Random {
         let (one, two, three) = (part(), part(), part());
         let (not, flag) = (self.flag(), self.flag());
         let logic = [Binary::And, Binary::Or, Binary::Equal, Binary::NotEqual, Binary::Less, Binary::LessEqual];
-        let maths = [Binary::Concat, Binary::Plus, Binary::Minus, Binary::Times, Binary::Divide, Binary::Modulo];
+        let maths = [Math::Plus, Math::Minus, Math::Divide, Math::Power, Math::And, Math::Or, Math::Left];
         match self.below(16) {
             0 => self.leaf(),
             1 | 2 => Node::Binary(self.one_of(&logic[..2]), one, two),
             3 | 4 => Node::Binary(self.one_of(&logic), one, two),
-            5 | 6 => Node::Binary(self.one_of(&maths), one, two),
+            5 if flag => Node::Binary(Binary::Concat, one, two),
+            5 | 6 => Node::Binary(Binary::Math(self.one_of(&maths)), one, two),
             7 => Node::Not(one),
             // A minus in front of a number is part of the number.
-            8 if !matches!(one.node, Node::Int(_) | Node::Decimal(_)) => Node::Minus(one),
-            8 | 9 => Node::IsNull(one, not),
+            8 if !matches!(one.node, Node::Int(_) | Node::Decimal(_)) => Node::Prefix(Math::Negate, one),
+            8 => Node::Prefix(Math::Not, one),
+            9 => Node::IsNull(one, not),
             10 => self.one_of(&[Node::IsBool(one.clone(), flag, not), Node::IsDistinct(one, two, not)]),
             11 => match &self.some(1, |random| random.expr(depth))[..] {
                 // A list with nothing but a query in it is that query.

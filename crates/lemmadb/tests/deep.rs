@@ -7,9 +7,10 @@ use std::thread;
 use std::time::Duration;
 
 /// What stands before, inside and behind a nest of expressions
-const NESTS: [(&str, &str, &str); 14] = [
+const NESTS: [(&str, &str, &str); 15] = [
     ("NOT ", "b", ""),
     ("- ", "a", ""),
+    ("~ ", "a", ""),
     ("", "a", " + a"),
     ("", "a", " IS NULL"),
     ("", "a", "::int"),

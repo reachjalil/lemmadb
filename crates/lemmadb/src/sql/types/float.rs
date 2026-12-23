@@ -30,6 +30,13 @@ pub enum Math {
     Log10,
     /// The logarithm of the second number to the base of the first one
     Log,
+    // Only integers have these, for their bits.
+    And,
+    Or,
+    Xor,
+    Not,
+    Left,
+    Right,
     // Only a `double precision` has the rest. The C library calculates most of it, and so decides the last digit.
     Cbrt,
     Degrees,
@@ -157,8 +164,8 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
         Math::Acos => a.acos(),
         Math::Atan => a.atan(),
         Math::Atan2 => a.atan2(b),
-        // Only a `numeric` has these, and where they come here, one number isn't finite.
-        Math::Log | Math::Gcd | Math::Lcm => f64::NAN,
+        // Only a `numeric` has these, and where they come here, one number isn't finite. No float has the others.
+        _ => f64::NAN,
     };
     // PostgreSQL refuses a result that is infinite or 0 only because it has no room for the right one.
     let is_exact = match math {

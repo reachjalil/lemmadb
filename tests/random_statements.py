@@ -211,6 +211,7 @@ class Writer:
                         lambda: f"{rng.choice(['round', 'trunc'])}({some()}, {rng.randint(-2, 4)})",
                         lambda: f"{rng.choice(['sqrt', 'ln', 'log'])}(abs({some()}) + 1)",
                         lambda: f"exp({some()} % 7)", lambda: f"power(abs({some()}), {rng.choice(['0', '0.5', '1.'])})",
+                        lambda: f"(abs({some()}) ^ {rng.choice(['0', '0.5', '1.'])})",
                         lambda: f"extract({rng.choice([*PARTS, 'epoch'])} FROM {self.time(depth - 1)})"],
             "numeric(8,3)": [lambda: f"(({some()} + {self.atom(kind)}) / 2)::{kind}",
                              lambda: f"({some()} * {rng.choice(['0.1', '0.999', '-1'])})::{kind}",
@@ -222,6 +223,8 @@ class Writer:
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
                                  lambda: f"sqrt(abs({some()}))", lambda: f"round(atan({some()}) * 1000)",
+                                 lambda: f"(sqrt(abs({some()})) ^ {rng.randint(0, 2)})",
+                                 lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
@@ -246,6 +249,9 @@ class Writer:
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
             "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
         }
+        if kind in WHOLE:
+            ways += [lambda: f"({some()} {rng.choice('&|#')} {some()})", lambda: f"(~{some()})",
+                     lambda: f"({some()} {rng.choice(['<<', '>>'])} {self.safe(rng.choice(WHOLE[:2]), depth - 1)})"]
         return rng.choice(ways + 2 * more.get(kind, []))()
 
     def time(self, depth):
@@ -597,6 +603,8 @@ class Writer:
             ways += [self.even(kind, f"min({name})"), self.even(kind, f"max({name})")]
         if kind == "boolean":
             ways += [f"bool_and({name})", f"bool_or({name})"]
+        if kind in WHOLE:
+            ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name})"]
         if kind in NUMBERS:
             sums = [f"sum({name})", f"avg({name})", self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})")]
             spread = [f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"]

@@ -225,6 +225,13 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `-7 % 3` | `-1` |
 | `7 / 2.0` | `3.5000000000000000` |
 | `7 / 2::float8` | `3.5` |
+| `2 ^ 10` | `1024` |
+| `12 & 10` | `8` |
+| `12 \| 10` | `14` |
+| `12 # 10` | `6` |
+| `~12` | `-13` |
+| `1 << 4` | `16` |
+| `-16 >> 2` | `-4` |
 | `'Lemma' \|\| 'DB'` | `LemmaDB` |
 | `1 < 2 AND NOT 2 <> 2` | `t` |
 | `5 BETWEEN 1 AND 10` | `t` |
@@ -237,6 +244,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `CASE WHEN 1 > 2 THEN 'more' ELSE 'less' END` | `less` |
 
 `NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression.
+
+`&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 
 ## Functions
 
@@ -314,6 +323,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
+| `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts, one behind the other, in no certain order |
 
 `generate_series(first, last)` and `generate_series(first, last, step)` give rows of whole numbers, and only stand in `FROM`.
