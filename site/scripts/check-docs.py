@@ -47,6 +47,8 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 DOCS = ROOT / "site/src/content/docs"
 # The shell's prompt, or one such as `bank=> `. src/lib/docs.ts has the same.
 PROMPT = re.compile(r"(\$ |\w+[=\-(']\S?[>#] )")
+# The old bash of a Mac says this now and then, if the programs of a pipe begin at the same moment.
+NOISE = re.compile(r"^bash: child setpgid .*\n", re.M)
 FENCE = re.compile(r"^```(\w+)([^\n]*)\n(.*?)^```$", re.M | re.S)
 # A path in `code`, or a link to a file or a folder of the repository
 PLACE = re.compile(r"`((?!target/)(?:[\w.-]+/)+[\w.-]*|[A-Z]+\.md)`|https://github\.com/reachjalil/lemmadb/(?:blob|tree)/main/([^)#\s]+)")
@@ -94,7 +96,7 @@ class Terminal:
         return last if PROMPT.fullmatch(last) else ""
 
     def output(self):
-        return self.screen[:len(self.screen) - len(self.prompt())]
+        return NOISE.sub("", self.screen[:len(self.screen) - len(self.prompt())])
 
     def take(self):
         """Gives what came out, and forgets it."""
