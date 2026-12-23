@@ -138,7 +138,7 @@ struct Engine {
 
 /// How far the others are, for those who wait without the engine
 struct Progress {
-    /// `None` while a session writes to it. Only who has the engine alone takes it.
+    /// `None` while a session writes to it or reads it. Only who has the engine alone takes it.
     log: Option<Box<dyn Log>>,
     /// Whether a session is about to do that, and waits for the engine
     is_next: bool,
@@ -155,7 +155,7 @@ impl Progress {
         self.broken.clone().map_or(Ok(()), Err)
     }
 
-    /// Whether somebody sees to the next flush, or is at one
+    /// Whether somebody sees to the next flush, or has the log
     fn is_busy(&self) -> bool {
         self.is_next || self.log.is_none()
     }
@@ -273,6 +273,12 @@ fn append(log: &mut dyn Log, mut late: &[u8]) -> io::Result<()> {
         late = rest;
     }
     Ok(())
+}
+
+/// Does this with a log. One that panics has left nobody knows what, as one that fails.
+fn without_panic<T>(work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(io::Error::other("the program stopped in the middle of it")))
 }
 
 /// New transactions wait at the gate for so long at most, since somebody can be idle in one that is open.
@@ -446,16 +452,27 @@ impl Store {
         }
     }
 
-    /// Reads the log again, once all that was committed before is in there.
+    /// Reads the log again, once all that was committed before is in there. The others work meanwhile, as at a flush.
     pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
         self.enter()?.finish()?;
-        let mut progress = self.progress();
+        let mut log = self.borrow_log()?;
+        let bytes = without_panic(|| log.read());
+        self.progress().log = Some(log);
+        self.flushed.notify_all();
+        Ok(bytes?)
+    }
+
+    /// Takes the log once nobody else has it. Whoever gets it puts it back and tells `flushed`.
+    fn borrow_log(&self) -> Result<Box<dyn Log>, Error> {
         loop {
+            let engine = self.alone();
+            let mut progress = self.progress();
             progress.sound()?;
-            match &mut progress.log {
-                Some(log) => return Ok(log.read()?),
-                None => progress = self.flushed.wait(progress).unwrap_or_else(PoisonError::into_inner),
+            if let Some(log) = progress.log.take() {
+                return Ok(log);
             }
+            drop(engine);
+            drop(self.flushed.wait(progress).unwrap_or_else(PoisonError::into_inner));
         }
     }
 
@@ -1039,7 +1056,8 @@ impl Turn<'_> {
         if progress.durable == self.end() || progress.broken.is_some() {
             return;
         }
-        let mut log = progress.log.take().expect("only who has the engine alone takes it");
+        // Somebody can have begun to read it before this got the engine, and tells when it is back.
+        let Some(mut log) = progress.log.take() else { return };
         let (durable, next) = (progress.durable, 1 - progress.current);
         drop(progress);
         let engine = self.engine_mut();
@@ -1048,9 +1066,7 @@ impl Turn<'_> {
         let late = engine.take_log(durable);
         let end = engine.end();
         self.held = None;
-        // A log that panics has left nobody knows what, as one that fails.
-        let done = catch_unwind(AssertUnwindSafe(|| append(&mut *log, &late)))
-            .unwrap_or_else(|_| Err(io::Error::other("the program stopped in the middle of it")));
+        let done = without_panic(|| append(&mut *log, &late));
         let mut progress = store.progress();
         progress.log = Some(log);
         match done {
@@ -1115,12 +1131,16 @@ mod tests {
         flushes: usize,
         /// How many writes have begun
         begun: usize,
+        /// How many reads have begun
+        reads: usize,
         /// It breaks once it has taken this many more bytes. If that was all of a write, only the flush fails.
         room: Option<usize>,
         /// It panics where it would give an error.
         panics: bool,
-        /// Writes wait while this is set.
+        /// Reads and writes wait while this is set.
         held: bool,
+        /// The next read gives an error.
+        unreadable: bool,
         broken: bool,
         /// Writes after one that failed. There must be none.
         late: usize,
@@ -1164,7 +1184,10 @@ mod tests {
 
     impl Log for Shared {
         fn read(&mut self) -> io::Result<Vec<u8>> {
-            Ok(self.disk().bytes.clone())
+            self.disk().reads += 1;
+            let works = !std::mem::take(&mut self.disk().unreadable);
+            let bytes = self.0.1.wait_while(self.disk(), |disk| disk.held).unwrap().bytes.clone();
+            self.result(works).map(|()| bytes)
         }
 
         fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
@@ -1426,6 +1449,67 @@ mod tests {
         disk.hold(false);
         assert_eq!((soon(&table), soon(&writer), soon(&late)), (Ok(()), Ok(()), Ok(())));
         assert_eq!(disk.disk().after_a_power_cut()[..3], [8, 9, 1]);
+    }
+
+    /// A long log takes a while to read. Only commits and a shorter log need the file meanwhile, and they get it back also
+    /// if it can't be read.
+    #[test]
+    fn a_read_goes_on_while_somebody_reads_the_log() {
+        for (fails, panics) in [(false, false), (true, false), (true, true)] {
+            let disk = Shared::default();
+            let store = open(&disk);
+            insert(&store, 1).unwrap();
+            let before = disk.disk().reads;
+            let bytes = disk.disk().bytes.clone();
+            (disk.disk().unreadable, disk.disk().panics) = (fails, panics);
+            disk.hold(true);
+            let [one, two, three, four] = [(); 4].map(|_| store.clone());
+            let log = session(move || one.log_bytes());
+            while disk.disk().reads == before {
+                thread::yield_now();
+            }
+            let reader = session(move || {
+                let turn = two.look()?;
+                let rows = turn.view().scan(turn.reader(), 0).unwrap();
+                turn.answer().map(|()| rows.len())
+            });
+            assert_eq!(soon(&reader), Ok(1));
+            let writer = session(move || insert(&three, 2));
+            until(&store, 2);
+            let shorter = session(move || shorten(&four));
+            until_shut(&store);
+            assert!(waits(&writer) && waits(&shorter) && waits(&log));
+            disk.hold(false);
+            assert_eq!(soon(&log).ok(), (!fails).then_some(bytes));
+            assert_eq!((soon(&writer), soon(&shorter)), (Ok(()), Ok(true)));
+            assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2]);
+        }
+    }
+
+    /// Whoever reads the log gets its turn between the flushes, and nobody loses a commit by that.
+    #[test]
+    fn the_log_can_be_read_while_others_commit_all_the_time() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let stop = Arc::new(AtomicBool::new(false));
+        let writers = [1, 2, 3, 4].map(|number| {
+            let (store, stop) = (store.clone(), stop.clone());
+            session(move || {
+                let work = (0..).take_while(|_| !stop.load(Ordering::Relaxed));
+                work.map(|_| insert(&store, number).unwrap()).count()
+            })
+        });
+        let mut last = Vec::new();
+        for _ in 0..100 {
+            let store = store.clone();
+            let log = soon(&session(move || store.log_bytes())).unwrap();
+            assert!(log.starts_with(&last));
+            last = log;
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(Db::recover(&last).1, last.len());
+        assert_eq!(writers.iter().map(soon).sum::<usize>(), read(&store).unwrap().len());
+        assert_eq!(read(&store), read(&reopen(&disk)));
     }
 
     /// One session holds a row, one waits for it, one flushes, and one waits for that flush. One has shut the gate for
