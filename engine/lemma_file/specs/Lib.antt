@@ -12,7 +12,8 @@
 --   `Commits.confirmed_commits` says that of commits
 -- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, and no flush of this file has
 --   failed, a start finds the first ones of the commits that were being written, whole, and nothing else
--- - `Starting.too_few` and `not_ours`: what a start refuses, and that it changes nothing then
+-- - `Starting.too_few`, `not_ours` and `refuses_only`: what a start refuses, that it leaves the log alone then, and that
+--   it refuses nothing else
 -- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
 --   it says `Done`, no crash takes anything of what it has read, if the disk has what stands before the last 64 MiB
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole

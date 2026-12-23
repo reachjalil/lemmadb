@@ -3,7 +3,7 @@
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     Copy, Create, Do, File, Folder, New, Remove, Shown, SyncAll, SyncFolder, Write, worked
-from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in
+from Rattle.lemma_file.specs.Form use HEAD, MOST, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use Enough, Has, Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, again_confirms, written_again_harmless
@@ -12,13 +12,15 @@ from Rattle.lemma_file.specs.Lemmas.Finishing use NoRefusal, first_worked, leave
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, HarmlessPlan, Holds, plan_keeps
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
 from Rattle.lemma_file.specs.Steps use
-    Done, End, Ends, Outcome, Plan, Refused, Runs, Said, opens, saves, starts, starts_with, written_again
+    Done, End, Ends, Outcome, Plan, Refused, Runs, Said, cuts, opens, replaces, saves, starts, starts_with,
+    written_again
 from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
-from native.Bool use ltb
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from native.Bool use eqb, ltb
 from native.List use
     drop, get_or, get_or-append_right, get_or-take, length, length-append, length-take, take, take-append,
     take_of_length-le
-from std.Bool use cond, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use some
@@ -174,18 +176,54 @@ not_ours {good} {seen} {before} {after} {outcome} never runs =
         → (outcome ≡ Said Refused) × (after ≡ before)
     ends Ends = (refl, refl)
 
--- And nothing else is refused: if the engine keeps what no crash can have taken, the start doesn't refuse.
+-- Everything that a start does with any other file has no refusal in it.
+saves_goes_on : (rest : List ℕ) (next : Plan) → NoRefusal next → NoRefusal (saves rest next)
+saves_goes_on [] next never = never
+saves_goes_on (_ ∷ _) next never = ((((never, tt), (tt, tt)), (tt, tt)), tt)
+
+again_goes_on : (whole : ℕ) (log rest : List ℕ) → NoRefusal (written_again MOST whole log rest)
+again_goes_on whole log [] = (((tt, tt), tt), tt)
+again_goes_on whole log (_ ∷ _) = ((((((tt, tt), tt), tt), tt)), tt)
+
+enough_goes_on : (size whole : ℕ) (log rest : List ℕ) → ltb (length log) whole ≡ false
+    → NoRefusal (opens true (cuts size whole log rest))
+enough_goes_on size whole log rest enough =
+    let next = cond (eqb size 0) (replaces log) (written_again MOST whole log rest) in
+    ((subst (λ t. NoRefusal (cond t (End Refused) (saves rest next))) (sym enough) (saves_goes_on rest next (go (eqb size 0))),
+      tt), tt)
+  where
+    go : (is_old : Bool) → NoRefusal (cond is_old (replaces log) (written_again MOST whole log rest))
+    go true = ((((((((tt, tt), (tt, tt)), (tt, tt)), (tt, tt)), (tt, tt)), (tt, tt))), tt)
+    go false = again_goes_on whole log rest
+
+-- So it refuses only files that this version can't read, and those with fewer good bytes than their heads say.
+pub refuses_only : {good : ℕ} {seen : List ℕ} {before after : Folder}
+    → Runs (starts (some seen) good) before (Said Refused) after
+    → (Readable (kind seen) → ⊥)
+      ⊎ ((whole : ℕ) × (kind seen ≡ Headed whole) × (length (take good (log_in seen)) < whole))
+refuses_only {good} {seen} {before} {after} runs = go (kind seen) refl
+  where
+    never : (k : Kind) → kind seen ≡ k → NoRefusal (starts_with k seen good) → ⊥
+    never k is none_ = not_refused (subst (λ k. Runs (starts_with k seen good) before (Said Refused) after) is runs) none_ refl
+    go : (k : Kind) → kind seen ≡ k → (Readable (kind seen) → ⊥)
+        ⊎ ((whole : ℕ) × (kind seen ≡ Headed whole) × (length (take good (log_in seen)) < whole))
+    go Old is = absurd (never Old is (enough_goes_on 0 0 (take good (old_log_in seen)) (drop good (old_log_in seen)) grind_qf))
+    go (Headed whole) is = by_bool (ltb (length (take good (log_in seen))) whole)
+        (λ less. inr (whole, is, (grind only less)))
+        (λ enough. absurd (never (Headed whole) is
+          (enough_goes_on HEAD whole (take good (log_in seen)) (drop good (log_in seen)) enough)))
+    go Newer is = inl (λ can. subst Readable is can)
+    go NoBytes is = inl (λ can. subst Readable is can)
+    go Damaged is = inl (λ can. subst Readable is can)
+    go Zeros is = inl (λ can. subst Readable is can)
+    go Other is = inl (λ can. subst Readable is can)
+
+-- So if no crash takes a log from this file, and the engine keeps all of that log, the start doesn't refuse.
 pub never_refused : {whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
     → whole < 2 ^ 64 → whole ≤ length sure → Safe (whole, sure) file → Shown file seen → length sure ≤ good
     → Runs (starts (some seen) good) before outcome after → outcome ≢ Said Refused
 never_refused {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small first safe shown enough runs =
     let (is, goes) = start_reads whole good sure seen file small safe shown enough in
     not_refused (subst (λ p. Runs p before outcome after) (start_plan whole good sure seen is goes first) runs)
-      ((saved (drop good (log_in seen)), tt), tt)
-  where
-    again : (rest : List ℕ) → NoRefusal (written_again MOST whole (take good (log_in seen)) rest)
-    again [] = (((tt, tt), tt), tt)
-    again (_ ∷ _) = ((((((tt, tt), tt), tt), tt)), tt)
-    saved : (rest : List ℕ) → NoRefusal (saves rest (written_again MOST whole (take good (log_in seen)) rest))
-    saved [] = again []
-    saved (byte ∷ more) = ((((again (byte ∷ more), tt), (tt, tt)), (tt, tt)), tt)
+      ((saves_goes_on (drop good (log_in seen)) _ (again_goes_on whole (take good (log_in seen)) (drop good (log_in seen))), tt),
+        tt)
