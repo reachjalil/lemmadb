@@ -92,7 +92,7 @@ pub too_early_loses : (then now : Program) × (at folder : Folder) × Later Neve
     × Later Never (Open then at) (Open now folder)
     × (committed then.db ≡ [ (1, []) ]) × (committed now.db ≡ [])
 too_early_loses =
-    (with_table 1, new_program, first_start, reopened, and_step begun (Calls (CreateTable 1 omega)),
+    (with_table 1, new_program, first_start, reopened, and_step begun (Calls (CreateTable 1 omega) refl),
       and_step (and_step no_step Ends) starts_again, table_there 1 omega, refl)
 
 -- It ends the same way, and the next one makes another table and flushes that. By its position the first one is on the
@@ -101,8 +101,8 @@ pub other_run_loses : (then now : Program) × (at folder : Folder) × Later Neve
     × Later Never (Open then at) (Open now folder) × (then.base + length then.db.log ≤ durable_to now)
     × (committed then.db ≡ [ (1, []) ]) × (committed now.db ≡ [ (2, []) ])
 other_run_loses =
-    (with_table 1, confirmed 2, first_start, flushed 2 reopened, and_step begun (Calls (CreateTable 1 omega)),
-      and_step (and_step (and_step (and_step no_step Ends) starts_again) (Calls (CreateTable 2 omega)))
+    (with_table 1, confirmed 2, first_start, flushed 2 reopened, and_step begun (Calls (CreateTable 1 omega) refl),
+      and_step (and_step (and_step (and_step no_step Ends) starts_again) (Calls (CreateTable 2 omega) refl))
         (flushes 2 reopened omega),
       omega, table_there 1 omega, table_there 2 omega)
 
@@ -119,7 +119,7 @@ pub careless_loses : (now later : Program) × (at folder : Folder) × Later Care
 careless_loses =
     let at = flushed 1 first_start in
     (confirmed 1, record new_program { base = end_of (confirmed 1) }, at, goes_well (replaces []) at,
-      and_step (and_step begun (Calls (CreateTable 1 omega))) (flushes 1 first_start omega),
+      and_step (and_step begun (Calls (CreateTable 1 omega) refl)) (flushes 1 first_start omega),
       and_step no_step (Shortens {program = confirmed 1} {shorter = new_program.db} (recovers []) tt omega
         (all_work (replaces []) at)),
       refl, table_there 1 omega, refl)

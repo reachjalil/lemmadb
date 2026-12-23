@@ -11,7 +11,7 @@ from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use recover
 from Rattle.lemma_core.specs.Lemmas.DiskKeeps use Has
 from Rattle.lemma_core.specs.Ops use ops_of
-from Rattle.lemma_core.specs.Sound use Call, Reach, committed
+from Rattle.lemma_core.specs.Sound use Call, Reach, committed, renews
 from Rattle.lemma_core.types use AddIndex, Db
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost, OnDisk, Shown, forgotten, on_disk
 from Rattle.lemma_file.specs.Form use MOST, kind, log_in, old_log_in
@@ -20,7 +20,7 @@ from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, R
 from Rattle.lemma_file.types use Headed, Old
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from native.List use length
-from std.Bool use Bool
+from std.Bool use Bool, false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -81,8 +81,9 @@ OnlyAnIndex payload = (table : ℕ) × (unique : Bool) × (columns : List ℕ)
 -- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). That is tested, and nothing here says that it is
 -- enough. A program that doesn't look can lose everything here (`Lemmas.StoreNeeded.careless_loses`).
 pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 where
-  -- A call of the engine touches no file.
-  Calls : {program : Program} {db : Db} {folder : Folder} → Call program.db db
+  -- A call of the engine touches no file. There is one that this program never makes, `cut_log`. After it the log would
+  -- no longer begin with what is in the file.
+  Calls : {program : Program} {db : Db} {folder : Folder} (call : Call program.db db) → renews call ≡ false
       → Step Same (Open program folder) (Open (record program { db = db }) folder)
 
   -- The next commits of the log go to the file: one at least, and no more than one write can have. If that doesn't

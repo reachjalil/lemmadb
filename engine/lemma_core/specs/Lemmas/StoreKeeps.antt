@@ -18,7 +18,7 @@ from Rattle.lemma_core.specs.Lemmas.Store use
 from Rattle.lemma_core.specs.Lemmas.StoreStarts use
     Ready_in, append_ready, begin_ready, begins_itself, begins_on, begins_shorter, enough_there, forget_ready, longer,
     power_ready, reads_it, replace_ready, rest_ready, start_ready, taken
-from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, table_rows
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, renews, table_rows
 from Rattle.lemma_core.specs.Table use can_apply_all, changed, fill, with_index
 from Rattle.lemma_core.types use AddIndex, Db, Table
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown, on_disk, settled
@@ -66,11 +66,11 @@ commit_first log bytes first is both zero_ =
           sym both ∙ ap (λ l. (recover (l ++ first ∷ bytes)).0.log) (sym is) ∙ ap (λ (r : Db × ℕ). r.0.log) stops ∙ is in
     absurd (omega only (ap (λ l. length l) same, length-append log (first ∷ bytes)))
 
--- A call of the engine adds a commit to the log, or leaves it as it is.
-call_adds : (db after : Db) → Reach db → Call db after → Begins db.log after.log
-call_adds db after reach call = go (does db after reach call).1
+-- A call of the engine adds a commit to the log, or leaves it as it is, unless it cuts the log.
+call_adds : (db after : Db) → Reach db → (call : Call db after) → renews call ≡ false → Begins db.log after.log
+call_adds db after reach call goes_on = go (subst (Grew db after) goes_on (does db after reach call).1)
   where
-    go : Grew db after → Begins db.log after.log
+    go : Grew db after false → Begins db.log after.log
     go (still same) = ([], same ∙ sym (append-nil db.log))
     go (by_one payload _ same) = (frame (suc db.frames) payload, same)
 
@@ -328,9 +328,9 @@ without_fine {may} {before} {after} {outcome} {file} {seen} {whole} {good} {lsn}
         omega (ap (λ l. length l) a, ap (λ l. length l) b, ap (λ l. length l) c, length-append now (frame lsn payload), few)
 
 step_fine : {Same : (old new : Db) → Type 0} (now next : Moment) → Step Same now next → Fine now → Fine next
-step_fine (Open program folder) _ (Calls {db} call) fine = record {
+step_fine (Open program folder) _ (Calls {db} call goes_on) fine = record {
   reach = called fine.reach call;
-  in_log = begins_on fine.in_log (call_adds program.db db fine.reach call);
+  in_log = begins_on fine.in_log (call_adds program.db db fine.reach call goes_on);
   commits = fine.commits;
   files = fine.files;
   rests = fine.rests;
@@ -477,7 +477,7 @@ mod _ {Same : (old new : Db) → Type 0} where
       (carried (one_of one.it may all one.among) its.reach its.has, its.reach)
 
   step_keeps : {was : Db} (now next : Moment) → Step Same now next → Fine now → On_disk was now → On_disk was next
-  step_keeps (Open program folder) _ (Calls _) _ rests = rests
+  step_keeps (Open program folder) _ (Calls _ _) _ rests = rests
   step_keeps (Open program before) _ (Flushes {after} {outcome} {first = first} {bytes} {next} is _ _ _ _) _ rests =
       rests_after outcome after (record program { sure = next }) [ (program.whole, program.sure) ]
         (rests_on rests (first ∷ bytes, is)) (rests, tt)
@@ -532,9 +532,9 @@ mod _ {Same : (old new : Db) → Type 0} where
 
   step_since : {was : Db} {then : Program} (now next : Moment) → Step Same now next → Reach was → Fine now
       → Since_at was then now → Is_open next → Since_at was then next
-  step_since (Open now _) _ (Calls {db} call) reach fine (inl (same, begins)) _ =
-      inl (same, begins_on begins (call_adds now.db db fine.reach call))
-  step_since (Open now _) _ (Calls _) _ _ (inr rests) _ = inr rests
+  step_since (Open now _) _ (Calls {db} call goes_on) reach fine (inl (same, begins)) _ =
+      inl (same, begins_on begins (call_adds now.db db fine.reach call goes_on))
+  step_since (Open now _) _ (Calls _ _) _ _ (inr rests) _ = inr rests
   step_since {then = then} (Open now _) _ (Flushes {after} {outcome} {next = next} _ _ _ _ _) _ _ (inl begins) open_ =
       since_after {then = then} outcome after (record now { sure = next }) [ (now.whole, now.sure) ] (inl begins) open_
   step_since {then = then} (Open now _) _ (Flushes {after} {outcome} {first = first} {bytes} {next} is _ _ _ _) _ _
