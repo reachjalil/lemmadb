@@ -2218,3 +2218,29 @@ fn a_setting_belongs_to_its_session() {
     assert_eq!(error(&mut me, "SHOW nosuch"), "42704 unrecognized configuration parameter \"nosuch\"");
     assert_eq!(error(&mut me, "SET server_version = '1'"), "55P02 parameter \"server_version\" cannot be changed");
 }
+
+#[test]
+fn short_dates_do_not_change_a_stored_rule_in_another_session() {
+    let db = fresh();
+    let mut first = db.connect();
+    let mut second = db.connect();
+    run(&mut first, "SET DateStyle TO 'ISO, DMY'");
+    assert!(error(&mut first, "CREATE TABLE t (d date DEFAULT '01/02/03')").starts_with("0A000"));
+    assert!(error(&mut first, "CREATE TABLE t (d date CHECK (d > '01/02/03'))").starts_with("0A000"));
+    run(&mut first, "CREATE TABLE t (d date DEFAULT '2003-02-01')");
+    run(&mut second, "INSERT INTO t DEFAULT VALUES");
+    assert_eq!(rows(&mut first, "SELECT d FROM t"), "2003-02-01");
+    assert_eq!(rows(&mut first, "SELECT '01/02/03'::date"), "2003-02-01");
+    assert_eq!(rows(&mut second, "SELECT '01/02/03'::date"), "2003-01-02");
+}
+
+#[test]
+fn a_small_cache_keeps_every_subquery_answer_needed_for_writes() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "SET work_mem TO '64kB'");
+    run(&mut me, "CREATE TABLE t (id int, v text)");
+    run(&mut me, "INSERT INTO t VALUES (1, 'a'), (2, 'b')");
+    run(&mut me, "UPDATE t SET v = (SELECT repeat(t.v, 70000))");
+    assert_eq!(rows(&mut me, "SELECT id, length(v), left(v, 1) FROM t ORDER BY id"), "1|70000|a\n2|70000|b");
+}

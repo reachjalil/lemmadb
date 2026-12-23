@@ -154,7 +154,9 @@ impl Work<'_> {
         queries.outer.replace(outer);
         if let Some(key) = key {
             let bytes = key.len() + bytes_of(&answer);
-            if queries.stage.get() == Stage::Prepares || queries.kept.get() + bytes <= MOST_REMEMBERED {
+            if queries.stage.get() == Stage::Prepares
+                || queries.kept.get() + bytes <= self.context.work_mem.min(MOST_REMEMBERED)
+            {
                 answer = self.keep(bytes).map_or_else(failed, |()| answer);
                 sub.answers.borrow_mut().insert(key, answer.clone());
             }

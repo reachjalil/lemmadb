@@ -30,7 +30,7 @@ DETAIL:  The engine compares what transactions write and not what they read, so 
 HINT:  Use REPEATABLE READ.
 ROLLBACK;
 WARNING:  25P01: there is no transaction in progress
--- Dates are read in one form only, so the hint is another one.
+-- Date errors can give different hints.
 SELECT '2024-13-01'::date;
 ERROR:  22008: date/time field value out of range: "2024-13-01"
 LINE 1: SELECT '2024-13-01'::date;
@@ -38,11 +38,6 @@ LINE 1: SELECT '2024-13-01'::date;
 SELECT 'someday'::date;
 ERROR:  22007: invalid input syntax for type date: "someday"
 LINE 1: SELECT 'someday'::date;
-               ^
-HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
-SELECT 'January 8, 1999'::date;
-ERROR:  22007: invalid input syntax for type date: "January 8, 1999"
-LINE 1: SELECT 'January 8, 1999'::date;
                ^
 HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql

@@ -4,7 +4,7 @@
 # type | text | the error
 #
 # For varchar(3) and char(3) it is what an INSERT stores. A tab, a line end and the like are written as their pictures: ␉ ␊ ␋ ␌ ␍.
-# LemmaDB refuses the lines with a !, with the error 22007, since it reads only the ISO form of a date.
+# LemmaDB refuses the lines with a !, with the error 22007, for date and time forms it cannot read.
 
 bool | t | t | \x01
 bool | true | t | \x01
@@ -475,12 +475,12 @@ date | 2024-001-05 | 22007 invalid input syntax for type date: "2024-001-05"
 date | 24:00:00 | 22007 invalid input syntax for type date: "24:00:00"
 !date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
 !date | 999-01-08 | 0999-01-08 | \xfffa6be0
-!date | 01/02/2024 | 2024-01-02 | \x0000223f
-!date | 2024/01/05 | 2024-01-05 | \x00002242
+date | 01/02/2024 | 2024-01-02 | \x0000223f
+date | 2024/01/05 | 2024-01-05 | \x00002242
 !date | 2024.01.05 | 2024-01-05 | \x00002242
 !date | 20240105 | 2024-01-05 | \x00002242
 !date | 2024-005 | 2024-01-05 | \x00002242
-!date | Jan 5 2024 | 2024-01-05 | \x00002242
+date | Jan 5 2024 | 2024-01-05 | \x00002242
 !date | 5 January 2024 | 2024-01-05 | \x00002242
 !date | 2024-Jan-05 | 2024-01-05 | \x00002242
 !date | J2451545 | 2000-01-01 | \x00000000
@@ -553,11 +553,11 @@ timestamp | 2024-02-29T12:30:45ZZ | 22007 invalid input syntax for type timestam
 timestamp | 2024-02-29 12:30:45++05 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45++05"
 !timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
 !timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | \x0002b578e24818a0
-!timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
+timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
 timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12"
 !timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
-!timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
-!timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
 !timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29"
 !timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
@@ -612,8 +612,8 @@ timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for t
 timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x"
 timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux"
 !timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
-!timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
-!timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
+timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
+timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
 !timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
 !timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
 !timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000

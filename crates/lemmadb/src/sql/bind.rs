@@ -9,7 +9,7 @@ use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
-use super::types::{Math, NUMERIC, Type, check_text, day_of, from_float};
+use super::types::{DateOrder, Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::{Column, Error, Value};
 use Type::{
     Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid,
@@ -42,6 +42,10 @@ impl Login {
 /// What an expression can ask for besides the row.
 pub struct Context {
     pub login: Arc<Login>,
+    pub work_mem: usize,
+    /// Literals take their order at PREPARE, casts of text when the statement runs.
+    pub literals: DateOrder,
+    pub date_order: DateOrder,
     /// When the transaction began, in microseconds since 2000
     pub now: i64,
     /// The types of the parameters. `Unknown` until a place settles one
@@ -59,8 +63,26 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(login: Arc<Login>, now: i64, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
-        Context { login, now, params, values, untyped: Vec::new(), copied: 0, converts: false, around: Vec::new() }
+    pub fn new(
+        login: Arc<Login>,
+        settings: &super::Settings,
+        now: i64,
+        params: Vec<Type>,
+        values: Option<Vec<Value>>,
+    ) -> Context {
+        Context {
+            login,
+            work_mem: settings.work_mem(),
+            literals: settings.date_order(),
+            date_order: settings.date_order(),
+            now,
+            params,
+            values,
+            untyped: Vec::new(),
+            copied: 0,
+            converts: false,
+            around: Vec::new(),
+        }
     }
 
     /// Every parameter needs a type, and PostgreSQL doesn't let a later place settle one for an earlier place.
@@ -579,7 +601,14 @@ impl<'a, 'w> Binder<'a, 'w> {
         let kind = kind.plain();
         let exp = match it.exp {
             Exp::Const(Const(Value::Text(text))) => {
-                Exp::value(kind.parse(check_text(&text)?).map_err(|error| error.at(it.at))?)
+                let text = check_text(&text)?;
+                // A stored expression is bound anew in another session, which may read the same date differently.
+                if matches!(self.place, DEFAULTS | CHECKS) && is_time(kind) && text.contains('/') {
+                    return Err(Error::unsupported("a slash date in a stored expression")
+                        .hint("Use YYYY-MM-DD.")
+                        .at(it.at));
+                }
+                Exp::value(kind.parse_ordered(text, self.work.context.literals).map_err(|error| error.at(it.at))?)
             }
             Exp::Param(number) => {
                 let known = self.work.context.params[number];

@@ -646,7 +646,7 @@ impl<'a> Session<'a> {
     fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
         let (name, source) = (body.string()?, body.string()?);
         let statement = self.statement(source)?;
-        let params = body.params(source, statement.params())?;
+        let params = body.params(source, statement.params(), self.sql.settings())?;
         let formats = body.formats()?;
         body.end()?;
         let columns = statement.columns().map_or(0, <[Column]>::len);
@@ -848,7 +848,7 @@ impl<'a> Body<'a> {
     }
 
     /// The parameters of the statement with this name, which has these types for them.
-    fn params(&mut self, statement: &str, types: &[Type]) -> Result<Vec<Value>, Error> {
+    fn params(&mut self, statement: &str, types: &[Type], settings: &Settings) -> Result<Vec<Value>, Error> {
         let formats = self.formats()?;
         let count = self.int16()?;
         if formats.len() > 1 && formats.len() != count {
@@ -877,7 +877,7 @@ impl<'a> Body<'a> {
                     _ => error,
                 })?
             } else {
-                kind.parse(check_text(bytes)?)?
+                kind.parse_ordered(check_text(bytes)?, settings.date_order())?
             });
         }
         Ok(params)

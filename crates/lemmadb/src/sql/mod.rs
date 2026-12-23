@@ -124,6 +124,7 @@ const KEPT: usize = 1000;
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
+    literals: types::DateOrder,
     statement: Statement,
     pub params: Vec<Type>,
     /// `None` if it gives no rows
@@ -146,6 +147,7 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.
 struct Call<'a> {
+    literals: types::DateOrder,
     params: &'a [Type],
     values: &'a [Value],
     /// What a prepared statement said about its answer
@@ -208,7 +210,14 @@ impl Connection {
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
-            let call = Call { params: &[], values: &[], columns: None, is_alone, is_last };
+            let call = Call {
+                literals: self.settings.date_order(),
+                params: &[],
+                values: &[],
+                columns: None,
+                is_alone,
+                is_last,
+            };
             let mut answer = self.step(statement, call).inspect_err(|_| self.fail())?;
             answer.notices.splice(..0, mem::take(&mut self.notices));
             each(answer);
@@ -253,7 +262,7 @@ impl Connection {
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
         let params = params.iter().map(|kind| kind.map_or(Type::Unknown, Type::plain)).collect();
-        let mut context = Context::new(self.login.clone(), self.now, params, None);
+        let mut context = Context::new(self.login.clone(), &self.settings, self.now, params, None);
         let columns = if statement.is_query() {
             let store = self.store.clone();
             let mut turn = store.enter()?;
@@ -274,7 +283,7 @@ impl Connection {
             settings::columns(&statement).transpose()?
         };
         context.check_params()?;
-        Ok(Prepared { statement, params: context.params, columns })
+        Ok(Prepared { literals: context.literals, statement, params: context.params, columns })
     }
 
     /// Keeps a prepared statement by its name.
@@ -302,7 +311,7 @@ impl Connection {
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
-            let call = Call { params: types, values: params, columns, is_alone, is_last };
+            let call = Call { literals: prepared.literals, params: types, values: params, columns, is_alone, is_last };
             self.step(&prepared.statement, call)
         });
         result.inspect_err(|_| self.fail())
@@ -479,7 +488,8 @@ impl Connection {
         }
         let values = self.arguments(name, args, &prepared.params)?;
         let (params, columns) = (&prepared.params[..], Some(&prepared.columns));
-        let answer = self.step(&prepared.statement, Call { params, values: &values, columns, ..call });
+        let answer = self
+            .step(&prepared.statement, Call { literals: prepared.literals, params, values: &values, columns, ..call });
         // Its places are in the text that was prepared, and not in this one.
         answer.map_err(|error| Error { at: None, ..error })
     }
@@ -498,7 +508,7 @@ impl Connection {
         let store = self.store.clone();
         let mut turn = store.enter()?;
         let transaction = self.take(&mut turn)?;
-        let context = Context::new(self.login.clone(), self.now, Vec::new(), Some(Vec::new()));
+        let context = Context::new(self.login.clone(), &self.settings, self.now, Vec::new(), Some(Vec::new()));
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let values = work.limits.check().and_then(|()| work.arguments(args, kinds));
         let Work { mut turn, transaction, .. } = work;
@@ -615,7 +625,8 @@ impl Connection {
         let mut turn = store.enter()?;
         let transaction = self.take(&mut turn)?;
         let values = Some(call.values.iter().map(copy_value).collect());
-        let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
+        let mut context = Context::new(self.login.clone(), &self.settings, self.now, call.params.to_vec(), values);
+        context.literals = call.literals;
         let is_alone = call.is_alone && call.is_last;
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), is_alone);
         // It may have waited for its turn, and for longer than it has.

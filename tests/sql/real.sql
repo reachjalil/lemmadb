@@ -82,3 +82,9 @@ SELECT pg_typeof(sum(x)), pg_typeof(avg(x)), pg_typeof(max(x)), pg_typeof(stddev
 SELECT sum(x), sum(x::float8), avg(x) FROM (VALUES (16777216::real), (1), (1)) AS few (x);
 SELECT sum(x) FROM (VALUES (3e38::real), (3e38)) AS few (x);
 SELECT avg(x), stddev(x) FROM (VALUES (3e38::real), (3e38)) AS few (x);
+
+-- Hexadecimal integers in floating-point input round directly to the target type.
+SELECT '0x10'::float4, '0x10'::float8, ' -0XFF '::real, '+0xdeadbeef'::float8;
+SELECT '0x1000001'::float4, '0x20000000000001'::float8, '0X0'::float8;
+SELECT '0x'::float8;
+SELECT '0x1_0'::real;

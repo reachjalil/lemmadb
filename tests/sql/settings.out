@@ -240,3 +240,93 @@ SHOW application_name;
 (1 row)
 
 RESET application_name;
+-- Memory sizes default to kB and are shown in the largest whole unit.
+SHOW work_mem;
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+SET work_mem TO '8MB';
+SHOW work_mem;
+ work_mem 
+----------
+ 8MB
+(1 row)
+
+BEGIN;
+SET work_mem = 64;
+SHOW work_mem;
+ work_mem 
+----------
+ 64kB
+(1 row)
+
+ROLLBACK;
+SHOW work_mem;
+ work_mem 
+----------
+ 8MB
+(1 row)
+
+SET work_mem TO '1.5 MB';
+SHOW work_mem;
+ work_mem 
+----------
+ 1536kB
+(1 row)
+
+SET work_mem TO '65536B';
+SHOW work_mem;
+ work_mem 
+----------
+ 64kB
+(1 row)
+
+SET work_mem TO '63kB';
+ERROR:  22023: 63 kB is outside the valid range for parameter "work_mem" (64 kB .. 2147483647 kB)
+SET work_mem TO '2TB';
+ERROR:  22023: invalid value for parameter "work_mem": "2TB"
+HINT:  Value exceeds integer range.
+SET work_mem TO '8mb';
+ERROR:  22023: invalid value for parameter "work_mem": "8mb"
+HINT:  Valid units for this parameter are "B", "kB", "MB", "GB", and "TB".
+RESET work_mem;
+SHOW work_mem;
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+-- Drivers receive changes to IntervalStyle along with other session settings.
+SET IntervalStyle TO iso_8601;
+SHOW IntervalStyle;
+ IntervalStyle 
+---------------
+ iso_8601
+(1 row)
+
+SET IntervalStyle TO postgres_verbose;
+SHOW IntervalStyle;
+  IntervalStyle   
+------------------
+ postgres_verbose
+(1 row)
+
+SET IntervalStyle TO sql_standard;
+SHOW IntervalStyle;
+ IntervalStyle 
+---------------
+ sql_standard
+(1 row)
+
+SET IntervalStyle TO 'other';
+ERROR:  22023: invalid value for parameter "IntervalStyle": "other"
+HINT:  Available values: postgres, postgres_verbose, sql_standard, iso_8601.
+RESET IntervalStyle;
+SHOW IntervalStyle;
+ IntervalStyle 
+---------------
+ postgres
+(1 row)
+

@@ -5,26 +5,26 @@
 
 use super::ast::{Isolation, Statement};
 use super::bind::{Login, OWN_NAME, SERVER_VERSION};
-use super::types::Type;
+use super::types::{DateOrder, Type};
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
 /// is an encoding, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 26] = [
+const SETTINGS: [(&str, &str, &str); 27] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("client_encoding", "UTF8", "encoding"),
     ("client_min_messages", "notice", "debug5|debug4|debug3|debug=debug2|debug2|debug1|log|info|warning|error"),
-    ("DateStyle", "ISO, MDY", "iso=ISO, MDY|ISO, DMY|ISO, YMD"),
+    ("DateStyle", "ISO, MDY", "MDY=ISO, MDY|ISO, DMY|DMY=ISO, DMY|ISO, YMD|YMD=ISO, YMD"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
     ("default_transaction_read_only", "off", "false=off"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
     ("in_hot_standby", "off", "!"),
     ("integer_datetimes", "on", "!"),
-    ("IntervalStyle", "postgres", ""),
+    ("IntervalStyle", "postgres", "postgres_verbose|sql_standard|iso_8601"),
     ("is_superuser", "off", "!"),
     ("lock_timeout", "0", "ms"),
     ("max_identifier_length", "63", "!"),
@@ -41,6 +41,7 @@ const SETTINGS: [(&str, &str, &str); 26] = [
     ("statement_timeout", "0", "ms"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
     ("TimeZone", "UTC", "GMT|Etc/UTC"),
+    ("work_mem", "4MB", "kB"),
     *ISOLATION,
     ("transaction_read_only", "off", "false=off"),
 ];
@@ -108,6 +109,11 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "*" {
         return Ok(value.bytes().map(plain).collect());
     }
+    if *others == "kB" {
+        let kb = memory(value)?;
+        let (unit, size) = MEMORY.iter().find(|(_, size)| kb % size == 0).expect("whole kB");
+        return Ok(format!("{}{unit}", kb / size));
+    }
     if *others == "ms" {
         return time(name, value);
     }
@@ -122,7 +128,9 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         return Err(Error::unsupported("the isolation level SERIALIZABLE"));
     }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
-    Err(error.hint(if is_level {
+    Err(error.hint(if *name == "IntervalStyle" {
+        "Available values: postgres, postgres_verbose, sql_standard, iso_8601.".to_string()
+    } else if is_level {
         "Available values: serializable, repeatable read, read committed, read uncommitted.".to_string()
     } else {
         let mut all: Vec<String> = [*first].into_iter().chain(others.split('|')).map(shown).collect();
@@ -151,6 +159,45 @@ fn encoding(value: &str) -> Result<String, Error> {
         "sqlascii" => Ok("SQL_ASCII".to_string()),
         _ => Err(Error::unsupported(format!("client_encoding \"{value}\"")).hint("Use UTF8.")),
     }
+}
+
+/// Memory units in kB, largest first for SHOW.
+const MEMORY: [(&str, i64); 4] = [("TB", 1 << 30), ("GB", 1 << 20), ("MB", 1024), ("kB", 1)];
+
+fn memory(value: &str) -> Result<i64, Error> {
+    let wrong = || Error::new("22023", format!("invalid value for parameter \"work_mem\": \"{value}\""));
+    let text = value.trim();
+    let unit =
+        text.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E')).trim_start();
+    let number = text[..text.len() - unit.len()].trim_end();
+    let digits = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let amount = if digits.starts_with('0') && digits.len() > 1 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let n = i64::from_str_radix(digits, 8).map_err(|_| wrong())? as f64;
+        if number.starts_with('-') { -n } else { n }
+    } else {
+        number.parse::<f64>().map_err(|_| wrong())?
+    };
+    // PostgreSQL rounds a fraction to the next smaller unit before rounding to kB.
+    let kb = match unit {
+        "" => amount,
+        "B" => amount / 1024.0,
+        _ => {
+            let (_, size) = MEMORY.iter().find(|(name, _)| *name == unit).ok_or_else(|| {
+                wrong().hint("Valid units for this parameter are \"B\", \"kB\", \"MB\", \"GB\", and \"TB\".")
+            })?;
+            (amount * 1024.0).round_ties_even() * *size as f64 / 1024.0
+        }
+    }
+    .round_ties_even();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&kb) {
+        return Err(wrong().hint("Value exceeds integer range."));
+    }
+    if kb < 64.0 {
+        let message =
+            format!("{} kB is outside the valid range for parameter \"work_mem\" (64 kB .. 2147483647 kB)", kb as i32);
+        return Err(Error::new("22023", message));
+    }
+    Ok(kb as i64)
 }
 
 /// The units of a time, and how many microseconds each has
@@ -230,6 +277,10 @@ impl Settings {
     /// Changes a setting, or takes it back to what it was at the start.
     pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
         let entry = entry(name)?;
+        // ISO alone changes only the output format, which is already ISO here.
+        if entry.0 == "DateStyle" && value.is_some_and(|v| v.trim().eq_ignore_ascii_case("iso")) {
+            return Ok(());
+        }
         match changed(entry, value)?.or_else(|| self.start.get(entry.0).cloned()) {
             Some(value) => self.now.insert(entry.0, value),
             None => self.now.remove(entry.0),
@@ -247,6 +298,20 @@ impl Settings {
     /// Makes the settings of now those of the start.
     pub fn keep(&mut self) {
         self.start = self.now.clone();
+    }
+
+    pub fn date_order(&self) -> DateOrder {
+        match self.now.get("DateStyle").map(String::as_str) {
+            Some("ISO, DMY") => DateOrder::Dmy,
+            Some("ISO, YMD") => DateOrder::Ymd,
+            _ => DateOrder::Mdy,
+        }
+    }
+
+    /// Space for optional subquery answers, in bytes.
+    pub fn work_mem(&self) -> usize {
+        let kb = self.now.get("work_mem").map_or(4096, |s| memory(s).expect("a checked memory size"));
+        (kb as usize).saturating_mul(1024)
     }
 
     /// A time limit, or `None` for 0

@@ -1492,3 +1492,13 @@ fn a_changed_table_never_gives_the_wrong_columns() {
     let names = client.query("SELECT name FROM changing WHERE name <> 'two'");
     assert_eq!(names.contains(&"D 2".to_string()), !is_refused, "{names:?}");
 }
+
+#[test]
+fn a_date_literal_uses_parse_order_and_a_parameter_uses_bind_order() {
+    let mut client = Client::connect(server());
+    client.query("SET DateStyle TO 'ISO, MDY'");
+    client.ask(&[parse("days", "SELECT '01/02/03'::date, $1::date", &[]), sync()]);
+    client.query("SET DateStyle TO 'ISO, DMY'");
+    let run = [bind("", "days", &[], &[Some(b"01/02/03")], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&run), ["2", "D 2003-01-02|2003-02-01", "C SELECT 1", "Z I"]);
+}

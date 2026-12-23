@@ -7,7 +7,7 @@ use super::ast::Binary;
 use super::run::Work;
 use super::subquery::Sub;
 use super::types::{
-    Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, numeric, part, to_float,
+    DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, numeric, part, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -229,7 +229,10 @@ impl Exp {
     pub fn known(self) -> Exp {
         let Exp::Call(op, args) = &self else { return self };
         let [Exp::Const(Const(value))] = &args[..] else { return self };
-        let result = op.apply(slice::from_ref(value), &Limits::default());
+        if matches!(op, Op::Cast(from, Type::Date | Type::Timestamp | Type::Timestamptz, _) if from.is_text()) {
+            return self;
+        }
+        let result = op.apply(slice::from_ref(value), &Limits::default(), DateOrder::default());
         result.and_then(|value| check_size(size(&value)).map(|()| Exp::value(value))).unwrap_or(self)
     }
 
@@ -319,13 +322,13 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(&values[..args.len()], &room.work.limits)?;
+        let value = self.apply(&values[..args.len()], &room.work.limits, room.work.context.date_order)?;
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
     }
 
-    fn apply(self, args: &[Value], limits: &Limits) -> Result<Value, Error> {
+    fn apply(self, args: &[Value], limits: &Limits, order: DateOrder) -> Result<Value, Error> {
         use Value::{Flag, Int, Null, Text};
         Ok(match (self, args) {
             (Op::IsNull, [it]) => Flag(is_null(it)),
@@ -334,7 +337,7 @@ impl Op {
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
-            (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked)?,
+            (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, order)?,
             (Op::Moment, [Int(days)]) => Int(moment(*days)),
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Bare(kind), [it]) => kind.bare(it),
@@ -609,7 +612,7 @@ fn is_endless(days: i64) -> bool {
 }
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
-fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
+fn cast(value: &Value, from: Type, to: Type, asked: bool, order: DateOrder) -> Result<Value, Error> {
     use Type::{Bool, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
@@ -619,7 +622,7 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
         _ if to.is_text() => text(Value::Text(from.print(value).unwrap_or_default().into())),
-        (Value::Text(_), ..) if from.is_text() => to.parse(&from.print(value).unwrap_or_default()),
+        (Value::Text(_), ..) if from.is_text() => to.parse_ordered(&from.print(value).unwrap_or_default(), order),
         (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
         (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),

@@ -389,7 +389,9 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
-| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
+| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. Use `YYYY-MM-DD` in defaults and check constraints so every session reads the same date |
+| `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
+| `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `VACUUM` and a `COMMIT` go on until they are done |
 
@@ -447,7 +449,7 @@ Each of these is refused by name:
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `work_mem`, is unknown to it (`42704`).
+A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 
 ## Differences from PostgreSQL
 
@@ -459,8 +461,8 @@ These run, and do something else than in PostgreSQL:
 | The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a `real` or a `double precision`, or a `NaN` that a driver sends with bits of its own | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
-| A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
-| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
+| Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
+| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, a numeric offset or a fixed abbreviation such as UTC, PST or PDT. Geographic zones and `today` are unsupported |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |

@@ -28,6 +28,7 @@ use std::ops::RangeInclusive;
 use std::{fmt, mem, str};
 
 pub use float::{Math, from_float, to_float};
+pub(crate) use time::DateOrder;
 pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment, part};
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
@@ -136,6 +137,10 @@ impl Type {
 
     /// Reads a value from text as PostgreSQL does, or gives its error.
     pub fn parse(self, text: &str) -> Result<Value, Error> {
+        self.parse_ordered(text, DateOrder::default())
+    }
+
+    pub(crate) fn parse_ordered(self, text: &str, order: DateOrder) -> Result<Value, Error> {
         check_text(text.as_bytes())?;
         let invalid = || self.invalid(text);
         Ok(match self {
@@ -148,7 +153,7 @@ impl Type {
             }
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
-            Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text)?),
+            Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text, order)?),
         })
     }
 
@@ -190,9 +195,22 @@ impl Type {
         if number < -most || number >= most { Err(too_large()) } else { Ok(number as i64) }
     }
 
-    /// A decimal, an infinity or NaN. PostgreSQL also takes what its C library does, such as `0x10`, and this doesn't.
+    /// A decimal, a hexadecimal integer, an infinity or NaN.
     fn parse_float(self, text: &str) -> Result<f64, Error> {
         let word = trim(text);
+        let unsigned = word.strip_prefix(['+', '-']).unwrap_or(word);
+        if let Some(digits) = unsigned.strip_prefix("0x").or_else(|| unsigned.strip_prefix("0X")) {
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(self.invalid(text));
+            }
+            let integer = u128::from_str_radix(digits, 16)
+                .map_err(|_| Error::unsupported("hexadecimal floating-point input wider than 128 bits"))?;
+            let number = if self == Type::Float4 { f64::from(integer as f32) } else { integer as f64 };
+            if number.is_infinite() {
+                return Err(Error::new("22003", format!("\"{word}\" is out of range for type {}", self.name())));
+            }
+            return Ok(if word.starts_with('-') { -number } else { number });
+        }
         let number = if self == Type::Float4 { word.parse().map(f32::into) } else { word.parse() };
         let number: f64 = number.map_err(|_| self.invalid(text))?;
         // Rust makes infinity of what is too large and 0 of what is too small, and PostgreSQL refuses both.

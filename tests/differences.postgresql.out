@@ -22,7 +22,7 @@ CREATE INDEX much_exact ON much (exact);
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 ROLLBACK;
--- Dates are read in one form only, so the hint is another one.
+-- Date errors can give different hints.
 SELECT '2024-13-01'::date;
 ERROR:  22008: date/time field value out of range: "2024-13-01"
 LINE 1: SELECT '2024-13-01'::date;
@@ -32,12 +32,6 @@ SELECT 'someday'::date;
 ERROR:  22007: invalid input syntax for type date: "someday"
 LINE 1: SELECT 'someday'::date;
                ^
-SELECT 'January 8, 1999'::date;
-    date    
-------------
- 1999-01-08
-(1 row)
-
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
 -- sends such a query whenever somebody presses Tab, and shows nothing of it.
 BEGIN;

@@ -358,3 +358,24 @@ SELECT avg(x), stddev(x) FROM (VALUES (3e38::real), (3e38)) AS few (x);
  3.0000000054977558e+38 |      0
 (1 row)
 
+-- Hexadecimal integers in floating-point input round directly to the target type.
+SELECT '0x10'::float4, '0x10'::float8, ' -0XFF '::real, '+0xdeadbeef'::float8;
+ float4 | float8 | float4 |   float8   
+--------+--------+--------+------------
+     16 |     16 |   -255 | 3735928559
+(1 row)
+
+SELECT '0x1000001'::float4, '0x20000000000001'::float8, '0X0'::float8;
+    float4     |        float8         | float8 
+---------------+-----------------------+--------
+ 1.6777216e+07 | 9.007199254740992e+15 |      0
+(1 row)
+
+SELECT '0x'::float8;
+ERROR:  22P02: invalid input syntax for type double precision: "0x"
+LINE 1: SELECT '0x'::float8;
+               ^
+SELECT '0x1_0'::real;
+ERROR:  22P02: invalid input syntax for type real: "0x1_0"
+LINE 1: SELECT '0x1_0'::real;
+               ^

@@ -6,6 +6,11 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- **Dates and times** accept slash dates in the session’s date order, English month names, AM and PM, and fixed
+  offsets such as UTC and PST. A prepared statement keeps the order it used to read its date literals.
+- **Numbers** accept hexadecimal integers up to 128 bits as input for `real` and `double precision`.
+- **Settings** include `work_mem` for caching subquery answers during reads and `IntervalStyle` for drivers.
+  Sorts and joins still run in memory. There is no `interval` type yet.
 - **Text**: `ascii` gives the Unicode code point of the first character, or zero for empty text. `chr` turns a
   code point into a character. PostgreSQL text cannot contain the zero character, so `chr(0)` raises an error.
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and

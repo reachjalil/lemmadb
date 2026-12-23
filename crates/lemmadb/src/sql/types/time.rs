@@ -1,11 +1,20 @@
 //! Dates and timestamps: the calendar, and how they are read and printed.
 //!
-//! Only the ISO form is read. PostgreSQL also takes others, and a setting says how it guesses at them.
+//! ISO dates and dates with a month name are unambiguous.
 
 use super::numeric::{self, Numeric};
 use super::{Type, trim};
 use crate::Error;
 use std::ops::RangeInclusive;
+
+/// How DateStyle orders the fields of a short date.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum DateOrder {
+    #[default]
+    Mdy,
+    Dmy,
+    Ymd,
+}
 
 /// The microseconds of a day
 pub const DAY: i64 = 86_400_000_000;
@@ -24,13 +33,13 @@ const ZONE: &str = "22009";
 
 impl Type {
     /// A date in days, or a timestamp in microseconds
-    pub(super) fn parse_time(self, text: &str) -> Result<i64, Error> {
+    pub(super) fn parse_time(self, text: &str, order: DateOrder) -> Result<i64, Error> {
         let word = trim(text);
         let (days, micros, ahead) = match word.to_ascii_lowercase().as_str() {
             "infinity" | "+infinity" => return Ok(self.infinity()),
             "-infinity" => return Ok(!self.infinity()),
             "epoch" => (EPOCH, 0, 0),
-            _ => read_moment(word).map_err(|code| self.wrong_time(code, text))?,
+            _ => read_moment(word, order).map_err(|code| self.wrong_time(code, text))?,
         };
         // PostgreSQL ignores a time zone where the type has none, and a time where it has none.
         let moment = days as i128 * DAY as i128 + micros as i128;
@@ -228,20 +237,13 @@ impl Type {
 
 /// The day, the microseconds since it began, and by how many the time zone is ahead of UTC, in a text such as
 /// `0044-03-15 12:30:00.5+01 BC`. An error is only its code.
-fn read_moment(text: &str) -> Result<(i64, i64, i64), &'static str> {
+fn read_moment(text: &str, order: DateOrder) -> Result<(i64, i64, i64), &'static str> {
     let (text, is_bc) = match text.strip_suffix(" BC").or(text.strip_suffix(" bc")) {
         Some(rest) => (rest.trim_end(), true),
         None => (text, false),
     };
-    let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, "0:0"));
-    // With fewer digits the first number could be a day or a month.
-    let (year, rest) = date.split_once('-').filter(|(year, _)| year.len() > 3).ok_or(SYNTAX)?;
-    let year = numbers(year, '-', 9)?[0];
-    let [month, day] = numbers(rest, '-', 2)?[..] else { return Err(SYNTAX) };
-
-    let time = time.trim_start();
-    let (clock, zone) = time.split_at(time.find(['Z', 'z', '+', '-']).unwrap_or(time.len()));
-    let (micros, ahead) = (read_clock(clock.trim_end())?, read_zone(zone)?);
+    let (year, month, day, time) = read_date(text, order)?;
+    let (micros, ahead) = read_time(time.trim_start())?;
 
     // A day that its month doesn't have comes out as another one. There is no year 0 either.
     let date = (if is_bc { 1 - year } else { year }, month, day);
@@ -249,19 +251,100 @@ fn read_moment(text: &str) -> Result<(i64, i64, i64), &'static str> {
     if year == 0 || date_of(days) != date { Err(FIELD) } else { Ok((days, micros, ahead)) }
 }
 
-/// The numbers between the separators, each with at most this many digits
-fn numbers(text: &str, separator: char, most: usize) -> Result<Vec<i64>, &'static str> {
-    let is_number = |part: &str| part.len() <= most && part.bytes().all(|byte| byte.is_ascii_digit());
-    text.split(separator).map(|part| part.parse().ok().filter(|_| is_number(part)).ok_or(SYNTAX)).collect()
+fn read_date(text: &str, order: DateOrder) -> Result<(i64, i64, i64, &str), &'static str> {
+    if text.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        let (name, rest) = text.split_once(' ').ok_or(SYNTAX)?;
+        let months = [
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ];
+        let month = months.iter().position(|m| name.eq_ignore_ascii_case(m) || name.eq_ignore_ascii_case(&m[..3]));
+        let (day, rest) = rest.trim_start().split_once(' ').ok_or(SYNTAX)?;
+        let day = day.strip_suffix(',').unwrap_or(day);
+        let rest = rest.trim_start();
+        let (year, time) = rest.split_once(' ').unwrap_or((rest, "0:0"));
+        return Ok((read_year(year)?, month.ok_or(SYNTAX)? as i64 + 1, field(day, 2)?, time));
+    }
+    let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, "0:0"));
+    if date.contains('/') {
+        let (year, month, day) = slash_date(date, order)?;
+        return Ok((year, month, day, time));
+    }
+    let (year, rest) = date.split_once('-').ok_or(SYNTAX)?;
+    let [month, day] = numbers(rest, '-', 2)?[..] else { return Err(SYNTAX) };
+    Ok((read_year(year)?, month, day, time))
 }
 
-fn read_clock(text: &str) -> Result<i64, &'static str> {
+fn slash_date(date: &str, order: DateOrder) -> Result<(i64, i64, i64), &'static str> {
+    let (a, rest) = date.split_once('/').ok_or(SYNTAX)?;
+    let (b, c) = rest.split_once('/').ok_or(SYNTAX)?;
+    let (year, month, day) = match order {
+        _ if a.len() >= 4 => (a, b, c),
+        DateOrder::Mdy => (c, a, b),
+        DateOrder::Dmy => (c, b, a),
+        DateOrder::Ymd => (a, b, c),
+    };
+    let year = if year.len() == 2 {
+        let short = field(year, 2)?;
+        short + if short < 70 { 2000 } else { 1900 }
+    } else {
+        read_year(year)?
+    };
+    Ok((year, field(month, 2)?, field(day, 2)?))
+}
+
+fn read_year(text: &str) -> Result<i64, &'static str> {
+    if text.len() < 4 {
+        return Err(SYNTAX);
+    }
+    field(text, 9)
+}
+
+fn field(text: &str, most: usize) -> Result<i64, &'static str> {
+    if text.len() > most || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(SYNTAX);
+    }
+    text.parse().map_err(|_| SYNTAX)
+}
+
+fn read_time(text: &str) -> Result<(i64, i64), &'static str> {
+    let (clock, rest) = text.split_at(text.find([' ', 'Z', 'z', '+', '-']).unwrap_or(text.len()));
+    let rest = rest.trim_start();
+    let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
+    let pm = word.eq_ignore_ascii_case("pm");
+    let meridian = pm || word.eq_ignore_ascii_case("am");
+    let zone = if meridian { after.trim_start() } else { rest };
+    Ok((read_clock(clock, meridian.then_some(pm))?, read_zone(zone)?))
+}
+
+/// The numbers between the separators, each with at most this many digits
+fn numbers(text: &str, separator: char, most: usize) -> Result<Vec<i64>, &'static str> {
+    text.split(separator).map(|part| field(part, most)).collect()
+}
+
+fn read_clock(text: &str, pm: Option<bool>) -> Result<i64, &'static str> {
     let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
     let (hour, minute, second) = match numbers(clock, ':', 2)?[..] {
         [hour, minute, second] => (hour, minute, second),
         // PostgreSQL takes `12:30.5` for minutes and seconds.
         [hour, minute] if clock == text => (hour, minute, 0),
         _ => return Err(SYNTAX),
+    };
+    let hour = match pm {
+        Some(_) if hour > 12 => return Err(FIELD),
+        Some(true) if hour < 12 => hour + 12,
+        Some(false) if hour == 12 => 0,
+        _ => hour,
     };
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SYNTAX);
@@ -274,6 +357,21 @@ fn read_clock(text: &str) -> Result<i64, &'static str> {
 }
 
 fn read_zone(text: &str) -> Result<i64, &'static str> {
+    // These abbreviations have fixed offsets, even on a day when the local clocks change.
+    if text.len() == 3 {
+        let hours = match text.to_ascii_uppercase().as_str() {
+            "UTC" | "GMT" => Some(0),
+            "PST" => Some(-8),
+            "PDT" | "MST" => Some(-7),
+            "MDT" | "CST" => Some(-6),
+            "CDT" | "EST" => Some(-5),
+            "EDT" => Some(-4),
+            _ => None,
+        };
+        if let Some(hours) = hours {
+            return Ok(hours * 3_600_000_000);
+        }
+    }
     let (sign, digits) = match text.split_at_checked(1) {
         None | Some(("Z" | "z", "")) => return Ok(0),
         Some(("+", digits)) => (1, digits),

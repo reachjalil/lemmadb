@@ -17,10 +17,9 @@ CREATE INDEX much_exact ON much (exact);
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 ROLLBACK;
 
--- Dates are read in one form only, so the hint is another one.
+-- Date errors can give different hints.
 SELECT '2024-13-01'::date;
 SELECT 'someday'::date;
-SELECT 'January 8, 1999'::date;
 
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
 -- sends such a query whenever somebody presses Tab, and shows nothing of it.

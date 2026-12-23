@@ -95,3 +95,33 @@ RESET idle_in_transaction_session_timeout;
 SET application_name = 'Zürich ~';
 SHOW application_name;
 RESET application_name;
+
+-- Memory sizes default to kB and are shown in the largest whole unit.
+SHOW work_mem;
+SET work_mem TO '8MB';
+SHOW work_mem;
+BEGIN;
+SET work_mem = 64;
+SHOW work_mem;
+ROLLBACK;
+SHOW work_mem;
+SET work_mem TO '1.5 MB';
+SHOW work_mem;
+SET work_mem TO '65536B';
+SHOW work_mem;
+SET work_mem TO '63kB';
+SET work_mem TO '2TB';
+SET work_mem TO '8mb';
+RESET work_mem;
+SHOW work_mem;
+
+-- Drivers receive changes to IntervalStyle along with other session settings.
+SET IntervalStyle TO iso_8601;
+SHOW IntervalStyle;
+SET IntervalStyle TO postgres_verbose;
+SHOW IntervalStyle;
+SET IntervalStyle TO sql_standard;
+SHOW IntervalStyle;
+SET IntervalStyle TO 'other';
+RESET IntervalStyle;
+SHOW IntervalStyle;

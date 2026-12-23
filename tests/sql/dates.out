@@ -316,3 +316,114 @@ SELECT now() = now(), now() > '2024-01-01', now() IS NOT DISTINCT FROM current_t
 (1 row)
 
 COMMIT;
+-- Month names, a twelve-hour clock and fixed offsets.
+SELECT 'Jan 8 1999'::date, 'January 8, 1999'::date, 'Feb 29 2000'::timestamp;
+    date    |    date    |      timestamp      
+------------+------------+---------------------
+ 1999-01-08 | 1999-01-08 | 2000-02-29 00:00:00
+(1 row)
+
+SELECT 'Oct 31 2024 04:05 PM'::timestamp, '2024-02-29 04:05 PM'::timestamp;
+      timestamp      |      timestamp      
+---------------------+---------------------
+ 2024-10-31 16:05:00 | 2024-02-29 16:05:00
+(1 row)
+
+SELECT '2024-01-01 12:00 am'::timestamp, '2024-01-01 12:00 PM'::timestamp;
+      timestamp      |      timestamp      
+---------------------+---------------------
+ 2024-01-01 00:00:00 | 2024-01-01 12:00:00
+(1 row)
+
+SELECT '2024-01-01 13:00 PM'::timestamp;
+ERROR:  22008: date/time field value out of range: "2024-01-01 13:00 PM"
+LINE 1: SELECT '2024-01-01 13:00 PM'::timestamp;
+               ^
+SELECT '2000-01-01 00:00:00 UTC'::timestamptz, '2000-01-01 00:00:00 PST'::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2000-01-01 00:00:00+00 | 2000-01-01 08:00:00+00
+(1 row)
+
+SELECT '2000-07-01 4:30 pm PDT'::timestamptz, '2000-07-01 4:30 pm PST'::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2000-07-01 23:30:00+00 | 2000-07-02 00:30:00+00
+(1 row)
+
+SELECT '2024-01-01 11:30 PM +02'::timestamptz, '2024-01-01 10:30 UTC'::timestamp;
+      timestamptz       |      timestamp      
+------------------------+---------------------
+ 2024-01-01 21:30:00+00 | 2024-01-01 10:30:00
+(1 row)
+
+SELECT 'Feb 29 1900'::date;
+ERROR:  22008: date/time field value out of range: "Feb 29 1900"
+LINE 1: SELECT 'Feb 29 1900'::date;
+               ^
+-- The order at PREPARE fixes literals. A cast of a text column uses the current order.
+SET DateStyle TO 'ISO, MDY';
+SELECT '01/02/03'::date, '01/02/03'::timestamp, '12/31/69'::date, '12/31/70'::date;
+    date    |      timestamp      |    date    |    date    
+------------+---------------------+------------+------------
+ 2003-01-02 | 2003-01-02 00:00:00 | 2069-12-31 | 1970-12-31
+(1 row)
+
+PREPARE dated(text) AS SELECT '01/02/03'::date, $1::date;
+SET DateStyle TO 'ISO, DMY';
+SELECT '01/02/03'::date, '31/12/2024 16:30'::timestamp;
+    date    |      timestamp      
+------------+---------------------
+ 2003-02-01 | 2024-12-31 16:30:00
+(1 row)
+
+EXECUTE dated('01/02/03');
+    date    |    date    
+------------+------------
+ 2003-01-02 | 2003-02-01
+(1 row)
+
+SET DateStyle TO 'ISO, YMD';
+SELECT '01/02/03'::date, '2024/02/29'::date;
+    date    |    date    
+------------+------------
+ 2001-02-03 | 2024-02-29
+(1 row)
+
+EXECUTE dated('01/02/03');
+    date    |    date    
+------------+------------
+ 2003-01-02 | 2001-02-03
+(1 row)
+
+DEALLOCATE dated;
+RESET DateStyle;
+-- Changing the output format alone preserves the field order.
+SET DateStyle TO 'ISO, DMY';
+SET DateStyle TO ISO;
+SHOW DateStyle;
+ DateStyle 
+-----------
+ ISO, DMY
+(1 row)
+
+SELECT '01/02/03'::date;
+    date    
+------------
+ 2003-02-01
+(1 row)
+
+SET DateStyle TO MDY;
+SHOW DateStyle;
+ DateStyle 
+-----------
+ ISO, MDY
+(1 row)
+
+SELECT '01/02/03'::date;
+    date    
+------------
+ 2003-01-02
+(1 row)
+
+RESET DateStyle;

@@ -91,3 +91,36 @@ SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::times
 BEGIN;
 SELECT now() = now(), now() > '2024-01-01', now() IS NOT DISTINCT FROM current_timestamp;
 COMMIT;
+
+-- Month names, a twelve-hour clock and fixed offsets.
+SELECT 'Jan 8 1999'::date, 'January 8, 1999'::date, 'Feb 29 2000'::timestamp;
+SELECT 'Oct 31 2024 04:05 PM'::timestamp, '2024-02-29 04:05 PM'::timestamp;
+SELECT '2024-01-01 12:00 am'::timestamp, '2024-01-01 12:00 PM'::timestamp;
+SELECT '2024-01-01 13:00 PM'::timestamp;
+SELECT '2000-01-01 00:00:00 UTC'::timestamptz, '2000-01-01 00:00:00 PST'::timestamptz;
+SELECT '2000-07-01 4:30 pm PDT'::timestamptz, '2000-07-01 4:30 pm PST'::timestamptz;
+SELECT '2024-01-01 11:30 PM +02'::timestamptz, '2024-01-01 10:30 UTC'::timestamp;
+SELECT 'Feb 29 1900'::date;
+
+-- The order at PREPARE fixes literals. A cast of a text column uses the current order.
+SET DateStyle TO 'ISO, MDY';
+SELECT '01/02/03'::date, '01/02/03'::timestamp, '12/31/69'::date, '12/31/70'::date;
+PREPARE dated(text) AS SELECT '01/02/03'::date, $1::date;
+SET DateStyle TO 'ISO, DMY';
+SELECT '01/02/03'::date, '31/12/2024 16:30'::timestamp;
+EXECUTE dated('01/02/03');
+SET DateStyle TO 'ISO, YMD';
+SELECT '01/02/03'::date, '2024/02/29'::date;
+EXECUTE dated('01/02/03');
+DEALLOCATE dated;
+RESET DateStyle;
+
+-- Changing the output format alone preserves the field order.
+SET DateStyle TO 'ISO, DMY';
+SET DateStyle TO ISO;
+SHOW DateStyle;
+SELECT '01/02/03'::date;
+SET DateStyle TO MDY;
+SHOW DateStyle;
+SELECT '01/02/03'::date;
+RESET DateStyle;
