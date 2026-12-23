@@ -21,6 +21,7 @@ from Rattle.lemma_file.specs.Disk use
 from Rattle.lemma_file.specs.Form use
     HEAD, MARK, MOST, again_from, head, kind, log_in, new_file, old_log_in, zeros_for
 from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
+from Rattle.lemma_wal.specs use recover
 from native.Bool use ltb
 from native.List use drop, length, replicate, take
 from std.Bool use Bool, cond, false, true
@@ -144,8 +145,7 @@ written_again most whole log rest =
 
 -- The engine has said that `log` is good, and `rest` stands behind that. `whole` is what the head says. The program
 -- goes on with a file that has its own number. Of any other it puts the log into a new file first. So it adds nothing
--- to a file with a smaller number, and an older version never meets a commit that it can't read behind a number that it
--- knows.
+-- to a file with a smaller number, and a program that has this smaller one never reads what the other has added.
 abbrev pub cuts : (own : ℕ) (is_own : Bool) (whole : ℕ) (log rest : List ℕ) → Plan
 cuts own is_own whole log rest =
     cond (ltb (length log) whole) (End Refused)
@@ -169,6 +169,18 @@ starts_with _ Other _ _ = End Refused
 abbrev pub starts : (own : ℕ) (seen : Option (List ℕ)) (good : ℕ) → Plan
 starts own none _ = opens own false (cuts own true 0 [] [])
 starts own (some file) good = starts_with own (kind own file) file good
+
+-- Versions of the program can have the same number and different engines. So a start can find a whole commit that its
+-- engine can't use, since a newer version has written it. Then it refuses, and leaves the log alone. By then it has
+-- done what `opens` says.
+abbrev pub gives_up : (own : ℕ) → Plan
+gives_up own = opens own true (End Refused)
+
+-- This is when it does so, in every version from 0.1.0 on (`Store::open` in crates/lemmadb/src/store.rs). `log` is what
+-- it has read, and its engine can use the first `used` bytes of that. How far whole commits go is what `recover` in
+-- lemma_wal says, and that is the same in all of them. `next` is what the start does otherwise.
+abbrev pub unless_unknown : (own : ℕ) (log : List ℕ) (used : ℕ) (next : Plan) → Plan
+unless_unknown own log used next = cond (ltb used (recover log).1) (gives_up own) next
 
 -- If a program with the number `own` starts on such a file, it puts the log into a new one. `log` is what it hands to
 -- the engine.

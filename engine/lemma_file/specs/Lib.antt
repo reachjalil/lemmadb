@@ -18,17 +18,20 @@
 --   that it refuses nothing else
 -- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
 --   it says `Done`, no crash takes anything of what it has read, if the disk has what stands before the last 64 MiB
+-- - `Commits.unknown_stays` and `any_engine_keeps`: if the engine of another version can't use one of the commits, its
+--   start leaves the log alone. So it loses nothing of what was confirmed either
 -- - `NamesTell.no_false_alarm` and `loss_is_noticed`: no crash makes a folder look as if its log was lost, and once a
 --   database was open in it, a start refuses the folder if somebody has taken the log away
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
 -- - `Older.renewed_whole` and `renewed_leaves`: a start puts the log of an older file into a new one as a whole, also
 --   if it is killed. That is a file without a head, or one with a smaller number than the program has
--- - `StoreKeeps.older_refuse`: once a newer version has opened the database, an older one refuses the file, whatever a
---   crash leaves of it
+-- - `StoreKeeps.older_refuse`: once a program with a larger number has opened the database, one with a smaller number
+--   refuses the file, whatever a crash leaves of it
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
 --
--- The head has the number of the file's form. Each program brings along its own number, and all of this holds for any,
--- from 1 to 9, also if programs with different numbers work on the folder one after another.
+-- The head has the number of the file's form, which is 1 in all versions so far. Each program brings along its own
+-- number here, and all of this holds for any from 1 to 9, also if programs with different numbers work on the folder one
+-- after another.
 --
 -- `StoreLetsGo` says why all of that holds though the program doesn't keep its log in memory.
 --

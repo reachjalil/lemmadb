@@ -1,25 +1,33 @@
 -- Which commits a start finds. `Histories` and `Kills` say what it reads, and the engine's own theorems which commits
 -- that is: `with_tail`, `torn` and `bad_tail` in `Lemmas.Recovering` of lemma_wal. None of them needs a checksum.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown
-from Rattle.lemma_file.specs.Form use MARK, MOST, kind, log_in
-from Rattle.lemma_file.specs.History use Begins, Gives, Reached
+from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, kind, log_in
+from Rattle.lemma_file.specs.History use Begins, Gives, Has, Reached, Safe
+from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
+from Rattle.lemma_file.specs.Lemmas.Ends use used_behind
+from Rattle.lemma_file.specs.Lemmas.Finishing use leaves_log, not_done
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Holds
 from Rattle.lemma_file.specs.Lemmas.Histories use found_again
 from Rattle.lemma_file.specs.Lemmas.Kills use killed_commit, killed_start
+from Rattle.lemma_file.specs.Lemmas.Older use giving_up_leaves, leaves_all
 from Rattle.lemma_file.specs.Lemmas.Open use open_rests
-from Rattle.lemma_file.specs.Steps use Outcome, Runs, appends, starts
+from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
+from Rattle.lemma_file.specs.Steps use Done, Outcome, Plan, Runs, Said, appends, gives_up, starts, unless_unknown
 from Rattle.lemma_file.types use Headed
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, Fits, frames, inside, recover, recover_from
 from Rattle.lemma_wal.specs.Lemmas.Recovering use
     bad_tail, fits-append, frames-append, inside_is, recover_finds, round_trip, torn, with_tail
+from native.Bool use ltb
 from native.List use
     drop, drop_left, length, length-append, take, take-append, take-append-drop, take_left, take_of_length-le
-from std.Bool use Bool, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What was confirmed is found
 
@@ -136,3 +144,41 @@ takes_no_more {log} ps qs n few found =
           ∙ ap (λ lsn. frames 1 ps ++ frames lsn (take n qs)) next in
     omega only (few, (recover_finds 1 log).size, ap (λ l. length l) all,
       length-append (frames 1 ps) (frames (suc (length ps)) (take n qs)), fewer_frames (suc (length ps)) n qs)
+
+-- ---- An engine that can't use all of them
+
+-- The engine of another version may not know what is in one of these commits. Then its start isn't `Done`, and the log
+-- stays as it is, whatever comes behind them.
+pub unknown_stays : {own used : ℕ} {log : List ℕ} {next : Plan} {before after : Folder} {outcome : Outcome}
+    (ps : List (List ℕ)) → Fits ps → Begins (frames 1 ps) log → used < length (frames 1 ps)
+    → Runs (unless_unknown own log used next) before outcome after
+    → (outcome ≢ Said Done) × (after.log ≡ before.log)
+unknown_stays {own} {used} {log} {next} {before} {after} {outcome} ps fits begins less runs =
+    let all = takes_all ps fits begins in
+    let gives : ltb used (recover log).1 ≡ true = grind only (less, all) in
+    let runs = subst (λ t. Runs (cond t (gives_up own) next) before outcome after) gives runs in
+    (not_done runs (((tt, tt), tt), tt), leaves_log runs (giving_up_leaves own))
+
+-- So whatever engine a version has, and however much of the log that can use: no crash takes one of these commits after
+-- its start that took none before. This is for a version with the number that the file has. One with a smaller number
+-- refuses the file anyway.
+pub any_engine_keeps : {own whole used : ℕ} {seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
+    (ps : List (List ℕ)) → Fits ps → IsForm own → whole < 2 ^ 64 → whole ≤ length (frames 1 ps)
+    → before.log ≡ some file → Safe (own, whole, frames 1 ps) file → Shown file seen
+    → Runs (unless_unknown own (log_in seen) used (starts own (some seen) used)) before outcome after
+    → Holds (own, whole, frames 1 ps) after × Fewer before.older after.older
+any_engine_keeps {own} {whole} {used} {seen} {before} {after} {file} {outcome} ps fits digit small first there safe shown
+    runs = by_bool (ltb used (recover (log_in seen)).1) gives goes_on
+  where
+    begins : Has (own, whole, frames 1 ps) (some seen) → Begins (frames 1 ps) (log_in seen)
+    begins (byte, more, some_, is) =
+        let (rest, same, _) = used_behind (frames 1 ps) more byte some_ in (rest, ap log_in is ∙ same)
+    plan : (t : Bool) → ltb used (recover (log_in seen)).1 ≡ t
+        → Runs (cond t (gives_up own) (starts own (some seen) used)) before outcome after
+    plan t is = subst (λ t. Runs (cond t (gives_up own) (starts own (some seen) used)) before outcome after) is runs
+    gives : ltb used (recover (log_in seen)).1 ≡ true → Holds (own, whole, frames 1 ps) after × Fewer before.older after.older
+    gives is = let (same, fewer) = leaves_all (plan true is) (giving_up_leaves own) in ((file, same ∙ there, safe), fewer)
+    goes_on : ltb used (recover (log_in seen)).1 ≡ false → Holds (own, whole, frames 1 ps) after × Fewer before.older after.older
+    goes_on is =
+        let all = takes_all ps fits (begins (safe seen (shown_on_disk file seen shown))) in
+        start_keeps digit small first there safe shown (grind only (is, all)) (plan false is)

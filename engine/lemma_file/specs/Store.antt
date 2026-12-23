@@ -8,8 +8,10 @@
 -- all this is tested, and nothing here proves that it does the same.
 --
 -- The programs that work on the folder one after another can be different versions, each with its own number for the
--- form of the file. They have the same engine here. So this takes for granted that a newer version reads a log just as
--- the older one did that wrote it. That is tested (crates/lemmadb/tests/older.rs).
+-- form of the file, or with the same one. If the engine of a version can't use one of the commits, it gives up and
+-- leaves the log alone (`GivesUp`). All others have the same engine here. So this takes for granted that a version
+-- which can use every commit reads them just as the one did that wrote them. That is tested
+-- (crates/lemmadb/tests/older.rs).
 --
 -- A server can have several databases, each in a folder of its own. This is one of them. Its name, and what a server
 -- does to give it another one or to drop it, aren't here (crates/lemmadb/src/databases.rs).
@@ -24,7 +26,7 @@ from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost
 from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe, as_new
 from Rattle.lemma_file.specs.Steps use
-    Anew, Done, End, Failed, Killed, Outcome, Refused, Runs, Said, appends, enters, replaces, starts
+    Anew, Done, End, Failed, Killed, Outcome, Refused, Runs, Said, appends, enters, gives_up, replaces, starts
 from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from native.List use length
@@ -158,6 +160,12 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
   -- can flush the folder. The rest of the start is one of the next steps.
   Enters : {may : List Kept} {before after : Folder} {outcome : Outcome} (has_lock : Bool)
       → Runs (enters has_lock (End Done)) before outcome after → Step Same (Shut may before) (Shut may after)
+
+  -- A start whose engine can't use one of the commits. A newer version has written that one, so this one refuses, and
+  -- leaves the log alone (`newer` in store.rs). `Steps.unless_unknown` says when it does so, and
+  -- `Lemmas.Commits.any_engine_keeps` why no start cuts off a commit that it doesn't know.
+  GivesUp : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome}
+      → Runs (gives_up own) before outcome after → Step Same (Shut may before) (Shut may after)
 
   -- A start that finds no log makes one. But if there is a `lock` and no `log.first`, a log was there and is lost, and
   -- the program refuses that. No crash can bring this about (`Lemmas.NamesTell.no_false_alarm`), so it is no step here.

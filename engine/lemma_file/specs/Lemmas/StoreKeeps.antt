@@ -26,7 +26,7 @@ from Rattle.lemma_file.specs.Lemmas.Histories use
     sound_gives, start_sound, untouched_sound
 from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, commit_goes
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, goes_well, start_says
-from Rattle.lemma_file.specs.Lemmas.Older use enters_leaves, leaves_all
+from Rattle.lemma_file.specs.Lemmas.Older use enters_leaves, giving_up_leaves, leaves_all
 from Rattle.lemma_file.specs.Lemmas.Open use
     rests_after_begin, rests_after_renewal, rests_after_replace, rests_after_start
 from Rattle.lemma_file.specs.Lemmas.Starting use never_refused as file_not_refused
@@ -37,7 +37,7 @@ from Rattle.lemma_file.specs.Steps use
     Anew, Done, End, Failed, Killed, Lower_number, Outcome, Refused, Runs, Said, replaces, starts
 from Rattle.lemma_file.specs.Store use
     All_of_it, Another, AreCommits, Calls, Carries, Creates, Ends as Stops_, Enters, Exchanges, Extends, First,
-    Flushes, Forgets, GoesOn, Goes_on_with, Kept_at, Later, Moment, Nothing, Older, OneRun, OnlyAnIndex, Open,
+    Flushes, Forgets, GivesUp, GoesOn, Goes_on_with, Kept_at, Later, Moment, Nothing, Older, OneRun, OnlyAnIndex, Open,
     PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step, Without_half, and_more, and_shorter,
     and_step, and_without, durable_to, end_of, itself, no_step, once_done, opened, recovered
 from Rattle.lemma_file.types use Headed, Lower
@@ -435,6 +435,10 @@ step_fine (Shut may before) _ (Enters {after} has_lock runs) (commits, ready, so
     let untouched = leaves_all runs (enters_leaves has_lock) in
     (commits, same_ready {before = before} {after = after} untouched.0 ready,
       untouched_sound may before after untouched sound)
+step_fine (Shut may before) _ (GivesUp {own} {after = after} runs) (commits, ready, sound) =
+    let untouched = leaves_all runs (giving_up_leaves own) in
+    (commits, same_ready {before = before} {after = after} untouched.0 ready,
+      untouched_sound may before after untouched sound)
 step_fine (Shut may folder) _ (PowerCuts {found} is) (commits, _, sound) =
     let sound = power_sound {folder = folder} {is_open = false} sound is in
     (commits, power_ready found (headed found sound), sound)
@@ -569,6 +573,7 @@ mod _ {Same : (old new : Db) → Type 0} where
   step_keeps (Open program folder) _ Stops_ _ rests = (rests, tt)
   step_keeps (Shut may folder) _ Forgets _ rests = rests
   step_keeps (Shut may folder) _ (Enters _ _) _ rests = rests
+  step_keeps (Shut may folder) _ (GivesUp _) _ rests = rests
   step_keeps (Shut may folder) _ (PowerCuts _) _ rests = rests
   step_keeps (Shut may before) _ (Creates {own} {after = after} {outcome} _ none_ _) (_, _, (_, now, _, _)) rests =
       let empty_ = nothing_there may rests (subst (Each may) none_ now) in
@@ -721,9 +726,10 @@ mod _ {Same : (old new : Db) → Type 0} where
       kept_there later fine rests
 
   -- Whatever has happened, a start doesn't refuse the file that it finds, if no program with a larger number has made
-  -- one: the head is good, and all is there that was written in one piece. One thing more can stop it, and nothing is
-  -- said about that here. If a commit is whole and the engine can't use it, the program refuses too, since a newer
-  -- version may have written it (`newer` in store.rs).
+  -- one: the head is good, and all is there that was written in one piece. One thing more can stop it. The start of
+  -- another version has to give up if its engine can't use one of the commits (`Store.GivesUp`). Nothing here proves
+  -- that a start never does so with a log of its own version: after a power cut a commit could be there in part, with a
+  -- checksum that fits by chance. But whenever a start gives up, the log stays as it is.
   pub never_refused : {own : ℕ} {first : Moment} {may : List Kept} {before after : Folder} {file : File} {seen : List ℕ}
       {outcome : Outcome} → First first → Later Same first (Shut may before) → AllOf (λ it. it.0 ≤ own) may
       → before.log ≡ some file → Shown file seen → Runs (starts own (some seen) (recover (log_in seen)).1) before outcome after
@@ -736,8 +742,8 @@ mod _ {Same : (old new : Db) → Type 0} where
         its.enough runs
 
   -- If every log that is still possible has a larger number than a program, the start of that one refuses the file,
-  -- whatever a crash leaves of it, and does nothing else. That is so as soon as a newer version has opened the
-  -- database. So no older one works with what that has written.
+  -- whatever a crash leaves of it, and does nothing else. That is so as soon as a program with a larger number has
+  -- opened the database. So none with a smaller one works with what that has written.
   pub older_refuse : {other : ℕ} {first : Moment} {may : List Kept} {folder : Folder} {seen : List ℕ} → First first
       → Later Same first (Shut may folder) → AllOf (λ it. other < it.0) may → Finds folder (some seen) → (good : ℕ)
       → starts other (some seen) good ≡ End Refused
@@ -745,9 +751,9 @@ mod _ {Same : (old new : Db) → Type 0} where
       refused_by_older {folder = folder} {other = other} {may = may} {seen = seen} {is_open = false}
         (always_fine begin so_far).2
 
-  -- And if its calls all work, it opens the database, and then the file has its number. If that was a smaller one
-  -- before, the length of the log has to fit into the new head. After a flush that failed, `Store.Starts` asks for
-  -- more.
+  -- And if it doesn't give up and its calls all work, it opens the database, and then the file has its number. If that
+  -- was a smaller one before, the length of the log has to fit into the new head. After a flush that failed,
+  -- `Store.Starts` asks for more.
   pub can_start : {own : ℕ} {first : Moment} {may : List Kept} {before : Folder} {file : File} {seen : List ℕ}
       → IsForm own → First first → Later Same first (Shut may before) → AllOf (λ it. it.0 ≤ own) may
       → before.log ≡ some file → Shown file seen → NoneLost file.changes

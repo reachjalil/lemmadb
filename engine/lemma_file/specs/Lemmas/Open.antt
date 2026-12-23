@@ -6,7 +6,7 @@ from Rattle.lemma_file.specs.Disk use
     File, Folder, NoneLost, Remove, Shown, SyncAll, SyncFolder, acted, is_there, now, worked
 from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, head, log_in, new_file
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Enter, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Raise, Reached, Renew,
+    Adopt, Append, Begin, Empty, Enter, Forget, GiveUp, GoOn, Kept, Kill, LeaveOut, PowerCut, Raise, Reached, Renew,
     Replace, Safe, Start, as_new, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use used_at_rest
@@ -139,6 +139,7 @@ open_rests Empty = tt
 open_rests (Kill _) = tt
 open_rests (Forget _) = tt
 open_rests (Enter _ _ _) = tt
+open_rests (GiveUp _ _) = tt
 open_rests (PowerCut _ _) = tt
 open_rests (LeaveOut _ _ _) = tt
 open_rests (Renew {good = good} {after = after} {seen = seen} _ anew _ runs) =

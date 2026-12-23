@@ -4,9 +4,10 @@
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Disk use
     Beside, Call, Copy, Create, Draft, DropsFirst, First, Log, MakesFirst, MakesLock, New, Remove, Rename, SyncFolder
-from Rattle.lemma_file.specs.Form use MOST, TODAY, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use is_done
 from Rattle.lemma_file.specs.Lemmas.Replacing use failed_not_done, killed_not_done, refused_not_done
+from Rattle.lemma_file.specs.Lemmas.Heads use read_back
 from Rattle.lemma_file.specs.Lemmas.Histories use AllOf
 from Rattle.lemma_file.specs.Names use
     Change, Committed, Ended, FirstGone, FirstIsLog, FirstMade, Found, Goes, Half_named, Has_been, Listing, LockMade,
@@ -14,12 +15,12 @@ from Rattle.lemma_file.specs.Names use
     looks_lost, named, refuses, settled, shown, start
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Said, Stops, Then, Works, appends, cuts, enters,
-    opens, replaces, saves, starts, starts_with, written_again
+    gives_up, opens, replaces, saves, starts, starts_with, written_again
 from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
 from native.Bool use ltb
 from native.List use drop, length, take
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -452,6 +453,24 @@ no_false_alarm {it} {stage} been = go stage (stands been)
     go Untried is = sound_shown is
     go Shut is = ap looks_lost (settled_shown is)
     go Open is = ap looks_lost (settled_shown is)
+
+-- `Started` asks nothing of what is in the file, and nothing of how much of that the engine takes. So it has the start
+-- too that gives up, since its engine can't use one of the commits (`Steps.unless_unknown`).
+pub gives_up_too : (own : ℕ) → IsForm own → (names : Names) → names.log ≡ true
+    → (seen : List ℕ) × (start own names seen 0 ≡ enters names.lock (gives_up own))
+gives_up_too own digit names there =
+    (seen,
+      ap (λ log. enters names.lock (cond (looks_lost names) refuses (starts own (cond log (some seen) none) 0))) there
+        ∙ ap (λ lost. enters names.lock (cond lost refuses (starts own (some seen) 0))) looks
+        ∙ ap (λ kind_. enters names.lock (starts_with own kind_ seen 0)) (read_back own 1 [ 1 ] digit omega))
+  where
+    seen : List ℕ
+    seen = head own 1 ++ [ 1 ]
+    both : (lock : Bool) → cond lock false false ≡ false
+    both true = refl
+    both false = refl
+    looks : looks_lost names ≡ false
+    looks = ap (λ log. cond names.lock (cond log false (cond names.first false true)) false) there ∙ both names.lock
 
 -- Once a start has said `Done`, there are a log and a `lock` from then on and no `log.first`, also after a crash.
 pub all_there : {it : Listing} {stage : Stage} → Has_been it stage → stage ≢ Untried → shown it ≡ in_use

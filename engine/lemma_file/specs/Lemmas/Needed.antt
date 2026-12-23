@@ -76,8 +76,8 @@ pub can_replace : {folder : Folder} {own whole : ℕ} {log : List ℕ} (shorter 
     → Reached (goes_well (replaces own shorter) folder) [ as_new own shorter ] true
 can_replace {folder} {own} shorter r small = Replace r small (all_work (replaces own shorter) folder)
 
--- So can the next start, whatever has happened and whatever a crash has left, also that of a newer version. The engine
--- has to take what is sure to be there, and no more is needed.
+-- So can the next start, whatever has happened and whatever a crash has left, also that of a program with a larger
+-- number. The engine has to take what is sure to be there, and no more is needed.
 pick : {P : Kept → Type 0} (may : List Kept) → AnyOf P may → (it : Kept) × AnyOf (λ other. other ≡ it) may × P it
 pick (it ∷ may) (inl here) = (it, inl refl, here)
 pick {P} (it ∷ may) (inr there) = let (one, among, has) = pick {P = P} may there in (one, inr among, has)
@@ -380,10 +380,9 @@ pub can_have_one : Reached one_byte [ (TODAY, 0, [ 5 ]) ] true
 can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
 
 -- A log was confirmed, and the engine takes less of it for good. The start cuts the rest off and says `Done`, and only
--- the file `log.cut-1` has it then, which no start reads. That could happen to a commit which this version of the
--- engine doesn't know. So the program refuses if there is a whole one that the engine can't use (`newer` in store.rs).
--- A newer version that writes other commits also has a larger number, and puts the log into a new file before it adds
--- to it. From then on the older one refuses the file because of its number (`Histories.older_refuse`).
+-- the file `log.cut-1` has it then, which no start reads. That would happen to a commit which this version of the
+-- engine doesn't know. So the program refuses if there is a whole one that the engine can't use
+-- (`Steps.unless_unknown`), and `Commits.any_engine_keeps` says that this is enough.
 pub takes_less_loses : Loses one_byte (starts TODAY (some (head TODAY 0 ++ [ 5, MARK ])) 0) [ (TODAY, 0, [ 5 ]) ] [ (TODAY, 0, [ 5 ]) ]
 unfolding replicate Rattle.lemma_file.specs.Form.head_crc
 takes_less_loses = Lose (all_work (starts TODAY (some (head TODAY 0 ++ [ 5, MARK ])) 0) one_byte) (as_written refl)

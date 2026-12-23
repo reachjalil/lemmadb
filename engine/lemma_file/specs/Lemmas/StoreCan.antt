@@ -20,9 +20,10 @@ from Rattle.lemma_file.specs.Lemmas.StoreKeeps use always_fine
 from Rattle.lemma_file.specs.Lemmas.StoreNeeded use begun, can_enter, can_flush, new_program, nothing
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_file.specs.Steps use
-    End, Ends as At_end, Fails, Lower_number, No_head, Refused, Stops, Works, appends, replaces, starts
+    End, Ends as At_end, Fails, Lower_number, No_head, Plan, Refused, Stops, Works, appends, gives_up, replaces, starts,
+    unless_unknown
 from Rattle.lemma_file.specs.Store use
-    All_of_it, Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GoesOn, Later,
+    All_of_it, Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GivesUp, GoesOn, Later,
     Nothing as In_no_folder, Older, Open, PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step,
     and_step, end_of, opened
 from Rattle.lemma_row.types use Flag, Value
@@ -199,19 +200,28 @@ to_the_cut =
     and_step (and_step (and_step to_four Ends) Forgets)
       (PowerCuts {found = some left_over} (inl (only_stored file.base file.changes)))
 
--- 6. The next start leaves the index out.
+-- 6. Another version starts, which can use only the first commit. So it gives up.
+gives_up_there : {next : Plan} → unless_unknown TODAY (log_in left_over) (length one.db.log) next ≡ gives_up TODAY
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
+gives_up_there = refl
+
+to_none : Later Same_rows nothing (Shut [ (TODAY, four.whole, four.db.log) ] (on_disk (some left_over)))
+to_none = and_step (and_step to_the_cut (can_enter true (on_disk (some left_over))))
+    (GivesUp {own = TODAY} (all_work (gives_up TODAY) (on_disk (some left_over))))
+
+-- 7. The next start leaves the index out.
 abbrev five_at : Folder
 five_at = goes_well (starts TODAY (some left_over) (length two.db.log)) (on_disk (some left_over))
 
 to_five : Later Same_rows nothing (Open (opened TODAY (length two.db.log) two.db) five_at)
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
-to_five = and_step (and_step to_the_cut (can_enter true (on_disk (some left_over))))
+to_five = and_step (and_step to_none (can_enter true (on_disk (some left_over))))
     (StartsWithout {file = settled left_over} {seen = left_over} {payload = drop 20 (late four)}
       {all = (recover (log_in left_over)).0} {db = two.db} refl refl refl refl two_reach refl
       (0, false, [ 0 ], refl, omega) omega (λ _ lost. absurd (lost tt))
       (all_work (starts TODAY (some left_over) (length two.db.log)) (on_disk (some left_over))))
 
--- 7. That program ends too, and the next start finds what it has left.
+-- 8. That program ends too, and the next start finds what it has left.
 abbrev bytes_in : Folder → List ℕ
 bytes_in folder = let file = log_of folder in made file.base file.changes
 
@@ -229,7 +239,7 @@ to_six =
       (Starts {file = file} {seen = bytes_in five_at} refl (all_there is_there file.base file.changes) refl refl
         (λ _ lost. absurd (lost tt)) (all_work (starts TODAY (some (bytes_in five_at)) (found_in five_at).1) five_at))
 
--- 8. The last program is a newer version, with the next number. The file has this number then, and the first row is
+-- 9. The last program is a newer version, with the next number. The file has this number then, and the first row is
 -- there, and nothing else.
 pub every_step : (now : Program) × (folder : Folder) × Later Same_rows nothing (Open now folder)
     × (now.form ≡ suc TODAY) × (committed now.db ≡ [ (1, [ (1, row) ]) ])

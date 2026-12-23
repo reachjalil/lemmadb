@@ -18,7 +18,8 @@
 --
 -- A start learns on the way whether there is a log, and then how much of it is good, since the engine reads it there.
 -- So it can be three functions, one for each of `enters`, `opens` and `cuts`. `Lemmas.Contracts.and_then` puts their
--- runs together to one of the whole plan (`all_of_a_start`, `start_in_two`).
+-- runs together to one of the whole plan (`all_of_a_start`, `start_in_two`). If the engine can't use a whole commit
+-- that is there, the last one mustn't begin (`Steps.unless_unknown`).
 --
 -- Two things are beyond all this. The loop has to do each call as it is told, once, and to say truly whether it worked.
 -- And the code keeps two numbers from one step to the next, so its contracts have to say too what they are after an

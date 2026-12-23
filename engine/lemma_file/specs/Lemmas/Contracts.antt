@@ -4,7 +4,8 @@ from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Contract use
     Ask, Dies, Does, DoesNot, Follows, Loop_on, Next, Tell, Tells, first, onto, rest
 from Rattle.lemma_file.specs.Disk use Call
-from Rattle.lemma_file.specs.Form use kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Form use TODAY, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Lemmas.Heads use lower_is
 from Rattle.lemma_file.specs.Steps use
     Answer, Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs_on, Said, Stops, Then, Works, cuts,
     enters, opens, starts, starts_with
@@ -107,6 +108,11 @@ pub lower_start_in_two : {own : ℕ} {seen : List ℕ} {whole : ℕ} (good : ℕ
     → starts own (some seen) good
       ≡ onto (opens own true (End Done)) (cuts own false whole (take good (log_in seen)) (drop good (log_in seen)))
 lower_start_in_two {own} {seen} good is = ap (λ k. starts_with own k seen good) is
+
+-- (no file has one while the program's own is the first of all, so that this part of the code isn't needed yet)
+pub none_is_lower : (seen : List ℕ) (whole : ℕ) → kind TODAY seen ≢ Lower whole
+none_is_lower seen whole is =
+    let (_, _, first_, less, _, _) = lower_is TODAY seen whole is in omega only (first_, less)
 
 -- for one without a head,
 pub old_start_in_two : {own : ℕ} {seen : List ℕ} (good : ℕ) → kind own seen ≡ Old

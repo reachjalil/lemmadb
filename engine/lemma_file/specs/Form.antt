@@ -10,10 +10,11 @@
 -- Every number has its highest byte first. A file from before version 0.1 has only the log, and zeros behind it at
 -- most.
 --
--- The number of the form gets larger when the log can have something in it that earlier versions can't read. All else
--- stays where it is. Each version of the program has one number for the files that it writes. It reads those with a
--- smaller number too, and refuses those with a larger one. Nothing here says which number that is, and what is proved
--- holds for any.
+-- Each version of the program has one number for the files that it writes. It reads those with a smaller number too,
+-- and refuses those with a larger one. So far all versions have the number 1, also those that write something new into
+-- the log: an earlier one refuses a commit that it can't use, and leaves it there (`Steps.unless_unknown`). Only what an
+-- earlier version would misread needs a larger number. Then all else in the head stays where it is. What is proved here
+-- holds for any number.
 
 from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
 from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros

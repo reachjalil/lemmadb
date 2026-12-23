@@ -1,5 +1,5 @@
--- A file from before version 0.1 has no head and no mark, and one from an older version has a smaller number. The first
--- start of a program puts the log of either into a new file with its own number.
+-- A file from before version 0.1 has no head and no mark, and one from an older version can have a smaller number. The
+-- first start of a program puts the log of either into a new file with its own number.
 
 from Prim.Native.Nat use suc, ℕ
 from Rattle.lemma_file.specs.Disk use
@@ -15,7 +15,7 @@ from Rattle.lemma_file.specs.Lemmas.Replacing use
     failed_not_done, killed_not_done, refused_not_done, replace_goes, replaced_done, replaced_whole
 from Rattle.lemma_file.specs.Steps use
     Anew, Done, End, Ends, Failed, Fails, Lower_number, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then,
-    Works, cuts, enters, opens, replaces, saves, starts, starts_with
+    Works, cuts, enters, gives_up, opens, replaces, saves, starts, starts_with
 from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frames, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, zeros_end
@@ -76,6 +76,10 @@ leaves_all (Stops broken) (aside, _, _) = (not_log_broken broken aside, broken_n
 pub enters_leaves : (has_lock : Bool) → LeavesLog (enters has_lock (End Done))
 enters_leaves true = (tt, tt, tt)
 enters_leaves false = (tt, (tt, (tt, tt, tt), tt), tt)
+
+-- And so does one that gives up.
+pub giving_up_leaves : (own : ℕ) → LeavesLog (gives_up own)
+giving_up_leaves own = (tt, (tt, (tt, tt, tt), tt), tt)
 
 -- A plan that ends in `next`, or in another answer than `Done` before that. Until then it leaves the log alone.
 data Until (next : Plan) : Plan → Type 0 where
