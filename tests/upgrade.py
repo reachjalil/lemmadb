@@ -28,8 +28,12 @@ from random_statements import Step, Writer
 from servers import ROOT, LemmaDB, lemmadb_program
 
 LOGS = ROOT / "crates/lemmadb/tests/logs"
-# An earlier version refuses what it doesn't know by name, or takes it for a mistake in the syntax.
-UNKNOWN = ("0A000", "25001", "42601")
+# How the codes begin with which an earlier version refuses what it doesn't know, or reads otherwise: by name, as a mistake
+# in the words, names or types of the statement, as a wrong value of a setting, or as a parameter with too few bytes for
+# its type. The codes for what is wrong with a row aren't here.
+UNKNOWN = ("08P01", "0A", "22023", "25001", "42")
+# This version refuses a parameter that stands for two types, as PostgreSQL does. 0.2.0 took the first one for both.
+REFUSED = "42P08"
 UNREADABLE = "can't be read by this version of LemmaDB"
 
 
@@ -62,7 +66,11 @@ class Side(LemmaDB):
         return self.client.ask(step.sql, step.params, step.binary)
 
     def content(self):
-        """Each table and index with its definition, and the rows. It has an error in the place of what can't be read."""
+        """Each table and index with its definition, and the rows. It has an error in the place of what can't be read.
+
+        This is what a new session finds. The last one can have an open transaction, or settings that hide a table."""
+        self.client.close()
+        self.client = self.connect(database="shop")
         found = {"what there is": self.ask(Step("SELECT kind, name, parent, sql FROM lemma_schema ORDER BY 1, 2"))}
         for kind, name, _, _ in found["what there is"][0].rows:
             if kind == "table":
@@ -102,12 +110,12 @@ def play(seed, old, new):
     """One round, and how many answers were compared in it"""
     # There is one crash here, in the middle. Any other in the script only ends its transaction.
     steps = [Step("ROLLBACK") if step.crash else step for step in Writer(random.Random(seed)).script(80)]
-    half, newer = len(steps) // 2, []
+    half, newer, compared = len(steps) // 2, [], 0
     shutil.rmtree(old.data, ignore_errors=True)
     old.kill()
     old.start()
     for step in steps[:half]:
-        if old.ask(step)[-1].outcome in UNKNOWN:
+        if old.ask(step)[-1].outcome.startswith(UNKNOWN):
             newer.append(step)
     files = old.files()
     old.go_on_with(files)
@@ -115,11 +123,15 @@ def play(seed, old, new):
     compare_content(old.content(), new.content(), f"Seed {seed}, after the old one was killed")
     for step in steps[half:]:
         one = old.ask(step)
-        if one[-1].outcome in UNKNOWN:
+        if one[-1].outcome.startswith(UNKNOWN):
             newer.append(step)
             new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
         else:
-            compare(step, one, new.ask(step), f"Seed {seed}, after a start with the old log")
+            answers = new.ask(step)
+            if answers[-1].outcome == REFUSED:
+                break  # From here on they can have other rows.
+            compare(step, one, answers, f"Seed {seed}, after a start with the old log")
+            compared += 1
     content = new.content()
     old.go_on_with(new.files())
     compare_content(old.content(), content, f"Seed {seed}, as the old one opens the folder of this one")
@@ -128,12 +140,12 @@ def play(seed, old, new):
         new.ask(step)
     content, files = new.content(), new.files()
     if has_twin_keys(content):
-        return len(steps) - half
+        return compared
     old.go_on_with(files)
     compare_content(old.content(), content, f"Seed {seed}, as the old one opens a log with something newer", UNREADABLE)
     if old.files() != files:
         sys.exit(f"Seed {seed}: the old one has changed a folder that it can't read whole")
-    return len(steps) - half
+    return compared
 
 
 def keep(old, version):
