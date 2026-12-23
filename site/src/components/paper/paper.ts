@@ -46,6 +46,7 @@ export const theorems = [
   { id: 'reads', section: 'queries', title: 'How much a plan reads', names: ['query_reads'], says: 'On a table with one index, no query reads more than the whole table, an eighth of it and 640 more, not counting the search for a place.' },
   { id: 'unique', section: 'queries', title: 'Unique keys', names: ['unique_holds'], says: 'A new transaction never reads two rows with one key in a unique index, unless the key has a NULL in it.' },
   { id: 'locks', section: 'waiting', title: 'Table locks', names: ['tried_compatible', 'released_compatible'], says: 'No request for a table lock leaves two transactions with locks that conflict.' },
+  { id: 'rows', section: 'waiting', title: 'Row locks', names: ['one_holder', 'waits_for', 'free_to_take', 'held_by_open'], says: 'Two open transactions never hold locks on one row that conflict, and no lock on a row outlives its transaction.' },
   { id: 'deadlock', section: 'waiting', title: 'Deadlocks', names: ['deadlock_exact'], says: 'A deadlock is reported exactly when a wait leads back to the transaction that would wait.' },
 ];
 

@@ -57,7 +57,7 @@ The last line is `SELECT * FROM t WHERE c0 > 5 ORDER BY c0 LIMIT 10`.
 | `lemma_row` | | Values, their order, and the bytes of a row |
 | `lemma_key` | row | Index keys: bytes that sort as the values do |
 | `lemma_mvcc` | | Snapshots, which versions they see, and which versions VACUUM may remove |
-| `lemma_lock` | | PostgreSQL's eight table lock modes, and finding deadlocks |
+| `lemma_lock` | | PostgreSQL's eight table lock modes, which the locks on rows use too, and finding deadlocks |
 | `lemma_index` | | Pairs of a key and a row id in sorted pages |
 | `lemma_wal` | | The log: records with a checksum, and reading them back after a crash |
 | `lemma_exec` | row | WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max |
@@ -107,14 +107,30 @@ may be faster, as long as nobody can tell from the answer:
 `Lemmas/Reading.antt` bounds what a plan reads, counted in index entries and rows: with `i` indexes,
 an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 
+## How a row is locked
+
+Two transactions can't change one row at once. The second has to wait until the first has ended. For that, every
+UPDATE and DELETE takes a lock on its row, and so does `lock`, which changes nothing. There are PostgreSQL's four
+modes. An UPDATE that keeps the row's keys in all unique indexes takes a weaker one than any other UPDATE, so
+that a foreign key could still be checked meanwhile.
+
+The locks are in memory only, since a crash ends every transaction. They are spread over 1024 short lists for each
+table, by the row's id. A transaction notes which rows it has locked, and gives them back at its end.
+
+`Lemmas/Locked.antt` proves that two open transactions never hold locks on one row that conflict, that whoever
+waits has a reason, and that no lock outlives its transaction. `Lemmas/RowsTaken.antt` proves that after an answer
+`Done` the transaction has the row.
+
 ## How a transaction goes back to a savepoint
 
-A transaction keeps the list of its changes until COMMIT writes them to the log. So a savepoint is a number:
-how many changes there were. `mark` gives it, and `undo_to` takes back what came after it, the newest first:
+A transaction keeps the list of its changes until COMMIT writes them to the log, and the list of the rows that it
+has locked. So a savepoint is a number: how many of both there were. `mark` gives it, and `undo_to` takes back what
+came after it, the newest first:
 
 - A version that the transaction made goes away, and with it the index entries that no other version needs.
 - A version that it replaced or deleted is the row's last one again.
 - The change leaves the list, so COMMIT never writes it.
+- A row that it locked since then is free again.
 
 An error rolls a transaction back at once, unless it has a savepoint. Then the error only stops it: what it did
 stays, others still wait for it, and every call is refused until `undo_to` or its end.

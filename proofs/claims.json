@@ -116,6 +116,21 @@
       "tests": ["host", "faults", "agree-parts"]
     },
     {
+      "id": "row-locks",
+      "area": "locks",
+      "label": "proved-design",
+      "says": "Two open transactions never hold locks on one row that conflict, and no lock on a row outlives its transaction.",
+      "means": "In any state that calls can reach. Whoever has to wait for a lock on a row waits for an open transaction whose lock is in the way, and whoever doesn't has nobody in the way. The four modes conflict as in the table of PostgreSQL's documentation, which we have copied by hand. Every UPDATE and DELETE takes such a lock. No SQL asks for one by itself yet, so there is no SELECT .. FOR UPDATE.",
+      "theorems": [
+        {"name": "one_holder", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
+        {"name": "waits_for", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
+        {"name": "free_to_take", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
+        {"name": "held_by_open", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
+        {"name": "as_postgres", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
       "id": "lock-conflicts",
       "area": "locks",
       "label": "tested",
@@ -511,6 +526,17 @@
       "theorems": [
         {"name": "commits_first", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
         {"name": "failure_undone", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
+      ],
+      "tests": ["host", "faults", "agree"]
+    },
+    {
+      "id": "savepoint-locks",
+      "area": "isolation",
+      "label": "proved-design",
+      "says": "A transaction that goes back to a savepoint has the changes and row locks on its list that it had then, and no others.",
+      "means": "From any state that calls can reach, whatever it and others did since, unless it has ended, an error has rolled it back or it went back to an earlier savepoint. This is about its own list. Which rows it then reads is a claim of its own.",
+      "theorems": [
+        {"name": "back_at_mark", "file": "engine/lemma_core/specs/Lemmas/Marking.antt"}
       ],
       "tests": ["host", "faults", "agree"]
     },

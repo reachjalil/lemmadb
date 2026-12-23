@@ -22,7 +22,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.
-- **Locks on rows**, for `SELECT .. FOR UPDATE`, with the theorem that a lock changes nothing that anyone sees.
+- **`SELECT .. FOR UPDATE` and foreign keys.** The engine has the locks on rows that both need, with theorems about them.
+  No SQL asks for one yet.
 - **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
 - **A log format that lasts.** A later release has to read every log of an earlier one. What is missing is this promise,

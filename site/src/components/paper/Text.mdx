@@ -561,8 +561,7 @@ A transaction waits when another one holds a lock that is in its way. This secti
 when a wait would never end.
 
 Table locks have the eight modes of PostgreSQL, and the same ones conflict. The engine itself asks for two of them, one to
-write to a table and one to build an index on it. A transaction that wants to change a row also waits for an open one that has
-changed it, and one that needs a unique key waits for an open one that has taken it or given it up.
+write to a table and one to build an index on it.
 
 <Theorem id="locks">
 
@@ -572,6 +571,21 @@ has let go of its locks.
 <M slot="math" block t="\mathrm{compatible}(L) \implies \mathrm{compatible}(L')" />
 
 <span slot="where"><M t="L" /> is the list of the locks that are held, and <M t="L'" /> is that list after any request for a lock, or after a transaction has let go of all its locks. In a compatible list no two transactions hold locks on one table that conflict.</span>
+
+</Theorem>
+
+Rows have locks too, in PostgreSQL's four modes. A transaction that changes a row takes one and keeps it until its end, so
+whoever wants to change the same row has to wait. And one that needs a unique key waits for an open one that has taken it or given
+it up.
+
+<Theorem id="rows">
+
+Two open transactions never hold locks on one row that conflict. Whoever has to wait for a lock on a row waits for an open transaction
+whose lock is in the way, and whoever doesn't has nobody in the way. No lock outlives its transaction.
+
+<M slot="math" block t="\begin{gathered} (r, a) \in L_t,\ (r, b) \in L_u,\ t \ne u \implies \neg\,\mathrm{conflict}(a, b) \\ \mathrm{blocker}(t, r, b) = u \implies u \ne t,\ \exists\, (r, a) \in L_u,\ \mathrm{conflict}(a, b) \end{gathered}" />
+
+<span slot="where"><M t="L_t" /> is the list of the rows that the open transaction <M t="t" /> has locked in a reachable database, each with its mode. <M t="\mathrm{blocker}(t, r, b)" /> is whom the engine names if <M t="t" /> asks for the row <M t="r" /> in the mode <M t="b" /> and has to wait.</span>
 
 </Theorem>
 

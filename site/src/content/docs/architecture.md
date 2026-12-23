@@ -32,7 +32,7 @@ It is written in [Rattle](https://github.com/anthropics/rattle), a language from
 | `lemma_row` | Values, their order, and a row as bytes | {{lines of row}} |
 | `lemma_key` | Index keys, whose bytes sort as the rows do | {{lines of key}} |
 | `lemma_mvcc` | Snapshots: which version of a row a transaction sees | {{lines of mvcc}} |
-| `lemma_lock` | Table locks, and finding a deadlock | {{lines of lock}} |
+| `lemma_lock` | Locks on tables and rows, and finding a deadlock | {{lines of lock}} |
 | `lemma_index` | A sorted index in pages of up to 128 entries | {{lines of index}} |
 | `lemma_wal` | The frames of the log, their checksum, and reading them after a crash | {{lines of wal}} |
 | `lemma_exec` | Filter, sort, join and aggregates | {{lines of exec}} |

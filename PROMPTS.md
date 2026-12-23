@@ -152,19 +152,17 @@ Read AGENTS.md, skills/change-the-engine/SKILL.md and skills/state-a-theorem/SKI
 to LemmaDB for a query of one table, with NOWAIT and SKIP LOCKED. Programs take work from a queue with it. Leave
 FOR SHARE and the other two refused.
 
-Today a transaction is in the way of another only by what it has written, which `update` in
-engine/lemma_core/src/lib.rt finds out. So the engine needs a call that locks a row by its id until the
-transaction ends. It waits and finds a deadlock as `update` does.
+The engine can do it already: `lock` in engine/lemma_core/src/lib.rt locks a row by its id until the transaction
+ends, waits and finds a deadlock as `update` does, and answers at once if `wait` is off. The theorems about it are
+in engine/lemma_core/specs/Lemmas/Locked.antt. What is missing is in crates/lemmadb: the parser, the statement, and
+the wait.
 
-What is hard: a lock is no change. It isn't in the log, and after it another transaction under REPEATABLE READ may
-still change the row without a 40001, so writing the same values again isn't the way. After a wait under READ
-COMMITTED the condition is looked at again on the row as it is then, and LIMIT counts only rows that were locked.
-Under REPEATABLE READ a row that was changed since the snapshot gives 40001.
+What is hard: after a wait under READ COMMITTED the condition is looked at again on the row as it is then, and LIMIT
+counts only rows that were locked. Under REPEATABLE READ a row that was changed since the snapshot gives 40001.
 
-Done means: a theorem says that a lock changes no row that any transaction sees. A planted bug that keeps the lock
-after ROLLBACK is caught, tests/random_schedules.py uses it, and tests/sql/for_update.sql has PostgreSQL's own
-answers, with 55P03 for NOWAIT and the refusals with DISTINCT, GROUP BY and aggregates. ./check, ./check engine,
-./check bugs lemma_core, ./check proofs and ./check postgres pass.
+Done means: a planted bug that keeps the lock after ROLLBACK is caught, tests/random_schedules.py uses it, and
+tests/sql/for_update.sql has PostgreSQL's own answers, with 55P03 for NOWAIT and the refusals with DISTINCT,
+GROUP BY and aggregates. ./check and ./check postgres pass.
 ```
 
 ## 9. max through an index

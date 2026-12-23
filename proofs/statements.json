@@ -121,6 +121,46 @@
       "under": []
     },
     {
+      "name": "one_holder",
+      "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
+      "line": 528,
+      "statement": "pub one_holder : (db : Db) → Reach db\n    → (i j : ℕ) (one two : Active) → get_elem? db.active i ≡ some one → get_elem? db.active j ≡ some two → one.xid ≢ two.xid\n    → (p q : ℕ) (its other : Locked) → get_elem? one.locked p ≡ some its → get_elem? two.locked q ≡ some other\n    → its.table ≡ other.table → its.id ≡ other.id\n    → conflicts its.mode other.mode ≡ false",
+      "comment": "Two open transactions never hold one row in modes that conflict.",
+      "under": []
+    },
+    {
+      "name": "waits_for",
+      "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
+      "line": 548,
+      "statement": "pub waits_for : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode) (holder : ℕ)\n    → row_blocker xid table id (strength mode) db.row_locks ≡ some holder\n    → (holder ≢ xid) × Any (λ (it : Active). (it.xid ≡ holder) × Stands_in table id mode it) db.active",
+      "comment": "Whoever has to wait for a row waits for another open transaction that stands in the way.",
+      "under": []
+    },
+    {
+      "name": "free_to_take",
+      "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
+      "line": 560,
+      "statement": "pub free_to_take : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode)\n    → row_blocker xid table id (strength mode) db.row_locks ≡ none\n    → (i : ℕ) (mine : Active) → get_elem? db.active i ≡ some mine → mine.xid ≢ xid\n    → (p : ℕ) (it : Locked) → get_elem? mine.locked p ≡ some it → it.table ≡ table → it.id ≡ id\n    → conflicts it.mode (strength mode) ≡ false",
+      "comment": "Whoever doesn't have to wait has nobody in the way.",
+      "under": []
+    },
+    {
+      "name": "held_by_open",
+      "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
+      "line": 573,
+      "statement": "pub held_by_open : (db : Db) → Reach db → (table id : ℕ) (held : Held) → In held (row_locks_at table id db.row_locks)\n    → Any (Owns table (way_of id) held) db.active",
+      "comment": "No lock outlives its transaction.",
+      "under": []
+    },
+    {
+      "name": "as_postgres",
+      "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
+      "line": 65,
+      "statement": "pub as_postgres : (held wanted : RowMode) → conflicts (strength held) (strength wanted) ≡ row_conflict held wanted",
+      "comment": "",
+      "under": []
+    },
+    {
       "name": "deadlock_exact",
       "file": "engine/lemma_lock/specs/Lemmas/Deadlock.antt",
       "line": 274,
@@ -181,7 +221,7 @@
     {
       "name": "reach_sound",
       "file": "engine/lemma_core/specs/Lemmas/Scanning/Reaching.antt",
-      "line": 415,
+      "line": 432,
       "statement": "pub reach_sound : (db : Db) → Reach db → AllSound db.tables",
       "comment": "",
       "under": []
@@ -189,7 +229,7 @@
     {
       "name": "unique_holds",
       "file": "engine/lemma_core/specs/Lemmas/Unique.antt",
-      "line": 323,
+      "line": 332,
       "statement": "pub unique_holds : (db : Db) → Ran db\n    → (t : ℕ) (table : Table) → get_elem? db.tables t ≡ some table\n    → (i : ℕ) (index : Keyed) → get_elem? table.indexes i ≡ some index → index.unique ≡ true\n    → (columns : ℕ) (rows : Rows) → get_elem? (committed db) t ≡ some (columns, rows)\n    → (p q a b : ℕ) (x y : List Value) → get_elem? rows p ≡ some (a, x) → get_elem? rows q ≡ some (b, y) → a ≢ b\n    → project x index.columns ≡ project y index.columns → has_null (project x index.columns) ≡ true",
       "comment": "Two rows that a new transaction reads from one table never have the same key in a unique index, unless there is a NULL in it. `Ran` is needed, and `Reach` isn't enough: see `UniqueForged`.",
       "under": []
@@ -197,7 +237,7 @@
     {
       "name": "ran_reach",
       "file": "engine/lemma_core/specs/Lemmas/Unique.antt",
-      "line": 60,
+      "line": 63,
       "statement": "pub ran_reach : {db : Db} → Ran db → Reach db",
       "comment": "",
       "under": []
@@ -540,7 +580,7 @@
     {
       "name": "others_unmoved",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 80,
+      "line": 88,
       "statement": "pub others_unmoved : (xid mark other table : ℕ) (db : Db) → other ≢ xid → state db.status xid ≢ 1\n    → scan other table (undo_to xid mark db).0 ≡ scan other table db",
       "comment": "",
       "under": []
@@ -548,7 +588,7 @@
     {
       "name": "gets_unmoved",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 109,
+      "line": 118,
       "statement": "pub gets_unmoved : (xid mark other table id : ℕ) (db : Db) → other ≢ xid → state db.status xid ≢ 1\n    → get other table id (undo_to xid mark db).0 ≡ get other table id db",
       "comment": "",
       "under": []
@@ -556,15 +596,15 @@
     {
       "name": "commits_first",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 243,
-      "statement": "pub commits_first : (xid mark at : ℕ) (mine : Active) (db : Db) → Marked xid mark at mine db\n    → (commit xid (undo_to xid mark db).0).0.log ≡ log_with (take mark mine.ops) db.log db.frames",
+      "line": 265,
+      "statement": "pub commits_first : (xid mark at : ℕ) (mine : Active) (db : Db) → Marked xid mark at mine db\n    → (commit xid (undo_to xid mark db).0).0.log ≡ log_with (take (first_of mark mine.locked) mine.ops) db.log db.frames",
       "comment": "",
       "under": []
     },
     {
       "name": "failure_undone",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 189,
+      "line": 209,
       "statement": "  pub failure_undone : undo_to xid mark (fail at db) ≡ undo_to xid mark db",
       "comment": "If a call failed in between, `undo_to` gives the same as if there had been no such call.",
       "under": [
@@ -572,9 +612,17 @@
       ]
     },
     {
+      "name": "back_at_mark",
+      "file": "engine/lemma_core/specs/Lemmas/Marking.antt",
+      "line": 163,
+      "statement": "pub back_at_mark : (db after : Db) → Reach db → (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine\n    → From_mark mine.xid mine.ops mine.locked db after\n    → (i : ℕ) (now : Active) → get_elem? after.active i ≡ some now → now.xid ≡ mine.xid → now.failed ≡ false\n    → let mark = reached_by mine in let back = resumed (first_of mark now.locked) mark now in\n      (back.ops ≡ mine.ops) × (back.locked ≡ mine.locked)",
+      "comment": "`now` is what `mine` has become. If it goes back to its mark, it has done and locked what it had then.",
+      "under": []
+    },
+    {
       "name": "insert_undone",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 563,
+      "line": 645,
       "statement": "  pub insert_undone : (table : ℕ) (row : List Value)\n      → If_done As_marked (insert xid table row (Engine.mark xid before).0)",
       "comment": "",
       "under": [
@@ -584,7 +632,7 @@
     {
       "name": "update_undone",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 568,
+      "line": 650,
       "statement": "  pub update_undone : (table id : ℕ) (row : List Value)\n      → If_done As_marked (update xid table id row (Engine.mark xid before).0)",
       "comment": "",
       "under": [
@@ -594,7 +642,7 @@
     {
       "name": "delete_undone",
       "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 573,
+      "line": 655,
       "statement": "  pub delete_undone : (table id : ℕ) → If_done As_marked (delete xid table id (Engine.mark xid before).0)",
       "comment": "",
       "under": [
@@ -668,7 +716,7 @@
     {
       "name": "recover_again",
       "file": "engine/lemma_core/specs/Lemmas/Replay.antt",
-      "line": 143,
+      "line": 142,
       "statement": "pub recover_again : (bytes : List ℕ) → recover (recover bytes).0.log ≡ recover bytes",
       "comment": "",
       "under": []
