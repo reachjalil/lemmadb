@@ -1,5 +1,4 @@
 import { all, code, count } from '../../lib/facts';
-import { isOpen } from '../../lib/repository';
 import { day } from '../../lib/results';
 import { claim, link, piece, planted, result, statement } from './paper';
 import Checks from './Checks.astro';
@@ -113,8 +112,6 @@ statement, and the conditions, some of which matter. One comes back often: numbe
 types of the code see to that.
 
 <Theorems />
-
-{!isOpen && <p>Each exact statement names the file and the line where it stands. The repository opens with version 0.1 of LemmaDB, and from then on these names are links.</p>}
 
 ### What isn't covered
 

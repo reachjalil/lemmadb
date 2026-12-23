@@ -5,7 +5,6 @@ import { parts } from '../content.config';
 import corpus from '../../../proofs/results/corpus.json';
 import checked from '../../../proofs/results/theorems.json';
 import { all, code as verdict, count, parts as engine } from './facts';
-import { isOpen, repository } from './repository';
 
 export type Doc = CollectionEntry<'docs'>;
 
@@ -47,14 +46,6 @@ export const prompts = [...tasks.matchAll(/^\| \[(\d+)\]\(#.+?\) \| (.+?) \| (.+
 });
 
 const fill = (text: string) => text.replace(/\{\{(.+?)\}\}/g, (_, name) => fact(name));
-
-/** What a page says first if it needs the source, while only a few can read that */
-export const waits = (doc: Doc) =>
-  doc.data.source && !isOpen
-    ? { before: 'This page needs the repository, which opens with version 0.1. Until then you can ', link: 'run LemmaDB in your browser', to: '/play' }
-    : undefined;
-/** A link to a private repository gives an error, so until it is public only the words of the link are left. */
-const links = (text: string, link: RegExp) => (isOpen ? text : text.replace(link, '$1'));
 
 // ---- For a reader
 
@@ -109,14 +100,14 @@ export function pieces(doc: Doc): (string | { figure: string })[] {
     .replace(/(?<!<pre[^>]*>)<code>(.*?)<\/code>/gs, (_, name) => `<code>${whole(name)}</code>`)
     .replaceAll('<table>', '<div class="scroll"><table>')
     .replaceAll('</table>', '</table></div>');
-  return links(html, new RegExp(`<a href="${repository}[^"]*">([\\s\\S]*?)</a>`, 'g')).split('\0').map((piece, i) => (i % 2 ? { figure: piece } : piece));
+  return html.split('\0').map((piece, i) => (i % 2 ? { figure: piece } : piece));
 }
 
 // ---- For a program
 
 /** The page as Markdown, with its title, and with links that work from anywhere. */
 export function markdown(doc: Doc): string {
-  const body = links(fill(doc.body!), new RegExp(`\\[([^\\]]+)\\]\\(${repository}[^)]*\\)`, 'g'))
+  const body = fill(doc.body!)
     .replace('```figure-prompts\n```', () =>
       prompts.map((it) => `${it.gap} (${it.where}):\n\n\`\`\`text\n${it.text}\n\`\`\``).join('\n\n'))
     .replace(/^```([\w-]+)(?:.*?terminal=(\d))?.*$/gm, (_, language, terminal) =>
@@ -124,9 +115,7 @@ export function markdown(doc: Doc): string {
     .replaceAll('](#', `](/docs/${doc.id}#`)
     .replace(/\]\((\/[^)#]*)(#[^)]*)?\)/g, (_, path, place = '') =>
       `](${site}${path}${path.startsWith('/docs') ? '.md' : ''}${place})`);
-  const wait = waits(doc);
-  const first = wait ? `${wait.before}[${wait.link}](${site}${wait.to}).\n\n` : '';
-  return `# ${doc.data.title}\n\n> ${doc.data.description}\n\n${first}${body.trim()}\n`;
+  return `# ${doc.data.title}\n\n> ${doc.data.description}\n\n${body.trim()}\n`;
 }
 
 export interface Section {

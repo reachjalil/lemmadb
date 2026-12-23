@@ -3,7 +3,6 @@ title: Contributing
 description: What helps the project most right now, how to run the checks, and how a change gets in.
 part: Change it
 order: 10
-source: true
 ---
 
 Changes are welcome, whether you write them or a coding agent does. The checks are the same for both, and a person answers for each change.

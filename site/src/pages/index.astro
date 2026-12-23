@@ -4,7 +4,7 @@ import Parts from '../components/Parts.astro';
 import Prompts from '../components/Prompts.astro';
 import Page from '../layouts/Page.astro';
 import checked from '../../../proofs/results/theorems.json';
-import { contributing, isOpen, repository } from '../lib/repository';
+import { contributing, repository } from '../lib/repository';
 import { all, around, code, count, quoted, rattle, wasmSent } from '../lib/facts';
 
 const lines = count(all.rattle);
@@ -43,7 +43,7 @@ const theorems = [
           <div><dt>seconds to check the proofs</dt><dd>{checked.seconds}</dd></div>
         </dl>
         <p class="status">
-          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around it are tested. '}{isOpen ? 'It is open source.' : 'It becomes open source with version 0.1.'}
+          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around it are tested. '}It is open source.
         </p>
         <p class="actions">
           <a class="button" href="/play">Try it in your browser</a>
@@ -81,7 +81,7 @@ const theorems = [
           <p>
             Run SQL in <a href="/play">two sessions on a page</a>, and kill the database in the middle of a commit. Learn how
             databases work from one small enough to read. Learn Rattle from
-            a real program. {isOpen ? 'Change' : 'When the source opens, change'} it with a coding agent, and let the checker judge the result.
+            a real program. Change it with a coding agent, and let the checker judge the result.
           </p>
         </div>
       </div>
@@ -261,20 +261,18 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
     </section>
 
     <section class="section" id="open">
-      <h2>{isOpen ? 'Open source, and open to you' : 'Open source with version 0.1'}</h2>
+      <h2>Open source, and open to you</h2>
       <div class="prose">
         <p>
           LemmaDB is the open-source database engine from the makers of PostDurable. Claude, an AI model, writes most of it, and
           people decide what gets built and what may be claimed.
         </p>
         <p>
-          The engine, its proofs, the tests and this site {isOpen ? 'are' : 'will be'} on GitHub under the Apache License 2.0.
+          The engine, its proofs, the tests and this site are on GitHub under the Apache License 2.0.
           You can help without knowing how to write a proof: make it lose a committed row, plant a bug that our tests
           miss, or add a piece of PostgreSQL’s SQL that you need.
         </p>
-        {isOpen
-          ? <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>How to contribute</a></p>
-          : <p>Want to help before then? Write to <a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a>.</p>}
+        <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>How to contribute</a></p>
       </div>
     </section>
   </div>

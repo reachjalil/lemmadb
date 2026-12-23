@@ -12,8 +12,6 @@ const docs = defineCollection({
     description: z.string().max(170),
     part: z.enum(parts),
     order: z.number(),
-    /** Whether a reader needs the repository to follow the page */
-    source: z.boolean().default(false),
   }),
 });
 

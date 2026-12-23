@@ -3,7 +3,6 @@ title: Install
 description: Build LemmaDB from its source on a Mac or on Linux, and see that it works.
 part: Start
 order: 1
-source: true
 ---
 
 There is no release to download yet, so you build LemmaDB from its source.

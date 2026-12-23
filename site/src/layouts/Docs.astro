@@ -1,7 +1,7 @@
 ---
 /** A page of the documentation: the list of pages, a search, the text, and the way to the next page. */
 import Page from './Page.astro';
-import { type Doc, docs, grouped, waits } from '../lib/docs';
+import { type Doc, docs, grouped } from '../lib/docs';
 
 interface Props {
   doc?: Doc;
@@ -13,7 +13,6 @@ const at = doc ? docs.indexOf(doc) : -1;
 const next = docs[at + 1];
 const last = docs[at - 1];
 const headings = doc?.rendered?.metadata?.headings?.filter((it) => it.depth === 2) ?? [];
-const wait = doc && waits(doc);
 const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
 ---
 <Page title={title} description={description}>
@@ -48,7 +47,6 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
       <article class="prose">
         <h1>{title}</h1>
         <p class="lead soft">{description}</p>
-        {wait && <p class="wait">{wait.before}<a href={wait.to}>{wait.link}</a>.</p>}
         <slot />
       </article>
       <nav class="turn" aria-label="Next and previous page">
@@ -80,7 +78,6 @@ const markdown = doc ? `/docs/${doc.id}.md` : '/docs.md';
   .pages ul ul { padding-left: 0.9rem; border-left: 1px solid var(--line); margin-block: 0.15rem 0.35rem; font-size: 0.86rem; }
   .pages ul ul a { color: var(--soft); }
 
-  .wait { border-left: 2px solid var(--lost); padding-left: 0.9rem; }
 
   .turn:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; max-width: var(--measure); margin-top: 4rem; border-top: 1px solid var(--ink); padding-top: 0.8rem; }
   .turn a { text-decoration: none; }

@@ -1,16 +1,14 @@
 ---
 // Asks a reader who is about to leave for a star or a hand. It covers nothing, keeps the focus where it is, and
 // comes once: not before 30 seconds on a page, and never again after that.
-import { contributing, isOpen, repository } from '../lib/repository';
+import { contributing, repository } from '../lib/repository';
 ---
-{isOpen && (
-  <aside class="invite noprint" aria-label="Help LemmaDB" hidden>
-    <button type="button" aria-label="Close">×</button>
-    <p class="title">LemmaDB is open source</p>
-    <p>A star helps others find it. Or make it lose a committed row, and tell us how.</p>
-    <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>Contribute</a></p>
-  </aside>
-)}
+<aside class="invite noprint" aria-label="Help LemmaDB" hidden>
+  <button type="button" aria-label="Close">×</button>
+  <p class="title">LemmaDB is open source</p>
+  <p>A star helps others find it. Or make it lose a committed row, and tell us how.</p>
+  <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>Contribute</a></p>
+</aside>
 
 <script>
   const card = document.querySelector<HTMLElement>('.invite');

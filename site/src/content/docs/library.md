@@ -3,7 +3,6 @@ title: Use it as a library
 description: Run LemmaDB inside a Rust program, without a server. Sessions, parameters, answers and errors, and a log of your own.
 part: Use it
 order: 5
-source: true
 ---
 
 LemmaDB is a Rust library first, and its program is a thin layer over it. Inside your own program there is no server to start and no connection that can break.

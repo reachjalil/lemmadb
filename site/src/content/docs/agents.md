@@ -3,7 +3,6 @@ title: Extend it with an agent
 description: How to add what you need with a coding agent, which judges check its work, what it may not do, and what can still go wrong.
 part: Change it
 order: 9
-source: true
 ---
 
 LemmaDB lacks most of what PostgreSQL has. When you need something that isn't there, ask a coding agent to add it. This page says how, and why you don't have to take the agent's word for the result.

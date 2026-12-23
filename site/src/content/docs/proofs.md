@@ -3,7 +3,6 @@ title: Check the proofs yourself
 description: Get the proof checker, run it on every theorem, read one of them, and break one on purpose to see it refuse.
 part: Understand it
 order: 8
-source: true
 ---
 
 You don't have to believe what we say about the proofs. They are files in the repository, and the program that checks them runs on your machine.

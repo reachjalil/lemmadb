@@ -3,7 +3,7 @@ import checked from '../../../proofs/results/theorems.json';
 import { grouped, prompts, site } from '../lib/docs';
 import { latest } from '../lib/benchmarks';
 import { all, around, code, count, rattle } from '../lib/facts';
-import { isOpen, repository } from '../lib/repository';
+import { repository } from '../lib/repository';
 
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
 const parts = grouped.map(({ part, pages }) =>
@@ -12,7 +12,7 @@ const parts = grouped.map(({ part, pages }) =>
 export const GET = () =>
   new Response(`# LemmaDB
 
-> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of definitions and proofs, and around that ${count(around)} lines of plain Rust that no proof covers. It is a research preview: don't keep data in it that you can't lose. ${isOpen ? 'The source is open under the Apache License 2.0.' : 'Version 0.1 is being built now, and the source opens with it.'}
+> A small PostgreSQL-compatible database (a stated subset, listed below) with its core written in Rattle, Anthropic's Rust-like language in which a program carries a proof of what it does. ${count(all.rattle)} lines of Rattle, with ${count(all.proof)} lines of definitions and proofs, and around that ${count(around)} lines of plain Rust that no proof covers. It is a research preview: don't keep data in it that you can't lose. The source is open under the Apache License 2.0.
 
 What is true of it, to the letter:
 
@@ -45,7 +45,7 @@ Lemma: a statement proved on its own, so that a larger proof can stand on it. Fr
 
 Who makes what. Anthropic made Rattle and its proof checker AnTT, and published them as a research preview that it doesn't maintain. LemmaDB is written in that language by others, the makers of PostDurable, and Anthropic has no part in the project. Claude, Anthropic's AI model, writes most of its code, proofs and pages, and people decide.
 
-Can I get the source? ${isOpen ? 'Yes. See ' + repository + '.' : 'Not yet. The repository is private until version 0.1.'} The demo on ${site} runs the real engine today.
+Can I get the source? Yes. See ${repository}. The demo on ${site} runs the real engine today.
 
 An everyday example. Ada has 100 and Bo has 0. Move 30 from Ada to Bo. That is two changes, and they belong to one transaction. If the power fails between them, recovery drops the unfinished transaction, so Ada has 100 again. If the transaction had committed, Ada has 70 and Bo has 30. There is never a state where 30 is missing.
 
@@ -76,12 +76,12 @@ ${parts.join('\n\n')}
 - [What is proved](${site}/proofs): claims about LemmaDB by subject, each with what stands behind it and what it doesn't say, and what the checks last said
 - [The paper](${site}/paper): the design of the engine, each theorem in words and in mathematics, and what none of them covers
 - [Databases in Rattle](${site}/databases-in-rattle): the databases that others write in Rattle, with what is proved and what is tested about each, and where each is ahead of LemmaDB
-${latest ? `- [Speed and size](${site}/benchmarks): LemmaDB beside PostgreSQL and SQLite, and where it loses\n` : ''}${isOpen ? `
+${latest ? `- [Speed and size](${site}/benchmarks): LemmaDB beside PostgreSQL and SQLite, and where it loses\n` : ''}
 ## Source
 
 - [The repository](${repository}): the engine in engine/, the database around it in crates/lemmadb, and the tests in tests/
 - [AGENTS.md](${repository}/blob/main/AGENTS.md): the map of the source and the rules for changing it
-` : ''}
+
 ## Optional
 
 - [All pages in one file](${site}/llms-full.txt)

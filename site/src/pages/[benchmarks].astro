@@ -7,7 +7,6 @@ import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
 import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, rented, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
 import { all, around, count } from '../lib/facts';
-import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
 
 export const getStaticPaths = () => (latest ? [{ params: { benchmarks: 'benchmarks' } }] : []);
@@ -372,7 +371,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
 
       <h2 id="run">Measure it yourself</h2>
       <p>
-        {isOpen ? 'This' : 'The repository opens with version 0.1. Then this command'} builds LemmaDB, measures all three, and
+        This builds LemmaDB, measures all three, and
         writes a new file of results. It needs Rust, Python 3, a C compiler and PostgreSQL 18.
       </p>
       <pre><code>python3 {script}</code></pre>

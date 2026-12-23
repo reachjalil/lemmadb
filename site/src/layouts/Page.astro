@@ -7,7 +7,7 @@ import Invite from '../components/Invite.astro';
 import cards from '../data/cards.json';
 import { latest } from '../lib/benchmarks';
 import { code } from '../lib/facts';
-import { isOpen, repository } from '../lib/repository';
+import { repository } from '../lib/repository';
 
 interface Props {
   title: string;
@@ -39,7 +39,7 @@ const picture = new URL(`/cards/${card}.png`, Astro.site).href;
 const home = new URL('/', Astro.site).href;
 const license = 'https://www.apache.org/licenses/LICENSE-2.0';
 const software = {
-  '@type': 'SoftwareSourceCode', name: 'LemmaDB', url: home, ...(isOpen && { codeRepository: repository }),
+  '@type': 'SoftwareSourceCode', name: 'LemmaDB', url: home, codeRepository: repository,
   programmingLanguage: ['Rattle', 'Rust'], license, creativeWorkStatus: 'Research preview',
 };
 const article = first === 'paper' ? 'ScholarlyArticle' : second && { docs: 'TechArticle', notes: 'Article' }[first];
@@ -96,11 +96,11 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <footer class="foot">
       <div class="wrap">
         <p>
-          {isOpen ? 'LemmaDB is open source under the Apache License 2.0, and a research preview.' : 'LemmaDB is a research preview. It will be open source under the Apache License 2.0.'} It isn’t affiliated with the PostgreSQL project or
-          with Anthropic.
+          LemmaDB is open source under the Apache License 2.0, and a research preview. It isn’t affiliated with the
+          PostgreSQL project or with Anthropic.
         </p>
         <ul>
-          {isOpen && <li><a href={repository}>GitHub</a></li>}
+          <li><a href={repository}>GitHub</a></li>
           <li><a href="/databases-in-rattle">Databases in Rattle</a></li>
           <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
           <li><a href="/llms.txt">llms.txt</a></li>

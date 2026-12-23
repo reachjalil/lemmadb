@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import Standing from '../components/charts/Standing.astro';
 import Page from '../layouts/Page.astro';
 import { code, count } from '../lib/facts';
-import { isOpen, repository } from '../lib/repository';
+import { repository } from '../lib/repository';
 import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, ranOn, results, sample, source, statements, typeset, web } from '../lib/results';
 
 const said: Record<Label, string> = {
@@ -113,7 +113,6 @@ const title = 'What is proved, and what is only tested';
       </p>
       <p>
         The page is made from <a href={web('proofs')}>the results in the repository</a> each time the site is built.
-        {!isOpen && 'The repository opens with version 0.1. From then on, the file names here are links.'}
       </p>
       {sample && <p class="made-up"><b>Made-up data.</b> This is a trial of the page, and its numbers mean nothing.</p>}
 
@@ -192,7 +191,7 @@ const title = 'What is proved, and what is only tested';
     <div class="prose">
       <h2 id="checks">What the checks said</h2>
       <p>
-        Each check is a command{isOpen && ' that anyone can run'}, and this is what it said last.
+        Each check is a command that anyone can run, and this is what it said last.
         {machines.length === 1
           ? `All of them ran on one machine, ${machines[0].all}.`
           : `They ran on these machines: ${machines.map(({ name, more }, i) => `${between(i, machines.length)}${name} (${more})`).join('')}.`}
@@ -200,8 +199,8 @@ const title = 'What is proved, and what is only tested';
       {proof && !/Linux x86_64/.test(proof.machine) && (
         <p>
           The proof checker’s authors have tested it well on x86-64 Linux only, and here it ran on another kind of machine.
-          {isOpen && <>On <a href={`${repository}/actions/workflows/engine.yml`}>GitHub an x86-64 Linux machine</a> has it read every
-          theorem again after each change to the engine.</>}
+          On <a href={`${repository}/actions/workflows/engine.yml`}>GitHub an x86-64 Linux machine</a> has it read every
+          theorem again after each change to the engine.
         </p>
       )}
       <p>
@@ -212,7 +211,7 @@ const title = 'What is proved, and what is only tested';
       {results.some((it) => it.check === 'rattle' && !it.run) && (
         <p>
           Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So its time below
-          can be that of a second run.{isOpen && <> <a href={web('docs/run.md')}>How to repeat it</a> is in the repository.</>}
+          can be that of a second run. <a href={web('docs/run.md')}>How to repeat it</a> is in the repository.
         </p>
       )}
     </div>
@@ -239,7 +238,7 @@ const title = 'What is proved, and what is only tested';
 
       <h2 id="run">Check it yourself</h2>
       <p>
-        {isOpen ? 'In a copy of the repository' : 'Once the repository is open'}, one command checks the proofs, the engine,
+        In a copy of the repository, one command checks the proofs, the engine,
         the Rust around it, and LemmaDB’s answers beside those of PostgreSQL 18. It asks nearly the same as the list above, with
         fewer random inputs, shorter histories and fewer kills, and it doesn’t try the protocol’s tests on PostgreSQL.
       </p>
