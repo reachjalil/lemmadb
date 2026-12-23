@@ -79,7 +79,7 @@ databases.
 
 <Parts />
 
-One thread at a time calls the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
+Only one thread at a time changes the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
 the caller asks again once that one has ended. Only one call has a precondition: `finish_index` wants an index that was begun
 in the same database. Any other call that makes no sense, such as a write to a table that isn't there, gets an answer that says so.
 
@@ -103,8 +103,8 @@ find out afterwards which key was taken. SQL can't set one yet.
 
 Around the engine is ordinary Rust. It turns SQL into calls, puts joins and groups together, keeps sessions and files, and
 speaks PostgreSQL's protocol, so `psql` can connect. For simple conditions, sums and orders it uses the operators of the engine.
-[A list](/#postgres) says which SQL it takes so far. This part matters as much as the engine: it decides when to flush, and it lets
-in one call at a time, which is what the theorems assume. No theorem is about it.
+[A list](/#postgres) says which SQL it takes so far. This part matters as much as the engine: it decides when to flush, and while
+a call changes the engine it lets in no other, which is what the theorems assume. No theorem is about it.
 
 </Section>
 
@@ -329,9 +329,11 @@ as a whole looks like a shorter log. Only the disk can prevent that.
 ### What a flush has to do
 
 The theorems so far end where the bytes leave the engine. A write that the operating system has accepted can still sit in a buffer
-when the power goes. So the program around the engine asks for a flush after each write, and it lets no answer out before the
-flush has come back. That goes for reads too. A SELECT can see a commit that is still on its way to the disk, and then its
-answer waits for the same flush. Commits that arrive during one flush share the next.
+when the power goes. So the program around the engine asks for a flush after each write, and it lets no answer out before
+everything that the answer rests on is on the disk. A `SELECT` outside a transaction shows the rows as they were when the last
+finished flush began, so it waits for nothing. A transaction that has written, or one under REPEATABLE READ, can see a commit
+that is still on its way to the disk. If its answer depends on that commit, it waits for the same flush. Commits that arrive during
+one flush share the next.
 
 If the write or the flush of a commit fails, nobody can tell what the disk now has, and trying again can make it worse
 <Cite id="fsync" />. The database then takes no more work, and a server ends by itself. Opening it again reads the log from the start. A client
@@ -650,8 +652,8 @@ bugs in three verified systems, most of what they found sat at such an edge <Cit
 **Everything lives in memory.** A database has to fit there, and a start reads the whole log. The log on disk is there to survive a
 crash, and not to hold more.
 
-**One statement at a time.** The engine is one state machine, so it uses one processor core. Commits can share a flush, but they
-can't run side by side.
+**One writer at a time.** The engine is one state machine. Statements that only read look at it side by side, each on a processor
+core of its own, but one that writes has it alone. Commits can share a flush, but they can't run side by side.
 
 **It's small.** To the engine a value is NULL, a boolean, a whole number of 64 bits or text. The program around it writes its other
 types, such as dates, as one of these. Text sorts by its bytes. A transaction can't write more than 64 MiB. There are no foreign keys

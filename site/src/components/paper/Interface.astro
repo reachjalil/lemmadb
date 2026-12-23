@@ -13,7 +13,7 @@ const calls: [names: string[], says: string][] = [
   [['lock'], 'Locks a row that the transaction sees until its end, in one of PostgreSQL’s four modes. The program asks for one of them, for a row that a statement has looked at and leaves as it is.'],
   [['commit', 'abort'], 'End a transaction.'],
   [['mark', 'undo_to'], 'Set a savepoint, and take back what the transaction did after it. SQL can’t ask for either yet.'],
-  [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. The program doesn’t use it so far.'],
+  [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. All plain reads share one that shows what’s on the disk.'],
   [['create_table', 'create_index'], 'Make a table or an index, and commit by themselves.'],
   [['start_index', 'grow_index', 'finish_index'], 'Build an index in parts. In between others can read the table, and write to other tables. The program doesn’t use them so far.'],
   [['drop_last_index'], 'Takes away the index of a table that was made last. The program doesn’t use it so far.'],

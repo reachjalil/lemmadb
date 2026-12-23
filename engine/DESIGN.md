@@ -313,8 +313,20 @@ Wherever the log ends behind that place, recovery gives the rows of that commit 
 was true at that commit already. If a shorter log was written since, it has to be there as a whole. `Lemmas/Waiting.antt` has
 a small database for each kind, in which one byte less would have been too few.
 
-`store.rs` doesn't tell these apart. It waits for the whole log as it was when the statement had its answer, which is enough for
-each of them. That it does so is tested and not proved. A program that would wait for less has to keep to the table.
+`store.rs` waits for less than the whole log in these cases:
+
+- A read outside a transaction, or in one under READ COMMITTED that has written nothing, looks at the engine as it was when the
+  last finished flush began. A transaction of the program itself holds that snapshot (`Lemmas/Holding.antt`). The disk has all
+  that it shows, so the answer waits for nothing.
+- Any other SELECT, and each UPDATE, DELETE and INSERT, sees a newer state. If the state on the disk gives it the same rows, and
+  during a flush also the state that this flush stores, the answer goes out at once. The table asks for more here.
+- If they give it other rows, a transaction under REPEATABLE READ waits for the log as it was when its snapshot was taken.
+- An INSERT tells a number of a `serial` column before that is on the disk. It is stored with the end of the transaction, and
+  until then it can come again after a stop.
+
+A COMMIT waits for its own bytes. Everything else waits for the whole log as it was when the statement had its answer, which is
+enough for each line of the table. That the program does all this is tested and not proved. For the second case there is no
+theorem either: none says that rows which both states have can be told.
 
 ## How a claim is checked
 
