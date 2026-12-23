@@ -251,7 +251,7 @@
       "area": "indexes",
       "label": "tested",
       "says": "A unique index held in every short history of two transactions, and after recovering each of them.",
-      "means": "Every sequence of moves on one small table up to the length in the result, with at most two transactions at a time, one of each isolation level. A move is BEGIN, an insert, update or delete of a few rows with one of two keys, COMMIT, ROLLBACK, CREATE INDEX, VACUUM or a restart, and a sequence ends where a transaction has to wait. Nearly half of them end without an index, and then there is nothing to break; longer histories are only sampled.",
+      "means": "Every sequence of moves on one small table up to the length in the result, with at most two transactions at a time, one of each isolation level, and a third one that makes an index in parts. A move is BEGIN, an insert, update or delete of a few rows with one of two keys, a mark or the way back to it, COMMIT, ROLLBACK, CREATE INDEX, the start or the next step of an index in parts, VACUUM or a restart, and a sequence ends where a transaction has to wait. About half of them end without an index, and then there is nothing to break; longer histories are only sampled.",
       "theorems": [],
       "tests": ["histories"]
     },
