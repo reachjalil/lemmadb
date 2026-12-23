@@ -1525,6 +1525,58 @@ mod tests {
         assert_eq!(read(&store), read(&reopen(&disk)));
     }
 
+    #[test]
+    fn whoever_reads_the_log_gets_a_commit_that_nobody_has_flushed() {
+        let store = open(&Shared::default());
+        commit(&mut store.enter().unwrap(), 1);
+        let log = store.log_bytes().unwrap();
+        assert_eq!(numbers(&mut Db::recover(&log).0), [1]);
+    }
+
+    /// Somebody can take the log to read it while a flush still waits for the engine.
+    #[test]
+    fn a_flush_that_comes_without_the_log_waits_for_it() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let log = store.borrow_log().unwrap();
+        let other = store.clone();
+        let writer = session(move || {
+            let mut turn = other.enter()?;
+            commit(&mut turn, 1);
+            turn.flush();
+            turn.finish()
+        });
+        assert!(waits(&writer));
+        store.progress().log = Some(log);
+        store.flushed.notify_all();
+        assert_eq!(soon(&writer), Ok(()));
+        assert_eq!(disk.disk().after_a_power_cut(), [1]);
+    }
+
+    /// A flush can begin just before somebody takes the log to read it, and it can fail.
+    #[test]
+    fn whoever_waits_for_the_log_holds_up_nobody_and_hears_of_a_failure() {
+        for (room, code) in [(None, None), (Some(5), Some("53100"))] {
+            let disk = Shared::default();
+            let store = open(&disk);
+            let before = disk.disk().begun;
+            disk.disk().room = room;
+            disk.hold(true);
+            let [one, two, three] = [(); 3].map(|_| store.clone());
+            let writer = session(move || insert(&one, 1));
+            while disk.disk().begun == before {
+                thread::yield_now();
+            }
+            let log = session(move || two.borrow_log().map(drop));
+            assert!(waits(&log));
+            let reader = session(move || three.look()?.answer());
+            assert_eq!(soon(&reader), Ok(()));
+            disk.hold(false);
+            let ends = [soon(&writer), soon(&log)];
+            assert_eq!(ends.map(|end| end.err().map(|error| error.code)), [code; 2]);
+        }
+    }
+
     /// One session holds a row, one waits for it, one flushes, and one waits for that flush. One has shut the gate for
     /// a shorter log, and one waits there. Gives the store, and what the last five get once the disk goes on.
     fn six_sessions(disk: &Shared) -> (Arc<Store>, [Receiver<Result<(), Error>>; 5]) {
