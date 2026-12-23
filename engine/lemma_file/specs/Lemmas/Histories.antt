@@ -4,15 +4,16 @@ from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     AfterKill, AfterPowerCut, AnyOf, File, Finds, Folder, Left, OnDisk, SyncAll, acted, flushed, given_up, on_disk,
     on_file
-from Rattle.lemma_file.specs.Form use log_in
+from Rattle.lemma_file.specs.Form use log_in, old_log_in
 from Rattle.lemma_file.specs.History use
-    Append, Begin, Empty, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Reached, Replace, Safe, Start,
-    if_done, is_done
+    Append, Begin, Empty, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Safe,
+    Start, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use after_loss
 from Rattle.lemma_file.specs.Lemmas.Confirming use append_confirms, append_keeps
 from Rattle.lemma_file.specs.Lemmas.Ends use gives
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Holds
+from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use New_one, Same, replace_goes, shown_found
 from Rattle.lemma_file.specs.Lemmas.Starting use start_confirms, start_keeps, start_reads
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
@@ -196,6 +197,18 @@ sound (LeaveOut {folder} {may} {whole} {first} {log} {more} r is some_ enough) =
     let (good, now, older, _) = sound r in
     let (_, small) = one_of (whole, log ++ first ∷ more) may good is in
     (((enough, small), good), inr now, map_all folder.older (λ file each. inr each) older, tt)
+sound (Renew {after} {seen} {good} is small runs) =
+    let (between, runs) = old_start_replaces {good = good} {seen = seen} is runs in
+    go between (replace_goes runs)
+  where
+    log : List ℕ
+    log = take good (old_log_in seen)
+    go : (between : Folder) → (Same between after × (Said Done ≢ Said Done)) ⊎ New_one log between after (Said Done)
+        → Sound after [ (length log, log) ] true
+    go _ (inl (_, never)) = absurd (never refl)
+    go _ (inr (_, _, _, inl (_, never))) = absurd (never refl)
+    go _ (inr (file, there, has, inr none_)) =
+        open_sound (length log, log) after (omega, small) (acted SyncAll file, there, new_safe log file has) none_
 sound (GoOn {before} {after} {whole} {log} r _ one two) =
     let ((good, _), _, _, ((file, is, safe), none_)) = sound r in
     open_sound (whole, log) after good (file, one ∙ is, safe) (two ∙ none_)

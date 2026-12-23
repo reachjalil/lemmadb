@@ -3,7 +3,7 @@
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     After, Change, Comes, Fate, File, Lost, OnDisk, Partly, SetLen, Shown, Stored, Waits, Write, all_stored,
-    data_stored, each, flushed, given_up, is_stored, is_there, make
+    data_stored, each, flushed, given_up, is_stored, is_there, made, make
 from native.Decide use dec_lt
 from native.List use
     drop, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-append, length-drop,
@@ -112,3 +112,34 @@ after_all file = flushed_less all_stored (λ _. refl) file.base file.changes
 
 pub after_loss : (file : File) (found : List ℕ) → OnDisk (flushed given_up file) found → OnDisk file found
 after_loss file = flushed_less given_up (λ _. refl) file.base file.changes
+
+-- ---- Two of the files that a crash can leave
+
+-- All that was written can be there, whether it was flushed or not,
+pub all_there : (sure : Fate → Bool) (base : List ℕ) (changes : List (Fate × Change))
+    → After sure base changes (made base changes)
+all_there sure base [] = refl
+all_there sure base ((fate, change) ∷ older) = (made base older, all_there sure base older, comes (sure fate))
+  where
+    comes : (is_sure : Bool) → Comes is_sure change (made base older) (make change (made base older))
+    comes true = refl
+    comes false = all_is_part change (made base older)
+
+-- and after a power cut also nothing but what a flush has stored.
+abbrev pub stored : (base : List ℕ) → List (Fate × Change) → List ℕ
+stored base [] = base
+stored base ((Stored, change) ∷ older) = make change (stored base older)
+stored base ((Waits, _) ∷ older) = stored base older
+stored base ((Lost, _) ∷ older) = stored base older
+
+none_is_part : (change : Change) (file : List ℕ) → Partly change file file
+none_is_part (Write _ _) file = (omega, λ i _. inl refl)
+none_is_part (SetLen size) file = (omega, λ i _. refl)
+
+pub only_stored : (base : List ℕ) (changes : List (Fate × Change)) → After is_stored base changes (stored base changes)
+only_stored base [] = refl
+only_stored base ((Stored, change) ∷ older) = (stored base older, only_stored base older, refl)
+only_stored base ((Waits, change) ∷ older) =
+    (stored base older, only_stored base older, none_is_part change (stored base older))
+only_stored base ((Lost, change) ∷ older) =
+    (stored base older, only_stored base older, none_is_part change (stored base older))

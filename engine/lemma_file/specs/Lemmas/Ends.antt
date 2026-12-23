@@ -54,7 +54,7 @@ used_on log more first some_ =
     ap without_mark (zeros_go log more first some_) ∙ mark_goes log (without_zeros more) first
     ∙ ap (λ l. log ++ without_mark l) (sym (not_zero first (without_zeros more) some_))
 
-only_zeros : (n : ℕ) → without_zeros (replicate n 0) ≡ []
+pub only_zeros : (n : ℕ) → without_zeros (replicate n 0) ≡ []
 unfolding replicate
 only_zeros zero = refl
 only_zeros (suc n) = ap (before 0) (only_zeros n)

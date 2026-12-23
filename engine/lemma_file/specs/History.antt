@@ -2,9 +2,9 @@
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
-from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in
+from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
-from Rattle.lemma_file.types use Headed
+from Rattle.lemma_file.types use Headed, Old
 from native.List use length, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -64,9 +64,16 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → Reached before may false → before.log ≡ none → Runs (starts none 0) before outcome after
       → Reached after (if_done outcome [ (0, []) ] may) (is_done outcome)
 
+  -- A start that has found a file from before version 0.1 and put its log into one of the new form. From `Done` on that
+  -- is a log like any other, whatever was in the folder before.
+  Renew : {before after : Folder} {seen : List ℕ} {good : ℕ} → kind seen ≡ Old
+      → length (take good (old_log_in seen)) < 2 ^ 64 → Runs (starts (some seen) good) before (Said Done) after
+      → Reached after [ (length (take good (old_log_in seen)), take good (old_log_in seen)) ] true
+
   -- A start that reads `seen`, from which the engine takes `good` bytes of the log. It mustn't take less than what no
-  -- crash takes from the file. It takes no more than what one write can have added to that. After a kill this is so
-  -- by itself. After a power cut or a flush that failed it rests on the checksums, which tell garbage from a commit.
+  -- crash takes from the file, and it never does (`Lemmas.Commits.takes_all`). It mustn't take more than what one write
+  -- can have added to that. After a kill that is so by itself (`takes_no_more`). After a power cut or a flush that
+  -- failed it rests on the checksums, which tell garbage from a commit.
   Start : {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
       {sure seen : List ℕ}
       → Reached before may false → before.log ≡ some file → Shown file seen

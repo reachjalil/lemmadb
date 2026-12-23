@@ -1,0 +1,393 @@
+-- What each step of the program is for, and each thing that is taken for granted about a disk. LemmaDB's steps lose
+-- nothing (`Histories.found_again`). Others look nearly the same, and for each of them there is a history that loses
+-- something. The bytes in these logs are no commits, only the fewest that show it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lemma_file.specs.Disk use
+    Act, acted, make, on_file, After, AfterKill, AfterPowerCut, AnyOf, Create, DataLost, Do, Draft, File, Finds,
+    FirstPart, Folder, Left, Log, New, Nothing, OnDisk, PartOfLog, Partly, Remove, Rename, SetLen, Shown, SyncAll,
+    SyncData, SyncFolder, Write, each, forgotten, given_up, is_there, now, on_disk, settled, worked
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, kind, log_in, new_file
+from Rattle.lemma_file.specs.History use
+    Append, Begin, Begins, Empty, Gives, Kept, Reached, Replace, Safe, Start, if_done, is_done
+from Rattle.lemma_file.specs.Lemmas.Changes use after_all, all_there, only_stored, stored
+from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, after_again, ended, written_again_harmless
+from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
+from Rattle.lemma_file.specs.Lemmas.Harmless use Holds, plan_keeps
+from Rattle.lemma_file.specs.Lemmas.Heads use read_back
+from Rattle.lemma_file.specs.Lemmas.Histories use AllOf, found_again, one_is_safe, one_of, sound
+from Rattle.lemma_file.specs.Lemmas.Starting use start_is, start_reads
+from Rattle.lemma_file.specs.Steps use
+    Answer, Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, appends, opens,
+    put, replaces, saves, starts, starts_with, written_again
+from Rattle.lemma_file.types use Headed
+from Rattle.lemma_wal.specs use frames
+from native.Decide use dec_lt
+from native.List use drop, get_or, get_or-append, length, length-append, length-take, replicate, take
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- When all goes well
+
+-- The folder at the end of a plan if every call has worked, and what the program says then
+abbrev pub goes_well : Plan → Folder → Folder
+goes_well (End _) folder = folder
+goes_well (Then call next _) folder = goes_well next (worked call folder)
+
+abbrev pub says : Plan → Answer
+says (End answer) = answer
+says (Then _ next _) = says next
+
+pub all_work : (plan : Plan) (folder : Folder) → Runs plan folder (Said (says plan)) (goes_well plan folder)
+all_work (End answer) folder = Ends
+all_work (Then call next other) folder = Works (all_work next (worked call folder))
+
+-- So the histories of the theorems are there. A first start can say `Done`,
+abbrev pub first_start : Folder
+first_start = goes_well (starts none 0) (on_disk none)
+
+pub can_begin : Reached first_start [ (0, []) ] true
+can_begin = Begin Empty refl (all_work (starts none 0) (on_disk none))
+
+-- and so can commits, and a shorter log.
+pub can_commit : {folder : Folder} {whole first : ℕ} {log bytes : List ℕ} (room : ℕ)
+    → Reached folder [ (whole, log) ] true → first ≢ 0
+    → Reached (goes_well (appends (length log) room (first ∷ bytes)) folder) [ (whole, log ++ first ∷ bytes) ] true
+can_commit {folder} {first} {log} {bytes} room r some_ =
+    Append r some_ (all_work (appends (length log) room (first ∷ bytes)) folder)
+
+-- These can be any commits of the engine.
+pub can_have_commits : (q : List ℕ) (qs : List (List ℕ))
+    → Reached (goes_well (appends 0 ROOM (frames 1 (q ∷ qs))) first_start) [ (0, frames 1 (q ∷ qs)) ] true
+can_have_commits q qs = can_commit {log = []} ROOM can_begin (λ (zero_ : 0x4C ≡ 0). absurd (omega only zero_))
+
+pub can_replace : {folder : Folder} {whole : ℕ} {log : List ℕ} (shorter : List ℕ)
+    → Reached folder [ (whole, log) ] true → length shorter < 2 ^ 64
+    → Reached (goes_well (replaces shorter) folder) [ (length shorter, shorter) ] true
+can_replace {folder} shorter r small = Replace r small (all_work (replaces shorter) folder)
+
+-- So can the next start, whatever has happened and whatever a crash has left. The engine has to take what is sure to be
+-- there, and no more is needed.
+pick : {P : Kept → Type 0} (may : List Kept) → AnyOf P may → (it : Kept) × AnyOf (λ other. other ≡ it) may × P it
+pick (it ∷ may) (inl here) = (it, inl refl, here)
+pick {P} (it ∷ may) (inr there) = let (one, among, has) = pick {P = P} may there in (one, inr among, has)
+pick [] none_ = absurd none_
+
+says_done : (most whole : ℕ) (log rest : List ℕ)
+    → says (opens true (saves rest (written_again most whole log rest))) ≡ Done
+says_done most whole log [] = refl
+says_done most whole log (_ ∷ _) = refl
+
+pub can_start : {folder : Folder} {may : List Kept} {file : File} {seen : List ℕ} → Reached folder may false
+    → folder.log ≡ some file → Shown file seen
+    → (it : Kept) × Reached (goes_well (starts (some seen) (length it.1)) folder) [ it ] true
+can_start {folder} {may} {file} {seen} r there shown =
+    let ((whole, sure), among, safe) = pick {P = λ it. Safe it file} may (one_is_safe r there) in
+    let (first, small) = one_of (whole, sure) may (sound r).0 among in
+    let (is, goes) = start_reads whole (length sure) sure seen file small safe shown omega in
+    ((whole, sure), started whole sure among safe first is goes.0)
+  where
+    started : (whole : ℕ) (sure : List ℕ) → AnyOf (λ it. it ≡ (whole, sure)) may → Safe (whole, sure) file
+        → whole ≤ length sure → kind seen ≡ Headed whole → Begins sure (take (length sure) (log_in seen))
+        → Reached (goes_well (starts (some seen) (length sure)) folder) [ (whole, sure) ] true
+    started whole sure among safe first is (more, longer) =
+        let log = take (length sure) (log_in seen) in
+        let same : log ≡ sure = all_of_it more longer (omega only (ap (λ l. length l) longer,
+              length-take (length sure) (log_in seen), length-append sure more)) in
+        let done_ : says (starts (some seen) (length sure)) ≡ Done =
+              ap says (start_is seen whole (length sure) is (omega only (first, ap (λ l. length l) same)))
+              ∙ says_done MOST whole log (drop (length sure) (log_in seen)) in
+        subst (λ l. Reached (goes_well (starts (some seen) (length sure)) folder) [ (whole, l) ] true) same
+          (subst (λ a. Reached (goes_well (starts (some seen) (length sure)) folder)
+              (if_done (Said a) [ (whole, log) ] may) (is_done (Said a))) done_
+            (Start r there shown among safe omega omega (all_work (starts (some seen) (length sure)) folder)))
+      where
+        all_of_it : (more : List ℕ) → take (length sure) (log_in seen) ≡ sure ++ more → length more ≤ 0
+            → take (length sure) (log_in seen) ≡ sure
+        all_of_it [] is _ = is ∙ append-nil sure
+        all_of_it (_ ∷ _) _ none_ = absurd (omega only none_)
+
+-- The engine may leave out the last commit (`LeaveOut`). What stands before it is as safe, so a start can take that.
+pub safe_without_last : {whole first : ℕ} {log more : List ℕ} {file : File} → first ≢ 0
+    → Safe (whole, log ++ first ∷ more) file → Safe (whole, log) file
+safe_without_last {whole} {first} {log} {more} some_ safe found is =
+    let (next, rest, _, same) = safe found is in
+    (first, more ++ next ∷ rest, some_,
+      same ∙ ap (λ l. head whole ++ l) (append_assoc log (first ∷ more) (next ∷ rest)))
+
+-- ---- What is asked of a plan
+
+-- A plan loses something if it can go so that a start then finds none of the logs that it should find. Those are
+-- `then_` if the plan has said `Done`, and otherwise `else_`.
+pub data Loses (before : Folder) (plan : Plan) (then_ else_ : List Kept) : Type 0 where
+  Lose : {outcome : Outcome} {after : Folder} {found : Option (List ℕ)}
+      → Runs plan before outcome after → Finds after found
+      → AllOf (λ it. Gives it found → ⊥) (if_done outcome then_ else_) → Loses before plan then_ else_
+
+none_of : {A : Type 0} {P : A → Type 0} (all : List A) → AllOf (λ x. P x → ⊥) all → AnyOf P all → ⊥
+none_of [] _ any = any
+none_of (x ∷ all) (never, _) (inl here) = never here
+none_of {P} (x ∷ all) (_, never) (inr there) = none_of {P = P} all never there
+
+-- LemmaDB's commits never do that.
+pub commits_lose_nothing : {folder : Folder} {whole room first : ℕ} {log bytes : List ℕ}
+    → Reached folder [ (whole, log) ] true → first ≢ 0
+    → Loses folder (appends (length log) room (first ∷ bytes)) [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ] → ⊥
+commits_lose_nothing {whole} {first} {log} {bytes} r some_ (Lose {outcome} {after} {found} runs finds never) =
+    none_of {P = λ it. Gives it found} (if_done outcome [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ]) never
+      (found_again (Append r some_ runs) found finds)
+
+-- What a start can find after a plan, if the system still has all that was written,
+as_written : {folder : Folder} {file : File} → folder.log ≡ some file → Finds folder (some (now file))
+as_written {folder} {file} is = AfterKill (subst (λ f. Left Shown f (some (now file))) (sym is)
+    (all_there is_there file.base file.changes))
+
+-- and if the power has gone, and the disk has only what a flush has stored
+as_stored : {folder : Folder} {file : File} → folder.log ≡ some file
+    → Finds folder (some (stored file.base file.changes))
+as_stored {folder} {file} is = AfterPowerCut (inl (subst (λ f. Left OnDisk f (some (stored file.base file.changes)))
+    (sym is) (only_stored file.base file.changes)))
+
+-- The file that had the name before, if the folder wasn't flushed
+as_before : {folder : Folder} {file : File} {older : List (Option File)} → folder.older ≡ some file ∷ older
+    → Finds folder (some (stored file.base file.changes))
+as_before {folder} {file} is =
+    let found = some (stored file.base file.changes) in
+    AfterPowerCut (inr (subst (AnyOf (λ f. Left OnDisk f found)) (sym is) (inl (only_stored file.base file.changes))))
+
+too_short : {found all : List ℕ} → found ≡ all → length found < length all → ⊥
+too_short is less = absurd (omega only (less, ap (λ l. length l) is))
+
+another : {found all : List ℕ} → found ≡ all → get_or found 0 0 ≢ get_or all 0 0 → ⊥
+another is differs = differs (ap (λ l. get_or l 0 0) is)
+
+-- ---- Commits
+
+-- Without the mark. Then zeros at the end of a commit look like room, and no crash is needed to lose them.
+abbrev pub unmarked : (len : ℕ) (bytes : List ℕ) → Plan
+unmarked len bytes =
+    Then (Log (Do (Write (HEAD + len) bytes))) (Then (Log SyncData) (End Done) (End Failed)) (End Failed)
+
+pub unmarked_loses : Loses first_start (unmarked 0 [ 5, 0 ]) [ (0, [ 5, 0 ]) ] [ (0, []) ]
+unfolding replicate
+unmarked_loses = Lose (all_work (unmarked 0 [ 5, 0 ]) first_start) (as_written refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- The mark goes behind the commit in a write of its own, after the flush. A power cut can take it.
+abbrev pub marked_later : (len : ℕ) (bytes : List ℕ) → Plan
+marked_later len bytes =
+    Then (Log (Do (Write (HEAD + len) bytes))) (Then (Log SyncData)
+      (Then (Log (Do (Write (HEAD + len + length bytes) [ MARK ]))) (End Done) (End Failed)) (End Failed)) (End Failed)
+
+pub marked_later_loses : Loses first_start (marked_later 0 [ 5, 0 ]) [ (0, [ 5, 0 ]) ] [ (0, []) ]
+unfolding replicate
+marked_later_loses = Lose (all_work (marked_later 0 [ 5, 0 ]) first_start) (as_stored refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- The answer goes out before the flush. The same happens with a disk that says yes to a flush and stores nothing.
+abbrev pub unflushed : (len : ℕ) (bytes : List ℕ) → Plan
+unflushed len bytes = Then (Log (Do (Write (HEAD + len) (bytes ++ [ MARK ])))) (End Done) (End Failed)
+
+pub unflushed_loses : Loses first_start (unflushed 0 [ 5 ]) [ (0, [ 5 ]) ] [ (0, []) ]
+unfolding replicate
+unflushed_loses = Lose (all_work (unflushed 0 [ 5 ]) first_start) (as_stored refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- The flush fails, and the program tries it once more. That one says yes, and has stored nothing of what the first one
+-- has lost.
+abbrev pub flushed_twice : (len : ℕ) (bytes : List ℕ) → Plan
+flushed_twice len bytes =
+    Then (Log (Do (Write (HEAD + len) (bytes ++ [ MARK ]))))
+      (Then (Log SyncData) (End Done) (Then (Log SyncData) (End Done) (End Failed))) (End Failed)
+
+pub flushed_twice_loses : Loses first_start (flushed_twice 0 [ 5 ]) [ (0, [ 5 ]) ] [ (0, []) ]
+unfolding replicate
+flushed_twice_loses = Lose (Works (Fails (PartOfLog refl DataLost) (Works Ends))) (as_stored refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- A commit that begins with a zero. If only this byte gets there, nothing marks the end of the log any more. Each
+-- commit of the engine begins with an `L`.
+abbrev pub two_bytes : Folder
+two_bytes = goes_well (appends 0 ROOM [ 5, 0 ]) first_start
+
+pub can_have_two : Reached two_bytes [ (0, [ 5, 0 ]) ] true
+can_have_two = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+
+pub zero_first_loses : Loses two_bytes (appends 2 ROOM [ 0, 7 ]) [ (0, [ 5, 0, 0, 7 ]) ] [ (0, [ 5, 0 ]) ]
+unfolding replicate
+zero_first_loses = Lose (Stops (PartOfLog refl (FirstPart 1))) (as_written refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- ---- A start
+
+-- A commit was written, its flush failed, and the program was killed.
+abbrev pub unsure : (bytes : List ℕ) → Folder
+unsure bytes = forgotten (worked (Log (Do (Write HEAD (bytes ++ [ MARK ])))) first_start)
+
+pub can_be_unsure : Reached (unsure [ 5, 6 ]) [ (0, []) ] false
+unfolding replicate
+can_be_unsure = Append {room = ROOM} {bytes = [ 6 ]} can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+    (Works (Stops (PartOfLog refl DataLost)))
+
+-- The next start still finds it.
+pub still_shown : Finds (unsure [ 5, 6 ]) (some (head 0 ++ [ 5, 6, MARK ]))
+unfolding replicate
+still_shown = as_written refl
+
+-- If the start writes too little of it again, a power cut takes the rest, though the start has said `Done` and somebody
+-- may have read this commit since. Here one write can have only one byte, but the commit had two.
+pub too_little_again_loses :
+    Loses (unsure [ 5, 6 ]) (opens true (written_again 1 0 [ 5, 6 ] [])) [ (0, [ 5, 6 ]) ] [ (0, []) ]
+unfolding replicate
+too_little_again_loses = Lose (all_work (opens true (written_again 1 0 [ 5, 6 ] [])) (unsure [ 5, 6 ])) (as_stored refl)
+    ((λ (_, (_, is)). another is (λ (same : 1 ≡ 5). absurd (omega only same))), tt)
+
+-- ---- A shorter log
+
+abbrev pub one_byte : Folder
+one_byte = goes_well (appends 0 ROOM [ 5 ]) first_start
+
+pub can_have_one : Reached one_byte [ (0, [ 5 ]) ] true
+can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+
+-- The new file gets the name before it is flushed. A power cut can leave the name and none of its bytes.
+abbrev pub renamed_early : (log : List ℕ) → Plan
+renamed_early log =
+    Then (Create Draft) (Then (New (Do (Write 0 (new_file log)))) (Then Rename (Then (Log SyncAll)
+      (Then SyncFolder (End Done) (End Failed)) (End Failed)) (End Failed)) (End Failed)) (End Failed)
+
+pub renamed_early_loses : Loses one_byte (renamed_early [ 7 ]) [ (1, [ 7 ]) ] ((1, [ 7 ]) ∷ (0, [ 5 ]) ∷ [])
+unfolding replicate
+renamed_early_loses = Lose (Works (Works (Works (Stops Nothing)))) (as_stored refl)
+    ((λ (_, (_, is)). too_short is omega), ((λ (_, (_, is)). too_short is omega), tt))
+
+-- The folder isn't flushed before the answer goes out. A power cut can bring the old log back.
+abbrev pub not_named : (log : List ℕ) → Plan
+not_named log = put log (End Done) (End Failed)
+
+pub not_named_loses : Loses one_byte (not_named [ 7 ]) [ (1, [ 7 ]) ] ((1, [ 7 ]) ∷ (0, [ 5 ]) ∷ [])
+unfolding replicate
+not_named_loses = Lose (all_work (not_named [ 7 ]) one_byte) (as_before refl)
+    ((λ (_, (_, is)). another is (λ (same : 5 ≡ 7). absurd (omega only same))), tt)
+
+-- The program was killed right before that flush. So the next start has to do it. If it didn't, all commits after it
+-- would go to a file that a power cut takes away. The same happens on a system that says yes to this flush after one
+-- that failed, and has stored nothing: that is what 6. rules out.
+abbrev pub just_renamed : Folder
+just_renamed = goes_well (not_named [ 7 ]) one_byte
+
+pub can_be_renamed : Reached just_renamed ((1, [ 7 ]) ∷ (0, [ 5 ]) ∷ []) false
+can_be_renamed = Replace can_have_one omega (Works (Works (Works (Works (Works (Works (Stops Nothing)))))))
+
+abbrev pub not_named_again : (whole : ℕ) (log : List ℕ) → Plan
+not_named_again whole log = Then Remove (written_again MOST whole log []) (End Failed)
+
+pub not_named_again_loses :
+    Loses just_renamed (not_named_again 1 [ 7 ]) [ (1, [ 7 ]) ] ((1, [ 7 ]) ∷ (0, [ 5 ]) ∷ [])
+unfolding replicate
+not_named_again_loses = Lose (all_work (not_named_again 1 [ 7 ]) just_renamed) (as_before refl)
+    ((λ (_, (_, is)). another is (λ (same : 5 ≡ 7). absurd (omega only same))), tt)
+
+-- ---- The number in the head
+
+-- A log of two bytes was written in one piece, and damage has left one of them. A start refuses it.
+pub piece_refused : says (starts (some (head 2 ++ [ 7, MARK ])) 1) ≡ Refused
+piece_refused = ap (λ k. says (starts_with k (head 2 ++ [ 7, MARK ]) 1)) (read_back 2 [ 7, MARK ] omega)
+
+-- If the head said one byte less, the start would go on with half of it.
+pub one_less_goes_on : says (starts (some (head 1 ++ [ 7, MARK ])) 1) ≡ Done
+one_less_goes_on = ap (λ k. says (starts_with k (head 1 ++ [ 7, MARK ]) 1)) (read_back 1 [ 7, MARK ] omega)
+
+-- ---- The disk
+
+-- The power goes while the disk writes a block, and anything can stand in all of it then. That is what 2. rules out.
+abbrev pub Torn : (block at : ℕ) (before after : List ℕ) → Type 0
+Torn block at before after = (length before ≤ length after)
+    × ((i : ℕ) → i < at / block * block → get_or after i 0 ≡ get_or before i 0)
+
+-- A commit could then take away the one before it, which lies in the same block.
+pub torn_loses : (found : List ℕ) × Torn 512 (HEAD + 1) (head 0 ++ [ 5, MARK ]) found
+    × (Gives (0, [ 5 ]) (some found) → ⊥)
+torn_loses = (head 0 ++ [ 9, 6, MARK ], (omega, λ i (low : i < 0). absurd (omega only low)),
+    λ (_, (_, is)). another is (λ (same : 9 ≡ 5). absurd (omega only same)))
+
+-- If neither the old file nor the new one had the name, the next start would make an empty log. 5. rules that out.
+pub no_name_loses : Gives (0, [ 5 ]) none → ⊥
+no_name_loses is = absurd (omega only (ap (λ l. length l) is))
+
+-- After a flush that failed, the system can show some bytes of a commit and not the others. So a start can find what
+-- nobody has written, and only a checksum tells it from a commit. That is why `Commits.nothing_made_up` wants
+-- no flush to have failed, and what 3. and 4. are there for. After a power cut it is the same.
+pub with_a_hole : (found : List ℕ) × Finds (unsure [ 5, 6, 7 ]) (some found)
+    × ((n : ℕ) → log_in found ≢ take n [ 5, 6, 7 ]) × ((more : List ℕ) → log_in found ≢ MARK ∷ more)
+unfolding replicate
+with_a_hole = (file, AfterKill (head 0 ++ [ MARK ], before, part), none_,
+    λ more is. another is (λ (same : 5 ≡ 1). absurd (omega only same)))
+  where
+    file : List ℕ
+    file = head 0 ++ [ 5, 0, 7 ]
+    write : List ℕ
+    write = [ 5, 6, 7, MARK ]
+    first : File
+    first = elim first_start.log [ none ↦ settled [] | some file ↦ file ]
+    before : After is_there first.base (each given_up first.changes) (head 0 ++ [ MARK ])
+    before = all_there is_there first.base (each given_up first.changes)
+    part : Partly (Write HEAD write) (head 0 ++ [ MARK ]) file
+    part = (omega, λ i low. elim (dec_lt i HEAD) [
+      | yes early ↦ inl (get_or-append (head 0) [ 5, 0, 7 ] 0 i early ∙ sym (get_or-append (head 0) [ MARK ] 0 i early))
+      | no late ↦ let here : i ≡ HEAD = omega only (low, late) in
+          inr (omega only here, omega only here,
+            ap (λ i. get_or file i 0) here ∙ sym (ap (λ i. get_or write (i - HEAD) 0) here))
+    ])
+    none_ : (n : ℕ) → log_in file ≢ take n [ 5, 6, 7 ]
+    none_ zero is = absurd (omega only (ap (λ l. length l) is))
+    none_ (suc zero) is = absurd (omega only (ap (λ l. length l) is))
+    none_ (suc (suc zero)) is = absurd (omega only (ap (λ l. length l) is))
+    none_ (suc (suc (suc n))) is = let same : 0 ≡ 6 = ap (λ l. get_or l 1 0) is in absurd (omega only same)
+
+-- ---- A flush that isn't needed
+
+-- A start that cuts something off flushes the mark before it makes the file shorter. Without this flush it would keep
+-- and confirm the same. The byte behind the log that was confirmed is never zero, whether the mark is on the disk yet or
+-- not, so a shorter file can't take away more than what nobody has been told of.
+abbrev pub ended_at_once : (most whole : ℕ) (log : List ℕ) → Plan
+ended_at_once most whole log =
+    let from = again_from most whole (length log) in
+    let flush = Then (Log SyncAll) (End Done) (End Failed) in
+    Then (Log (Do (Write (HEAD + from) (drop from log)))) (Then (Log (Do (Write (HEAD + length log) [ MARK ])))
+      (Then (Log (Do (SetLen (HEAD + length log + 1)))) flush (End Failed)) (End Failed)) (End Failed)
+
+pub at_once_loses_nothing : {most whole : ℕ} {sure log : List ℕ} {before after : Folder} {outcome : Outcome}
+    → Runs (ended_at_once most whole log) before outcome after
+    → Goes_on sure log → whole ≤ length sure → length log ≤ length sure + most → Holds (whole, sure) before
+    → Holds (whole, sure) after × (outcome ≡ Said Done → Holds (whole, log) after)
+at_once_loses_nothing {most} {whole} {sure} {log} {before} {after} {outcome} runs goes first few (file, is, safe) =
+    let (again_, (mark_, (_, (shorter_, flush_, _), _), _), _) =
+          written_again_harmless most whole sure log [ 0 ] goes first few in
+    ((plan_keeps (whole, sure) runs (again_, (mark_, (shorter_, flush_, tt), tt), tt) (file, is, safe)).0,
+      λ done_. confirmed (subst (λ o. Runs (ended_at_once most whole log) before o after) done_ runs))
+  where
+    from : ℕ
+    from = again_from most whole (length log)
+    again : Act
+    again = Do (Write (HEAD + from) (drop from log))
+    mark : Act
+    mark = Do (Write (HEAD + length log) [ MARK ])
+    shorter : Act
+    shorter = Do (SetLen (HEAD + length log + 1))
+    safe_ : Safe (whole, log) (acted SyncAll (acted shorter (acted mark (acted again file))))
+    safe_ found (two, (three, (four, older, is3), is2), is1) =
+        let (more, both) = after_again whole from sure log four goes.0 (omega only (first, few))
+              (safe four (after_all file four older)) in
+        (MARK, [], λ (one : 1 ≡ 0). absurd (omega only one), is1 ∙ ap (make (SetLen (HEAD + length log + 1)))
+            (is2 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is3 ∙ both) ∙ ended whole MARK log more)
+    confirmed : Runs (ended_at_once most whole log) before (Said Done) after → Holds (whole, log) after
+    confirmed runs =
+        let ends = at_end (first_worked (first_worked (first_worked (first_worked runs tt) tt) tt) tt) in
+        (acted SyncAll (acted shorter (acted mark (acted again file))),
+          ap (λ f. f.log) ends ∙ ap (λ l. on_file (acted SyncAll) (on_file (acted shorter)
+            (on_file (acted mark) (on_file (acted again) l)))) is,
+          safe_)

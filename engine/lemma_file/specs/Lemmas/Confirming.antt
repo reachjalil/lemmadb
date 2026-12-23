@@ -139,7 +139,7 @@ written_again_harmless most whole sure log rest goes first few = go rest
     go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of whole sure), (tt, tt, tt), tt), tt), tt), tt)
 
 -- The file after both writes
-after_again : (whole from : ℕ) (sure log file : List ℕ) → Begins sure log → from ≤ length sure
+pub after_again : (whole from : ℕ) (sure log file : List ℕ) → Begins sure log → from ≤ length sure
     → Has (whole, sure) (some file)
     → (rest : List ℕ) × (make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) (drop from log)) file)
       ≡ head whole ++ (log ++ MARK ∷ rest))

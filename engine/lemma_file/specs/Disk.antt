@@ -28,6 +28,13 @@
 --   same, and a later flush comes back without an error and has stored nothing of them. Only bytes that are written
 --   again count again.
 -- - If nobody has the file open, such a flush of the system itself can fail, and nobody hears of it.
+--
+-- `Lemmas.Needed` shows for most of the first list what would be lost without it.
+--
+-- Where a checksum is needed: never for a log that was confirmed, since its bytes are there. If the program was only
+-- killed and no flush has failed, not for what stands behind it either (`Commits.nothing_made_up`). But after a power
+-- cut or a flush that failed, a start can find bytes there that nobody has written like that, and only a checksum
+-- tells them from a commit (`Needed.with_a_hole`).
 
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.List use drop, get_or, length, replicate, take

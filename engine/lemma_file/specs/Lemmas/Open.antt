@@ -1,25 +1,23 @@
 -- Between two steps of a program, the file has its log, the mark and zeros, and nothing else. So `Commits` says what a
 -- kill leaves for every history.
 
-from Prim.Native.Nat use suc, ℕ
-from Rattle.lemma_file.specs.Disk use
-    Change, Fate, File, Folder, Lost, NoneLost, Remove, Shown, Stored, SyncAll, SyncFolder, Waits, acted, made, now,
-    worked
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_file.specs.Disk use File, Folder, Remove, SyncAll, SyncFolder, acted, is_there, now, worked
 from Rattle.lemma_file.specs.Form use MARK, MOST, head, log_in, new_file
 from Rattle.lemma_file.specs.History use
-    Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Replace, Start, if_done, is_done
-from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
-from Rattle.lemma_file.specs.Lemmas.Commits use killed_in_commit
+    Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Start, if_done,
+    is_done
+from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked, not_done
 from Rattle.lemma_file.specs.Lemmas.Histories use one_of, sound
 from Rattle.lemma_file.specs.Lemmas.Kills use
     Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, start_goes
+from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use
     Cut_off, Putting, Taken, Unsure, WillHave, killed_not_done, put_goes, replace_goes
 from Rattle.lemma_file.specs.Lemmas.Starting use start_reads
 from Rattle.lemma_file.specs.Steps use
-    Done, End, Failed, Killed, Outcome, Plan, Refused, Runs, Said, Then, appends, replaces, starts, written_again
-from Rattle.lemma_wal.specs use Fits, frames, recover
+    Done, End, Failed, Killed, Outcome, Plan, Refused, Runs, Said, Then, replaces, starts, written_again
 from native.List use length, length-append, replicate, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -27,21 +25,13 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- The system can show what is there.
-made_shown : (base : List ℕ) (changes : List (Fate × Change)) → NoneLost changes
-    → Shown (record { base = base; changes = changes }) (made base changes)
-made_shown base [] _ = refl
-made_shown base ((Waits, change) ∷ older) none_ = (made base older, made_shown base older none_, refl)
-made_shown base ((Stored, change) ∷ older) none_ = (made base older, made_shown base older none_, refl)
-made_shown base ((Lost, _) ∷ _) none_ = absurd none_
-
 -- A new file is at rest from the beginning.
 new_rests : (log : List ℕ) (folder : Folder) (file : File) → folder.log ≡ some (acted SyncAll file)
     → WillHave file (new_file log) → Shows (Resting (length log, log)) folder
 unfolding replicate
 new_rests log folder file is has = (acted SyncAll file, is, λ none_. (0,
     has (now (acted SyncAll file)) (shown_on_disk (acted SyncAll file) (now (acted SyncAll file))
-      (made_shown file.base (acted SyncAll file).changes none_))))
+      (all_there is_there file.base (acted SyncAll file).changes))))
 
 rests_after_replace : {log : List ℕ} {before after : Folder} → Runs (replaces log) before (Said Done) after
     → Shows (Resting (length log, log)) after
@@ -69,7 +59,7 @@ rests_after_begin {before} {after} runs = go (put_goes (first_worked runs tt))
           (fails Mid Mid (Resting (0, [])) (λ b is. is))
           between after (Said Done) (acted SyncAll file, is, λ none_. has (now (acted SyncAll file))
             (shown_on_disk (acted SyncAll file) (now (acted SyncAll file))
-              (made_shown file.base (acted SyncAll file).changes none_))) runs).1 refl
+              (all_there is_there file.base (acted SyncAll file).changes))) runs).1 refl
     go (Unsure _ _ runs) = absurd (not_done runs tt refl)
     go (Cut_off _ killed) = absurd (killed_not_done (sym killed))
 
@@ -94,6 +84,8 @@ open_rests (Kill _) = tt
 open_rests (Forget _) = tt
 open_rests (PowerCut _ _) = tt
 open_rests (LeaveOut _ _ _ _) = tt
+open_rests (Renew {after} {seen} {good} is _ runs) =
+    rests_after_replace {after = after} (old_start_replaces {good = good} {seen = seen} is runs).1
 open_rests (GoOn r _ one _) = let (file, is, shows) = open_rests r in (file, one ∙ is, shows)
 open_rests (Replace {before} {after} {outcome} {whole} {log} {shorter} _ _ runs) =
     if_it_is outcome after (length shorter, shorter) ((length shorter, shorter) ∷ (whole, log) ∷ [])
@@ -110,16 +102,3 @@ open_rests (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} 
     let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
     if_it_is outcome after (whole, take good (log_in seen)) may
       (goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1
-
--- ---- 2. A kill makes nothing up
-
--- Whatever has happened before: a program that has `ps` in its log writes more commits and is killed, wherever that is.
--- If no flush has failed, the next start finds `ps` and the first `n` of the new ones, whole, and nothing else.
-pub nothing_made_up : {whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
-    (ps : List (List ℕ)) (q : List ℕ) (qs : List (List ℕ)) → Fits ps → Fits (q ∷ qs)
-    → Reached before [ (whole, frames 1 ps) ] true
-    → Runs (appends (length (frames 1 ps)) room (frames (suc (length ps)) (q ∷ qs))) before outcome after
-    → after.log ≡ some file → NoneLost file.changes → Shown file seen
-    → (n : ℕ) × ((recover (log_in seen)).0 ≡ ps ++ take n (q ∷ qs))
-nothing_made_up {before} {after} {file} ps q qs fits_ps fits_qs r runs is none_ shown =
-    killed_in_commit {before = before} {after = after} {file = file} ps q qs fits_ps fits_qs (open_rests r) runs is none_ shown

@@ -1,20 +1,51 @@
--- Which commits a start finds after a kill. The engine's own theorem about a log that was cut at any byte says that,
--- `Lemmas.Recovering.torn` of lemma_wal, and it needs no checksum.
+-- Which commits a start finds. `Histories` and `Kills` say what it reads, and the engine's own theorems which commits
+-- that is: `with_tail`, `torn` and `bad_tail` in `Lemmas.Recovering` of lemma_wal. None of them needs a checksum.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
-from Rattle.lemma_file.specs.Disk use File, Folder, NoneLost, Shown
+from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown
 from Rattle.lemma_file.specs.Form use MARK, kind, log_in
-from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, killed_commit, killed_start
+from Rattle.lemma_file.specs.History use Begins, Gives, Reached
+from Rattle.lemma_file.specs.Lemmas.Histories use found_again
+from Rattle.lemma_file.specs.Lemmas.Kills use killed_commit, killed_start
+from Rattle.lemma_file.specs.Lemmas.Open use open_rests
 from Rattle.lemma_file.specs.Steps use Outcome, Runs, appends, starts
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Ends, Fits, frames, inside, recover, recover_from
 from Rattle.lemma_wal.specs.Lemmas.Recovering use
-    bad_tail, fits-append, frames-append, inside_is, round_trip, torn, with_tail
-from native.List use drop, drop_left, length, take, take-append, take_left, take_of_length-le
-from std.List use List, append-nil, append_assoc, ◌++◌, ◌∷◌
+    bad_tail, fits-append, frames-append, inside_is, recover_finds, round_trip, torn, with_tail
+from native.List use
+    drop, drop_left, length, length-append, take, take-append, take-append-drop, take_left, take_of_length-le
+from std.Bool use Bool, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
-from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. What was confirmed is found
+
+-- The commits that the engine finds in the file, or in a folder without one
+abbrev pub commits_in : (found : Option (List ℕ)) → List (List ℕ)
+commits_in none = []
+commits_in (some file) = (recover (log_in file)).0
+
+-- Whatever has happened, and whatever a kill or a power cut leaves now: if `ps` are the commits that were confirmed,
+-- the next start finds all of them, whole and in their order. Behind them it can find others that nobody has been
+-- told of.
+pub confirmed_commits : {folder : Folder} {whole : ℕ} {is_open : Bool} (ps : List (List ℕ)) → Fits ps
+    → Reached folder [ (whole, frames 1 ps) ] is_open → (found : Option (List ℕ)) → Finds folder found
+    → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)
+confirmed_commits {whole} ps fits r found finds = go found (found_again r found finds)
+  where
+    no_commits : (ps : List (List ℕ)) → frames 1 ps ≡ [] → ps ≡ []
+    no_commits [] _ = refl
+    no_commits (p ∷ ps) empty = absurd (omega only (ap (λ l. length l) empty))
+    go : (found : Option (List ℕ)) → AnyOf (λ it. Gives it found) [ (whole, frames 1 ps) ]
+        → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)
+    go (some file) (inl (_, (more, reads))) =
+        ((recover_from (suc (length ps)) more).0, ap (λ l. (recover l).0) reads ∙ ap (λ r. r.0) (with_tail ps more fits))
+    go (some _) (inr none_) = absurd none_
+    go none (inl empty) = ([], sym (append-nil ps ∙ no_commits ps empty))
+    go none (inr none_) = absurd none_
 
 -- Some commits, and the first bytes of others behind them
 first_part_of : (ps qs : List (List ℕ)) (m : ℕ) → Fits ps → Fits qs
@@ -43,17 +74,20 @@ first_part_of ps qs m fits_ps fits_qs =
 mark_ends : (lsn : ℕ) (more : List ℕ) → Ends lsn (MARK ∷ more)
 mark_ends lsn more payload rest _ is = absurd (grind only is)
 
--- Commits were being written when the program was killed. The next start finds those that were there, and of the new
--- ones the first `n`, whole. It finds nothing else.
-pub killed_in_commit : {whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
+-- ---- 2. A kill makes nothing up
+
+-- Whatever has happened before: a program that has the commits `ps` in its log writes more of them and is killed,
+-- wherever that is. If no flush of this file has ever failed, the next start finds `ps` and the first `n` of the new
+-- ones, whole, and nothing else.
+pub nothing_made_up : {whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
     (ps : List (List ℕ)) (q : List ℕ) (qs : List (List ℕ)) → Fits ps → Fits (q ∷ qs)
-    → Shows (Resting (whole, frames 1 ps)) before
+    → Reached before [ (whole, frames 1 ps) ] true
     → Runs (appends (length (frames 1 ps)) room (frames (suc (length ps)) (q ∷ qs))) before outcome after
     → after.log ≡ some file → NoneLost file.changes → Shown file seen
     → (n : ℕ) × ((recover (log_in seen)).0 ≡ ps ++ take n (q ∷ qs))
-killed_in_commit {whole} {seen} {after} {file} ps q qs fits_ps fits_qs shows runs is none_ shown =
+nothing_made_up {after} {file} ps q qs fits_ps fits_qs r runs is none_ shown =
     elim (killed_commit {first = 0x4C} {log = frames 1 ps} {after = after} {file = file}
-        (λ zero_. absurd (omega only zero_)) shows runs is none_ shown) [
+        (λ zero_. absurd (omega only zero_)) (open_rests r) runs is none_ shown) [
       | inl (m, reads) ↦ let (n, found) = first_part_of ps (q ∷ qs) m fits_ps fits_qs in
           (n, ap (λ l. (recover l).0) reads ∙ found)
       | inr (more, reads) ↦ (0, ap (λ l. (recover l).0) reads
@@ -76,3 +110,26 @@ killed_in_start {before} {after} {file} {file'} ps fits kept kind_is first is sh
       | inr (rest, reads, inr (more, marked)) ↦ inr (ap recover (reads ∙ ap₂ (λ a b. a ++ b) kept marked)
           ∙ bad_tail ps (MARK ∷ more) fits (mark_ends (suc (length ps)) more))
     ]
+
+-- ---- What a start wants of the engine
+
+-- `History.Start` wants the engine to take no less than what was confirmed. It never does, whatever stands behind that.
+pub takes_all : {log : List ℕ} (ps : List (List ℕ)) → Fits ps → Begins (frames 1 ps) log
+    → length (frames 1 ps) ≤ (recover log).1
+takes_all ps fits (more, is) = omega only (ap (λ l. (recover l).1) is ∙ ap (λ r. r.1) (with_tail ps more fits))
+
+fewer_frames : (lsn n : ℕ) (qs : List (List ℕ)) → length (frames lsn (take n qs)) ≤ length (frames lsn qs)
+fewer_frames lsn n qs =
+    let all = ap (frames lsn) (sym (take-append-drop n qs)) ∙ frames-append lsn (take n qs) (drop n qs) in
+    omega only (ap (λ l. length l) all,
+      length-append (frames lsn (take n qs)) (frames (lsn + length (take n qs)) (drop n qs)))
+
+-- And it wants it to take no more than one write behind that. After a kill it doesn't, if no flush has failed.
+pub takes_no_more : {log : List ℕ} (ps qs : List (List ℕ)) (n : ℕ) → (recover log).0 ≡ ps ++ take n qs
+    → (recover log).1 ≤ length (frames 1 ps) + length (frames (suc (length ps)) qs)
+takes_no_more {log} ps qs n found =
+    let next : 1 + length ps ≡ suc (length ps) = omega in
+    let all = ap (frames 1) found ∙ frames-append 1 ps (take n qs)
+          ∙ ap (λ lsn. frames 1 ps ++ frames lsn (take n qs)) next in
+    omega only ((recover_finds 1 log).size, ap (λ l. length l) all,
+      length-append (frames 1 ps) (frames (suc (length ps)) (take n qs)), fewer_frames (suc (length ps)) n qs)
