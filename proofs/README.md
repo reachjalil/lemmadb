@@ -51,6 +51,7 @@ fn main() -> u8
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 351 tests | [passed at `5aa3afd`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51422915515) |
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 14 tests | [passed at `5aa3afd`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51422915515) |
+| power-blocks | Is all that a client was told still there after a power cut under ext4, XFS and Btrfs? | | **no result** |
 | [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 34 scripts | [passed at `5aa3afd`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51422915515) |
 | [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 13,665 answers, 2,349 errors, 157 waits, 76 crashes | [passed at `5aa3afd`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51422915515) |
 | [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 2,893 passed, 819 unsupported, 148 with another SQLSTATE, 59 with another output, 23 real differences | [counted at `8a1b9df`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51446856483) |
@@ -274,12 +275,12 @@ AnTT has a second kernel, in a program of its own. That has read each finished p
 engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py
 ```
 
-The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-three and `corpus`, and `table.py` writes this page from the results. All checks above took 84 minutes in
-total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
+The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first three,
+`power-blocks` and `corpus`, and `table.py` writes this page from the results. All checks above took 84 minutes
+in total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
-[docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it, so
-it runs only if you name it.
+[docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it,
+and `power-blocks` mounts disks as root, so each of the two runs only if you name it.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same as
 `record.py` in less time, without the Rattle compiler too, and writes nothing here.
 

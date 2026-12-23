@@ -56,6 +56,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
 | the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so, and `tests/power_databases.py` does it for whole databases and their names. Both need Linux and `strace`. |
+| power-blocks, on GitHub and only by hand | The same as `tests/power.py`, but under ext4, XFS or Btrfs, on a disk that notes each write and each flush. The end of the log says for some of the wrong disks what LemmaDB found there and what there should have been. `tests/power_blocks.py` says how it goes. |
 | jepsen, on GitHub and only by hand | Clients got answers that their isolation level rules out. The log names the transactions. `tests/jepsen/README.md` says what has to hold. |
 | corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 18. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the change is right, say why in `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
@@ -64,7 +65,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 
 The results in `proofs/results/` are about certain sources, and `./check` counts those that are about older ones.
 `python3 proofs/record.py` renews them, which takes twenty minutes and isn't needed for each change. The workflow `record`
-does it on GitHub, also for `corpus`, whose number the README has.
+does it on GitHub, also for `corpus`, whose number the README has, and for `power-blocks`, which needs root.
 
 A check that fails is telling you something. Never make it pass by weakening a test, a contract or a theorem,
 or by taking out a planted bug. If one of these is wrong itself, change it and say why in the commit.

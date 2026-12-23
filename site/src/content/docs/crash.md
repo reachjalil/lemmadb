@@ -58,6 +58,8 @@ The operating system and the disk are trusted. If a disk says that something is 
 
 Nobody has tested LemmaDB by cutting the power of a real machine yet. A test does it on a simulated disk. It notes each write and each flush that the program asks Linux for. After each of them, it makes disks that have all that was flushed, and any part of the rest. The program has to open each of these, and find every row that it had confirmed. The same is tried while a client makes, renames and drops [databases](/docs/connect#several-databases).
 
+A second test does this under real file systems. Linux writes ext4, XFS and Btrfs to a disk that is a part of the test. That notes each of their writes and flushes, makes disks as a power cut could have left them, and lets Linux mount them. On each of these, LemmaDB has to find all that its clients had been told. This says nothing about a disk that confirms a flush too early, nor about the file system of a Mac.
+
 ## A full disk
 
 When a write to the log fails, nobody can know how much of it reached the disk. So LemmaDB doesn't guess and stops there. The commit gets an error which says that it is unknown whether the transaction was committed. Each statement after it gets an error too, with the code `53100` for a full disk and `58030` for other trouble. A server ends then, with status 1, so that whatever watches over it can start it again. Make room, and start the program again. All that had been answered is there. After a flush that failed, the system can go on showing bytes that the disk never got. So a start writes the end of the log again, up to 64 MiB of it, before it answers anybody.

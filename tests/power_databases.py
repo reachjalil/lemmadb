@@ -73,6 +73,14 @@ class Served(Program):
             super().do(call, numbers, texts, flags, result)
 
 
+def between(before, after):
+    """What there can be while a statement leads from one state to the next one"""
+    if (before[0] is None) == (after[0] is None):
+        return [after, before]
+    name = before[0] or after[0]
+    return [after, before, [name, {**after[1], name: None}]]
+
+
 def disks(steps, root, forgets=None):
     """The disks to try: what is on them, what there can be, and where that was"""
     chance, disk, seen = random.Random(1), Folder(), set()
@@ -82,11 +90,7 @@ def disks(steps, root, forgets=None):
         if call[0] in ("open", "close", "lseek"):
             continue
         done = max(program.answers // 2 - 1, 0)
-        before, after = ([name, rows] for _, _, name, rows in (STEPS[done], STEPS[min(done + 1, len(STEPS) - 1)]))
-        can_be = [before, after]
-        if (before[0] is None) != (after[0] is None):
-            name = before[0] or after[0]
-            can_be.append([name, {**after[1], name: None}])
+        can_be = between(*([name, rows] for _, _, name, rows in (STEPS[done], STEPS[min(done + 1, len(STEPS) - 1)])))
         for share in [0, 1, *[0.1, 0.5, 0.9] * 20]:
             files = disk.left(lambda: chance.random() < share).get("data", {})
             if (key := hash(pickle.dumps((done, files)))) not in seen:
