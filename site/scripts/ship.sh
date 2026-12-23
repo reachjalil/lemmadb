@@ -19,8 +19,9 @@ done
 git fetch --quiet origin main
 [[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || stop "this isn't the newest main"
 
+python3 scripts/parts.py --check || stop "the engine counts disagree with the README or its chart"
 rm -rf dist
-npm run --silent build || stop "the build failed"
+LEMMADB_REVISION=$(git rev-parse HEAD) npm run --silent build || stop "the build failed"
 if grep -rlE '(&lt;|<){7} |(&gt;|>){7} ' dist --include='*.html' --include='*.txt'; then
   stop "these pages have the marks of a merge in them"
 fi

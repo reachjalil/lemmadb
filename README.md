@@ -132,6 +132,9 @@ The Rattle compiler has proved every such line of the engine.
 
 ![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
 
+The counts describe this revision. The website counts the revision it was built from.
+Run `python3 site/scripts/parts.py --check` to check these numbers against the source.
+
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
 about 12,000 lines, and no proof covers those.

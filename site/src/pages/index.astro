@@ -7,6 +7,7 @@ import checked from '../../../proofs/results/theorems.json';
 import { contributing, repository } from '../lib/repository';
 import { all, around, code, count, loaded, model, quoted, rattle } from '../lib/facts';
 
+const revision = process.env.LEMMADB_REVISION;
 const lines = count(all.rattle);
 const day = new Date(checked.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
 const visible = rattle('engine/lemma_mvcc/src/lib.rt', 'pub fn visible(');
@@ -42,6 +43,9 @@ const theorems = [
           <div><dt>lines of definitions and proofs</dt><dd>{count(all.proof)}</dd></div>
           <div><dt>seconds to check the proofs</dt><dd>{checked.seconds}</dd></div>
         </dl>
+        {revision && (
+          <p class="soft">Line counts for <a href={`${repository}/blob/${revision}/README.md#the-engine-in-numbers`}>commit {revision.slice(0, 8)}</a></p>
+        )}
         <p class="status">
           <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around the engine are tested. '}It is open source.
         </p>
