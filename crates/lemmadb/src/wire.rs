@@ -9,13 +9,12 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Login, Prepared, Settings, Status};
+use crate::sql::{Connection, Login, PreparedText, Settings, Status, no_statement};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{mem, thread, vec};
@@ -440,13 +439,7 @@ fn split_words(text: &str) -> Vec<String> {
     words
 }
 
-struct Statement {
-    text: String,
-    /// `None` if there is no statement in the text
-    prepared: Option<Prepared>,
-}
-
-impl Statement {
+impl PreparedText {
     fn params(&self) -> &[Type] {
         self.prepared.as_ref().map_or(&[], |prepared| &prepared.params)
     }
@@ -458,7 +451,7 @@ impl Statement {
 
 /// A statement with its parameters, before it runs and while its rows are fetched.
 struct Portal {
-    statement: Rc<Statement>,
+    statement: Arc<PreparedText>,
     params: Vec<Value>,
     /// Which columns the client wants in binary
     formats: Vec<bool>,
@@ -472,7 +465,6 @@ struct Session<'a> {
     sql: Connection,
     /// The settings as the client knows them. Drivers go by some, such as how a date is written.
     known: Settings,
-    statements: HashMap<String, Rc<Statement>>,
     portals: HashMap<String, Portal>,
     /// After an error, whatever comes before the next Sync was sent in the hope that all goes well.
     skipping: bool,
@@ -484,8 +476,7 @@ struct Session<'a> {
 impl<'a> Session<'a> {
     fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
         let known = sql.settings().clone();
-        let (statements, portals) = (HashMap::new(), HashMap::new());
-        Session { client, sql, known, statements, portals, skipping: false, expected: (0, String::new()) }
+        Session { client, sql, known, portals: HashMap::new(), skipping: false, expected: (0, String::new()) }
     }
 
     fn run(mut self) -> Result<(), Stop> {
@@ -587,7 +578,7 @@ impl<'a> Session<'a> {
     fn query(&mut self, mut body: Body) -> Result<(), Stop> {
         let text = body.string()?;
         body.end()?;
-        self.statements.remove("");
+        self.sql.statements.remove("");
         // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
@@ -596,6 +587,9 @@ impl<'a> Session<'a> {
         }
         for answer in answers {
             self.answer(&answer)?;
+            if ends_portals(&answer.tag) {
+                self.portals.clear();
+            }
         }
         done.map_err(|error| Stop::within(text, error))
     }
@@ -622,23 +616,23 @@ impl<'a> Session<'a> {
         }
         body.end()?;
         if name.is_empty() {
-            self.statements.remove("");
-        } else if self.statements.contains_key(name) {
+            self.sql.statements.remove("");
+        } else if self.sql.statements.contains_key(name) {
             return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")).into());
         }
-        check_room(self.statements.len(), "prepared statements")?;
+        check_room(self.sql.statements.len(), "prepared statements")?;
         let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
-        self.statements.insert(name.to_string(), Rc::new(Statement { text: text.to_string(), prepared }));
+        self.sql.statements.insert(name.to_string(), Arc::new(PreparedText { text: text.to_string(), prepared }));
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
     }
 
-    fn statement(&self, name: &str) -> Result<Rc<Statement>, Error> {
+    fn statement(&self, name: &str) -> Result<Arc<PreparedText>, Error> {
         let none = || match name {
-            "" => "unnamed prepared statement does not exist".to_string(),
-            _ => format!("prepared statement \"{name}\" does not exist"),
+            "" => Error::new("26000", "unnamed prepared statement does not exist"),
+            _ => no_statement(name),
         };
-        self.statements.get(name).cloned().ok_or_else(|| Error::new("26000", none()))
+        self.sql.statements.get(name).cloned().ok_or_else(none)
     }
 
     fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
@@ -714,8 +708,7 @@ impl<'a> Session<'a> {
         };
         let Some(columns) = &prepared.columns else {
             put_tag(out, tag);
-            // The end of a transaction is the end of its portals.
-            if tag == "COMMIT" || tag == "ROLLBACK" {
+            if ends_portals(tag) {
                 self.portals.clear();
             }
             return Ok(());
@@ -740,13 +733,18 @@ impl<'a> Session<'a> {
         let (kind, name) = (body.byte()?, body.string()?);
         body.end()?;
         match kind {
-            b'S' => drop(self.statements.remove(name)),
+            b'S' => drop(self.sql.statements.remove(name)),
             b'P' => drop(self.portals.remove(name)),
             _ => return Err(violation(format!("invalid CLOSE message subtype {kind}")).into()),
         }
         message(&mut self.client.out, b'3', |_| {});
         Ok(())
     }
+}
+
+/// Whether a statement with this tag closes all portals. The end of a transaction is their end too.
+fn ends_portals(tag: &str) -> bool {
+    ["COMMIT", "ROLLBACK", "CLOSE CURSOR ALL", "DISCARD ALL"].contains(&tag)
 }
 
 fn no_portal(name: &str) -> Error {

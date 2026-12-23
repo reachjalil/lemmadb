@@ -42,6 +42,8 @@ fn one_statement_has_many_spellings() {
         ("SET TIME ZONE 'UTC'", "SET timezone TO 'UTC'"),
         ("SET SESSION a.b = 1, x, 'Y', -2.5", "SET \"a.b\" = '1, x, Y, -2.5'"),
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
+        ("DEALLOCATE PREPARE s", "DEALLOCATE s"),
+        ("DEALLOCATE PREPARE ALL", "DEALLOCATE ALL"),
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
         ("SHOW SESSION AUTHORIZATION", "SHOW session_authorization"),
         ("RESET SESSION AUTHORIZATION", "RESET session_authorization"),
@@ -220,6 +222,12 @@ SET work_mem TO DEFAULT
 RESET work_mem
 RESET ALL
 SHOW \"all\"
+DEALLOCATE ALL
+DEALLOCATE \"all\"
+DISCARD ALL
+CLOSE ALL
+UNLISTEN *
+SET SESSION AUTHORIZATION DEFAULT
 DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
 CREATE TABLE IF NOT EXISTS t (a integer NOT NULL, b character varying(5) DEFAULT 'x', CONSTRAINT t_pkey PRIMARY KEY (a), CONSTRAINT u UNIQUE (b, a), CONSTRAINT c CHECK (a > 0))
@@ -653,8 +661,9 @@ impl Random {
             table: self.name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(24) {
+        match self.below(25) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
+            24 => Statement::Deallocate(self.maybe(Random::name)),
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };

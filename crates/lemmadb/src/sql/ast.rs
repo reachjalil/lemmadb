@@ -46,6 +46,13 @@ pub enum Statement {
     Reset(Option<Name>),
     /// `SHOW ALL` has the name `all`.
     Show(Name),
+    /// Forgets the prepared statement with this name, or all of them.
+    Deallocate(Option<Name>),
+    /// Makes the session as it was when the client connected.
+    DiscardAll,
+    /// What ends something that LemmaDB doesn't have: the text and its tag. Pools send these with each connection
+    /// that comes back to them.
+    Nothing(&'static str, &'static str),
 }
 
 /// SERIALIZABLE is refused, since the engine allows write skew.

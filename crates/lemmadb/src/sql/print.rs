@@ -77,6 +77,10 @@ impl Display for Statement {
             Statement::Reset(None) => out.write_str("RESET ALL"),
             Statement::Reset(Some(name)) => write!(out, "RESET {name}"),
             Statement::Show(name) => write!(out, "SHOW {name}"),
+            Statement::Deallocate(None) => out.write_str("DEALLOCATE ALL"),
+            Statement::Deallocate(Some(name)) => write!(out, "DEALLOCATE {name}"),
+            Statement::DiscardAll => out.write_str("DISCARD ALL"),
+            Statement::Nothing(text, _) => out.write_str(&text.to_uppercase()),
         }
     }
 }

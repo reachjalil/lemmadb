@@ -58,8 +58,20 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    deallocate|declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
+    declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
     prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|values|with";
+
+/// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
+/// doesn't have.
+const NOTHING: [(&str, &str); 7] = [
+    ("close all", "CLOSE CURSOR ALL"),
+    ("unlisten *", "UNLISTEN"),
+    ("discard plans", "DISCARD PLANS"),
+    ("discard sequences", "DISCARD SEQUENCES"),
+    ("discard temp", "DISCARD TEMP"),
+    ("discard temporary", "DISCARD TEMP"),
+    ("set session authorization default", "SET"),
+];
 
 /// Behind CREATE and DROP
 const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
@@ -349,8 +361,12 @@ impl Parser<'_> {
         if self.is("(") {
             return Ok(Statement::Select(Box::new(self.select()?)));
         }
+        if let Some((text, tag)) = NOTHING.iter().find(|(text, _)| self.eat(text)) {
+            return Ok(Statement::Nothing(text, tag));
+        }
         let first = self.phrase(
-            "select|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain",
+            "select|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain|\
+            deallocate|discard all",
         );
         match first {
             Some("select") => self.select().map(|select| Statement::Select(Box::new(select))),
@@ -364,6 +380,8 @@ impl Parser<'_> {
             Some("reset" | "show") => self.reset_or_show(),
             Some("vacuum") => self.vacuum(),
             Some("explain") => self.explain(),
+            Some("deallocate") => self.deallocate(),
+            Some("discard all") => self.expect("discard all").map(|_| Statement::DiscardAll),
             Some(_) => self.finish(),
             None => self.without(STATEMENTS).and(Err(self.unexpected())),
         }
@@ -494,6 +512,15 @@ impl Parser<'_> {
             ("session authorization", "session_authorization"),
         ])?;
         Ok(if show { Statement::Show(name) } else { Statement::Reset(Some(name)) })
+    }
+
+    fn deallocate(&mut self) -> Parsed<Statement> {
+        self.expect("deallocate")?;
+        // This word can also be the name of a statement.
+        if self.is("prepare") && matches!(self.word(1).kind, Kind::Word | Kind::Quoted) {
+            self.next += 1;
+        }
+        Ok(Statement::Deallocate(if self.eat("all") { None } else { Some(self.name()?) }))
     }
 
     fn vacuum(&mut self) -> Parsed<Statement> {

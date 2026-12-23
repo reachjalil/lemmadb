@@ -151,6 +151,7 @@ const FUNCTIONS: &[Function] = &[
     ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
+    ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("pow", &[Float8, Float8], Float8, Op::Power),
     ("power", &[Float8, Float8], Float8, Op::Power),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
@@ -908,6 +909,8 @@ impl<'a> Binder<'a> {
             "current_date" => Value::Int(day_of(self.context.now)),
             "current_schema" => Value::Text("public".into()),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
+            // There are no such locks. Pools call this for each connection that comes back to them.
+            "pg_advisory_unlock_all" => Value::Text("".into()),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
             _ => Value::Text(login.user.clone().into()),
         }

@@ -30,7 +30,7 @@ pub mod types;
 
 use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Type, Value};
-use ast::{CreateIndex, CreateTable, Isolation, Statement};
+use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
@@ -39,6 +39,7 @@ use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
 pub(crate) use settings::Settings;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +84,16 @@ pub struct Connection {
     /// The settings before the transaction, which come back if it fails
     before: Settings,
     limits: Limits,
+    /// The prepared statements that the client has given a name, and the one without. The protocol uses them, and
+    /// SQL can drop them.
+    pub(crate) statements: HashMap<String, Arc<PreparedText>>,
+}
+
+/// A text that the protocol keeps as a prepared statement
+pub(crate) struct PreparedText {
+    pub text: String,
+    /// `None` if there is no statement in the text
+    pub prepared: Option<Prepared>,
 }
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
@@ -124,6 +135,7 @@ impl Connection {
             transaction: None,
             before: Settings::default(),
             limits: Limits::default(),
+            statements: HashMap::new(),
         }
     }
 
@@ -348,9 +360,20 @@ impl Connection {
                 tagged("RESET", None)
             }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
-            Statement::Vacuum(_) | Statement::DropIndex(_) if !is_alone => {
-                let what = if matches!(statement, Statement::Vacuum(_)) { "VACUUM" } else { "DROP INDEX" };
+            Statement::Deallocate(name) => self.deallocate(name.as_ref())?,
+            Statement::Nothing(_, tag) => tagged(tag, None),
+            Statement::Vacuum(_) | Statement::DropIndex(_) | Statement::DiscardAll if !is_alone => {
+                let what = match statement {
+                    Statement::Vacuum(_) => "VACUUM",
+                    Statement::DiscardAll => "DISCARD ALL",
+                    _ => "DROP INDEX",
+                };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
+            }
+            Statement::DiscardAll => {
+                self.settings.reset();
+                self.deallocate(None)?;
+                tagged("DISCARD ALL", None)
             }
             Statement::Vacuum(_) => {
                 // This looks for the tables that it names.
@@ -383,11 +406,24 @@ impl Connection {
     fn begin(&mut self, words: &str, isolation: Option<Isolation>) -> Result<Answer, Error> {
         let twice = Error::new("25001", "there is already a transaction in progress");
         let notice = (self.state == State::Open).then_some(twice);
-        self.state = State::Open;
+        // If this fails, no transaction has begun.
         if let Some(isolation) = isolation {
             self.set_isolation(isolation)?;
         }
+        self.state = State::Open;
         Ok(tagged(words, notice))
+    }
+
+    /// Forgets the prepared statement with this name, or all that have one. A rollback doesn't bring them back.
+    fn deallocate(&mut self, name: Option<&Name>) -> Result<Answer, Error> {
+        let Some(name) = name else {
+            self.statements.retain(|name, _| name.is_empty());
+            return Ok(tagged("DEALLOCATE ALL", None));
+        };
+        match self.statements.remove(&name.text) {
+            Some(_) => Ok(tagged("DEALLOCATE", None)),
+            None => Err(no_statement(&name.text)),
+        }
     }
 
     fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
@@ -499,6 +535,11 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.rollback();
     }
+}
+
+/// PostgreSQL's error for a prepared statement that isn't there
+pub(crate) fn no_statement(name: &str) -> Error {
+    Error::new("26000", format!("prepared statement \"{name}\" does not exist"))
 }
 
 /// An answer that is only a tag, and perhaps a notice

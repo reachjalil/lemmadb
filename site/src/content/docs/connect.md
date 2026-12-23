@@ -63,8 +63,6 @@ postgresql://you@127.0.0.1:5432/shop
 
 Our test programs pass with four drivers: `node-postgres` for JavaScript, `psycopg` 3 for Python, `pgx` 5 for Go and `tokio-postgres` for Rust. They make a table, send values of most types as parameters, prepare statements, and cause errors to see what comes back. The folder [`tests/drivers`](https://github.com/reachjalil/lemmadb/tree/main/tests/drivers) has them.
 
-`psycopg` prepares a statement by itself once it has run it a few times. While it has one, it sends `DEALLOCATE ALL` behind a rollback and behind a `DROP`, and LemmaDB doesn't have that yet. If a `with` block ends in a rollback, `psycopg` only logs the error. But if you call `rollback()` yourself, it raises the error, and so does the `DROP`, which is undone then if it is in a transaction. With `psycopg.connect(…, prepare_threshold=None)` nothing is prepared, and none of this happens.
-
 In Go, reading the table from above looks like this:
 
 ```go
@@ -101,9 +99,33 @@ func main() {
 lamp 1950
 ```
 
-Drivers for other languages speak the same protocol. If one of them fails, [we want to know](/docs/contributing).
+These are all the drivers that we have tried:
 
-Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don't work yet. Among them are graphical clients and most tools that make a schema for you.
+| Driver | Version | What it needs |
+|---|---|---|
+| `node-postgres` for JavaScript | 8.23.1 | Nothing |
+| `psycopg` 3 for Python | 3.3.10 | Nothing |
+| `pgx` for Go | 5.13.0 | Nothing |
+| `tokio-postgres` for Rust | 0.7.19 | Nothing |
+| `psycopg2` for Python | 2.9.13 | Nothing |
+| `asyncpg` for Python | 0.32.0 | Nothing |
+| SQLAlchemy for Python | 2.1.10 | `create_engine(url, use_native_hstore=False)`, and `create_all(engine, checkfirst=False)` |
+| Django for Python | 6.1.4 | Nothing for simple models |
+| lib/pq for Go | 1.10.9 | `sslmode=disable` in the address |
+| `sqlx` for Rust | 0.8.6 | Nothing for its functions. Macros such as `query!` read `pg_catalog` while they compile, so they fail |
+| JDBC for Java | 42.7.7 | Nothing |
+| Npgsql for .NET | 11.0.0 | `Server Compatibility Mode=NoTypeLoading` in the address. We only read a few rows with it, and didn't try its pool |
+
+`postgres.js` for JavaScript, `pg` for Ruby and PDO for PHP worked too, but we didn't write down their versions. With PDO, write `INSERT … RETURNING id`, since `lastInsertId()` doesn't work.
+
+Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
+
+Two things are missing that many programs ask for:
+
+- `pg_catalog`, PostgreSQL's own tables about tables. Graphical clients read them, and so do most tools that make a schema for you.
+- `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
+
+A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.
 
 ## What works of the protocol
 
@@ -111,6 +133,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 |---|---|
 | Simple queries | Yes, also with several statements in one text |
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
+| The rows of a portal | They are those that are there at its first `Execute`. In PostgreSQL they are those of its `Bind`, which makes a difference if the rows change in between |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
 | Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
 | Encoding | UTF-8. A client can also ask for `SQL_ASCII`, as `psql` does in a terminal with the locale `C`. Then nothing is converted, as in PostgreSQL: a text still goes both ways in UTF-8, and one that isn't UTF-8 is refused |

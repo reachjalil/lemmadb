@@ -208,6 +208,8 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
+`pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
+
 These take many rows and give one value. `DISTINCT` works inside of each:
 
 | Function | What it gives |

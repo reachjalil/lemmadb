@@ -593,6 +593,9 @@ fn ready_for_query_says_how_the_transaction_is() {
     );
     assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
     assert_eq!(client.query("ROLLBACK"), ["N WARNING 25P01 there is no transaction in progress", "C ROLLBACK", "Z I"]);
+    // A BEGIN that fails begins nothing.
+    let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+    assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
 }
 
 #[test]
@@ -1024,6 +1027,73 @@ fn names_are_kept_until_they_are_closed() {
     assert_eq!(client.ask(&[bind("", "", &[], &[], &[]), sync()]), [gone, "Z I"]);
     let kept = [bind("", "s", &[], &[], &[]), execute("", 0), sync()];
     assert_eq!(client.ask(&kept), ["2", "D 1", "C SELECT 1", "Z I"]);
+}
+
+/// Drivers and pools send this before they hand a connection to somebody else.
+#[test]
+fn a_statement_can_be_forgotten_in_sql() {
+    let mut client = Client::connect(server());
+    let ready = |name| parse(name, "SELECT 1", &[]);
+    client.ask(&[ready("a"), ready("B"), ready("prepare"), ready(""), sync()]);
+    assert_eq!(client.query("DEALLOCATE a"), ["C DEALLOCATE", "Z I"]);
+    assert_eq!(client.query("DEALLOCATE a"), ["E ERROR 26000 prepared statement \"a\" does not exist", "Z I"]);
+    assert_eq!(client.query("DEALLOCATE B"), ["E ERROR 26000 prepared statement \"b\" does not exist", "Z I"]);
+    assert_eq!(client.query("DEALLOCATE PREPARE \"B\"; DEALLOCATE prepare"), ["C DEALLOCATE", "C DEALLOCATE", "Z I"]);
+    let use_it = |name| [bind("", name, &[], &[], &[]), execute("", 0), sync()].concat();
+    assert_eq!(client.ask(&[use_it("a")]), ["E ERROR 26000 prepared statement \"a\" does not exist", "Z I"]);
+    // The one without a name isn't among all of them.
+    let all = [parse("all", "DEALLOCATE ALL", &[]), ready(""), bind("", "all", &[], &[], &[]), execute("", 0)];
+    assert_eq!(client.ask(&[&all[..], &[use_it("")]].concat())[4..], ["2", "D 1", "C SELECT 1", "Z I"]);
+    // A rollback doesn't bring a statement back, and an open portal still has its own.
+    client.ask(&[ready("c"), ready("d"), sync()]);
+    client.query("BEGIN");
+    client.ask(&[bind("p", "c", &[], &[], &[]), sync()]);
+    assert_eq!(client.ask(&[run("DEALLOCATE ALL", &[]), sync()]), ["1", "2", "C DEALLOCATE ALL", "Z T"]);
+    assert_eq!(client.ask(&[execute("p", 0), sync()]), ["D 1", "C SELECT 1", "Z T"]);
+    client.query("ROLLBACK");
+    for name in ["c", "d"] {
+        let gone = format!("E ERROR 26000 prepared statement \"{name}\" does not exist");
+        assert_eq!(client.ask(&[use_it(name)]), [&gone, "Z I"]);
+    }
+}
+
+/// What the pools of psycopg, asyncpg, Npgsql and others send when a connection comes back to them
+#[test]
+fn a_session_can_be_made_as_new() {
+    let mut client = Client::connect(server());
+    client.ask(&[parse("s", "SELECT 1", &[]), sync()]);
+    client.query("SET lock_timeout = 5; SET application_name = 'x'");
+    assert_eq!(client.query("DISCARD ALL"), ["C DISCARD ALL", "S application_name", "Z I"]);
+    assert_eq!(client.query("SHOW lock_timeout")[1], "D 0");
+    let gone = "E ERROR 26000 prepared statement \"s\" does not exist";
+    assert_eq!(client.ask(&[bind("", "s", &[], &[], &[]), sync()]), [gone, "Z I"]);
+    let refused = "E ERROR 25001 DISCARD ALL cannot run inside a transaction block";
+    assert_eq!(client.query("SELECT 1; DISCARD ALL")[3..], [refused, "Z I"]);
+    client.query("BEGIN");
+    assert_eq!(client.query("DISCARD ALL"), [refused, "Z E"]);
+    client.query("ROLLBACK");
+    assert_eq!(
+        client.query("SELECT pg_advisory_unlock_all(); CLOSE ALL; UNLISTEN *; RESET ALL")[1..],
+        ["D ", "C SELECT 1", "C CLOSE CURSOR ALL", "C UNLISTEN", "C RESET", "Z I"]
+    );
+    assert_eq!(
+        client.query("SET SESSION AUTHORIZATION DEFAULT; RESET SESSION AUTHORIZATION"),
+        ["C SET", "C RESET", "Z I"]
+    );
+    assert_eq!(
+        client.query("DISCARD PLANS; DISCARD SEQUENCES; DISCARD TEMP; DISCARD TEMPORARY"),
+        ["C DISCARD PLANS", "C DISCARD SEQUENCES", "C DISCARD TEMP", "C DISCARD TEMP", "Z I"]
+    );
+}
+
+#[test]
+fn close_all_ends_the_portals() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN");
+    let open = [parse("s", "SELECT 1", &[]), bind("p", "s", &[], &[], &[]), sync()];
+    assert_eq!(client.ask(&open), ["1", "2", "Z T"]);
+    assert_eq!(client.query("CLOSE ALL"), ["C CLOSE CURSOR ALL", "Z T"]);
+    assert_eq!(client.ask(&[execute("p", 0), sync()]), ["E ERROR 34000 portal \"p\" does not exist", "Z E"]);
 }
 
 #[test]
