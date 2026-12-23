@@ -653,7 +653,7 @@
       "name": "cut_was_there",
       "file": "engine/lemma_core/specs/Lemmas/RecoveryPast.antt",
       "line": 98,
-      "statement": "pub cut_was_there : (n : ℕ) {db : Db} → Ran db → Once (recover (take n db.log)).0 db",
+      "statement": "pub cut_was_there : (n : ℕ) {db : Db} (ran : Ran db) → Once (recover (take n db.log)).0 ran",
       "comment": "The log is cut after any number of bytes, and nothing stands behind the cut.",
       "under": []
     },
@@ -772,9 +772,9 @@
     {
       "name": "was_there",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 264,
-      "statement": "pub was_there : {now : Moment} (before : Later new now) → AllKnown before → (found : List ℕ) → Known now found\n    → Once (started found now).db now.db",
-      "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the database was in before.",
+      "line": 265,
+      "statement": "pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) (found : List ℕ) → Known now found\n    → Once (recover (now.sure ++ found)).0 (only_calls before all)",
+      "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went through before.",
       "under": []
     },
     {

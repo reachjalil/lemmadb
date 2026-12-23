@@ -8,7 +8,7 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use frame, frames, recover as recovered_frames, recover_from
 from Rattle.lemma_wal.specs.Lemmas.Recovering use canonical, frames-append, round_trip, with_tail
 from Rattle.lemma_core.specs.Disk use
-    Begins, Calls, Fails, Flushes, Later, Moment, Starts, Step, Writes, and_step, file, flushed, new, no_step, on_disk, started
+    Begins, Calls, Fails, Flushes, Later, Moment, Starts, Step, Writes, and_step, file, flushed, new, no_step, on_disk
 from Rattle.lemma_core.specs.Engine use fresh, recover, replay
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_copy, same_log
 from Rattle.lemma_core.specs.Lemmas.RecoveryPast use Once, cut_was_there, restart_keeps
@@ -242,14 +242,15 @@ AllKnown (and_step before Fails) = AllKnown before
 AllKnown (and_step {now} before (Starts found)) = AllKnown before × Known now found
 
 -- Such a start gives the same as one from the first bytes of the log.
-from_first : (db : Db) (bytes : List ℕ) → Begins (recover bytes).0.log db.log
+pub from_first : (db : Db) (bytes : List ℕ) → Begins (recover bytes).0.log db.log
     → (n : ℕ) × ((recover bytes).0 ≡ (recover (take n db.log)).0)
 from_first db bytes (lost, is) =
     let log = (recover bytes).0.log in
     (length log, ap (λ (it : Db × ℕ). it.0) (sym (recover_again bytes))
       ∙ ap (λ log. (recover log).0) (sym (ap (take (length log)) is ∙ take_left log lost)))
 
-only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran now.db
+-- What the engine went through in these steps: the calls and the starts
+abbrev pub only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran now.db
 only_calls no_step _ = created
 only_calls (and_step before (Calls call)) all = goes_on (only_calls before all) call
 only_calls (and_step before (Writes _)) all = only_calls before all
@@ -259,10 +260,11 @@ only_calls (and_step {now} before (Starts found)) (all, it) =
     let (n, same) = from_first now.db (now.sure ++ found) it in
     subst Ran (sym same) (restarted n (only_calls before all))
 
--- If no start took bytes for a commit that nobody made, this one included, then it gives a state that the database was
--- in before.
-pub was_there : {now : Moment} (before : Later new now) → AllKnown before → (found : List ℕ) → Known now found
-    → Once (started found now).db now.db
+-- If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went
+-- through before.
+pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) (found : List ℕ) → Known now found
+    → Once (recover (now.sure ++ found)).0 (only_calls before all)
 was_there {now} before all found it =
+    let ran = only_calls before all in
     let (n, same) = from_first now.db (now.sure ++ found) it in
-    subst (λ start. Once start now.db) (sym same) (cut_was_there n (only_calls before all))
+    subst (λ start. Once start ran) (sym same) (cut_was_there n ran)
