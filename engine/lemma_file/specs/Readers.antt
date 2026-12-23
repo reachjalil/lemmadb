@@ -12,9 +12,14 @@
 --
 -- Two things are taken for granted. The Rust has a lock around the engine and a mutex around the files, and the steps
 -- here are what somebody can see who has either of them. And the numbers of `serial` columns are in a table that no
--- statement shows (`Leaves_them`).
+-- statement shows which only reads (`Leaves_them`).
+--
+-- One thing isn't here. A statement that does more than read rests on more than the rows that it shows: on a key that
+-- is taken or free, on an index, on a number that is the last one, or on having waited for somebody. How far each of
+-- them has to wait is up to the Rust (`rest_on` and `rest_on_all` in store.rs, and whoever calls them), and that is
+-- tested. `Lemmas.ReadersSee.told_is_kept` says what holds if it waits for enough. Nothing here says that it does.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use abort, begin, hold
 from Rattle.lemma_core.specs.Lemmas.Isolation use Calls
 from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
@@ -26,8 +31,8 @@ from Rattle.lemma_file.specs.History use Begins
 from Rattle.lemma_file.specs.Store use First, Later, Moment, Open, Program, Step
 from native.List use length
 from std.Bool use false, true
-from std.List use List
-from std.Logic use ◌≢◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -69,8 +74,8 @@ serving program folder = record {
 
 -- ---- What can happen next
 
--- `Reads t` says that a statement can show table `t`. In the program that is every table but one, which has the last
--- number of each `serial` column.
+-- `Reads t` says that a statement which only reads can show table `t`. In the program that is every table but one, which
+-- has the last number of each `serial` column.
 abbrev pub Leaves_them : (Reads : ℕ → Type 0) → (db after : Db) → Call db after → Type 0
 Leaves_them Reads db after call = (t : ℕ) → Reads t → Leaves t db after call
 
@@ -148,6 +153,27 @@ pub data Afterwards (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) 
   another_run : {program : Program} {folder : Folder} {first : Serving}
       → Later Same (Open then.program then.folder) (Open program folder) → Opens Same Reads program folder first
       → Served Same Reads first now → Afterwards Same Reads then now
+
+-- ---- What the others are shown
+
+-- Everybody else can see more than the disk has: `was`, a log that goes up to the position `end`. Their answer goes out
+-- once the disk has all up to there. It goes out at once if it is just as true of what the first reader sees, and while
+-- a flush is under way, also of what the other one sees (`read` in store.rs). `It db` says that the answer is true if
+-- `db` is what is committed.
+abbrev pub May_go : (It : Db → Type 0) (end : ℕ) → Serving → Type 0
+May_go It end now = (end ≤ durable now) ⊎ (It now.seen × ((other : Db) → now.coming ≡ some other → It other))
+
+-- Somebody looks again and again with one snapshot, as a REPEATABLE READ transaction does. It was taken at `first`, and
+-- shows `was`. These are the answers so far, the newest first. `Holds it db` says that answer `it` is true of `db`.
+pub data Told (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) {Says : Type 0} (Holds : Says → Db → Type 0)
+    (was : Db) (first : Serving) : List Says → Serving → Type 0 where
+  nothing_yet : Told Same Reads Holds was first [] first
+  later_on : {said : List Says} {now next : Serving} → Told Same Reads Holds was first said now
+      → Serves Same Reads now next → Told Same Reads Holds was first said next
+  and_answer : {said : List Says} {now : Serving} {it : Says} → Told Same Reads Holds was first said now → Holds it was
+      → May_go (Holds it) (first.program.base + length was.log) now → Told Same Reads Holds was first (it ∷ said) now
+
+-- ---- What the theorems are about
 
 -- The program can be at `now`: a database began in one of the ways in `Store.First`, anything can have happened to it,
 -- and the program that has it open serves sessions.

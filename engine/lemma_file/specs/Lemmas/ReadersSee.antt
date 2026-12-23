@@ -1,6 +1,6 @@
 -- A statement that only reads waits for nothing. It shows what the disk has (`reads_what_is_kept`), and that is all that
--- anybody was told of before (`told_is_shown`). What the other statements show and wait for is in `others_show` and
--- `told_is_kept`. `ReadersNeeded` has a run that all this is about, and what goes wrong otherwise.
+-- anybody was told of before (`told_is_shown`). What the other statements show and wait for is in `others_show`,
+-- `told_is_kept` and `from_one_moment`. `ReadersNeeded` has a run that all this is about, and what goes wrong otherwise.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use
@@ -27,18 +27,20 @@ from Rattle.lemma_core.specs.Table use new_table
 from Rattle.lemma_core.types use Active, AddTable, Db, heap-Version as Version
 from Rattle.lemma_file.specs.Disk use Folder
 from Rattle.lemma_file.specs.History use Begins
+from Rattle.lemma_file.specs.Lemmas.Histories use AllOf
 from Rattle.lemma_file.specs.Lemmas.StoreKeeps use
     Fine, Rests, Since, always_fine, call_adds, carried, keeps_on, kept_there, rests_on, step_fine, step_keeps,
     step_since
-from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself, begins_on, begins_shorter
+from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself, begins_on, begins_shorter, longer
 from Rattle.lemma_file.specs.Readers use
-    Afterwards, Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Leaves_them, Opens, Renews, RenewsOther, Served, Serves,
-    Serving, Shortens, Works, and_step, another_run, durable, no_step, same_run, serving, with_reader
+    Afterwards, Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Leaves_them, Opens, Renews, RenewsOther, Served,
+    Serves, Serving, Shortens, Told, Works, and_answer, and_step, another_run, durable, later_on, no_step, nothing_yet,
+    same_run, serving, with_reader
 from Rattle.lemma_file.specs.Store use Carries, Kept_at, Later, Moment, Open, Program, itself
 from Rattle.lemma_mvcc.specs use state, visible
 from native.List use get_elem?, length, length-append, length-map, set
 from std.Bool use Bool, cond, false, true, ◌||◌
-from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -596,11 +598,138 @@ mod _ {Reads : ℕ → Type 0} where
             let ready = served_fine opens.prepares new in
             carried (served_carries served ready both).0 (served_fine served ready).seen_reach (begins_itself now.seen.log)
 
+    -- ---- 6. Several answers from one snapshot
+
+    -- `durable` never goes back.
+    far_enough : {at : ℕ} (now next : Serving) → Serves Same Reads now next → Fine_readers now → at ≤ durable now
+        → at ≤ durable next
+    far_enough now _ (Works _ _ _ _) _ far = far
+    far_enough now _ (FlushBegins _) _ far = far
+    far_enough now _ (FlushGoesOn _ _ _ _) _ far = far
+    far_enough now _ (FlushEnds {was} coming _) it far = omega only (far, longer (it.comes was coming).further)
+    far_enough now _ (RenewsOther _ _) _ far = far
+    far_enough now _ (Renews _ _ _) _ far = far
+    far_enough now _ (Shortens {program} {after} _ step _ _) it far =
+        let program = now.program in
+        let before = step_since {was = now.seen} {then = program} (Open program now.folder) (Open _ after) step it.seen_reach
+              it.fine (inl (refl, it.seen_in)) tt in
+        elim before [
+          | inl (same, begins) ↦ omega only (far, same, longer begins)
+          | inr (further, _) ↦ omega only (far, further)
+        ]
+    far_enough now _ (GoesOn _) _ far = far
+
+    -- What was answered is true of `was`. Either the disk has all of `was`, or the answers are true of what the first
+    -- reader sees too, and during a flush of what the other one sees, unless that one has all of `was`.
+    record So_far {Says : Type 0} (Holds : Says → Db → Type 0) (was : Db) (end : ℕ) (said : List Says) (now : Serving) :
+        Type 0 where
+      true_then : AllOf (λ it. Holds it was) said
+      there : (end ≤ durable now) ⊎ (AllOf (λ it. Holds it now.seen) said × ((other : Db) → now.coming ≡ some other
+          → (end ≤ now.program.base + length other.log) ⊎ AllOf (λ it. Holds it other) said))
+
+    -- The engine's log goes as far as `was` at any later moment.
+    goes_to : {was : Db} {first : Serving} (now : Serving) → Until was first now
+        → first.program.base + length was.log ≤ now.program.base + length now.program.db.log
+    goes_to now until = elim until [
+          | inl (same, begins) ↦ omega only (same, longer begins)
+          | inr (far, _) ↦ omega only far
+        ]
+
+    still_so : {Says : Type 0} {Holds : Says → Db → Type 0} {was : Db} {first : Serving} {said : List Says}
+        (now next : Serving) → Serves Same Reads now next → Reach was → Fine_readers now → Seen_there now
+        → Until was first now → So_far Holds was (first.program.base + length was.log) said now
+        → So_far Holds was (first.program.base + length was.log) said next
+    still_so {Holds} {was} {first} {said} now next step reach it on_disk until so = record {
+      true_then = so.true_then;
+      there = elim so.there [
+          | inl far ↦ inl (far_enough now next step it far)
+          | inr (seen, coming) ↦ go now next step it on_disk until seen coming
+        ];
+    }
+      where
+        end : ℕ
+        end = first.program.base + length was.log
+        go : (now next : Serving) → Serves Same Reads now next → Fine_readers now → Seen_there now → Until was first now
+            → AllOf (λ it. Holds it now.seen) said → ((other : Db) → now.coming ≡ some other
+              → (end ≤ now.program.base + length other.log) ⊎ AllOf (λ it. Holds it other) said)
+            → (end ≤ durable next) ⊎ (AllOf (λ it. Holds it next.seen) said × ((other : Db) → next.coming ≡ some other
+              → (end ≤ next.program.base + length other.log) ⊎ AllOf (λ it. Holds it other) said))
+        go now _ (Works _ _ _ _) _ _ _ seen coming = inr (seen, coming)
+        go now _ (FlushBegins _) _ _ until seen _ = inr (seen, λ other is.
+            let same : now.program.db ≡ other = cc only is in
+            inl (subst (λ (db : Db). end ≤ now.program.base + length db.log) same (goes_to {first = first} now until)))
+        go now _ (FlushGoesOn _ _ _ _) _ _ _ seen coming = inr (seen, coming)
+        go now _ (FlushEnds {was = other} is _) _ _ _ _ coming = elim (coming other is) [
+              | inl far ↦ inl far
+              | inr all ↦ inr (all, λ _ never. no_flush refl never)
+            ]
+        go now _ (RenewsOther _ _) _ _ _ seen coming = inr (seen, coming)
+        go now _ (Renews _ _ _) _ _ _ seen coming = inr (seen, coming)
+        go now _ (Shortens {program} {after} _ step _ _) it on_disk until _ _ =
+            let before : Since was first.program now.program = elim until [
+                  | inl begins ↦ inl begins
+                  | inr (far, rests) ↦ inr (far, rests_on rests on_disk)
+                ] in
+            elim (step_since {was = was} {then = first.program} (Open now.program now.folder) (Open program after) step reach
+                it.fine before tt) [
+              | inl (same, begins) ↦ inl (omega only (same, longer begins))
+              | inr (far, _) ↦ inl (omega only far)
+            ]
+        go now _ (GoesOn _) _ _ _ seen coming = inr (seen, coming)
+
+    -- What the answers so far say is from one moment.
+    so_far : {Says : Type 0} {Holds : Says → Db → Type 0} {was : Db} {first now : Serving} {said : List Says}
+        → Told Same Reads Holds was first said now → Reach was → Begins was.log first.program.db.log → Fine_readers first
+        → Seen_there first → Served Same Reads first now × So_far Holds was (first.program.base + length was.log) said now
+    so_far nothing_yet _ _ _ _ = (no_step, record { true_then = tt; there = inr (tt, λ _ _. inr tt) })
+    so_far {first} (later_on {now} {next} told step) reach begins fine there =
+        let (since, so) = so_far told reach begins fine there in
+        (and_step since step, still_so {first = first} now next step reach (served_fine since fine) (served_there since there)
+          (served_until since reach begins fine there) so)
+    so_far (and_answer {it} told true_ may) reach begins fine there =
+        let (since, so) = so_far told reach begins fine there in
+        (since, record {
+          true_then = (true_, so.true_then);
+          there = elim may [
+            | inl far ↦ inl far
+            | inr (seen, coming) ↦ elim so.there [
+              | inl far ↦ inl far
+              | inr (all_seen, all_coming) ↦ inr ((seen, all_seen), λ other is. elim (all_coming other is) [
+                | inl far ↦ inl far
+                | inr all ↦ inr (coming other is, all)
+              ])
+            ]
+          ];
+        })
+
+    -- Somebody looks again and again with the snapshot that was taken at `first`, and is answered as `Told` says. Then
+    -- all the answers are true of one moment, `one`, and whatever happens after the last of them, nothing of that moment
+    -- is missing at any later one: not in the engine that is open, and not in what a start recovers after a crash.
+    pub from_one_moment : {Says : Type 0} {Holds : Says → Db → Type 0} {was : Db} {first now : Serving} {said : List Says}
+        → Can_be Same Reads first → Reach was → Begins was.log first.program.db.log
+        → Told Same Reads Holds was first said now
+        → (one : Db) × AllOf (λ it. Holds it one) said
+          × ((later : Moment) → Later Same (Open now.program now.folder) later → Kept_at Same one later)
+    from_one_moment {was} {now} can reach begins told =
+        let (fine, there) = can_be_fine can in
+        let (since, so) = so_far told reach begins fine there in
+        let now_fine = served_fine since fine in
+        let now_there = served_there since there in
+        elim so.there [
+          | inl far ↦ (was, so.true_then, λ later after. told_is_kept can reach begins since far after)
+          | inr (seen, _) ↦ (now.seen, seen, λ later after.
+            let (fine, rests) = keeps_on now_fine.fine (now.seen, now_fine.seen_reach, itself, now_there) after in
+            kept_there later fine rests)
+        ]
+
   -- What a statement finds in another transaction, one that looks again for each statement: what is committed in `was`,
   -- with its own changes on top. `was` is the engine of now, or an earlier one if nobody has changed a table since that
   -- a statement can show. So the last numbers for `serial` columns can be left out. The answer waits until `durable` has
-  -- come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. If it is
-  -- the same as what the reader shows, it needn't wait at all.
+  -- come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. Or it goes
+  -- out at once, if the readers give the same answer (`Readers.May_go`), and then `from_one_moment` holds.
+  --
+  -- A REPEATABLE READ transaction finds the same in all of its statements (`Isolation.repeatable` in lemma_core). There
+  -- `was` is the engine as it was when it took its snapshot.
   --
   -- What the rest of the answers rest on, such as an error about a key that is there twice, is in `Telling` in
   -- lemma_core. Each of these is about such a `was` too.

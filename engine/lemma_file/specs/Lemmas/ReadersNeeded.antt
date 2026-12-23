@@ -1,14 +1,16 @@
 -- A whole run that the theorems of `ReadersSee` are about, and what goes wrong if the program does anything else with its
 -- readers than `Readers.Serves` says. In each of these histories every call has worked. Somebody reads a row, the program
--- ends without a crash, and the next start doesn't find the row.
+-- ends without a crash, and the next start doesn't find the row. At the end it is two answers of one transaction that
+-- don't belong together.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
-from Rattle.lemma_core.specs.Engine use abort, begin, commit, create_table, hold, insert, recover, scan
+from Rattle.lemma_core.specs.Engine use abort, begin, commit, create_table, delete, hold, insert, recover, scan
 from Rattle.lemma_core.specs.Lemmas.Isolation use and_call, nothing as no_calls
 from Rattle.lemma_core.specs.Lemmas.Recovery use same_log
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look
 from Rattle.lemma_core.specs.Lemmas.ShowingRows use table_of
 from Rattle.lemma_core.specs.Sound use
-    Begin, Commit, CreateTable, Fits, Hold, Insert, Reach, called, committed, recovers
+    Begin, Commit, CreateTable, Delete, Fits, Hold, Insert, Reach, called, committed, recovers
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use File, Folder, is_there, made, settled
 from Rattle.lemma_file.specs.Form use ROOM, log_in
@@ -19,8 +21,8 @@ from Rattle.lemma_file.specs.Lemmas.StoreNeeded use
     Never, begun, can_flush, new_program, nothing, reopened, starts_again
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_file.specs.Readers use
-    Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Renews, RenewsOther, Served, Serves, Serving, Shortens, Works,
-    and_step, durable, no_step, serving, with_reader
+    Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Renews, RenewsOther, Served, Serves, Serving, Shortens, Told, Works,
+    and_answer, and_step, durable, later_on, no_step, nothing_yet, serving, with_reader
 from Rattle.lemma_file.specs.Steps use appends, starts
 from Rattle.lemma_file.specs.Store use
     Ends, Extends, Later, Nothing, Open, Program, Starts, and_step as and_one, durable_to, no_step as none_yet, opened
@@ -28,9 +30,9 @@ from Rattle.lemma_row.types use Flag, Value
 from native.List use drop, length
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌≢◌
-from std.Option use none, some
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- 1. What the program does
 
@@ -273,3 +275,93 @@ pub renewed_in_a_flush_loses : (before : Serving) × Can_be Never First_table be
 renewed_in_a_flush_loses =
     let gone = (abort meanwhile.other meanwhile.program.db).0 in
     (meanwhile, meanwhile_can_be, (refl, (with_table_only, _, ends_with_table (with_reader gone), table_is_empty)))
+
+-- ---- 4. Two answers from one snapshot
+
+-- What is committed in the first table has this under the number `id`.
+abbrev Has_there : (id : ℕ) → Option (List Value) → Db → Type 0
+Has_there id it db = look id (table_of db 0).1 ≡ it
+
+abbrev two_rows : Db → Db
+two_rows db = (commit 4 (insert 4 0 row (insert 4 0 row (begin false db)).0).0).0
+
+abbrev first_gone : Db → Db
+first_gone db = (commit 5 (delete 5 0 1 (begin false db)).0).0
+
+-- The disk has the table, and somebody commits two rows at once.
+abbrev with_two : Serving
+with_two =
+    let now = flush_ends with_table.program.db (flush_writes (flush_begins with_table)) in
+    works (two_rows now.program.db) now
+
+-- While these are on their way to the disk, somebody takes the first one away again. Then a transaction takes a snapshot.
+abbrev taken : Serving
+taken = let now = flush_writes (flush_begins with_two) in works (first_gone now.program.db) now
+
+-- The flush is over.
+abbrev two_there : Serving
+two_there = flush_ends with_two.program.db taken
+
+serves_two : Served Never First_table (serving new_program first_start) with_two
+serves_two =
+    let ready = and_step writes_table (FlushEnds refl refl) in
+    let begun = and_step ready (Works (Begin false) refl (λ e. omega only e) (λ e. omega only e)) in
+    let one_ = and_step begun (Works (Insert 4 0 row omega omega (tt, tt)) refl (λ e. omega only e) (λ e. omega only e)) in
+    let two = and_step one_ (Works (Insert 4 0 row omega omega (tt, tt)) refl (λ e. omega only e) (λ e. omega only e)) in
+    and_step two (Works (Commit 4 omega) refl (λ e. omega only e) (λ e. omega only e))
+
+adds_two : (db : Db) → Reach db → Reach (two_rows db)
+adds_two db reach =
+    called (called (called (called reach (Begin false)) (Insert 4 0 row omega omega (tt, tt)))
+      (Insert 4 0 row omega omega (tt, tt))) (Commit 4 omega)
+
+serves_taken : Served Never First_table (serving new_program first_start) taken
+serves_taken =
+    let now = flush_begins with_two in
+    let late = drop (length now.program.sure) now.program.db.log in
+    let table = called table_made (Hold 3 true omega) in
+    let written = and_step (and_step serves_two (FlushBegins refl))
+          (FlushGoesOn {was = with_two.program.db} refl (begins_itself now.program.db.log) (late, refl)
+            (can_flush {program = now.program} {folder = now.folder} {bytes = drop 1 late} ROOM
+              (called (adds_two (flush_begins with_table).program.db table) (Hold 2 true omega)) refl omega)) in
+    let begun = and_step written (Works (Begin false) refl (λ e. omega only e) (λ e. omega only e)) in
+    let gone = and_step begun (Works (Delete 5 0 1 omega omega omega) refl (λ e. omega only e) (λ e. omega only e)) in
+    and_step gone (Works (Commit 5 omega) refl (λ e. omega only e) (λ e. omega only e))
+
+-- In the middle of that flush it is told that there is no row 3, since both readers have none, and after the flush that
+-- there is a row 2. The disk doesn't have the last commit yet. It doesn't need to, since both answers are true without
+-- it. So all that `ReadersSee.from_one_moment` takes for granted can be.
+pub can_tell : Told Never First_table (λ (it : ℕ × Option (List Value)). Has_there it.0 it.1) taken.program.db taken
+    ((2, some row) ∷ (3, none) ∷ []) two_there
+can_tell =
+    let both : (other : Db) → some with_two.program.db ≡ some other → Has_there 3 none other =
+          λ other is. let same : with_two.program.db ≡ other = cc only is in subst (Has_there 3 none) same refl in
+    and_answer (later_on (and_answer nothing_yet refl (inr (refl, both))) (FlushEnds {was = with_two.program.db} refl refl))
+      refl (inr (refl, λ _ never. absurd (cc only never)))
+
+abbrev two_file : File
+two_file = elim two_there.folder.log [ none ↦ settled [] | some it ↦ it ]
+
+abbrev two_seen : List ℕ
+two_seen = made two_file.base two_file.changes
+
+-- Another program looks only at the first reader, also while a flush is under way. A transaction looks twice with one
+-- snapshot. It finds no row 1, and the first reader has none either, so that answer goes out at once. Then the flush is
+-- over. It finds a row 2, and the first reader has that now too. So this one goes out at once as well. The program ends,
+-- and the next start finds both rows. The two answers were true together only after a commit that is lost now.
+pub compares_with_one_loses : Can_be Never First_table taken × Served Never First_table taken two_there
+    × (Has_there 1 none taken.program.db × Has_there 1 none taken.seen)
+    × (Has_there 2 (some row) taken.program.db × Has_there 2 (some row) two_there.seen)
+    × ((later : Program) × (after : Folder) × Later Never (Open two_there.program two_there.folder) (Open later after)
+      × Has_there 1 (some row) later.db)
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
+compares_with_one_loses =
+    let (db, good) = recover (log_in two_seen) in
+    let plan = starts (some two_seen) good in
+    (can_be serves_taken, and_step no_step (FlushEnds {was = with_two.program.db} refl refl), (refl, refl), (refl, refl),
+      (opened 0 db, goes_well plan two_there.folder,
+        and_one (and_one none_yet Ends)
+          (Starts {file = two_file} {seen = two_seen} {whole = 0} refl
+            (all_there is_there two_file.base two_file.changes) refl refl (λ _ lost. absurd (lost tt))
+            (all_work plan two_there.folder)),
+        refl))
