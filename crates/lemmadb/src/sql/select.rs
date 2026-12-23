@@ -8,7 +8,7 @@ use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain,
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, size};
 use super::run::{Row, Work};
-use super::types::{Type, numeric, to_float};
+use super::types::{NUMERIC, Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
@@ -1409,9 +1409,12 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
         Total::Rows => Value::Int(rows.len() as i64),
         Total::Count => Value::Int(count_sum(rows, first).0 as i64),
         Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
-            // Of 1.0 and 1.00, PostgreSQL gives the one that comes last.
-            let loses = if aggregate.what == Total::Least { 2 } else { 0 };
-            let better = |best, next| if aggregate.kind.compare(next, best) == loses { best } else { next };
+            // Of 1.0 and 1.00, PostgreSQL gives the one that comes last, and of two texts the one that comes first.
+            let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, aggregate.kind == NUMERIC);
+            let better = |best, next| match aggregate.kind.compare(next, best) {
+                order if order == wins || order == 1 && last => next,
+                _ => best,
+            };
             known().map(|row| &row[first]).reduce(better).map_or(Value::Null, copy_value)
         }
         Total::Least => min_max(rows, first).0,

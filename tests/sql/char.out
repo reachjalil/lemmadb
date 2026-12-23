@@ -1,0 +1,440 @@
+-- char(n) has n characters. What is shorter gets blanks at the end, and they count for little.
+CREATE TABLE flight (id int, airport char(3), city character(6), class char, note bpchar, code varchar(3), remark text);
+INSERT INTO flight VALUES (1, 'BER', 'Berlin', 'Y', 'a', 'BER', 'a'), (2, 'XY', 'Ulm', 'C', 'a ', 'XY', 'a '), (3, 'xy ', 'Ulm   ', '', 'b  ', 'xy ', 'xy '),
+  (4, NULL, NULL, NULL, NULL, NULL, NULL);
+SELECT * FROM flight ORDER BY id;
+ id | airport |  city  | class | note | code | remark 
+----+---------+--------+-------+------+------+--------
+  1 | BER     | Berlin | Y     | a    | BER  | a
+  2 | XY      | Ulm    | C     | a    | XY   | a 
+  3 | xy      | Ulm    |       | b    | xy   | xy 
+  4 |         |        |       |      |      | 
+(4 rows)
+
+SELECT id, length(airport), octet_length(airport), octet_length(city), octet_length(class), length(note), octet_length(note) FROM flight ORDER BY id;
+ id | length | octet_length | octet_length | octet_length | length | octet_length 
+----+--------+--------------+--------------+--------------+--------+--------------
+  1 |      3 |            3 |            6 |            1 |      1 |            1
+  2 |      2 |            3 |            6 |            1 |      1 |            2
+  3 |      2 |            3 |            6 |            1 |      1 |            3
+  4 |        |              |              |              |        |             
+(4 rows)
+
+-- What is cut off at the end has to be blanks, unless a cast in the text asks for it.
+INSERT INTO flight (id, airport) VALUES (5, 'Ulm    ') RETURNING airport, octet_length(airport);
+ airport | octet_length 
+---------+--------------
+ Ulm     |            3
+(1 row)
+
+INSERT INTO flight (id, airport) VALUES (6, 'Bonn');
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, airport) VALUES (6, 'Ulm  .');
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, airport) VALUES (6, 'Bonn'::text);
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, airport) VALUES (6, 'Bonn'::char(5));
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, airport) VALUES (6, 1234);
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, class) VALUES (6, 'Bonn'::char(3));
+ERROR:  22001: value too long for type character(1)
+INSERT INTO flight (id, airport, class) VALUES (6, 'Bonn'::char(3), 'xyz'::char) RETURNING airport, class;
+ airport | class 
+---------+-------
+ Bon     | x
+(1 row)
+
+INSERT INTO flight (id, airport, city) VALUES (7, 12, 'äöüß'), (8, true, 'äöüßäöü') RETURNING airport, city;
+ERROR:  22001: value too long for type character(3)
+INSERT INTO flight (id, airport, city) VALUES (7, 12, 'äöüß') RETURNING airport, city, length(city), octet_length(city);
+ airport |  city  | length | octet_length 
+---------+--------+--------+--------------
+ 12      | äöüß   |      4 |           10
+(1 row)
+
+UPDATE flight SET note = city, city = airport WHERE id = 2 RETURNING octet_length(note), octet_length(city);
+ octet_length | octet_length 
+--------------+--------------
+            6 |            6
+(1 row)
+
+UPDATE flight SET airport = city WHERE id = 1;
+ERROR:  22001: value too long for type character(3)
+UPDATE flight SET note = note || '  ' WHERE id = 1 RETURNING octet_length(note);
+ octet_length 
+--------------
+            3
+(1 row)
+
+CREATE TABLE standard (a char(3) DEFAULT 'ab', b char(3) DEFAULT 'abcd', c char DEFAULT 'x' CHECK (c <> 'y  '));
+INSERT INTO standard (b) VALUES ('x') RETURNING *;
+  a  |  b  | c 
+-----+-----+---
+ ab  | x   | x
+(1 row)
+
+INSERT INTO standard (c) VALUES ('x');
+ERROR:  22001: value too long for type character(3)
+INSERT INTO standard (b, c) VALUES (1, 'y');
+ERROR:  23514: new row for relation "standard" violates check constraint "standard_c_check"
+DETAIL:  Failing row contains (ab , 1  , y).
+SCHEMA NAME:  public
+TABLE NAME:  standard
+CONSTRAINT NAME:  standard_c_check
+-- How many characters: 1 if it doesn't say, and any for bpchar and in front of a literal.
+SELECT 'xyz'::char, 'xyz'::character, 'xyz'::char(2), 'xyz'::bpchar, 'xyz'::bpchar(2), char 'xyz', char(2) 'xyz', character 'xyz', bpchar 'xyz';
+ bpchar | bpchar | bpchar | bpchar | bpchar | bpchar | bpchar | bpchar | bpchar 
+--------+--------+--------+--------+--------+--------+--------+--------+--------
+ x      | x      | xy     | xyz    | xy     | xyz    | xy     | xyz    | xyz
+(1 row)
+
+SELECT 'x'::char(0);
+ERROR:  22023: length for type char must be at least 1
+LINE 1: SELECT 'x'::char(0);
+                    ^
+SELECT 'x'::char(-1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: SELECT 'x'::char(-1);
+                         ^
+SELECT 'x'::char(10485761);
+ERROR:  22023: length for type char cannot exceed 10485760
+LINE 1: SELECT 'x'::char(10485761);
+                    ^
+SELECT octet_length('x'::char(10485760)), length('x'::char(10485760));
+ octet_length | length 
+--------------+--------
+     10485760 |      1
+(1 row)
+
+SELECT 'x'::char(3, 4);
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT 'x'::char(3, 4);
+                          ^
+SELECT 'x'::char();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT 'x'::char();
+                         ^
+SELECT 'x'::varchar(-1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: SELECT 'x'::varchar(-1);
+                            ^
+SELECT 'xyz'::char varying(2), 'xyz'::"bpchar", 'xyz'::pg_catalog.bpchar;
+ varchar | bpchar | bpchar 
+---------+--------+--------
+ xy      | xyz    | xyz
+(1 row)
+
+-- Beside another char(n) or a varchar, the blanks at the end count for nothing. Beside a text they are gone.
+SELECT id FROM flight WHERE airport = 'XY' ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM flight WHERE airport = 'XY      ' ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id, airport = city, airport = code, airport = remark, note = remark, note = 'a    ', note < 'a' FROM flight ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----+----------+----------+----------+----------+----------+----------
+  1 | f        | t        | f        | t        | t        | f
+  2 | t        | t        | f        | f        | f        | t
+  3 | f        | t        | f        | f        | f        | f
+  4 |          |          |          |          |          | 
+  5 |          |          |          |          |          | 
+  6 |          |          |          |          |          | 
+  7 | f        |          |          |          |          | 
+(7 rows)
+
+SELECT 'a'::char(3) = 'a', 'a'::char(3) = 'a '::text, 'a '::text = 'a'::char(3), 'a'::char(3) = 'a '::varchar, 'a'::char(3) = 'a  '::bpchar, 'a'::char(3) = 'a '::name;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ t        | f        | f        | t        | t        | f
+(1 row)
+
+SELECT 'a'::char(3) < E'a\t', 'a'::char(3) < 'a'::text, 'ab'::char(3) BETWEEN 'aa' AND 'ab ', 'a '::char(3) IN ('b', 'a   '), 'a'::char(3) IS DISTINCT FROM 'a '::varchar;
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | f
+(1 row)
+
+SELECT 'a'::char(3) IN (SELECT 'a '::text), 'a '::varchar IN (SELECT 'a'::char(3)), 'a'::char(3) IN ('a '::text), CASE 'a'::char(3) WHEN 'a '::text THEN 1 WHEN 'a '::varchar THEN 2 END;
+ ?column? | ?column? | ?column? | case 
+----------+----------+----------+------
+ f        | t        | f        |    2
+(1 row)
+
+SELECT id FROM flight WHERE airport IN ('XY', 'BER ') OR airport > 'x' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+-- Several values in a list get one type first, and the left side decides which. Columns are compared one by one.
+SELECT 'a'::char(3) IN ('a '::text, 'b'::text), 'a '::text IN ('a'::char(3), 'b'::char(3)), 'a '::varchar IN ('a'::char(3), 'b'::char(3)), 'a '::text IN ('a', 'a'::char(3)), 'a'::char(3) NOT IN ('b', 'a '::varchar);
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | f        | f        | f        | f
+(1 row)
+
+SELECT id, airport IN (remark, 'q'::text), airport IN (remark, code), remark IN (airport, 'xy '), airport IN ('BER '::text, 'xy  '::text, remark) FROM flight ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? 
+----+----------+----------+----------+----------
+  1 | f        | t        | f        | t
+  2 | f        | t        | f        | f
+  3 | f        | t        | t        | t
+  4 |          |          |          | 
+  5 |          |          |          | 
+  6 |          |          |          | 
+  7 |          |          |          | 
+(7 rows)
+
+SELECT 'a'::char(3) = 5;
+ERROR:  42883: operator does not exist: character = integer
+LINE 1: SELECT 'a'::char(3) = 5;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'a'::char(3) + 1;
+ERROR:  42883: operator does not exist: character + integer
+LINE 1: SELECT 'a'::char(3) + 1;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT -'a'::char(3);
+ERROR:  42883: operator does not exist: - character
+LINE 1: SELECT -'a'::char(3);
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+-- They do count for LIKE, but not in its pattern.
+SELECT airport LIKE 'XY', airport LIKE 'XY ', airport LIKE 'X%', airport LIKE '___', airport ILIKE 'xy_', airport NOT LIKE '%Y' FROM flight WHERE id = 2;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ f        | t        | t        | t        | t        | t
+(1 row)
+
+SELECT 'a'::char(3) LIKE 'a'::char(3), 'a  ' LIKE 'a'::char(3), 'a' LIKE 'a  '::char(3), note LIKE '__' FROM flight WHERE id = 1;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ f        | f        | t        | f
+(1 row)
+
+-- Equal values are one group. The first of them is shown with its own blanks.
+SELECT note, octet_length(note), count(*) FROM flight GROUP BY note ORDER BY note, 2;
+  note  | octet_length | count 
+--------+--------------+-------
+ Ulm    |            6 |     1
+ a      |            3 |     1
+ b      |            3 |     1
+        |              |     4
+(4 rows)
+
+SELECT airport, count(*) FROM flight GROUP BY airport ORDER BY airport;
+ airport | count 
+---------+-------
+ 12      |     1
+ BER     |     1
+ Bon     |     1
+ Ulm     |     1
+ XY      |     1
+ xy      |     1
+         |     1
+(7 rows)
+
+SELECT DISTINCT airport FROM flight ORDER BY airport DESC;
+ airport 
+---------
+ 
+ xy 
+ XY 
+ Ulm
+ Bon
+ BER
+ 12 
+(7 rows)
+
+SELECT max(airport), min(airport), max(note), pg_typeof(max(airport)), octet_length(min(airport)), count(DISTINCT airport), count(DISTINCT note) FROM flight;
+ max | min | max | pg_typeof | octet_length | count | count 
+-----+-----+-----+-----------+--------------+-------+-------
+ xy  | 12  | b   | character |            3 |     6 |     3
+(1 row)
+
+SELECT string_agg(airport, '|'), string_agg(city, class) FROM flight WHERE id = 2;
+ string_agg | string_agg 
+------------+------------
+ XY         | XY
+(1 row)
+
+SELECT octet_length(max(x)), octet_length(min(x)), octet_length(max(DISTINCT x)) FROM (VALUES (1, 'a '::bpchar), (2, 'a'), (3, 'a  ')) AS t (n, x);
+ octet_length | octet_length | octet_length 
+--------------+--------------+--------------
+            2 |            2 |            2
+(1 row)
+
+SELECT sum(airport) FROM flight;
+ERROR:  42883: function sum(character) does not exist
+LINE 1: SELECT sum(airport) FROM flight;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'x '::char(3) AS a UNION SELECT 'x'::char(5) UNION ALL SELECT 'x' ORDER BY 1;
+  a  
+-----
+ x  
+ x
+(2 rows)
+
+SELECT count(*) FROM (SELECT 'x '::char(3) UNION SELECT 'x'::text UNION SELECT 'x '::varchar) AS t;
+ count 
+-------
+     1
+(1 row)
+
+SELECT octet_length(a) FROM (SELECT 'x '::char(3) AS a INTERSECT SELECT 'x'::char(5)) AS t;
+ octet_length 
+--------------
+            3
+(1 row)
+
+SELECT x.id, y.id FROM flight x JOIN flight y ON x.airport = y.code ORDER BY 1, 2;
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  3 |  3
+(3 rows)
+
+-- A value without a column keeps the width of its cast. Functions of a text see it without blanks at the end.
+SELECT 'a'::char(3) || 'x', 'x' || 'a'::char(3) || 'x', 'a'::char(3)::text || 'x', 'a'::char(3)::varchar || 'x', 'a '::bpchar || 'x', 'a'::char(3) || 5;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ ax       | xax      | ax       | ax       | ax       | a5
+(1 row)
+
+SELECT octet_length('a'::char(3)), octet_length('a'::char(3)::bpchar), octet_length('a'::char(3)::char(5)), octet_length('a  '::char(5)::char(2)), octet_length('a'::char(3)::text), octet_length('a '::text::bpchar),
+  octet_length('a '::varchar(5)), octet_length('a '::name), octet_length('a ');
+ octet_length | octet_length | octet_length | octet_length | octet_length | octet_length | octet_length | octet_length | octet_length 
+--------------+--------------+--------------+--------------+--------------+--------------+--------------+--------------+--------------
+            3 |            3 |            5 |            2 |            1 |            2 |            2 |            2 |            2
+(1 row)
+
+SELECT upper('a'::char(3)) || '|', substr('ab'::char(4), 2) || '|', right('ab'::char(4), 3) || '|', replace('a'::char(3), ' ', 'x'), lpad('a'::char(3), 5, 'x'), strpos('ab'::char(4), ' '), reverse('ab'::char(3));
+ ?column? | ?column? | ?column? | replace | lpad  | strpos | reverse 
+----------+----------+----------+---------+-------+--------+---------
+ A|       | b|       | ab|      | a       | xxxxa |      0 | ba
+(1 row)
+
+SELECT concat('a'::char(3), '|'), concat_ws(',', 'a'::char(3), 'b'::bpchar, 'c '::bpchar);
+ concat | concat_ws 
+--------+-----------
+ a  |   | a  ,b,c 
+(1 row)
+
+SELECT pg_typeof('a'::char(3)), pg_typeof('a'::bpchar), pg_typeof('a'::char(3) || 'x'), pg_typeof(upper('a'::char(3))), pg_typeof(coalesce('a'::char(3), 'b')), pg_typeof(coalesce('a'::char(3), 'b'::varchar)),
+  pg_typeof(coalesce('a'::varchar, 'b'::char(3))), pg_typeof(coalesce('a'::char(3), 'b'::text)), pg_typeof(coalesce('a'::char(3), 'b'::name));
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |     pg_typeof     | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------+-----------+-------------------+-----------+-----------
+ character | character | text      | text      | character | character | character varying | character | name
+(1 row)
+
+SELECT octet_length(coalesce(NULL, 'a'::char(3), 'b'::char(5))), octet_length(coalesce('a'::char(3), 'b')), octet_length(coalesce(NULL::char(3), 'b')), octet_length(CASE WHEN id = 1 THEN 'a'::char(3) ELSE 'b'::char(5) END) FROM flight WHERE id < 3 ORDER BY id;
+ octet_length | octet_length | octet_length | octet_length 
+--------------+--------------+--------------+--------------
+            3 |            3 |            1 |            3
+            3 |            3 |            1 |            5
+(2 rows)
+
+SELECT greatest('a'::char(3), 'b'), octet_length(greatest('a'::char(3), 'a'::char(5))), octet_length(least('a '::bpchar, 'a'::bpchar)), nullif('a'::char(3), 'a '), octet_length(nullif('a'::char(3), 'b')),
+  octet_length(nullif('a'::char(3), 'b'::text)), octet_length(nullif('a '::text, 'b'::char(3))), octet_length(nullif('a ', 'b'::char(3)));
+ greatest | octet_length | octet_length | nullif | octet_length | octet_length | octet_length | octet_length 
+----------+--------------+--------------+--------+--------------+--------------+--------------+--------------
+ b        |            3 |            2 |        |            3 |            1 |            2 |            2
+(1 row)
+
+SELECT 5::char(3) || '|', 12345::char(3), true::char(3), true::bpchar, 1.5::char(5), '2024-02-29'::date::char(4), '\x61'::bytea::char(4), 'ab'::name::char(3), 'ab '::char(5)::name || '|';
+ ?column? | bpchar | bpchar | bpchar | bpchar | bpchar | bpchar | bpchar | ?column? 
+----------+--------+--------+--------+--------+--------+--------+--------+----------
+ 5|       | 123    | tru    | true   | 1.5    | 2024   | \x61   | ab     | ab|
+(1 row)
+
+SELECT '5'::char(3)::int, ' t'::char(3)::bool, '1.5'::char(5)::numeric, '2024-02-29'::char(12)::date, 'a'::char(4)::bytea;
+ int4 | bool | numeric |    date    |   bytea    
+------+------+---------+------------+------------
+    5 | t    |     1.5 | 2024-02-29 | \x61202020
+(1 row)
+
+SELECT 'a'::char(3)::int;
+ERROR:  22P02: invalid input syntax for type integer: "a  "
+-- A key holds a value once, however many blanks it came with. An index needs to know how many there are.
+CREATE TABLE country (code char(2) PRIMARY KEY, short char(5) UNIQUE, name text);
+INSERT INTO country VALUES ('DE', 'D', 'Germany'), ('FR', 'F', 'France'), ('X', 'x', 'Nowhere');
+INSERT INTO country VALUES ('X ', 'y', 'Somewhere');
+ERROR:  23505: duplicate key value violates unique constraint "country_pkey"
+DETAIL:  Key (code)=(X ) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  country
+CONSTRAINT NAME:  country_pkey
+INSERT INTO country VALUES ('IT', 'D     ', 'Italy') ON CONFLICT (short) DO UPDATE SET code = excluded.code, name = excluded.name RETURNING *;
+ code | short | name  
+------+-------+-------
+ IT   | D     | Italy
+(1 row)
+
+SELECT * FROM country WHERE code = 'X    ';
+ code | short |  name   
+------+-------+---------
+ X    | x     | Nowhere
+(1 row)
+
+SELECT * FROM country WHERE code >= 'FR' ORDER BY code DESC;
+ code | short |  name   
+------+-------+---------
+ X    | x     | Nowhere
+ IT   | D     | Italy
+ FR   | F     | France
+(3 rows)
+
+SELECT min(code), max(code) FROM country;
+ min | max 
+-----+-----
+ FR  | X 
+(1 row)
+
+INSERT INTO country VALUES (NULL, 'z');
+ERROR:  23502: null value in column "code" of relation "country" violates not-null constraint
+DETAIL:  Failing row contains (null, z    , null).
+SCHEMA NAME:  public
+TABLE NAME:  country
+COLUMN NAME:  code
+DELETE FROM country WHERE code = 'x';
+DELETE FROM country WHERE short IN ('x', 'F ') RETURNING code;
+ code 
+------
+ FR
+ X 
+(2 rows)
+
+-- A parameter beside a char(n) is a bpchar, whatever the width.
+PREPARE by_code (char(1)) AS SELECT name, octet_length($1) FROM country WHERE code = $1;
+EXECUTE by_code ('IT   ');
+ name  | octet_length 
+-------+--------------
+ Italy |            5
+(1 row)
+
+PREPARE by_short AS SELECT name FROM country WHERE short = $1;
+EXECUTE by_short ('D  ');
+ name  
+-------
+ Italy
+(1 row)
+
+EXECUTE by_short ('D'::text);
+ name  
+-------
+ Italy
+(1 row)
+

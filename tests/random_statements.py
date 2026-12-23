@@ -7,6 +7,7 @@ looked at first. So what is written here has one answer, whatever way a database
 - LIMIT comes with an ORDER BY of everything that is shown.
 - A sum of doubles adds numbers that a double holds exactly, and one of reals is rounded.
 - 1.5 and 1.50 are equal, and only one of them is shown for a group. So where it could be either, `even` rounds it.
+  The same goes for a bpchar with and without a blank at its end, which gets a width there.
 """
 import datetime
 import re
@@ -25,6 +26,8 @@ VALUES = {
     "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
     "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
+    "character(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
+    "bpchar": ["", "a", "a ", "b", "ab", "a  ", "B"],
     "name": ["", "a", "ab", "b", "B", "a ", "é"],
     "bytea": ["\\x", "\\x00", "\\x0001", "\\xff", "\\x6162"],
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
@@ -37,6 +40,10 @@ WHOLE = ["smallint", "integer", "bigint"]
 EXACT = ["numeric", "numeric(8,3)"]
 FLOATS = ["real", "double precision"]
 NUMBERS = WHOLE + EXACT + FLOATS
+PADDED = ["character(4)", "bpchar"]
+TEXTS = ["text", "varchar(4)", "name"] + PADDED
+# Their equal values can differ in what is shown, and so no index holds them.
+LOOSE = ["numeric", "bpchar"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
@@ -168,8 +175,8 @@ class Writer:
         return f"VALUES ({'), ('.join(rows)})"
 
     def even(self, kind, text):
-        """An expression that shows equal numbers alike"""
-        return f"round({text}, 3)" if kind == "numeric" else text
+        """An expression that shows equal values alike"""
+        return {"numeric": f"round({text}, 3)", "bpchar": f"CAST({text} AS character(4))"}.get(kind, text)
 
     # ---- Expressions that can't fail
 
@@ -191,8 +198,8 @@ class Writer:
         more = {
             "boolean": [lambda: f"({self.condition(depth)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
-                        lambda: f"length({self.safe('text', depth - 1)})",
-                        lambda: f"octet_length({self.safe(rng.choice(['text', 'bytea']), depth - 1)})",
+                        lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
+                        lambda: f"octet_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
                         lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
@@ -215,8 +222,9 @@ class Writer:
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
                                  lambda: f"sqrt(abs({some()}))",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
-            "text": [lambda: f"({some()} || {some()})",
-                     lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}({some()})",
+            "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
+                     lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
+                             f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
                      lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
@@ -227,6 +235,10 @@ class Writer:
                      lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",
                      lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
             "name": [lambda: f"{any_kind()}::name"],
+            "character(4)": [lambda: f"{any_kind()}::{kind}"],
+            "bpchar": [lambda: f"{any_kind()}::bpchar",
+                       lambda: f"{rng.choice(['coalesce', 'greatest', 'least', 'nullif'])}({self.safe(PADDED[0], depth - 1)}, "
+                               f"{self.safe(rng.choice(['varchar(4)', *PADDED]), depth - 1)})"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
@@ -245,8 +257,9 @@ class Writer:
         left = name if name and self.some(0.7) else self.safe(kind, depth)
         # A bare literal takes its type from a column beside it.
         right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
-        if kind in NUMBERS and self.some(0.2):
-            right = self.safe(rng.choice(NUMBERS), depth)
+        family = next((kinds for kinds in (NUMBERS, TEXTS) if kind in kinds), [kind])
+        if self.some(0.2):
+            right = self.safe(rng.choice(family), depth)
         ways = [
             lambda: f"{left} {rng.choice(COMPARED)} {right}",
             lambda: f"{left} IS {rng.choice(['', 'NOT '])}NULL",
@@ -254,15 +267,14 @@ class Writer:
             lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({right}, {self.literal(kind)}, {self.literal(kind, 0)})",
             lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
         ]
-        if kind in ("text", "varchar(4)", "name"):
+        if kind in TEXTS:
             pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%"])
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if self.can_ask and self.some(0.1):
-            same = NUMBERS if kind in NUMBERS else [kind]
-            ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(same)}",
-                    lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} {self.subquery(same)}",
+            ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(family)}",
+                    lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} {self.subquery(family)}",
                     lambda: f"EXISTS {self.subquery(list(VALUES))}"]
         return rng.choice([ways[0], *ways])()
 
@@ -291,7 +303,7 @@ class Writer:
         flat = f"{name} {rng.choice('+-*/%')} {other} {rng.choice('+-*')} {name}"
         ways = [f"{name} {rng.choice('+-*/%')} {other}", f"{name} {rng.choice('/%')} {other}", flat, f"-{name}",
                 f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END"]
-        text = self.column(["text", "varchar(4)"])
+        text = self.column(["text", "varchar(4)", *PADDED])
         if text and self.some(0.15):
             return f"{text}::integer"
         broken = self.column(["double precision", "numeric"])
@@ -348,7 +360,7 @@ class Writer:
             words += " NOT NULL"
         if self.some(0.2):
             words += f" CHECK ({self.mild(name, kind)})"
-        if self.some(0.15) and kind != "numeric":
+        if self.some(0.15) and kind not in LOOSE:
             table.keys.append([name])
             words += " UNIQUE"
         return words
@@ -366,7 +378,7 @@ class Writer:
 
     def keyed(self, table):
         """The columns that an index can have"""
-        return [name for name, kind in table.columns if kind != "numeric"]
+        return [name for name, kind in table.columns if kind not in LOOSE]
 
     def mild(self, name, kind):
         """A check that most values pass, since a table without rows shows little."""
@@ -598,7 +610,7 @@ class Writer:
         if exact and self.some(0.5):
             groups, by = [self.even("numeric", exact), *groups], [exact, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
-        ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid")]
+        ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid", "bpchar")]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
             items = [f"{rng.choice(['min', 'max'])}({rng.choice(ends)})" for _ in items]
         order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
@@ -672,6 +684,7 @@ class Writer:
 
     def beside(self, kind):
         """An expression that can stand in the same column as one of this type."""
+        kind = "character(4)" if kind == "bpchar" else kind  # So that equal values have the same width
         for alike in (WHOLE + FLOATS, ["date", "timestamp", "timestamptz"], ["text", "varchar(4)"]):
             if kind in alike and self.some(0.3):
                 kind = self.rng.choice(alike)
@@ -680,7 +693,7 @@ class Writer:
 
     def pair(self, before, here):
         """A condition between two sides of a join, most often that two columns are equal."""
-        alike = lambda a, b: a == b or a in NUMBERS and b in NUMBERS
+        alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in (NUMBERS, TEXTS))
         pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
         if not pairs or self.some(0.1):
             return self.condition(1)

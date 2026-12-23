@@ -345,6 +345,10 @@ impl Client {
                 };
                 put_int32(out, bytes.as_ref().map_or(-1, |bytes| bytes.len() as i32));
                 out.extend(bytes.unwrap_or_default());
+                // A short value can have many blanks behind it, so the row could get far larger than what it is made of.
+                if out.len() - start > LARGEST_ROW {
+                    break;
+                }
             }
         });
         // The statement may have committed by now. So the connection ends, and no error says that nothing was done.
@@ -757,7 +761,7 @@ fn no_portal(name: &str) -> Error {
 }
 
 /// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.
-const LACKING: [(u32, &str); 12] = [
+const LACKING: [(u32, &str); 11] = [
     (114, "json"),
     (1000, "boolean[]"),
     (1005, "smallint[]"),
@@ -765,7 +769,6 @@ const LACKING: [(u32, &str); 12] = [
     (1009, "text[]"),
     (1016, "bigint[]"),
     (1022, "double precision[]"),
-    (1042, "character"),
     (1083, "time"),
     (1186, "interval"),
     (2951, "uuid[]"),
@@ -954,7 +957,7 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
             put_int32(out, column.kind.oid() as i32);
             out.extend(column.kind.size().to_be_bytes());
             let size = match column.kind {
-                Type::Varchar(Some(most)) => (most as i32).saturating_add(4),
+                Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
                 Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
                 _ => -1,
             };

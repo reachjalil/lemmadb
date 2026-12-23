@@ -583,13 +583,14 @@ fn is_endless(days: i64) -> bool {
 fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
     use Type::{Bool, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
     // Without the request for a cast, a text that is too long is an error.
-    let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
+    let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
-        // Only these two have a cast of their own. A name gets the letter that is shown.
-        (Value::Flag(it), _, Type::Text | Type::Varchar(_)) => text(it.to_string().into()),
-        (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
-        _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
-        (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
+        // Only a name gets the letter that is shown. The others have a cast of their own.
+        (Value::Flag(it), ..) if to.is_text() && to != Type::Name => text(Value::Text(it.to_string().into())),
+        // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.
+        (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
+        _ if to.is_text() => text(Value::Text(from.print(value).unwrap_or_default().into())),
+        (Value::Text(_), ..) if from.is_text() => to.parse(&from.print(value).unwrap_or_default()),
         (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
         (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),

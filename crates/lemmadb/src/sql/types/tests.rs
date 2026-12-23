@@ -64,8 +64,11 @@ fn as_postgres() {
     let mut lines = 0;
     for line in include_str!("postgres.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let [name, text, shown] = line.splitn(3, " | ").collect::<Vec<_>>()[..] else { panic!("{line}") };
-        let kind =
-            if name == "varchar(3)" { Type::Varchar(Some(3)) } else { Type::named(name.trim_matches('!')).unwrap() };
+        let kind = match name {
+            "varchar(3)" => Type::Varchar(Some(3)),
+            "char(3)" => Type::Char(Some(3)),
+            _ => Type::named(name.trim_matches('!')).unwrap(),
+        };
         let (text, shown) = (plain(text), plain(shown));
         if name.starts_with('!') {
             let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
@@ -82,17 +85,20 @@ fn as_postgres() {
 fn names_and_numbers() {
     for (kind, oid, _, names) in TYPES {
         assert_eq!(Type::from_oid(oid), Some(kind));
-        assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], names[0].to_string()));
+        let shown = if kind == Type::Char(None) { "bpchar" } else { names[0] };
+        assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], shown.to_string()));
         for name in names {
             assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
         }
     }
-    for name in ["char", "json", "jsonb", "interval", "time", "", "INT"] {
+    for name in ["bit", "json", "jsonb", "interval", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
-    for (kind, shown) in
-        [(Type::Varchar(Some(3)), "character varying(3)"), (Type::Numeric(Some((10, -2))), "numeric(10,-2)")]
-    {
+    for (kind, shown) in [
+        (Type::Varchar(Some(3)), "character varying(3)"),
+        (Type::Char(Some(1)), "character(1)"),
+        (Type::Numeric(Some((10, -2))), "numeric(10,-2)"),
+    ] {
         let plain = kind.plain();
         assert_eq!((kind.to_string(), kind.oid(), kind.name()), (shown.to_string(), plain.oid(), plain.name()));
     }
@@ -188,6 +194,10 @@ fn texts_and_bytes() {
     let texts: Vec<_> = (0..3000).map(|_| any(6)).map(|text| (text.clone(), exact(Type::Text, &text))).collect();
     check(Type::Text, &texts);
     check(Type::Varchar(Some(5)), &texts);
+    let own = |text: &str| text.trim_end_matches(' ').to_string();
+    check(Type::Char(None), &Vec::from_iter(texts.iter().map(|(text, kept)| (own(text), copy_value(kept)))));
+    let padded = texts.iter().map(|(text, _)| (own(text), exact(Type::Char(Some(5)), &format!("{text:5}"))));
+    check(Type::Char(Some(5)), &padded.collect::<Vec<_>>());
 
     let mut any = |most| (0..dice.next() % most).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect::<Vec<_>>();
     let bytes =
@@ -223,8 +233,11 @@ fn text_is_utf8_without_zeros() {
 }
 
 #[test]
-fn casts_to_varchar_cut() {
+fn casts_to_a_length_cut() {
     let cut = |kind: Type, text: &str| kind.print(&kind.cut(Value::Text(text.into()))).unwrap();
+    assert_eq!(cut(Type::Char(Some(3)), "Åäöü"), "Åäö");
+    assert_eq!(cut(Type::Char(Some(3)), "Å"), "Å  ");
+    assert_eq!(cut(Type::Char(None), "ab  "), "ab  ");
     assert_eq!(cut(Type::Varchar(Some(3)), "Åäöü"), "Åäö");
     assert_eq!(cut(Type::Varchar(Some(3)), "ab"), "ab");
     assert_eq!(cut(Type::Varchar(None), "abcd"), "abcd");

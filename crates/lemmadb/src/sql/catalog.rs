@@ -565,13 +565,17 @@ fn check_width(columns: usize) -> Result<(), Error> {
 }
 
 /// Refuses an index on a numeric without a scale. There 1.0 and 1.00 are equal but not kept alike, and an index only
-/// knows what is alike.
+/// knows what is alike. The same goes for a bpchar with and without a blank at its end.
 fn check_scales(table: &Table, columns: &[usize], at: usize) -> Result<(), Error> {
     let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.has_twins()) else {
         return Ok(());
     };
-    let what = format!("an index on column \"{}\", a numeric without a scale,", column.name.text);
-    Err(Error::unsupported(what).hint("Say how many digits it can have, such as numeric(20, 6).").at(at))
+    let (kind, hint) = match column.kind {
+        Type::Char(_) => ("bpchar without a length", "Say how many characters it has, such as char(20)."),
+        _ => ("numeric without a scale", "Say how many digits it can have, such as numeric(20, 6)."),
+    };
+    let what = format!("an index on column \"{}\", a {kind},", column.name.text);
+    Err(Error::unsupported(what).hint(hint).at(at))
 }
 
 #[cfg(test)]

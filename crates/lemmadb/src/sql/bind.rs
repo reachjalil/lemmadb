@@ -12,7 +12,8 @@ use super::subquery::{Asks, Scope, from_outside};
 use super::types::{Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::{Column, Error, Value};
 use Type::{
-    Bool, Bytea, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
+    Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid,
+    Varchar,
 };
 use lemmadb_core::lemma_row::copy_value;
 use std::mem;
@@ -169,6 +170,7 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
+    ("octet_length", &[Char(None)], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
@@ -305,6 +307,7 @@ fn widens(from: Type, to: Type) -> bool {
 fn common(one: Type, other: Type) -> Option<Type> {
     match (one.plain(), other.plain()) {
         (one, other) if one == other => Some(one),
+        (Varchar(_), Char(_)) | (Char(_), Varchar(_)) => Some(Char(None)),
         (one, other) if one.is_text() && other.is_text() => Some(Text),
         (Float4, other) | (other, Float4) if other.is_number() => Some(Float8),
         (one, other) if widens(one, other) => Some(other),
@@ -346,10 +349,10 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        let has_length = matches!(to, Varchar(Some(_)));
+        let has_length = matches!(to, Varchar(Some(_)) | Char(Some(_)));
         let is_same = match self.exp {
             Exp::Column(_) => self.kind == to,
-            // The length of a varchar(n) is always checked, since not every operation sees to it.
+            // A length is always checked, since not every operation sees to it.
             _ if has_length => false,
             Exp::Const(_) => keeps(self.kind, to),
             // For GROUP BY and DISTINCT, `x::bigint` isn't `x`. `plain` takes such a cast away afterwards.
@@ -364,10 +367,9 @@ impl Typed {
 /// Whether a value stays as it is when it becomes one of another type
 fn keeps(from: Type, to: Type) -> bool {
     let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
-    from == to
-        || is_wider_integer
-        || from.is_float() && to == Float8
-        || from.is_text() && matches!(to, Text | Varchar(None))
+    // A bpchar loses its blanks at the end.
+    let is_same_text = from.is_text() && from != Char(None) && matches!(to, Text | Varchar(None));
+    from == to || is_wider_integer || is_same_text || from.is_float() && to == Float8
 }
 
 /// Takes away the casts that change nothing. They only tell expressions from each other, and an index fits without.
@@ -687,7 +689,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                     return Err(no_operator(Some(&args[0]), operator, &args[1], at));
                 }
                 let [text, pattern] = args;
-                let args = vec![self.convert(text, Text)?.exp, self.convert(pattern, Text)?.exp];
+                // The blanks at the end of a char(n) count here, but not those of a pattern.
+                let kind = if matches!(text.kind, Char(_)) { Char(None) } else { Text };
+                let args = vec![self.convert(text, kind)?.exp, self.convert(pattern, Text)?.exp];
                 unless(*not, Exp::Call(Op::Like(*any_case), args))
             }
             Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
@@ -845,8 +849,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
         let exps = args.into_iter().map(|arg| match (arg.kind, kind) {
-            // What a numeric with a scale is kept as is all that counts here, and so an index on it is of use.
-            (Numeric(Some(_)), NUMERIC) => Ok(arg.exp),
+            // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
+            (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(arg.exp),
             _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(arg, kind)?.exp]).known()),
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
             (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![arg.exp])),
@@ -856,10 +860,13 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
-    /// its own. That only makes a difference if one is a float.
+    /// its own. That only makes a difference if one is a float, or a char(n) beside another text.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
-        let is_open = |arg: &Typed| arg.kind == Unknown || arg.kind.is_number();
-        if !args.iter().any(|arg| arg.kind.is_float()) || !args.iter().all(is_open) {
+        let has = |is: fn(Type) -> bool| args.iter().any(|arg| is(arg.kind));
+        let are = |is: fn(Type) -> bool| args.iter().all(|arg| arg.kind == Unknown || is(arg.kind));
+        let has_char =
+            has(|kind| matches!(kind, Char(_))) && has(|kind| matches!(kind, Text | Varchar(_) | Type::Name));
+        if !(has(Type::is_float) && are(Type::is_number) || has_char && are(Type::is_text)) {
             return Ok(one_of(self.alike(args, operator, at)?.0));
         }
         let first = args.remove(0);
@@ -962,7 +969,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             kind = match (kind, arg.kind.plain()) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
-                (Varchar(_), Type::Name) => Type::Name,
+                (Varchar(_) | Char(_), Type::Name) => Type::Name,
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
                 (one, _) => {
@@ -974,7 +981,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let kind = match kind {
             Unknown => Text,
-            // The length of a varchar(n) and the digits of a numeric only stay if all of them have the same.
+            // A length and the digits of a numeric only stay if all of them have the same.
             _ if args.iter().all(|arg| arg.kind == args[0].kind) => args[0].kind,
             _ => kind,
         };
@@ -1058,7 +1065,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let stays = match first.kind {
                     Unknown | Varchar(_) => false,
                     Float4 => true,
-                    Numeric(_) => kind == NUMERIC,
+                    Numeric(_) | Char(_) => kind == first.kind.plain(),
                     _ => !matches!(kind, NUMERIC | Float8),
                 };
                 let value = if stays { first } else { self.settle(first, kind)?.cast(kind, false) };
@@ -1200,7 +1207,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let (what, wanted, kind) = match (name, &kinds[..]) {
             ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid) => {
-                let kind = if *kind == Unknown { Text } else { *kind };
+                let kind = match args[0].kind {
+                    Unknown => Text,
+                    Char(length) => Char(length),
+                    _ => *kind,
+                };
                 (if name == "min" { Total::Least } else { Total::Greatest }, kind, kind)
             }
             ("bool_and" | "every", [Bool | Unknown]) => (Total::Least, Bool, Bool),
@@ -1285,6 +1296,7 @@ fn short_name(kind: Type) -> &'static str {
         Float4 => "float4",
         Float8 => "float8",
         Varchar(_) => "varchar",
+        Char(_) => "bpchar",
         Timestamp => "timestamp",
         Timestamptz => "timestamptz",
         _ => kind.name(),

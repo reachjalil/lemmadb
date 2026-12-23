@@ -918,6 +918,33 @@ fn a_real_has_four_bytes() {
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", wrong, "Z I"]].concat());
 }
 
+/// A char(n) is kept without the blanks at its end, and a client gets all of them.
+#[test]
+fn a_char_has_its_width_on_the_wire() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE padded (a char(3), b bpchar, c char)");
+    client.query("INSERT INTO padded VALUES ('a', 'b ', '')");
+    let columns = "SELECT a, b, c, a || 'x', a::char(5), coalesce(a, 'x'), coalesce(a, a), coalesce(a, c), max(a) \
+                   FROM padded GROUP BY a, b, c";
+    let types =
+        "T a:1042(3) b:1042 c:1042(1) ?column?:25 a:1042(5) coalesce:1042 coalesce:1042(3) coalesce:1042 max:1042";
+    assert_eq!(client.query(columns), [types, "D a  |b | |ax|a    |a  |a  |a  |a  ", "C SELECT 1", "Z I"]);
+    let sql = "SELECT a, b, octet_length(a) FROM padded WHERE a = $1";
+    let ask = [
+        parse("", sql, &[]),
+        describe(b'S', ""),
+        bind("", "", &[1], &[Some(b"a ")], &[1]),
+        execute("", 0),
+        parse("", sql, &[25]),
+        bind("", "", &[], &[Some(b"a ")], &[]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D a  |b |[0, 0, 0, 3]";
+    let types = ["1", "t 1042", "T a:1042(3) b:1042 octet_length:23", "2"];
+    assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", "1", "2", "C SELECT 0", "Z I"]].concat());
+}
+
 /// psycopg sends an array for a list.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {

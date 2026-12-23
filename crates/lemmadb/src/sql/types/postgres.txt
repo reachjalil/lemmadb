@@ -3,7 +3,7 @@
 # type | text | what it prints | the binary format
 # type | text | the error
 #
-# For varchar(3) it is what an INSERT stores. A tab, a line end and the like are written as their pictures: ␉ ␊ ␋ ␌ ␍.
+# For varchar(3) and char(3) it is what an INSERT stores. A tab, a line end and the like are written as their pictures: ␉ ␊ ␋ ␌ ␍.
 # LemmaDB refuses the lines with a !, with the error 22007, since it reads only the ISO form of a date.
 
 bool | t | t | \x01
@@ -335,6 +335,27 @@ varchar(3) | abcd | 22001 value too long for type character varying(3)
 varchar(3) | abc d | 22001 value too long for type character varying(3)
 varchar(3) | Åäöü | 22001 value too long for type character varying(3)
 varchar(3) | abc␊ | 22001 value too long for type character varying(3)
+char(3) |  |     | \x202020
+char(3) | a | a   | \x612020
+char(3) | abc | abc | \x616263
+char(3) | Åä | Åä  | \xc385c3a420
+char(3) | Åäö | Åäö | \xc385c3a4c3b6
+char(3) | 𝄞 | 𝄞   | \xf09d849e2020
+char(3) | 𝄞𝄞𝄞 | 𝄞𝄞𝄞 | \xf09d849ef09d849ef09d849e
+char(3) | abc     | abc | \x616263
+char(3) | ab       | ab  | \x616220
+char(3) |         |     | \x202020
+char(3) |  a |  a  | \x206120
+char(3) | abcd | 22001 value too long for type character(3)
+char(3) | abc d | 22001 value too long for type character(3)
+char(3) | Åäöü | 22001 value too long for type character(3)
+char(3) | abc␊ | 22001 value too long for type character(3)
+char(3) | a␊ | a␊  | \x610a20
+bpchar |  |  | \x
+bpchar | a | a | \x61
+bpchar |  a   |  a   | \x20612020
+bpchar | Å   | Å   | \xc3852020
+bpchar | ␉  | ␉  | \x0920
 bytea |  | \x | \x
 bytea | \x | \x | \x
 bytea | \x00ff | \x00ff | \x00ff

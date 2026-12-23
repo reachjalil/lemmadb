@@ -187,6 +187,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `double precision` | `float8`, `float`, `float(25)` and more | The same with 64 bits |
 | `text` | | Characters in UTF-8 |
 | `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
+| `char(n)` | `character(n)`, `bpchar(n)` | `n` characters. A shorter text gets blanks at its end, which count for nothing in a comparison and in `length`. `char` is `char(1)`, and `bpchar` takes any length |
 | `name` | | Characters of at most 63 bytes together. The rest is cut off. `current_user` and the like give it |
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
@@ -204,6 +205,9 @@ The list of types can be left out, and then each parameter takes its type from w
 | `1234.565::numeric(10, 2)` | `1234.57` |
 | `1.0 = 1.00` | `t` |
 | `'abcdef'::varchar(3)` | `abc` |
+| `'ab'::char(4) = 'ab'` | `t` |
+| `octet_length('ab'::char(4))` | `4` |
+| `'ab'::char(4) \|\| 'c'` | `abc` |
 | `'\xDEADBEEF'::bytea` | `\xdeadbeef` |
 | `'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid` | `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11` |
 | `date '2026-12-22' + 10` | `2027-01-01` |
@@ -358,7 +362,7 @@ Each of these is refused by name:
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length |
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |

@@ -97,7 +97,7 @@ const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|jso
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|\
+const TYPES: &str = "\"char\"|aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
     inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
@@ -115,8 +115,13 @@ const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 /// The schemas with PostgreSQL's catalog
 const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
 
-const LONG_TYPES: [&str; 4] =
-    ["character varying", "double precision", "timestamp with time zone", "timestamp without time zone"];
+const LONG_TYPES: [&str; 5] = [
+    "character varying",
+    "char varying",
+    "double precision",
+    "timestamp with time zone",
+    "timestamp without time zone",
+];
 
 const SERIALS: [(&str, Type); 3] =
     [("serial|serial4", Type::Int4), ("bigserial|serial8", Type::Int8), ("smallserial|serial2", Type::Int2)];
@@ -801,11 +806,13 @@ impl Parser<'_> {
 
     fn kind(&mut self) -> Parsed<Type> {
         let at = self.at();
-        self.eat("pg_catalog .");
+        let is_plain = !self.eat("pg_catalog .") && self.word(0).kind != Kind::Quoted;
         let name = match LONG_TYPES.iter().find(|name| self.eat(name)) {
             Some(name) => name.to_string(),
             None => self.take_name(Class::Function)?.text,
         };
+        // In quotes or behind the schema, this names another type.
+        let name = if name == "char" && !is_plain { "\"char\"".to_string() } else { name };
         let Some(kind) = Type::named(&name) else {
             if TYPES.split('|').any(|other| other == name) {
                 return stop(Error::unsupported(format!("the type {name}")).at(at));
@@ -813,7 +820,7 @@ impl Parser<'_> {
             return stop(Error::new("42704", format!("type \"{name}\" does not exist")).at(at));
         };
         if !self.is("(") {
-            return Ok(kind);
+            return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
         }
         if kind == NUMERIC {
             return self.digits(at);
@@ -821,7 +828,8 @@ impl Parser<'_> {
         if name == "float" {
             return self.bits();
         }
-        if kind != Type::Varchar(None) {
+        let of: fn(Option<u32>) -> Type = if kind == Type::Char(None) { Type::Char } else { Type::Varchar };
+        if kind != of(None) {
             return match name.as_str() {
                 "timestamp" | "timestamptz" => {
                     stop(Error::unsupported(format!("an argument of the type {name}")).at(at))
@@ -833,14 +841,18 @@ impl Parser<'_> {
             };
         }
         self.next += 1;
+        if self.is("-") {
+            return Err(self.unexpected());
+        }
         let length = self.size()?;
         self.expect(")")?;
         let wrong = match length {
-            ..=0 => "length for type varchar must be at least 1",
-            1..=10_485_760 => return Ok(Type::Varchar(Some(length as u32))),
-            _ => "length for type varchar cannot exceed 10485760",
+            ..=0 => "must be at least 1",
+            1..=10_485_760 => return Ok(of(Some(length as u32))),
+            _ => "cannot exceed 10485760",
         };
-        stop(Error::new("22023", wrong).at(at))
+        let what = if kind == Type::Char(None) { "char" } else { "varchar" };
+        stop(Error::new("22023", format!("length for type {what} {wrong}")).at(at))
     }
 
     /// How many bits a `float` has at least
@@ -1590,7 +1602,10 @@ impl Parser<'_> {
     fn column_or_call(&mut self) -> Parsed<Expr> {
         let at = self.at();
         if self.is_literal() {
+            let has_length = self.is_sign(1, "(");
             let kind = self.kind()?;
+            // In front of a literal, a `char` that says no length has any.
+            let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
             let literal = Box::new(self.value_or_name()?);
             return self.node(at, Node::Cast(literal, kind));
         }

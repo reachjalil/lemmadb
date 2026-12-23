@@ -507,6 +507,31 @@ fn a_parameter_beside_a_numeric_is_one() {
     }
 }
 
+/// The blanks at the end of a char(n) aren't kept. So an index on one is of use, whatever is looked for in it.
+#[test]
+fn a_char_is_found_through_its_index() {
+    let mut me = Database::memory().connect();
+    run(&mut me, "CREATE TABLE land (code char(3) PRIMARY KEY); INSERT INTO land VALUES ('DE'), ('FR '), ('USA')");
+    for (value, found) in [
+        ("'DE'", "DE "),
+        ("'DE     '", "DE "),
+        ("'DE'::char(9)", "DE "),
+        ("'DE '::varchar(9)", "DE "),
+        ("'DE'::text", "DE "),
+        ("'DE '::text", ""),
+    ] {
+        let sql = format!("SELECT code FROM land WHERE code = {value}");
+        assert_eq!(rows(&mut me, &sql), found, "{sql}");
+        assert!(rows(&mut me, &format!("EXPLAIN {sql}")).starts_with("Index Scan"), "{sql}");
+    }
+    let find = me.prepare("SELECT code FROM land WHERE code = $1", &[]).unwrap();
+    let kinds = (find.params[0].to_string(), find.columns.as_ref().unwrap()[0].kind.to_string());
+    assert_eq!(kinds, ("bpchar".into(), "character(3)".into()));
+    let land = me.execute(&find, &[Value::Text(b"DE  ".to_vec())]).unwrap();
+    assert!(matches!(&land.rows[0][0], Value::Text(code) if code == b"DE"));
+    assert_eq!(land.text(0, 0).as_deref(), Some("DE "));
+}
+
 /// PostgreSQL has more names for the parts of a time.
 #[test]
 fn some_parts_of_a_time_are_refused() {

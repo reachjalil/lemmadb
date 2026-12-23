@@ -12,7 +12,9 @@ CREATE INDEX ON exact (b, a)
 SELECT '0x1F'::numeric
 SELECT * FROM generate_series(1.5, 3)
 SELECT 1::money
-CREATE TABLE n (a char(3))
+CREATE TABLE n (a bpchar UNIQUE)
+CREATE TABLE n (a bit(3))
+CREATE TABLE n (a \"char\")
 CREATE TABLE n (a interval)
 CREATE TABLE n (a time)
 SELECT timestamp(3) '2026-12-22 10:00:00.123456'

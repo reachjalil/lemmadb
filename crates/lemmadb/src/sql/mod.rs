@@ -249,7 +249,8 @@ impl Connection {
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
         self.check_state(&statement)?;
         self.start_clock();
-        let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
+        // As in PostgreSQL, a parameter has no length.
+        let params = params.iter().map(|kind| kind.map_or(Type::Unknown, Type::plain)).collect();
         let mut context = Context::new(self.login.clone(), self.now, params, None);
         let columns = if statement.is_query() {
             let store = self.store.clone();
@@ -406,7 +407,7 @@ impl Connection {
             }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
-                let kinds: Vec<_> = kinds.iter().map(|kind| Some(kind.plain())).collect();
+                let kinds: Vec<_> = kinds.iter().copied().map(Some).collect();
                 let prepared = Some(self.describe((**statement).clone(), &kinds)?);
                 self.add_statement(&name.text, PreparedText { text: String::new(), prepared })?;
                 tagged("PREPARE", None)

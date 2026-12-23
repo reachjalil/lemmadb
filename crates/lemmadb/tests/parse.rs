@@ -540,6 +540,7 @@ impl Random {
 
     fn kind(&mut self) -> Type {
         let (short, long) = (Type::Varchar(None), Type::Varchar(Some(20)));
+        let (one, any) = (Type::Char(Some(1)), Type::Char(None));
         self.one_of(&[
             Type::Bool,
             Type::Int2,
@@ -549,6 +550,8 @@ impl Random {
             Type::Text,
             short,
             long,
+            one,
+            any,
             Type::Timestamptz,
         ])
     }

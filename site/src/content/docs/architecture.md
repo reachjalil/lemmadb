@@ -197,6 +197,7 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `numeric` | Bytes: the sign, then the size of the number, then its digits. If the column doesn't say how many digits are behind the point, that number comes last, and no comparison looks at it |
 | `real`, `double precision` | A whole number, made of its bits so that the order is right |
 | `text`, `varchar`, `name`, `bytea` | Its bytes |
+| `char(n)` | Its bytes without the blanks at the end, which come back where a value is shown. A `bpchar` without a length keeps them, and no comparison looks at them |
 | `uuid` | Its 16 bytes |
 | `date` | Days since the beginning of 2000 |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |

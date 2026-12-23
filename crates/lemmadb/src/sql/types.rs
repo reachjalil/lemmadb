@@ -12,6 +12,7 @@
 //! | `numeric` | bytes | [`numeric`] has the sign first, then the size, and then the digits |
 //! | `real`, `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
 //! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
+//! | `char(n)` | its bytes without the blanks at the end | PostgreSQL doesn't look at those when it compares |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
@@ -43,6 +44,9 @@ pub enum Type {
     Text,
     /// With the most characters it may have, if it says
     Varchar(Option<u32>),
+    /// With how many characters it has. Blanks at the end that make them so many are only there where one is shown.
+    /// Without a number it is `bpchar`, where each value keeps the blanks that it comes with.
+    Char(Option<u32>),
     /// The name of a user, a table and the like, which has at most 63 bytes
     Name,
     Bytea,
@@ -59,7 +63,7 @@ pub enum Type {
 pub const NUMERIC: Type = Type::Numeric(None);
 
 /// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
-const TYPES: [(Type, u32, i16, &[&str]); 16] = [
+const TYPES: [(Type, u32, i16, &[&str]); 17] = [
     (Type::Bool, 16, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, -1, &["bytea"]),
     (Type::Name, 19, 64, &["name"]),
@@ -70,7 +74,8 @@ const TYPES: [(Type, u32, i16, &[&str]); 16] = [
     (Type::Float4, 700, 4, &["real", "float4"]),
     (Type::Float8, 701, 8, &["double precision", "float8", "float"]),
     (Type::Unknown, 705, -2, &["unknown"]),
-    (Type::Varchar(None), 1043, -1, &["character varying", "varchar"]),
+    (Type::Char(None), 1042, -1, &["character", "char", "bpchar"]),
+    (Type::Varchar(None), 1043, -1, &["character varying", "varchar", "char varying"]),
     (Type::Date, 1082, 4, &["date"]),
     (Type::Timestamp, 1114, 8, &["timestamp without time zone", "timestamp"]),
     (Type::Timestamptz, 1184, 8, &["timestamp with time zone", "timestamptz"]),
@@ -86,7 +91,7 @@ impl Type {
         Some(*kind).filter(|kind| *kind != Type::Unknown)
     }
 
-    /// The type without the length of a varchar, and without the digits of a numeric
+    /// The type without the length of a varchar or a char, and without the digits of a numeric
     pub fn plain(self) -> Type {
         self.entry().0
     }
@@ -106,7 +111,7 @@ impl Type {
         self.entry().1
     }
 
-    /// The type with this number. A varchar comes without its length.
+    /// The type with this number, without a length
     pub fn from_oid(oid: u32) -> Option<Type> {
         TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
     }
@@ -118,7 +123,7 @@ impl Type {
 
     /// Whether the values are characters
     pub fn is_text(self) -> bool {
-        matches!(self, Type::Text | Type::Varchar(_) | Type::Name)
+        matches!(self, Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name)
     }
 
     pub fn is_number(self) -> bool {
@@ -138,7 +143,9 @@ impl Type {
             Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
             Type::Numeric(_) => self.keep(numeric::parse(text).ok_or_else(invalid)??)?,
             Type::Float4 | Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
-            Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => self.fits(Value::Text(text.into()))?,
+            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown => {
+                self.fits(Value::Text(text.into()))?
+            }
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text)?),
@@ -228,6 +235,11 @@ impl Type {
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
+            (Type::Char(Some(length)), Value::Text(bytes)) => {
+                let text = String::from_utf8_lossy(bytes);
+                let blanks = (length as usize).saturating_sub(text.chars().count());
+                text.into_owned() + &" ".repeat(blanks)
+            }
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
         })
     }
@@ -248,7 +260,9 @@ impl Type {
                 let detail = "Identifier must be less than 64 characters.";
                 return Err(Error::new("42622", "identifier too long").detail(detail));
             }
-            Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => Value::Text(check_text(bytes)?.into()),
+            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown => {
+                Value::Text(check_text(bytes)?.into())
+            }
         })
     }
 
@@ -258,6 +272,7 @@ impl Type {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
+            (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
@@ -288,13 +303,18 @@ impl Type {
     /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        self == NUMERIC
+        self == NUMERIC || self == Type::Char(None)
+    }
+
+    /// The part of a value of a type with twins that counts when it is compared
+    fn part(self, kept: &[u8]) -> &[u8] {
+        if self == NUMERIC { numeric::bare(kept) } else { without_blanks(kept) }
     }
 
     /// What a value is compared by, which is the value itself for a type without twins
     pub fn bare(self, value: &Value) -> Value {
         match value {
-            Value::Text(kept) if self.has_twins() => Value::Text(numeric::bare(kept).to_vec()),
+            Value::Text(kept) if self.has_twins() => Value::Text(self.part(kept).to_vec()),
             _ => copy_value(value),
         }
     }
@@ -303,22 +323,22 @@ impl Type {
     pub fn compare(self, one: &Value, other: &Value) -> u8 {
         match (one, other) {
             (Value::Text(one), Value::Text(other)) if self.has_twins() => {
-                (numeric::bare(one).cmp(numeric::bare(other)) as i8 + 1) as u8
+                (self.part(one).cmp(self.part(other)) as i8 + 1) as u8
             }
             _ => compare(one, other),
         }
     }
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
-    /// it as it is kept. Spaces past the end of a `varchar(n)` are cut and anything else there is refused, while a
-    /// `name` is always cut.
+    /// it as it is kept. Spaces past the end of a `varchar(n)` or a `char(n)` are cut and anything else there is
+    /// refused, while a `name` is always cut.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
         match (self, &value) {
             (_, Value::Int(number)) if !self.range().contains(number) && !self.is_infinite(*number) => {
                 Err(self.out_of_range())
             }
             (Type::Float4, Value::Int(kept)) => Ok(Value::Int(from_float(float::narrow(to_float(*kept))?))),
-            (Type::Varchar(Some(most)), Value::Text(bytes)) => {
+            (Type::Varchar(Some(most)) | Type::Char(Some(most)), Value::Text(bytes)) => {
                 if bytes[end_of(bytes, most)..].iter().any(|byte| *byte != b' ') {
                     return Err(Error::new("22001", format!("value too long for type {self}")));
                 }
@@ -329,12 +349,15 @@ impl Type {
         }
     }
 
-    /// What an explicit cast to `varchar(n)` does: it cuts all that is past the end, where `fits` refuses it. So
-    /// `'abcd'::varchar(3)` is this for the text `abcd`.
+    /// What an explicit cast to `varchar(n)` or `char(n)` does: it cuts all that is past the end, where `fits` refuses
+    /// it. So `'abcd'::varchar(3)` is this for the text `abcd`.
     pub fn cut(self, value: Value) -> Value {
         match (self, value) {
-            (Type::Varchar(Some(most)), Value::Text(mut bytes)) => {
+            (Type::Varchar(Some(most)) | Type::Char(Some(most)), Value::Text(mut bytes)) => {
                 bytes.truncate(end_of(&bytes, most));
+                if let Type::Char(_) = self {
+                    bytes.truncate(without_blanks(&bytes).len());
+                }
                 Value::Text(bytes)
             }
             (Type::Name, Value::Text(mut bytes)) => {
@@ -348,11 +371,13 @@ impl Type {
     }
 }
 
-/// The type as SQL writes it, with the length of a varchar and the digits of a numeric
+/// The type as SQL writes it, with the length of a varchar or a char and the digits of a numeric
 impl fmt::Display for Type {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Type::Varchar(Some(most)) => write!(out, "{}({most})", self.name()),
+            Type::Varchar(Some(most)) | Type::Char(Some(most)) => write!(out, "{}({most})", self.name()),
+            // A `character` alone has a length of 1.
+            Type::Char(None) => out.write_str("bpchar"),
             Type::Numeric(Some((precision, scale))) => write!(out, "{}({precision},{scale})", self.name()),
             _ => out.write_str(self.name()),
         }
@@ -397,6 +422,10 @@ fn end_of(text: &[u8], most: u32) -> usize {
     // In UTF-8 each character has one byte that isn't of the form 10xxxxxx, and that is its first.
     let mut starts = (0..text.len()).filter(|at| text[*at] & 0xc0 != 0x80);
     starts.nth(most as usize).unwrap_or(text.len())
+}
+
+fn without_blanks(text: &[u8]) -> &[u8] {
+    &text[..text.iter().rposition(|byte| *byte != b' ').map_or(0, |last| last + 1)]
 }
 
 fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
