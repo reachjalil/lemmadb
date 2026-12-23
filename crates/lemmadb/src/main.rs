@@ -214,7 +214,7 @@ fn inspect(folder: &str) -> io::Result<bool> {
             out,
             "The one behind that is whole, but this version of LemmaDB can't use it. A newer version may have written it."
         )?,
-        rest => writeln!(out, "The {rest} bytes behind that are no whole commit.")?,
+        rest => writeln!(out, "The {rest} bytes behind that don't begin with a whole one.")?,
     }
     if (good as u64) < head.whole {
         let whole = head.whole.saturating_add(head.size as u64);

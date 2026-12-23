@@ -35,7 +35,7 @@ pub struct Recovered {
     pub good: u64,
     /// Bytes after them that were cut off: a write that a crash interrupted, or damage
     pub cut: u64,
-    /// How many whole commits there are behind the first of these bytes. A crash seldom leaves any, so they speak for
+    /// How many whole commits were found behind the first of these bytes. A crash seldom leaves any, so they speak for
     /// damage.
     pub behind: usize,
 }

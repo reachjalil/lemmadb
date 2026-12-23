@@ -116,7 +116,8 @@ fn a_damaged_log_is_reported() {
     let (out, _, status) = run(&["inspect", folder], "");
     assert_eq!(files(&path), before);
     assert_eq!(status, 0);
-    let last = format!("The commits end at byte {end} of {size}. The 13 bytes behind that are no whole commit.");
+    let last =
+        format!("The commits end at byte {end} of {size}. The 13 bytes behind that don't begin with a whole one.");
     assert_eq!(out.lines().last(), Some(&last[..]));
     // Opening it cuts the rest off, says so and keeps it.
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
@@ -295,24 +296,32 @@ fn a_server_is_for_this_machine_only() {
 #[cfg_attr(not(target_os = "linux"), ignore = "a Mac may ask its user whether that is fine")]
 fn a_server_in_a_container_is_for_anyone() {
     let path = folder("anyone");
-    let (mut server, address) =
+    let (_server, address) =
         listening(program(&["serve", path.to_str().unwrap(), "--listen", "0.0.0.0:0", "--anyone"]));
     query(&address, "CREATE TABLE t (id int)");
-    server.kill().unwrap();
-    server.wait().unwrap();
+}
+
+/// A server that is killed when its test is over, also if the test fails
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// A server for this folder, and the address where it listens
-fn serve(folder: &str) -> (Child, String) {
+fn serve(folder: &str) -> (Server, String) {
     listening(program(&["serve", folder, "--listen", "127.0.0.1:0"]))
 }
 
-fn listening(mut server: Command) -> (Child, String) {
-    let mut child = server.spawn().unwrap();
+fn listening(mut command: Command) -> (Server, String) {
+    let mut server = Server(command.spawn().unwrap());
     let mut line = String::new();
-    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    BufReader::new(server.0.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     let port = line.split_whitespace().find_map(|word| word.trim_end_matches('.').rsplit_once(':')).unwrap().1;
-    (child, format!("127.0.0.1:{port}"))
+    (server, format!("127.0.0.1:{port}"))
 }
 
 /// Says hello, and runs one query that has to work.
@@ -356,15 +365,14 @@ fn a_killed_server_has_kept_what_it_answered() {
     let path = folder("killed");
     let folder = path.to_str().unwrap();
     for round in 0..3 {
-        let (mut child, address) = serve(folder);
+        let (server, address) = serve(folder);
         if round == 0 {
             query(&address, "CREATE TABLE t (id int)");
             let (_, complaint, status) = run(&[folder, "-c", "SELECT 1"], "");
             assert!(status == 1 && complaint.contains("is already open"), "{complaint}");
         }
         query(&address, "INSERT INTO t VALUES (1)");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(server);
     }
     let (out, complaint, _) = run(&[folder, "-c", "SELECT count(*) FROM t"], "");
     assert_eq!((out.as_str(), complaint.as_str()), (" count \n-------\n     3\n(1 row)\n\n", ""));
@@ -379,7 +387,7 @@ fn a_server_without_a_free_file_goes_on() {
     let mut shell = Command::new("sh");
     let script = "ulimit -n 24; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
     shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb")]).arg(&path).stdout(Stdio::piped()).stderr(Stdio::null());
-    let (mut server, address) = listening(shell);
+    let (_server, address) = listening(shell);
     query(&address, "CREATE TABLE t (id int)");
     let mut first = connect(&address).unwrap();
     // The server answers each client that it takes. So one that hears nothing, or is sent away, has come too late.
@@ -392,8 +400,6 @@ fn a_server_without_a_free_file_goes_on() {
     let others = Vec::from_iter((0..40).map_while(come_in));
     assert!(others.len() < 24, "the server has more files than it may");
     ask_on(&mut first, "INSERT INTO t VALUES (1)").unwrap();
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
 
 /// A limit on the size of files stands in for a full disk. What the server says as it ends may go to that disk
@@ -423,13 +429,13 @@ fn fill_the_disk(path: &Path, is_read: bool) {
     let mut shell = Command::new("sh");
     let script = "trap '' XFSZ; ulimit -f 256; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
     shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb"), folder]).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, address) = listening(shell);
-    let stderr = child.stderr.take().filter(|_| is_read);
+    let (mut server, address) = listening(shell);
+    let stderr = server.0.stderr.take().filter(|_| is_read);
     query(&address, "CREATE TABLE t (id int, filler text)");
     let row = |id| format!("INSERT INTO t VALUES ({id}, '{}')", "x".repeat(5000));
     let (last, error) = (1..100).find_map(|id| Some((id, ask(&address, &row(id)).err()?))).unwrap();
     assert!(error.contains("could not write the log"), "{error}");
-    assert_eq!(end_of(&mut child), Some(1));
+    assert_eq!(end_of(&mut server.0), Some(1));
     if let Some(mut stderr) = stderr {
         let mut complaint = String::new();
         stderr.read_to_string(&mut complaint).unwrap();

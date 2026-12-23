@@ -796,7 +796,7 @@
       "area": "storage",
       "label": "tested",
       "says": "A log with one wrong byte, or without its end, opens with the commits before that place, or not at all.",
-      "means": "For every byte of a small log, with each other value, with a cut before it, and with zeros from there on, and the same for the file around it. The commits after that place are lost, and the last one can be if it is the end mark behind it that is wrong. Their bytes are kept in a file of their own for a person to look at, and the program says how many whole commits are among them. A file is refused and stays as it is if its first 20 bytes are damaged or another program's, or if a part is lost that was written in one piece.",
+      "means": "For every byte of a small log, with each other value, with a cut before it, and with zeros from there on, and the same for the file around it. The commits after that place are lost, and the last one can be if it is the end mark behind it that is wrong. Their bytes are kept in a file of their own for a person to look at, and the program says how many whole commits it has found among them. It can miss some if many of the bytes look like the beginning of one. A file is refused and stays as it is if its first 20 bytes are damaged or another program's, or if a part is lost that was written in one piece.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },

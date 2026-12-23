@@ -78,7 +78,7 @@ That makes a mistake loud. It doesn't make it safe. If a program is held up righ
 
 When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was.
 
-After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So LemmaDB also looks for whole commits behind the damage. If there are any, the message at the start says how many. Then go back to a backup.
+After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So LemmaDB also looks for whole commits behind the damage. If it finds any, the message at the start says how many. Then go back to a backup.
 
 It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them. A [backup](#backups) that was copied while the program ran can look the same too.
 
