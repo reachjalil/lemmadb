@@ -288,8 +288,7 @@ fn tables(work: &mut Work, from: &[Join]) -> Result<Tables, Error> {
 pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
     let (sources, inputs, mut all) = tables(work, &select.from)?;
     let mut binder = Binder::new(&sources, work, "");
-    // DISTINCT has to compare a literal first.
-    let mut outputs = outputs(&mut binder, &select.items, open && !select.distinct)?;
+    let mut outputs = outputs(&mut binder, &select.items)?;
     if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
         // PostgreSQL points at the first query for a column of the whole.
         outputs.iter_mut().zip(&parts[0].places).for_each(|((_, it), at)| it.at = *at);
@@ -314,8 +313,10 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     binder.place = "GROUP BY";
     let keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
     let (mut keys, kinds): (Vec<Exp>, _) = keys.into_iter().map(|key| (key.exp, key.kind)).unzip();
-    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
-    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    // DISTINCT compares all of them, so they need their types by now.
+    if select.distinct {
+        settle(&mut binder, &mut outputs[..shown])?;
+    }
     // The limits behind a UNION don't see its columns.
     binder.hidden = if select.is_set() { 1 } else { 0 };
     let mut counts = [None, None];
@@ -323,6 +324,11 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         binder.place = what;
         counts[count] = expr.as_ref().map(|expr| binder.count(expr, what)).transpose()?;
     }
+    if !open {
+        settle(&mut binder, &mut outputs[..shown])?;
+    }
+    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
+    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
     let (mut aggregates, places) = (binder.aggregates, binder.places);
     let texts =
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(select)] } else { Default::default() };
@@ -473,16 +479,13 @@ pub fn columns_of(table: &Table) -> Vec<Column> {
     table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
 }
 
-/// The entries of a select list or of RETURNING, each with its name. With `is_open`, a literal has no type yet.
-pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec<(String, Typed)>, Error> {
+/// The entries of a select list or of RETURNING, each with its name. A literal has no type yet.
+pub fn outputs(binder: &mut Binder, items: &[Item]) -> Result<Vec<(String, Typed)>, Error> {
     let mut all = Vec::new();
     for item in items {
         match item {
             Item::Expr(expr, name) => {
-                let mut it = binder.expr(expr)?;
-                if !is_open {
-                    it = binder.settled(it)?;
-                }
+                let it = binder.expr(expr)?;
                 all.push((name.as_ref().map_or(binder.label(expr), |name| name.text.clone()), it));
             }
             Item::All(star) if binder.sources.is_empty() => {
@@ -497,6 +500,15 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec
         check_columns(all.len())?;
     }
     Ok(all)
+}
+
+/// Makes a text of each entry that has no type. As in PostgreSQL that comes last, so what the rest of the query says
+/// about a parameter goes first.
+pub fn settle(binder: &mut Binder, outputs: &mut [(String, Typed)]) -> Result<(), Error> {
+    outputs.iter_mut().try_for_each(|(_, it)| {
+        *it = binder.settled(it.clone())?;
+        Ok(())
+    })
 }
 
 fn check_columns(count: usize) -> Result<(), Error> {

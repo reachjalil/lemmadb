@@ -1030,11 +1030,23 @@ class Writer:
         return steps
 
     def number(self, step):
-        """Gives numbers to the parameters that are left in the text, and drops the others. The result is their types."""
+        """Gives numbers to the parameters that are left in the text, and drops the others. The result is their types.
+
+        Now and then one of them stands in two places, also if these want two types. Then a cast can become one from the
+        first type to the second, so the value has to be good for both."""
         step.params, step.plain, kinds = [], [], []
+
+        def is_good(before, other, kind):
+            if other == kind:
+                return not isinstance(before, bytes)
+            return before in (None, "0", "1", "2", "3") and {other, kind} <= {*NUMBERS, *TEXTS}
 
         def next_number(place):
             sent, plain, kind = self.params[int(place[1])]
+            shared = [number for number, (before, other) in enumerate(zip(step.params, kinds), 1)
+                      if is_good(before, other, kind)]
+            if shared and self.some(0.1):
+                return f"${self.rng.choice(shared)}"
             step.params.append(sent)
             step.plain.append(plain)
             kinds.append(kind)

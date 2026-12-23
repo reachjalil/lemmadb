@@ -592,13 +592,12 @@ impl<'a> Work<'a> {
 
     /// One row of VALUES. A column with DEFAULT is left out.
     fn bind_row(&mut self, table: &Table, targets: &[usize], row: &[Option<Expr>]) -> Result<Set, Error> {
+        let mut binder = Binder::new(&[], self, "VALUES");
         let mut set = Set::new();
-        for (column, expr) in targets.iter().zip(row) {
-            let Some(expr) = expr else { continue };
+        for (column, it) in targets.iter().zip(binder.all(row.iter().map(Option::as_ref))?) {
+            let Some(it) = it else { continue };
             check_identity(table, *column)?;
             let definition = &table.columns[*column];
-            let mut binder = Binder::new(&[], self, "VALUES");
-            let it = binder.expr(expr)?;
             let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
             set.push((*column, Fill::Value(value)));
         }
@@ -634,8 +633,9 @@ impl<'a> Work<'a> {
     }
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
+        let values = Binder::new(sources, self, "UPDATE").all(set.iter().map(|it| it.value.as_ref()))?;
         let mut all = Set::new();
-        for Assign { column: name, field, value } in set {
+        for (Assign { column: name, field, .. }, value) in set.iter().zip(values) {
             let is_table = field.is_some() && sources[0].name == name.text;
             let hint = "SET target columns cannot be qualified with the relation name.";
             let column = column_of(table, name).map_err(|error| if is_table { error.hint(hint) } else { error })?;
@@ -655,9 +655,8 @@ impl<'a> Work<'a> {
                     let message = format!("column \"{}\" can only be updated to DEFAULT", name.text);
                     return Err(Error::new("428C9", message).detail(is_always(&name.text)));
                 }
-                Some(value) => {
+                Some(it) => {
                     let mut binder = Binder::new(sources, self, "UPDATE");
-                    let it = binder.expr(value)?;
                     Fill::Value(binder.assign(it, &name.text, definition.kind, "expression")?)
                 }
             };
@@ -698,7 +697,8 @@ impl<'a> Work<'a> {
         }
         let sources = [source(table, alias, 0)];
         let mut binder = Binder::new(&sources, self, "RETURNING");
-        let outputs = outputs(&mut binder, items, false)?;
+        let mut outputs = outputs(&mut binder, items)?;
+        select::settle(&mut binder, &mut outputs)?;
         Ok(Some(outputs.into_iter().map(|(name, it)| (Column { name, kind: it.kind }, it.exp)).unzip()))
     }
 

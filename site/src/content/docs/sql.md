@@ -234,7 +234,7 @@ EXECUTE larger(1000000);
 DEALLOCATE larger;
 ```
 
-The list of types can be left out, and then each parameter takes its type from what stands beside it. What a driver has prepared can be executed by its name in SQL, and the other way round. A prepared statement lasts until `DEALLOCATE`, `DEALLOCATE ALL`, `DISCARD ALL` or the end of the connection, and a `ROLLBACK` leaves it there.
+The list of types can be left out, and then each parameter takes its type from what stands beside it. It has only one, so using it for columns of two types is an error. What a driver has prepared can be executed by its name in SQL, and the other way round. A prepared statement lasts until `DEALLOCATE`, `DEALLOCATE ALL`, `DISCARD ALL` or the end of the connection, and a `ROLLBACK` leaves it there.
 
 ## Types
 

@@ -129,6 +129,122 @@ SELECT count(*) FROM city;
      3
 (1 row)
 
+-- For two columns of different types it settles on neither, and nothing is written. A value may stand for two of one type.
+CREATE TABLE orders (id int PRIMARY KEY, price double precision, priority int, code varchar(4), note text, day date, at timestamp);
+INSERT INTO orders VALUES (1, 9.5, 3);
+UPDATE orders SET price = $1, priority = $1 WHERE id = 1 \bind 1.5 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: UPDATE orders SET price = $1, priority = $1 WHERE id = 1 
+                                                 ^
+DETAIL:  double precision versus integer
+UPDATE orders SET code = $1, note = $1 WHERE id = 1 \bind abcdefgh \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: UPDATE orders SET code = $1, note = $1 WHERE id = 1 
+                                            ^
+DETAIL:  character varying versus text
+UPDATE orders SET day = $1, at = $1 WHERE id = 1 \bind '2024-02-29 12:00' \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: UPDATE orders SET day = $1, at = $1 WHERE id = 1 
+                                         ^
+DETAIL:  date versus timestamp without time zone
+INSERT INTO orders (price, id) VALUES ($1, $1) \bind 2.5 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: INSERT INTO orders (price, id) VALUES ($1, $1) 
+                                                   ^
+DETAIL:  double precision versus integer
+INSERT INTO orders (id, price) VALUES (2, 1), ($1, $1) \bind 2.5 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: INSERT INTO orders (id, price) VALUES (2, 1), ($1, $1) 
+                                                           ^
+DETAIL:  integer versus double precision
+INSERT INTO orders (id, price) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET price = $1, priority = $1 \bind 2.5 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: ...1) ON CONFLICT (id) DO UPDATE SET price = $1, priority = $1 
+                                                                    ^
+DETAIL:  double precision versus integer
+UPDATE orders SET price = $1 + 1, priority = $1 WHERE id = $1 \bind 1 \g
+UPDATE orders SET price = $1 WHERE id = $1 \bind 1 \g
+UPDATE orders SET priority = $1::float8, price = $1 WHERE id = 1 \bind 1.5 \g
+INSERT INTO orders (id, priority) VALUES ($1, $1), (3, $2) \bind 2 3 \g
+SELECT * FROM orders ORDER BY id;
+ id | price | priority | code | note | day | at 
+----+-------+----------+------+------+-----+----
+  1 |   1.5 |        2 |      |      |     | 
+  2 |       |        2 |      |      |     | 
+  3 |       |        3 |      |      |     | 
+(3 rows)
+
+-- What the rest of a query says about it comes before the select list makes a text of it.
+SELECT $1, $1::int \bind 1 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: SELECT $1, $1::int 
+               ^
+DETAIL:  integer versus text
+SELECT $1, $1 = 'a' \bind a \g
+ ?column? | ?column? 
+----------+----------
+ a        | t
+(1 row)
+
+SELECT $1 FROM orders WHERE id = $1 \bind 1 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: SELECT $1 FROM orders WHERE id = $1 
+               ^
+DETAIL:  integer versus text
+SELECT $1 FROM orders LIMIT $1 \bind 1 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: SELECT $1 FROM orders LIMIT $1 
+               ^
+DETAIL:  bigint versus text
+SELECT DISTINCT $1 FROM orders LIMIT $1 \bind 1 \g
+ERROR:  42804: argument of LIMIT must be type bigint, not type text
+LINE 1: SELECT DISTINCT $1 FROM orders LIMIT $1 
+                                             ^
+SELECT DISTINCT $1 FROM orders WHERE note = $1 \bind 1 \g
+ ?column? 
+----------
+(0 rows)
+
+SELECT $1 FROM orders WHERE note IS NULL ORDER BY $1 \bind a \g
+ ?column? 
+----------
+ a
+ a
+ a
+(3 rows)
+
+SELECT (SELECT $1), $1::int \bind 1 \g
+ ?column? | int4 
+----------+------
+ 1        |    1
+(1 row)
+
+SELECT $1 AS it FROM orders GROUP BY it LIMIT $1 \bind 1 \g
+ERROR:  42804: argument of LIMIT must be type bigint, not type text
+LINE 1: SELECT $1 AS it FROM orders GROUP BY it LIMIT $1 
+                                                      ^
+DELETE FROM orders WHERE id = 1 RETURNING $1, $1::int \bind 1 \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: DELETE FROM orders WHERE id = 1 RETURNING $1, $1::int 
+                                                  ^
+DETAIL:  integer versus text
+SELECT count(*) FROM orders WHERE price BETWEEN $1 AND $1 + 1 \bind 1 \g
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM orders WHERE id BETWEEN $1 AND $1 + 1.5 \bind 1 \g
+ count 
+-------
+     2
+(1 row)
+
+SELECT trunc($1) \bind 1.5 \g
+ERROR:  42725: function trunc(unknown) is not unique
+LINE 1: SELECT trunc($1) 
+               ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
 -- What takes any type settles none, and then no later place can. A cast does it right there.
 SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g
 ERROR:  42P08: could not determine data type of parameter $1

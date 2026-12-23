@@ -732,6 +732,12 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(Typed { at: start(expr), ..self.typed(expr)? })
     }
 
+    /// The values for some columns, or `None` for DEFAULT. As in PostgreSQL, all of them are read before the first one
+    /// gets the type of its column. So a parameter for columns of two types is an error, and no value is rounded.
+    pub fn all<'e>(&mut self, exprs: impl Iterator<Item = Option<&'e Expr>>) -> Result<Vec<Option<Typed>>, Error> {
+        exprs.map(|expr| expr.map(|expr| self.expr(expr)).transpose()).collect()
+    }
+
     fn typed(&mut self, expr: &Expr) -> Result<Typed, Error> {
         let at = expr.at;
         match &expr.node {
@@ -824,17 +830,18 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn between(&mut self, parts: [&Expr; 3], not: bool, at: usize) -> Result<Exp, Error> {
         let [inner, low, high] = parts;
-        let (mut inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
+        let (mut inner, low) = (self.expr(inner)?, self.expr(low)?);
         let (op, first, second) = match not {
             false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
             true => (Op::Or, Binary::Less, Binary::Greater),
         };
         let copy = self.copy(&inner)?;
         let first = self.binary(first, copy, low, at)?;
-        // The first bound can have given a parameter its type.
+        // The first bound can have given a parameter its type, for this value or for the second bound.
         if let Exp::Param(number) = inner.exp {
             inner.kind = self.work.context.params[number];
         }
+        let high = self.expr(high)?;
         let second = self.binary(second, inner, high, at)?;
         Ok(Exp::Call(op, vec![first.exp, second.exp]))
     }
@@ -1410,8 +1417,8 @@ impl<'a, 'w> Binder<'a, 'w> {
                 }
                 return Ok(Typed::call(Op::Coalesce, args, Text, at));
             }
-            // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
-            ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
+            // PostgreSQL has these for its interval or macaddr too, so without a type it could be more than one thing.
+            ("date_part" | "date_trunc" | "extract", 2) | ("trunc", 1) if args[args.len() - 1].kind == Unknown => {
                 return Err(unclear_function(shown, &args, at));
             }
             _ => {}

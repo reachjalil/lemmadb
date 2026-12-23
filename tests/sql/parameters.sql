@@ -44,6 +44,36 @@ SELECT concat_ws($1, 'a', $2) \bind '; ' 1 \g
 SELECT count($1) FROM city \bind 1 \g
 SELECT count(*) FROM city;
 
+-- For two columns of different types it settles on neither, and nothing is written. A value may stand for two of one type.
+CREATE TABLE orders (id int PRIMARY KEY, price double precision, priority int, code varchar(4), note text, day date, at timestamp);
+INSERT INTO orders VALUES (1, 9.5, 3);
+UPDATE orders SET price = $1, priority = $1 WHERE id = 1 \bind 1.5 \g
+UPDATE orders SET code = $1, note = $1 WHERE id = 1 \bind abcdefgh \g
+UPDATE orders SET day = $1, at = $1 WHERE id = 1 \bind '2024-02-29 12:00' \g
+INSERT INTO orders (price, id) VALUES ($1, $1) \bind 2.5 \g
+INSERT INTO orders (id, price) VALUES (2, 1), ($1, $1) \bind 2.5 \g
+INSERT INTO orders (id, price) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET price = $1, priority = $1 \bind 2.5 \g
+UPDATE orders SET price = $1 + 1, priority = $1 WHERE id = $1 \bind 1 \g
+UPDATE orders SET price = $1 WHERE id = $1 \bind 1 \g
+UPDATE orders SET priority = $1::float8, price = $1 WHERE id = 1 \bind 1.5 \g
+INSERT INTO orders (id, priority) VALUES ($1, $1), (3, $2) \bind 2 3 \g
+SELECT * FROM orders ORDER BY id;
+
+-- What the rest of a query says about it comes before the select list makes a text of it.
+SELECT $1, $1::int \bind 1 \g
+SELECT $1, $1 = 'a' \bind a \g
+SELECT $1 FROM orders WHERE id = $1 \bind 1 \g
+SELECT $1 FROM orders LIMIT $1 \bind 1 \g
+SELECT DISTINCT $1 FROM orders LIMIT $1 \bind 1 \g
+SELECT DISTINCT $1 FROM orders WHERE note = $1 \bind 1 \g
+SELECT $1 FROM orders WHERE note IS NULL ORDER BY $1 \bind a \g
+SELECT (SELECT $1), $1::int \bind 1 \g
+SELECT $1 AS it FROM orders GROUP BY it LIMIT $1 \bind 1 \g
+DELETE FROM orders WHERE id = 1 RETURNING $1, $1::int \bind 1 \g
+SELECT count(*) FROM orders WHERE price BETWEEN $1 AND $1 + 1 \bind 1 \g
+SELECT count(*) FROM orders WHERE id BETWEEN $1 AND $1 + 1.5 \bind 1 \g
+SELECT trunc($1) \bind 1.5 \g
+
 -- What takes any type settles none, and then no later place can. A cast does it right there.
 SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g
 SELECT id FROM city WHERE id = $1 OR $1 IS NULL \bind 1 \g
