@@ -22,7 +22,7 @@ export const repositories: Record<string, [owner: string, commit: string, date: 
   qedb: ['relationalproof', '2e2aa3a660f4fa4ae7433b183e323bdaec0e6f79', '2026-12-20'],
   rattledb: ['Dampish0', '29d4534f16ab879559067fb2c8a058ff01ed16e8', '2026-12-21'],
   RattleSQL: ['RattleSQL', '8a1d103fcac9eb2c62dc5b6c5c775155bc94018c056f682395896d306a3fd85f', '2026-12-23'],
-  stele: ['larsgart', '40bc07c8da5fbd5908b0067be1e25ad420abe9bc', '2026-12-23'],
+  stele: ['larsgart', '18252ac91425022b9b96502a13e9e895adc9bc3f', '2026-12-23'],
   lemmadb: ['reachjalil', '26fb4f6bd75635251c8acf9628d0a6585deb03d0', '2026-12-23'],
   rattle: ['anthropics', '3237c1496bb7566637d2bacf51c67d8c984d4e56', '2026-12-17'],
 };
@@ -43,7 +43,7 @@ export interface Project {
   license: string;
 }
 
-/** By the alphabet, and ours at the end */
+/** In alphabetical order, and ours at the end */
 export const projects: Project[] = [
   {
     name: 'JomoDB_rattle',
@@ -107,7 +107,7 @@ export const projects: Project[] = [
     proved: {
       Code: 'There is no proof about it: [the build turns proofs off](rattle-wal/BUILD.bazel#L5-L10), in all four.',
       Design: 'Each has [four short theorems](rattle-wal/formal/src/Lib.antt#L7-L29) about natural numbers, which don’t mention the code.',
-      Log: `Each has a public run at our commit that succeeded: [rattle-wal](https://github.com/PraxisGrove/rattle-wal/actions/runs/50880856611),
+      Log: `Each has a public run at its commit below that succeeded: [rattle-wal](https://github.com/PraxisGrove/rattle-wal/actions/runs/50880856611),
         [rattle-kv](https://github.com/PraxisGrove/rattle-kv/actions/runs/50880884141),
         [rattle-raft](https://github.com/PraxisGrove/rattle-raft/actions/runs/50880824892) and
         [rattle-sqlite](https://github.com/PraxisGrove/rattle-sqlite/actions/runs/50880840491). It checks the theorems
@@ -189,11 +189,11 @@ export const projects: Project[] = [
       Design: `[What a crash leaves under a rollback journal, in a model](RattleSQL/docs/transactions.md#L280-L312) that takes a correct sync and
         replay as given.`,
       Log: `[The run that built version 0.2.0](https://github.com/RattleSQL/RattleSQL/actions/runs/50695890716) succeeded in public.
-        [By its workflow, as it is at our commit](RattleSQL/.github/workflows/stage.yml#L40-L49), such a run checks the proofs, and that they
+        [By its workflow, as it is at the commit below](RattleSQL/.github/workflows/stage.yml#L40-L49), such a run checks the proofs, and that they
         refuse [ten planted mistakes](RattleSQL/tools/mutation.py#L165-L187).`,
     },
     tested: `[The SQL engine, locks, recovery and the drivers](RattleSQL/docs/release.md#L151-L154).
-      [A public run at our commit](https://github.com/RattleSQL/RattleSQL/actions/runs/51206000542) compared the reader with SQLite and succeeded.
+      [A public run at the commit below](https://github.com/RattleSQL/RattleSQL/actions/runs/51206000542) compared the reader with SQLite and succeeded.
       Of 358 reads in a set from Turso, [all give SQLite's rows on the development branch](RattleSQL/docs/dialect.md#L7-L9), three of them in
       another order, and [339 did in version 0.2.0](RattleSQL/docs/release.md#L30-L35).`,
     ahead: `It has proved code, [public builds, downloads with checksums](RattleSQL/docs/release.md#L9-L51), and
@@ -225,8 +225,9 @@ export const projects: Project[] = [
       early experiment of Stele is [a tiny program proved down to its system calls](stele/README.md#L93), with the contract that
       [the new value is durable if it ends with 0](stele/spikes/d0/program/src/main.rt#L62-L71). Beside it are
       [four wrong orders of system calls that the theorem refuses](stele/spikes/d0/program/proofs/Refutations.antt#L67-L205). [Typed records
-      with indexes are next](stele/README.md#L97), and [their encoding is proved already](stele/README.md#L70). It suits people who want to read a commit with its proof, and
-      experiments with small keys and values.`,
+      with indexes are next](stele/README.md#L97), and
+      [reading, adding, changing and removing a record by its primary key is proved already](stele/README.md#L70). It suits people who want to
+      read a commit with its proof, and experiments with small keys and values.`,
     license: '[Apache-2.0](stele/LICENSE)',
   },
   {
