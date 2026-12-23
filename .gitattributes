@@ -1,0 +1,7 @@
+# GitHub doesn't know Rattle and AnTT. The two languages that they look like give them colors there, and no place
+# in the count of languages.
+*.rt linguist-language=Rust linguist-detectable=false
+*.antt linguist-language=Agda linguist-detectable=false
+# A script writes this copy of the engine.
+crates/lemmadb-core/** linguist-generated
+*.sql linguist-language=SQL
