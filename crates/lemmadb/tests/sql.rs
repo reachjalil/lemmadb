@@ -1600,11 +1600,26 @@ fn an_index_without_a_name_is_gone_after_the_next_start() {
             assert_eq!(engine.commit(xid), Outcome::Done);
         }
         let again = Database::on(Memory(engine.log().to_vec())).unwrap();
+        assert_eq!(again.recovered().cut > 0, is_last);
         assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
         run(&mut again.connect(), "CREATE INDEX ON t (a)");
         let found = rows(&mut reopened(&again).connect(), "SELECT a FROM t WHERE a = 1");
         assert_eq!(found, "1\n1");
     }
+}
+
+/// The engine keeps the tables and indexes of a CREATE TABLE that is rolled back, until the log gets shorter. The next
+/// start may not take them for something that a crash has broken off, and warn of it.
+#[test]
+fn a_table_that_is_rolled_back_is_no_damage() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "BEGIN; CREATE TABLE t (a int PRIMARY KEY, b int UNIQUE); ROLLBACK");
+    assert_eq!(reopened(&db).recovered().cut, 0);
+    run(&mut me, "CREATE TABLE t (a int PRIMARY KEY); INSERT INTO t VALUES (1)");
+    run(&mut me, "BEGIN; DROP TABLE t; CREATE TABLE t (b int); CREATE INDEX ON t (b); ROLLBACK");
+    let again = reopened(&db);
+    assert_eq!((again.recovered().cut, &content(&again)), (0, &content(&db)));
 }
 
 /// A newer version may know more types. The table that has one is of no use here, and all others are.

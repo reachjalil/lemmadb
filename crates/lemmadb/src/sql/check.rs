@@ -32,11 +32,22 @@ fn commits(log: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 /// Where the last commit of a log begins, if a crash came in the middle of CREATE INDEX. The engine's index has a
 /// commit of its own, and the one with its name comes right behind it. An index without a name would go on refusing
 /// rows if it is unique, and nobody could drop it.
-pub fn half_an_index(log: &[u8]) -> Option<usize> {
+///
+/// A CREATE TABLE that was rolled back can leave an index at the end too. Nobody can use that one, since the catalog
+/// doesn't have its table, so nothing is missing.
+pub fn half_an_index(db: &mut Db, log: &[u8]) -> Option<usize> {
     let (start, ops) = commits(log).last()?;
-    // What a new database begins with ends with an index too, and nothing is missing there.
-    let is_half = |ops: Vec<Op>| matches!(ops[..], [Op::AddIndex(table, ..)] if table > COUNTERS);
-    (ops.first() == Some(&2) && decode_ops(ops).is_some_and(is_half)).then_some(start)
+    // A commit of rows can be large, and begins with another number.
+    if ops.first() != Some(&2) {
+        return None;
+    }
+    let [Op::AddIndex(table, ..)] = decode_ops(ops)?[..] else { return None };
+    let xid = db.begin(false);
+    let rows = db.scan(xid, SCHEMA).unwrap_or_default();
+    db.abort(xid);
+    // Nobody has looked yet whether the log has a catalog at all, so a row can be of any length.
+    let is_its_table = |row: &Row| row.len() > 3 && text_at(row, 0) == "table" && number_at(row, 3) == table;
+    rows.iter().any(|(_, row)| is_its_table(row)).then_some(start)
 }
 
 /// The engine's tables. It can't be asked for them, but its log has them. Nearly all of that are rows, and this
