@@ -20,7 +20,8 @@ const calls: [names: string[], says: string][] = [
   [['vacuum'], 'Removes versions of rows that nobody can see any more.'],
   [['vacuum_rows', 'drop_empty'], 'Do the same for some rows of a table. The program doesn’t use them so far.'],
   [['log'], 'Gives the bytes to store before anybody hears that a transaction has committed.'],
-  [['hand_over', 'cut_log'], 'Take bytes that are stored out of memory. The program doesn’t use them so far.'],
+  [['hand_over'], 'Gives the same bytes and keeps none of them, so that they don’t stay in memory once they are stored.'],
+  [['cut_log'], 'Goes on behind a shorter log that took the place of the old one. The program doesn’t use it so far.'],
   [['recover'], 'Builds a database from such bytes, and says how many of them were good.'],
 ];
 const listed = calls.flatMap(([names]) => names);

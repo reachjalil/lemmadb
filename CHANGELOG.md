@@ -21,6 +21,7 @@ of those before it, from 0.1.0 on.
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`
   is always there. A database of 0.1.0 or 0.2.0 gets its name from the first client that reads or writes a table there.
   So after the update, let your program connect before its tests. Both versions still open the folder.
+- **Memory**: the log no longer stays in memory once it is on the disk.
 
 ## 0.2.0
 

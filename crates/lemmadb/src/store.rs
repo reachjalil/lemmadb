@@ -107,7 +107,9 @@ struct Engine {
     /// Two transactions that never end. One sees what is durable, and the other what the flush makes durable that
     /// is under way.
     readers: [u64; 2],
-    /// The position of the log's first byte. A log that gets shorter moves it, so that positions only grow.
+    /// The position of the first byte that is stored. A log that gets shorter moves it, so that positions only grow.
+    start: u64,
+    /// The position of the first byte that the engine still has. It hands its log over to whoever writes it.
     base: u64,
     /// The last numbers of `serial` columns that were written, one behind the other, if nothing came after them
     numbers: Range<u64>,
@@ -175,6 +177,15 @@ impl Engine {
     /// the end of their transactions: a row that has one comes behind it, and so does every higher number.
     fn needed(&self) -> u64 {
         if self.numbers.end == self.end() { self.numbers.start } else { self.end() }
+    }
+
+    /// Takes the log from the engine, and gives what comes behind this position. The disk has all before it.
+    fn take_log(&mut self, durable: u64) -> Vec<u8> {
+        let stored = (durable - self.base) as usize;
+        self.base = self.end();
+        let mut log = self.db.hand_over();
+        log.drain(..stored);
+        log
     }
 
     /// Whether new transactions have to wait. The gate opens by itself if an open one doesn't end in time. If none is
@@ -303,6 +314,7 @@ impl Store {
         let engine = Engine {
             readers: [reader(&mut db), reader(&mut db)],
             db,
+            start: 0,
             base: 0,
             numbers: 0..0,
             defined: 0,
@@ -447,11 +459,17 @@ impl Store {
         is_free
     }
 
+    /// Reads the log again, once all that was committed before is in there.
     pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
-        let turn = self.enter()?;
-        let bytes = turn.engine().db.log().to_vec();
-        turn.finish()?;
-        Ok(bytes)
+        self.enter()?.finish()?;
+        let mut progress = self.progress();
+        loop {
+            progress.sound()?;
+            match &mut progress.log {
+                Some(log) => return Ok(log.read()?),
+                None => progress = self.flushed.wait(progress).unwrap_or_else(PoisonError::into_inner),
+            }
+        }
     }
 
     /// After a write that failed nobody can know what is stored, so nobody goes on.
@@ -604,6 +622,15 @@ impl Turn<'_> {
         engine.readers = [reader(&mut db), reader(&mut db)];
         engine.db = db;
         self.catch_up()
+    }
+
+    /// Lets go of the log that a start has read. Only the look at the catalog needs it. If that has added something, the
+    /// next flush takes all of it.
+    pub fn forget_log(&mut self) {
+        let durable = self.durable;
+        if durable == self.end() {
+            self.engine_mut().take_log(durable);
+        }
     }
 
     /// The engine for whoever only reads
@@ -942,7 +969,7 @@ impl Turn<'_> {
 
     /// How long the log is, for whoever decides whether it is time for a shorter one.
     pub fn log_len(&self) -> usize {
-        self.engine().db.log().len()
+        (self.end() - self.engine().start) as usize
     }
 
     /// Puts a shorter log in place of this one. The turn has to be alone.
@@ -1031,7 +1058,7 @@ impl Turn<'_> {
         let engine = self.engine_mut();
         // From here on the other reader sees what this flush makes durable.
         assert_eq!(engine.db.hold(engine.readers[next], true), Outcome::Done);
-        let late = engine.db.log()[(durable - engine.base) as usize..].to_vec();
+        let late = engine.take_log(durable);
         let end = engine.end();
         self.held = None;
         // A log that panics has left nobody knows what, as one that fails.
@@ -1054,16 +1081,16 @@ impl Turn<'_> {
         let durable = self.durable;
         let engine = self.engine_mut();
         let mut db = build(&mut engine.db)?;
-        let old = &engine.db.log()[..(durable - engine.base) as usize];
-        // The same bytes needn't be written again. So if the log reads as the old one below, it is that one.
-        if db.log() != old
-            && let Err(error) = log.replace(db.log())
-        {
+        let (new, len) = (db.hand_over(), (durable - engine.start) as usize);
+        // The same bytes needn't be written again. So if the log reads otherwise below, it is the old one.
+        let is_same = new.len() == len && log.read().is_ok_and(|old| old == new);
+        if !is_same && let Err(error) = log.replace(&new) {
             // A disk without room for a second log is no reason to stop, if the old one is still in place.
-            let is_old = log.read().is_ok_and(|now| now == old);
+            let is_old = log.read().is_ok_and(|now| now.len() == len && now != new);
             return Err(if is_old { error.into() } else { self.store.break_with(&mut self.store.progress(), error) });
         }
-        engine.base = engine.end();
+        engine.start = engine.end();
+        engine.base = engine.start + new.len() as u64;
         engine.readers = [reader(&mut db), reader(&mut db)];
         engine.db = db;
         // The tables have other numbers now.
@@ -1646,6 +1673,26 @@ mod tests {
         disk.disk().room = None;
         insert(&store, 53).unwrap();
         assert_eq!(disk.disk().after_a_power_cut(), [49, 50, 51, 52, 53]);
+    }
+
+    /// A start, a commit and a shorter log all leave nothing of it in memory.
+    #[test]
+    fn a_log_that_is_stored_leaves_the_memory() {
+        let disk = Shared::default();
+        for sql in
+            ["CREATE TABLE t (n integer)", "INSERT INTO t VALUES (1), (2)", "DELETE FROM t WHERE n = 1", "VACUUM"]
+        {
+            let db = crate::Database::on(disk.clone()).unwrap();
+            let look = || {
+                let turn = db.store.enter().unwrap();
+                (turn.log_len(), turn.view().log().len())
+            };
+            assert_eq!(look(), (disk.disk().bytes.len(), 0), "before {sql}");
+            db.connect().run(sql).unwrap();
+            assert_eq!(look(), (disk.disk().bytes.len(), 0), "after {sql}");
+        }
+        let db = crate::Database::on(disk).unwrap();
+        assert_eq!(db.connect().run("SELECT n FROM t").unwrap()[0].text(0, 0), Some("2".to_string()));
     }
 
     #[test]

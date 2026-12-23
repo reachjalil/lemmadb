@@ -65,7 +65,7 @@ Without a `BEGIN`, a statement is a transaction of its own and all five steps ha
 
 ## What is kept where
 
-**In memory** are the versions of all rows, the indexes, the locks and a copy of the log. So the data has to fit in memory.
+**In memory** are the versions of all rows, the indexes and the locks. Of the log only what isn't on the disk yet is there too. So the data has to fit in memory.
 
 **In the folder** are up to four kinds of file:
 
