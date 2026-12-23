@@ -137,6 +137,13 @@ EXECUTE rest(1, 'nobody looks at this one', 10);
     9
 (1 row)
 
+PREPARE loose (unknown, int) AS SELECT $1 || 'x' AS one, $2 + 1 AS two;
+EXECUTE loose(1.50, 1);
+  one  | two 
+-------+-----
+ 1.50x |   2
+(1 row)
+
 PREPARE none AS SELECT $2::int;
 ERROR:  42P18: could not determine data type of parameter $1
 PREPARE none (nothing) AS SELECT 1;

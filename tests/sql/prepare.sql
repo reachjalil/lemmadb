@@ -41,6 +41,8 @@ EXECUTE open('x', '4');
 EXECUTE open(5, 4);
 PREPARE rest (int, text) AS SELECT $3::int - $1 AS rest;
 EXECUTE rest(1, 'nobody looks at this one', 10);
+PREPARE loose (unknown, int) AS SELECT $1 || 'x' AS one, $2 + 1 AS two;
+EXECUTE loose(1.50, 1);
 PREPARE none AS SELECT $2::int;
 PREPARE none (nothing) AS SELECT 1;
 

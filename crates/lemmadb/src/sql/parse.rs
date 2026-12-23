@@ -612,9 +612,14 @@ impl Parser<'_> {
             return self.refuse("PREPARE TRANSACTION");
         }
         let name = self.name()?;
-        let kinds = if self.is("(") { self.tuple(Self::kind)? } else { Vec::new() };
+        let kinds = if self.is("(") { self.tuple(Self::parameter)? } else { Vec::new() };
         self.expect("as")?;
         Ok(Statement::Prepare(name, kinds, self.query_or_change()?))
+    }
+
+    /// The type of a parameter. `unknown` leaves it to what stands beside the parameter, as if there were no list.
+    fn parameter(&mut self) -> Parsed<Option<Type>> {
+        if self.eat("unknown") { Ok(None) } else { self.kind().map(Some) }
     }
 
     fn execute(&mut self) -> Parsed<Statement> {
