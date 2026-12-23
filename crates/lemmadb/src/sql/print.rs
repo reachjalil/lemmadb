@@ -83,12 +83,23 @@ impl Display for Isolation {
     }
 }
 
+impl Display for Mode {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match self {
+            Mode::Isolation(isolation) => write!(out, "ISOLATION LEVEL {isolation}"),
+            Mode::ReadOnly(yes) => out.write_str(if *yes { "READ ONLY" } else { "READ WRITE" }),
+            Mode::Deferrable(yes) => write!(out, "{}DEFERRABLE", when(!yes, "NOT ")),
+        }
+    }
+}
+
 impl Display for Statement {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match self {
-            Statement::Begin(words, None) => out.write_str(words),
-            Statement::Begin(words, Some(isolation)) => write!(out, "{words} ISOLATION LEVEL {isolation}"),
-            Statement::SetIsolation(isolation) => write!(out, "SET TRANSACTION ISOLATION LEVEL {isolation}"),
+            Statement::Begin(words, modes) => write!(out, "{words}{}{}", when(!modes.is_empty(), " "), list(modes)),
+            Statement::SetModes(modes, is_session) => {
+                write!(out, "SET {}TRANSACTION {}", when(*is_session, "SESSION CHARACTERISTICS AS "), list(modes))
+            }
             Statement::Commit => out.write_str("COMMIT"),
             Statement::Rollback => out.write_str("ROLLBACK"),
             Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),

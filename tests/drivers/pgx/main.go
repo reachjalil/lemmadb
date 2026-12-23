@@ -132,6 +132,17 @@ func main() {
 	must(db.QueryRow(ctx, "SELECT count FROM item WHERE id = 1").Scan(&lamp.Count))
 	expect("count", lamp.Count, int32(8))
 
+	// A transaction can say that it only reads. Then nothing in it can write.
+	reads := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err = pgx.BeginTxFunc(ctx, db, reads, func(tx pgx.Tx) error {
+		must(tx.QueryRow(ctx, "SELECT count(*) FROM item").Scan(&count))
+		_, err := tx.Exec(ctx, "DELETE FROM item")
+		return err
+	})
+	if !errors.As(err, &refused) || refused.Code != "25006" {
+		log.Fatalf("it may not write, and the answer is %v", err)
+	}
+
 	_, err = db.Exec(ctx, "DROP TABLE item")
 	must(err)
 	must(db.Close(ctx))

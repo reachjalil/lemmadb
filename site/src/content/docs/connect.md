@@ -206,7 +206,7 @@ The top four in this table are those of our tests, which run with each change. A
 
 `pg` for Ruby worked too, on an earlier day, but we didn't write down its version.
 
-Through none of them can you begin a read-only transaction, or use `COPY` and `LISTEN`. In 0.2.0 you can't begin a transaction inside of another or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
+Through none of them can you use `COPY` and `LISTEN`. In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
 
 ## With an ORM or another tool
 
@@ -243,6 +243,7 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - Intervals, as in `now() - interval '1 day'`, and `time`, a time of day.
 - Dates in other forms than `2026-12-23`, such as `20261223`, `23 Dec 2026`, and one with a zone behind it, as JDBC's `setDate` sends it.
 - Savepoints, which most libraries use for a transaction inside of another. `psql` sends them if your `.psqlrc` sets `ON_ERROR_ROLLBACK`. In 0.2.0 a transaction fails with that, and `psql -X`, which doesn't read that file, helps.
+- Read-only transactions, as Go's `sql.TxOptions{ReadOnly: true}` and Java's `setReadOnly(true)` begin them.
 - [Advisory locks](/docs/sql#advisory-locks), which tools that change a schema take first, so that two of them never do it at once.
 - After an `ALTER TABLE`, the error by which `asyncpg` and other drivers know that they have to prepare a statement again.
 - A [time zone](/docs/sql#time-zones) for each session, which is the one that its client asks for, and `AT TIME ZONE`.

@@ -1026,6 +1026,21 @@
       ]
     },
     {
+      "id": "sql-read-only",
+      "area": "sql",
+      "label": "tested",
+      "says": "In a transaction that is READ ONLY, every statement that would write fails.",
+      "means": "INSERT, UPDATE and DELETE, nextval and setval, and whatever makes, changes or drops a table, an index or a sequence, with the errors of PostgreSQL 18 in a script and in random histories. The SQL layer sees to it before such a statement changes anything, and the engine knows nothing of it. As in PostgreSQL it is no protection against a program that wants to write, since each can begin another transaction.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/read_only.sql",
+        "crates/lemmadb/tests/wire.rs",
+        "tests/drivers/pgx/main.go",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",

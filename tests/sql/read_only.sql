@@ -1,0 +1,197 @@
+-- Transactions that may only read.
+
+CREATE TABLE city (id int PRIMARY KEY, name text);
+CREATE SEQUENCE ticket;
+INSERT INTO city VALUES (1, 'Riga');
+PREPARE new AS INSERT INTO city VALUES ($1, 'Oslo');
+
+-- Each statement that writes is refused with its own name, also if there is nothing to write.
+BEGIN READ ONLY;
+SAVEPOINT a;
+SELECT name FROM city;
+INSERT INTO city VALUES (1, 'Oslo');
+ROLLBACK TO a;
+INSERT INTO city SELECT * FROM city WHERE false;
+ROLLBACK TO a;
+UPDATE city SET name = 'Oslo';
+ROLLBACK TO a;
+WITH one AS (SELECT 1) DELETE FROM city WHERE false;
+ROLLBACK TO a;
+EXECUTE new (2);
+ROLLBACK TO a;
+TRUNCATE city;
+ROLLBACK TO a;
+CREATE TABLE IF NOT EXISTS city (id int);
+ROLLBACK TO a;
+CREATE TABLE town AS SELECT * FROM city;
+ROLLBACK TO a;
+ALTER TABLE city RENAME TO town;
+ROLLBACK TO a;
+DROP TABLE IF EXISTS town;
+ROLLBACK TO a;
+CREATE INDEX ON city (name);
+ROLLBACK TO a;
+DROP INDEX town;
+ROLLBACK TO a;
+CREATE SEQUENCE town;
+ROLLBACK TO a;
+ALTER SEQUENCE ticket RESTART;
+ROLLBACK TO a;
+DROP SEQUENCE ticket;
+ROLLBACK TO a;
+CREATE OR REPLACE VIEW town AS SELECT * FROM city;
+ROLLBACK TO a;
+ALTER VIEW town RENAME COLUMN name TO title;
+ROLLBACK TO a;
+DROP VIEW IF EXISTS town;
+ROLLBACK TO a;
+CREATE SCHEMA IF NOT EXISTS public;
+ROLLBACK TO a;
+DROP SCHEMA public CASCADE;
+ROLLBACK TO a;
+CREATE DATABASE other;
+ROLLBACK TO a;
+SELECT nextval('ticket');
+ROLLBACK TO a;
+SELECT setval('ticket', 0);
+ROLLBACK TO a;
+
+-- These change nothing that others can see.
+SELECT setval('ticket', NULL), nextval('ticket') FROM city WHERE false;
+EXPLAIN (COSTS OFF) INSERT INTO city VALUES (2);
+EXPLAIN (COSTS OFF) SELECT nextval('ticket'), setval('ticket', 5);
+PREPARE gone AS DELETE FROM city;
+DEALLOCATE gone;
+SELECT pg_advisory_lock(1), pg_advisory_xact_lock(1);
+SELECT pg_advisory_unlock(1);
+SET application_name = 'reader';
+SHOW application_name;
+COMMIT;
+
+-- What is wrong with a statement comes first where rows are written, and last where something is defined.
+BEGIN READ ONLY;
+SAVEPOINT a;
+INSERT INTO town VALUES (1);
+ROLLBACK TO a;
+INSERT INTO city VALUES (1 / 0);
+ROLLBACK TO a;
+INSERT INTO city VALUES (1) ON CONFLICT (name) DO NOTHING;
+ROLLBACK TO a;
+UPDATE city SET mayor = 'x';
+ROLLBACK TO a;
+CREATE TABLE a AS SELECT * FROM town;
+ROLLBACK TO a;
+SELECT nextval('town');
+ROLLBACK TO a;
+DROP TABLE town;
+ROLLBACK TO a;
+CREATE VIEW town AS SELECT mayor FROM city;
+ROLLBACK TO a;
+CREATE INDEX ON city (mayor);
+ROLLBACK;
+
+-- How it is said, in any order. The last one counts.
+BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
+SHOW transaction_read_only;
+COMMIT;
+START TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ, NOT DEFERRABLE;
+SELECT current_setting('transaction_read_only'), current_setting('transaction_isolation');
+COMMIT;
+BEGIN READ ONLY READ WRITE DEFERRABLE;
+SHOW transaction_read_only;
+COMMIT;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SHOW transaction_read_only;
+INSERT INTO city VALUES (2, 'Oslo');
+COMMIT;
+BEGIN;
+SET transaction_read_only = 'yes';
+SHOW transaction_read_only;
+RESET ALL;
+SHOW transaction_read_only;
+ROLLBACK;
+BEGIN READ ONLY,;
+BEGIN READ;
+SET TRANSACTION;
+SET TRANSACTION READ ONLY,;
+SET transaction_read_only = maybe;
+SET transaction_read_only TO DEFAULT;
+
+-- A transaction can give up writing at any time, but not take that back once it has read.
+BEGIN;
+INSERT INTO city VALUES (2, 'Oslo');
+SET TRANSACTION READ WRITE;
+SET TRANSACTION READ ONLY;
+SELECT count(*) FROM city;
+SAVEPOINT a;
+SET TRANSACTION READ WRITE;
+ROLLBACK TO a;
+RELEASE a;
+SET TRANSACTION READ WRITE;
+COMMIT;
+BEGIN READ ONLY;
+SET TRANSACTION READ WRITE;
+INSERT INTO city VALUES (2, 'Oslo');
+BEGIN READ ONLY;
+SHOW transaction_read_only;
+SELECT set_config('transaction_read_only', 'off', false);
+ROLLBACK;
+BEGIN;
+SELECT set_config('transaction_read_only', 'on', false), current_setting('transaction_read_only');
+DELETE FROM city;
+ROLLBACK;
+BEGIN;
+SELECT 1;
+SET TRANSACTION DEFERRABLE;
+ROLLBACK;
+BEGIN;
+SAVEPOINT a;
+SET TRANSACTION NOT DEFERRABLE;
+ROLLBACK;
+
+-- It ends with the savepoint behind which it was said, also with a RELEASE.
+BEGIN;
+SAVEPOINT a;
+SAVEPOINT b;
+SET TRANSACTION READ ONLY;
+SAVEPOINT c;
+RELEASE c;
+SHOW transaction_read_only;
+RELEASE b;
+SHOW transaction_read_only;
+SET TRANSACTION READ ONLY;
+ROLLBACK TO a;
+SHOW transaction_read_only;
+INSERT INTO city VALUES (3, 'Bergen');
+COMMIT;
+
+-- Alone it does nothing. Statements that arrive together are one transaction.
+SET TRANSACTION READ ONLY;
+SHOW transaction_read_only;
+SET TRANSACTION READ ONLY \; INSERT INTO city VALUES (4, 'Turku');
+BEGIN READ ONLY \; SELECT count(*) FROM city \; COMMIT \; INSERT INTO city VALUES (4, 'Turku');
+
+-- A session can say it for all of its transactions.
+SET default_transaction_read_only = on;
+SHOW transaction_read_only;
+DELETE FROM city;
+DROP INDEX city_name;
+DROP DATABASE other;
+VACUUM;
+BEGIN READ WRITE;
+UPDATE city SET name = 'Tartu' WHERE id = 4;
+COMMIT;
+BEGIN;
+SET default_transaction_read_only = off;
+SHOW transaction_read_only;
+COMMIT;
+SHOW transaction_read_only;
+SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ;
+SHOW default_transaction_read_only;
+SHOW default_transaction_isolation;
+DISCARD ALL;
+SHOW default_transaction_read_only;
+SET SESSION CHARACTERISTICS AS TRANSACTION;
+SET default_transaction_read_only = maybe;
+SELECT * FROM city ORDER BY id;

@@ -355,6 +355,16 @@ COMMIT;
 
 That goes for rows, tables, indexes and settings, and whoever waited for one of them goes on at once. `RELEASE` keeps the changes and only forgets the savepoint, as `COMMIT` does with all of them. Names can repeat, and then the last one counts.
 
+`BEGIN READ ONLY` begins a transaction in which nothing can write. `INSERT`, `CREATE TABLE`, `nextval` and all others that would do so fail with `25006`:
+
+```sql run
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT count(*) > 0 AS any_cities FROM city;
+COMMIT;
+```
+
+`SET TRANSACTION READ ONLY` says the same about a transaction that is open, and `SET default_transaction_read_only = on` about every transaction of the session that isn't begun with `READ WRITE`. That guards against mistakes, and makes nothing faster. `DEFERRABLE` can stand there too. It is about `SERIALIZABLE`, so it changes nothing.
+
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
 ## Advisory locks
@@ -739,6 +749,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | Setting | What it takes |
 |---|---|
 | `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
+| `transaction_read_only`, `default_transaction_read_only` | `on` and `off` |
 | `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
 | `search_path` | `public`, `pg_catalog`, `"$user"` and `''`, in any order. Without `public`, a table is only found if its schema is in front of its name, as in `public.city` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
@@ -885,7 +896,6 @@ Each of these is refused by name:
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT rolname FROM pg_roles` | `SELECT current_user`, since there is one user |
-| `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
 | `SELECT current_role`, `SELECT user` | `SELECT current_user` |

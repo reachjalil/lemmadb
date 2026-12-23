@@ -328,6 +328,9 @@ fn a_client_can_bring_options_of_the_command_line() {
     }
     client.query("SET statement_timeout = 1; RESET ALL");
     assert_eq!(client.query("SHOW statement_timeout")[1], "D 5s");
+    let (answers, mut client) = connect("-c default_transaction_read_only=on -c transaction_read_only=off", &[]);
+    assert!(answers.contains(&"S default_transaction_read_only on".to_string()), "{answers:?}");
+    assert_eq!(client.query("SHOW transaction_read_only")[1], "D on");
     // A setting with a place of its own goes before those.
     let (_, mut client) = connect("-c application_name=a", &["application_name", "b"]);
     assert_eq!(client.query("SHOW application_name")[1], "D b");
@@ -369,6 +372,11 @@ fn a_client_hears_of_each_setting_that_changes() {
     // Not everything is worth a word.
     assert_eq!(query("SET lock_timeout = 5"), "Z I");
     assert_eq!(query("RESET datestyle"), "S DateStyle ISO, MDY, Z I");
+    let reads = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+    assert_eq!(query(reads), "S default_transaction_read_only on, Z I");
+    // Not that of the transaction itself, which says nothing about the next one.
+    assert_eq!(query("BEGIN READ WRITE; SET TRANSACTION READ ONLY; COMMIT"), "Z I");
+    assert_eq!(query("SET default_transaction_read_only = 0"), "S default_transaction_read_only off, Z I");
     assert_eq!(query("RESET ALL"), "S application_name, S search_path \"$user\", public, Z I");
     // A rollback takes a change back, and so does an error.
     assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
@@ -631,6 +639,7 @@ fn each_statement_has_its_tag() {
         ("BEGIN TRANSACTION", "BEGIN", "ABORT", "ROLLBACK"),
         ("START TRANSACTION", "START TRANSACTION", "COMMIT WORK", "COMMIT"),
         ("START TRANSACTION READ WRITE", "START TRANSACTION", "ROLLBACK", "ROLLBACK"),
+        ("BEGIN READ ONLY NOT DEFERRABLE", "BEGIN", "COMMIT", "COMMIT"),
     ] {
         assert_eq!(client.query(begin), [format!("C {tag}"), "Z T".to_string()], "{begin}");
         assert_eq!(client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), ["C SET", "Z T"]);
@@ -720,6 +729,23 @@ fn a_prepared_statement_can_set_the_isolation_level() {
         assert_eq!(client.query(level)[0], if is_query { late } else { "C SET" }, "{sql}");
         client.query("ROLLBACK");
     }
+}
+
+/// Pools prepare a statement in one transaction and run it in others, so it may only fail where it runs.
+#[test]
+fn a_statement_that_writes_can_be_prepared_where_it_cannot_run() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE prepared_reads (id int)");
+    client.query("BEGIN READ ONLY");
+    let insert = "INSERT INTO prepared_reads VALUES ($1) RETURNING id";
+    let answers = client.ask(&[parse("add", insert, &[23]), describe(b'S', "add"), sync()]);
+    assert_eq!(answers, ["1", "t 23", "T id:23", "Z T"]);
+    let add = [bind("", "add", &[], &[Some(b"1")], &[]), execute("", 0), sync()];
+    let refused = "E ERROR 25006 cannot execute INSERT in a read-only transaction";
+    assert_eq!(client.ask(&add), ["2", refused, "Z E"]);
+    client.query("ROLLBACK");
+    assert_eq!(client.ask(&add), ["2", "D 1", "C INSERT 0 1", "Z I"]);
+    client.query("DROP TABLE prepared_reads");
 }
 
 #[test]

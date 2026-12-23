@@ -38,8 +38,8 @@ fn error(sql: &str) -> Error {
 fn one_statement_has_many_spellings() {
     let same = [
         ("BEGIN WORK", "begin"),
-        ("START TRANSACTION READ WRITE", "START TRANSACTION"),
-        ("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "BEGIN ISOLATION LEVEL READ UNCOMMITTED"),
+        ("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "BEGIN ISOLATION LEVEL READ UNCOMMITTED READ WRITE"),
+        ("SET SESSION TRANSACTION READ ONLY", "SET TRANSACTION READ ONLY"),
         ("END TRANSACTION AND NO CHAIN", "COMMIT"),
         ("ABORT WORK", "ROLLBACK"),
         ("ROLLBACK WORK TO a", "ROLLBACK TO SAVEPOINT a"),
@@ -64,10 +64,6 @@ fn one_statement_has_many_spellings() {
         ("SET SESSION AUTHORIZATION DEFAULT", "SET session_authorization TO DEFAULT"),
         ("SET SESSION SESSION AUTHORIZATION 'A'", "SET session_authorization = 'A'"),
         ("SET SESSION ROLE A", "SET ROLE = 'a'"),
-        (
-            "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-            "SET default_transaction_isolation = 'repeatable read'",
-        ),
         ("VACUUM FULL t, public.u", "VACUUM t, \"public\".u"),
         ("EXPLAIN (COSTS OFF) SELECT 1", "EXPLAIN SELECT 1"),
         ("DROP TABLE public.a, b RESTRICT", "DROP TABLE public.a, b"),
@@ -425,6 +421,9 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
             "multiple default values specified for column \"a\" of table \"t\"",
         ),
         ("BEGIN READ WRITE,", 17, "syntax error at end of input"),
+        ("BEGIN READ", 10, "syntax error at end of input"),
+        ("SET TRANSACTION", 15, "syntax error at end of input"),
+        ("SET SESSION CHARACTERISTICS AS READ ONLY", 31, "syntax error at or near \"READ\""),
         ("ABORT TO a", 6, "syntax error at or near \"TO\""),
         ("ROLLBACK TO", 11, "syntax error at end of input"),
         ("RELEASE a b", 10, "syntax error at or near \"b\""),
@@ -505,7 +504,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("EXPLAIN EXECUTE s", 8, "EXPLAIN EXECUTE"),
         ("PREPARE TRANSACTION 's'", 8, "PREPARE TRANSACTION"),
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
-        ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
@@ -1063,7 +1061,9 @@ impl Random {
 
     fn statement(&mut self) -> Statement {
         let levels = [Isolation::ReadUncommitted, Isolation::ReadCommitted, Isolation::RepeatableRead];
-        let isolation = self.one_of(&levels);
+        let level = Mode::Isolation(self.one_of(&levels));
+        let modes = [level, Mode::ReadOnly(self.flag()), Mode::Deferrable(self.flag())];
+        let modes = self.some(1, |random| random.one_of(&modes));
         let (what, names) = (self.one_of(&["table", "index", "sequence", "view"]), self.some(1, Random::table_name));
         let drop = Drop { what, names, if_exists: self.flag(), cascades: self.flag() };
         let name = self.maybe(Random::name);
@@ -1075,7 +1075,10 @@ impl Random {
             columns: self.some(1, Random::name),
         };
         match self.below(32) {
-            0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
+            0 => {
+                let modes = if self.flag() { modes } else { Vec::new() };
+                Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), modes)
+            }
             24 => Statement::Deallocate(self.maybe(Random::name)),
             25 => {
                 let kinds = self.some(0, |random| random.maybe(Random::kind));
@@ -1084,7 +1087,7 @@ impl Random {
             26 => Statement::Execute(self.name(), self.some(0, |random| random.expr(2))),
             27 => Statement::Database(self.name(), self.database_action()),
             28.. => Statement::AlterTable(self.alter()),
-            1 => Statement::SetIsolation(isolation),
+            1 => Statement::SetModes(modes, self.flag()),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::table_name) } else { Vec::new() };
                 let name = self.name();

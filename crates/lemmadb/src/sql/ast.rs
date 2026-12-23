@@ -56,11 +56,11 @@ impl PartialEq for Name {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
-    /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. Without a level
-    /// it takes the session's default.
-    Begin(&'static str, Option<Isolation>),
-    /// `SET TRANSACTION ISOLATION LEVEL`
-    SetIsolation(Isolation),
+    /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. What it doesn't say
+    /// about the transaction is as the session has it by default.
+    Begin(&'static str, Vec<Mode>),
+    /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
+    SetModes(Vec<Mode>, bool),
     Commit,
     Rollback,
     Savepoint(Name),
@@ -116,6 +116,23 @@ impl Statement {
         use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update, With};
         matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | With(..) | Explain(_) | CreateTableAs(_))
     }
+
+    /// The first words of a statement that changes a definition or a whole table
+    pub fn definition(&self) -> Option<String> {
+        let (verb, what) = match self {
+            Statement::CreateTable(_) => ("CREATE", "table"),
+            Statement::CreateIndex(_) => ("CREATE", "index"),
+            Statement::CreateSequence(_) => ("CREATE", "sequence"),
+            Statement::CreateView(_) => ("CREATE", "view"),
+            Statement::CreateSchema(_) => ("CREATE", "schema"),
+            Statement::AlterTable(alter) => ("ALTER", alter.what),
+            Statement::Drop(drop) => ("DROP", drop.what),
+            Statement::Truncate(..) => ("TRUNCATE", "table"),
+            Statement::Database(_, action) => return Some(action.tag().to_string()),
+            _ => return None,
+        };
+        Some(format!("{verb} {}", what.to_uppercase()))
+    }
 }
 
 /// What is done with a whole database
@@ -142,6 +159,15 @@ impl DatabaseAction {
             DatabaseAction::RenameTo(_) | DatabaseAction::SetUtc => "ALTER DATABASE",
         }
     }
+}
+
+/// What a transaction can be
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Isolation(Isolation),
+    ReadOnly(bool),
+    /// Only a SERIALIZABLE transaction would do anything else.
+    Deferrable(bool),
 }
 
 /// SERIALIZABLE is refused, since the engine allows write skew.

@@ -269,6 +269,17 @@ pub struct Change {
 }
 
 impl Ready<'_> {
+    /// What PostgreSQL calls a statement that writes rows. One that only defines something comes to
+    /// [`Statement::definition`] before.
+    fn writes(&self) -> Option<&'static str> {
+        match self {
+            Ready::Insert(_) => Some("INSERT"),
+            Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
+            Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
+            Ready::Query(_) | Ready::Explain(..) | Ready::Other(_) => None,
+        }
+    }
+
     /// The columns of the answer, or `None` if there are no rows in it
     pub fn columns(&self) -> Option<&[Column]> {
         match self {
@@ -732,6 +743,11 @@ impl<'a> Work<'a> {
         if let Supply::Values(sets) = &mut rows {
             sets.iter_mut().try_for_each(|set| self.work_out(set))?;
         }
+        let is_run = self.context.values.is_some();
+        if is_run && conflict.as_ref().is_some_and(|conflict| conflict.is_lost) {
+            let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
+            return Err(Error::new("42P10", message));
+        }
         Ok(Insert { rows, fills, conflict, returning, asks, rules })
     }
 
@@ -882,6 +898,9 @@ impl<'a> Work<'a> {
 
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
         self.check_locks(ready)?;
+        if let Some(what) = ready.writes() {
+            self.context.settings.borrow().check_writes(what)?;
+        }
         if matches!(ready, Ready::CreateTableAs(..) | Ready::Other(_)) {
             self.turn.rest_on_all();
         }
@@ -982,10 +1001,6 @@ impl<'a> Work<'a> {
 
     /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
     fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Box<dyn Iterator<Item = New<'i>> + 'i>, Error> {
-        if insert.conflict.as_ref().is_some_and(|conflict| conflict.is_lost) {
-            let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
-            return Err(Error::new("42P10", message));
-        }
         let rows: Box<dyn Iterator<Item = New>> = match &insert.rows {
             Supply::Values(rows) => Box::new(rows.iter().map(|own| (&own[..], Vec::new(), None))),
             Supply::Query(query) => Box::new(self.query(query)?.into_iter().map(|row| (&[][..], row, None))),
