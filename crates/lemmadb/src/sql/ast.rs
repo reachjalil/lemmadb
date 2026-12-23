@@ -136,6 +136,7 @@ pub struct Drop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Insert {
     pub table: Name,
+    pub alias: Option<Name>,
     /// All of them if none is named
     pub columns: Vec<Name>,
     pub rows: Rows,

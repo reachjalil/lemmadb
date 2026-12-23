@@ -730,9 +730,12 @@ impl<'a, 'w> Binder<'a, 'w> {
         let seen = &self.sources[self.hidden..];
         for source in seen.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
             for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
-                let twice = || Error::new("42702", format!("column reference \"{}\" is ambiguous", name.text)).at(at);
-                if found.replace((source.first + place, column.kind)).is_some() {
-                    return Err(twice());
+                if let Some((before, _)) = found.replace((source.first + place, column.kind)) {
+                    let (code, what, name) = match table {
+                        Some(table) if before < source.first => ("42P09", "table", table),
+                        _ => ("42702", "column", name),
+                    };
+                    return Err(Error::new(code, format!("{what} reference \"{}\" is ambiguous", name.text)).at(at));
                 }
             }
         }

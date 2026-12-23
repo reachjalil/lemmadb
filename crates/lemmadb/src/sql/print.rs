@@ -137,7 +137,7 @@ impl Display for Drop {
 
 impl Display for Insert {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "INSERT INTO {}", self.table)?;
+        write!(out, "INSERT INTO {}{}", self.table, clause("AS", &self.alias))?;
         if !self.columns.is_empty() {
             write!(out, " ({})", list(&self.columns))?;
         }

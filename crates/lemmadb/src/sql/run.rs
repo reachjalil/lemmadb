@@ -432,7 +432,7 @@ impl<'a> Work<'a> {
 
     fn bind_insert<'q>(&mut self, insert: &'q ast::Insert) -> Result<Insert<'q>, Error> {
         let rules = self.target(&insert.table)?;
-        let table = &rules.table;
+        let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
         for name in &insert.columns {
             let column = column_of(table, name)?;
@@ -479,8 +479,9 @@ impl<'a> Work<'a> {
                 Supply::Query(Box::new(query))
             }
         };
-        let conflict = insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, conflict)).transpose()?;
-        let returning = self.bind_returning(table, None, &insert.returning)?;
+        let conflict =
+            insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
+        let returning = self.bind_returning(table, alias, &insert.returning)?;
         Ok(Insert { rows, fills, conflict, returning, rules })
     }
 
@@ -499,7 +500,12 @@ impl<'a> Work<'a> {
         Ok(set)
     }
 
-    fn bind_conflict(&mut self, table: &Table, conflict: &ast::Conflict) -> Result<Conflict, Error> {
+    fn bind_conflict(
+        &mut self,
+        table: &Table,
+        alias: Option<&Name>,
+        conflict: &ast::Conflict,
+    ) -> Result<Conflict, Error> {
         let mut columns = Vec::new();
         for name in &conflict.columns {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
@@ -517,7 +523,7 @@ impl<'a> Work<'a> {
         }
         let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, update: None }) };
         let excluded = Source { name: "excluded".to_string(), ..source(table, None, table.columns.len()) };
-        let sources = [source(table, None, 0), excluded];
+        let sources = [source(table, alias, 0), excluded];
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;

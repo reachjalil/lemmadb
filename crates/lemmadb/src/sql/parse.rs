@@ -1063,9 +1063,7 @@ impl Parser<'_> {
     fn insert(&mut self) -> Parsed<Insert> {
         self.expect("insert into")?;
         let table = self.table()?;
-        if self.is("as") {
-            return self.refuse("an alias in INSERT");
-        }
+        let alias = if self.eat("as") { Some(self.name()?) } else { None };
         let is_list = self.is("(") && !self.opens_query();
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
         let rows = if self.begins("default values")? {
@@ -1076,7 +1074,7 @@ impl Parser<'_> {
             Rows::Select(Box::new(self.select()?))
         };
         let conflict = if self.is("on") { Some(self.conflict()?) } else { None };
-        Ok(Insert { table, columns, rows, conflict, returning: self.returning()? })
+        Ok(Insert { table, alias, columns, rows, conflict, returning: self.returning()? })
     }
 
     fn insert_column(&mut self) -> Parsed<Name> {

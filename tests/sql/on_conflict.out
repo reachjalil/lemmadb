@@ -155,3 +155,48 @@ INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (player, game) DO UPDATE SET poin
 ERROR:  42702: column reference "points" is ambiguous
 LINE 1: ...ON CONFLICT (player, game) DO UPDATE SET points = points + 1...
                                                              ^
+-- With another name for the table, only that name is known.
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game)
+  DO UPDATE SET points = s.points + excluded.points WHERE s.points < 100 RETURNING s.points, player;
+ points | player 
+--------+--------
+     20 |      1
+(1 row)
+
+INSERT INTO score AS s (points, player, game) SELECT 7, 2, 1 RETURNING *;
+ player | game | points 
+--------+------+--------
+      2 |    1 |      7
+(1 row)
+
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET points = score.points;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "score"
+LINE 1: ...ON CONFLICT (player, game) DO UPDATE SET points = score.poin...
+                                                             ^
+HINT:  Perhaps you meant to reference the table alias "s".
+INSERT INTO score AS s VALUES (3, 1, 5) RETURNING score.points;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "score"
+LINE 1: INSERT INTO score AS s VALUES (3, 1, 5) RETURNING score.poin...
+                                                          ^
+HINT:  Perhaps you meant to reference the table alias "s".
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET s.points = 1;
+ERROR:  42703: column "s" of relation "score" does not exist
+LINE 1: ...1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET s.points =...
+                                                             ^
+HINT:  SET target columns cannot be qualified with the relation name.
+INSERT INTO score AS excluded VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET points = excluded.points;
+ERROR:  42P09: table reference "excluded" is ambiguous
+LINE 1: ...ON CONFLICT (player, game) DO UPDATE SET points = excluded.p...
+                                                             ^
+INSERT INTO score s VALUES (3, 2, 5);
+ERROR:  42601: syntax error at or near "s"
+LINE 1: INSERT INTO score s VALUES (3, 2, 5);
+                          ^
+SELECT * FROM score ORDER BY player, game;
+ player | game | points 
+--------+------+--------
+      1 |    1 |     20
+      1 |    2 |      5
+      2 |    1 |      7
+(3 rows)
+

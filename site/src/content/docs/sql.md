@@ -77,7 +77,7 @@ UPDATE city AS c SET people = people + 1, added = DEFAULT
 DELETE FROM city WHERE name LIKE 'Town%';
 ```
 
-`ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too.
+`ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
 ## Queries
 

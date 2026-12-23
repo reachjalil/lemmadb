@@ -53,3 +53,14 @@ INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (player) DO NOTHING;
 INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (nothing) DO NOTHING;
 INSERT INTO score VALUES (1, 1, 1) ON CONFLICT DO UPDATE SET points = 1;
 INSERT INTO score VALUES (1, 1, 1) ON CONFLICT (player, game) DO UPDATE SET points = points + 1;
+
+-- With another name for the table, only that name is known.
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game)
+  DO UPDATE SET points = s.points + excluded.points WHERE s.points < 100 RETURNING s.points, player;
+INSERT INTO score AS s (points, player, game) SELECT 7, 2, 1 RETURNING *;
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET points = score.points;
+INSERT INTO score AS s VALUES (3, 1, 5) RETURNING score.points;
+INSERT INTO score AS s VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET s.points = 1;
+INSERT INTO score AS excluded VALUES (1, 1, 5) ON CONFLICT (player, game) DO UPDATE SET points = excluded.points;
+INSERT INTO score s VALUES (3, 2, 5);
+SELECT * FROM score ORDER BY player, game;

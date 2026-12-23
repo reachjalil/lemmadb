@@ -257,6 +257,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
 CREATE INDEX ON t (a)
 INSERT INTO t DEFAULT VALUES
 INSERT INTO t (a, b) VALUES (1, DEFAULT), (-2, NULL) ON CONFLICT DO NOTHING RETURNING *
+INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETURNING x.a
 INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b = DEFAULT WHERE t.a < 5 RETURNING a AS \"select\", t.*
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
@@ -686,6 +687,7 @@ impl Random {
         });
         Insert {
             table: self.name(),
+            alias: self.maybe(Random::name),
             columns: self.some(0, Random::name),
             rows,
             conflict,
