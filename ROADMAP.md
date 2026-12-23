@@ -7,11 +7,13 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 
 ## Now
 
-- SQL for tables, keys, checks, indexes, joins, grouping and transactions, with PostgreSQL's answers and
-  PostgreSQL's errors. The rest of SQL is refused with an error that names it.
+- SQL for tables, keys, checks, indexes and sequences, joins, `WITH`, grouping, arrays, dates and intervals, and
+  transactions with savepoints, with PostgreSQL's answers and PostgreSQL's errors. The rest of SQL is refused with an
+  error that names it.
 - A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte. Each release
   opens the logs of the ones before it, from 0.1.0 on.
-- PostgreSQL's protocol, so that `psql` can connect, and programs with a driver for PostgreSQL.
+- PostgreSQL's protocol, so that `psql` can connect, and programs with a driver for PostgreSQL. One server keeps several
+  databases, and statements that only read run side by side.
 - Theorems about the engine's design that anyone can check again with one command.
 - The engine's source, accepted by the Rattle compiler against its contracts, and
   [a whole program](engine/DESIGN.md#one-whole-program) that links it and has a verdict of its own.
@@ -21,13 +23,15 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.
-- **`SELECT .. FOR UPDATE` and foreign keys.** The engine has the locks on rows that both need, with theorems about them.
+- **Foreign keys and `SELECT .. FOR UPDATE`.** The engine has the locks on rows that both need, with theorems about them.
   No SELECT asks for one yet.
-- **More of PostgreSQL's SQL,** such as `UPDATE .. FROM`, `interval` and `COPY`.
+- **What frameworks and their tools ask for most**: `json`, views, window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
+- **Less work for each statement.** A prepared statement is bound to its tables anew each time that it runs, which is
+  about half of what it takes to read one row.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
 
-[PROMPTS.md](PROMPTS.md) has several of these as tasks for a coding agent.
+[PROMPTS.md](PROMPTS.md) has tasks of this kind for a coding agent.
 
 ## Later
 
