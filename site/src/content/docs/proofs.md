@@ -23,7 +23,7 @@ You need `git`, Rust from [rustup](https://rustup.rs), a C compiler, and Python 
 $ ./check proofs
 ```
 
-The first time, it fetches Rattle and builds the checker from its source, which {{building the checker}}. Then the checker reads each definition and each theorem from nothing, {{definitions and theorems}} of them. On the laptop where we recorded a run, that part took {{proof seconds}} seconds. Two more steps make a few hundred calls of the code, and compare what it does with what the contracts say. If nothing is wrong, the last line is `Passed: all 3.`
+The first time, it fetches Rattle and builds the checker from its source, which {{building the checker}}. Then the checker reads each definition and each theorem from nothing, {{definitions and theorems}} of them. In [our last record](/proofs#check-theorems), that part took {{proof seconds}} seconds. Two more steps make a few hundred calls of the code, and compare what it does with what the contracts say. If nothing is wrong, the last line is `Passed: all 3.`
 
 To check one part of the engine again while you work on it, name the part:
 
@@ -46,7 +46,7 @@ mod _ (db : Db) (reach : Reach db) where
 From left to right:
 
 - `db : Db` is a database, any one at all.
-- `reach : Reach db` says that it can come up. `Reach` is a list of the ways: start empty, begin, hold one snapshot for several reads, insert, update, delete, commit, roll back, make a table or an index, clean up, and recover from any bytes whatever. A database that came about in these ways, in any order and number, is one that the theorem speaks of.
+- `reach : Reach db` says that it can come up. `Reach` is a list of the ways: start empty, begin, hold one snapshot for several reads, insert, update, delete, set a mark and go back to it, commit, roll back, make a table or an index, clean up, and recover from any bytes whatever. A database that came about in these ways, in any order and number, is one that the theorem speaks of.
 - `recover db.log` reads the log of that database, and nothing else of it. It gives a pair, and `.0` is the first part, the new database.
 - `committed` is what a new transaction would see in each table.
 - `≡` says that both sides are the same.

@@ -5,7 +5,7 @@ part: Use it
 order: 4
 ---
 
-`lemmadb serve` speaks PostgreSQL's protocol, version 3. So `psql` and the usual drivers can connect, and you need nothing new in your program.
+`lemmadb serve` speaks PostgreSQL's protocol, version 3. So you connect with `psql`, or with a PostgreSQL driver in your program. [Four drivers](#with-a-driver) pass our tests.
 
 ## Start the server
 
