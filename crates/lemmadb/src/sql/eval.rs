@@ -13,8 +13,8 @@ use super::sums::{md5, sha};
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
 use super::types::array::Array;
 use super::types::{
-    DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric, part,
-    to_float,
+    DateOrder, Math, NUMERIC, TIMESTAMP, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric,
+    part, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -277,7 +277,7 @@ impl Exp {
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         if let Op::Cast(from, to, _) = op
-            && let (true, Type::Date | Type::Timestamp | Type::Timestamptz) = (from.each().is_text(), to.each())
+            && let (true, Type::Date | Type::Timestamp(_) | Type::Timestamptz(_)) = (from.each().is_text(), to.each())
         {
             return self;
         }
@@ -406,7 +406,7 @@ impl Op {
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, order)?,
             (Op::Moment, [Int(days)]) => Int(moment(*days)),
             (Op::Moment, [days]) => {
-                Array::of(days).map(|day| self.apply(slice::from_ref(day), limits, order))?.keep(Type::Timestamp)
+                Array::of(days).map(|day| self.apply(slice::from_ref(day), limits, order))?.keep(TIMESTAMP)
             }
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Bare(kind), [it]) => kind.bare(it),
@@ -756,7 +756,7 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, order: DateOrder) -> R
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
-        (Value::Int(it), Date, Timestamp | Timestamptz) => Ok(Value::Int(midnight(*it)?)),
+        (Value::Int(it), Date, Timestamp(_) | Timestamptz(_)) => Ok(Value::Int(midnight(*it)?)),
         (Value::Int(it), _, Date) => Ok(Value::Int(day_of(*it))),
         (Value::Int(it), ..) => to.fits(Value::Int(*it)),
         _ => Err(internal("a value can't be cast")),

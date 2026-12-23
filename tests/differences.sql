@@ -21,6 +21,10 @@ ROLLBACK;
 SELECT '2024-13-01'::date;
 SELECT 'someday'::date;
 
+-- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
+SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
+SELECT '294277-01-01 00:00:00'::timestamp;
+
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
 -- sends such a query whenever somebody presses Tab, and shows nothing of it.
 BEGIN;

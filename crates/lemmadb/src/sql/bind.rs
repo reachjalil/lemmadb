@@ -12,7 +12,7 @@ use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
 use super::types::array::{Array, DEEPEST, too_deep};
-use super::types::{DateOrder, Math, NUMERIC, Type, check_text, day_of, from_float};
+use super::types::{DateOrder, Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, check_text, day_of, from_float};
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
 use Type::{
@@ -208,18 +208,18 @@ const FUNCTIONS: &[Function] = &[
     ("current_schema", &[], Type::Name, Op::Schema),
     ("current_setting", &[Text], Text, Op::Setting),
     ("current_setting", &[Text, Bool], Text, Op::Setting),
-    ("current_timestamp", &[], Timestamptz, Op::Known),
+    ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
-    ("date_part", &[Text, Timestamp], Float8, Op::Part),
-    ("date_part", &[Text, Timestamptz], Float8, Op::Part),
-    ("date_trunc", &[Text, Timestamp], Timestamp, Op::Begin(Timestamp)),
-    ("date_trunc", &[Text, Timestamptz], Timestamptz, Op::Begin(Timestamptz)),
-    ("date_trunc", &[Text, Timestamptz, Text], Timestamptz, Op::Missing),
+    ("date_part", &[Text, TIMESTAMP], Float8, Op::Part),
+    ("date_part", &[Text, TIMESTAMPTZ], Float8, Op::Part),
+    ("date_trunc", &[Text, TIMESTAMP], TIMESTAMP, Op::Begin(TIMESTAMP)),
+    ("date_trunc", &[Text, TIMESTAMPTZ], TIMESTAMPTZ, Op::Begin(TIMESTAMPTZ)),
+    ("date_trunc", &[Text, TIMESTAMPTZ, Text], TIMESTAMPTZ, Op::Missing),
     ("decode", &[Text, Text], Bytea, Op::Decode),
     ("encode", &[Bytea, Text], Text, Op::Encode),
     ("extract", &[Text, Date], NUMERIC, Op::Extract(Date)),
-    ("extract", &[Text, Timestamp], NUMERIC, Op::Extract(Timestamp)),
-    ("extract", &[Text, Timestamptz], NUMERIC, Op::Extract(Timestamptz)),
+    ("extract", &[Text, TIMESTAMP], NUMERIC, Op::Extract(TIMESTAMP)),
+    ("extract", &[Text, TIMESTAMPTZ], NUMERIC, Op::Extract(TIMESTAMPTZ)),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
     ("generate_series", &[Int4, Int4], Int4, Op::Series),
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
@@ -228,8 +228,8 @@ const FUNCTIONS: &[Function] = &[
     ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     // The third one is an interval in PostgreSQL.
-    ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
-    ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
+    ("generate_series", &[TIMESTAMP, TIMESTAMP, Unknown], TIMESTAMP, Op::Missing),
+    ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Unknown], TIMESTAMPTZ, Op::Missing),
     // A text without a type is a bit string for PostgreSQL here.
     ("get_bit", &[Unknown, Int4], Int4, Op::Missing),
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
@@ -241,6 +241,7 @@ const FUNCTIONS: &[Function] = &[
     ("length", &[Bytea, Text], Int4, Op::Missing),
     ("like_escape", &[Text, Text], Text, Op::Escape),
     ("like_escape", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Escape)),
+    ("localtimestamp", &[], TIMESTAMP, Op::Known),
     ("lower", &[Text], Text, Op::Lower),
     ("lpad", &[Text, Int4], Text, Op::Pad(true)),
     ("lpad", &[Text, Int4, Text], Text, Op::Pad(true)),
@@ -249,7 +250,7 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(true, false))),
     ("md5", &[Text], Text, Op::Md5),
     ("md5", &[Bytea], Text, Op::Md5),
-    ("now", &[], Timestamptz, Op::Known),
+    ("now", &[], TIMESTAMPTZ, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size(1)),
     ("octet_length", &[Char(None)], Int4, Op::Size(1)),
     ("octet_length", &[Bytea], Int4, Op::Size(1)),
@@ -301,7 +302,7 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("to_hex", &[Int4], Text, Op::Hex(Int4)),
     ("to_hex", &[Int8], Text, Op::Hex(Int8)),
-    ("transaction_timestamp", &[], Timestamptz, Op::Known),
+    ("transaction_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("translate", &[Text, Text, Text], Text, Op::Translate),
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
     ("upper", &[Text], Text, Op::Upper),
@@ -390,7 +391,7 @@ fn is_missing(name: &str) -> bool {
 }
 
 fn is_time(kind: Type) -> bool {
-    matches!(kind, Date | Timestamp | Timestamptz)
+    matches!(kind, Date | Timestamp(_) | Timestamptz(_))
 }
 
 /// Two types, or those of the entries if both are arrays. What becomes of an array becomes of each entry.
@@ -406,7 +407,7 @@ fn widens(from: Type, to: Type) -> bool {
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
     let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float4, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float4, Float8]) || goes(&[Date, TIMESTAMP, TIMESTAMPTZ])
 }
 
 /// The type that an operator takes two types as, if it has one for them. A real beside another number becomes a double
@@ -464,7 +465,7 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        let has_length = matches!(to.each(), Varchar(Some(_)) | Char(Some(_)));
+        let has_length = matches!(to.each(), Varchar(Some(_)) | Char(Some(_))) || to.each().places().is_some();
         let is_same = match self.exp {
             Exp::Column(_) => self.kind == to,
             // A length is always checked, since not every operation sees to it.
@@ -485,7 +486,8 @@ fn keeps(from: Type, to: Type) -> bool {
     let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
     // A bpchar loses its blanks at the end.
     let is_same_text = from.is_text() && from != Char(None) && matches!(to, Text | Varchar(None));
-    from == to || is_wider_integer || is_same_text || from.is_float() && to == Float8
+    let is_same_time = is_time(from) && from.plain() == to;
+    from == to || is_wider_integer || is_same_text || is_same_time || from.is_float() && to == Float8
 }
 
 /// Takes away the casts that change nothing. They only tell expressions from each other, and an index fits without.
@@ -1029,7 +1031,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(it.exp),
             _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
-            (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![it.exp]).known()),
+            (Date, TIMESTAMP | TIMESTAMPTZ) => Ok(Exp::Call(Op::Moment, vec![it.exp]).known()),
             _ => Ok(self.convert(it, kind)?.exp),
         }
     }
@@ -1434,7 +1436,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn known(&self, name: &str) -> Value {
         let login = &self.work.context.login;
         match name {
-            "now" | "transaction_timestamp" | "current_timestamp" => Value::Int(self.work.context.now),
+            "now" | "transaction_timestamp" | "current_timestamp" | "localtimestamp" => {
+                Value::Int(self.work.context.now)
+            }
             "current_date" => Value::Int(day_of(self.work.context.now)),
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
@@ -1456,7 +1460,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     ) -> Result<(Vec<Exp>, Way), Error> {
         let score = |wanted: &[Type]| {
             let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind.plain() == **kind).count();
-            (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8 | Timestamptz)).count())
+            (exact, wanted.iter().filter(|kind| matches!(**kind, Text | Float8 | TIMESTAMPTZ)).count())
         };
         let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
         ways.retain(|(wanted, ..)| wanted.len() == args.len() && args.iter().zip(wanted).all(fits));
@@ -1655,8 +1659,8 @@ pub fn short_name(kind: Type) -> &'static str {
         Float8 => "float8",
         Varchar(_) => "varchar",
         Char(_) => "bpchar",
-        Timestamp => "timestamp",
-        Timestamptz => "timestamptz",
+        Timestamp(_) => "timestamp",
+        Timestamptz(_) => "timestamptz",
         Type::Array(_) => short_name(kind.each()),
         _ => kind.name(),
     }

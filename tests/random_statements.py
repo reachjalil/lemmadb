@@ -35,7 +35,9 @@ VALUES = {
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
     "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
     "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999"],
+    "timestamp(3)": ["2024-02-29 12:34:56.789500", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999500"],
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
+    "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -46,6 +48,7 @@ FLOATS = ["real", "double precision"]
 NUMBERS = WHOLE + EXACT + FLOATS
 PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
+TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
 # Their equal values can differ in what is shown, and so no index holds them.
 LOOSE = ["numeric", "bpchar", "numeric[]"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
@@ -307,6 +310,8 @@ class Writer:
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
             "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
+            "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
+            "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }
         if kind in ARRAYS:
             more[kind] = self.array_ways(kind, depth - 1)
@@ -336,7 +341,7 @@ class Writer:
         return ways
 
     def time(self, depth):
-        return self.safe(self.rng.choice(["date", "timestamp", "timestamptz"]), depth)
+        return self.safe(self.rng.choice(TIMES), depth)
 
     def comparison(self, depth):
         rng = self.rng
@@ -345,7 +350,7 @@ class Writer:
         left = name if name and self.some(0.7) else self.safe(kind, depth)
         # A bare literal takes its type from a column beside it.
         right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
-        family = next((kinds for kinds in (NUMBERS, TEXTS) if kind in kinds), [kind])
+        family = next((kinds for kinds in (NUMBERS, TEXTS, TIMES) if kind in kinds), [kind])
         if self.some(0.2):
             right = self.safe(rng.choice(family), depth)
         ways = [
@@ -954,7 +959,7 @@ class Writer:
     def beside(self, kind):
         """An expression that can stand in the same column as one of this type."""
         kind = "character(4)" if kind == "bpchar" else kind  # So that equal values have the same width
-        for alike in (WHOLE + FLOATS, ["date", "timestamp", "timestamptz"], ["text", "varchar(4)"]):
+        for alike in (WHOLE + FLOATS, TIMES, ["text", "varchar(4)"]):
             if kind in alike and self.some(0.3):
                 kind = self.rng.choice(alike)
         name = self.column([kind])
@@ -962,7 +967,7 @@ class Writer:
 
     def pair(self, before, here):
         """A condition between two sides of a join, most often that two columns are equal."""
-        alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in (NUMBERS, TEXTS))
+        alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in (NUMBERS, TEXTS, TIMES))
         pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
         if not pairs or self.some(0.1):
             return self.condition(1)
@@ -1123,7 +1128,7 @@ def binary(kind, value):
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
     if kind.endswith("[]"):
         return value  # As a text. The tests of the types send arrays in binary.
-    if kind in ("timestamp", "timestamptz"):
+    if kind in TIMES:
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))
     return value.encode()

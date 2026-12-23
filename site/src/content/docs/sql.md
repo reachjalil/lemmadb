@@ -255,8 +255,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
-| `timestamp` | `timestamp without time zone` | A day and a time, to the microsecond, up to the end of the year 294276 |
-| `timestamptz` | `timestamp with time zone` | The same, as a moment. It is always shown in UTC |
+| `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
+| `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is always shown in UTC |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -278,6 +278,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `date '2026-12-22' - date '2026-01-01'` | `355` |
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
+| `'2026-12-22 10:00:00.25'::timestamp(1)` | `2026-12-22 10:00:00.3` |
 | `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
 | `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
@@ -392,6 +393,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
+| `localtimestamp` | `localtimestamp = now()::timestamp` | `t` |
+| Either of the two with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
 | `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
 | `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |

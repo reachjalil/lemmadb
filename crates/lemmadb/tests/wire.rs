@@ -142,6 +142,8 @@ impl Reader<'_> {
             (_, -5) => String::new(),
             // How many digits, and how many of them are behind the point
             (1231 | 1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
+            // How many digits of a second there are is the only number without 4 in it.
+            (1114 | 1115 | 1184 | 1185, most) => format!("({})", most + 4),
             (_, most) => format!("({most})"),
         };
         format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
@@ -1027,6 +1029,33 @@ fn an_array_goes_both_ways() {
     );
     assert_eq!(wrong(&few[..few.len() - 2]), "E ERROR 08P01 insufficient data left in message");
     assert_eq!(wrong(&[&few[..], &[0]].concat()), "E ERROR 22P03 incorrect binary data format in bind parameter 1");
+}
+
+/// A driver compares this with what it knows about the column.
+#[test]
+fn a_timestamp_says_how_many_digits_of_a_second_it_has() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE visit (a timestamp(3), b timestamptz(0), c timestamp, d timestamp(1)[])");
+    client.query("INSERT INTO visit VALUES ('2000-01-01 00:00:00.0005', '2000-01-01 00:00:01.5+00', '2000-01-01')");
+    let columns = "SELECT a, b, c, d, d[1], a::timestamp(1), coalesce(a, c), coalesce(a, a), max(a), current_timestamp(2) IS NULL \
+                   FROM visit GROUP BY a, b, c, d";
+    let types = "T a:1114(3) b:1184(0) c:1114 d:1115(1) d:1114(1) a:1114(1) coalesce:1114 coalesce:1114(3) max:1114 ?column?:16";
+    assert_eq!(client.query(columns)[0], types);
+    assert_eq!(
+        client.query("SELECT current_timestamp(2), localtimestamp(0), now()")[0],
+        "T current_timestamp:1184(2) localtimestamp:1114(0) now:1184"
+    );
+    // A value that comes in binary is rounded too.
+    let ask = [
+        parse("", "INSERT INTO visit (a, b) VALUES ($1, $2) RETURNING a, b", &[]),
+        describe(b'S', ""),
+        bind("", "", &[1], &[Some(&1500i64.to_be_bytes()), Some(&1_499_999i64.to_be_bytes())], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D [0, 0, 0, 0, 0, 0, 7, 208]|[0, 0, 0, 0, 0, 15, 66, 64]";
+    let types = ["1", "t 1114 1184", "T a:1114(3) b:1184(0)", "2"];
+    assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", "Z I"]].concat());
 }
 
 /// psycopg sends such a type for a time of day.

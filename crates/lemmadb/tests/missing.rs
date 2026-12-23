@@ -17,8 +17,8 @@ CREATE TABLE n (a bit(3))
 CREATE TABLE n (a \"char\")
 CREATE TABLE n (a interval)
 CREATE TABLE n (a time)
-SELECT timestamp(3) '2026-12-22 10:00:00.123456'
-SELECT timestamp(3) with time zone '2026-12-22 10:00:00+00'
+CREATE TABLE n (a timestamp(7))
+SELECT * FROM current_timestamp(3)
 SELECT * FROM generate_series(date '2026-01-01', date '2026-01-31', '1 day')
 CREATE TABLE n (a json)
 CREATE TABLE n (a jsonb)

@@ -1,0 +1,265 @@
+-- How many digits of a second a column keeps.
+CREATE TABLE visit (id int PRIMARY KEY, s timestamp(0), m timestamp(3) without time zone, u timestamptz(6),
+  z timestamp(3) with time zone DEFAULT '2024-01-01 00:00:00.0005+00', t timestamptz(1), any_ timestamp);
+INSERT INTO visit (id, s, m, u, t, any_) VALUES
+  (1, '2024-02-29 12:00:00.5', '2024-02-29 12:00:00.1235', '2024-02-29 12:00:00.123456+01', '2024-02-29 23:59:59.95+00', '2024-02-29 12:00:00.123456'),
+  (2, '2024-02-29 12:00:00.499999', '2024-02-29 12:00:00.123499', '2024-02-29 12:00:00Z', '2024-02-29 23:59:59.949999+00', NULL),
+  (3, 'infinity', '-infinity', 'infinity', '-infinity', 'infinity'),
+  (4, NULL, NULL, NULL, NULL, NULL);
+SELECT * FROM visit ORDER BY id;
+ id |          s          |            m            |               u               |             z              |            t             |            any_            
+----+---------------------+-------------------------+-------------------------------+----------------------------+--------------------------+----------------------------
+  1 | 2024-02-29 12:00:01 | 2024-02-29 12:00:00.124 | 2024-02-29 11:00:00.123456+00 | 2024-01-01 00:00:00.001+00 | 2024-03-01 00:00:00+00   | 2024-02-29 12:00:00.123456
+  2 | 2024-02-29 12:00:00 | 2024-02-29 12:00:00.123 | 2024-02-29 12:00:00+00        | 2024-01-01 00:00:00.001+00 | 2024-02-29 23:59:59.9+00 | 
+  3 | infinity            | -infinity               | infinity                      | 2024-01-01 00:00:00.001+00 | -infinity                | infinity
+  4 |                     |                         |                               | 2024-01-01 00:00:00.001+00 |                          | 
+(4 rows)
+
+-- A half goes away from the beginning of 2000, on both sides of it.
+SELECT '2000-01-01 00:00:00.5'::timestamp(0), '1999-12-31 23:59:59.5'::timestamp(0), '1999-12-31 23:59:59.500001'::timestamp(0);
+      timestamp      |      timestamp      |      timestamp      
+---------------------+---------------------+---------------------
+ 2000-01-01 00:00:01 | 1999-12-31 23:59:59 | 2000-01-01 00:00:00
+(1 row)
+
+SELECT '1999-12-31 23:59:59.9995'::timestamp(3), '1999-12-31 23:59:59.999500+00'::timestamptz(3), '1999-12-31 23:59:59.999501+00'::timestamptz(3);
+        timestamp        |        timestamptz         |      timestamptz       
+-------------------------+----------------------------+------------------------
+ 1999-12-31 23:59:59.999 | 1999-12-31 23:59:59.999+00 | 2000-01-01 00:00:00+00
+(1 row)
+
+SELECT '0044-03-15 10:20:30.45 BC'::timestamp(1), '0044-03-15 10:20:30.450001 BC'::timestamp(1), '2023-12-31 23:59:59.95'::timestamp(1);
+        timestamp         |        timestamp         |      timestamp      
+--------------------------+--------------------------+---------------------
+ 0044-03-15 10:20:30.4 BC | 0044-03-15 10:20:30.5 BC | 2024-01-01 00:00:00
+(1 row)
+
+SELECT timestamp(2) '2024-01-01 10:00:00.125', timestamp(2) with time zone '2024-01-01 10:00:00.125Z',
+  timestamptz(2) '2024-01-01 10:00:00.115+00', timestamp(6) without time zone '2024-01-01 10:00:00.1234565';
+       timestamp        |        timestamptz        |        timestamptz        |         timestamp          
+------------------------+---------------------------+---------------------------+----------------------------
+ 2024-01-01 10:00:00.13 | 2024-01-01 10:00:00.13+00 | 2024-01-01 10:00:00.12+00 | 2024-01-01 10:00:00.123456
+(1 row)
+
+-- From one type to another, and from a column of one to a column of another.
+SELECT any_::timestamp(3), any_::timestamp(3)::timestamp(6), m::timestamp(1), s::timestamp, u::timestamp(4), m::date FROM visit WHERE id = 1;
+          any_           |          any_           |           m           |          s          |            u             |     m      
+-------------------------+-------------------------+-----------------------+---------------------+--------------------------+------------
+ 2024-02-29 12:00:00.123 | 2024-02-29 12:00:00.123 | 2024-02-29 12:00:00.1 | 2024-02-29 12:00:01 | 2024-02-29 11:00:00.1235 | 2024-02-29
+(1 row)
+
+SELECT '2024-02-29'::date::timestamp(0), any_::timestamptz(2), u::timestamptz(0)::text FROM visit WHERE id = 1;
+      timestamp      |           any_            |           u            
+---------------------+---------------------------+------------------------
+ 2024-02-29 00:00:00 | 2024-02-29 12:00:00.12+00 | 2024-02-29 11:00:00+00
+(1 row)
+
+INSERT INTO visit (id, s, m, u) SELECT id + 10, any_, u, any_ FROM visit WHERE id = 1 RETURNING s, m, u;
+          s          |            m            |               u               
+---------------------+-------------------------+-------------------------------
+ 2024-02-29 12:00:00 | 2024-02-29 11:00:00.123 | 2024-02-29 12:00:00.123456+00
+(1 row)
+
+UPDATE visit SET s = any_ WHERE id IN (1, 2) RETURNING id, s;
+ id |          s          
+----+---------------------
+  1 | 2024-02-29 12:00:00
+  2 | 
+(2 rows)
+
+SELECT count(*) FROM visit WHERE m = '2024-02-29 12:00:00.1235';
+ count 
+-------
+     0
+(1 row)
+
+SELECT id FROM visit WHERE m = '2024-02-29 12:00:00.124' ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM visit WHERE m = any_::timestamp(3) ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT pg_typeof(m), pg_typeof(z), pg_typeof(m::timestamp(1)) FROM visit WHERE id = 1;
+          pg_typeof          |        pg_typeof         |          pg_typeof          
+-----------------------------+--------------------------+-----------------------------
+ timestamp without time zone | timestamp with time zone | timestamp without time zone
+(1 row)
+
+SELECT max(m), min(z), count(DISTINCT t) FROM visit WHERE id < 3;
+           max           |            min             | count 
+-------------------------+----------------------------+-------
+ 2024-02-29 12:00:00.124 | 2024-01-01 00:00:00.001+00 |     2
+(1 row)
+
+SELECT coalesce(m, any_), CASE WHEN id = 1 THEN m ELSE any_ END, greatest(m, any_) FROM visit WHERE id = 1;
+        coalesce         |          any_           |        greatest         
+-------------------------+-------------------------+-------------------------
+ 2024-02-29 12:00:00.124 | 2024-02-29 12:00:00.124 | 2024-02-29 12:00:00.124
+(1 row)
+
+SELECT m FROM visit WHERE id = 1 UNION SELECT any_ FROM visit WHERE id = 1 ORDER BY 1;
+             m              
+----------------------------
+ 2024-02-29 12:00:00.123456
+ 2024-02-29 12:00:00.124
+(2 rows)
+
+-- Two times that are the same with fewer digits are the same for a key.
+CREATE TABLE once (at timestamp(0) UNIQUE, z timestamptz(3) PRIMARY KEY);
+INSERT INTO once VALUES ('2024-01-01 10:00:00.4', '2024-01-01 10:00:00.0004Z');
+INSERT INTO once VALUES ('2024-01-01 10:00:00.1', '2024-01-01 11:00:00Z');
+ERROR:  23505: duplicate key value violates unique constraint "once_at_key"
+DETAIL:  Key (at)=(2024-01-01 10:00:00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  once
+CONSTRAINT NAME:  once_at_key
+INSERT INTO once VALUES ('2024-01-01 10:00:00.6', '2024-01-01 10:00:00.0001Z');
+ERROR:  23505: duplicate key value violates unique constraint "once_pkey"
+DETAIL:  Key (z)=(2024-01-01 10:00:00+00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  once
+CONSTRAINT NAME:  once_pkey
+INSERT INTO once VALUES ('2024-01-01 10:00:00.2', '2024-01-01 12:00:00Z') ON CONFLICT (at) DO UPDATE SET z = excluded.z RETURNING *;
+         at          |           z            
+---------------------+------------------------
+ 2024-01-01 10:00:00 | 2024-01-01 12:00:00+00
+(1 row)
+
+SELECT * FROM once WHERE at = '2024-01-01 10:00:00.2';
+ at | z 
+----+---
+(0 rows)
+
+SELECT * FROM once WHERE at = '2024-01-01 10:00:00.2'::timestamp(0);
+         at          |           z            
+---------------------+------------------------
+ 2024-01-01 10:00:00 | 2024-01-01 12:00:00+00
+(1 row)
+
+-- An array keeps the digits of its entries.
+CREATE TABLE visits (at timestamp(1)[], z timestamptz(0) ARRAY);
+INSERT INTO visits VALUES ('{2024-01-01 10:00:00.25,NULL}', ARRAY['2024-01-01 10:00:00.5Z'::timestamptz]) RETURNING *;
+               at               |             z              
+--------------------------------+----------------------------
+ {"2024-01-01 10:00:00.3",NULL} | {"2024-01-01 10:00:01+00"}
+(1 row)
+
+SELECT '{2024-01-01 10:00:00.25}'::timestamp[]::timestamp(1)[], ARRAY['2024-01-01'::date]::timestamp(0)[], at[1]::timestamp(0), z || now()::timestamptz(0) IS NULL FROM visits;
+         timestamp         |          array          |         at          | ?column? 
+---------------------------+-------------------------+---------------------+----------
+ {"2024-01-01 10:00:00.3"} | {"2024-01-01 00:00:00"} | 2024-01-01 10:00:00 | f
+(1 row)
+
+-- The digits of a column that is there. Its rows are rounded, or stay as they are.
+CREATE TABLE log (id int, at timestamp DEFAULT '2024-01-01 00:00:00.123456', until timestamptz(1));
+INSERT INTO log (id, until) VALUES (1, '2024-01-01 00:00:00.25Z');
+INSERT INTO log VALUES (2, '2024-01-01 00:00:00.9999', '2024-01-01 00:00:00.35Z');
+ALTER TABLE log ALTER at TYPE timestamp(3), ALTER until TYPE timestamptz;
+INSERT INTO log (id, until) VALUES (3, '2024-01-01 00:00:00.25Z');
+SELECT * FROM log ORDER BY id;
+ id |           at            |           until           
+----+-------------------------+---------------------------
+  1 | 2024-01-01 00:00:00.123 | 2024-01-01 00:00:00.3+00
+  2 | 2024-01-01 00:00:01     | 2024-01-01 00:00:00.4+00
+  3 | 2024-01-01 00:00:00.123 | 2024-01-01 00:00:00.25+00
+(3 rows)
+
+ALTER TABLE log ALTER COLUMN at SET DATA TYPE timestamptz(0), ADD more timestamp(2) DEFAULT '2024-01-01 00:00:00.555', ALTER until TYPE date;
+SELECT * FROM log ORDER BY id;
+ id |           at           |   until    |          more          
+----+------------------------+------------+------------------------
+  1 | 2024-01-01 00:00:00+00 | 2024-01-01 | 2024-01-01 00:00:00.56
+  2 | 2024-01-01 00:00:01+00 | 2024-01-01 | 2024-01-01 00:00:00.56
+  3 | 2024-01-01 00:00:00+00 | 2024-01-01 | 2024-01-01 00:00:00.56
+(3 rows)
+
+ALTER TABLE log ADD CONSTRAINT late CHECK (at >= '2024-01-01 00:00:00.4Z');
+ERROR:  23514: check constraint "late" of relation "log" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  log
+CONSTRAINT NAME:  late
+INSERT INTO log VALUES (4, '2024-01-01 00:00:00.45Z');
+INSERT INTO log VALUES (4, '2024-01-01 00:00:00.55Z') RETURNING at;
+           at           
+------------------------
+ 2024-01-01 00:00:01+00
+(1 row)
+
+-- The time at which the transaction began.
+CREATE TABLE stamp (a timestamptz(3) DEFAULT current_timestamp(3), b timestamp(0) DEFAULT localtimestamp(0),
+  c timestamptz DEFAULT current_timestamp(0), d timestamp DEFAULT localtimestamp, e timestamptz DEFAULT now());
+BEGIN;
+INSERT INTO stamp DEFAULT VALUES;
+SELECT a = now()::timestamptz(3), b = now()::timestamp(0), c = e::timestamptz(0), d = e::timestamp, e = current_timestamp FROM stamp;
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | t        | t        | t        | t
+(1 row)
+
+COMMIT;
+SELECT current_timestamp(6) = now(), localtimestamp(6) = now()::timestamp, current_timestamp(2) = now()::timestamptz(2),
+  pg_typeof(current_timestamp(2)), pg_typeof(localtimestamp), pg_typeof(localtimestamp(2));
+ ?column? | ?column? | ?column? |        pg_typeof         |          pg_typeof          |          pg_typeof          
+----------+----------+----------+--------------------------+-----------------------------+-----------------------------
+ t        | t        | t        | timestamp with time zone | timestamp without time zone | timestamp without time zone
+(1 row)
+
+SELECT current_timestamp(0) IS NULL AS a, localtimestamp(1) IS NULL AS b, length(current_timestamp(0)::text);
+ a | b | length 
+---+---+--------
+ f | f |     22
+(1 row)
+
+SELECT '2024-01-01'::timestamp(-1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: SELECT '2024-01-01'::timestamp(-1);
+                                       ^
+SELECT '2024-01-01'::timestamp();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT '2024-01-01'::timestamp();
+                                       ^
+SELECT '2024-01-01'::timestamp(3, 2);
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT '2024-01-01'::timestamp(3, 2);
+                                        ^
+SELECT '2024-01-01'::timestamp('3');
+ERROR:  42601: syntax error at or near "'3'"
+LINE 1: SELECT '2024-01-01'::timestamp('3');
+                                       ^
+SELECT '2024-01-01'::timestamptz(3) without time zone;
+ERROR:  42601: syntax error at or near "without"
+LINE 1: SELECT '2024-01-01'::timestamptz(3) without time zone;
+                                            ^
+SELECT '2024-01-01'::timestamp(3) with zone;
+ERROR:  42601: syntax error at or near "with"
+LINE 1: SELECT '2024-01-01'::timestamp(3) with zone;
+                                          ^
+SELECT '2024-01-01'::date(3);
+ERROR:  42601: type modifier is not allowed for type "date"
+LINE 1: SELECT '2024-01-01'::date(3);
+                             ^
+SELECT current_timestamp();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT current_timestamp();
+                                 ^
+SELECT current_timestamp(-1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: SELECT current_timestamp(-1);
+                                 ^
+SELECT current_timestamp(NULL);
+ERROR:  42601: syntax error at or near "NULL"
+LINE 1: SELECT current_timestamp(NULL);
+                                 ^
+SELECT current_timestamp(1 + 1);
+ERROR:  42601: syntax error at or near "+"
+LINE 1: SELECT current_timestamp(1 + 1);
+                                   ^
+SELECT localtimestamp();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT localtimestamp();
+                              ^

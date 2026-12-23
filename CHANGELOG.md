@@ -23,6 +23,10 @@ of those before it, from 0.1.0 on.
   `reverse`, `trim`, `string_agg` and `LIKE` take a `bytea` too.
 - **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
   written as `~~` and `~~*`, which is what `pg_dump` does.
+- **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
+  column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
+- **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
+  A program that names them has to be changed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. A time zone can be no
   distance from UTC, as in `SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE`.

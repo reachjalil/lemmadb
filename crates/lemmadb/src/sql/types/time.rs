@@ -3,7 +3,7 @@
 //! ISO dates and dates with a month name are unambiguous.
 
 use super::numeric::{self, Numeric};
-use super::{Type, trim};
+use super::{TIMESTAMP, Type, trim};
 use crate::Error;
 use std::ops::RangeInclusive;
 
@@ -45,7 +45,7 @@ impl Type {
         let moment = days as i128 * DAY as i128 + micros as i128;
         let number = match self {
             Type::Date => days as i128,
-            Type::Timestamp => moment,
+            Type::Timestamp(_) => moment,
             _ => moment - ahead as i128,
         };
         let number = i64::try_from(number).ok().filter(|number| self.range().contains(number));
@@ -53,7 +53,7 @@ impl Type {
     }
 
     fn wrong_time(self, code: &'static str, text: &str) -> Error {
-        let name = if self == Type::Timestamp { "timestamp" } else { self.name() };
+        let name = if let Type::Timestamp(_) = self { "timestamp" } else { self.name() };
         match code {
             SYNTAX => Error::new(code, format!("invalid input syntax for type {name}: \"{text}\""))
                 .hint("LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01."),
@@ -70,7 +70,7 @@ impl Type {
 
     /// Whether a date or a timestamp is `infinity` or `-infinity`. Neither is a day of the calendar.
     pub fn is_infinite(self, number: i64) -> bool {
-        let has_days = matches!(self, Type::Date | Type::Timestamp | Type::Timestamptz);
+        let has_days = matches!(self, Type::Date | Type::Timestamp(_) | Type::Timestamptz(_));
         has_days && (number == self.infinity() || number == !self.infinity())
     }
 
@@ -82,11 +82,17 @@ impl Type {
             Type::Date => (number, String::new()),
             _ => (number.div_euclid(DAY), print_clock(number.rem_euclid(DAY))),
         };
-        let zone = if self == Type::Timestamptz { "+00" } else { "" };
+        let zone = if let Type::Timestamptz(_) = self { "+00" } else { "" };
         let (year, month, day) = date_of(days);
         let (year, era) = if year > 0 { (year, "") } else { (1 - year, " BC") };
         format!("{year:04}-{month:02}-{day:02}{clock}{zone}{era}")
     }
+}
+
+/// Rounds microseconds to so many digits of a second. A half goes away from the beginning of 2000, on both sides of it.
+pub(super) fn round(micros: i64, places: u8) -> i64 {
+    let unit = 10_i64.pow(6 - u32::from(places));
+    micros.saturating_add(micros.signum() * (unit / 2)) / unit * unit
 }
 
 /// How many days a date is after 2000-01-01. The year before 1, which is 1 BC, is 0 here.
@@ -135,7 +141,7 @@ pub fn moment(days: i64) -> i64 {
 
 /// `date_part(name, moment)`, or `None` for NULL. Of `infinity`, only the parts that grow with the time are known.
 pub fn part(name: &str, moment: i64) -> Result<Option<f64>, Error> {
-    let is_infinite = Type::Timestamp.is_infinite(moment);
+    let is_infinite = TIMESTAMP.is_infinite(moment);
     let clock = moment.rem_euclid(DAY);
     let (second, fraction) = ((clock / 1_000_000 % 60) as f64, (clock % 1_000_000) as f64);
     let since = |epoch: i64| moment.checked_sub(epoch).map_or(moment as f64 - epoch as f64, |since| since as f64);

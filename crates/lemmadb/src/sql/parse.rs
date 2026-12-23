@@ -7,7 +7,7 @@ use super::bind::short_name;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::{Math, NUMERIC, Type};
+use super::types::{Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type};
 use crate::Error;
 use std::mem;
 
@@ -112,12 +112,13 @@ const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
 /// Where a value could stand
 const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
-    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|row (|some (|\
+    json_value (|localtime|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
 /// Functions without brackets. `current_schema` takes both.
-pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
+pub(super) const BARE: &str =
+    "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "\"char\"|aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
     inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
@@ -140,13 +141,7 @@ const OWN: &str = "pg_catalog|public";
 /// The schemas with PostgreSQL's catalog
 pub(super) const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
 
-const LONG_TYPES: [&str; 5] = [
-    "character varying",
-    "char varying",
-    "double precision",
-    "timestamp with time zone",
-    "timestamp without time zone",
-];
+const LONG_TYPES: [&str; 3] = ["character varying", "char varying", "double precision"];
 
 const SERIALS: [(&str, Type); 3] =
     [("serial|serial4", Type::Int4), ("bigserial|serial8", Type::Int8), ("smallserial|serial2", Type::Int2)];
@@ -1083,8 +1078,14 @@ impl Parser<'_> {
             }
             return stop(Error::new("42704", format!("type \"{shown}\" does not exist")).at(at));
         };
+        if is_word && name == "timestamp" {
+            return self.timestamp();
+        }
         if !self.is("(") {
             return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
+        }
+        if kind == TIMESTAMP || kind == TIMESTAMPTZ {
+            return Ok(kind.keeping(self.places()?));
         }
         if kind == NUMERIC {
             return self.digits(at);
@@ -1095,9 +1096,6 @@ impl Parser<'_> {
         let of: fn(Option<u32>) -> Type = if kind == Type::Char(None) { Type::Char } else { Type::Varchar };
         if kind != of(None) {
             return match name {
-                "timestamp" | "timestamptz" => {
-                    stop(Error::unsupported(format!("an argument of the type {name}")).at(at))
-                }
                 // These are words of PostgreSQL's grammar, which has no place for one behind them.
                 "bigint" | "boolean" | "int" | "integer" | "real" | "smallint" => Err(self.unexpected()),
                 long if long.contains(' ') => Err(self.unexpected()),
@@ -1117,6 +1115,26 @@ impl Parser<'_> {
         };
         let what = if kind == Type::Char(None) { "char" } else { "varchar" };
         stop(Error::new("22023", format!("length for type {what} {wrong}")).at(at))
+    }
+
+    /// What can stand behind the word `timestamp`
+    fn timestamp(&mut self) -> Parsed<Type> {
+        let places = if self.is("(") { Some(self.places()?) } else { None };
+        if self.eat("with time zone") {
+            return Ok(Type::Timestamptz(places));
+        }
+        self.eat("without time zone");
+        Ok(Type::Timestamp(places))
+    }
+
+    /// `(3)`, for a time that keeps so many digits of a second
+    fn places(&mut self) -> Parsed<u8> {
+        self.expect("(")?;
+        let at = self.at();
+        let places = if self.is("-") { return Err(self.unexpected()) } else { self.size()? };
+        self.expect(")")?;
+        let places = u8::try_from(places).ok().filter(|places| *places <= 6);
+        places.map_or_else(|| stop(Error::unsupported("a time with more than six digits of a second").at(at)), Ok)
     }
 
     /// How many bits a `float` has at least
@@ -1335,7 +1353,7 @@ impl Parser<'_> {
 
     /// A call in FROM. An expression that only begins like one can't stand there.
     fn called(&mut self) -> Parsed<Box<Call>> {
-        if self.is("cast (") {
+        if self.is("cast (|current_timestamp (|localtimestamp (") {
             return self.refuse("CAST in FROM");
         }
         let start = self.next;
@@ -1963,10 +1981,15 @@ impl Parser<'_> {
         }
         if self.is(BARE) && !self.is("current_schema (") {
             let name = self.take_name(Class::Reserved)?;
-            if self.is("(") && name.text == "current_timestamp" {
-                return self.refuse("a precision of current_timestamp");
-            }
-            return self.function(name, Vec::new());
+            let kind = match &name.text[..] {
+                "current_timestamp" if self.is("(") => TIMESTAMPTZ,
+                "localtimestamp" if self.is("(") => TIMESTAMP,
+                _ => return self.function(name, Vec::new()),
+            };
+            // A time with fewer digits is the same as a cast to a type that keeps so many.
+            let time = self.function(name, Vec::new())?;
+            let kind = kind.keeping(self.places()?);
+            return self.node(at, Node::Cast(Box::new(time), kind));
         }
         if !self.opens_call() {
             return self.column_of_table();

@@ -614,7 +614,8 @@ impl Random {
             long,
             one,
             any,
-            Type::Timestamptz,
+            Type::Timestamptz(None),
+            Type::Timestamptz(Some(3)),
         ]);
         if self.flag() { kind } else { kind.array() }
     }

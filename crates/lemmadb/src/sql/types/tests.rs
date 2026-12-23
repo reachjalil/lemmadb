@@ -316,8 +316,8 @@ fn dates_and_timestamps() {
     let shown = |year: i64| if year > 0 { (year, "") } else { (1 - year, " BC") };
     let mut dates = vec![((i64::MIN, 0, 0), exact(Type::Date, "-infinity"))];
     dates.push(((i64::MAX, 0, 0), exact(Type::Date, "infinity")));
-    let mut times = vec![(((i64::MIN, 0, 0), String::new()), exact(Type::Timestamp, "-infinity"))];
-    times.push((((i64::MAX, 0, 0), String::new()), exact(Type::Timestamp, "infinity")));
+    let mut times = vec![(((i64::MIN, 0, 0), String::new()), exact(TIMESTAMP, "-infinity"))];
+    times.push((((i64::MAX, 0, 0), String::new()), exact(TIMESTAMP, "infinity")));
     for turn in 0..6000 {
         let most = [2100, 294_276, 5_874_897][turn % 3];
         let date = (dice.between(-4712, most), dice.between(1, 12), dice.between(1, 28));
@@ -329,12 +329,12 @@ fn dates_and_timestamps() {
         }
         let clock = format!("{:02}:{:02}:{:02}", dice.between(0, 23), dice.between(0, 59), dice.between(0, 59));
         let clock = [clock.clone(), format!("{clock}.{:06}", dice.between(0, 99_999) * 10 + 1)][turn / 3 % 2].clone();
-        times.push(((date, clock.clone()), exact(Type::Timestamp, &format!("{day} {clock}{era}"))));
-        assert!(same(&exact(Type::Timestamptz, &format!("{day} {clock}+00{era}")), &times.last().unwrap().1));
+        times.push(((date, clock.clone()), exact(TIMESTAMP, &format!("{day} {clock}{era}"))));
+        assert!(same(&exact(TIMESTAMPTZ, &format!("{day} {clock}+00{era}")), &times.last().unwrap().1));
     }
     check(Type::Date, &dates);
-    check(Type::Timestamp, &times);
-    check(Type::Timestamptz, &times);
+    check(TIMESTAMP, &times);
+    check(TIMESTAMPTZ, &times);
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn days_and_microseconds() {
         ("infinity", "infinity"),
         ("-infinity", "-infinity"),
     ] {
-        let (days, micros) = (number(Type::Date, day), number(Type::Timestamp, moment));
+        let (days, micros) = (number(Type::Date, day), number(TIMESTAMP, moment));
         assert_eq!((midnight(days), day_of(micros)), (Ok(micros), days), "{day}");
     }
     assert_eq!(day_of(-1), -1);
@@ -366,8 +366,8 @@ fn ranges() {
         (Type::Int4, 2147483647, -2147483649, Error::new("22003", "integer out of range")),
         (Type::Date, i32::MAX.into(), 2_145_031_949, Error::new("22008", "date out of range")),
         (Type::Date, i32::MIN.into(), -2_451_546, Error::new("22008", "date out of range")),
-        (Type::Timestamp, i64::MAX, i64::MAX - 1, Error::new("22008", "timestamp out of range")),
-        (Type::Timestamptz, i64::MIN, i64::MIN + 1, Error::new("22008", "timestamp out of range")),
+        (TIMESTAMP, i64::MAX, i64::MAX - 1, Error::new("22008", "timestamp out of range")),
+        (TIMESTAMPTZ, i64::MIN, i64::MIN + 1, Error::new("22008", "timestamp out of range")),
     ] {
         assert!(same(&kind.fits(Value::Int(fine)).unwrap(), &Value::Int(fine)));
         assert_eq!(kind.fits(Value::Int(wrong)).err(), Some(error));
@@ -449,7 +449,7 @@ fn arrays_sort_by_their_entries() {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
-            Type::Date | Type::Timestamp | Type::Timestamptz => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
             Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
             NUMERIC | Type::Float4 | Type::Float8 => {
                 &["1", "1.0", "1.00", "-1", "0", "0.0", "1e20", "NaN", "-Infinity"]

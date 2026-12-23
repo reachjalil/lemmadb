@@ -40,6 +40,13 @@ ERROR:  22007: invalid input syntax for type date: "someday"
 LINE 1: SELECT 'someday'::date;
                ^
 HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
+-- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
+SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
+ERROR:  22008: timestamp out of range
+SELECT '294277-01-01 00:00:00'::timestamp;
+ERROR:  22008: timestamp out of range: "294277-01-01 00:00:00"
+LINE 1: SELECT '294277-01-01 00:00:00'::timestamp;
+               ^
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
 -- sends such a query whenever somebody presses Tab, and shows nothing of it.
 BEGIN;

@@ -57,9 +57,10 @@ pub enum Type {
     Bytea,
     Uuid,
     Date,
-    Timestamp,
+    /// With how many digits of a second it keeps, if it says
+    Timestamp(Option<u8>),
     /// The time zone is always UTC.
-    Timestamptz,
+    Timestamptz(Option<u8>),
     /// An array with entries of one type. Each value has dimensions of its own.
     Array(Element),
     /// A literal or a parameter whose type nothing has settled. PostgreSQL calls it `unknown`.
@@ -75,6 +76,9 @@ pub struct Element {
 
 /// A `numeric` that doesn't say how many digits it may have
 pub const NUMERIC: Type = Type::Numeric(None);
+/// The two that keep each microsecond
+pub const TIMESTAMP: Type = Type::Timestamp(None);
+pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
@@ -93,8 +97,8 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
     (Type::Char(None), 1042, 1014, -1, &["character", "char", "bpchar"]),
     (Type::Varchar(None), 1043, 1015, -1, &["character varying", "varchar", "char varying"]),
     (Type::Date, 1082, 1182, 4, &["date"]),
-    (Type::Timestamp, 1114, 1115, 8, &["timestamp without time zone", "timestamp"]),
-    (Type::Timestamptz, 1184, 1185, 8, &["timestamp with time zone", "timestamptz"]),
+    (TIMESTAMP, 1114, 1115, 8, &["timestamp without time zone", "timestamp"]),
+    (TIMESTAMPTZ, 1184, 1185, 8, &["timestamp with time zone", "timestamptz"]),
     (NUMERIC, 1700, 1231, -1, &["numeric", "decimal", "dec"]),
     (Type::Uuid, 2950, 2951, 16, &["uuid"]),
 ];
@@ -130,7 +134,9 @@ impl Type {
     pub fn element(self) -> Option<Type> {
         let Type::Array(Element { place, modifier }) = self else { return None };
         Some(match TYPES[usize::from(place)].0 {
-            kind if modifier < 4 => kind,
+            kind if modifier < 0 => kind,
+            Type::Timestamp(_) => Type::Timestamp(Some(modifier as u8)),
+            Type::Timestamptz(_) => Type::Timestamptz(Some(modifier as u8)),
             Type::Varchar(_) => Type::Varchar(Some(modifier as u32 - 4)),
             Type::Char(_) => Type::Char(Some(modifier as u32 - 4)),
             // The scale has the last 11 bits, and a sign among them.
@@ -143,7 +149,7 @@ impl Type {
         self.element().unwrap_or(self)
     }
 
-    /// The type without the length of a varchar or a char, and without the digits of a numeric
+    /// The type without the length of a varchar or a char, and without the digits of a numeric or a timestamp
     pub fn plain(self) -> Type {
         if let Type::Array(element) = self { Type::Array(Element { modifier: -1, ..element }) } else { self.entry().0 }
     }
@@ -153,6 +159,7 @@ impl Type {
         match self {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
             Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
+            Type::Timestamp(Some(places)) | Type::Timestamptz(Some(places)) => places.into(),
             Type::Array(element) => element.modifier,
             _ => -1,
         }
@@ -199,6 +206,20 @@ impl Type {
         matches!(self, Type::Float4 | Type::Float8)
     }
 
+    /// How many digits of a second a timestamp keeps, if it says
+    pub fn places(self) -> Option<u8> {
+        if let Type::Timestamp(places) | Type::Timestamptz(places) = self { places } else { None }
+    }
+
+    /// The same type of time, but one that keeps only so many digits of a second
+    pub fn keeping(self, places: u8) -> Type {
+        match self {
+            Type::Timestamp(_) => Type::Timestamp(Some(places)),
+            Type::Timestamptz(_) => Type::Timestamptz(Some(places)),
+            _ => self,
+        }
+    }
+
     /// Reads a value from text as PostgreSQL does, or gives its error.
     pub fn parse(self, text: &str) -> Result<Value, Error> {
         self.parse_ordered(text, DateOrder::default())
@@ -217,7 +238,9 @@ impl Type {
             }
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
-            Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text, order)?),
+            Type::Date | Type::Timestamp(_) | Type::Timestamptz(_) => {
+                self.fits(Value::Int(self.parse_time(text, order)?))?
+            }
             Type::Array(_) => array::parse(self.each(), text, order)?.keep(self.each()),
         })
     }
@@ -293,7 +316,7 @@ impl Type {
             Type::Int2 => i16::MIN.into()..=i16::MAX.into(),
             Type::Int4 => i32::MIN.into()..=i32::MAX.into(),
             Type::Date => time::DATES,
-            Type::Timestamp | Type::Timestamptz => time::MOMENTS,
+            Type::Timestamp(_) | Type::Timestamptz(_) => time::MOMENTS,
             _ => i64::MIN..=i64::MAX,
         }
     }
@@ -302,7 +325,7 @@ impl Type {
     pub fn out_of_range(self) -> Error {
         match self {
             Type::Date => Error::new("22008", "date out of range"),
-            Type::Timestamp | Type::Timestamptz => Error::new("22008", "timestamp out of range"),
+            Type::Timestamp(_) | Type::Timestamptz(_) => Error::new("22008", "timestamp out of range"),
             _ => Error::new("22003", format!("{} out of range", self.name())),
         }
     }
@@ -313,7 +336,7 @@ impl Type {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => if *yes { "t" } else { "f" }.to_string(),
             (Type::Float4 | Type::Float8, Value::Int(kept)) => float::print(to_float(*kept), self == Type::Float4),
-            (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number)) => self.print_time(*number),
+            (Type::Date | Type::Timestamp(_) | Type::Timestamptz(_), Value::Int(number)) => self.print_time(*number),
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
@@ -334,7 +357,7 @@ impl Type {
             Type::Bool => Value::Flag(exactly(bytes)? != [0]),
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
-            Type::Int8 | Type::Timestamp | Type::Timestamptz => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
+            Type::Int8 | Type::Timestamp(_) | Type::Timestamptz(_) => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
             Type::Numeric(_) => return self.keep(numeric::receive(bytes)?),
             Type::Float4 => Value::Int(from_float(f32::from_be_bytes(exactly(bytes)?).into())),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
@@ -422,8 +445,12 @@ impl Type {
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
     /// it as it is kept. Spaces past the end of a `varchar(n)` or a `char(n)` are cut and anything else there is
-    /// refused, while a `name` is always cut.
+    /// refused, while a `name` is always cut, and a `timestamp(n)` is rounded.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
+        let value = match (self.places(), value) {
+            (Some(places), Value::Int(number)) if !self.is_infinite(number) => Value::Int(time::round(number, places)),
+            (_, value) => value,
+        };
         match (self, &value) {
             (_, Value::Int(number)) if !self.range().contains(number) && !self.is_infinite(*number) => {
                 Err(self.out_of_range())
@@ -462,9 +489,12 @@ impl Type {
     }
 }
 
-/// The type as SQL writes it, with the length of a varchar or a char and the digits of a numeric
+/// The type as SQL writes it, with the length of a varchar or a char and the digits of a numeric or a timestamp
 impl fmt::Display for Type {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let (Some(places), Some((word, rest))) = (self.places(), self.name().split_once(' ')) {
+            return write!(out, "{word}({places}) {rest}");
+        }
         match self {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => write!(out, "{}({most})", self.name()),
             // A `character` alone has a length of 1.
