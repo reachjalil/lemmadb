@@ -257,7 +257,7 @@ Each of these is refused by name:
 |---|---|
 | `ALTER TABLE city ADD COLUMN mayor text` | Make a new table, copy the rows with `INSERT … SELECT`, and drop the old one |
 | `SELECT * FROM (SELECT 1) AS one` | Use a join, or two statements in one `REPEATABLE READ` transaction |
-| `SELECT * FROM city WHERE id IN (SELECT 1)` | A join |
+| `SELECT * FROM city WHERE id IN (SELECT 1)` | A join, with `DISTINCT` if a city can match several rows |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | The same |
 | `SELECT 1 UNION SELECT 2` | Two statements |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
@@ -271,7 +271,7 @@ Each of these is refused by name:
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `TRUNCATE city` | `DELETE FROM city` |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
-| `CREATE TABLE a (b int REFERENCES city (id))` | Check it in your transaction |
+| `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
 | `CREATE TABLE a (b numeric)` | `bigint` for money in cents, or `double precision` |
 | `SELECT 1.5 + 1` | `1.5::float8 + 1`, since a number with a point is a `numeric` |
@@ -283,7 +283,7 @@ Each of these is refused by name:
 | `SELECT position('s' IN name) FROM city` | `strpos(name, 's')` |
 | `SELECT substring(name FROM 2) FROM city` | `substring(name, 2)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `sum(CASE WHEN people > 0 THEN 1 ELSE 0 END)` |
+| `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
