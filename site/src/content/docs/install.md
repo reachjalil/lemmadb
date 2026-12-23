@@ -5,7 +5,7 @@ part: Start
 order: 1
 ---
 
-LemmaDB is one file of less than 2 MB that needs nothing beside it. It runs on Linux and on a Mac, and on Windows only inside WSL.
+LemmaDB is one file of about 2 MB that needs nothing beside it. It runs on Linux and on a Mac, and on Windows only inside WSL.
 
 ## Get the file
 

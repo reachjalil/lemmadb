@@ -33,7 +33,7 @@ SELECT * FROM account ORDER BY name;
 ```
 
 Ada has 70 and Bo has 30. If you stop before `COMMIT` on a fresh database, the balances stay at 100 and 0.
-LemmaDB runs on Linux and Mac as one file of less than 2 MB, without a single dependency.
+LemmaDB runs on Linux and Mac as one file of about 2 MB, without a single dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
@@ -131,7 +131,7 @@ The Rattle compiler has proved every such line of the engine.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 339 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 10,400 lines, and no proof covers those.
+about 10,500 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
