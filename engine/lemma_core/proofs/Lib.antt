@@ -157,7 +157,8 @@ pub from Rattle.lemma_core.crate.proofs.Plans use
     plan-part_lent-index-requires, plan-tries-more-init, plan-tries-returns-in-Some, plan-tries-returns-in-Some-2,
     plan-tries-more-preserved, plan-tries-returns
 pub from Rattle.lemma_core.crate.proofs.Quiet use
-    quiet-get-returns-else-leaf_of-clause-right, quiet-get-returns-then-is_some-clause-right
+    quiet-get-returns-else-leaf_of-clause-right, quiet-get-returns-then-is_some-clause-right,
+    quiet-get-returns-then-start-place-clause-right, quiet-get-returns-then-visible-clause-right
 pub from Rattle.lemma_core.crate.proofs.Reading use impl-Db-index_scan-ids-preserved, impl-Db-index_scan-returns
 pub from Rattle.lemma_core.crate.proofs.RowLocks use
     rowlock-free_row-returns, rowlock-free_since-locked-init, rowlock-free_since-returns-then-before-mark-clause-kept,

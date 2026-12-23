@@ -272,16 +272,17 @@ mod _ (files : Files) (leaves : List Leaf) (xid table id : ℕ) (db : Db) where
     got_nowhere gone is =
         quiet_is gone (sym (rw (sym is) (nothing_seen db.status (snapshot_of at db))))
 
-    mod _ {place : ℕ} {leaf : Leaf} {bytes : List ℕ} (gone : is_some (find id (ids (table_at table db).records)) ≡ false)
-        (is_at : some place ≡ leaf_of id leaves) (there : get_elem? leaves place ≡ some leaf) 
-        (brought : bytes ≡ files leaf.file leaf.place) where
-      pub got_quiet : true ≡ visible db.status (snapshot_of at db) 1 0
-          → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
-          → row ≡ get xid table id (whole files leaves table db)
-      got_quiet sees is =
-          quiet_is gone (is ∙ sym (rw (sym sees, sym is_at)
-            (at_place files leaves id place there ∙ ap (λ b. row_with id (leaf_rows b)) (sym brought))))
+    pub got_unseen : is_some (find id (ids (table_at table db).records)) ≡ false
+        → false ≡ visible db.status (snapshot_of at db) 1 0
+        → none ≡ get xid table id (whole files leaves table db)
+    got_unseen gone hidden = quiet_is gone (rw (sym hidden) refl)
 
-      pub got_unseen_leaf : false ≡ visible db.status (snapshot_of at db) 1 0
-          → none ≡ get xid table id (whole files leaves table db)
-      got_unseen_leaf unseen_ = quiet_is gone (rw (sym unseen_) refl)
+    pub got_quiet : is_some (find id (ids (table_at table db).records)) ≡ false
+        → true ≡ visible db.status (snapshot_of at db) 1 0
+        → {place : ℕ} {leaf : Leaf} → some place ≡ leaf_of id leaves → get_elem? leaves place ≡ some leaf
+        → {bytes : List ℕ} → bytes ≡ files leaf.file leaf.place
+        → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
+        → row ≡ get xid table id (whole files leaves table db)
+    got_quiet gone sees {place} is_at there brought is =
+        quiet_is gone (is ∙ sym (rw (sym sees, sym is_at)
+          (at_place files leaves id place there ∙ ap (λ b. row_with id (leaf_rows b)) (sym brought))))
