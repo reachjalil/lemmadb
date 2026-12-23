@@ -84,7 +84,7 @@ It is a warning and no more, since a power cut can leave the same, though seldom
 
 In four cases LemmaDB doesn't open the database at all. It says why, and takes no commit from the log:
 
-- **The file doesn't begin like a log**, or its first 20 bytes are damaged.
+- **The file doesn't begin like a log**, or its first 20 bytes are damaged. An empty file is refused too, since a copy that failed can leave one.
 - **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in one commit after the other. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
 - **A newer version has written it**, and this one doesn't know all that is in it.
 - **Its definitions don't fit its tables and indexes**, though all checksums are right. That is no accident. Somebody has changed the log, or another program has written it.

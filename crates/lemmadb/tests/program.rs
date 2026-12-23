@@ -172,7 +172,8 @@ fn a_log_that_cannot_be_read_is_named() {
     let mut crafted = [&good[..8], &[255; 8]].concat();
     crafted.extend(lemma_wal::crc32c(&crafted).to_be_bytes());
     crafted.extend(&good[20..]);
-    let cases: [(&[u8], &str); 5] = [
+    let cases: [(&[u8], &str); 6] = [
+        (b"", "this file is empty, so its log is lost or was never written"),
         (&damaged, "the first 20 bytes of this log are damaged"),
         (&newer, "a form that this version of LemmaDB doesn't know"),
         (b"a letter", "this file isn't a log of LemmaDB"),

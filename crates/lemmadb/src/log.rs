@@ -257,10 +257,10 @@ impl Head {
         bytes
     }
 
-    /// Reads the head from a file, of which the first 20 bytes are enough. An empty file is an old one.
+    /// Reads the head from a file, of which the first 20 bytes are enough.
     fn read(file: &[u8]) -> io::Result<Head> {
         // One letter could be the beginning of an old log or of a head, so it isn't taken for either.
-        if file.is_empty() || file.starts_with(COMMIT) || file.len() > 1 && COMMIT.starts_with(file) {
+        if file.starts_with(COMMIT) || file.len() > 1 && COMMIT.starts_with(file) {
             return Ok(Head { size: 0, whole: 0 });
         }
         if let Some(whole) = file.get(8..16) {
@@ -276,6 +276,10 @@ impl Head {
                 "this log has a form that this version of LemmaDB doesn't know. A newer version may have written it, \
                  and that one can open the database. The log wasn't changed.",
             ),
+            // No crash leaves this, but a copy that failed does. Taken for a new database, it would hide the loss.
+            _ if file.is_empty() => {
+                (ErrorKind::InvalidData, "this file is empty, so its log is lost or was never written")
+            }
             _ if file.starts_with(FORM) || FORM.starts_with(file) => {
                 (ErrorKind::InvalidData, "the first 20 bytes of this log are damaged")
             }
@@ -576,13 +580,13 @@ mod tests {
     #[test]
     fn a_new_log_begins_with_a_head() {
         let place = Place::new("new");
-        for left in [None, Some("log.new"), Some("log")] {
-            // A crash can leave a part of the draft, and one of an older version an empty log.
-            if let Some(name) = left {
-                fs::write(place.0.join(name), if name == "log" { "" } else { "Lem" }).unwrap();
+        for has_draft in [false, true] {
+            // A crash can leave a part of the draft.
+            if has_draft {
+                fs::write(place.0.join("log.new"), "Lem").unwrap();
             }
             let folder = Folder::open(&place.0).unwrap();
-            assert!(left == Some("log") || place.has("log").unwrap() == file(0, b""));
+            assert_eq!(place.has("log").unwrap(), file(0, b""));
             drop(folder);
             assert_eq!(place.open(0).1, b"");
             place.is(0, b"");
@@ -876,7 +880,8 @@ mod tests {
         let place = Place::new("other");
         let good = file(0, b"");
         let newer = [b"LemmaDB2", &good[8..]].concat();
-        let cases: [(&[u8], &str); 6] = [
+        let cases: [(&[u8], &str); 7] = [
+            (b"", "this file is empty, so its log is lost or was never written"),
             (b"notes", "this file isn't a log of LemmaDB"),
             (b"LMW2 and so on", "this file isn't a log of LemmaDB"),
             (b"L", "the first 20 bytes of this log are damaged"),
@@ -920,14 +925,10 @@ mod tests {
         for end in 0..=whole.len() {
             for room in [0, 1, 500] {
                 let cut = [&whole[..end], &vec![0; room]].concat();
-                let Ok((head, found)) = inside(&cut) else {
+                let Ok((_, found)) = inside(&cut) else {
                     assert!(end < HEAD, "{end} bytes are no log");
                     continue;
                 };
-                if end == 0 && room == 0 {
-                    assert_eq!((head.size, found.len()), (0, 0));
-                    continue;
-                }
                 assert!(end >= HEAD && log.starts_with(found), "{end} bytes and {room} zeros give something else");
                 // Each commit is there that has a byte of the next one behind it, or the end mark.
                 let sure = ends.iter().rfind(|sure| HEAD + **sure < end).unwrap_or(&0);
