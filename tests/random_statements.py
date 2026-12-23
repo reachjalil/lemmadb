@@ -83,7 +83,9 @@ SETTINGS = {
 }
 # Questions about all tables, as tools ask them
 CATALOG = [
-    """SELECT c.relname, c.relkind, c.relchecks, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+    # PostgreSQL keeps the old name of a column in the rows of its indexes.
+    """SELECT c.relname, c.relkind, c.relchecks, CASE WHEN c.relkind = 'i' THEN a.attnum::text ELSE a.attname END,
+    format_type(a.atttypid, a.atttypmod), a.attnotnull,
     a.atthasdef, a.attidentity, a.attlen, a.attbyval, a.attalign, a.attstorage, a.attcollation, a.attndims
     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
     WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
