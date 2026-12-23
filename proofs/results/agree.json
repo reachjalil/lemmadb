@@ -2,24 +2,24 @@
   "check": "agree",
   "asks": "Do the contracts say what the engine does, on random histories?",
   "command": "python3 engine/tools/agree.py --rounds 16 --steps 120",
-  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
-  "date": "2026-12-22T23:50:16Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "date": "2026-12-23T04:19:49Z",
+  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
-    "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-699154d7ebffb1b6efb7da1b3c490e5e5bde6dbb)",
+    "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51245844850",
   "counts": {
-    "calls": 2286,
-    "functions": 23
+    "calls": 2238,
+    "functions": 24
   },
-  "seconds": 61.7,
+  "seconds": 44.3,
   "outcome": "passed",
   "reads": {
-    "files": 152,
-    "sha256": "97aec1db47b9449bfbe1f2eff0ee5e869605d50cbec078bea2cfcf2a76d5523d"
+    "files": 166,
+    "sha256": "018403bce58d7d519ba82f1fada0510d9bff9e1509066b239df63ac95bab26fb"
   }
 }

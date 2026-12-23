@@ -2,22 +2,22 @@
   "check": "host",
   "asks": "Does the engine's code pass its tests, with overflow checks on?",
   "command": "engine/tools/host.sh lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
-  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
-  "date": "2026-12-22T23:50:15Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "date": "2026-12-23T04:19:49Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51245844850",
   "counts": {
     "crates": 8,
-    "tests": 67,
+    "tests": 74,
     "left out as slow": 5
   },
-  "seconds": 22.8,
+  "seconds": 22.1,
   "outcome": "passed",
   "reads": {
-    "files": 21,
-    "sha256": "a971bc9081a8b6db2f20bdfe06a3619d993ba6d635d521604f06982fd0d6ca3b"
+    "files": 22,
+    "sha256": "cba1f3ab6539f4d98210ce62b9e2ef83b3353b2445da99610d72f551d2d66ed3"
   }
 }

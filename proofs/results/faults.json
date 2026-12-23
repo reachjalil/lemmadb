@@ -2,24 +2,24 @@
   "check": "faults",
   "asks": "Do the tests notice each bug that was planted in the code?",
   "command": "python3 engine/tools/faults.py lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
-  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
-  "date": "2026-12-22T23:50:27Z",
+  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "date": "2026-12-23T04:19:54Z",
   "machine": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51245844850",
   "counts": {
-    "planted": 237,
-    "caught": 237,
+    "planted": 270,
+    "caught": 270,
     "caught by a crash": 0,
     "caught by a test that never ends": 0
   },
-  "seconds": 628.0,
+  "seconds": 782.6,
   "outcome": "passed",
   "reads": {
-    "files": 29,
-    "sha256": "dafb3126411e15065d267fa79e59c4d80528921ed0faafc1e3b2a9cde70ae0d8"
+    "files": 30,
+    "sha256": "d00cdba8a13ffd072a728138f05d035184b15e39681ec1f14a0259959f98f3eb"
   }
 }
