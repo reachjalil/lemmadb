@@ -5,42 +5,51 @@ from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, entry, released, tried
 from Rattle.lemma_lock.specs.Lemmas.Table use released_keeps, tried_keeps
+from Rattle.lemma_lock.types use Held
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, WRITING, abort, active_at, append_ops, begun, changed_at, commit, commit_logged, create_index,
-    create_table, end_version, failed, holding, is_failed, leave, let_go, locking, marking, noted, oldest, ops_at,
-    recover, resumed, settle, stopped, table_at, vacuum, with_locks, with_new_row, with_new_version, with_tables
+    BUILDING, WRITING, abort, active_at, append_ops, begun, build_index, changed_at, commit, commit_logged,
+    create_index, create_table, drop_empty, drop_last_index, end_version, failed, holding, is_failed, leave, let_go,
+    locking, marking, noted, oldest, ops_at, recover, resumed, settle, stopped, table_at, vacuum, vacuum_rows,
+    with_locks, with_new_row, with_new_version, with_tables
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
-from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is, delete_story, insert_story, lock_story, update_story
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use
+    active_is, delete_story, insert_story, lock_story, start_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
-from Rattle.lemma_core.specs.Lemmas.RecoveryReach use
-    Truth, by_call, by_option, gone_cells, gone_now, reach_good, reach_truth
-from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Written, all_front
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_call, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Written
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use are_ops
 from Rattle.lemma_core.specs.Lemmas.Replay use Applies, Kept, kept, recover_keeps, with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use added_cell, width_low
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, all_append, all_at, all_changed, all_remove, all_set, hold_cases, mark_cases, state_begun, state_set, undo_cases
+    All, all_append, all_at, all_changed, all_remove, all_set, all_take, hold_cases, mark_cases, state_begun, state_set,
+    undo_cases
+from Rattle.lemma_core.specs.Lemmas.Thinning use Thinned, cells_left, gone_from, thinned_empty, thinned_rows, thinned_vacuum
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
-    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, update_keeps
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, start_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
-    Locked, changed_shapes, index_row_shapes, index_shapes, locked_delete, locked_ends, locked_fewer, locked_insert, locked_update, plain_locked,
-    same_shapes, swept_shapes, undone_shapes
-from Rattle.lemma_core.specs.Lemmas.UniqueTracing use locked_undone
+    Holding, Locked, changed_shapes, cleaned_shapes, dropped_shapes, index_row_shapes, index_shapes, locked_ends, locked_fewer,
+    may_delete, may_insert, may_update, not_zero, plain_locked, same_shapes, shorter_shapes, swept_shapes, undone_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueTracing use may_undone
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Shape, among_left, shapes
 from Rattle.lemma_core.specs.Ops use Words, ops_bytes
 from Rattle.lemma_core.specs.RowLock use kept_locks, strength
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Lock, Mark, Reach, Sound,
-    UndoTo, Update, Vacuum
-from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, with_index
-from Rattle.lemma_core.types use Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Outcome, Put, Table, heap-Version as Version, ops-Op as Op
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Fits, Hold,
+    Insert, Lock, Mark, Reach, Renew, Sound, StartIndex, UndoTo, Update, Vacuum, VacuumRows
+from Rattle.lemma_core.specs.Table use
+    Tree, all_under, but_last, changed, fill, fill_unique, new_table, shortened, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, DropIndex, Gone, Outcome, Put, Table, heap-Version as Version,
+    ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop, get_elem?, length, set
 from std.Bool use Bool, cond, not, true, ◌||◌
 from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -62,6 +71,16 @@ pub record Fine (promises : List (List Shape)) (db : Db) : Type 0 where
 noted_rows : (op : Op) → OnRow op → (at : ℕ) (active : List Active) → All RowsOnly active → All RowsOnly (changed_at at (noted op) active)
 noted_rows op on at active = all_changed RowsOnly active at (noted op) λ mine _ rows. all_append OnRow mine.ops [ op ] rows (on, tt)
 
+settled : (promises : List (List Shape)) (xid outcome : ℕ) (db : Db) → xid < length db.status → outcome ≢ 0 → Fine promises db
+    → Fine promises (settle outcome xid db)
+settled promises xid outcome db low ends was = record {
+  same = was.same; rows = was.rows;
+  locked = locked_ends db.tables db.status (set db.status xid outcome) db.locks xid
+      (λ y running. by_bool (eqb y xid)
+        (λ is. absurd (ends (sym (rw is at (state_set db.status xid outcome y low)) ∙ running)))
+        (λ isnt. (λ e. grind only (e, isnt), sym (rw isnt at (state_set db.status xid outcome y low)) ∙ running))) was.locked;
+}
+
 keeps_fine : (promises : List (List Shape)) (old : List ℕ) → Keeps (Fine promises) old
 keeps_fine promises old = record {
   waits = λ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
@@ -71,10 +90,10 @@ keeps_fine promises old = record {
         (all_at RowsOnly db.active at mine here was.rows);
     locked = was.locked;
   };
-  locks = λ xid table db was. record {
+  locks = λ xid table mode db was. record {
     same = was.same; rows = was.rows;
-    locked = locked_fewer db.tables db.tables db.status db.locks (tried xid table WRITING db.locks) (λ _ _ _ is. is)
-        (λ x t _. tried_keeps xid table WRITING db.locks (entry x t WRITING)) was.locked;
+    locked = locked_fewer db.tables db.tables db.status db.locks (tried xid table mode db.locks) (λ _ _ _ is. is)
+        (λ x t _. tried_keeps xid table mode db.locks (entry x t WRITING)) was.locked;
   };
   logs = λ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
   leaves = λ at _ db _ _ was. record { same = was.same; rows = all_remove RowsOnly db.active at was.rows; locked = was.locked };
@@ -83,37 +102,33 @@ keeps_fine promises old = record {
     same = was.same; rows = all_set RowsOnly db.active at (stopped mine) was.rows (all_at RowsOnly db.active at mine here was.rows);
     locked = was.locked;
   };
-  settles = λ xid outcome db low ends _ was. record {
-    same = was.same; rows = was.rows;
-    locked = locked_ends db.tables db.status (set db.status xid outcome) db.locks xid
-        (λ y running. by_bool (eqb y xid)
-          (λ is. absurd (ends (sym (rw is at (state_set db.status xid outcome y low)) ∙ running)))
-          (λ isnt. (λ e. grind only (e, isnt), sym (rw isnt at (state_set db.status xid outcome y low)) ∙ running))) was.locked;
-  };
+  aborts = λ xid db low _ was. settled promises xid 2 db low (λ e. omega only e) was;
   inserts = λ xid table at row db w mine _ was. record {
     same = same_shapes table (with_new_row xid row) db.tables (λ it. index_row_shapes it.next_id row it.indexes) ∙ was.same;
     rows = noted_rows (Put table (table_at table db).next_id row) tt at db.active was.rows;
-    locked = locked_insert db.tables db.status table xid w.low (w.good table) db.locks w.story.running.first mine was.locked row;
+    locked = may_insert db.tables db.status table xid w.low (w.good table) (Holding db.status db.locks) (λ _. mine)
+        (not_zero db.status db.locks table w.story.running.first) was.locked row;
   };
   updates = λ xid table at id from spot row db aim mine _ was. record {
     same = same_shapes table (with_new_version xid id row spot) db.tables (λ it. index_row_shapes id row it.indexes) ∙ was.same;
     rows = noted_rows (Put table id row) tt at db.active was.rows;
-    locked = locked_update db.tables db.status table xid aim.writing.low (aim.writing.good table) db.locks aim.writing.story.running.first mine
-        was.locked id spot row aim.place;
+    locked = may_update db.tables db.status table xid aim.writing.low (aim.writing.good table) (Holding db.status db.locks) (λ _. mine)
+        (not_zero db.status db.locks table aim.writing.story.running.first) was.locked id spot row aim.place;
   };
   deletes = λ xid table at id from spot db aim mine was. record {
     same = same_shapes table (end_version xid spot) db.tables (λ _. refl) ∙ was.same;
     rows = noted_rows (Gone table id) tt at db.active was.rows;
-    locked = locked_delete db.tables db.status table xid aim.writing.low (aim.writing.good table) db.locks aim.writing.story.running.first mine
-        was.locked id spot aim.place;
+    locked = may_delete db.tables db.status table xid aim.writing.low (aim.writing.good table) (Holding db.status db.locks) (λ _. mine)
+        (not_zero db.status db.locks table aim.writing.story.running.first) was.locked id spot aim.place;
   };
 }
 
 -- ---- The other calls
 
-pub vacuum_fewer : (db : Db) → Reach db → (t id : ℕ) (v : Version) → Among v (cell (vacuum db).0.tables t id) → Among v (cell db.tables t id)
-vacuum_fewer db reach t id v among =
-    among_left v (gone_now db) (cell db.tables t id) (subst (Among v) (gone_cells db (reach_good db reach) t id) among)
+pub thinned_fewer : (db : Db) (tables : List Table) → Thinned db tables
+    → (t id : ℕ) (v : Version) → Among v (cell tables t id) → Among v (cell db.tables t id)
+thinned_fewer db tables thinned t id v among =
+    among_left v (gone_from db tables thinned t id) (cell db.tables t id) (subst (Among v) (cells_left db tables thinned t id) among)
 
 abbrev pub Quiet : Db → Type 0
 Quiet db = All RowsOnly db.active × Locked db.tables db.status db.locks
@@ -125,6 +140,7 @@ fine db was = record { same = refl; rows = was.0; locked = was.1 }
 abbrev pub promising : Op → List (List Shape) → List (List Shape)
 promising (AddTable _) l = l ++ [ [] ]
 promising (AddIndex at unique columns) l = changed_at at (λ s. s ++ [ (columns, unique) ]) l
+promising (DropIndex at) l = changed_at at but_last l
 promising _ l = l
 
 abbrev pub promising_all : List Op → List (List Shape) → List (List Shape)
@@ -135,18 +151,22 @@ rows_promise : (ops : List Op) (l : List (List Shape)) → All OnRow ops → pro
 rows_promise [] _ _ = refl
 rows_promise (AddTable _ ∷ _) _ all = absurd all.0
 rows_promise (AddIndex _ _ _ ∷ _) _ all = absurd all.0
+rows_promise (DropIndex _ ∷ _) _ all = absurd all.0
 rows_promise (Put _ _ _ ∷ rest) l all = rows_promise rest l all.1
 rows_promise (Gone _ _ ∷ rest) l all = rows_promise rest l all.1
 
--- A call writes nothing and leaves the promises alone, or writes one frame that tells how they change.
+-- A call writes nothing and leaves the promises alone, or writes one frame that tells how they change. Another
+-- log in place of the old one makes the same promises.
 pub data Told (db after : Db) : Type 0 where
   silent : after.log ≡ db.log → Fine (map shapes db.tables) after → Told db after
   told : (payload : List ℕ) (ops : List Op) → Applies payload ops db → after.log ≡ db.log ++ frame (suc db.frames) payload
       → Fine (promising_all ops (map shapes db.tables)) after → Told db after
+  other_log : map shapes (recover after.log).0.tables ≡ map shapes db.tables → Fine (map shapes db.tables) after → Told db after
 
 told_quiet : (db after : Db) → Told db after → Quiet after
 told_quiet _ _ (silent _ now) = (now.rows, now.locked)
 told_quiet _ _ (told _ _ _ _ now) = (now.rows, now.locked)
+told_quiet _ _ (other_log _ now) = (now.rows, now.locked)
 
 -- ---- COMMIT and ROLLBACK
 
@@ -205,6 +225,32 @@ built_cell table columns unique tree tables low t id =
     ap (λ (it : Table). versions_of id it.records) (the_changed table t (with_index columns unique tree) tables low)
     ∙ by_bool (eqb table t) (λ is. rw is refl) (λ isnt. rw isnt refl)
 
+build_told : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → Fits table → Fits (length columns) → Words columns
+    → table < length db.tables → all_under (the db.tables table).columns columns ≡ true → Quiet db
+    → Told db (build_index table columns unique tree db).0
+build_told table columns unique tree db fits few words low under was = go (append_ops (ops_bytes [ op ]) db) (append_ops_is [ op ] db)
+  where
+    op : Op
+    op = AddIndex table unique columns
+    all : Tree
+    all = fill (table_at table db).records columns tree
+    go : (step : Db × Bool) → Logged [ op ] db step
+        → Told db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique all) step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ refused_it = silent refl (fine db was)
+    go _ (wrote payload is room) = told payload [ op ]
+        (ops_round_trip [ op ] payload ((fits, few, words), tt) is, rw (width_low db.tables table low, under) refl, room) refl (record {
+          same = changed_shapes (with_index columns unique all) (λ s. s ++ [ (columns, unique) ]) (index_shapes columns unique all) table db.tables;
+          rows = was.0;
+          locked = λ t id v among. was.1 t id v (subst (Among v) (built_cell table columns unique all db.tables low t id) among);
+        })
+
+-- Other locks make no difference here.
+as_free : (locks : List Held) {db after : Db} → Told (with_locks locks db) after → Told db after
+as_free _ (silent same now) = silent same now
+as_free _ (told payload ops writes same now) = told payload ops writes same now
+as_free _ (other_log same now) = other_log same now
+
 create_index_told : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Fits table → Fits (length columns) → Words columns → Truth db
     → Quiet db → Told db (create_index table columns unique db).0
 create_index_told table columns unique db fits few words story was = by_bool
@@ -212,12 +258,11 @@ create_index_told table columns unique db fits few words story was = by_bool
     (λ is. rw is (silent refl (fine db was)))
     (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Told db it.0) _ _ (blocker 0 table BUILDING db.locks)
       (by_bool first.1
-        (λ is. rw is (go (grind only isnt) (grind only isnt) (append_ops (ops_bytes [ op ]) free) (append_ops_is [ op ] free)))
+        (λ is. rw is (as_free free.locks
+          (build_told table columns unique first.0 free fits few words (grind only isnt) (grind only isnt) (freed.rows, freed.locked))))
         (λ isnt. rw isnt (silent refl freed)))
       (λ _. silent refl (fine db was))))
   where
-    op : Op
-    op = AddIndex table unique columns
     free : Db
     free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
     freed : Fine (map shapes db.tables) free
@@ -230,17 +275,27 @@ create_index_told table columns unique db fits few words story was = by_bool
     }
     first : Tree × Bool
     first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
-    tree : Tree
-    tree = fill (table_at table db).records columns first.0
-    go : table < length db.tables → all_under (the db.tables table).columns columns ≡ true → (step : Db × Bool) → Logged [ op ] free step
+
+pub shorter_cell : (table : ℕ) (tables : List Table) → table < length tables → (t id : ℕ)
+    → cell (changed table shortened tables) t id ≡ cell tables t id
+shorter_cell table tables low t id =
+    ap (λ (it : Table). versions_of id it.records) (the_changed table t shortened tables low)
+    ∙ by_bool (eqb table t) (λ is. rw is refl) (λ isnt. rw isnt refl)
+
+drop_index_told : (table : ℕ) (db : Db) → Fits table → Quiet db → Told db (drop_last_index table db).0
+drop_index_told table db fits was = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+    (λ is. rw is (silent refl (fine db was)))
+    (λ isnt. rw isnt (go (grind only isnt) (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db)))
+  where
+    go : table < length db.tables → (step : Db × Bool) → Logged [ DropIndex table ] db step
         → Told db (cond {A = Db × Outcome} step.1
-          (with_tables (changed table (with_index columns unique tree) step.0.tables) step.0, Done) (step.0, BadInput)).0
-    go _ _ _ refused_it = silent refl freed
-    go low under _ (wrote payload is room) = told payload [ op ]
-        (ops_round_trip [ op ] payload ((fits, few, words), tt) is, rw (width_low db.tables table low, under) refl, room) refl (record {
-          same = changed_shapes (with_index columns unique tree) (λ s. s ++ [ (columns, unique) ]) (index_shapes columns unique tree) table db.tables;
+          (with_tables (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ _ refused_it = silent refl (fine db was)
+    go low _ (wrote payload is room) = told payload [ DropIndex table ]
+        (ops_round_trip [ DropIndex table ] payload (fits, tt) is, rw (width_low db.tables table low) refl, room) refl (record {
+          same = changed_shapes shortened but_last shorter_shapes table db.tables;
           rows = was.0;
-          locked = λ t id v among. freed.locked t id v (subst (Among v) (built_cell table columns unique tree db.tables low t id) among);
+          locked = λ t id v among. was.1 t id v (subst (Among v) (shorter_cell table db.tables low t id) among);
         })
 
 -- ---- Every call
@@ -256,6 +311,13 @@ step_told db after reach step was = go after step
     promises = map shapes db.tables
     keeps : Keeps (Fine promises) db.log
     keeps = keeps_fine promises db.log
+    thinned_told : (tables : List Table) → Thinned db tables → map shapes tables ≡ map shapes db.tables
+        → Told db (with_tables tables db)
+    thinned_told tables thinned same = silent refl (record {
+      same = same;
+      rows = was.0;
+      locked = locked_fewer db.tables tables db.status db.locks db.locks (thinned_fewer db tables thinned) (λ _ _ _ is. is) was.1;
+    })
     go : (after : Db) → Call db after → Told db after
     go _ (Begin repeatable) = silent refl (record {
       same = refl;
@@ -278,8 +340,9 @@ step_told db after reach step was = go after step
         silent refl (record {
           same = undone_shapes mine.xid (drop first mine.ops) db.tables;
           rows = all_set RowsOnly db.active at (resumed first to mine) was.0
-              (all_front OnRow first mine.ops (all_at RowsOnly db.active at mine here was.0));
-          locked = locked_undone db.tables db.status db.locks mine.xid (drop first mine.ops) story.running.first was.1;
+              (all_take OnRow first mine.ops (all_at RowsOnly db.active at mine here was.0));
+          locked = may_undone db.tables (Holding db.status db.locks) mine.xid (drop first mine.ops)
+              (λ t. not_zero db.status db.locks t story.running.first) was.1;
         })
     go _ (Insert xid table row _ fits values) = silent (insert_story db.log xid table row db values fits good story).same_log
         (insert_keeps (Fine promises) db.log keeps xid table row db good story (fine db was))
@@ -289,15 +352,21 @@ step_told db after reach step was = go after step
         (delete_keeps (Fine promises) db.log keeps xid table id db good story (fine db was))
     go _ (Lock xid table id mode waits _ _ _) = silent (lock_story db.log xid table id mode waits db story).same_log
         (lock_keeps (Fine promises) db.log keeps xid table id mode waits db story (fine db was))
-    go _ (Commit xid _) = commit_told xid db story was (commit_keeps (Fine promises) db.log keeps xid db story (fine db was))
+    go _ (Commit xid _) = commit_told xid db story was (commit_keeps (Fine promises) db.log keeps xid db
+        (λ now low _ was. settled promises xid 1 now low (λ e. omega only e) was) story (fine db was))
     go _ (Abort xid _) = silent (abort_log xid db) (abort_keeps (Fine promises) db.log keeps xid db story (fine db was))
-    go _ Vacuum = silent refl (record {
-      same = swept_shapes db.status (oldest db) db.tables;
-      rows = was.0;
-      locked = locked_fewer db.tables (vacuum db).0.tables db.status db.locks db.locks (vacuum_fewer db reach) (λ _ _ _ is. is) was.1;
-    })
+    go _ Vacuum = thinned_told (vacuum db).0.tables (thinned_vacuum db good) (swept_shapes db.status (oldest db) db.tables)
+    go _ (VacuumRows table rows) =
+        thinned_told (vacuum_rows table rows db).0.tables (thinned_rows db table rows) (cleaned_shapes table rows db)
+    go _ (DropEmpty table) = thinned_told (drop_empty table db).0.tables (thinned_empty db table good) (dropped_shapes table db)
     go _ (CreateTable columns fits) = create_table_told columns db fits was
     go _ (CreateIndex table columns unique fits few words) = create_index_told table columns unique db fits few words story was
+    go _ (StartIndex xid table columns unique _ _) = silent (start_story db.log xid table columns unique db story).same_log
+        (start_keeps (Fine promises) db.log keeps xid table columns unique db story (fine db was))
+    go _ (FinishIndex draft fits few words sorted whole) = finish_cases (Told db) draft db sorted whole (silent refl (fine db was))
+        λ going _. build_told draft.table draft.columns draft.unique draft.tree db fits few words going.low going.under was
+    go _ (DropLastIndex table fits) = drop_index_told table db fits was
+    go _ (Renew _ _ same) = other_log same.promises (record { same = refl; rows = was.0; locked = was.1 })
 
 recovered_quiet : (bytes : List ℕ) → Quiet (recover bytes).0
 recovered_quiet bytes =

@@ -14,7 +14,7 @@ from Rattle.lemma_core.specs.Lemmas.Running use Running, state_low
 from Rattle.lemma_core.specs.Sound use table_rows
 from Rattle.lemma_core.types use Db, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb, ltb
-from native.List use length
+from native.List use get_or, length, length-map
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
@@ -31,7 +31,7 @@ fresh_sees db fine xid = by_bool (eqb (state db.status xid) 1)
       grind only (is, low, real, fine.listed xid))
     (λ isnt. grind only isnt)
 
-last_row : (p : Test) (v : Version) (rest : List Version) (after : Option ℕ) → row_at rest after ≡ last p rest
+pub last_row : (p : Test) (v : Version) (rest : List Version) (after : Option ℕ) → row_at rest after ≡ last p rest
     → row_at (v ∷ rest) (newest (p v) after) ≡ last p (v ∷ rest)
 last_row p v rest none is = go (p v) (last p rest) is
   where
@@ -79,7 +79,7 @@ missing x y s t less above same =
     let gone : look x.0 (y ∷ t) ≡ none = rw isnt (look_below x.0 y.0 t less above) in
     absurd (cc only (sym (look_first x s) ∙ same ∙ gone))
 
-same_rows : (a b : Rows) → Ascending (numbers a) → Ascending (numbers b) → ((id : ℕ) → look id a ≡ look id b) → a ≡ b
+pub same_rows : (a b : Rows) → Ascending (numbers a) → Ascending (numbers b) → ((id : ℕ) → look id a ≡ look id b) → a ≡ b
 same_rows [] [] _ _ _ = refl
 same_rows [] (row ∷ rest) _ _ same = absurd (cc only (same row.0 ∙ look_first row rest))
 same_rows (row ∷ rest) [] _ _ same = absurd (cc only (sym (same row.0) ∙ look_first row rest))
@@ -165,3 +165,28 @@ same_view a b fine_a fine_b good_a good_b alike rows = go a.tables b.tables good
           (ap₂ (λ (columns : ℕ) (rows : Rows). (columns, rows)) (widths 0)
             (seen_rows_of a fine_a x.records ∙ same ∙ sym (seen_rows_of b fine_b y.records)))
           (go s t (λ i. good_s (suc i)) (λ i. good_t (suc i)) (omega only size) (λ i. widths (suc i)) λ i. rows (suc i))
+
+-- The other way round: what is committed says how wide each table is, and gives every lookup.
+pub view_at : (db : Db) (tables : List Table) (t : ℕ) → get_or (map (table_rows db) tables) t (0, []) ≡ table_rows db (the tables t)
+view_at db [] _ = refl
+view_at db (_ ∷ _) zero = refl
+view_at db (_ ∷ rest) (suc t) = view_at db rest t
+
+pub shown_in : (db : Db) → Running db.status db.active → Good db.tables → (t id : ℕ)
+    → look id (table_rows db (the db.tables t)).1 ≡ shown (state db.status) db.tables t id
+shown_in db fine good t id =
+    let records = (the db.tables t).records in
+    ap (look id) (seen_rows_of db fine records) ∙ look_row (live (state db.status)) id records (good t).ascending
+
+pub same_shown : (a b : Db) → Running a.status a.active → Running b.status b.active → Good a.tables → Good b.tables
+    → map (table_rows a) a.tables ≡ map (table_rows b) b.tables
+    → Alike a.tables b.tables × ((t id : ℕ) → shown (state a.status) a.tables t id ≡ shown (state b.status) b.tables t id)
+same_shown a b fine_a fine_b good_a good_b same = (
+    record {
+      size = sym (length-map a.tables (table_rows a)) ∙ ap (λ l. length l) same ∙ length-map b.tables (table_rows b);
+      widths = λ t. ap (λ (it : ℕ × Rows). it.0) (here t);
+    },
+    λ t id. sym (shown_in a fine_a good_a t id) ∙ ap (λ (it : ℕ × Rows). look id it.1) (here t) ∙ shown_in b fine_b good_b t id)
+  where
+    here : (t : ℕ) → table_rows a (the a.tables t) ≡ table_rows b (the b.tables t)
+    here t = sym (view_at a a.tables t) ∙ ap (λ views. get_or views t (0, [])) same ∙ view_at b b.tables t

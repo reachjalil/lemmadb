@@ -4,19 +4,17 @@ from Prim.Native.Nat use ℕ
 from Rattle.lemma_index.specs use Pair, Sorted, cut, put, same
 from Rattle.lemma_index.specs.Lemmas.Order use is_same, same_is
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, cut_has, cut_sorted, put_has, put_sorted
-from Rattle.lemma_mvcc.specs use removable
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Lemmas.Finding use same_bytes_iff
 from Rattle.lemma_core.specs.Sound use AllSorted
 from Rattle.lemma_core.specs.Table use
-    Covered, RecordsIn, Tree, VersionsIn, any_with_key, counts, fill, fill_unique,
-    fill_unique_versions, fill_versions, ids_with, index_row, is_none, key_of, unindex_all,
-    unindex_row, vacuum_versions
+    Covered, RecordsIn, Rule, Tree, VersionsIn, any_with_key, counts, fill, fill_unique, fill_unique_versions,
+    fill_versions, ids_with, index_row, is_none, key_of, left, unindex_all, unindex_each, unindex_row
 from Rattle.lemma_core.types use Keyed, heap-Record as Record, heap-Version as Version
 from std.Bool use false
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 -- ---- One index
 
@@ -210,47 +208,47 @@ sorted_gone id (version ∷ rest) indexes sorted =
 
 -- ---- VACUUM of one row
 
-mod _ (status : List ℕ) (horizon id : ℕ) where
-  pub cleaned_here : (kept versions : List Version) (indexes : List Keyed)
-      → RowIn id (kept ++ versions) indexes
-      → let left = vacuum_versions status horizon id kept versions indexes in RowIn id left.0 left.1
-  cleaned_here kept [] indexes covered = subst (λ l. RowIn id l indexes) (append-nil kept) covered
-  cleaned_here kept (version ∷ rest) indexes covered =
-      by_bool (removable status horizon version.xmin version.xmax)
-        (λ is.
-          let parts = row_parts id kept (version ∷ rest) indexes covered in
-          let after = (row_parts id [ version ] rest indexes parts.1).1 in
-          rw is (
-            cleaned_here kept rest (unindex_row id version.row (kept ++ rest) indexes) (
-              row_cut_left id (kept ++ rest) version.row indexes
-                (row_join id kept rest indexes parts.0 after))))
-        λ isnt. rw isnt (
-          cleaned_here (kept ++ [ version ]) rest indexes
-            (subst (λ l. RowIn id l indexes) (sym (append_assoc kept [ version ] rest)) covered))
+row_left : (id : ℕ) (gone : Rule) (versions : List Version) (indexes : List Keyed)
+    → RowIn id versions indexes
+    → RowIn id (left gone versions) indexes
+row_left id gone [] indexes covered = covered
+row_left id gone (version ∷ rest) indexes covered =
+    let parts = row_parts id [ version ] rest indexes covered in
+    let others = row_left id gone rest indexes parts.1 in
+    by_bool (gone version) (λ is. rw is others)
+      λ isnt. rw isnt (row_join id [ version ] (left gone rest) indexes parts.0 others)
 
-  pub cleaned_other : (other : ℕ) (its kept versions : List Version) (indexes : List Keyed)
-      → other ≢ id
-      → RowIn other its indexes
-      → RowIn other its (vacuum_versions status horizon id kept versions indexes).1
-  cleaned_other _ _ _ [] _ _ covered = covered
-  cleaned_other other its kept (version ∷ rest) indexes differs covered =
-      by_bool (removable status horizon version.xmin version.xmax)
-        (λ is. rw is (
-          cleaned_other other its kept rest (unindex_row id version.row (kept ++ rest) indexes)
-            differs
-            (row_cut_other other id its (kept ++ rest) version.row indexes differs covered)))
-        λ isnt. rw isnt (cleaned_other other its (kept ++ [ version ]) rest indexes differs covered)
+each_here : (id : ℕ) (goes stays : List Version) (indexes : List Keyed)
+    → RowIn id stays indexes
+    → RowIn id stays (unindex_each id goes stays indexes)
+each_here _ [] _ _ covered = covered
+each_here id (version ∷ rest) stays indexes covered =
+    each_here id rest stays (unindex_row id version.row stays indexes)
+      (row_cut_left id stays version.row indexes covered)
 
-  pub cleaned_sorted : (kept versions : List Version) (indexes : List Keyed)
-      → AllSorted indexes
-      → AllSorted (vacuum_versions status horizon id kept versions indexes).1
-  cleaned_sorted _ [] _ sorted = sorted
-  cleaned_sorted kept (version ∷ rest) indexes sorted =
-      by_bool (removable status horizon version.xmin version.xmax)
-        (λ is. rw is (
-          cleaned_sorted kept rest (unindex_row id version.row (kept ++ rest) indexes)
-            (sorted_cut id version.row (kept ++ rest) indexes sorted)))
-        λ isnt. rw isnt (cleaned_sorted (kept ++ [ version ]) rest indexes sorted)
+-- What stays of a row stays in every index.
+pub cleaned_here : (id : ℕ) (gone : Rule) (goes versions : List Version) (indexes : List Keyed)
+    → RowIn id versions indexes
+    → RowIn id (left gone versions) (unindex_each id goes (left gone versions) indexes)
+cleaned_here id gone goes versions indexes covered =
+    each_here id goes (left gone versions) indexes (row_left id gone versions indexes covered)
+
+pub cleaned_other : (id other : ℕ) (its goes stays : List Version) (indexes : List Keyed)
+    → other ≢ id
+    → RowIn other its indexes
+    → RowIn other its (unindex_each id goes stays indexes)
+cleaned_other _ _ _ [] _ _ _ covered = covered
+cleaned_other id other its (version ∷ rest) stays indexes differs covered =
+    cleaned_other id other its rest stays (unindex_row id version.row stays indexes) differs
+      (row_cut_other other id its stays version.row indexes differs covered)
+
+pub cleaned_sorted : (id : ℕ) (goes stays : List Version) (indexes : List Keyed)
+    → AllSorted indexes
+    → AllSorted (unindex_each id goes stays indexes)
+cleaned_sorted _ [] _ _ sorted = sorted
+cleaned_sorted id (version ∷ rest) stays indexes sorted =
+    cleaned_sorted id rest stays (unindex_row id version.row stays indexes)
+      (sorted_cut id version.row stays indexes sorted)
 
 -- ---- Building an index
 

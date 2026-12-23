@@ -6,6 +6,7 @@ pub mod Calls
 pub mod Changes
 pub mod Checks
 pub mod Decoding
+pub mod Drafts
 pub mod Ghosts
 pub mod Lists
 pub mod Locking

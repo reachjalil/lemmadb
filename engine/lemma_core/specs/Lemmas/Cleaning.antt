@@ -5,23 +5,19 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use removable, seen, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Rows, changed_at, row_at, seen_rows, with_id
+from Rattle.lemma_core.specs.Engine use Rows, changed_at, not_empty, row_at, seen_rows, with_id
 from Rattle.lemma_core.specs.Heap use newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Running use All, all_true
-from Rattle.lemma_core.specs.Table use
-    unindex_row, unless_empty, vacuum_records, vacuum_versions, with_versions
+from Rattle.lemma_core.specs.Table use Rule, left, removed_by, unless_empty, vacuum_record, vacuum_records, with_versions
 from Rattle.lemma_core.types use Keyed, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, false, true
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- Rows, for any rule that says which versions are there
-
-abbrev pub Rule : Type 0
-Rule = Version → Bool
 
 abbrev pub seen_by : (status : List ℕ) → Snapshot → Rule
 seen_by status snap version = visible status snap version.xmin version.xmax
@@ -144,46 +140,40 @@ rows_changed rule (first ∷ rest) (suc place) change same =
 
 -- ---- VACUUM, without the indexes
 
-abbrev pub left : (gone : Rule) → List Version → List Version
-left _ [] = []
-left gone (version ∷ rest) = cond (gone version) (left gone rest) (version ∷ left gone rest)
-
 abbrev pub left_records : (gone : Rule) → List Record → List Record
 left_records _ [] = []
 left_records gone (it ∷ rest) =
     unless_empty (with_versions it (left gone it.versions)) (left_records gone rest)
-
-abbrev pub removed_by : (status : List ℕ) (horizon : ℕ) → Rule
-removed_by status horizon version = removable status horizon version.xmin version.xmax
-
-versions_left :
-    (status : List ℕ) (horizon id : ℕ) (kept versions : List Version) (indexes : List Keyed)
-    → (vacuum_versions status horizon id kept versions indexes).0
-      ≡ kept ++ left (removed_by status horizon) versions
-versions_left _ _ _ kept [] _ = sym (append-nil kept)
-versions_left status horizon id kept (version ∷ rest) indexes =
-    by_bool (removable status horizon version.xmin version.xmax)
-      (λ is. rw is (
-        versions_left status horizon id kept rest
-          (unindex_row id version.row (kept ++ rest) indexes)))
-      λ isnt. rw isnt (
-        versions_left status horizon id (kept ++ [ version ]) rest indexes
-        ∙ append_assoc kept [ version ] (left (removed_by status horizon) rest))
 
 pub records_left : (status : List ℕ) (horizon : ℕ) (records : List Record) (indexes : List Keyed)
     → (vacuum_records status horizon records indexes).0
       ≡ left_records (removed_by status horizon) records
 records_left _ _ [] _ = refl
 records_left status horizon (it ∷ rest) indexes =
-    let first = vacuum_versions status horizon it.id [] it.versions indexes in
-    ap
-      (λ versions.
-        unless_empty (with_versions it versions) (vacuum_records status horizon rest first.1).0)
-      (versions_left status horizon it.id [] it.versions indexes)
-    ∙ ap (unless_empty (with_versions it (left (removed_by status horizon) it.versions)))
-        (records_left status horizon rest first.1)
+    ap (unless_empty (with_versions it (left (removed_by status horizon) it.versions)))
+      (records_left status horizon rest (vacuum_record status horizon it indexes).1)
 
-shown_left : (rule gone : Rule)
+pub left_none : (versions : List Version) → left (λ _. false) versions ≡ versions
+left_none [] = refl
+left_none (version ∷ rest) = ap (λ l. version ∷ l) (left_none rest)
+
+-- `drop_empty` is a VACUUM that finds nothing to remove.
+pub empty_left : (records : List Record) → not_empty records ≡ left_records (λ _. false) records
+empty_left [] = refl
+empty_left (it ∷ rest) =
+    ap₂ (λ versions others. unless_empty (with_versions it versions) others)
+      (sym (left_none it.versions)) (empty_left rest)
+
+-- Two that go one after the other are as one.
+pub left_twice : (one two : Rule) (versions : List Version)
+    → left two (left one versions) ≡ left (λ version. one version || two version) versions
+left_twice _ _ [] = refl
+left_twice one two (version ∷ rest) =
+    let others = left_twice one two rest in
+    by_bool (one version) (λ is. rw is others)
+      λ isnt. rw isnt (by_bool (two version) (λ is. rw is others) λ stays. rw stays (ap (λ l. version ∷ l) others))
+
+pub shown_left : (rule gone : Rule)
     → ((version : Version) → gone version ≡ true → rule version ≡ false)
     → (versions : List Version) → shown rule (left gone versions) ≡ shown rule versions
 shown_left _ _ _ [] = refl
@@ -193,7 +183,7 @@ shown_left rule gone unseen (version ∷ rest) =
       (λ is. rw (is, unseen version is) (others ∙ sym (over_none (shown rule rest))))
       λ isnt. rw isnt (ap (λ row. over row (cond (rule version) (some version.row) none)) others)
 
-rows_left : (rule gone : Rule)
+pub rows_left : (rule gone : Rule)
     → ((version : Version) → gone version ≡ true → rule version ≡ false)
     → (records : List Record)
     → shown_rows rule (left_records gone records) ≡ shown_rows rule records

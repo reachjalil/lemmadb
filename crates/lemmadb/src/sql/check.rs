@@ -59,15 +59,16 @@ fn shapes(log: &[u8]) -> Option<Vec<Shape>> {
         while at < ops.len() {
             let word = |place| word_at(ops, at + place).map(|word| word as usize);
             let size = match ops[at] {
-                1 => 9,
+                1 | 5 => 9,
                 2 => 18 + 8 * word(10)?,
                 3 => 25 + word(17)?,
                 _ => 17,
             };
-            if ops[at] < 3 {
+            if !matches!(ops[at], 3 | 4) {
                 match decode_ops(ops.get(at..at + size)?)?.pop()? {
                     Op::AddTable(columns) => tables.push(Shape { columns, indexes: Vec::new() }),
                     Op::AddIndex(table, unique, columns) => tables.get_mut(table)?.indexes.push((columns, unique)),
+                    Op::DropIndex(table) => drop(tables.get_mut(table)?.indexes.pop()),
                     _ => {}
                 }
             }

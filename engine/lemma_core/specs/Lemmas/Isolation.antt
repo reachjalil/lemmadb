@@ -10,18 +10,17 @@ from Rattle.lemma_mvcc.specs use ended, has, seen, state, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete,
-    failed, fresh_snapshot, hold, insert, is_failed, leave, let_go, logged, mark, running, scan, seen_rows,
-    settle, snapshot_for, stays, table_at, update, vacuum, with_id
+    Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete, drop_empty, failed,
+    fresh_snapshot, hold, insert, is_failed, leave, let_go, logged, mark, running, scan, seen_rows, settle,
+    snapshot_for, stays, table_at, update, vacuum, vacuum_rows, with_id, with_log
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
-    Rule, left, over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
-from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
-    OnlyLog, commit_kept, logged_only, with_log
+    over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use OnlyLog, commit_kept, logged_only
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     Kept, Quiet, at_place, fresh_sees, held_is, others_seen, own_or_committed, scan_is,
     snapshot_held, snapshot_new, view, view_of, who, who_at, who_is
 from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use
-    InUse, caller, may_commit, reach_does, reach_holds, vacuum_unmoved
+    InUse, caller, drop_empty_unmoved, may_commit, reach_does, reach_holds, vacuum_rows_unmoved, vacuum_unmoved
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
     Follows, Holds, IsRow, IsTable, Linked, Settled, Stamped, Through, knows, linked_at
 from Rattle.lemma_core.specs.Lemmas.Running use
@@ -29,7 +28,7 @@ from Rattle.lemma_core.specs.Lemmas.Running use
     state_set
 from Rattle.lemma_core.specs.Sound use
     Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, UndoTo, Update, Vacuum, called, committed, table_rows
-from Rattle.lemma_core.specs.Table use new_table
+from Rattle.lemma_core.specs.Table use Rule, left, new_table
 from Rattle.lemma_core.types use
     Active, Db, Done, Outcome, RolledBack, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb, leb, ltb
@@ -106,6 +105,25 @@ vacuum_unseen db reach = (vacuum_unmoved db (reach_holds db reach)).scans
 pub vacuum_commits_nothing : (db : Db) → Reach db → committed (vacuum db).0 ≡ committed db
 vacuum_commits_nothing db reach =
     ((vacuum_unmoved db (reach_holds db reach)).quiet 0).commits_nothing
+
+-- The same holds if only some rows of a table are cleaned ..
+pub vacuum_rows_unseen : (table : ℕ) (rows : List ℕ) (db : Db) → Reach db
+    → (xid other : ℕ) → scan xid other (vacuum_rows table rows db).0 ≡ scan xid other db
+vacuum_rows_unseen table rows db reach = (vacuum_rows_unmoved table rows db (reach_holds db reach)).scans
+
+pub vacuum_rows_commits_nothing : (table : ℕ) (rows : List ℕ) (db : Db) → Reach db
+    → committed (vacuum_rows table rows db).0 ≡ committed db
+vacuum_rows_commits_nothing table rows db reach =
+    ((vacuum_rows_unmoved table rows db (reach_holds db reach)).quiet 0).commits_nothing
+
+-- .. and if the rows without a version go.
+pub drop_empty_unseen : (table : ℕ) (db : Db) → Reach db
+    → (xid other : ℕ) → scan xid other (drop_empty table db).0 ≡ scan xid other db
+drop_empty_unseen table db reach = (drop_empty_unmoved table db (reach_holds db reach)).scans
+
+pub drop_empty_commits_nothing : (table : ℕ) (db : Db) → Reach db → committed (drop_empty table db).0 ≡ committed db
+drop_empty_commits_nothing table db reach =
+    ((drop_empty_unmoved table db (reach_holds db reach)).quiet 0).commits_nothing
 
 -- ---- Many calls
 
@@ -300,7 +318,7 @@ abbrev pub rows_of : Option (ℕ × Rows) → Option Rows
 rows_of none = none
 rows_of (some it) = some it.1
 
-committed_at : (db : Db) (tables : List Table) (table : ℕ)
+pub committed_at : (db : Db) (tables : List Table) (table : ℕ)
     → rows_of (get_elem? (map (table_rows db) tables) table)
       ≡ cond (leb (length tables) table) none (
           some
@@ -312,7 +330,7 @@ committed_at db (_ ∷ rest) (suc table) =
     let same : leb (suc (length rest)) (suc table) ≡ leb (length rest) table = grind in
     rw same (committed_at db rest table)
 
-who_new : (active : List Active) (new : Active)
+pub who_new : (active : List Active) (new : Active)
     → All (λ (it : Active). it.xid < new.xid) active
     → who new.xid (active ++ [ new ]) ≡ some new
 who_new [] new _ = let same : eqb new.xid new.xid ≡ true = grind in rw same refl

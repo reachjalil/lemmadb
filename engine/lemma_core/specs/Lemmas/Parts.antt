@@ -1,0 +1,137 @@
+-- A table in parts: put together, the parts are what one read of the whole table gives.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, keep, seen_row, seen_rows, snapshot_of, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids, position
+from Rattle.lemma_core.specs.Plan use first_id, meets, records_from, records_in, rows_in, rows_part
+from Rattle.lemma_core.types use Db, heap-Record as Record
+from native.Bool use leb, ltb
+from native.List use drop, drop-drop, drop-nil, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- How many versions these records have together
+abbrev pub versions_in : List Record → ℕ
+versions_in [] = 0
+versions_in (it ∷ rest) = length it.versions + versions_in rest
+
+-- All but the last of them
+abbrev pub before_last : List Record → List Record
+before_last [] = []
+before_last (_ ∷ []) = []
+before_last (it ∷ next ∷ rest) = it ∷ before_last (next ∷ rest)
+
+-- ---- What a part leaves for the next one
+
+mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) where
+  abbrev pub kept : List Record → Rows
+  kept records = keep test (seen_rows status snap records)
+
+  one_more : (id : ℕ) (row : Option (List Value)) (front back all : Rows) → keep test front ++ keep test back ≡ keep test all
+      → keep test (with_id id row front) ++ keep test back ≡ keep test (with_id id row all)
+  one_more _ none _ _ _ is = is
+  one_more id (some row) _ _ _ is =
+      by_bool (test row) (λ yes. rw yes (ap (λ l. (id, row) ∷ l) is)) λ no. rw no is
+
+  pub kept_split : (count : ℕ) (records : List Record)
+      → kept (take count records) ++ kept (drop count records) ≡ kept records
+  kept_split zero _ = refl
+  kept_split (suc _) [] = refl
+  kept_split (suc count) (it ∷ rest) =
+      one_more it.id (seen_row status snap it) (seen_rows status snap (take count rest))
+        (seen_rows status snap (drop count rest)) (seen_rows status snap rest) (kept_split count rest)
+
+-- ---- Where the next part begins
+
+-- The id of any later record is above that of the first.
+later : (first count : ℕ) (rest : List Record) {id : ℕ} → first_id (drop count rest) ≡ some id
+    → AllAbove first (ids rest) → first < id
+later _ count [] is _ = absurd (cc only (is, drop-nil {A = Record} count))
+later _ zero (next ∷ _) {id} is above = let same : next.id ≡ id = cc only is in grind only (same, above.0)
+later first (suc count) (_ ∷ rest) is above = later first count rest is above.1
+
+-- In rising order, the records from an id on begin with the record that has it.
+pub found_again : (count : ℕ) (records : List Record) {id : ℕ} → Ascending (ids records)
+    → first_id (drop count records) ≡ some id → records_from id records ≡ drop count records
+found_again count [] _ is = absurd (cc only (is, drop-nil {A = Record} count))
+found_again zero (it ∷ rest) {id} _ is =
+    let same : it.id ≡ id = cc only is in
+    let not_less : ltb it.id id ≡ false = grind only same in rw not_less refl
+found_again (suc count) (it ∷ rest) {id} rises is =
+    let less : ltb it.id id ≡ true = grind only (later it.id count rest is rises.0) in
+    rw less (found_again count rest rises.1 is)
+
+pub moves_on : (from most : ℕ) (records : List Record) {id : ℕ} → Ascending (ids records)
+    → first_id (drop (records_in most (records_from from records)) (records_from from records)) ≡ some id → from < id
+moves_on _ _ [] _ is = absurd cc
+moves_on from most (it ∷ rest) {id} rises is = by_bool (ltb it.id from)
+    (λ less. moves_on from most rest rises.1 (rw less at is))
+    λ reached. go (rw reached at is) (grind only reached)
+  where
+    go : first_id (drop (records_in most (it ∷ rest)) (it ∷ rest)) ≡ some id → from ≤ it.id → from < id
+    go is least = by_bool (leb most (length it.versions))
+        (λ full. omega (later it.id 0 rest (rw full at is) rises.0, least))
+        λ fits. omega (later it.id (records_in (most - length it.versions) rest) rest (rw fits at is) rises.0, least)
+
+-- ---- So the parts together are the whole
+
+pub from_start : (records : List Record) → records_from 0 records ≡ records
+from_start [] = refl
+from_start (it ∷ _) = let not_less : ltb it.id 0 ≡ false = grind only in rw not_less refl
+
+mod _ (at : ℕ) (pred : Pred) (most : ℕ) (db : Db) (records : List Record) (from : ℕ) where
+  abbrev from_here : List Record
+  from_here = records_from from records
+
+  abbrev rows_from : ℕ → Rows
+  rows_from id = rows_in db.status (snapshot_of at db) pred (records_from id records)
+
+  -- What a part leaves out is what a part from the id that it names begins with.
+  pub goes_on : {next : ℕ} → Ascending (ids records) → (rows_part at pred most db from_here).1 ≡ some next
+      → (rows_part at pred most db from_here).0 ++ rows_from next ≡ rows_from from
+  goes_on {next} rises is =
+      let start : ℕ = position from (ids records) in
+      let count : ℕ = records_in most from_here in
+      let joined : drop count from_here ≡ drop (start + count) records = drop-drop count start records in
+      let there : records_from next records ≡ drop count from_here =
+            found_again (start + count) records rises (ap first_id (sym joined) ∙ is) ∙ sym joined in
+      ap (λ l. (rows_part at pred most db from_here).0 ++ rows_in db.status (snapshot_of at db) pred l) there
+      ∙ kept_split db.status (snapshot_of at db) (meets pred) count from_here
+
+  pub is_last : (rows_part at pred most db from_here).1 ≡ none
+      → (rows_part at pred most db from_here).0 ≡ rows_from from
+  is_last is =
+      let count : ℕ = records_in most from_here in
+      sym (append-nil (rows_part at pred most db from_here).0)
+      ∙ ap (λ l. (rows_part at pred most db from_here).0 ++ rows_in db.status (snapshot_of at db) pred l)
+          (sym (nothing (drop count from_here) is))
+      ∙ kept_split db.status (snapshot_of at db) (meets pred) count from_here
+    where
+      nothing : (l : List Record) → first_id l ≡ none → l ≡ []
+      nothing [] _ = refl
+      nothing (_ ∷ _) is = absurd cc
+
+-- ---- How much a part looks at
+
+longer : (it : Record) (most : ℕ) (rest : List Record) → length it.versions < most
+    → versions_in (before_last rest) < most - length it.versions → versions_in (before_last (it ∷ rest)) < most
+longer _ _ [] fits _ = omega fits
+longer _ _ (_ ∷ _) fits rest = omega (fits, rest)
+
+-- Without its last record, fewer versions than it may look at. So one long list of versions is the most that it
+-- looks at beyond that.
+pub bounded : (most : ℕ) (records : List Record) → 0 < most
+    → versions_in (before_last (take (records_in most records) records)) < most
+bounded _ [] any = any
+bounded most (it ∷ rest) any = by_bool (leb most (length it.versions)) (λ full. rw full any)
+    λ more.
+      let fits : length it.versions < most = grind only more in
+      rw more
+        (longer it most (take (records_in (most - length it.versions) rest) rest) fits
+          (bounded (most - length it.versions) rest (omega fits)))

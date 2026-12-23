@@ -1,6 +1,6 @@
 -- One table and its indexes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
 from Rattle.lemma_index.specs use cut, has, put, range
 from Rattle.lemma_key.specs use encode_key
 from Rattle.lemma_mvcc.specs use removable
@@ -8,12 +8,13 @@ from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Null, Value
 from Rattle.lemma_core.specs.Heap use find, holds_key, ids, position
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Free, Gone, Keyed, Put, Table, TooLate, Wait, heap-Record as Record,
+    AddIndex, AddTable, DropIndex, Free, Gone, Keyed, Put, Table, TooLate, Wait, heap-Record as Record,
     heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb, ltb
-from native.List use get_or, length
+from native.List use get_or, length, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -48,6 +49,14 @@ abbrev pub same_bytes : List ℕ → List ℕ → Bool
 same_bytes [] [] = true
 same_bytes (a ∷ s) (b ∷ t) = eqb a b && same_bytes s t
 same_bytes _ _ = false
+
+abbrev pub versions_of : (id : ℕ) → List Record → List Version
+versions_of _ [] = []
+versions_of id (it ∷ rest) = cond (eqb it.id id) it.versions (versions_of id rest)
+
+abbrev pub Among : {A : Type 0} → A → List A → Type 0
+Among _ [] = ⊥
+Among x (y ∷ rest) = (y ≡ x) ⊎ Among x rest
 
 abbrev pub Tree : Type 0
 Tree = List (List ℕ × ℕ)
@@ -158,17 +167,36 @@ without_entry id gone left it =
 abbrev pub unindex_row : ℕ → (gone : List Value) → (left : List Version) → List Keyed → List Keyed
 unindex_row id gone left = map (without_entry id gone left)
 
--- ---- Cleaning up. `kept` are the versions before, which are checked already.
+-- ---- Cleaning up
 
-abbrev pub vacuum_versions : (status : List ℕ) (horizon id : ℕ) (kept versions : List Version)
-    → List Keyed → List Version × List Keyed × ℕ
-vacuum_versions _ _ _ kept [] indexes = (kept, indexes, 0)
-vacuum_versions status horizon id kept (version ∷ rest) indexes =
-    cond (removable status horizon version.xmin version.xmax)
-      (let left = vacuum_versions status horizon id kept rest
-            (unindex_row id version.row (kept ++ rest) indexes) in
-       (left.0, left.1, suc left.2))
-      (vacuum_versions status horizon id (kept ++ [ version ]) rest indexes)
+-- Says of a version whether it goes, or whether it is there
+abbrev pub Rule : Type 0
+Rule = Version → Bool
+
+-- What no transaction can see any more
+abbrev pub removed_by : (status : List ℕ) (horizon : ℕ) → Rule
+removed_by status horizon version = removable status horizon version.xmin version.xmax
+
+abbrev pub left : (gone : Rule) → List Version → List Version
+left _ [] = []
+left gone (version ∷ rest) = cond (gone version) (left gone rest) (version ∷ left gone rest)
+
+abbrev pub taken_out : (gone : Rule) → List Version → List Version
+taken_out _ [] = []
+taken_out gone (version ∷ rest) = cond (gone version) (version ∷ taken_out gone rest) (taken_out gone rest)
+
+-- The entries of the versions that go, unless one of those that stay has the same key
+abbrev pub unindex_each : ℕ → (goes stays : List Version) → List Keyed → List Keyed
+unindex_each _ [] _ indexes = indexes
+unindex_each id (version ∷ rest) stays indexes =
+    unindex_each id rest stays (unindex_row id version.row stays indexes)
+
+abbrev pub vacuum_versions : (status : List ℕ) (horizon id : ℕ) → List Version → List Keyed
+    → List Version × List Keyed × ℕ
+vacuum_versions status horizon id versions indexes =
+    let stays = left (removed_by status horizon) versions in
+    let goes = taken_out (removed_by status horizon) versions in
+    (stays, unindex_each id goes stays indexes, length goes)
 
 abbrev pub with_versions : Record → List Version → Record
 with_versions it versions = record { id = it.id; versions = versions }
@@ -176,7 +204,7 @@ with_versions it versions = record { id = it.id; versions = versions }
 abbrev pub vacuum_record : (status : List ℕ) (horizon : ℕ) → Record → List Keyed
     → Record × List Keyed × ℕ
 vacuum_record status horizon it indexes =
-    let left = vacuum_versions status horizon it.id [] it.versions indexes in
+    let left = vacuum_versions status horizon it.id it.versions indexes in
     (with_versions it left.0, left.1, left.2)
 
 abbrev pub unless_empty : Record → List Record → List Record
@@ -293,6 +321,14 @@ abbrev pub with_index : (columns : List ℕ) (unique : Bool) → Tree → Table 
 with_index columns unique tree table = with_rows table table.next_id table.records
     (table.indexes ++ [ record { columns = columns; unique = unique; tree = tree } ])
 
+-- Without the last one, if there is one
+mod _ {A : Type 0} where
+  abbrev pub but_last : List A → List A
+  but_last l = take (length l - 1) l
+
+abbrev pub shortened : Table → Table
+shortened table = with_rows table table.next_id table.records (but_last table.indexes)
+
 -- Changes the table at a place, if there is one
 abbrev pub changed : ℕ → (Table → Table) → List Table → List Table
 changed _ _ [] = []
@@ -305,6 +341,7 @@ apply (AddIndex at unique columns) tables =
     changed at (λ table. with_index columns unique (fill table.records columns []) table) tables
 apply (Put at id row) tables = changed at (put_row id row) tables
 apply (Gone at id) tables = changed at (drop_row id) tables
+apply (DropIndex at) tables = changed at shortened tables
 
 abbrev pub apply_all : List Op → List Table → List Table
 apply_all [] tables = tables
@@ -326,12 +363,14 @@ fits_width (AddIndex _ _ columns) (some count) = all_under count columns
 fits_width (Put _ id row) (some count) =
     eqb (length row) count && (ltb 0 id && ltb id 18446744073709551615)
 fits_width (Gone _ _) (some _) = true
+fits_width (DropIndex _) (some _) = true
 
 abbrev pub table_named : Op → ℕ
 table_named (AddTable _) = 0
 table_named (AddIndex at _ _) = at
 table_named (Put at _ _) = at
 table_named (Gone at _) = at
+table_named (DropIndex at) = at
 
 abbrev pub can_apply : List Table → Op → Bool
 can_apply tables op = fits_width op (width tables (table_named op))

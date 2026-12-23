@@ -5,7 +5,7 @@
 //! The choice changes how much is read and never the answer, which the contracts of `matching` and
 //! `query` say. Whatever an index gives, the condition is looked at again on the row itself.
 
-use super::heap::{find, seen_version};
+use super::heap::{Record, find, position, seen_version};
 use super::{Db, Keyed, add_counts, key_bytes, project, same_bytes};
 use crate::lemma_exec::{Pred, eval, top_k};
 use crate::lemma_index::compare_bytes;
@@ -240,10 +240,9 @@ fn rows_by(db: &Db, at: usize, table: usize, pred: &Pred, ids: &[u64]) -> Vec<(u
     rows
 }
 
-/// The same from the whole table.
-fn rows_all(db: &Db, at: usize, table: usize, pred: &Pred) -> Vec<(u64, Vec<Value>)> {
+/// The rows of these records that the transaction sees and that meet the condition.
+fn rows_in(db: &Db, at: usize, pred: &Pred, records: &[Record]) -> Vec<(u64, Vec<Value>)> {
     let snapshot = db.snapshot_of(at);
-    let records = &db.tables[table].records;
     let mut rows = Vec::new();
     for i in 0..records.len() {
         if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {
@@ -253,6 +252,11 @@ fn rows_all(db: &Db, at: usize, table: usize, pred: &Pred) -> Vec<(u64, Vec<Valu
         }
     }
     rows
+}
+
+/// The same from the whole table.
+fn rows_all(db: &Db, at: usize, table: usize, pred: &Pred) -> Vec<(u64, Vec<Value>)> {
+    rows_in(db, at, pred, &db.tables[table].records)
 }
 
 /// The rows that meet the condition, by id, and how much was read: index entries, and rows looked at.
@@ -277,6 +281,46 @@ pub fn matching(db: &Db, xid: u64, table: usize, pred: &Pred) -> Option<Vec<(u64
     let _from = &db.tables[table];
     let (rows, _reads) = rows_met(db, at, table, pred);
     Some(rows)
+}
+
+// ---- A table in parts
+
+/// How many of these records have `most` versions together, and one at least if there is one. A record can have
+/// many versions, so it's them that a part has to count.
+fn records_in(records: &[Record], most: usize) -> usize {
+    let mut left = most;
+    for i in 0..records.len() {
+        let count = records[i].versions.len();
+        if count >= left {
+            return i + 1;
+        }
+        left -= count;
+    }
+    records.len()
+}
+
+/// A part of what `matching` gives, so that a large table needn't be read at once: the rows whose ids are at least
+/// `from`, until it has looked at `most` versions. Also the id where the next part begins, or None after the last.
+/// If an index leaves few rows, the first part has them all.
+pub fn part(
+    db: &Db,
+    xid: u64,
+    table: usize,
+    pred: &Pred,
+    from: u64,
+    most: usize,
+) -> Option<(Vec<(u64, Vec<Value>)>, Option<u64>)> {
+    let at = db.reader(xid, table)?;
+    check_pred(pred);
+    let here = &db.tables[table];
+    if from == 0 && fewest(&here.indexes, pred, worth(here.records.len())).0.is_some() {
+        return Some((rows_met(db, at, table, pred).0, None));
+    }
+    let start = position(&here.records, from);
+    let left = &here.records[start..here.records.len()];
+    let count = records_in(left, most);
+    let next = if count < left.len() { Some(left[count].id) } else { None };
+    Some((rows_in(db, at, pred, &left[0..count]), next))
 }
 
 // ---- Rows in the order of an index
@@ -468,6 +512,23 @@ pub fn query_counted(
         None => rows_met(db, at, table, pred),
     };
     (Some(top_k(without_ids(rows), column, desc, limit)), add_counts(reads, read))
+}
+
+/// What `query` gives, if an index in the order of the column has it at its start, and else `None`. Then the
+/// caller can read a large table in parts.
+pub fn early(
+    db: &Db,
+    xid: u64,
+    table: usize,
+    pred: &Pred,
+    column: usize,
+    desc: bool,
+    limit: usize,
+) -> Option<Vec<Vec<Value>>> {
+    match db.reader(xid, table) {
+        Some(at) => tries(db, at, table, pred, column, desc, limit).0,
+        None => None,
+    }
 }
 
 /// Whether `query` reads the first rows from an index in the order of the ORDER BY column, for EXPLAIN.

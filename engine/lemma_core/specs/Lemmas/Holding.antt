@@ -28,13 +28,13 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What the transaction sees while it holds
 
-past_both : {A : Type 0} (a b : Bool) (one two three : A)
+pub past_both : {A : Type 0} (a b : Bool) (one two three : A)
     → a ≡ false
     → b ≡ false
     → cond a one (cond b two three) ≡ three
 past_both _ _ _ _ _ first second = rw (first, second) refl
 
-who_set : (xid : ℕ) (active : List Active) (at : ℕ) (mine other : Active)
+pub who_set : (xid : ℕ) (active : List Active) (at : ℕ) (mine other : Active)
     → active_at xid active ≡ some at
     → get_elem? active at ≡ some mine
     → other.xid ≡ mine.xid

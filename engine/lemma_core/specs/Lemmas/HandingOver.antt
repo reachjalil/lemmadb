@@ -1,453 +1,53 @@
--- The log can be handed over piece by piece, and nothing else changes. With all that was handed over in front of it
--- again, a database is one that `Reach` has, so every theorem about those holds of the log as a whole.
+-- A program that keeps its log in a file takes it out of the engine piece by piece, and nothing else changes. With all
+-- that was handed over in front of it again, a database is one that `Reach` has, so every theorem about those holds of
+-- the log as a whole.
 
-from Prim.Native.Nat use suc, ℕ
-from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
-from Rattle.lemma_mvcc.specs use horizon
-from Rattle.lemma_mvcc.types use Snapshot
-from Rattle.lemma_row.types use Value
-from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
-from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, Place, Rows, Spot, WRITING, abort, active_at, and_then, append_ops, build_index, commit,
-    commit_free, commit_logged, create_index, create_table, delete, delete_at_place, did, end_version, fail,
-    fail_with, hand_over, hold, hold_with, if_free, if_taken, in_the_way, insert, insert_at_place, is_failed,
-    is_held, leave, let_go, live_snapshots, lock, lock_at_place, lock_if, lock_seen, lock_table, lock_taken,
-    locker, locker_at, logged, mark, mark_with, may_lock, may_target, no_version, old_row, oldest, ops_at,
-    reached_by, reader, recover, refused, replace, rolled, scan, seen_rows, snapshot_for, snapshot_of, stop, store, table_at, take_row,
-    taking, target, target_at, target_seen, undo, undo_to, undo_with, update, update_at_place, update_mode,
-    vacuum, wait, waiting, with_locks, with_log, with_new_version, with_tables, with_waits, without_waiter,
-    writer, writer_at
-from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
-from Rattle.lemma_core.specs.Lemmas.Recovery use CutAt, cut, durable
-from Rattle.lemma_core.specs.Ops use ops_bytes
-from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
-    Vacuum, called, committed
-from Rattle.lemma_core.specs.Table use
-    all_under, changed, fill, fill_unique, new_table, no_record, unique_allows, vacuum_tables, versions_at,
-    with_index
-from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone, Keyed,
-    NoTransaction, Outcome, Put, TooLate, Update as RowUpdate, Wait, heap-Record as Record, heap-Verdict as
-    Verdict, heap-Version as Version, rowlock-RowMode as RowMode
-from RattleGenerated.Prelude use Err, Ok, Result
-from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, get_or, length
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
-from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.lemma_core.specs.Engine use cut_log, hand_over, recover, scan
+from Rattle.lemma_core.specs.Lemmas.Filing use Filed, filed_anew, filed_call, filed_cut, filed_durable, filed_torn, on_file, scan_along
+from Rattle.lemma_core.specs.Lemmas.Recovery use CutAt, since_reach
+from Rattle.lemma_core.specs.Sound use Call, Reach, Since, Stands_for, committed, renews
+from Rattle.lemma_core.types use Db
+from native.List use length
+from std.Bool use false
+from std.List use List, [], append-nil, ◌++◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
--- ---- What a transaction sees doesn't depend on the log
+-- `given` is all that was handed over, one piece behind the other, and `db` is the engine now. The first `base` bytes
+-- of `given` were written anew by the program itself.
+pub data Handed : (given : List ℕ) (base : ℕ) → Db → Type 0 where
+  -- Nothing was handed over yet, as in a new database, or in one that `recover` has just given.
+  whole : {base : ℕ} {db : Db} → Since base db → Handed [] base db
+  goes_on : {given : List ℕ} {base : ℕ} {db after : Db} → Handed given base db → (call : Call db after) → renews call ≡ false
+      → Handed given base after
+  hands_over : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db
+      → Handed (given ++ (hand_over db).1) base (hand_over db).0
+  -- A shorter file takes the place of the old one. Other transactions can be in the middle of their work.
+  anew : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → (bytes : List ℕ) (frames : ℕ)
+      → Stands_for bytes frames db → Handed bytes (length bytes) (cut_log frames db)
 
-same_snapshot : (log : List ℕ) (at : ℕ) (db : Db) → snapshot_of at (with_log log db) ≡ snapshot_of at db
-same_snapshot log at db = go (get_elem? db.active at)
-  where
-    go : (found : Option Active) → snapshot_for found (with_log log db) ≡ snapshot_for found db
-    go none = refl
-    go (some _) = refl
+handed_filed : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → Filed given base db
+handed_filed (whole since) = since
+handed_filed (goes_on {given} {base} {db} {after} before call same) = filed_call given base db after (handed_filed before) call same
+handed_filed (hands_over {given} {base} {db} before) = filed_cut given base db (handed_filed before)
+handed_filed (anew {given} {base} {db} before bytes frames stands) =
+    filed_anew given bytes base frames db (handed_filed before) stands
 
-pub same_scan : (log : List ℕ) (xid table : ℕ) (db : Db) → scan xid table (with_log log db) ≡ scan xid table db
-same_scan log xid table db = go (reader xid table db)
-  where
-    seen : Snapshot → Option Rows
-    seen snap = some (seen_rows db.status snap (table_at table db).records)
-    go : (found : Option ℕ)
-        → elim found [ none ↦ none | some at ↦ seen (snapshot_of at (with_log log db)) ]
-          ≡ elim found [ none ↦ none | some at ↦ seen (snapshot_of at db) ]
-    go none = refl
-    go (some at) = ap seen (same_snapshot log at db)
+-- With the pieces in front of its log, the database is one that calls have made. It has kept its whole log.
+pub handed_reach : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → Reach (on_file given db)
+handed_reach before = since_reach (handed_filed before)
 
-mod _ (gone : List ℕ) where
-  -- The database as it is with `gone` in front of its log
-  abbrev pub behind : Db → Db
-  behind db = with_log (gone ++ db.log) db
+-- The pieces and the rest of the log bring back all that is committed.
+pub handed_durable : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db
+    → committed (recover (given ++ db.log)).0 ≡ committed db
+handed_durable {given} {base} {db} before = filed_durable given base db (handed_filed before)
 
-  abbrev both : {A : Type 0} → Db × A → Db × A
-  both it = (behind it.0, it.1)
+-- If they end too early, they bring back what was committed at some moment before.
+pub handed_cut : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → (n : ℕ) → base ≤ n → CutAt n (on_file given db)
+handed_cut {given} {base} {db} before n low = filed_torn given base n db (handed_filed before) low
 
-  -- Both sides ask the same question.
-  either : {A : Type 0} (b : Bool) {x y : Db × A} {x' y' : Db × A} → x' ≡ both x → y' ≡ both y
-      → cond b x' y' ≡ both (cond b x y)
-  either true is _ = is
-  either false _ is = is
-
-  -- ---- The steps of a call
-
-  fail_moves : (at : ℕ) (db : Db) → fail at (behind db) ≡ behind (fail at db)
-  fail_moves at db = go (get_elem? db.active at)
-    where
-      stops : (marked : Bool) (x y : Db) → cond marked (behind x) (behind y) ≡ behind (cond marked x y)
-      stops true _ _ = refl
-      stops false _ _ = refl
-      go : (found : Option Active) → fail_with at found (behind db) ≡ behind (fail_with at found db)
-      go none = refl
-      go (some mine) = stops mine.marked (stop at mine db) (rolled at mine db)
-
-  wait_moves : (at xid holder : ℕ) (db : Db) → wait at xid holder (behind db) ≡ both (wait at xid holder db)
-  wait_moves at xid holder db = either (deadlock (waiting xid holder db).waits xid)
-      (ap (λ db. (db, Deadlock)) (fail_moves at (waiting xid holder db))) refl
-
-  lock_moves : (at xid table : ℕ) (db : Db) → lock_table at xid table (behind db) ≡ both (lock_table at xid table db)
-  lock_moves at xid table db = go (blocker xid table WRITING db.locks)
-    where
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (with_locks (tried xid table WRITING db.locks) (behind db), Ok at)
-            | some holder ↦ refused (wait at xid holder (behind db))
-          ] ≡ both {A = Place} (elim found [
-            | none ↦ (with_locks (tried xid table WRITING db.locks) db, Ok at)
-            | some holder ↦ refused (wait at xid holder db)
-          ])
-      go none = refl
-      go (some holder) = ap refused (wait_moves at xid holder db)
-
-  writer_moves : (xid table : ℕ) (db : Db) → writer xid table (behind db) ≡ both (writer xid table db)
-  writer_moves xid table db = go (active_at xid db.active)
-    where
-      go : (found : Option ℕ) → writer_at found xid table (behind db) ≡ both (writer_at found xid table db)
-      go none = refl
-      go (some at) = either (is_failed at db) refl
-          (either (is_held at db || leb (length db.tables) table) refl
-            (lock_moves at xid table (with_waits (without_waiter xid db.waits) db)))
-
-  then_moves : {A : Type 0} (step : Db × Result A Outcome) {step' : Db × Result A Outcome}
-      (next : A → Db → Db × Outcome)
-      → step' ≡ both step → ((it : A) (db : Db) → next it (behind db) ≡ both (next it db))
-      → and_then step' next ≡ both (and_then step next)
-  then_moves step next is each = ap (λ step. and_then step next) is ∙ go step
-    where
-      go : (step : Db × Result _ Outcome) → and_then (both step) next ≡ both (and_then step next)
-      go (_, Err _) = refl
-      go (db, Ok it) = each it db
-
-  free_moves : (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
-      → next (behind db) ≡ both (next db)
-      → if_free at xid late verdict next (behind db) ≡ both (if_free at xid late verdict next db)
-  free_moves _ _ _ Free _ _ is = is
-  free_moves at xid _ (Wait holder) _ db _ = wait_moves at xid holder db
-  free_moves at _ late TooLate _ db _ = ap (λ db. (db, late)) (fail_moves at db)
-
-  -- A row lock is free, or somebody holds it.
-  taken_moves : (at xid : ℕ) (step : Db × Option ℕ) (next : Db → Db × Outcome)
-      → ((db : Db) → next (behind db) ≡ both (next db))
-      → if_taken at xid (both step) next ≡ both (if_taken at xid step next)
-  taken_moves _ _ (db, none) _ is = is db
-  taken_moves at xid (db, some holder) _ _ = wait_moves at xid holder db
-
-  way_moves : (at xid : ℕ) (waits : Bool) (holder : ℕ) (db : Db)
-      → in_the_way at xid waits holder (behind db) ≡ both (in_the_way at xid waits holder db)
-  way_moves at xid waits holder db = either waits (wait_moves at xid holder db) refl
-
-  snapshot_moves : (at : ℕ) (db : Db) → snapshot_of at (behind db) ≡ snapshot_of at db
-  snapshot_moves at db = same_snapshot (gone ++ db.log) at db
-
-  target_moves : (at xid table id : ℕ) (db : Db)
-      → target at xid table id (behind db) ≡ both (target at xid table id db)
-  target_moves at xid table id db = go (find id (ids records))
-    where
-      records : List Record
-      records = (table_at table db).records
-      may : (spot : Spot) (verdict : Verdict)
-          → may_target at xid spot verdict (behind db) ≡ both (may_target at xid spot verdict db)
-      may _ Free = refl
-      may _ (Wait holder) = ap refused (wait_moves at xid holder db)
-      may _ TooLate = ap (λ db. (db, Err Conflict)) (fail_moves at db)
-      seen_at : (place : ℕ) (versions : List Version) (seen : Option ℕ)
-          → target_seen at xid place versions seen (behind db) ≡ both (target_seen at xid place versions seen db)
-      seen_at _ _ none = refl
-      seen_at place versions (some seen) =
-          may (place, seen) (may_end db.status xid (get_or versions seen no_version).xmax)
-      go : (place : Option ℕ) → target_at at xid records place (behind db) ≡ both (target_at at xid records place db)
-      go none = refl
-      go (some place) =
-          let versions = (get_or records place no_record).versions in
-          ap (λ snap. target_seen at xid place versions (seen_version db.status snap versions) (behind db))
-              (snapshot_moves at db)
-          ∙ seen_at place versions (seen_version db.status (snapshot_of at db) versions)
-
-  -- ---- The log itself
-
-  append_moves : (payload : Option (List ℕ)) (db : Db) → append_ops payload (behind db) ≡ both (append_ops payload db)
-  append_moves none _ = refl
-  append_moves (some payload) db = either (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
-      (ap (λ log. (record db { log = log; frames = suc db.frames }, true))
-        (append_assoc gone db.log (frame (suc db.frames) payload)))
-      refl
-
-  logged_moves : (at : ℕ) (db : Db) → logged at (behind db) ≡ both (logged at db)
-  logged_moves at db =
-      either (eqb (length (ops_at at db.active)) 0) refl (append_moves (ops_bytes (ops_at at db.active)) db)
-
-  oldest_moves : (db : Db) → oldest (behind db) ≡ oldest db
-  oldest_moves db = ap (λ snaps. horizon snaps (length db.status)) (go db.active)
-    where
-      go : (active : List Active) → live_snapshots active (behind db) ≡ live_snapshots active db
-      go [] = refl
-      go (mine ∷ rest) = rw (go rest) refl
-
-  -- ---- Every call
-
-  insert_moves : (xid table : ℕ) (row : List Value) (db : Db)
-      → insert xid table row (behind db) ≡ both (insert xid table row db)
-  insert_moves xid table row db =
-      then_moves (writer xid table db) (insert_at_place xid table row) (writer_moves xid table db) λ at db.
-        either (not (eqb (length row) (table_at table db).columns) || eqb (table_at table db).next_id LAST) refl
-          (free_moves at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
-            (store at xid table row) db refl)
-
-  replace_moves : (at xid table id : ℕ) (row : List Value) (spot : Spot) (db : Db)
-      → replace at xid table id row spot (behind db) ≡ both (replace at xid table id row spot db)
-  replace_moves at xid table id row spot db =
-      free_moves at xid Duplicate (unique_allows db.status xid (table_at table db) (some id) row)
-        (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) db refl
-
-  update_moves : (xid table id : ℕ) (row : List Value) (db : Db)
-      → update xid table id row (behind db) ≡ both (update xid table id row db)
-  update_moves xid table id row db =
-      then_moves (writer xid table db) (update_at_place xid table id row) (writer_moves xid table db) λ at db.
-        either (eqb (length row) (table_at table db).columns)
-          (then_moves (target at xid table id db)
-            (λ spot db. taking at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes)
-              (replace at xid table id row spot) db)
-            (target_moves at xid table id db) λ spot db.
-              taken_moves at xid
-                  (take_row at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes) db)
-                (replace at xid table id row spot) (replace_moves at xid table id row spot))
-          refl
-
-  delete_moves : (xid table id : ℕ) (db : Db) → delete xid table id (behind db) ≡ both (delete xid table id db)
-  delete_moves xid table id db =
-      then_moves (writer xid table db) (delete_at_place xid table id) (writer_moves xid table db) λ at db.
-        then_moves (target at xid table id db)
-          (λ spot. taking at xid table id RowUpdate
-            (λ db. (did at table (end_version xid spot) (Gone table id) db, Done)))
-          (target_moves at xid table id db) λ spot db.
-            taken_moves at xid (take_row at xid table id RowUpdate db)
-              (λ db. (did at table (end_version xid spot) (Gone table id) db, Done)) (λ _. refl)
-
-  locker_moves : (xid table : ℕ) (db : Db) → locker xid table (behind db) ≡ both (locker xid table db)
-  locker_moves xid table db = go (active_at xid db.active)
-    where
-      go : (found : Option ℕ) → locker_at found xid table (behind db) ≡ both (locker_at found xid table db)
-      go none = refl
-      go (some at) = either (is_failed at db) refl (either (is_held at db || leb (length db.tables) table) refl refl)
-
-  may_lock_moves : (at xid table id : ℕ) (mode : RowMode) (db : Db)
-      → may_lock at xid table id mode (behind db) ≡ may_lock at xid table id mode db
-  may_lock_moves at xid table id mode db =
-      ap (λ snap. lock_seen xid mode versions (seen_version db.status snap versions) indexes (behind db))
-          (snapshot_moves at db)
-      ∙ same (seen_version db.status (snapshot_of at db) versions)
-    where
-      versions : List Version
-      versions = versions_at (table_at table db).records (find id (ids (table_at table db).records))
-      indexes : List Keyed
-      indexes = (table_at table db).indexes
-      same : (seen : Option ℕ)
-          → lock_seen xid mode versions seen indexes (behind db) ≡ lock_seen xid mode versions seen indexes db
-      same none = refl
-      same (some _) = refl
-
-  lock_moves_if : (at xid table id : ℕ) (mode : RowMode) (waits : Bool) (verdict : Option Verdict) (db : Db)
-      → lock_if at xid table id mode waits verdict (behind db) ≡ both (lock_if at xid table id mode waits verdict db)
-  lock_moves_if _ _ _ _ _ _ none _ = refl
-  lock_moves_if at xid table id mode waits (some Free) db = go (take_row at xid table id mode db)
-    where
-      go : (step : Db × Option ℕ) → lock_taken at xid waits (both step) ≡ both (lock_taken at xid waits step)
-      go (_, none) = refl
-      go (db, some holder) = way_moves at xid waits holder db
-  lock_moves_if at xid _ _ _ waits (some (Wait holder)) db = way_moves at xid waits holder db
-  lock_moves_if at _ _ _ _ _ (some TooLate) db = ap (λ db. (db, Conflict)) (fail_moves at db)
-
-  row_moves : (xid table id : ℕ) (mode : RowMode) (waits : Bool) (db : Db)
-      → lock xid table id mode waits (behind db) ≡ both (lock xid table id mode waits db)
-  row_moves xid table id mode waits db =
-      then_moves (locker xid table db) (lock_at_place xid table id mode waits) (locker_moves xid table db) λ at db.
-        ap (λ verdict. lock_if at xid table id mode waits verdict (behind db))
-            (may_lock_moves at xid table id mode db)
-        ∙ lock_moves_if at xid table id mode waits (may_lock at xid table id mode db) db
-
-  hold_moves : (xid : ℕ) (on : Bool) (db : Db) → hold xid on (behind db) ≡ both (hold xid on db)
-  hold_moves xid on db = go (active_at xid db.active)
-    where
-      with_it : (at : ℕ) (found : Option Active) → hold_with at found on (behind db) ≡ both (hold_with at found on db)
-      with_it _ none = refl
-      with_it _ (some mine) = either (mine.failed || mine.stopped) refl (either mine.repeatable refl refl)
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (behind db, NoTransaction)
-            | some at ↦ hold_with at (get_elem? db.active at) on (behind db)
-          ] ≡ both {A = Outcome} (elim found [
-            | none ↦ (db, NoTransaction)
-            | some at ↦ hold_with at (get_elem? db.active at) on db
-          ])
-      go none = refl
-      go (some at) = with_it at (get_elem? db.active at)
-
-  commit_moves : (xid : ℕ) (db : Db) → commit xid (behind db) ≡ both (commit xid db)
-  commit_moves xid db = go (active_at xid db.active)
-    where
-      ends : (at : ℕ) (step : Db × Bool) → commit_logged at xid (both step) ≡ both (commit_logged at xid step)
-      ends _ (_, true) = refl
-      ends _ (_, false) = refl
-      free : (at : ℕ) (db : Db) → commit_free at xid (behind db) ≡ both (commit_free at xid db)
-      free at db =
-          either (is_failed at db) refl (ap (commit_logged at xid) (logged_moves at db) ∙ ends at (logged at db))
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (behind db, NoTransaction)
-            | some at ↦ commit_free at xid (let_go at xid (behind db))
-          ] ≡ both {A = Outcome} (elim found [
-            | none ↦ (db, NoTransaction)
-            | some at ↦ commit_free at xid (let_go at xid db)
-          ])
-      go none = refl
-      go (some at) = free at (let_go at xid db)
-
-  abort_moves : (xid : ℕ) (db : Db) → abort xid (behind db) ≡ both (abort xid db)
-  abort_moves xid db = go (active_at xid db.active)
-    where
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (behind db, NoTransaction)
-            | some at ↦ (leave at (undo xid (let_go at xid (behind db))), Done)
-          ] ≡ both {A = Outcome} (elim found [
-            | none ↦ (db, NoTransaction)
-            | some at ↦ (leave at (undo xid (let_go at xid db)), Done)
-          ])
-      go none = refl
-      go (some _) = refl
-
-  mark_moves : (xid : ℕ) (db : Db) → mark xid (behind db) ≡ both (mark xid db)
-  mark_moves xid db = go (active_at xid db.active)
-    where
-      with_it : (at : ℕ) (found : Option Active) → mark_with at found (behind db) ≡ both (mark_with at found db)
-      with_it _ none = refl
-      with_it _ (some mine) = either (mine.failed || mine.stopped) refl refl
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (behind db, none)
-            | some at ↦ mark_with at (get_elem? db.active at) (behind db)
-          ] ≡ both {A = Option ℕ} (elim found [
-            | none ↦ (db, none)
-            | some at ↦ mark_with at (get_elem? db.active at) db
-          ])
-      go none = refl
-      go (some at) = with_it at (get_elem? db.active at)
-
-  undo_moves : (xid mark : ℕ) (db : Db) → undo_to xid mark (behind db) ≡ both (undo_to xid mark db)
-  undo_moves xid mark db = go (active_at xid db.active)
-    where
-      with_it : (at : ℕ) (found : Option Active)
-          → undo_with at mark found (behind db) ≡ both (undo_with at mark found db)
-      with_it _ none = refl
-      with_it _ (some mine) =
-          either mine.failed refl (either (not mine.marked || ltb (reached_by mine) mark) refl refl)
-      go : (found : Option ℕ) → elim found [
-            | none ↦ (behind db, NoTransaction)
-            | some at ↦ undo_with at mark (get_elem? db.active at) (behind db)
-          ] ≡ both {A = Outcome} (elim found [
-            | none ↦ (db, NoTransaction)
-            | some at ↦ undo_with at mark (get_elem? db.active at) db
-          ])
-      go none = refl
-      go (some at) = with_it at (get_elem? db.active at)
-
-  vacuum_moves : (db : Db) → vacuum (behind db) ≡ both (vacuum db)
-  vacuum_moves db =
-      ap (λ horizon. let left = vacuum_tables db.status horizon db.tables in (with_tables left.0 (behind db), left.1))
-      (oldest_moves db)
-
-  create_table_moves : (columns : ℕ) (db : Db) → create_table columns (behind db) ≡ both (create_table columns db)
-  create_table_moves columns db =
-      ap finish (append_moves (ops_bytes [ AddTable columns ]) db)
-          ∙ go (append_ops (ops_bytes [ AddTable columns ]) db)
-    where
-      finish : Db × Bool → Db × Option ℕ
-      finish step =
-          cond step.1 (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables))
-              (step.0, none)
-      go : (step : Db × Bool) → finish (both step) ≡ both (finish step)
-      go (_, true) = refl
-      go (_, false) = refl
-
-  build_moves : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : List (List ℕ × ℕ)) (db : Db)
-      → build_index table columns unique tree (behind db) ≡ both (build_index table columns unique tree db)
-  build_moves table columns unique tree db = ap finish (append_moves payload db) ∙ go (append_ops payload db)
-    where
-      payload : Option (List ℕ)
-      payload = ops_bytes [ AddIndex table unique columns ]
-      finish : Db × Bool → Db × Outcome
-      finish step = cond step.1
-          (with_tables (changed table (with_index columns unique (fill (table_at table db).records columns tree))
-            step.0.tables) step.0, Done)
-          (step.0, BadInput)
-      go : (step : Db × Bool) → finish (both step) ≡ both (finish step)
-      go (_, true) = refl
-      go (_, false) = refl
-
-  create_index_moves : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db)
-      → create_index table columns unique (behind db) ≡ both (create_index table columns unique db)
-  create_index_moves table columns unique db =
-      either (leb (length db.tables) table
-          || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
-        refl (go (blocker 0 table BUILDING db.locks))
-    where
-      free : Db
-      free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
-      first : List (List ℕ × ℕ) × Bool
-      first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
-      go : (found : Option ℕ) → elim found [
-            | some holder ↦ (behind db, Blocked holder)
-            | none ↦ cond first.1 (build_index table columns unique first.0 (behind free)) (behind free, Duplicate)
-          ] ≡ both {A = Outcome} (elim found [
-            | some holder ↦ (db, Blocked holder)
-            | none ↦ cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
-          ])
-      go none = either first.1 (build_moves table columns unique first.0 free) refl
-      go (some _) = refl
-
--- ---- Any number of calls, with pieces of the log handed over between them
-
--- `db` handed over `gone`, in one piece or in many.
-pub data Handed : List ℕ → Db → Type 0 where
-  whole : {db : Db} → Reach db → Handed [] db
-  goes_on : {gone : List ℕ} {db after : Db} → Handed gone db → Call db after → Handed gone after
-  hands_over : {gone : List ℕ} {db : Db} → Handed gone db → Handed (gone ++ (hand_over db).1) (hand_over db).0
-
--- Each call does the same with the whole log.
-same_call : (gone : List ℕ) {db after : Db} → Call db after → Call (behind gone db) (behind gone after)
-same_call gone {db} call = go call
-  where
-    its : {A : Type 0} {x y : Db × A} → x ≡ both gone y → Call (behind gone db) x.0
-        → Call (behind gone db) (behind gone y.0)
-    its is = subst (Call (behind gone db)) (ap (λ it. it.0) is)
-    go : {after : Db} → Call db after → Call (behind gone db) (behind gone after)
-    go (Begin repeatable) = Begin repeatable
-    go (Hold xid on a) = its (hold_moves gone xid on db) (Hold xid on a)
-    go (Mark xid a) = its (mark_moves gone xid db) (Mark xid a)
-    go (UndoTo xid mark a b) = its (undo_moves gone xid mark db) (UndoTo xid mark a b)
-    go (Insert xid table row a b values) = its (insert_moves gone xid table row db) (Insert xid table row a b values)
-    go (Update xid table id row a b c values) =
-        its (update_moves gone xid table id row db) (Update xid table id row a b c values)
-    go (Delete xid table id a b c) = its (delete_moves gone xid table id db) (Delete xid table id a b c)
-    go (Lock xid table id mode waits a b c) =
-        its (row_moves gone xid table id mode waits db) (Lock xid table id mode waits a b c)
-    go (Commit xid a) = its (commit_moves gone xid db) (Commit xid a)
-    go (Abort xid a) = its (abort_moves gone xid db) (Abort xid a)
-    go Vacuum = its (vacuum_moves gone db) Vacuum
-    go (CreateTable columns a) = its (create_table_moves gone columns db) (CreateTable columns a)
-    go (CreateIndex table columns unique a few words) =
-        its (create_index_moves gone table columns unique db) (CreateIndex table columns unique a few words)
-
--- With what it handed over in front of its log, it is a database that kept its whole log.
-pub handed_reach : {gone : List ℕ} {db : Db} → Handed gone db → Reach (behind gone db)
-handed_reach (whole reach) = reach
-handed_reach (goes_on {gone} before call) = called (handed_reach before) (same_call gone call)
-handed_reach (hands_over {gone} {db} before) =
-    subst (λ log. Reach (with_log log db)) (sym (append-nil (gone ++ db.log))) (handed_reach before)
-
--- So recovery gives what is committed, from all the pieces and what is still here ..
-pub handed_durable : (gone : List ℕ) (db : Db) → Handed gone db
-    → committed (recover (gone ++ db.log)).0 ≡ committed db
-handed_durable gone db handed = durable (behind gone db) (handed_reach handed)
-
--- .. and wherever that ends, what was committed at some time before.
-pub handed_cut : (n : ℕ) (gone : List ℕ) (db : Db) → Handed gone db → CutAt n (behind gone db)
-handed_cut n gone db handed = cut n (behind gone db) (handed_reach handed)
+-- Everybody goes on seeing the same rows.
+pub handed_scan : (xid table : ℕ) (db : Db) → scan xid table (hand_over db).0 ≡ scan xid table db
+handed_scan xid table db =
+    sym (scan_along db.log xid table (hand_over db).0)
+    ∙ ap (λ log. scan xid table (record db { log = log })) (append-nil db.log)

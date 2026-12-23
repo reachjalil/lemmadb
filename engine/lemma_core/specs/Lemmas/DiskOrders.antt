@@ -87,7 +87,7 @@ unsure = written (length one_table.log) (record new { db = one_table })
 
 so_far : Later new unsure
 unfolding unsure one_table
-so_far = and_step (and_step no_step (Calls (CreateTable 1 omega))) (Writes (length one_table.log))
+so_far = and_step (and_step no_step (Calls (CreateTable 1 omega) refl)) (Writes (length one_table.log))
 
 late_is : unsure.late ≡ one_table.log
 unfolding unsure

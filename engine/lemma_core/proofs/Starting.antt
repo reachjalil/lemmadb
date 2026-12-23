@@ -15,12 +15,13 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs use
     AllReady, Rows, Tree, changed, cut_out, finish, gathered, new_table, put_in, raised, records_of, with_index,
     with_next, with_rows
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_shorter
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallId
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use table_past, table_set
 from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
     Finishing, Gathering_ops, Putting, Refilled, finished, finishing_next, gathering_op, keeps_finished,
-    keeps_noted_id, keeps_noted_index, noted_gone, noted_index, noted_low, noted_no_gone, noted_no_index,
-    noted_no_put, noted_put, putting_start, refilled_end
+    keeps_noted_id, keeps_noted_index, noted_drop, noted_gone, noted_index, noted_low, noted_no_drop, noted_no_gone,
+    noted_no_index, noted_no_put, noted_put, putting_start, refilled_end
 from Rattle.lemma_core.specs.Lemmas.Replaying use Brings, gathered_ready, ready_pair
 from Rattle.lemma_core.types use Db, Keyed, Put, Table, heap-Record as Record, ops-Op as Op
 from Rattle.std.specs.Collections.BTree use altered
@@ -83,6 +84,13 @@ note-invariant_of-deref_mut known =
             known.new-then-table-len.ensures.value in
     keeping now (keeps_noted_index its now (kept known.invariant_of-value)
       (ready_empty _ _ _ known.requires.ready there) known.in-AddIndex.field-2 known.in-AddIndex.field-1 is)
+
+pub note-invariant_of-deref_mut-then-table-len {𝓁} : needs.note-invariant_of-deref_mut-then-table-len-goal {𝓁}
+note-invariant_of-deref_mut-then-table-len known =
+    let its = known.element-value.value in
+    let now : Table = record its { indexes = known.borrow-pop.new } in
+    keeping now (keeps_shorter its now (kept known.invariant_of-value)
+      (ap (λ l. with_rows its its.next_id its.records l) known.pop-_dropped.ensures.rest))
 
 pub note-in_bounds-value-2 {𝓁} : needs.note-in_bounds-value-2-goal {𝓁}
 note-in_bounds-value-2 known =
@@ -192,7 +200,7 @@ note-returns-clause-notes known =
                 ∙ noted_no_put tables rows at (omega only (past.if-table-len-in-Put.is, way.len-in-Put.ensures.value))
                     known.requires.ready way.in-Put.field-1 way.in-Put.field-2
           ])
-      | inr (inr (inr way)) ↦
+      | inr (inr (inr (inl way))) ↦
           let at = way.in-Gone.field-0 in
           rw way.in-Gone.is (elim way.if-table-len-in-Gone.branch [
             | inl fits ↦
@@ -214,6 +222,26 @@ note-returns-clause-notes known =
                 both way.end-tables past.end-rows
                 ∙ noted_no_gone tables rows at (omega only (past.if-table-len-in-Gone.is, way.len-in-Gone.ensures.value))
                     known.requires.ready way.in-Gone.field-1
+          ])
+      | inr (inr (inr (inr way))) ↦
+          let at = way.in-DropIndex.field-0 in
+          rw way.in-DropIndex.is (elim way.if-table-len-in-DropIndex.branch [
+            | inl fits ↦
+                let its = fits.element-value.value in
+                let now : Table = record its { indexes = fits.borrow-pop.new } in
+                let there : get_elem? tables at ≡ some its =
+                      grind only (fits.element-value.is, fits.deref_mut-then-table-len-3.ensures.before) in
+                let after : known.args.tables.new ≡ set tables at now =
+                      grind only (fits.deref_mut-then-table-len-3.ensures.before,
+                        fits.deref_mut-then-table-len-3.ensures.after, fits.end-value) in
+                both after way.end-rows
+                ∙ noted_drop tables rows at there now
+                    (ap (λ l. with_rows its its.next_id its.records l) fits.pop-_dropped.ensures.rest)
+            | inr past ↦
+                both past.end-tables way.end-rows
+                ∙ noted_no_drop tables rows at
+                    (omega only (past.if-table-len-in-DropIndex.is, way.len-in-DropIndex.ensures.value))
+                    known.requires.ready
           ])
     ]
 
@@ -241,7 +269,8 @@ note-returns-clause-ready known =
               by (subst Brings (sym way.in-Put.is) (small, valued))
           | inr past ↦ ready_as (both past.end-tables past.end-rows) start
         ]
-      | inr (inr (inr way)) ↦ by (subst Brings (sym way.in-Gone.is) tt)
+      | inr (inr (inr (inl way))) ↦ by (subst Brings (sym way.in-Gone.is) tt)
+      | inr (inr (inr (inr way))) ↦ by (subst Brings (sym way.in-DropIndex.is) tt)
     ]
 
 -- ---- `fill`

@@ -5,8 +5,9 @@ use lemma_exec::{Pred, eval, sort_by};
 use lemma_row::Value;
 use lemma_core::ops::{Op, encode_ops};
 use lemma_core::rowlock::RowMode::{self, KeyShare, NoKeyUpdate, Share, Update};
-use lemma_core::{Db, Outcome, plan};
+use lemma_core::{Db, Draft, Growth, Outcome, plan};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 type Row = Vec<Value>;
 type Rows = BTreeMap<u64, Row>;
@@ -99,11 +100,13 @@ struct Txn {
     wrote: BTreeMap<(usize, u64), (Option<Row>, Vec<Row>)>,
     /// Each write and each row lock in order, to start again from the first ones.
     steps: Vec<Step>,
+    /// The tables that it writes to or, with `true`, shares while it builds an index, and in which turn it got them.
+    tables: Vec<(usize, bool, u64)>,
 }
 
 impl Txn {
     fn new(repeatable: bool, start: usize, seen: Vec<Rows>) -> Txn {
-        Txn { repeatable, held: false, failed: false, marked: false, start, seen, wrote: BTreeMap::new(), steps: Vec::new() }
+        Txn { repeatable, held: false, failed: false, marked: false, start, seen, wrote: BTreeMap::new(), steps: Vec::new(), tables: Vec::new() }
     }
 
     fn over(&self) -> bool {
@@ -151,6 +154,50 @@ impl Model {
             mine.steps.push(Step::Locked(place, mode, turn));
         }
         None
+    }
+
+    /// Takes the lock on a table, or gives who is in the way: writers don't mind each other, nor do those who share.
+    fn take_table(&mut self, xid: u64, table: usize, share: bool) -> Option<u64> {
+        let others = self.running.iter().filter(|(other, txn)| **other != xid && !txn.over());
+        let held = others.flat_map(|(other, txn)| txn.tables.iter().map(|it| (it.2, *other, it.0, it.1)));
+        if let Some(it) = held.filter(|it| it.2 == table && it.3 != share).min_by_key(|it| it.0) {
+            return Some(it.1);
+        }
+        self.turn += 1;
+        let turn = self.turn;
+        let mine = self.running.get_mut(&xid).unwrap();
+        if !mine.tables.iter().any(|it| it.0 == table && it.1 == share) {
+            mine.tables.push((table, share, turn));
+        }
+        None
+    }
+
+    /// Two rows that are there have one key.
+    fn has_twins(&self, table: usize, columns: &[usize]) -> bool {
+        let mut keys = BTreeSet::new();
+        self.rows[table].values().any(|row| {
+            let key: Vec<String> = columns.iter().map(|c| text(&row[*c])).collect();
+            !key.iter().any(|v| v == "null") && !keys.insert(key)
+        })
+    }
+
+    fn is_idle(&self, xid: u64) -> bool {
+        self.running.get(&xid).is_some_and(|txn| !txn.failed && !txn.marked && txn.wrote.is_empty())
+    }
+
+    fn start(&mut self, xid: u64, table: usize, columns: &[usize]) -> Outcome {
+        if self.running.get(&xid).is_none_or(|txn| txn.failed) {
+            return Outcome::NoTransaction;
+        }
+        let fits = self.widths.get(table).is_some_and(|width| columns.iter().all(|c| c < width));
+        if !self.is_idle(xid) || !fits || columns.is_empty() {
+            return Outcome::BadInput;
+        }
+        self.waits.remove(&xid);
+        match self.take_table(xid, table, true) {
+            None => Outcome::Done,
+            Some(holder) => self.settle(xid, Outcome::Blocked(holder)),
+        }
     }
 
     fn same_keys(&self, table: usize, a: &[Value], b: &[Value]) -> bool {
@@ -267,6 +314,7 @@ impl Model {
         if !txn.marked {
             txn.wrote.clear();
             txn.steps.clear();
+            txn.tables.clear();
         }
         self.waits.remove(&xid);
     }
@@ -308,6 +356,9 @@ impl Model {
             return Outcome::BadInput;
         }
         self.waits.remove(&xid);
+        if let Some(holder) = self.take_table(xid, table, false) {
+            return self.settle(xid, Outcome::Blocked(holder));
+        }
         if row.as_ref().is_some_and(|row| row.len() != self.widths[table]) {
             return Outcome::BadInput;
         }
@@ -457,7 +508,23 @@ fn check_queries(db: &Db, model: &Model, xid: u64, table: usize, rows: &Rows, rn
         assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)), "query");
         let want: Vec<(&u64, &Row)> = rows.iter().filter(|(_, row)| eval(&pred, row) == 1).collect();
         let got = plan::matching(db, xid, table, &pred).unwrap();
-        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| a.0 == *b.0 && same(&a.1, b.1)), "matching");
+        assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| a.0 == *b.0 && same(&a.1, b.1)), "matching");
+        let (mut from, mut parted) = (0, Vec::new());
+        loop {
+            let (some, next) = plan::part(db, xid, table, &pred, from, rng.below(9) as usize).unwrap();
+            assert!(some.iter().all(|(id, _)| *id >= from && next.is_none_or(|next| *id < next)), "a part has other rows");
+            parted.extend(some);
+            match next {
+                Some(next) => assert!(std::mem::replace(&mut from, next) < next, "a part doesn't go on"),
+                None => break,
+            }
+        }
+        assert!(parted.len() == want.len() && parted.iter().zip(&want).all(|(a, b)| a.0 == *b.0 && same(&a.1, b.1)), "parts");
+        // Also from the middle on, where no index helps.
+        from = 1 + rng.below(6);
+        let (some, next) = plan::part(db, xid, table, &pred, from, usize::MAX).unwrap();
+        let rest: Vec<_> = want.iter().filter(|it| *it.0 >= from).collect();
+        assert!(next.is_none() && some.len() == rest.len() && some.iter().zip(rest).all(|(a, b)| a.0 == *b.0), "the rest");
         let early = plan::stops_early(db, xid, table, &pred, column, desc, limit);
         plans[if early { 2 } else { usize::from(plan::uses_index(db, table, &pred).is_some()) }] += 1;
     }
@@ -472,11 +539,54 @@ fn check_committed(db: &mut Db, rows: &[Rows], what: &str) {
     assert_eq!(db.abort(xid), Outcome::Done);
 }
 
+/// An index that a history builds in parts
+struct Building {
+    draft: Draft,
+    xid: u64,
+    /// Nobody else uses its transaction.
+    alone: bool,
+    table: usize,
+    index: Unique,
+}
+
+/// One more part. An index that is complete goes to its table, and one that can't go on is given up.
+fn grow(db: &mut Db, model: &mut Model, mut it: Building, count: usize, what: &str, seen: &mut BTreeMap<String, u64>) -> Option<Building> {
+    let logged = db.log().len();
+    let growth = db.grow_index(&mut it.draft, count);
+    *seen.entry(format!("{growth:?}")).or_default() += 1;
+    let twins = it.index.unique && model.has_twins(it.table, &it.index.columns);
+    match growth {
+        Growth::Ended => {
+            assert!(!model.is_idle(it.xid), "{what}: a draft ended early");
+            assert_eq!(db.finish_index(it.draft), Outcome::BadInput, "{what}: a draft without its transaction");
+            None
+        }
+        _ if !model.is_idle(it.xid) => panic!("{what}: a draft goes on without its transaction"),
+        Growth::More => Some(it),
+        Growth::Twice => {
+            assert!(twins, "{what}: no key is there twice");
+            assert_eq!(db.grow_index(&mut it.draft, 9), Growth::Twice, "{what}: refused once and for all");
+            assert_eq!(db.finish_index(it.draft), Outcome::BadInput, "{what}: a refused draft");
+            None
+        }
+        Growth::Complete => {
+            assert!(!twins, "{what}: a key is there twice");
+            assert_eq!(db.log().len(), logged, "{what}: a part is logged");
+            assert_eq!(db.finish_index(it.draft), Outcome::Done, "{what}: finish");
+            assert!(db.log().len() > logged, "{what}: the index isn't logged");
+            model.indexes[it.table].push(it.index);
+            None
+        }
+    }
+}
+
 struct Counts {
     plans: [u64; 3],
     outcomes: BTreeMap<&'static str, u64>,
     undone: BTreeMap<&'static str, u64>,
     locked: BTreeMap<&'static str, u64>,
+    started: BTreeMap<&'static str, u64>,
+    grown: BTreeMap<String, u64>,
 }
 
 fn name(outcome: Outcome) -> &'static str {
@@ -494,6 +604,40 @@ fn name(outcome: Outcome) -> &'static str {
     }
 }
 
+/// A file for these rows and indexes, and its number of frames, as compaction writes one
+fn written_anew(model: &Model, rng: &mut Rng) -> (Vec<u8>, u64) {
+    let (mut file, mut frames) = (Vec::new(), 0);
+    let mut write = |ops: Vec<Op>| {
+        frames += 1;
+        assert!(lemma_wal::append_frame(&mut file, frames, &encode_ops(&ops).unwrap()));
+    };
+    for (table, width) in model.widths.iter().enumerate() {
+        write(vec![Op::AddTable(*width)]);
+        let rows: Vec<Op> = model.rows[table].iter().map(|(id, row)| Op::Put(table, *id, copy(row))).collect();
+        let indexes = || model.indexes[table].iter().map(|it| Op::AddIndex(table, it.unique, it.columns.clone())).collect();
+        if rng.below(2) == 0 {
+            write(indexes());
+            write(rows);
+        } else {
+            write(rows);
+            write(indexes());
+        }
+    }
+    (file, frames)
+}
+
+/// What the file has, and then what the log has
+fn stored_whole(file: &[u8], db: &Db) -> Vec<u8> {
+    [file, db.log()].concat()
+}
+
+/// Notes what is committed once the log ends here.
+fn note_frame(frames: &mut Vec<(usize, Vec<Rows>)>, end: usize, model: &Model) {
+    if end > frames.last().unwrap().0 {
+        frames.push((end, model.rows.iter().map(copies).collect()));
+    }
+}
+
 fn history(seed: u64, steps: usize, counts: &mut Counts) {
     let mut rng = Rng(seed * 2 + 1);
     let mut db = Db::new();
@@ -502,7 +646,10 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
     let mut marks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     // The committed tables after each frame of the log, for the crash test.
     let mut frames: Vec<(usize, Vec<Rows>)> = vec![(0, Vec::new())];
-    let Counts { plans, outcomes, undone, locked } = counts;
+    // What was cut out of the log. A third of the seeds never cuts.
+    let mut file: Vec<u8> = Vec::new();
+    let mut building: Vec<Building> = Vec::new();
+    let Counts { plans, outcomes, undone, locked, started, grown } = counts;
     let mut seen = |outcome: Outcome| *outcomes.entry(name(outcome)).or_default() += 1;
     for step in 0..steps {
         let what = format!("seed {seed} step {step}");
@@ -516,7 +663,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
             for txn in model.running.values_mut() {
                 txn.seen.push(Rows::new());
             }
-            frames.push((db.log().len(), model.rows.iter().map(copies).collect()));
+            frames.push((file.len() + db.log().len(), model.rows.iter().map(copies).collect()));
         }
         let table = rng.below(model.widths.len() as u64) as usize;
         let xid = if xids.is_empty() { 0 } else { xids[rng.below(xids.len() as u64) as usize] };
@@ -527,6 +674,21 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
         let stopped = model.running.get(&xid).is_some_and(|txn| txn.failed && txn.marked);
         let choice = if stopped && rng.below(2) == 0 { 22 } else { choice };
         let fight = if rng.below(3) == 0 { 25 } else { 7 };
+        if !building.is_empty() && rng.below(4) == 0 {
+            let it = building.swap_remove(rng.below(building.len() as u64) as usize);
+            let (xid, alone) = (it.xid, it.alone);
+            let rest = if rng.below(12) == 0 {
+                assert_eq!(db.finish_index(it.draft), Outcome::BadInput, "{what}: a draft with only a part of the rows");
+                None
+            } else {
+                grow(&mut db, &mut model, it, rng.below(5) as usize, &what, grown)
+            };
+            if rest.is_none() && alone {
+                assert_eq!(db.commit(xid), model.end(xid, true), "{what}: the builder ends");
+            }
+            building.extend(rest);
+            note_frame(&mut frames, file.len() + db.log().len(), &model);
+        }
         match if hot && !stopped && xids.len() > 1 && rng.below(2) == 0 { fight } else { choice } {
             0..=2 if xids.len() < 4 => {
                 let repeatable = rng.below(2) == 0;
@@ -567,15 +729,51 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
             }
             17 => {
                 let before = db.stored();
-                assert_eq!(db.vacuum(), before - db.stored(), "seed {seed}, step {step}: vacuum's count");
+                let gone = match rng.below(4) {
+                    0 => db.vacuum(),
+                    1 => {
+                        let rows = db.drop_empty(table);
+                        assert!(rows >= model.rows[table].len(), "{what}: a row went with its versions");
+                        0
+                    }
+                    _ => {
+                        // Some rows twice, and some that aren't there
+                        let ids: Vec<u64> = (0..rng.below(9)).map(|_| rng.below(model.next[table] + 2)).collect();
+                        db.vacuum_rows(table, &ids)
+                    }
+                };
+                assert_eq!(gone, before - db.stored(), "seed {seed}, step {step}: vacuum's count");
             }
-            18 if model.indexes[table].len() < 2 => {
+            18 if model.indexes[table].len() == 2 || rng.below(4) == 0 => {
+                let want = if model.indexes[table].pop().is_some() { Outcome::Done } else { Outcome::BadInput };
+                assert_eq!(db.drop_last_index(table), want, "{what}: drop index");
+            }
+            18 => {
                 let column = rng.below(model.widths[table] as u64) as usize;
                 let mut columns = vec![column];
                 if rng.below(2) == 0 {
                     columns.push(0);
                 }
                 let unique = rng.below(2) == 0;
+                if rng.below(2) == 0 {
+                    if rng.below(12) == 0 {
+                        columns.push(model.widths[table]);
+                    }
+                    let alone = rng.below(4) > 0;
+                    let xid = if alone { db.begin(false) } else { xid };
+                    if alone {
+                        model.running.insert(xid, Txn::new(false, model.commits, Vec::new()));
+                    }
+                    let want = model.start(xid, table, &columns);
+                    let got = db.start_index(xid, table, columns.clone(), unique);
+                    assert_eq!(got.as_ref().map_or_else(|outcome| *outcome, |_| Outcome::Done), want, "{what}: start");
+                    *started.entry(name(want)).or_default() += 1;
+                    if alone && got.is_err() {
+                        assert_eq!(db.abort(xid), model.end(xid, false), "{what}: the builder gives up");
+                    }
+                    building.extend(got.ok().map(|draft| Building { draft, xid, alone, table, index: Unique { columns, unique } }));
+                    continue;
+                }
                 let writer = model.running.iter().any(|(_, t)| !t.over() && t.wrote.keys().any(|k| k.0 == table));
                 let got = db.create_index(table, columns.clone(), unique);
                 if let Outcome::Blocked(holder) = got {
@@ -583,12 +781,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     assert!(model.running.get(&holder).is_some_and(|t| !t.over()), "{what}: index holder");
                 } else {
                     assert!(!writer, "{what}: an index went past a writer");
-                    let mut keys = BTreeSet::new();
-                    let clash = model.rows[table].values().any(|row| {
-                        let key: Vec<String> = columns.iter().map(|c| text(&row[*c])).collect();
-                        !key.iter().any(|v| v == "null") && !keys.insert(key)
-                    });
-                    let want = if unique && clash { Outcome::Duplicate } else { Outcome::Done };
+                    let want = if unique && model.has_twins(table, &columns) { Outcome::Duplicate } else { Outcome::Done };
                     assert_eq!(got, want, "{what}: create index");
                     if got == Outcome::Done {
                         model.indexes[table].push(Unique { columns, unique });
@@ -629,8 +822,18 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
             }
             _ => {}
         }
-        if db.log().len() > frames.last().unwrap().0 {
-            frames.push((db.log().len(), model.rows.iter().map(copies).collect()));
+        note_frame(&mut frames, file.len() + db.log().len(), &model);
+        if seed % 3 > 0 && rng.below(12) == 0 {
+            if rng.below(4) > 0 {
+                file.extend_from_slice(db.log());
+                db.cut_log(db.frames());
+            } else {
+                let (anew, count) = written_anew(&model, &mut rng);
+                file = anew;
+                db.cut_log(count);
+                frames = vec![(file.len(), model.rows.iter().map(copies).collect())];
+            }
+            assert!(db.log().is_empty(), "{what}: the log is cut");
         }
         for (xid, txn) in &model.running {
             for table in 0..model.widths.len() {
@@ -646,15 +849,16 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
             }
         }
     }
-    // A crash at any byte leaves the state after some whole frame.
+    // A crash at any byte leaves the state after some whole frame. A file that was written anew is whole.
+    let (whole, base) = (stored_whole(&file, &db), frames[0].0);
     for _ in 0..12 {
-        let cut = rng.below(db.log().len() as u64 + 1) as usize;
-        let (mut back, good) = Db::recover(&db.log()[..cut]);
+        let cut = base + rng.below((whole.len() - base) as u64 + 1) as usize;
+        let (mut back, good) = Db::recover(&whole[..cut]);
         let (end, rows) = frames.iter().rev().find(|(end, _)| *end <= cut).unwrap();
         assert_eq!(good, *end, "seed {seed}: cut at {cut}");
         check_committed(&mut back, rows, &format!("seed {seed}: recovery at {cut}"));
     }
-    for xid in xids {
+    for xid in xids.into_iter().chain(building.into_iter().filter(|it| it.alone).map(|it| it.xid)) {
         assert_eq!(db.abort(xid), model.end(xid, false));
     }
     // Nobody is left, so every row is free.
@@ -665,12 +869,22 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
         }
     }
     assert_eq!(db.abort(last), Outcome::Done);
-    db.vacuum();
+    if seed % 2 == 0 {
+        db.vacuum();
+    } else {
+        for table in 0..model.widths.len() {
+            let ids: Vec<u64> = (0..=model.next[table]).collect();
+            db.vacuum_rows(table, &ids);
+            assert_eq!(db.drop_empty(table), model.rows[table].len(), "seed {seed}: rows that remain");
+        }
+    }
     let live: usize = model.rows.iter().map(|rows| rows.len()).sum();
     assert_eq!(db.stored(), live, "seed {seed}: vacuum left dead versions");
     check_committed(&mut db, &model.rows, "after vacuum");
     // The recovered database goes on working, with its indexes and its row ids.
-    let (mut back, _) = Db::recover(db.log());
+    let whole = stored_whole(&file, &db);
+    let (mut back, good) = Db::recover(&whole);
+    assert_eq!((good, back.frames()), (whole.len(), db.frames()), "seed {seed}: the whole file is read");
     for txn in [db.begin(false), back.begin(false)] {
         assert!(txn > 0);
     }
@@ -691,11 +905,18 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
 
 #[test]
 fn random_histories_match_the_model() {
-    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new(), undone: BTreeMap::new(), locked: BTreeMap::new() };
-    for seed in 1..=3000 {
+    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new(), undone: BTreeMap::new(), locked: BTreeMap::new(),
+        started: BTreeMap::new(), grown: BTreeMap::new() };
+    for seed in 1..=4000 {
         history(seed, 120, &mut counts);
     }
-    println!("{:?} {:?} {:?}", counts.outcomes, counts.undone, counts.locked);
+    println!("{:?} {:?} {:?} {:?} {:?}", counts.outcomes, counts.undone, counts.locked, counts.started, counts.grown);
+    for kind in ["blocked", "bad input", "no transaction", "done"] {
+        assert!(counts.started.get(kind).copied().unwrap_or(0) > 5, "too few drafts that begin with {kind}");
+    }
+    for kind in ["More", "Complete", "Twice", "Ended"] {
+        assert!(counts.grown.get(kind).copied().unwrap_or(0) > 9, "too few parts that end with {kind}");
+    }
     for kind in ["blocked", "deadlock", "conflict", "missing", "done", "bad input"] {
         assert!(counts.locked.get(kind).copied().unwrap_or(0) > 30, "too few locks that are {kind}");
     }
@@ -753,6 +974,9 @@ fn an_early_stop_gives_what_sorting_gives() {
                 let got = plan::query(&db, reader, table, &pred, 0, desc, limit).unwrap();
                 assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| same(a, b)));
                 let early = plan::stops_early(&db, reader, table, &pred, 0, desc, limit);
+                let first = plan::early(&db, reader, table, &pred, 0, desc, limit);
+                assert_eq!(first.is_some(), early);
+                assert!(first.is_none_or(|it| it.len() == want.len() && it.iter().zip(&want).all(|(a, b)| same(a, b))));
                 ways[if early { 1 + usize::from(desc) } else { 0 }] += 1;
             }
             if commits {
@@ -762,6 +986,47 @@ fn an_early_stop_gives_what_sorting_gives() {
     }
     println!("{ways:?}");
     assert!(ways.iter().all(|n| *n > 200), "too few of a kind: {ways:?}");
+}
+
+/// Where the parts of a table begin, after the first
+fn starts(db: &Db, xid: u64, pred: &Pred, most: usize) -> Vec<u64> {
+    let mut starts = Vec::new();
+    while let Some(next) = plan::part(db, xid, 0, pred, starts.last().copied().unwrap_or(0), most).unwrap().1 {
+        assert!(starts.last().is_none_or(|before| *before < next), "a part doesn't go on");
+        starts.push(next);
+    }
+    starts
+}
+
+#[test]
+fn a_part_ends_after_so_many_versions() {
+    // Row 3 has eight versions, and each of the six others has one.
+    let mut db = Db::new();
+    db.create_table(1).unwrap();
+    let xid = db.begin(false);
+    for i in 1..8 {
+        assert_eq!(db.insert(xid, 0, int(i)), Outcome::Row(i as u64));
+    }
+    assert_eq!(db.commit(xid), Outcome::Done);
+    let old = db.begin(true);
+    for i in 0..7 {
+        let xid = db.begin(false);
+        assert_eq!(db.update(xid, 0, 3, int(10 + i)), Outcome::Done);
+        assert_eq!(db.commit(xid), Outcome::Done);
+    }
+    let xid = db.begin(true);
+    // Rows that don't meet the condition count too, and so do versions that the transaction doesn't see.
+    for (reader, pred) in [(xid, not_null(0)), (xid, Pred::IsNull(0)), (old, Pred::Compare(0, 0, Value::Int(7)))] {
+        assert_eq!(starts(&db, reader, &pred, 0), [2, 3, 4, 5, 6, 7]);
+        assert_eq!(starts(&db, reader, &pred, 1), [2, 3, 4, 5, 6, 7]);
+        assert_eq!(starts(&db, reader, &pred, 2), [3, 4, 6]);
+        assert_eq!(starts(&db, reader, &pred, 3), [4, 7]);
+        assert_eq!(starts(&db, reader, &pred, 10), [4]);
+        assert_eq!(starts(&db, reader, &pred, 13), [7]);
+        assert!(starts(&db, reader, &pred, 14).is_empty());
+    }
+    assert!(plan::part(&db, xid, 1, &not_null(0), 0, 5).is_none());
+    assert!(plan::part(&db, 99, 0, &not_null(0), 0, 5).is_none());
 }
 
 fn not_null(column: usize) -> Pred {
@@ -1046,6 +1311,261 @@ fn vacuum_keeps_what_a_held_snapshot_sees_and_no_more() {
     assert_eq!((db.vacuum(), db.stored()), (1, 1));
 }
 
+#[test]
+fn vacuum_rows_cleans_these_rows_and_no_other() {
+    let mut db = two_rows();
+    for number in 10..13 {
+        let xid = db.begin(false);
+        assert_eq!(db.update(xid, 0, 1, int(number)), Outcome::Done);
+        assert_eq!(db.update(xid, 0, 2, int(number + 10)), Outcome::Done);
+        assert_eq!(db.commit(xid), Outcome::Done);
+    }
+    assert_eq!(db.stored(), 8);
+    // Ids that aren't there, a table that isn't there, and the same id twice
+    assert_eq!((db.vacuum_rows(0, &[]), db.vacuum_rows(0, &[0, 3, u64::MAX]), db.vacuum_rows(1, &[1, 2])), (0, 0, 0));
+    assert_eq!((db.vacuum_rows(0, &[2, 7, 2]), db.stored()), (3, 5));
+    assert_eq!((db.vacuum_rows(0, &[1, 2]), db.stored()), (3, 2));
+    assert_eq!((db.vacuum(), committed(&mut db)), (0, "1:12 2:22".to_string()));
+    let xid = db.begin(false);
+    for (key, found) in [(1, 0), (12, 1), (21, 0), (22, 1)] {
+        assert_eq!(db.index_scan(xid, 0, 0, &int(key)).unwrap().len(), found, "key {key}");
+    }
+    // No old key is left in the index, so a query reads as little as after a restart.
+    let reads = |db: &mut Db| {
+        let xid = db.begin(false);
+        plan::query_counted(db, xid, 0, &Pred::Compare(0, 4, Value::Int(0)), 0, false, 2).1
+    };
+    assert_eq!(reads(&mut db), reads(&mut Db::recover(db.log()).0));
+}
+
+#[test]
+fn a_change_can_go_once_its_transaction_is_older_than_the_oldest() {
+    let mut db = one_row();
+    let old = db.begin(true);
+    let writer = db.begin(false);
+    assert_eq!(db.update(writer, 0, 1, int(1)), Outcome::Done);
+    assert_eq!(db.commit(writer), Outcome::Done);
+    assert!(db.oldest() <= old);
+    assert_eq!((db.vacuum_rows(0, &[1]), db.stored(), only(&db, old)), (0, 2, 0));
+    assert_eq!(db.commit(old), Outcome::Done);
+    // Nobody keeps a snapshot, so it is the number that the next transaction gets.
+    let next = db.oldest();
+    assert!(writer < next);
+    assert_eq!((db.vacuum_rows(0, &[1]), db.stored()), (1, 1));
+    assert_eq!(db.begin(false), next);
+}
+
+#[test]
+fn rows_without_a_version_go_together() {
+    let mut db = two_rows();
+    let xid = db.begin(false);
+    assert_eq!((db.insert(xid, 0, int(3)), db.delete(xid, 0, 1)), (Outcome::Row(3), Outcome::Done));
+    // The deleted row is still seen by others, and the new one isn't committed.
+    assert_eq!((db.vacuum_rows(0, &[1, 2, 3]), db.drop_empty(0)), (0, 3));
+    assert_eq!(db.commit(xid), Outcome::Done);
+    let gone = db.begin(false);
+    assert_eq!((db.insert(gone, 0, int(4)), db.abort(gone)), (Outcome::Row(4), Outcome::Done));
+    assert_eq!((db.vacuum_rows(0, &[1, 4]), db.stored()), (2, 2));
+    // An empty row is as one that never was, before and after it goes.
+    for rows_left in [2, 2] {
+        let xid = db.begin(false);
+        assert_eq!(db.update(xid, 0, 1, int(5)), Outcome::Missing);
+        assert_eq!(db.lock(xid, 0, 1, Update, true), Outcome::Missing);
+        assert_eq!(db.abort(xid), Outcome::Done);
+        assert_eq!(committed(&mut db), "2:2 3:3");
+        assert_eq!(db.drop_empty(0), rows_left);
+    }
+    assert_eq!(db.drop_empty(1), 0);
+    let xid = db.begin(false);
+    assert_eq!((db.insert(xid, 0, int(1)), db.commit(xid)), (Outcome::Row(5), Outcome::Done));
+    assert_eq!((db.drop_empty(0), committed(&mut db)), (3, "2:2 3:3 5:1".to_string()));
+}
+
+/// A counter that many transactions raised, with an index on the number. Comparing the versions in pairs would take
+/// more than a billion steps, and a minute. This takes a small part of a second, so a busy machine makes no difference.
+#[test]
+fn a_row_with_many_versions_is_cleaned_in_few_steps() {
+    let clean: [fn(&mut Db) -> usize; 2] = [|db| db.vacuum(), |db| db.vacuum_rows(0, &[1])];
+    for clean in clean {
+        let many = 50_000;
+        let mut db = two_rows();
+        for number in 1..=many {
+            let xid = db.begin(false);
+            assert_eq!(db.update(xid, 0, 1, int(10 + number as i64)), Outcome::Done);
+            assert_eq!(db.commit(xid), Outcome::Done);
+        }
+        let start = Instant::now();
+        let gone = clean(&mut db);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?} for {many} versions");
+        assert_eq!((gone, db.stored()), (many, 2));
+        let reader = db.begin(false);
+        let found = |number| db.index_scan(reader, 0, 0, &int(number)).unwrap().len();
+        assert_eq!((found(9 + many as i64), found(10 + many as i64)), (0, 1));
+    }
+}
+
+/// An index is known by its number, so it must have the same one after a restart.
+#[test]
+fn a_new_index_takes_the_number_of_the_dropped_one() {
+    let mut db = parents();
+    assert_eq!(db.create_index(0, vec![1], false), Outcome::Done);
+    let (old, writer) = (db.begin(true), db.begin(false));
+    assert_eq!(db.update(writer, 0, 1, pair(1, 77)), Outcome::Done);
+    assert_eq!(db.drop_last_index(0), Outcome::Done);
+    // The transactions that are open go on without it.
+    let found = |db: &Db, xid, index, key: &[Value]| db.index_scan(xid, 0, index, key).map(|rows| rows.len());
+    let before = db.get(old, 0, 1).unwrap().remove(1);
+    assert_eq!((found(&db, old, 1, &[lemma_row::copy_value(&before)]), found(&db, old, 0, &int(1))), (None, Some(1)));
+    assert_eq!(db.commit(writer), Outcome::Done);
+    assert_eq!(db.create_index(0, vec![0, 1], false), Outcome::Done);
+    assert_eq!((found(&db, old, 1, &[Value::Int(1), before]), found(&db, old, 1, &pair(1, 77))), (Some(1), Some(0)));
+    let (mut back, good) = Db::recover(db.log());
+    assert_eq!(good, db.log().len());
+    for db in [&mut db, &mut back] {
+        let new = db.begin(false);
+        assert_eq!((found(db, new, 1, &pair(1, 77)), found(db, new, 0, &int(1)), found(db, new, 2, &int(1))), (Some(1), Some(1), None));
+        assert_eq!(db.insert(new, 0, pair(1, 5)), Outcome::Duplicate);
+        assert_eq!(db.abort(new), Outcome::Done);
+        assert_eq!((db.drop_last_index(0), db.drop_last_index(0)), (Outcome::Done, Outcome::Done));
+        let size = db.log().len();
+        assert_eq!((db.drop_last_index(0), db.drop_last_index(1), db.log().len()), (Outcome::BadInput, Outcome::BadInput, size));
+        let new = db.begin(false);
+        assert!(matches!(db.insert(new, 0, pair(1, 5)), Outcome::Row(_)));
+        assert_eq!(db.commit(new), Outcome::Done);
+    }
+}
+
+fn draft(db: &mut Db, xid: u64, table: usize, columns: Vec<usize>, unique: bool) -> Draft {
+    db.start_index(xid, table, columns, unique).unwrap_or_else(|outcome| panic!("no draft: {outcome:?}"))
+}
+
+#[test]
+fn an_index_in_parts_stops_only_the_writers_of_its_table() {
+    let mut db = parents();
+    db.create_table(1).unwrap();
+    let (old, builder, writer) = (db.begin(true), db.begin(false), db.begin(false));
+    let logged = db.log().len();
+    let mut it = draft(&mut db, builder, 0, vec![1], false);
+    let rows = db.scan(old, 0).unwrap().len();
+    assert!(rows > 1);
+    for part in 0..rows {
+        assert_eq!(db.insert(writer, 0, pair(9, 9)), Outcome::Blocked(builder));
+        assert_eq!(db.insert(writer, 1, int(1)), Outcome::Row(part as u64 + 1));
+        assert_eq!((db.scan(writer, 0).unwrap().len(), db.lock(writer, 0, 1, Share, true)), (rows, Outcome::Done));
+        // No query can use it yet.
+        let on_value = Pred::Compare(1, 0, Value::Int(9));
+        assert_eq!((plan::uses_index(&db, 0, &on_value), db.index_scan(old, 0, 1, &int(9)).is_none()), (None, true));
+        let growth = db.grow_index(&mut it, 1);
+        assert_eq!(growth, if part + 1 < rows { Growth::More } else { Growth::Complete });
+    }
+    // Nothing of it was logged, so a crash leaves no trace.
+    assert_eq!((db.log().len(), db.grow_index(&mut it, 1)), (logged, Growth::Complete));
+    assert_eq!(db.finish_index(it), Outcome::Done);
+    assert_eq!(plan::uses_index(&db, 0, &Pred::Compare(1, 0, Value::Int(9))), Some(1));
+    assert_eq!(db.insert(writer, 0, pair(9, 9)), Outcome::Blocked(builder));
+    assert_eq!((db.commit(builder), db.insert(writer, 0, pair(9, 9))), (Outcome::Done, Outcome::Row(rows as u64 + 1)));
+    assert_eq!(db.commit(writer), Outcome::Done);
+    let mut back = Db::recover(db.log()).0;
+    let new = back.begin(false);
+    assert_eq!(back.index_scan(new, 0, 1, &int(9)).unwrap().len(), 1);
+}
+
+#[test]
+fn a_draft_ends_with_its_transaction() {
+    let mut db = parents();
+    let change: [fn(&mut Db, u64); 4] = [
+        |db, xid| assert_eq!(db.abort(xid), Outcome::Done),
+        |db, xid| assert_eq!(db.commit(xid), Outcome::Done),
+        |db, xid| assert!(db.mark(xid).is_some()),
+        |db, xid| assert_eq!(db.delete(xid, 0, 1), Outcome::Done),
+    ];
+    for end in change {
+        let xid = db.begin(false);
+        let (mut open, mut full) = (draft(&mut db, xid, 0, vec![1], false), draft(&mut db, xid, 0, vec![1], false));
+        assert_eq!((db.grow_index(&mut open, 1), db.grow_index(&mut full, 99)), (Growth::More, Growth::Complete));
+        end(&mut db, xid);
+        let logged = db.log().len();
+        assert_eq!((db.grow_index(&mut open, 1), db.grow_index(&mut full, 1)), (Growth::Ended, Growth::Ended));
+        assert_eq!((db.finish_index(open), db.finish_index(full)), (Outcome::BadInput, Outcome::BadInput));
+        assert_eq!(db.log().len(), logged);
+        // Whoever has changed something or has a mark can't begin one.
+        assert_ne!(db.start_index(xid, 0, vec![1], false).err(), None);
+        db.abort(xid);
+    }
+    let xid = db.begin(false);
+    assert_eq!(db.start_index(xid, 1, vec![0], false).err(), Some(Outcome::BadInput));
+    assert_eq!(db.start_index(xid, 0, vec![], false).err(), Some(Outcome::BadInput));
+    assert_eq!(db.start_index(xid, 0, vec![0, 2], false).err(), Some(Outcome::BadInput));
+    let writer = db.begin(false);
+    assert_eq!(db.delete(writer, 0, 1), Outcome::Done);
+    assert_eq!(db.start_index(xid, 0, vec![1], false).err(), Some(Outcome::Blocked(writer)));
+}
+
+/// In another database, the transaction with the same number doesn't keep the table for the draft.
+#[test]
+fn a_draft_needs_the_lock_of_its_transaction() {
+    let (mut db, mut other) = (parents(), parents());
+    let (builder, same) = (db.begin(false), other.begin(false));
+    assert_eq!(builder, same);
+    let (mut open, mut full) = (draft(&mut db, builder, 0, vec![1], false), draft(&mut db, builder, 0, vec![1], false));
+    assert_eq!(db.grow_index(&mut full, 99), Growth::Complete);
+    assert_eq!(other.grow_index(&mut open, 1), Growth::Ended);
+    // Now it has a lock on the table, but one that lets others write.
+    let first = other.begin(false);
+    assert!(matches!(other.insert(first, 0, pair(9, 9)), Outcome::Row(_)));
+    assert_eq!(other.insert(same, 0, pair(9, 1)), Outcome::Blocked(first));
+    assert_eq!((other.grow_index(&mut open, 1), other.finish_index(full)), (Growth::Ended, Outcome::BadInput));
+    assert_eq!(db.grow_index(&mut open, 1), Growth::More);
+}
+
+/// Whoever begins an index no longer waits for what it asked for before.
+#[test]
+fn a_new_draft_waits_for_nobody() {
+    let mut db = parents();
+    db.create_table(1).unwrap();
+    let (builder, writer) = (db.begin(false), db.begin(false));
+    assert!(matches!(db.insert(writer, 0, pair(9, 9)), Outcome::Row(_)));
+    assert_eq!(db.insert(builder, 0, pair(9, 1)), Outcome::Blocked(writer));
+    let _it = draft(&mut db, builder, 1, vec![0], false);
+    assert_eq!(db.insert(writer, 1, int(1)), Outcome::Blocked(builder));
+}
+
+/// Rows that go in between leave a draft right, and a key that was there before isn't there twice.
+#[test]
+fn a_draft_outlives_vacuum_and_counts_only_rows_that_are_there() {
+    let mut db = Db::new();
+    db.create_table(1).unwrap();
+    let setup = db.begin(false);
+    for key in [5, 5, 7, 8] {
+        assert!(matches!(db.insert(setup, 0, int(key)), Outcome::Row(_)));
+    }
+    assert_eq!(db.commit(setup), Outcome::Done);
+    let builder = db.begin(false);
+    let mut twice = draft(&mut db, builder, 0, vec![0], true);
+    assert_eq!((db.grow_index(&mut twice, 1), db.grow_index(&mut twice, 1)), (Growth::More, Growth::Twice));
+    // It stays refused, also for a part without rows.
+    assert_eq!((db.grow_index(&mut twice, 0), db.grow_index(&mut twice, 9)), (Growth::Twice, Growth::Twice));
+    assert_eq!(db.finish_index(twice), Outcome::BadInput);
+    assert_eq!(db.commit(builder), Outcome::Done);
+    let (old, change) = (db.begin(true), db.begin(false));
+    assert_eq!((db.delete(change, 0, 1), db.update(change, 0, 3, int(9))), (Outcome::Done, Outcome::Done));
+    assert_eq!(db.commit(change), Outcome::Done);
+    let builder = db.begin(false);
+    let mut it = draft(&mut db, builder, 0, vec![0], true);
+    // The first time through it takes the rows that are there, and the second time every version.
+    let first: Vec<Growth> = (0..6).map(|_| db.grow_index(&mut it, 1)).collect();
+    assert_eq!(first, vec![Growth::More; 6]);
+    assert_eq!((db.commit(old), db.vacuum(), db.drop_empty(0)), (Outcome::Done, 2, 3));
+    assert_eq!((db.grow_index(&mut it, 9), db.finish_index(it), db.commit(builder)), (Growth::Complete, Outcome::Done, Outcome::Done));
+    let new = db.begin(false);
+    let found: Vec<usize> = [5, 7, 8, 9].iter().map(|key| db.index_scan(new, 0, 0, &int(*key)).unwrap().len()).collect();
+    assert_eq!(found, [1, 0, 1, 1]);
+    assert_eq!(db.insert(new, 0, int(9)), Outcome::Duplicate);
+    let new = db.begin(false);
+    assert!(matches!(db.insert(new, 0, int(7)), Outcome::Row(_)));
+}
+
 /// Two committed rows with the numbers 1 and 2, and a unique index
 fn two_rows() -> Db {
     let mut db = Db::new();
@@ -1061,6 +1581,13 @@ fn two_rows() -> Db {
 fn all(db: &Db, xid: u64) -> String {
     let rows = db.scan(xid, 0).unwrap();
     rows.iter().map(|(id, row)| format!("{id}:{}", text(&row[0]))).collect::<Vec<_>>().join(" ")
+}
+
+fn committed(db: &mut Db) -> String {
+    let xid = db.begin(false);
+    let rows = all(db, xid);
+    assert_eq!(db.abort(xid), Outcome::Done);
+    rows
 }
 
 #[test]
@@ -1309,6 +1836,10 @@ enum Move {
     Commit(usize),
     Abort(usize),
     Index,
+    /// Begins an index in parts, with a transaction of its own.
+    Start,
+    /// The next row, and the index goes to the table after the last one.
+    Part,
     Vacuum,
     Restart,
 }
@@ -1323,6 +1854,7 @@ fn play(indexed: bool, moves: &[Move]) -> (Db, bool) {
     let mut is_indexed = indexed && db.create_index(0, vec![0], true) == Outcome::Done;
     let mut xids: [Option<u64>; 2] = [None; 2];
     let mut marks: [Option<u64>; 2] = [None; 2];
+    let mut building: Option<(u64, Draft)> = None;
     let mut changed = true;
     for step in moves {
         let mut on = |slot: usize, db: &mut Db| *xids[slot].get_or_insert_with(|| db.begin(slot == 0));
@@ -1355,8 +1887,32 @@ fn play(indexed: bool, moves: &[Move]) -> (Db, bool) {
                 is_indexed = outcome == Outcome::Done;
                 outcome
             }
+            Move::Start if is_indexed || building.is_some() => Outcome::Missing,
+            Move::Start => {
+                let xid = db.begin(false);
+                match db.start_index(xid, 0, vec![0], true) {
+                    Ok(draft) => building = Some((xid, draft)),
+                    Err(_) => assert_eq!(db.abort(xid), Outcome::Done),
+                }
+                if building.is_some() { Outcome::Done } else { Outcome::Missing }
+            }
+            Move::Part => match building.take() {
+                Some((xid, mut draft)) => {
+                    match db.grow_index(&mut draft, 1) {
+                        Growth::More => building = Some((xid, draft)),
+                        Growth::Complete if !is_indexed => {
+                            assert_eq!((db.finish_index(draft), db.commit(xid)), (Outcome::Done, Outcome::Done));
+                            is_indexed = true;
+                        }
+                        _ => assert_eq!(db.abort(xid), Outcome::Done),
+                    }
+                    Outcome::Done
+                }
+                None => Outcome::Missing,
+            },
             Move::Vacuum => { db.vacuum(); Outcome::Done }
             Move::Restart => {
+                building = None;
                 db = Db::recover(db.log()).0;
                 xids = [None; 2];
                 Outcome::Done
@@ -1406,7 +1962,7 @@ fn every_move() -> impl Iterator<Item = Move> {
         [Move::Begin(t), Move::Insert(t, 1), Move::Insert(t, 2), Move::Update(t, 1, 1), Move::Update(t, 1, 2),
          Move::Update(t, 2, 1), Move::Delete(t, 1), Move::Delete(t, 2), Move::Mark(t), Move::Undo(t), Move::Commit(t),
          Move::Abort(t)]
-    }).chain([Move::Index, Move::Vacuum, Move::Restart])
+    }).chain([Move::Index, Move::Start, Move::Part, Move::Vacuum, Move::Restart])
 }
 
 fn every_history(depth: usize) {
@@ -1504,6 +2060,10 @@ fn recovery_takes_rows_in_any_order() {
                         indexes.push(unique);
                         ops.push(Op::AddIndex(at, unique, vec![unique as usize]));
                     }
+                    1 if step % 4 == 0 => {
+                        indexes.pop();
+                        ops.push(Op::DropIndex(at));
+                    }
                     0..=7 => {
                         serial += 1;
                         let row = || vec![Value::Int(serial % 4), Value::Int(serial)];
@@ -1546,6 +2106,12 @@ fn recovery_takes_rows_in_any_order() {
         }
     }
     assert!(late > 1000, "too few late ids: {late}");
+    // No table has this number, so the second frame doesn't count.
+    let mut log = Vec::new();
+    assert!(lemma_wal::append_frame(&mut log, 1, &encode_ops(&[Op::AddTable(1)]).unwrap()));
+    let first = log.len();
+    assert!(lemma_wal::append_frame(&mut log, 2, &encode_ops(&[Op::DropIndex(1)]).unwrap()));
+    assert_eq!(Db::recover(&log).1, first);
 }
 
 /// Reads and writes for each second. Run with `--ignored`.
@@ -1556,7 +2122,7 @@ fn timing() {
     db.create_table(2).unwrap();
     assert_eq!(db.create_index(0, vec![0], true), Outcome::Done);
     let rows = 200_000u64;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     for i in 0..rows {
         let xid = db.begin(false);
         let row = vec![Value::Int((i * 7919 % rows) as i64), Value::Text(b"some text in a row".to_vec())];
@@ -1565,7 +2131,7 @@ fn timing() {
     }
     println!("insert and commit: {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
     let xid = db.begin(true);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     for i in 0..rows {
         assert_eq!(db.index_scan(xid, 0, 0, &int((i * 104_729 % rows) as i64)).unwrap().len(), 1);
     }
@@ -1573,7 +2139,7 @@ fn timing() {
     assert_eq!(db.commit(xid), Outcome::Done);
     for (what, writes) in [("lock", false), ("update", true)] {
         let xid = db.begin(false);
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         for i in 0..rows {
             let id = 1 + i * 104_729 % rows;
             let done = if writes {
@@ -1585,11 +2151,11 @@ fn timing() {
             assert_eq!(done, Outcome::Done);
         }
         println!("{what} in one go:  {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         assert_eq!(db.commit(xid), Outcome::Done);
         println!("  its commit:      {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
     }
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let (_, good) = Db::recover(db.log());
     assert_eq!(good, db.log().len());
     println!("recovery:          {:.0} ns for each commit", start.elapsed().as_nanos() as f64 / rows as f64);

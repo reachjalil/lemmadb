@@ -8,11 +8,11 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use changed_at, ended as end_of, made, stays
 from Rattle.lemma_core.specs.Heap use may_end
-from Rattle.lemma_core.specs.Lemmas.Cleaning use Rule, all_left, left, seen_by
+from Rattle.lemma_core.specs.Lemmas.Cleaning use all_left, seen_by
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, IsActive, Running, all_append, all_at, all_back, all_both, all_changed, all_map,
     all_remove, others_apart
-from Rattle.lemma_core.specs.Table use remove_at
+from Rattle.lemma_core.specs.Table use Rule, left, remove_at
 from Rattle.lemma_core.types use
     Active, Db, Free, Table, TooLate, Wait, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb

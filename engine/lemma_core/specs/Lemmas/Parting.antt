@@ -1,0 +1,547 @@
+-- What a draft has after some of its parts. `exact`: what one pass over the whole table has at the same row. `loose`
+-- also holds if versions are taken away between two parts: the tree has every version that is still there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Pair, Sorted, has, put, same
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, put_has
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_core.specs.Drafts use Distinct, grown_by, part_of, redrafted, until
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids, position
+from Rattle.lemma_core.specs.Lemmas.Finding use above_at, position_bound
+from Rattle.lemma_core.specs.Lemmas.Guarding use Later_ok, Same_ends, Settled, Shrinks
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use above_none, versions_of
+from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, fill_apart, fill_steps, records_fill, records_in, versions_fill
+from Rattle.lemma_core.specs.Table use
+    RecordsIn, Tree, VersionsIn, counts, fill, fill_unique, fill_unique_versions, fill_versions, key_of, no_record
+from Rattle.lemma_core.types use
+    Draft, Every, Full, Live, Refused, Stage, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, length-map, length-take, take, take-add, take-append-drop, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two lists, one after the other
+
+pub fill_append : (a b : List Record) (columns : List ℕ) (tree : Tree)
+    → fill (a ++ b) columns tree ≡ fill b columns (fill a columns tree)
+fill_append [] _ _ _ = refl
+fill_append (it ∷ a) b columns tree = fill_append a b columns (fill_versions columns it.id it.versions tree)
+
+pub unique_append : (status : List ℕ) (a b : List Record) (columns : List ℕ) (tree : Tree)
+    → let first = fill_unique status a columns tree in
+      fill_unique status (a ++ b) columns tree ≡ cond first.1 (fill_unique status b columns first.0) first
+unique_append _ [] _ _ _ = refl
+unique_append status (it ∷ a) b columns tree =
+    let one = fill_unique_versions status columns it.id it.versions tree in
+    by_bool one.1 (λ is. rw is (unique_append status a b columns one.0)) λ isnt. rw isnt refl
+
+among_split : (a b : List Record) (id : ℕ) (v : Version) → Among v (versions_of id (a ++ b))
+    → Among v (versions_of id a) ⊎ Among v (versions_of id b)
+among_split [] _ _ _ is = inr is
+among_split (it ∷ a) b id v is = by_bool (eqb it.id id) (λ here. rw here (inl (rw here at is)))
+    λ isnt. rw isnt (among_split a b id v (rw isnt at is))
+
+among_take : (n : ℕ) (records : List Record) (id : ℕ) (v : Version) → Among v (versions_of id (take n records)) → Among v (versions_of id records)
+among_take zero _ _ _ is = absurd is
+among_take (suc _) [] _ _ is = absurd is
+among_take (suc n) (it ∷ rest) id v is = by_bool (eqb it.id id) (λ here. rw here (rw here at is))
+    λ isnt. rw isnt (among_take n rest id v (rw isnt at is))
+
+-- ---- Every version, with the id of its row
+
+abbrev pub AllIn : (Q : ℕ → Version → Type 0) → List Record → Type 0
+AllIn _ [] = Unit {0}
+AllIn Q (it ∷ rest) = ((v : Version) → Among v it.versions → Q it.id v) × AllIn Q rest
+
+pub each_version : (Q : ℕ → Version → Type 0) (records : List Record) → Ascending (ids records)
+    → ((id : ℕ) (v : Version) → Among v (versions_of id records) → Q id v) → AllIn Q records
+each_version _ [] _ _ = tt
+each_version Q (it ∷ rest) rises all =
+    ((λ v is. all it.id v (let here : eqb it.id it.id ≡ true = grind only in rw here is)),
+      each_version Q rest rises.1 λ id v is. all id v (by_bool (eqb it.id id)
+        (λ here. absurd (subst (Among v) (ap (λ n. versions_of n rest) (sym (id_is id here)) ∙ above_none it.id rest rises.0) is))
+        λ isnt. rw isnt is))
+  where
+    id_is : (id : ℕ) → eqb it.id id ≡ true → it.id ≡ id
+    id_is id here = grind only here
+
+all_take : (Q : ℕ → Version → Type 0) (n : ℕ) (records : List Record) → AllIn Q records → AllIn Q (take n records)
+all_take _ zero _ _ = tt
+all_take _ (suc _) [] _ = tt
+all_take Q (suc n) (_ ∷ rest) all = (all.0, all_take Q n rest all.1)
+
+mod _ (columns : List ℕ) (tree : Tree) where
+  abbrev pub Has_it : ℕ → Version → Type 0
+  Has_it id v = has (key_of columns v.row, id) tree ≡ true
+
+  versions_all : (id : ℕ) (vs : List Version) → ((v : Version) → Among v vs → Has_it id v) → VersionsIn columns tree id vs
+  versions_all _ [] _ = tt
+  versions_all id (v ∷ rest) all = (all v (inl refl), versions_all id rest λ w there. all w (inr there))
+
+  pub records_all : (records : List Record) → AllIn Has_it records → RecordsIn columns tree records
+  records_all [] _ = tt
+  records_all (it ∷ rest) all = (versions_all it.id it.versions all.0, records_all rest all.1)
+
+-- ---- What has ended doesn't change any more, so it counts as before
+
+mod _ (status now columns : List ℕ) where
+  abbrev Counts_same : ℕ → Version → Type 0
+  Counts_same _ v = counts now columns v ≡ counts status columns v
+
+  pub settled_same : (records : List Record) → Settled status records → Same_ends status now
+      → (id : ℕ) (v : Version) → Among v (versions_of id records) → Counts_same id v
+  settled_same records settled same id v is =
+      let made : state now v.xmin ≡ state status v.xmin = same v.xmin (settled id v is v.xmin (inl refl)) in
+      let ended : state now v.xmax ≡ state status v.xmax = same v.xmax (settled id v is v.xmax (inr refl)) in
+      rw (made, ended) refl
+
+  versions_same : (id : ℕ) (vs : List Version) (tree : Tree) → ((v : Version) → Among v vs → Counts_same id v)
+      → fill_unique_versions now columns id vs tree ≡ fill_unique_versions status columns id vs tree
+  versions_same _ [] _ _ = refl
+  versions_same id (v ∷ rest) tree all =
+      let here : counts now columns v ≡ counts status columns v = all v (inl refl) in
+      let again = λ (tree : Tree). versions_same id rest tree λ w there. all w (inr there) in
+      rw (here, again tree, again (put (key_of columns v.row, id) tree)) refl
+
+  pub unique_same : (records : List Record) (tree : Tree) → AllIn Counts_same records
+      → fill_unique now records columns tree ≡ fill_unique status records columns tree
+  unique_same [] _ _ = refl
+  unique_same (it ∷ rest) tree all =
+      let first = fill_unique_versions status columns it.id it.versions tree in
+      rw (versions_same it.id it.versions tree all.0, unique_same rest first.0 all.1) refl
+
+-- ---- Places
+
+pub position_at : (l : List ℕ) (i b : ℕ) → Ascending l → get_elem? l i ≡ some b → position b l ≡ i
+position_at [] _ _ _ is = absurd cc
+position_at (first ∷ _) zero b _ is =
+    let here : first ≡ b = cc only is in let not_less : ltb first b ≡ false = grind only here in rw not_less refl
+position_at (first ∷ l) (suc i) b rises is =
+    let less : ltb first b ≡ true = grind only (above_at first b l i rises.0 is) in rw less (ap suc (position_at l i b rises.1 is))
+
+pub from_first : (records : List Record) → position 0 (ids records) ≡ 0
+from_first [] = refl
+from_first (it ∷ _) = let none_less : ltb it.id 0 ≡ false = grind only in rw none_less refl
+
+id_at : (records : List Record) (i : ℕ) → i < length records → get_elem? (ids records) i ≡ some (get_or records i no_record).id
+id_at [] _ low = absurd omega
+id_at (_ ∷ _) zero _ = refl
+id_at (_ ∷ rest) (suc i) low = id_at rest i (omega only low)
+
+place_low : (next : ℕ) (records : List Record) → position next (ids records) ≤ length records
+place_low next records = omega only (position_bound next (ids records), length-map records (λ (it : Record). it.id))
+
+-- What comes before the place of an id has smaller ones, and has all of them.
+taken_less : (next : ℕ) (records : List Record) (id : ℕ) (v : Version)
+    → Among v (versions_of id (take (position next (ids records)) records)) → id < next
+taken_less _ [] _ _ is = absurd is
+taken_less next (it ∷ rest) id v is = by_bool (ltb it.id next)
+    (λ less. by_bool (eqb it.id id) (λ here. grind only (less, here)) λ isnt. taken_less next rest id v (rw (less, isnt) at is))
+    λ reached. absurd (rw reached at is)
+
+less_taken : (next : ℕ) (records : List Record) (id : ℕ) (v : Version) → Ascending (ids records) → id < next
+    → Among v (versions_of id records) → Among v (versions_of id (take (position next (ids records)) records))
+less_taken _ [] _ _ _ _ is = is
+less_taken next (it ∷ rest) id v rises small is = by_bool (ltb it.id next)
+    (λ less. rw less (by_bool (eqb it.id id) (λ here. rw here (rw here at is))
+      λ isnt. rw isnt (less_taken next rest id v rises.1 small (rw isnt at is))))
+    λ reached.
+      let isnt : eqb it.id id ≡ false = grind only (reached, small) in
+      absurd (subst (Among v) (above_none id rest (all_above rest (grind only (reached, small)) rises.0)) (rw isnt at is))
+  where
+    all_above : (rest : List Record) → id < it.id → AllAbove it.id (ids rest) → AllAbove id (ids rest)
+    all_above [] _ _ = tt
+    all_above (_ ∷ rest) less above = (omega only (less, above.0), all_above rest less above.1)
+
+-- ---- Trees only grow
+
+mod _ (columns : List ℕ) (x : Pair) where
+  versions_still : (id : ℕ) (vs : List Version) (tree : Tree) → has x tree ≡ true → has x (fill_versions columns id vs tree) ≡ true
+  versions_still _ [] _ is = is
+  versions_still id (v ∷ rest) tree is = versions_still id rest (put (key_of columns v.row, id) tree)
+      (put_has (key_of columns v.row, id) x tree ∙ rw is (or_true (same x (key_of columns v.row, id))))
+    where
+      or_true : (b : Bool) → (b || true) ≡ true
+      or_true true = refl
+      or_true false = refl
+
+  pub fill_still : (records : List Record) (tree : Tree) → has x tree ≡ true → has x (fill records columns tree) ≡ true
+  fill_still [] _ is = is
+  fill_still (it ∷ rest) tree is = fill_still rest (fill_versions columns it.id it.versions tree) (versions_still it.id it.versions tree is)
+
+mod _ (status columns : List ℕ) where
+  pub unique_still : (records : List Record) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
+      → (x : Pair) → has x tree ≡ true → has x (fill_unique status records columns tree).0 ≡ true
+  unique_still [] _ _ _ is = is
+  unique_still (it ∷ rest) tree goes x is =
+      let steps = fill_steps status it rest columns tree goes in
+      let first = versions_fill status columns it.id it.versions tree steps.0 in
+      let after = (fill_unique_versions status columns it.id it.versions tree).0 in
+      rw steps.0 (unique_still rest after steps.1 x (first.0 x is))
+
+  pub unique_there : (records : List Record) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
+      → (id : ℕ) (v : Version) → Among v (versions_of id records) → counts status columns v ≡ true
+      → has (key_of columns v.row, id) (fill_unique status records columns tree).0 ≡ true
+  unique_there [] _ _ _ _ is _ = absurd is
+  unique_there (it ∷ rest) tree goes id v is counts_v =
+      let steps = fill_steps status it rest columns tree goes in
+      let first = versions_fill status columns it.id it.versions tree steps.0 in
+      let after = (fill_unique_versions status columns it.id it.versions tree).0 in
+      rw steps.0 (by_bool (eqb it.id id)
+        (λ here.
+          let its : has (key_of columns v.row, it.id) after ≡ true = (first.1 v (rw here at is) counts_v).0 in
+          unique_still rest after steps.1 (key_of columns v.row, id)
+            (subst (λ id. has (key_of columns v.row, id) after ≡ true) (grind only here) its))
+        λ isnt. unique_there rest after steps.1 id v (rw isnt at is) counts_v)
+
+-- ---- One part, case by case
+
+mod _ (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) where
+  abbrev pub place : ℕ
+  place = position draft.next (ids records)
+
+  abbrev pub end_ : ℕ
+  end_ = until count place records
+
+  abbrev pub part : List Record
+  part = part_of count place records
+
+  abbrev pub checked : Tree × Bool
+  checked = fill_unique status part draft.columns draft.tree
+
+  abbrev pub filled : Tree
+  filled = fill part draft.columns draft.tree
+
+  abbrev pub next_id : ℕ
+  next_id = (get_or records end_ no_record).id
+
+  pub grown_cases : (P : Draft → Type 0) → P draft
+      → (draft.stage ≡ Live → checked.1 ≡ false → P (redrafted draft checked.0 Refused draft.next))
+      → (draft.stage ≡ Live → checked.1 ≡ true → end_ < length records → P (redrafted draft checked.0 Live next_id))
+      → (draft.stage ≡ Live → checked.1 ≡ true → length records ≤ end_ → P (redrafted draft checked.0 Every 0))
+      → (draft.stage ≡ Every → end_ < length records → P (redrafted draft filled Every next_id))
+      → (draft.stage ≡ Every → length records ≤ end_ → P (redrafted draft filled Full 0))
+      → P (grown_by draft.stage count place status records draft).0
+  grown_cases P same twice live_on live_done every_on every_done = go draft.stage refl
+    where
+      go : (stage : Stage) → draft.stage ≡ stage → P (grown_by stage count place status records draft).0
+      go Live is = by_bool checked.1
+          (λ goes. rw goes (by_bool (leb (length records) end_)
+            (λ done. rw done (live_done is goes (grind only done)))
+            λ more. rw more (live_on is goes (grind only more))))
+          λ stops. rw stops (twice is stops)
+      go Every is = by_bool (leb (length records) end_)
+          (λ done. rw done (every_done is (grind only done)))
+          λ more. rw more (every_on is (grind only more))
+      go Full _ = same
+      go Refused _ = same
+
+  -- ---- The rows up to here
+
+  end_low : (place ≤ end_) × (end_ ≤ length records)
+  end_low = by_bool (leb (length records - place) count)
+      (λ last. rw last (place_low draft.next records, omega))
+      λ more. let less : count < length records - place = grind only more in rw more (omega, omega only less)
+
+  pub joined : take end_ records ≡ take place records ++ part
+  joined = ap (λ n. take n records) split ∙ take-add place (end_ - place) records
+    where
+      split : end_ ≡ place + (end_ - place)
+      split = omega only end_low.0
+
+  pub part_small : length part ≤ count
+  part_small = omega only (length-take (end_ - place) (drop place records), few)
+    where
+      few : end_ - place ≤ count
+      few = by_bool (leb (length records - place) count) (λ last. rw last (grind only last)) λ more. rw more omega
+
+  pub next_place : Ascending (ids records) → end_ < length records → position next_id (ids records) ≡ end_
+  next_place rises more = position_at (ids records) end_ next_id rises (id_at records end_ more)
+
+  all_taken : length records ≤ end_ → take end_ records ≡ records
+  all_taken done = take_of_length-le records done
+
+  -- A version of the rows up to here is in the rows before, or in this part.
+  from_part : (id : ℕ) (v : Version) → Among v (versions_of id (take end_ records))
+      → ((id < draft.next) × Among v (versions_of id records)) ⊎ Among v (versions_of id part)
+  from_part id v is = elim (among_split (take place records) part id v (subst (λ l. Among v (versions_of id l)) joined is)) [
+      | inl old ↦ inl (taken_less draft.next records id v old, among_take place records id v old)
+      | inr new ↦ inr new
+    ]
+
+  up_to_next : Ascending (ids records) → end_ < length records → (id : ℕ) (v : Version) → id < next_id → Among v (versions_of id records)
+      → Among v (versions_of id (take end_ records))
+  up_to_next rises more id v small is =
+      subst (λ n. Among v (versions_of id (take n records))) (next_place rises more) (less_taken next_id records id v rises small is)
+
+  up_to_end : length records ≤ end_ → (id : ℕ) (v : Version) → Among v (versions_of id records) → Among v (versions_of id (take end_ records))
+  up_to_end done id v is = subst (λ l. Among v (versions_of id l)) (sym (all_taken done)) is
+
+-- ---- With nothing taken away: as in one pass
+
+abbrev pub one_pass : (unique : Bool) (status columns : List ℕ) → List Record → Tree × Bool
+one_pass unique status columns records = cond unique (fill_unique status records columns []) ([], true)
+
+abbrev pub exact : Stage → Draft → (status : List ℕ) → List Record → Type 0
+exact Live draft status records =
+    (draft.unique ≡ true) × (fill_unique status (take (position draft.next (ids records)) records) draft.columns [] ≡ (draft.tree, true))
+exact Every draft status records =
+    ((one_pass draft.unique status draft.columns records).1 ≡ true)
+      × (fill (take (position draft.next (ids records)) records) draft.columns (one_pass draft.unique status draft.columns records).0 ≡ draft.tree)
+exact Full draft status records =
+    ((one_pass draft.unique status draft.columns records).1 ≡ true)
+      × (fill records draft.columns (one_pass draft.unique status draft.columns records).0 ≡ draft.tree)
+exact Refused draft status records = (one_pass draft.unique status draft.columns records).1 ≡ false
+
+abbrev pub Exact : Draft → (status : List ℕ) → List Record → Type 0
+Exact draft = exact draft.stage draft
+
+pub exact_later : (xid table : ℕ) (draft : Draft) → Later_ok xid table (Exact draft)
+exact_later _ _ draft status now records rises settled ends was = go draft.stage was
+  where
+    each : AllIn (Counts_same status now draft.columns) records
+    each = each_version (Counts_same status now draft.columns) records rises (settled_same status now draft.columns records settled ends)
+    pass : one_pass draft.unique now draft.columns records ≡ one_pass draft.unique status draft.columns records
+    pass = ap (λ it. cond draft.unique it ([], true)) (unique_same status now draft.columns records [] each)
+    go : (stage : Stage) → exact stage draft status records → exact stage draft now records
+    go Live (is, was) =
+        let at : ℕ = position draft.next (ids records) in
+        (is, unique_same status now draft.columns (take at records) [] (all_take (Counts_same status now draft.columns) at records each) ∙ was)
+    go Every was = rw pass was
+    go Full was = rw pass was
+    go Refused was = rw pass was
+
+pub exact_grown : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) → Ascending (ids records)
+    → Exact draft status records
+    → Exact (grown_by draft.stage count (position draft.next (ids records)) status records draft).0 status records
+exact_grown status records draft count rises was =
+    grown_cases status records draft count (λ draft. Exact draft status records) was twice live_on live_done every_on every_done
+  where
+    end : ℕ
+    end = end_ status records draft count
+    this : List Record
+    this = part status records draft count
+    now : Tree × Bool
+    now = checked status records draft count
+    pass : Tree × Bool
+    pass = one_pass draft.unique status draft.columns records
+    in_live : draft.stage ≡ Live → exact Live draft status records
+    in_live is = subst (λ stage. exact stage draft status records) is was
+    in_every : draft.stage ≡ Every → exact Every draft status records
+    in_every is = subst (λ stage. exact stage draft status records) is was
+    -- The check over the rows up to here
+    up_to : draft.stage ≡ Live → fill_unique status (take end records) draft.columns [] ≡ now
+    up_to is =
+        let old = (in_live is).1 in
+        let before : List Record = take (position draft.next (ids records)) records in
+        ap (λ l. fill_unique status l draft.columns []) (joined status records draft count)
+        ∙ unique_append status before this draft.columns []
+        ∙ ap (λ (it : Tree × Bool). cond it.1 (fill_unique status this draft.columns it.0) it) old
+    filled_to : draft.stage ≡ Every → fill (take end records) draft.columns pass.0 ≡ filled status records draft count
+    filled_to is =
+        let before : List Record = take (position draft.next (ids records)) records in
+        ap (λ l. fill l draft.columns pass.0) (joined status records draft count)
+        ∙ fill_append before this draft.columns pass.0
+        ∙ ap (λ tree. fill this draft.columns tree) (in_every is).1
+    pair : (it : Tree × Bool) → it.1 ≡ true → it ≡ (it.0, true)
+    pair it is = ap (λ b. (it.0, b)) is
+    twice : draft.stage ≡ Live → now.1 ≡ false → (one_pass draft.unique status draft.columns records).1 ≡ false
+    twice is stops =
+        let whole : fill_unique status records draft.columns [] ≡ now =
+          ap (λ l. fill_unique status l draft.columns []) (sym (take-append-drop end records))
+          ∙ unique_append status (take end records) (drop end records) draft.columns []
+          ∙ ap (λ (it : Tree × Bool). cond it.1 (fill_unique status (drop end records) draft.columns it.0) it) (up_to is)
+          ∙ rw stops refl in
+        rw (in_live is).0 (ap (λ (it : Tree × Bool). it.1) whole ∙ stops)
+    live_on : draft.stage ≡ Live → now.1 ≡ true → end < length records
+        → exact Live (redrafted draft now.0 Live (next_id status records draft count)) status records
+    live_on is goes more = ((in_live is).0,
+        ap (λ n. fill_unique status (take n records) draft.columns []) (next_place status records draft count rises more)
+        ∙ up_to is ∙ pair now goes)
+    live_done : draft.stage ≡ Live → now.1 ≡ true → length records ≤ end → exact Every (redrafted draft now.0 Every 0) status records
+    live_done is goes done =
+        let whole : fill_unique status records draft.columns [] ≡ now =
+          ap (λ l. fill_unique status l draft.columns []) (sym (all_taken status records draft count done)) ∙ up_to is in
+        rw ((in_live is).0, whole, from_first records) (goes, refl)
+    every_on : draft.stage ≡ Every → end < length records
+        → exact Every (redrafted draft (filled status records draft count) Every (next_id status records draft count)) status records
+    every_on is more = ((in_every is).0,
+        ap (λ n. fill (take n records) draft.columns pass.0) (next_place status records draft count rises more) ∙ filled_to is)
+    every_done : draft.stage ≡ Every → length records ≤ end
+        → exact Full (redrafted draft (filled status records draft count) Full 0) status records
+    every_done is done = ((in_every is).0,
+        ap (λ l. fill l draft.columns pass.0) (sym (all_taken status records draft count done)) ∙ filled_to is)
+
+-- ---- With versions taken away in between
+
+-- The tree has the versions of the rows before `next`, as far as they have to be there.
+abbrev pub Seen : (needed : Version → Type 0) (columns : List ℕ) → Tree → (next : ℕ) → List Record → Type 0
+Seen needed columns tree next records =
+    (id : ℕ) (v : Version) → Among v (versions_of id records) → id < next → needed v → has (key_of columns v.row, id) tree ≡ true
+
+abbrev pub Distinct_to : (next : ℕ) (status columns : List ℕ) → List Record → Type 0
+Distinct_to next status columns records = (a b : ℕ) → a ≢ b → a < next → b < next → (v w : Version)
+    → Among v (versions_of a records) → Among w (versions_of b records)
+    → counts status columns v ≡ true → counts status columns w ≡ true → key_of columns v.row ≡ key_of columns w.row → ⊥
+
+abbrev pub loose : Stage → Draft → (status : List ℕ) → List Record → Type 0
+loose Live draft status records =
+    Seen (λ v. counts status draft.columns v ≡ true) draft.columns draft.tree draft.next records
+      × Distinct_to draft.next status draft.columns records
+loose Every draft status records =
+    (draft.unique ≡ true → Distinct status draft.columns records) × Seen (λ _. Unit {0}) draft.columns draft.tree draft.next records
+loose Full draft status records =
+    (draft.unique ≡ true → Distinct status draft.columns records)
+      × ((id : ℕ) (v : Version) → Among v (versions_of id records) → has (key_of draft.columns v.row, id) draft.tree ≡ true)
+loose Refused _ _ _ = Unit {0}
+
+abbrev pub Loose : Draft → (status : List ℕ) → List Record → Type 0
+Loose draft = loose draft.stage draft
+
+pub loose_later : (xid table : ℕ) (draft : Draft) → Later_ok xid table (Loose draft)
+loose_later _ _ draft status now records _ settled ends was = go draft.stage was
+  where
+    back : (id : ℕ) (v : Version) → Among v (versions_of id records) → counts now draft.columns v ≡ true → counts status draft.columns v ≡ true
+    back id v is counts_v = sym (settled_same status now draft.columns records settled ends id v is) ∙ counts_v
+    distinct : Distinct status draft.columns records → Distinct now draft.columns records
+    distinct was a b differ v w in_a in_b counts_v counts_w = was a b differ v w in_a in_b (back a v in_a counts_v) (back b w in_b counts_w)
+    go : (stage : Stage) → loose stage draft status records → loose stage draft now records
+    go Live (seen, apart) =
+        ((λ id v is small counts_v. seen id v is small (back id v is counts_v)),
+          λ a b differ low_a low_b v w in_a in_b counts_v counts_w.
+            apart a b differ low_a low_b v w in_a in_b (back a v in_a counts_v) (back b w in_b counts_w))
+    go Every (apart, seen) = ((λ is. distinct (apart is)), seen)
+    go Full (apart, all) = ((λ is. distinct (apart is)), all)
+    go Refused _ = tt
+
+pub loose_shrinks : (xid table : ℕ) (draft : Draft) → Shrinks xid table (Loose draft)
+loose_shrinks _ _ draft status records old fewer was = go draft.stage was
+  where
+    distinct : Distinct status draft.columns old → Distinct status draft.columns records
+    distinct was a b differ v w in_a in_b = was a b differ v w (fewer a v in_a) (fewer b w in_b)
+    go : (stage : Stage) → loose stage draft status old → loose stage draft status records
+    go Live (seen, apart) =
+        ((λ id v is. seen id v (fewer id v is)),
+          λ a b differ low_a low_b v w in_a in_b. apart a b differ low_a low_b v w (fewer a v in_a) (fewer b w in_b))
+    go Every (apart, seen) = ((λ is. distinct (apart is)), λ id v is. seen id v (fewer id v is))
+    go Full (apart, all) = ((λ is. distinct (apart is)), λ id v is. all id v (fewer id v is))
+    go Refused _ = tt
+
+pub loose_grown : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) → Ascending (ids records)
+    → Loose draft status records
+    → Loose (grown_by draft.stage count (position draft.next (ids records)) status records draft).0 status records
+loose_grown status records draft count rises was =
+    grown_cases status records draft count (λ draft. Loose draft status records) was (λ _ _. tt) live_on live_done every_on every_done
+  where
+    end : ℕ
+    end = end_ status records draft count
+    this : List Record
+    this = part status records draft count
+    now : Tree × Bool
+    now = checked status records draft count
+    after : Tree
+    after = filled status records draft count
+    in_live : draft.stage ≡ Live → loose Live draft status records
+    in_live is = subst (λ stage. loose stage draft status records) is was
+    in_every : draft.stage ≡ Every → loose Every draft status records
+    in_every is = subst (λ stage. loose stage draft status records) is was
+    split : (id : ℕ) (v : Version) → Among v (versions_of id (take end records))
+        → ((id < draft.next) × Among v (versions_of id records)) ⊎ Among v (versions_of id this)
+    split = from_part status records draft count
+    -- The rows up to here, after a check
+    seen_to : draft.stage ≡ Live → now.1 ≡ true → (id : ℕ) (v : Version) → Among v (versions_of id (take end records))
+        → counts status draft.columns v ≡ true → has (key_of draft.columns v.row, id) now.0 ≡ true
+    seen_to is goes id v among counts_v = elim (split id v among) [
+        | inl (small, old) ↦ unique_still status draft.columns this draft.tree goes (key_of draft.columns v.row, id)
+            ((in_live is).0 id v old small counts_v)
+        | inr new ↦ unique_there status draft.columns this draft.tree goes id v new counts_v
+      ]
+    apart_to : draft.stage ≡ Live → now.1 ≡ true → (a b : ℕ) → a ≢ b → (v w : Version)
+        → Among v (versions_of a (take end records)) → Among w (versions_of b (take end records))
+        → counts status draft.columns v ≡ true → counts status draft.columns w ≡ true
+        → key_of draft.columns v.row ≡ key_of draft.columns w.row → ⊥
+    apart_to is goes a b differ v w in_a in_b counts_v counts_w same_key = elim (split a v in_a) [
+        | inl (small_a, old_a) ↦ elim (split b w in_b) [
+            | inl (small_b, old_b) ↦ (in_live is).1 a b differ small_a small_b v w old_a old_b counts_v counts_w same_key
+            | inr new_b ↦ records_fill status this draft.columns draft.tree goes b w new_b counts_w a
+                (ap (λ key. has (key, a) draft.tree) (sym same_key) ∙ (in_live is).0 a v old_a small_a counts_v)
+          ]
+        | inr new_a ↦ elim (split b w in_b) [
+            | inl (small_b, old_b) ↦ records_fill status this draft.columns draft.tree goes a v new_a counts_v b
+                (ap (λ key. has (key, b) draft.tree) same_key ∙ (in_live is).0 b w old_b small_b counts_w)
+            | inr new_b ↦ fill_apart status this draft.columns draft.tree goes a b differ v w new_a new_b counts_v counts_w same_key
+          ]
+      ]
+    all_to : draft.stage ≡ Every → (id : ℕ) (v : Version) → Among v (versions_of id (take end records))
+        → has (key_of draft.columns v.row, id) after ≡ true
+    all_to is id v among = elim (split id v among) [
+        | inl (small, old) ↦ fill_still draft.columns (key_of draft.columns v.row, id) this draft.tree ((in_every is).1 id v old small tt)
+        | inr new ↦ records_in draft.columns after id this v (fill_covers draft.columns this draft.tree) new
+      ]
+    live_on : draft.stage ≡ Live → now.1 ≡ true → end < length records
+        → loose Live (redrafted draft now.0 Live (next_id status records draft count)) status records
+    live_on is goes more =
+        let up = up_to_next status records draft count rises more in
+        ((λ id v among small counts_v. seen_to is goes id v (up id v small among) counts_v),
+          λ a b differ low_a low_b v w in_a in_b. apart_to is goes a b differ v w (up a v low_a in_a) (up b w low_b in_b))
+    live_done : draft.stage ≡ Live → now.1 ≡ true → length records ≤ end → loose Every (redrafted draft now.0 Every 0) status records
+    live_done is goes done =
+        let up = up_to_end status records draft count done in
+        ((λ _ a b differ v w in_a in_b. apart_to is goes a b differ v w (up a v in_a) (up b w in_b)), λ _ _ _ small _. absurd omega)
+    every_on : draft.stage ≡ Every → end < length records
+        → loose Every (redrafted draft after Every (next_id status records draft count)) status records
+    every_on is more = ((in_every is).0, λ id v among small _. all_to is id v (up_to_next status records draft count rises more id v small among))
+    every_done : draft.stage ≡ Every → length records ≤ end → loose Full (redrafted draft after Full 0) status records
+    every_done is done = ((in_every is).0, λ id v among. all_to is id v (up_to_end status records draft count done id v among))
+
+-- ---- The tree stays sorted, and every part brings the draft nearer to its end
+
+pub sorted_grown : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) → Sorted draft.tree
+    → Sorted (grown_by draft.stage count (position draft.next (ids records)) status records draft).0.tree
+sorted_grown status records draft count was =
+    let this = part status records draft count in
+    let now = unique_sorted draft.columns status this draft.tree was in
+    let after = fill_sorted draft.columns this draft.tree was in
+    grown_cases status records draft count (λ draft. Sorted draft.tree) was (λ _ _. now) (λ _ _ _. now) (λ _ _ _. now) (λ _ _. after) (λ _ _. after)
+
+-- What is still to do, in rows and changes of the stage
+abbrev pub left_in : Stage → (place all : ℕ) → ℕ
+left_in Live place all = (all - place) + (all + 2)
+left_in Every place all = (all - place) + 1
+left_in Full _ _ = 0
+left_in Refused _ _ = 0
+
+abbrev pub to_do : Draft → List Record → ℕ
+to_do draft records = left_in draft.stage (position draft.next (ids records)) (length records)
+
+pub less_to_do : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) → Ascending (ids records) → 0 < count
+    → (draft.stage ≡ Live) ⊎ (draft.stage ≡ Every)
+    → to_do (grown_by draft.stage count (position draft.next (ids records)) status records draft).0 records < to_do draft records
+less_to_do status records draft count rises some_ working = elim working [ inl live ↦ from_live live | inr every ↦ from_every every ]
+  where
+    all : ℕ
+    all = length records
+    at : ℕ
+    at = position draft.next (ids records)
+    end : ℕ
+    end = end_ status records draft count
+    further : end < all → at < end
+    further more = by_bool (leb (all - at) count) (λ last. absurd (omega only (rw last at more)))
+        λ isnt. let fits : count < all - at = grind only isnt in rw isnt (omega only some_)
+    placed : end < all → position (next_id status records draft count) (ids records) ≡ end
+    placed = next_place status records draft count rises
+    from_live : draft.stage ≡ Live → to_do (grown_by draft.stage count at status records draft).0 records < to_do draft records
+    from_live is = subst (λ stage. to_do (grown_by stage count at status records draft).0 records < left_in stage at all) (sym is)
+        (by_bool (checked status records draft count).1
+          (λ goes. rw goes (by_bool (leb all end)
+            (λ done. rw done omega)
+            λ more. let low : end < all = grind only more in rw more (omega only (placed low, further low, low))))
+          λ stops. rw stops omega)
+    from_every : draft.stage ≡ Every → to_do (grown_by draft.stage count at status records draft).0 records < to_do draft records
+    from_every is = subst (λ stage. to_do (grown_by stage count at status records draft).0 records < left_in stage at all) (sym is)
+        (by_bool (leb all end) (λ done. rw done omega)
+          λ more. let low : end < all = grind only more in rw more (omega only (placed low, further low, low)))

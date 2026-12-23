@@ -1,0 +1,193 @@
+-- A table from which versions went that nobody sees again, whichever call took them: `vacuum`,
+-- `vacuum_rows` or `drop_empty`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_core.specs.Engine use
+    drop_empty, oldest, vacuum, vacuum_at, vacuum_each, vacuum_row, vacuum_rows, without_empty
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, find, ids
+from Rattle.lemma_core.specs.Lemmas.Cleaning use empty_left, left_none, left_records, left_twice, records_left
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Dead, Test
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, length_changed, the, versions_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
+from Rattle.lemma_core.specs.Table use Rule, changed, left, removed_by, vacuum_records, vacuum_tables, with_rows
+from Rattle.lemma_core.types use Db, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The versions of a row after a cleaning
+
+above_left : (gone : Test) (id : ℕ) (records : List Record) → AllAbove id (ids records)
+    → versions_of id (left_records gone records) ≡ []
+above_left gone id [] _ = refl
+above_left gone id (it ∷ rest) above =
+    let isnt : eqb it.id id ≡ false = grind only above.0 in
+    by_bool (eqb (length (left gone it.versions)) 0)
+      (λ is. rw is (above_left gone id rest above.1))
+      (λ some_. rw (some_, isnt) (above_left gone id rest above.1))
+
+versions_left : (gone : Test) (id : ℕ) (records : List Record) → Ascending (ids records)
+    → versions_of id (left_records gone records) ≡ left gone (versions_of id records)
+versions_left gone id [] _ = refl
+versions_left gone id (it ∷ rest) rises = by_bool (eqb it.id id)
+    (λ is. by_bool (eqb (length (left gone it.versions)) 0)
+      (λ none_. rw (none_, is) (above_left gone id rest (subst (λ n. AllAbove n (ids rest)) (grind only is) rises.0)
+        ∙ sym (no_length (left gone it.versions) none_)))
+      (λ some_. rw (some_, is) refl))
+    (λ isnt. by_bool (eqb (length (left gone it.versions)) 0)
+      (λ none_. rw (none_, isnt) (versions_left gone id rest rises.1))
+      (λ some_. rw (some_, isnt) (versions_left gone id rest rises.1)))
+  where
+    no_length : (vs : List Version) → eqb (length vs) 0 ≡ true → vs ≡ []
+    no_length [] _ = refl
+    no_length (_ ∷ _) is = absurd (grind only is)
+
+-- ---- One table
+
+-- `gone id` says which versions of the row `id` went. `may_go` allowed each of them.
+pub record Thinner (may_go : Rule) (before after : Table) : Type 0 where
+  pub columns : after.columns ≡ before.columns
+  pub next_id : after.next_id ≡ before.next_id
+  pub gone : ℕ → Test
+  pub allowed : (id : ℕ) (version : Version) → gone id version ≡ true → may_go version ≡ true
+  pub versions : (id : ℕ) → versions_of id after.records ≡ left (gone id) (versions_of id before.records)
+
+mod _ (may_go : Rule) where
+  same_thinner : (table : Table) → Thinner may_go table table
+  same_thinner table = record {
+    columns = refl;
+    next_id = refl;
+    gone = λ _ _. false;
+    allowed = λ _ _ is. absurd cc;
+    versions = λ id. sym (left_none (versions_of id table.records));
+  }
+
+  both_thinner : (one two three : Table) → Thinner may_go one two → Thinner may_go two three → Thinner may_go one three
+  both_thinner one two three first second = record {
+    columns = second.columns ∙ first.columns;
+    next_id = second.next_id ∙ first.next_id;
+    gone = λ id version. first.gone id version || second.gone id version;
+    allowed = λ id version is. by_bool (first.gone id version) (first.allowed id version)
+        λ isnt. second.allowed id version (grind only (is, isnt));
+    versions = λ id. second.versions id ∙ ap (left (second.gone id)) (first.versions id)
+        ∙ left_twice (first.gone id) (second.gone id) (versions_of id one.records);
+  }
+
+  changed_thinner : (at : ℕ) (change : Table → Table) (tables : List Table)
+      → ((t : ℕ) → Thinner may_go (the tables t) (change (the tables t)))
+      → (t : ℕ) → Thinner may_go (the tables t) (the (changed at change tables) t)
+  changed_thinner _ _ [] _ t = same_thinner (the [] t)
+  changed_thinner zero _ (_ ∷ _) does zero = does zero
+  changed_thinner zero _ (_ ∷ rest) _ (suc t) = same_thinner (the rest t)
+  changed_thinner (suc _) _ (table ∷ _) _ zero = same_thinner table
+  changed_thinner (suc at) change (_ ∷ rest) does (suc t) = changed_thinner at change rest (λ t. does (suc t)) t
+
+  empty_thinner : (table : Table) → Ascending (ids table.records) → Thinner may_go table (without_empty table)
+  empty_thinner table rises = record {
+    columns = refl;
+    next_id = refl;
+    gone = λ _ _. false;
+    allowed = λ _ _ is. absurd cc;
+    versions = λ id. ap (versions_of id) (empty_left table.records) ∙ versions_left (λ _. false) id table.records rises;
+  }
+
+mod _ (status : List ℕ) (horizon : ℕ) where
+  abbrev may_go : Rule
+  may_go = removed_by status horizon
+
+  row_thinner : (id : ℕ) (table : Table) → Thinner may_go table (vacuum_row status horizon id table).0
+  row_thinner id table = go (find id (ids table.records)) refl
+    where
+      go : (at : Option ℕ) → find id (ids table.records) ≡ at → Thinner may_go table (vacuum_at status horizon id at table).0
+      go none _ = same_thinner may_go table
+      go (some place) is = record {
+        columns = refl;
+        next_id = refl;
+        gone = λ other version. eqb id other && may_go version;
+        allowed = λ _ _ both. grind only both;
+        versions = λ other. versions_changed id place other (left may_go) table.records is
+            ∙ by_bool (eqb id other)
+              (λ here. rw here (ap (λ n. left may_go (versions_of n table.records)) (grind only here)))
+              λ isnt. rw isnt (sym (left_none (versions_of other table.records)));
+      }
+
+  each_thinner : (rows : List ℕ) (table : Table) → Thinner may_go table (vacuum_each status horizon rows table).0
+  each_thinner [] table = same_thinner may_go table
+  each_thinner (id ∷ rest) table =
+      let first = (vacuum_row status horizon id table).0 in
+      both_thinner may_go table first (vacuum_each status horizon rest first).0 (row_thinner id table) (each_thinner rest first)
+
+  -- What VACUUM does to a table
+  abbrev swept : Table → Table
+  swept table =
+      let first = vacuum_records status horizon table.records table.indexes in with_rows table table.next_id first.0 first.1
+
+  swept_thinner : (table : Table) → Ascending (ids table.records) → Thinner may_go table (swept table)
+  swept_thinner table rises = record {
+    columns = refl;
+    next_id = refl;
+    gone = λ _. may_go;
+    allowed = λ _ _ is. is;
+    versions = λ id. ap (versions_of id) (records_left status horizon table.records table.indexes)
+        ∙ versions_left may_go id table.records rises;
+  }
+
+  the_swept : (t : ℕ) (tables : List Table) → the (vacuum_tables status horizon tables).0 t ≡ swept (the tables t)
+  the_swept _ [] = refl
+  the_swept zero (_ ∷ _) = refl
+  the_swept (suc t) (_ ∷ rest) = the_swept t rest
+
+  length_swept : (tables : List Table) → length (vacuum_tables status horizon tables).0 ≡ length tables
+  length_swept [] = refl
+  length_swept (_ ∷ rest) = ap suc (length_swept rest)
+
+-- ---- All tables of a database
+
+pub record Thinned (db : Db) (tables : List Table) : Type 0 where
+  pub size : length tables ≡ length db.tables
+  pub each : (t : ℕ) → Thinner (removed_by db.status (oldest db)) (the db.tables t) (the tables t)
+
+mod _ (db : Db) (tables : List Table) (thinned : Thinned db tables) where
+  abbrev pub gone_from : (t id : ℕ) → Test
+  gone_from t id = (thinned.each t).gone id
+
+  pub cells_left : (t id : ℕ) → cell tables t id ≡ left (gone_from t id) (cell db.tables t id)
+  cells_left t id = (thinned.each t).versions id
+
+  pub gone_dead : state db.status 0 ≡ 2 → (t id : ℕ) → Dead (state db.status) (gone_from t id)
+  gone_dead zeroth t id v went =
+      let is = (thinned.each t).allowed id v went in
+      by_bool (eqb v.xmin 0)
+        (λ zero_. inl (ap (state db.status) {x = v.xmin} {y = 0} (grind only zero_) ∙ zeroth))
+        λ isnt. by_bool (eqb (state db.status v.xmin) 2) (λ two. inl (grind only two)) λ not_two. inr (grind only (is, isnt, not_two))
+
+mod _ (db : Db) where
+  pub thinned_vacuum : Good db.tables → Thinned db (vacuum db).0.tables
+  thinned_vacuum good = record {
+    size = length_swept db.status (oldest db) db.tables;
+    each = λ t. subst (Thinner (removed_by db.status (oldest db)) (the db.tables t))
+        (sym (the_swept db.status (oldest db) t db.tables))
+        (swept_thinner db.status (oldest db) (the db.tables t) (good t).ascending);
+  }
+
+  pub thinned_rows : (table : ℕ) (rows : List ℕ) → Thinned db (vacuum_rows table rows db).0.tables
+  thinned_rows table rows =
+      let clean = λ (it : Table). (vacuum_each db.status (oldest db) rows it).0 in
+      record {
+        size = length_changed table clean db.tables;
+        each = changed_thinner (removed_by db.status (oldest db)) table clean db.tables
+            (λ t. each_thinner db.status (oldest db) rows (the db.tables t));
+      }
+
+  pub thinned_empty : (table : ℕ) → Good db.tables → Thinned db (drop_empty table db).0.tables
+  thinned_empty table good = record {
+    size = length_changed table without_empty db.tables;
+    each = changed_thinner (removed_by db.status (oldest db)) table without_empty db.tables
+        (λ t. empty_thinner (removed_by db.status (oldest db)) (the db.tables t) (good t).ascending);
+  }

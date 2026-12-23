@@ -8,29 +8,28 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use by_call
 from Rattle.lemma_core.specs.Lemmas.Replay use Applies, more, recover_again, recover_log, with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use alike_back, alike_grown, can_all_grow
-from Rattle.lemma_core.specs.Lemmas.UniqueReach use Told, promising, promising_all, reach_quiet, silent, step_told, told
-from Rattle.lemma_core.specs.Lemmas.UniqueTables use changed_shapes, drop_shapes, index_shapes, put_shapes, same_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use
+    Told, other_log, promising, promising_all, reach_quiet, silent, step_told, told
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use
+    changed_shapes, drop_shapes, index_shapes, put_shapes, same_shapes, shorter_shapes
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shapes
-from Rattle.lemma_core.specs.Sound use Reach
-from Rattle.lemma_core.specs.Table use apply, apply_all, drop_row, fill, new_table, put_row, with_index
-from Rattle.lemma_core.types use AddIndex, AddTable, Db, Gone, Keyed, Put, Table, ops-Op as Op
+from Rattle.lemma_core.specs.Sound use Reach, indexes
+from Rattle.lemma_core.specs.Table use apply, apply_all, but_last, drop_row, fill, new_table, put_row, shortened, with_index
+from Rattle.lemma_core.types use AddIndex, AddTable, Db, DropIndex, Gone, Keyed, Put, Table, ops-Op as Op
 from std.Bool use Bool
 from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
-
--- Table by table, the columns of each index and whether it is unique
-abbrev pub indexes : Db → List (List (List ℕ × Bool))
-indexes db = map (λ (table : Table). map (λ (it : Keyed). (it.columns, it.unique)) table.indexes) db.tables
 
 op_promises : (op : Op) (tables : List Table) → map shapes (apply op tables) ≡ promising op (map shapes tables)
 op_promises (AddTable columns) tables = map-append shapes tables [ new_table columns ]
 op_promises (AddIndex at unique columns) tables =
     changed_shapes (λ table. with_index columns unique (fill table.records columns []) table) (λ s. s ++ [ (columns, unique) ])
       (λ table. index_shapes columns unique (fill table.records columns []) table) at tables
+op_promises (DropIndex at) tables = changed_shapes shortened but_last shorter_shapes at tables
 op_promises (Put at id row) tables = same_shapes at (put_row id row) tables (put_shapes id row)
 op_promises (Gone at id) tables = same_shapes at (drop_row id) tables (drop_shapes id)
 
-all_promise : (ops : List Op) (tables : List Table) → map shapes (apply_all ops tables) ≡ promising_all ops (map shapes tables)
+pub all_promise : (ops : List Op) (tables : List Table) → map shapes (apply_all ops tables) ≡ promising_all ops (map shapes tables)
 all_promise [] _ = refl
 all_promise (op ∷ rest) tables = all_promise rest (apply op tables) ∙ ap (promising_all rest) (op_promises op tables)
 
@@ -57,3 +56,4 @@ same_indexes = by_call Same refl (λ bytes. ap (λ (it : Db × ℕ). map shapes 
     go db after reach was (told payload ops can log now) =
         ap (λ log. map shapes (recover log).0.tables) log ∙ ap (map shapes) (recover_more db reach payload ops can)
         ∙ all_promise ops (recover db.log).0.tables ∙ ap (promising_all ops) was ∙ sym now.same
+    go _ _ _ _ (other_log same now) = same ∙ sym now.same

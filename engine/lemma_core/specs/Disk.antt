@@ -13,7 +13,7 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_core.specs.Engine use empty, recover
-from Rattle.lemma_core.specs.Sound use Call
+from Rattle.lemma_core.specs.Sound use Call, renews
 from Rattle.lemma_core.types use Db
 from native.List use drop, length, take
 from std.Bool use Bool, cond, false, true
@@ -77,8 +77,8 @@ started found works now =
     record { db = db; sure = take (length now.sure) db.log; late = drop (length now.sure) db.log; works = works }
 
 pub data Step (now : Moment) : Moment → Type 0 where
-  -- A call of the engine touches no file.
-  Calls : {db : Db} → Call now.db db → Step now (record now { db = db })
+  -- A call of the engine touches no file. That a shorter log takes the place of the old one isn't in the model.
+  Calls : {db : Db} (call : Call now.db db) → renews call ≡ false → Step now (record now { db = db })
   Writes : (n : ℕ) → Step now (written n now)
   WritesAgain : Step now (written_again now)
   Flushes : (n : ℕ) → Step now (flushed n now)

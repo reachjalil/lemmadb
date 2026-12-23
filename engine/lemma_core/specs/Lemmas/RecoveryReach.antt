@@ -1,28 +1,31 @@
 -- Every database that calls can reach has its log and its tables in step.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, released, tried
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index, start_index
 from Rattle.lemma_core.specs.Engine use
     BUILDING, abort, active_at, back_to, append_ops, begin, build_index, commit, commit_free, commit_logged,
-    create_index, create_table, delete, empty, hold, holding, insert, is_failed, leave, let_go, lock, logged, mark,
-    marking, oldest, ops_at, recover, resumed, settle, table_at, undo, undo_ops, undo_to, update, vacuum,
-    with_active, with_locks, with_tables
-from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids
-from Rattle.lemma_core.specs.Lemmas.Cleaning use left, left_records, records_left, removed_by
+    create_index, create_table, delete, drop_empty, drop_last_index, empty, hold, holding, insert, is_failed, leave,
+    let_go, lock, logged, mark, marking, ops_at, recover, resumed, settle, table_at, undo, undo_ops, undo_to, update,
+    vacuum, vacuum_rows, with_active, with_locks, with_log, with_tables
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
-from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Story, active_is, delete_story, insert_story, lock_story, update_story
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use
+    Story, active_is, delete_story, insert_story, lock_story, start_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Dead, Test, last, left_live, live, no_versions
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use
-    Logged, append_ops_is, mirror_empty, mirror_more, mirror_recovered, mirror_same, refused_it, wrote
+    Logged, Mirror, append_ops_is, mirror_empty, mirror_more, mirror_recovered, mirror_same, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use
     Holds, Written, all_undone, holds_abort, holds_begin, holds_commit, holds_entry, holds_same, holds_undone, holds_vacuum,
     shown_undone
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_append, the_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use same_shown
 from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use are_ops
 from Rattle.lemma_core.specs.Lemmas.Replay use Kept, Room, kept, recover_keeps
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use
@@ -32,16 +35,19 @@ from Rattle.lemma_core.specs.Lemmas.Running use
     recovers_running, same_running, starts_running, state_begun, undo_cases
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
+from Rattle.lemma_core.specs.Lemmas.Thinning use
+    Thinned, cells_left, gone_dead, gone_from, thinned_empty, thinned_rows, thinned_vacuum
 from Rattle.lemma_core.specs.Ops use Words, ops_bytes
 from Rattle.lemma_core.specs.RowLock use kept_locks
 from Rattle.lemma_core.specs.Sound use
-    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo,
-    Update, Vacuum, called, recovers, start
+    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold,
+    Insert, Lock, Mark, Reach, Renew, Stands_for, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, recovers,
+    renews, start
 from Rattle.lemma_core.specs.Table use
-    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, remove_at, vacuum_records, vacuum_tables, with_index, with_rows
+    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, remove_at, shortened,
+    with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, Db, BadInput, Done, Outcome, Table, heap-Record as Record, heap-Version as Version,
-    ops-Op as Op
+    Active, AddIndex, AddTable, Db, BadInput, Done, Draft, DropIndex, Outcome, Table, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop, get_elem?, get_or-eq_default, length, set
 from std.Bool use Bool, cond, false, not, true, ◌||◌
@@ -53,13 +59,14 @@ from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 abbrev pub Truth : Db → Type 0
 Truth db = Story db.log db
 
--- A call leaves the log alone, or writes one frame.
-pub data Grew (db after : Db) : Type 0 where
-  still : after.log ≡ db.log → Grew db after
-  by_one : (payload : List ℕ) → Room payload db → after.log ≡ db.log ++ frame (suc db.frames) payload → Grew db after
+-- A call leaves the log alone, or writes one frame. Only `Renew` puts another log in its place.
+pub data Grew (db after : Db) : (again : Bool) → Type 0 where
+  still : after.log ≡ db.log → Grew db after false
+  by_one : (payload : List ℕ) → Room payload db → after.log ≡ db.log ++ frame (suc db.frames) payload → Grew db after false
+  anew : Grew db after true
 
 abbrev pub After : Db → Db → Type 0
-After db after = Truth after × Grew db after
+After db after = Truth after × Grew db after false
 
 stays : (db after : Db) → Story db.log after → After db after
 stays db after story = (record { running = story.running; holds = story.holds; mirror = story.mirror; same_log = refl }, still story.same_log)
@@ -203,86 +210,25 @@ abort_after xid db story = go (active_at xid db.active) refl
         rw is (from_freed at xid db (leave at (undo xid freed)) (subst (λ xid. After freed (leave at (undo xid freed))) same
           (stays freed (leave at (undo mine.xid freed)) (undone at mine freed here story))))
 
--- ---- VACUUM
+-- ---- `vacuum`, `vacuum_rows` and `drop_empty`
 
-above_left : (gone : Test) (id : ℕ) (records : List Record) → AllAbove id (ids records)
-    → versions_of id (left_records gone records) ≡ []
-above_left gone id [] _ = refl
-above_left gone id (it ∷ rest) above =
-    let isnt : eqb it.id id ≡ false = grind only above.0 in
-    by_bool (eqb (length (left gone it.versions)) 0)
-      (λ is. rw is (above_left gone id rest above.1))
-      (λ some_. rw (some_, isnt) (above_left gone id rest above.1))
-
-versions_left : (gone : Test) (id : ℕ) (records : List Record) → Ascending (ids records)
-    → versions_of id (left_records gone records) ≡ left gone (versions_of id records)
-versions_left gone id [] _ = refl
-versions_left gone id (it ∷ rest) rises = by_bool (eqb it.id id)
-    (λ is. by_bool (eqb (length (left gone it.versions)) 0)
-      (λ none_. rw (none_, is) (above_left gone id rest (subst (λ n. AllAbove n (ids rest)) (grind only is) rises.0)
-        ∙ sym (no_length (left gone it.versions) none_)))
-      (λ some_. rw (some_, is) refl))
-    (λ isnt. by_bool (eqb (length (left gone it.versions)) 0)
-      (λ none_. rw (none_, isnt) (versions_left gone id rest rises.1))
-      (λ some_. rw (some_, isnt) (versions_left gone id rest rises.1)))
-  where
-    no_length : (vs : List Version) → eqb (length vs) 0 ≡ true → vs ≡ []
-    no_length [] _ = refl
-    no_length (_ ∷ _) is = absurd (grind only is)
-
--- What it does to a table
-abbrev pub swept : (status : List ℕ) (horizon : ℕ) → Table → Table
-swept status horizon table =
-    let first = vacuum_records status horizon table.records table.indexes in with_rows table table.next_id first.0 first.1
-
-the_swept : (status : List ℕ) (horizon t : ℕ) (tables : List Table)
-    → the (vacuum_tables status horizon tables).0 t ≡ swept status horizon (the tables t)
-the_swept _ _ _ [] = refl
-the_swept _ _ zero (_ ∷ _) = refl
-the_swept status horizon (suc t) (_ ∷ rest) = the_swept status horizon t rest
-
-length_swept : (status : List ℕ) (horizon : ℕ) (tables : List Table)
-    → length (vacuum_tables status horizon tables).0 ≡ length tables
-length_swept _ _ [] = refl
-length_swept status horizon (_ ∷ rest) = ap suc (length_swept status horizon rest)
-
-mod _ (db : Db) where
-  -- The versions that nobody sees again
-  abbrev pub gone_now : Test
-  gone_now = removed_by db.status (oldest db)
-
-  pub gone_dead : state db.status 0 ≡ 2 → Dead (state db.status) gone_now
-  gone_dead zeroth v is = by_bool (eqb v.xmin 0)
-      (λ zero_. inl (ap (state db.status) {x = v.xmin} {y = 0} (grind only zero_) ∙ zeroth))
-      λ isnt. by_bool (eqb (state db.status v.xmin) 2) (λ two. inl (grind only two)) λ not_two. inr (grind only (is, isnt, not_two))
-
-  pub gone_cells : Good db.tables → (t id : ℕ) → cell (vacuum db).0.tables t id ≡ left gone_now (cell db.tables t id)
-  gone_cells good t id = ap (λ (table : Table). versions_of id table.records) (the_swept db.status (oldest db) t db.tables)
-      ∙ ap (versions_of id) (records_left db.status (oldest db) (the db.tables t).records (the db.tables t).indexes)
-      ∙ versions_left gone_now id (the db.tables t).records (good t).ascending
-
-vacuum_after : (db : Db) → Good db.tables → Truth db → After db (vacuum db).0
-vacuum_after db good story = stays db (vacuum db).0 (record {
+thinned_after : (db : Db) (tables : List Table) → Thinned db tables → Truth db → After db (with_tables tables db)
+thinned_after db tables thinned story = stays db (with_tables tables db) (record {
   running = story.running;
-  holds = holds_vacuum db.tables tables db.status db.active (gone_now db) story.running dead (alike_grown db.tables tables alike)
-      (gone_cells db good) next story.holds;
+  holds = holds_vacuum db.tables tables db.status db.active gone story.running dead (alike_grown db.tables tables alike)
+      (cells_left db tables thinned) (λ t. (thinned.each t).next_id) story.holds;
   mirror = mirror_same db.tables tables db.status db.status db.log db.frames alike
-      (λ t id. ap (last (live (state db.status))) (gone_cells db good t id)
-        ∙ left_live (state db.status) (gone_now db) dead (cell db.tables t id)) story.mirror;
+      (λ t id. ap (last (live (state db.status))) (cells_left db tables thinned t id)
+        ∙ left_live (state db.status) (gone t id) (dead t id) (cell db.tables t id)) story.mirror;
   same_log = refl;
 })
   where
-    tables : List Table
-    tables = (vacuum_tables db.status (oldest db) db.tables).0
-    dead : Dead (state db.status) (gone_now db)
-    dead = gone_dead db story.running.first
-    next : (t : ℕ) → (the tables t).next_id ≡ (the db.tables t).next_id
-    next t = ap (λ (table : Table). table.next_id) (the_swept db.status (oldest db) t db.tables)
+    gone : (t id : ℕ) → Test
+    gone = gone_from db tables thinned
+    dead : (t id : ℕ) → Dead (state db.status) (gone t id)
+    dead = gone_dead db tables thinned story.running.first
     alike : Alike db.tables tables
-    alike = record {
-      size = sym (length_swept db.status (oldest db) db.tables);
-      widths = λ t. sym (ap (λ (table : Table). table.columns) (the_swept db.status (oldest db) t db.tables));
-    }
+    alike = record { size = sym thinned.size; widths = λ t. sym (thinned.each t).columns }
 
 -- ---- New tables and indexes
 
@@ -373,6 +319,43 @@ create_index_after table columns unique db fits few words story = by_bool
     as_free (truth, still same) = (truth, still same)
     as_free (truth, by_one payload room is) = (truth, by_one payload room is)
 
+finish_index_after : (draft : Draft) (db : Db) → draft.table < 2 ^ 64 → length draft.columns < 2 ^ 64 → Words draft.columns
+    → Sorted draft.tree → Whole draft db → Truth db → After db (finish_index draft db).0
+finish_index_after draft db fits few words sorted whole story = finish_cases (After db) draft db sorted whole (stays db db story)
+    λ going _. build_index_after draft.table draft.columns draft.unique draft.tree db fits few words going.low going.under story
+
+drop_index_after : (table : ℕ) (db : Db) → table < 2 ^ 64 → Truth db → After db (drop_last_index table db).0
+drop_index_after table db fits story = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+    (λ is. rw is (stays db db story))
+    (λ isnt. rw isnt (go (grind only isnt) (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db)))
+  where
+    tables : List Table
+    tables = changed table shortened db.tables
+    alike : Alike tables db.tables
+    alike = alike_changed table shortened db.tables λ _. refl
+    each : table < length db.tables → (P : Table → Type 0) (t : ℕ) → P (shortened (the db.tables t)) → P (the db.tables t) → P (the tables t)
+    each low P t yes_ no_ = subst P (sym (the_changed table t shortened db.tables low))
+        (by_bool (eqb table t) (λ is. rw is yes_) (λ isnt. rw isnt no_))
+    go : table < length db.tables → (step : Db × Bool) → Logged [ DropIndex table ] db step
+        → After db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ _ refused_it = stays db db story
+    go low _ (wrote payload is room) =
+        let cells : (t id : ℕ) → cell tables t id ≡ cell db.tables t id =
+              λ t id. each low (λ it. versions_of id it.records ≡ cell db.tables t id) t refl refl in
+        (record {
+          running = story.running;
+          holds = holds_same db.tables tables db.status db.active (alike_grown db.tables tables (alike_back tables db.tables alike)) cells
+              (λ t. each low (λ it. (the db.tables t).next_id ≤ it.next_id) t omega omega)
+              (λ t. each low Numbered t (story.holds.numbers t) (story.holds.numbers t)) story.holds;
+          mirror = mirror_more db.tables tables db.status db.status db.log db.frames payload [ DropIndex table ] room.0 room.1
+              (ops_round_trip [ DropIndex table ] payload (fits, tt) is) (rw (width_low db.tables table low) refl)
+              (λ copy same. alike_through (apply (DropIndex table) copy) copy tables (alike_changed table _ copy λ _. refl)
+                (alike_through copy db.tables tables same (alike_back tables db.tables alike)))
+              (λ t id. ap (last (live (state db.status))) (cells t id)) story.mirror;
+          same_log = refl;
+        }, by_one payload room refl)
+
 -- ---- Recovery
 
 recovered_truth : (bytes : List ℕ) → Truth (recover bytes).0
@@ -426,7 +409,23 @@ delete_after : (xid table id : ℕ) (db : Db) → table < 2 ^ 64 → Reach db �
 delete_after xid table id db fits reach story = stays db (delete xid table id db).0
     (delete_story db.log xid table id db fits (reach_good db reach) story)
 
-call_after : (db after : Db) → Call db after → Reach db → Truth db → After db after
+renewed : (bytes : List ℕ) (frames : ℕ) (db : Db) → Stands_for bytes frames db → Good db.tables → Truth db
+    → Truth (with_log bytes frames db)
+renewed bytes frames db same good story = record {
+  running = story.running; holds = story.holds; same_log = refl;
+  mirror = subst (λ log. Mirror db.tables db.status log frames) same.whole
+      (subst (λ n. Mirror db.tables db.status now.log n) same.count
+        (mirror_same now.tables db.tables now.status db.status now.log now.frames both.0 (λ t id. sym (both.1 t id))
+          (mirror_recovered bytes)));
+}
+  where
+    now : Db
+    now = (recover bytes).0
+    both : Alike now.tables db.tables
+        × ((t id : ℕ) → shown (state now.status) now.tables t id ≡ shown (state db.status) db.tables t id)
+    both = same_shown now db (recovered_truth bytes).running story.running (reach_good now (recovers bytes)) good same.rows
+
+call_after : (db after : Db) → (call : Call db after) → Reach db → Truth db → Truth after × Grew db after (renews call)
 call_after db _ (Begin repeatable) reach = begin_after repeatable db
 call_after db _ (Hold xid on _) reach = hold_after xid on db
 call_after db _ (Mark xid _) reach = mark_after xid db
@@ -438,9 +437,17 @@ call_after db _ (Lock xid table id mode waits _ _ _) reach = λ story. stays db 
     (lock_story db.log xid table id mode waits db story)
 call_after db _ (Commit xid _) reach = commit_after xid db
 call_after db _ (Abort xid _) reach = abort_after xid db
-call_after db _ Vacuum reach = vacuum_after db (reach_good db reach)
+call_after db _ Vacuum reach = thinned_after db (vacuum db).0.tables (thinned_vacuum db (reach_good db reach))
+call_after db _ (VacuumRows table rows) reach = thinned_after db (vacuum_rows table rows db).0.tables (thinned_rows db table rows)
+call_after db _ (DropEmpty table) reach =
+    thinned_after db (drop_empty table db).0.tables (thinned_empty db table (reach_good db reach))
 call_after db _ (CreateTable columns fits) reach = create_table_after columns db fits (reach_good db reach)
 call_after db _ (CreateIndex table columns unique fits few words) reach = create_index_after table columns unique db fits few words
+call_after db _ (StartIndex xid table columns unique _ _) reach = λ story. stays db (start_index xid table columns unique db).0
+    (start_story db.log xid table columns unique db story)
+call_after db _ (FinishIndex draft fits few words sorted whole) reach = finish_index_after draft db fits few words sorted whole
+call_after db _ (DropLastIndex table fits) reach = drop_index_after table db fits
+call_after db _ (Renew bytes frames same) reach = λ story. (renewed bytes frames db same (reach_good db reach) story, anew)
 
 pub reach_truth : (db : Db) → Reach db → Truth db
 reach_truth _ start = empty_truth
@@ -448,7 +455,7 @@ reach_truth _ (recovers bytes) = recovered_truth bytes
 reach_truth _ (called {db} {after} before call) = (call_after db after call before (reach_truth db before)).0
 
 -- What each call does, in a database that calls have made
-pub does : (db after : Db) → Reach db → Call db after → After db after
+pub does : (db after : Db) → Reach db → (call : Call db after) → Truth after × Grew db after (renews call)
 does db after reach call = call_after db after call reach (reach_truth db reach)
 
 -- To prove something of every database that can be reached: an empty one, a recovered one, and one

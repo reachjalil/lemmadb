@@ -11,13 +11,12 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryTables use
     cell, dropped, length_changed, rewritten, the, the_append, the_changed, versions_of
 from Rattle.lemma_core.specs.Lemmas.Running use All
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted
-from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use drop_sound, index_sound, new_sound, put_sound
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use drop_sound, index_sound, new_sound, put_sound, shortened_sound
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use
-    alone, drop_at, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill, fits_width, new_table, put_row, table_named,
-    width, with_index
-from Rattle.lemma_core.types use
-    AddIndex, AddTable, Gone, Put, Table, heap-Version as Version, ops-Op as Op
+    alone, drop_at, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill, fits_width,
+    new_table, put_row, shortened, table_named, width, with_index
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, ltb
 from native.List use get_or, get_or-eq_default, length, length-append
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -78,6 +77,8 @@ can_some _ (Put _ _ _) none _ can = absurd cc
 can_some tables (Put at _ _) (some c) is _ = inl (width_some tables at c is).0
 can_some _ (Gone _ _) none _ can = absurd cc
 can_some tables (Gone at _) (some c) is _ = inl (width_some tables at c is).0
+can_some _ (DropIndex _) none _ can = absurd cc
+can_some tables (DropIndex at) (some c) is _ = inl (width_some tables at c is).0
 
 pub can_grow : (a b : List Table) → Grown a b → (op : Op) → can_apply a op ≡ true → can_apply b op ≡ true
 can_grow a b grown op can = elim (can_some a op (width a (table_named op)) refl can) [
@@ -218,6 +219,9 @@ applied (AddIndex at unique columns) tables good can =
       (λ table sound. (index_sound columns unique (fill table.records columns []) table sound
         (fill_sorted columns table.records [] tt) (fill_covers columns table.records []), refl))
       (λ _ _ _ _. refl) (λ _ _ _. (refl, λ was. was)) λ _ _ was. was
+applied (DropIndex at) tables good can =
+    one_table (DropIndex at) at shortened tables good (low_of tables (DropIndex at) can λ _ is. cc only is)
+      (λ table sound. (shortened_sound table sound, refl)) (λ _ _ _ _. refl) (λ _ _ _. (refl, λ was. was)) λ _ _ was. was
 applied (Put at id row) tables good can =
     one_table (Put at id row) at (put_row id row) tables good (low_of tables (Put at id row) can λ _ is. cc only is)
       (λ table sound. (put_sound id row table sound (id_fits at id row (width tables at) can).1, drop_columns id table))
@@ -330,6 +334,7 @@ alike_applied (AddTable columns) tables rows = absurd (rows columns refl)
 alike_applied (AddIndex at unique columns) tables _ = alike_changed at _ tables λ _. refl
 alike_applied (Put at id row) tables _ = alike_changed at (put_row id row) tables (drop_columns id)
 alike_applied (Gone at id) tables _ = alike_changed at (drop_row id) tables (drop_columns id)
+alike_applied (DropIndex at) tables _ = alike_changed at shortened tables λ _. refl
 
 pub alike_all : (ops : List Op) (tables : List Table) → All NoTable ops → Alike (apply_all ops tables) tables
 alike_all [] tables _ = record { size = refl; widths = λ _. refl }

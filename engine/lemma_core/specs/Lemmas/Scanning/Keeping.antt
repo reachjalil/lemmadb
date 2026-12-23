@@ -1,12 +1,13 @@
 -- Every change of a table keeps it sound.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Spot, before, change_versions, changed_at, end_version, ended, ended_in, last_made, made, popped, reopened,
-    taken_at, taken_back, unindex_made, with_new_row, with_new_version
+    Spot, before, change_versions, changed_at, end_version, ended, ended_in, last_made, made, not_empty, popped,
+    reopened, taken_at, taken_back, unindex_made, vacuum_at, vacuum_each, vacuum_row, with_new_row, with_new_version,
+    without_empty
 from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
@@ -19,12 +20,12 @@ from Rattle.lemma_core.specs.Lemmas.Scanning.Rising use
     rows_kept, rows_remove
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
-    Covered, RecordsIn, Tree, VersionsIn, add_row, alone, drop_at, drop_row, index_row, insert_at,
-    new_table, no_record, put_row, raised, remove_at, unindex_all, unindex_row, vacuum_record, vacuum_records,
-    with_index, with_rows
+    Covered, RecordsIn, Tree, VersionsIn, add_row, alone, drop_at, drop_row, index_row, insert_at, left, new_table,
+    no_record, put_row, raised, remove_at, removed_by, shortened, taken_out, unindex_all, unindex_each, unindex_row,
+    vacuum_record, vacuum_records, with_index, with_rows
 from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
-from native.List use get_elem?, get_or, length
+from native.List use get_elem?, get_or, length, take
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map-append, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
@@ -140,6 +141,24 @@ index_sound columns unique tree table sound sorted covered = record {
         → Covered table.records (indexes ++ [ new ])
     also [] _ = (covered, tt)
     also (_ ∷ rest) all = (all.0, also rest all.1)
+
+pub shortened_sound : (table : Table) → Sound table → Sound (shortened table)
+shortened_sound table sound = record {
+  ascending = sound.ascending;
+  fresh = sound.fresh;
+  sorted = first_sorted (length table.indexes - 1) table.indexes sound.sorted;
+  covered = first_covered (length table.indexes - 1) table.indexes sound.covered;
+}
+  where
+    first_sorted : (n : ℕ) (indexes : List Keyed) → AllSorted indexes → AllSorted (take n indexes)
+    first_sorted zero _ _ = tt
+    first_sorted (suc _) [] _ = tt
+    first_sorted (suc n) (_ ∷ rest) all = (all.0, first_sorted n rest all.1)
+
+    first_covered : (n : ℕ) (indexes : List Keyed) → Covered table.records indexes → Covered table.records (take n indexes)
+    first_covered zero _ _ = tt
+    first_covered (suc _) [] _ = tt
+    first_covered (suc n) (_ ∷ rest) all = (all.0, first_covered n rest all.1)
 
 -- ---- `undo_to` takes a change back
 
@@ -296,6 +315,12 @@ put_sound id row table sound small =
 -- ---- VACUUM
 
 mod _ (status : List ℕ) (horizon : ℕ) where
+  abbrev goes : List Version → List Version
+  goes = taken_out (removed_by status horizon)
+
+  abbrev remains : List Version → List Version
+  remains = left (removed_by status horizon)
+
   abbrev cleaned : List Record → List Keyed → List Record × List Keyed × ℕ
   cleaned = vacuum_records status horizon
 
@@ -333,7 +358,7 @@ mod _ (status : List ℕ) (horizon : ℕ) where
   all_sorted [] _ sorted = sorted
   all_sorted (it ∷ records) indexes sorted =
       all_sorted records (vacuum_record status horizon it indexes).1
-        (cleaned_sorted status horizon it.id [] it.versions indexes sorted)
+        (cleaned_sorted it.id (goes it.versions) (remains it.versions) indexes sorted)
 
   -- A row that was cleaned before the others keeps its entries.
   row_stays : (id : ℕ) (its : List Version) (records : List Record) (indexes : List Keyed)
@@ -343,7 +368,7 @@ mod _ (status : List ℕ) (horizon : ℕ) where
   row_stays _ _ [] _ _ covered = covered
   row_stays id its (it ∷ records) indexes above covered =
       row_stays id its records (vacuum_record status horizon it indexes).1 above.1 (
-        cleaned_other status horizon it.id id its [] it.versions indexes
+        cleaned_other it.id id its (goes it.versions) (remains it.versions) indexes
           (λ is. absurd (omega (is, above.0))) covered)
 
   -- And those after it keep theirs.
@@ -353,7 +378,7 @@ mod _ (status : List ℕ) (horizon : ℕ) where
       → RowsIn records (vacuum_record status horizon it indexes).1
   rows_stay _ [] _ _ _ = tt
   rows_stay it (other ∷ records) indexes above rows =
-      (cleaned_other status horizon it.id other.id other.versions [] it.versions indexes
+      (cleaned_other it.id other.id other.versions (goes it.versions) (remains it.versions) indexes
           (λ is. absurd (omega (is, above.0))) rows.0,
         rows_stay it records indexes above.1 rows.1)
 
@@ -370,7 +395,7 @@ mod _ (status : List ℕ) (horizon : ℕ) where
         λ isnt.
           rw isnt
             (row_stays it.id first.0.versions records first.1 rises.0
-                (cleaned_here status horizon it.id [] it.versions indexes rows.0),
+                (cleaned_here it.id (removed_by status horizon) (goes it.versions) it.versions indexes rows.0),
               rest)
 
   pub vacuum_sound : (table : Table)
@@ -387,3 +412,71 @@ mod _ (status : List ℕ) (horizon : ℕ) where
             cleaned_rows table.records table.indexes sound.ascending
               (rows_of_covered table.records table.indexes sound.covered));
       }
+
+  pub row_sound : (id : ℕ) (table : Table) → Sound table → Sound (vacuum_row status horizon id table).0
+  row_sound id table sound = go (find id (ids table.records)) refl
+    where
+      after : List Version → List Keyed
+      after versions = unindex_each id (goes versions) (remains versions) table.indexes
+
+      go : (at : Option ℕ) → find id (ids table.records) ≡ at → Sound (vacuum_at status horizon id at table).0
+      go none _ = sound
+      go (some place) is =
+          let there = find_gives id (ids table.records) place is in
+          let versions = (get_or table.records place no_record).versions in
+          let names = ids_changed place remains table.records in
+          record {
+            ascending = subst Ascending (sym names) sound.ascending;
+            fresh = subst (AllBelow table.next_id) (sym names) sound.fresh;
+            sorted = cleaned_sorted id (goes versions) (remains versions) table.indexes sound.sorted;
+            covered = covered_of_rows (change_versions place remains table).records (after versions) (
+                row_changed table.indexes (after versions) id
+                  (λ other its. cleaned_other id other its (goes versions) (remains versions) table.indexes)
+                  place remains table.records sound.ascending there
+                  (λ it here covered.
+                    subst (λ its. RowIn id (remains it.versions) (after its))
+                      (ap (λ (it : Record). it.versions) (sym (at_or table.records place no_record here)))
+                      (cleaned_here id (removed_by status horizon) (goes it.versions) it.versions table.indexes covered))
+                  (rows_of_covered table.records table.indexes sound.covered));
+          }
+
+  pub each_sound : (rows : List ℕ) (table : Table) → Sound table → Sound (vacuum_each status horizon rows table).0
+  each_sound [] _ sound = sound
+  each_sound (id ∷ rest) table sound =
+      each_sound rest (vacuum_row status horizon id table).0 (row_sound id table sound)
+
+-- ---- `drop_empty`
+
+full_above : (a : ℕ) (records : List Record) → AllAbove a (ids records) → AllAbove a (ids (not_empty records))
+full_above _ [] _ = tt
+full_above a (it ∷ records) above =
+    let rest = full_above a records above.1 in
+    by_bool (eqb (length it.versions) 0) (λ is. rw is rest) λ isnt. rw isnt (above.0, rest)
+
+full_below : (n : ℕ) (records : List Record) → AllBelow n (ids records) → AllBelow n (ids (not_empty records))
+full_below _ [] _ = tt
+full_below n (it ∷ records) below =
+    let rest = full_below n records below.1 in
+    by_bool (eqb (length it.versions) 0) (λ is. rw is rest) λ isnt. rw isnt (below.0, rest)
+
+full_rises : (records : List Record) → Ascending (ids records) → Ascending (ids (not_empty records))
+full_rises [] _ = tt
+full_rises (it ∷ records) rises =
+    let rest = full_rises records rises.1 in
+    by_bool (eqb (length it.versions) 0) (λ is. rw is rest)
+      λ isnt. rw isnt (full_above it.id records rises.0, rest)
+
+full_rows : (records : List Record) (indexes : List Keyed) → RowsIn records indexes → RowsIn (not_empty records) indexes
+full_rows [] _ _ = tt
+full_rows (it ∷ records) indexes rows =
+    let rest = full_rows records indexes rows.1 in
+    by_bool (eqb (length it.versions) 0) (λ is. rw is rest) λ isnt. rw isnt (rows.0, rest)
+
+pub empty_sound : (table : Table) → Sound table → Sound (without_empty table)
+empty_sound table sound = record {
+  ascending = full_rises table.records sound.ascending;
+  fresh = full_below table.next_id table.records sound.fresh;
+  sorted = sound.sorted;
+  covered = covered_of_rows (not_empty table.records) table.indexes
+      (full_rows table.records table.indexes (rows_of_covered table.records table.indexes sound.covered));
+}

@@ -5,25 +5,25 @@ from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, released, tried
 from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
-from Rattle.lemma_mvcc.specs use horizon
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, append as appended, frame, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_free, commit_logged,
-    create_index, create_table, fresh, is_failed, leave, let_go, live_snapshots, logged, ops_at, recover, replay,
-    settle, table_at, undo, vacuum, with_active, with_locks, with_row_locks, with_tables, write_log
+    BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_free, commit_logged, create_index,
+    create_table, drop_last_index, fresh, is_failed, leave, let_go, logged, oldest, ops_at, recover, replay, settle,
+    table_at, undo, vacuum, with_active, with_locks, with_row_locks, with_tables, write_log
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, removed_is, table_set, turn
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.RowLock use free_rows
 from Rattle.lemma_core.specs.Table use
-    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, vacuum_tables, with_index
+    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, shortened, vacuum_tables,
+    with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, NoTransaction, Outcome, RolledBack, Table,
-    heap-Record as Record, ops-Op as Op
+    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, DropIndex, Duplicate, NoTransaction, Outcome, RolledBack,
+    Table, heap-Record as Record, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop, drop_of_length-le, get_elem?, length, length-append, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌, ◌⊎◌
+from std.Logic use inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -152,7 +152,7 @@ mod _ (xid : ℕ) (db : Db) where
 -- ---- `vacuum`
 
 pub vacuum_is : (db : Db) (tables : List Table) (gone low : ℕ)
-    → low ≡ horizon (live_snapshots db.active db) (length db.status)
+    → low ≡ oldest db
     → (tables, gone) ≡ vacuum_tables db.status low db.tables → (with_tables tables db, gone) ≡ vacuum db
 vacuum_is db tables gone low lowest is =
     ap (λ (left : List Table × ℕ). (with_tables left.0 db, left.1))
@@ -294,6 +294,45 @@ mod _ (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) where
                     ∙ table_set now.tables table
                         (with_index columns unique (fill (table_at table unlocked).records columns first)) still)
                 ∙ ap index_after (wrote ∙ ap (λ bytes. append_ops bytes unlocked) bytes) ∙ ap built starts ∙ building
+
+-- ---- `drop_last_index`
+
+mod _ (table : ℕ) (db : Db) where
+  abbrev shorter_after : Db × Bool → Db × Outcome
+  shorter_after written = cond written.1
+      (with_tables (changed table shortened written.0.tables) written.0, Done) (written.0, BadInput)
+
+  pub drop_nothing : (length db.tables ≤ table) ⊎ (length (table_at table db).indexes ≡ 0) → (db, BadInput) ≡ drop_last_index table db
+  drop_nothing out =
+      let holds : leb (length db.tables) table || eqb (length (table_at table db).indexes) 0 ≡ true = grind only out in rw holds refl
+
+  mod _ {its : Table} (there : get_elem? db.tables table ≡ some its) where
+    pub drop_no_index : length its.indexes ≡ 0 → (db, BadInput) ≡ drop_last_index table db
+    drop_no_index none_ = drop_nothing (inr (ap (λ (it : Table). length it.indexes) (at_or db.tables table (new_table 0) there) ∙ none_))
+
+    mod _ (some_ : length its.indexes ≢ 0) where
+      dropping : shorter_after (append_ops (ops_bytes [ DropIndex table ]) db) ≡ drop_last_index table db
+      dropping =
+          let same : length (table_at table db).indexes ≡ length its.indexes =
+                ap (λ (it : Table). length it.indexes) (at_or db.tables table (new_table 0) there) in
+          let fails : leb (length db.tables) table || eqb (length (table_at table db).indexes) 0 ≡ false = grind only (same, some_, at_fits db.tables table there) in
+          sym (rw fails refl)
+
+      pub drop_unlogged : none ≡ ops_bytes [ DropIndex table ] → (db, BadInput) ≡ drop_last_index table db
+      drop_unlogged is = ap (λ bytes. shorter_after (append_ops bytes db)) is ∙ dropping
+
+      mod _ {payload : List ℕ} (bytes : some payload ≡ ops_bytes [ DropIndex table ]) (now : Db) where
+        pub drop_refused : (now, false) ≡ append payload db → (now, BadInput) ≡ drop_last_index table db
+        drop_refused wrote = ap shorter_after (wrote ∙ ap (λ bytes. append_ops bytes db) bytes) ∙ dropping
+
+        -- After `pop`
+        pub drop_is : (after : Table) → (now, true) ≡ append payload db → after ≡ shortened its
+            → (with_tables (set now.tables table after) now, Done) ≡ drop_last_index table db
+        drop_is after wrote is =
+            let still : get_elem? now.tables table ≡ some its =
+                  ap (λ tables. get_elem? tables table) (append_keeps payload db now true wrote).0 ∙ there in
+            ap (λ tables. (with_tables tables now, Done)) (ap (set now.tables table) is ∙ table_set now.tables table shortened still)
+            ∙ ap shorter_after (wrote ∙ ap (λ bytes. append_ops bytes db) bytes) ∙ dropping
 
 -- ---- `recover`
 

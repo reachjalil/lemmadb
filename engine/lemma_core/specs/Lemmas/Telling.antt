@@ -1,0 +1,160 @@
+-- What a client is told is still there after a power cut. For each kind of answer: how much of the file has to be
+-- on the disk before it may go out, and what recovery has after that.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, begin, begun, commit, delete, hold, insert, scan, stays, update
+from Rattle.lemma_core.specs.Heap use state
+from Rattle.lemma_core.specs.Lemmas.Conflicting use Ended_before, conflict_then
+from Rattle.lemma_core.specs.Lemmas.Freeing use Keeps_keys, key_was_free, on_row_any
+from Rattle.lemma_core.specs.Lemmas.Holding use held
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, begin_sees, repeatable, rows_of, who_new
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use get_or_is, who
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use last, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look
+from Rattle.lemma_core.specs.Lemmas.Refusing use Key_taken, duplicate_then, says
+from Rattle.lemma_core.specs.Lemmas.Replacing use delete_late, update_found, update_late
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use after as with_ops
+from Rattle.lemma_core.specs.Lemmas.Rereading use decided_then, reread
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_map
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, From, ever_reach, needed, still_there
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, as_then, commit_adds, later, read_shows, table_of
+from Rattle.lemma_core.specs.Sound use Begin, Commit, Fits, Hold, Reach, called, committed
+from Rattle.lemma_core.specs.Table use has_null, is_own, project
+from Rattle.lemma_core.types use Active, Conflict, Db, Done, Duplicate, Keyed, Row
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use List, []
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- "Done" for a COMMIT, once the disk has the log up to its end: recovery starts from this commit, or from a later
+-- moment. This commit has all changes of the transaction and nothing else that is new.
+pub commit_is_safe : (n xid : ℕ) (db now : Db) → Reach db → Fits xid
+    → (mine : Active) → who xid db.active ≡ some mine → (commit xid db).1 ≡ Done
+    → (calls : Ever (commit xid db).0 now) → needed calls ≤ n
+    → From (commit xid db).0 n now
+      × ((t id : ℕ) → look id (table_of (commit xid db).0 t).1 ≡ with_ops mine.ops t id (look id (table_of db t).1))
+commit_is_safe n xid db now reach fits mine is done calls low =
+    (still_there n (commit xid db).0 now (called reach (Commit xid fits)) calls low, commit_adds xid db fits reach mine is done)
+
+-- A COMMIT that has nothing to write changes no row, so it needs nothing on the disk. Its reads have named what they need.
+pub empty_commit_is_safe : (xid : ℕ) (db : Db) → Reach db → Fits xid → (mine : Active) → who xid db.active ≡ some mine
+    → mine.ops ≡ [] → (commit xid db).1 ≡ Done
+    → (t id : ℕ) → look id (table_of (commit xid db).0 t).1 ≡ look id (table_of db t).1
+empty_commit_is_safe xid db reach fits mine is none_ done t id =
+    commit_adds xid db fits reach mine is done t id ∙ ap (λ ops. with_ops ops t id (look id (table_of db t).1)) none_
+
+-- An answer whose reason can be a commit in any table needs the log up to its end. Then all that was committed when it
+-- was given is there.
+pub end_is_safe : (n : ℕ) (db now : Db) → Reach db → (calls : Ever db now) → needed calls ≤ n → From db n now
+end_is_safe = still_there
+
+-- The table last changed at `was`. An answer about it from `db` needs only the log up to there.
+mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (calls : Ever db now)
+    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine) where
+  -- What a SELECT shows was committed at `was`, but for the transaction's own changes.
+  pub read_is_safe : stays mine ≡ false → (rows : Rows) → scan xid t db ≡ some rows
+      → From was n now × ((id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1))
+  read_is_safe new rows here =
+      (still_there n was now reach (later (any_calls quiet) calls) low,
+        λ id. read_shows t xid db (ever_reach reach (any_calls quiet)) mine is new rows here id
+          ∙ ap (λ (it : ℕ × Rows). with_ops mine.ops t id (look id it.1)) (as_then t was db reach quiet))
+
+  -- The row that has the key was committed at `was`, or the transaction's own.
+  pub duplicate_is_safe : (row : List Value) → mine.failed ≡ false → (insert xid t row db).1 ≡ Duplicate
+      → From was n now × Key_taken t none row mine was db
+  duplicate_is_safe row lives refused =
+      (still_there n was now reach (later (any_calls quiet) calls) low, duplicate_then t was db reach quiet xid row mine is lives refused)
+
+  -- Who was first had committed at `was`. An UPDATE or DELETE gives this answer.
+  pub conflict_is_safe : (id : ℕ) → ((row : List Value) × ((update xid t id row db).1 ≡ Conflict)) ⊎ ((delete xid t id db).1 ≡ Conflict)
+      → From was n now × Ended_before xid t id was db
+  conflict_is_safe id refused =
+      (still_there n was now reach (later (any_calls quiet) calls) low,
+        conflict_then t was db reach quiet xid id (elim refused [
+          | inl it ↦ update_late xid t id it.0 db it.1
+          | inr is ↦ delete_late xid t id db is
+        ]))
+
+-- A new key was free at `was`, when a commit last took a key of the table away. Whatever had it then, this transaction
+-- has changed or deleted itself.
+mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (place : ℕ) (index : Keyed) (there : get_elem? (the db.tables t).indexes place ≡ some index)
+    (unique : index.unique ≡ true) (quiet : Calls (Keeps_keys t index.columns) was db) (calls : Ever db now)
+    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)
+    (lives : mine.failed ≡ false) (row : List Value) (real : has_null (project row index.columns) ≡ false) where
+  abbrev pub Was_free : Option ℕ → Type 0
+  Was_free id = (other : ℕ) → is_own id other ≡ false → (by : List Value) → look other (table_of was t).1 ≡ some by
+      → project by index.columns ≡ project row index.columns → on_row_any t other mine.ops ≡ true
+
+  pub insert_is_safe : (new : ℕ) → (insert xid t row db).1 ≡ Row new → From was n now × Was_free none
+  insert_is_safe new went =
+      (still_there n was now reach (later (any_calls quiet) calls) low,
+        key_was_free t was db reach xid none row mine is lives (says xid t row db (Row new) went).0 place index there unique quiet real)
+
+  pub update_is_safe : (id : ℕ) → (update xid t id row db).1 ≡ Done → From was n now × Was_free (some id)
+  update_is_safe id went =
+      (still_there n was now reach (later (any_calls quiet) calls) low,
+        key_was_free t was db reach xid (some id) row mine is lives (update_found xid t id row db went).1 place index there unique
+          quiet real)
+
+-- A transaction that keeps one snapshot shows the same rows at `after`, however much the others have done since. So
+-- its answers need no more than the first one did.
+mod _ (t n : ℕ) (was db after now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (rows : Rows) where
+  -- REPEATABLE READ, since its BEGIN
+  pub begun_read_is_safe : (between : Calls (λ _ _ call. caller call ≢ length db.status) (begin true db) after) (calls : Ever after now)
+      → needed (later (and_call (any_calls quiet) (Begin true) tt) (later (any_calls between) calls)) ≤ n
+      → scan (length db.status) t (begin true db) ≡ some rows
+      → From was n now × (scan (length db.status) t after ≡ some rows) × (rows ≡ (table_of was t).1)
+  begun_read_is_safe between calls low here =
+      let xid = length db.status in
+      let reach_db = ever_reach reach (any_calls quiet) in
+      let first : who xid (begin true db).active ≡ some (begun true db) =
+        who_new db.active (begun true db)
+          (all_map (IsActive db.status) (λ (it : Active). it.xid < length db.status) (λ _ it. it.low) db.active
+            (reach_truth db reach_db).running.each) in
+      (still_there n was now reach (later (and_call (any_calls quiet) (Begin true) tt) (later (any_calls between) calls)) low,
+        repeatable xid (begun true db) (begin true db) after (called reach_db (Begin true)) first refl between t rows here,
+        committed_rows (get_elem? (committed db) t) refl (sym (begin_sees db reach_db true t) ∙ here)
+          ∙ ap (λ (it : ℕ × Rows). it.1) (as_then t was db reach quiet))
+    where
+      committed_rows : (it : Option (ℕ × Rows)) → get_elem? (committed db) t ≡ it → rows_of it ≡ some rows → rows ≡ (table_of db t).1
+      committed_rows none _ is = absurd cc
+      committed_rows (some (columns, others)) there is =
+          let same : others ≡ rows = cc only is in
+          sym same ∙ ap (λ (it : ℕ × Rows). it.1) (sym (get_or_is (committed db) t (0, []) (columns, others) there))
+
+  -- REPEATABLE READ once more, also after its own changes. A row that it hasn't changed is as it was. For the
+  -- others, which version it sees is decided by itself and by who had committed at `was`.
+  pub own_read_is_safe : (since : Ever (begin true db) after) (calls : Ever after now)
+      → needed (later (and_call (any_calls quiet) (Begin true) tt) (later since calls)) ≤ n
+      → (mine : Active) → who (length db.status) after.active ≡ some mine → scan (length db.status) t after ≡ some rows
+      → From was n now
+        × ((id : ℕ) → on_row_any t id mine.ops ≡ false → look id rows ≡ look id (table_of was t).1)
+        × ((id : ℕ) → look id rows ≡ last (stands (state was.status) (length db.status)) (cell after.tables t id))
+  own_read_is_safe since calls low mine is here =
+      let reach_db = ever_reach reach (any_calls quiet) in
+      (still_there n was now reach (later (and_call (any_calls quiet) (Begin true) tt) (later since calls)) low,
+        λ id untouched. reread db reach_db after since mine is t rows here id untouched
+          ∙ ap (λ (it : ℕ × Rows). look id it.1) (as_then t was db reach quiet),
+        decided_then db reach_db after since mine is t rows here was reach quiet)
+
+  -- READ COMMITTED, since it holds one for a statement
+  pub held_read_is_safe : (xid : ℕ) (fits : Fits xid) (mine : Active) → who xid (hold xid false db).0.active ≡ some mine
+      → stays mine ≡ false
+      → (between : Calls (λ _ _ call. caller call ≢ xid) (hold xid true db).0 after) (calls : Ever after now)
+      → needed (later (and_call (any_calls quiet) (Hold xid true fits) tt) (later (any_calls between) calls)) ≤ n
+      → scan xid t (hold xid false db).0 ≡ some rows
+      → From was n now × (scan xid t after ≡ some rows)
+        × ((id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1))
+  held_read_is_safe xid fits mine is new between calls low here =
+      let reach_db = ever_reach reach (any_calls quiet) in
+      (still_there n was now reach (later (and_call (any_calls quiet) (Hold xid true fits) tt) (later (any_calls between) calls)) low,
+        held xid db after fits reach_db between t rows here,
+        λ id. read_shows t xid (hold xid false db).0 (called reach_db (Hold xid false fits)) mine is new rows here id
+          ∙ ap (λ (it : ℕ × Rows). with_ops mine.ops t id (look id it.1))
+              (as_then t was (hold xid false db).0 reach (and_call quiet (Hold xid false fits) tt)))

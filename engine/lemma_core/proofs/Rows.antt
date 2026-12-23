@@ -8,7 +8,7 @@ from Rattle.lemma_core.specs use find, has_null, ids, is_own, project, unindex_r
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
     id_next, id_none, id_own, id_stop, unique_next, unique_skip, unique_stop
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
-from Rattle.lemma_core.specs.Lemmas.Loops.Tables use clean_cut, clean_keep, clean_row, index_done, unindex_done
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use index_done, unindex_done
 from Rattle.lemma_core.types use heap-Record as Record
 from native.List use drop, get_elem?, take
 from std.Bool use false, not, true, ◌&&◌
@@ -141,46 +141,3 @@ unindex_row-returns known =
     let old = known.args.indexes.old in
     known.end-indexes ∙ unindex_done known.args.id known.args.gone.now known.args.left.now old known.loop-i.indexes
       known.loop-i.i (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant
-
--- ---- Cleaning up
-
-pub vacuum_record-versions-preserved {𝓁} : needs.vacuum_record-versions-preserved-goal {𝓁}
-vacuum_record-versions-preserved known =
-    let args = known.args in
-    let old = args.chain.old in
-    let versions = known.versions.chain-versions in
-    let indexes = known.versions.indexes in
-    let i = known.versions.i in
-    let gone = known.versions.gone in
-    let v = known.element-value.value in
-    let (same, so_far) = known.versions.invariant in
-    let found : get_elem? versions i ≡ some v =
-          grind only (known.element-value.is, known.deref-version.ensures.value) in
-    let dead = known.removable.ensures.value in
-    ( same
-    , elim known.if-removable.branch [
-        | inl way ↦
-            let after = take i versions ++ drop (i + 1) versions in
-            let rest : way.borrow-remove.new ≡ after = way.remove-version.ensures.rest in
-            let row : way.remove-version.result ≡ v = grind only (way.remove-version.ensures.value, found) in
-            let left : way.borrow-unindex_row.new ≡ unindex_row old.id v.row after indexes =
-                  grind only (way.unindex_row.ensures.value, way.deref.ensures.value, way.deref-then-removable.ensures.value,
-                    rest, row) in
-            let cut = clean_cut args.status.now args.horizon old.id old.versions args.indexes.old versions indexes i gone
-                  found so_far (sym dead ∙ way.if-removable.is) in
-            rw (way.chain-versions-is, way.indexes-is, way.i-is, way.gone-is, way.gone.is, rest, left) cut
-        | inr way ↦
-            rw (way.chain-versions-is, way.indexes-is, way.i-is, way.gone-is, way.i.is)
-              (clean_keep args.status.now args.horizon old.id old.versions args.indexes.old versions indexes i gone found
-                so_far (sym dead ∙ way.if-removable.is))
-      ])
-
-pub vacuum_record-returns {𝓁} : needs.vacuum_record-returns-goal {𝓁}
-vacuum_record-returns known =
-    let args = known.args in
-    let (same, so_far) = known.versions.invariant in
-    let now : Record = record { id = args.chain.old.id; versions = known.versions.chain-versions } in
-    rw (known.end-chain, known.end-indexes, known.shrink_to.ensures.value)
-      (clean_row args.status.now args.horizon args.chain.old now args.indexes.old known.versions.indexes known.versions.i
-        known.versions.gone same (omega only (known.versions-test.is, known.len.ensures.value)) so_far)
-

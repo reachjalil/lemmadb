@@ -1,0 +1,276 @@
+-- The committed rows of a table change only when a transaction commits that has changed the table. A read shows them
+-- with the reader's own changes.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state, visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_core.specs.Engine use
+    Rows, active_at, append_ops, commit, commit_logged, create_table, fresh_snapshot, is_failed, let_go, logged, row_at,
+    scan, seen_rows, stays, with_id, with_log, with_tables
+from Rattle.lemma_core.specs.Heap use newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use OnlyLog, logged_only, written
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use at_place, own_or_committed, scan_is, snapshot_new, view, view_of, who, who_at, who_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use may_commit, reach_does
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, Test, last, last_same, live, made_or_ended_by, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working, holds_abort, holds_commit
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, the_append
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use Effect, traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use
+    last_row, look, look_row, rows_of, rows_rise, same_rows, seen_rows_of, shown_in, view_at
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row, after as with_ops, after_op, shown
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, ever_reach
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Fits, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, committed, table_rows
+from Rattle.lemma_core.specs.Table use new_table
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, Db, Done, DropIndex, Gone, Outcome, Put, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. A table that nobody has changed since
+
+-- Its width and the rows that are committed. One that isn't there has none.
+abbrev pub table_of : Db → (t : ℕ) → ℕ × Rows
+table_of db t = get_or (committed db) t (0, [])
+
+abbrev pub names : (t : ℕ) → Op → Bool
+names t (Put at _ _) = eqb at t
+names t (Gone at _) = eqb at t
+names _ _ = false
+
+abbrev pub names_any : (t : ℕ) → List Op → Bool
+names_any _ [] = false
+names_any t (op ∷ rest) = names t op || names_any t rest
+
+-- The transaction has noted nothing for the table.
+abbrev pub Unnamed : (t xid : ℕ) → Db → Type 0
+Unnamed t xid db = (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false → names_any t mine.ops ≡ false
+
+-- The call isn't the commit of a change to the table, and doesn't make the table.
+abbrev pub Leaves : (t : ℕ) → (db after : Db) → Call db after → Type 0
+Leaves t db _ (Commit xid _) = Unnamed t xid db
+Leaves t db _ (CreateTable _ _) = t ≢ length db.tables
+Leaves _ _ _ _ = Unit {0}
+
+pub unnamed : (t id : ℕ) (ops : List Op) (old : Row) → names_any t ops ≡ false → with_ops ops t id old ≡ old
+unnamed _ _ [] _ _ = refl
+unnamed t id (op ∷ rest) old is = ap (with_ops rest t id) (one op (grind only is)) ∙ unnamed t id rest old (grind only is)
+  where
+    one : (op : Op) → names t op ≡ false → after_op op t id old ≡ old
+    one (Put _ _ _) isnt = rw isnt refl
+    one (Gone _ _) isnt = rw isnt refl
+    one (AddTable _) _ = refl
+    one (AddIndex _ _ _) _ = refl
+    one (DropIndex _) _ = refl
+
+same_table : (t : ℕ) (a b : Db) → Reach a → Reach b → (the a.tables t).columns ≡ (the b.tables t).columns
+    → ((id : ℕ) → shown (state a.status) a.tables t id ≡ shown (state b.status) b.tables t id) → table_of a t ≡ table_of b t
+same_table t a b reach_a reach_b widths rows =
+    let p = live (state a.status) in
+    let q = live (state b.status) in
+    let x = (the a.tables t).records in
+    let y = (the b.tables t).records in
+    let good_a = (reach_good a reach_a t).ascending in
+    let good_b = (reach_good b reach_b t).ascending in
+    let same : rows_of p x ≡ rows_of q y =
+      same_rows (rows_of p x) (rows_of q y) (rows_rise p x good_a) (rows_rise q y good_b)
+        λ id. look_row p id x good_a ∙ rows id ∙ sym (look_row q id y good_b) in
+    view_at a a.tables t
+    ∙ ap₂ (λ (columns : ℕ) (rows : Rows). (columns, rows)) widths
+        (seen_rows_of a (reach_truth a reach_a).running x ∙ same ∙ sym (seen_rows_of b (reach_truth b reach_b).running y))
+    ∙ sym (view_at b b.tables t)
+
+-- COMMIT changes no version, only the transaction's status. So the committed rows are what it noted, or as before.
+abbrev pub Ended : (xid : ℕ) → Active → Db → Db × Outcome → Type 0
+Ended xid mine db (after, outcome) =
+    (after.tables ≡ db.tables)
+    × (((mine.failed ≡ false)
+        × ((t id : ℕ) → shown (state after.status) db.tables t id ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id)))
+      ⊎ ((outcome ≡ Done → ⊥) × ((t id : ℕ) → shown (state after.status) db.tables t id ≡ shown (state db.status) db.tables t id)))
+
+pub commit_ends : (xid at : ℕ) (mine : Active) (db : Db) → Reach db → active_at xid db.active ≡ some at → get_elem? db.active at ≡ some mine
+    → mine.xid ≡ xid → Ended xid mine db (commit xid db)
+commit_ends xid at mine db reach is here same =
+    let truth = reach_truth db reach in
+    let aborts : (t id : ℕ) → shown (state (set db.status xid 2)) db.tables t id ≡ shown (state db.status) db.tables t id =
+      subst (λ xid. (t id : ℕ) → shown (state (set db.status xid 2)) db.tables t id ≡ shown (state db.status) db.tables t id) same
+        (holds_abort db.status db.active at mine truth.running here db.tables truth.holds).1 in
+    let freed = let_go at xid db in
+    rw is (by_bool (is_failed at db) (λ off. rw off (refl, inr ((λ e. absurd cc), aborts)))
+      λ on. rw on (
+        let lives : mine.failed ≡ false = (let running = rw here at on in grind only running) in
+        let commits : (t id : ℕ) → shown (state (set db.status xid 1)) db.tables t id
+              ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id) =
+          subst (λ xid. (t id : ℕ) → shown (state (set db.status xid 1)) db.tables t id
+              ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id)) same
+            (holds_commit db.status db.active at mine truth.running here db.tables lives truth.holds).1 in
+        ends (logged at freed).0 (logged at freed).1 (logged_only at freed) aborts (lives, commits)))
+  where
+    ends : (after : Db) (ok : Bool) → OnlyLog (let_go at xid db) after
+        → ((t id : ℕ) → shown (state (set db.status xid 2)) db.tables t id ≡ shown (state db.status) db.tables t id)
+        → (mine.failed ≡ false) × ((t id : ℕ) → shown (state (set db.status xid 1)) db.tables t id
+          ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id))
+        → Ended xid mine db (commit_logged at xid (after, ok))
+    ends after true (_, _, is) _ commits = subst (λ after. Ended xid mine db (commit_logged at xid (after, true))) (sym is) (refl, inl commits)
+    ends after false (_, _, is) aborts _ =
+        subst (λ after. Ended xid mine db (commit_logged at xid (after, false))) (sym is) (refl, inr ((λ e. absurd cc), aborts))
+
+pub commit_leaves : (t xid : ℕ) (db : Db) → Reach db → Unnamed t xid db
+    → ((commit xid db).0.tables ≡ db.tables)
+      × ((id : ℕ) → shown (state (commit xid db).0.status) db.tables t id ≡ shown (state db.status) db.tables t id)
+commit_leaves t xid db reach leaves = place (active_at xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at xid db.active ≡ at
+        → ((commit xid db).0.tables ≡ db.tables)
+          × ((id : ℕ) → shown (state (commit xid db).0.status) db.tables t id ≡ shown (state db.status) db.tables t id)
+    place none is = rw is (refl, λ _. refl)
+    place (some at) is =
+        let (mine, here, same) = active_is xid db.active at is in
+        let (tables, rows) = commit_ends xid at mine db reach is here same in
+        (tables, λ id. elim rows [
+          | inl noted ↦ noted.1 t id ∙ unnamed t id mine.ops (shown (state db.status) db.tables t id)
+              (leaves mine (who_is xid db.active ∙ ap (at_place db.active) is ∙ here) noted.0)
+          | inr back ↦ back.1 t id
+        ])
+
+pub committed_row : (t id : ℕ) (db : Db) → Reach db → look id (table_of db t).1 ≡ shown (state db.status) db.tables t id
+committed_row t id db reach = ap (λ (it : ℕ × Rows). look id it.1) (view_at db db.tables t)
+    ∙ shown_in db (reach_truth db reach).running (reach_good db reach) t id
+
+-- After "Done", what the transaction noted is committed, and nothing else has changed.
+pub commit_adds : (xid : ℕ) (db : Db) → Fits xid → Reach db → (mine : Active) → who xid db.active ≡ some mine
+    → (commit xid db).1 ≡ Done
+    → (t id : ℕ) → look id (table_of (commit xid db).0 t).1 ≡ with_ops mine.ops t id (look id (table_of db t).1)
+commit_adds xid db fits reach mine is done t id = place (active_at xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at xid db.active ≡ at
+        → look id (table_of (commit xid db).0 t).1 ≡ with_ops mine.ops t id (look id (table_of db t).1)
+    place none at_ = absurd (cc only (sym is ∙ who_is xid db.active ∙ ap (at_place db.active) at_))
+    place (some at) at_ =
+        let here : get_elem? db.active at ≡ some mine = sym (ap (at_place db.active) at_) ∙ sym (who_is xid db.active) ∙ is in
+        let (other, there, same) = active_is xid db.active at at_ in
+        let one : other ≡ mine = cc only (there, here) in
+        let (tables, rows) = commit_ends xid at mine db reach at_ here (sym (ap (λ (mine : Active). mine.xid) one) ∙ same) in
+        committed_row t id (commit xid db).0 (called reach (Commit xid fits))
+        ∙ ap (λ tables. shown (state (commit xid db).0.status) tables t id) tables
+        ∙ elim rows [
+          | inl noted ↦ noted.1 t id
+          | inr back ↦ absurd (back.0 done)
+        ]
+        ∙ ap (with_ops mine.ops t id) (sym (committed_row t id db reach))
+
+table_leaves : (t columns : ℕ) (db : Db) → t ≢ length db.tables → table_of (create_table columns db).0 t ≡ table_of db t
+table_leaves t columns db other =
+    let payload = ops_bytes [ AddTable columns ] in
+    go (append_ops payload db).0 (append_ops payload db).1 (written payload db)
+  where
+    old_one : the (db.tables ++ [ new_table columns ]) t ≡ the db.tables t
+    old_one = let isnt : eqb t (length db.tables) ≡ false = grind only other in the_append columns t db.tables ∙ rw isnt refl
+    go : (after : Db) (ok : Bool) → OnlyLog db after
+        → table_of (cond {A = Db × Option ℕ} ok
+            (with_tables (after.tables ++ [ new_table columns ]) after, some (length db.tables)) (after, none)).0 t ≡ table_of db t
+    go after false (log, frames, is) = subst (λ after. table_of after t ≡ table_of db t) (sym is) refl
+    go after true (log, frames, is) =
+        subst (λ after. table_of (with_tables (after.tables ++ [ new_table columns ]) after) t ≡ table_of db t) (sym is)
+          (let now = with_tables (db.tables ++ [ new_table columns ]) (with_log log frames db) in
+            view_at now now.tables t ∙ ap (table_rows db) old_one ∙ sym (view_at db db.tables t))
+
+pub one_leaves : (t : ℕ) (db after : Db) → Reach db → (call : Call db after) → Leaves t db after call → table_of after t ≡ table_of db t
+one_leaves t db _ reach call leaves = go call leaves
+  where
+    silent : {after : Db} (call : Call db after) → may_commit call ≡ false → table_of after t ≡ table_of db t
+    silent call none_ = ap (λ tables. get_or tables t (0, [])) ((reach_does db _ reach call).silent none_)
+    go : {after : Db} (call : Call db after) → Leaves t db after call → table_of after t ≡ table_of db t
+    go (Commit xid fits) leaves =
+        let (tables, rows) = commit_leaves t xid db reach leaves in
+        same_table t (commit xid db).0 db (called reach (Commit xid fits)) reach (ap (λ tables. (the tables t).columns) tables)
+          λ id. ap (λ tables. shown (state (commit xid db).0.status) tables t id) tables ∙ rows id
+    go (CreateTable columns _) other = table_leaves t columns db other
+    go (Begin a) _ = silent (Begin a) refl
+    go (Hold a b c) _ = silent (Hold a b c) refl
+    go (Mark a b) _ = silent (Mark a b) refl
+    go (UndoTo a b c d) _ = silent (UndoTo a b c d) refl
+    go (Insert a b c d e f) _ = silent (Insert a b c d e f) refl
+    go (Update a b c d e f g h) _ = silent (Update a b c d e f g h) refl
+    go (Delete a b c d e f) _ = silent (Delete a b c d e f) refl
+    go (Lock a b c d e f g h) _ = silent (Lock a b c d e f g h) refl
+    go (Abort a b) _ = silent (Abort a b) refl
+    go Vacuum _ = silent Vacuum refl
+    go (VacuumRows a b) _ = silent (VacuumRows a b) refl
+    go (DropEmpty a) _ = silent (DropEmpty a) refl
+    go (CreateIndex a b c d e f) _ = silent (CreateIndex a b c d e f) refl
+    go (StartIndex a b c d e f) _ = silent (StartIndex a b c d e f) refl
+    go (FinishIndex a b c d e f) _ = silent (FinishIndex a b c d e f) refl
+    go (DropLastIndex a b) _ = silent (DropLastIndex a b) refl
+    go (Renew a b c) _ = silent (Renew a b c) refl
+
+abbrev pub any_calls : {allowed : (db after : Db) → Call db after → Type 0} {was db : Db} → Calls allowed was db → Ever was db
+any_calls nothing = nothing
+any_calls (and_call before call _) = and_call (any_calls before) call tt
+
+pub as_then : (t : ℕ) (was db : Db) → Reach was → Calls (Leaves t) was db → table_of db t ≡ table_of was t
+as_then t was _ reach nothing = refl
+as_then t was _ reach (and_call {now} {after} before call leaves) =
+    one_leaves t now after (ever_reach reach (any_calls before)) call leaves ∙ as_then t was now reach before
+
+-- ---- 2. What a transaction reads that looks again for each statement
+
+pub rows_by : (status : List ℕ) (snap : Snapshot) (p : Test) → ((v : Version) → visible status snap v.xmin v.xmax ≡ p v)
+    → (records : List Record) → seen_rows status snap records ≡ rows_of p records
+rows_by status snap p same [] = refl
+rows_by status snap p same (it ∷ rest) = ap₂ (with_id it.id) (one it.versions) (rows_by status snap p same rest)
+  where
+    one : (vs : List Version) → row_at vs (seen_version status snap vs) ≡ last p vs
+    one [] = refl
+    one (v ∷ rest) =
+        ap (λ b. row_at (v ∷ rest) (newest b (seen_version status snap rest))) (same v)
+        ∙ last_row p v rest (seen_version status snap rest) (one rest)
+
+pub stands_is : (s : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Effect s x ops t id next vs
+    → last (stands s x) vs ≡ with_ops ops t id (last (live s) vs)
+stands_is s x ops t id next vs (inl it) =
+    last_same (made_or_ended_by x) (stands s x) (live s) vs it.0 (λ v isnt. grind only isnt) ∙ sym (it.1 (last (live s) vs))
+stands_is s x ops t id next vs (inr it) = sym (it.1 (last (live s) vs))
+
+-- The committed rows, and on top of them what it has done itself
+pub read_shows : (t xid : ℕ) (db : Db) → Reach db → (mine : Active) → who xid db.active ≡ some mine → stays mine ≡ false
+    → (rows : Rows) → scan xid t db ≡ some rows
+    → (id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of db t).1)
+read_shows t xid db reach mine is new rows here id =
+    let truth = reach_truth db reach in
+    let s = state db.status in
+    let (at, there, same) = who_at xid db.active mine is in
+    let active = all_at (IsActive db.status) db.active at mine there truth.running.each in
+    let found = view_of mine t db rows (ap (λ it. view it t db) (sym is) ∙ sym (scan_is xid t db) ∙ here) in
+    let records = (the db.tables t).records in
+    let sees : (v : Version) → visible db.status (fresh_snapshot mine.xid db) v.xmin v.xmax ≡ stands s mine.xid v =
+      λ v. grind only (own_or_committed db truth.running mine.xid v.xmin, own_or_committed db truth.running mine.xid v.xmax,
+        active.real, truth.running.first, ap (state db.status) {x = v.xmin} {y = 0}, ap (state db.status) {x = v.xmax} {y = 0}) in
+    let shows : rows ≡ rows_of (stands s mine.xid) records =
+      sym found.2 ∙ ap (λ snap. seen_rows db.status snap records) (snapshot_new mine db new)
+      ∙ rows_by db.status (fresh_snapshot mine.xid db) (stands s mine.xid) sees records in
+    let lives : mine.failed ≡ false = grind only found.0 in
+    let vs = cell db.tables t id in
+    let effect = (traced_now s mine.xid mine.ops t id (the db.tables t).next_id vs
+          (all_at (Working db.tables s) db.active at mine there truth.holds.working lives t id)).effect in
+    ap (look id) shows ∙ look_row (stands s mine.xid) id records (reach_good db reach t).ascending
+    ∙ stands_is s mine.xid mine.ops t id (the db.tables t).next_id vs effect
+    ∙ ap (with_ops mine.ops t id) (sym (committed_row t id db reach))
+
+-- ---- 3. One stretch of calls after another
+
+abbrev pub later : {was db now : Db} → Ever was db → Ever db now → Ever was now
+later before nothing = before
+later before (and_call calls call _) = and_call (later before calls) call tt

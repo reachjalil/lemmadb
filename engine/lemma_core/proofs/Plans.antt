@@ -8,16 +8,17 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
 from Rattle.core.specs.Traits.Cmp use Greater, nat_cmp
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_core.crate.proofs.Keeping use kept
-from Rattle.lemma_core.specs use Valued, fewest, index_for, table_at, worth_trying
+from Rattle.lemma_core.specs use Valued, fewest, index_for, is_some, part, table_at, worth, worth_trying
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use sound_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use In_order, once_end, once_rising
-from Rattle.lemma_core.specs.Lemmas.Loops.Plans use match_some, try_end, try_ids, try_in, try_next, try_page, try_start
+from Rattle.lemma_core.specs.Lemmas.Loops.Plans use
+    match_some, part_few, part_fits, try_end, try_ids, try_in, try_next, try_page, try_start
 from Rattle.lemma_core.types use Table
 from native.Bool use ltb
 from native.List use length
-from std.Bool use false
+from std.Bool use false, true
 from std.List use Perm, ◌++◌
 from std.Logic use ◌≢◌
 from std.Option use none, some
@@ -64,6 +65,35 @@ plan-matching-returns known =
           subst (λ (it : Table). Valued it.records) (sym here) keeps.valued in
     match_some args.xid args.table args.pred.now db known.check_pred.ensures.value good valued
       (sym known.in_ok-at.is ∙ known.reader-at.ensures.value) known.rows_met-rows.ensures.value
+
+pub plan-part-returns-then-is_some {𝓁} : needs.plan-part-returns-then-is_some-goal {𝓁}
+plan-part-returns-then-is_some known =
+    let args = known.args in
+    let db = args.db.now in
+    let pred = args.pred.now in
+    let from = table_at args.table db in
+    let here : from ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref-here.ensures.value)) in
+    let keeps = kept known.ranges-here.here-invariant in
+    let good : Sound from = subst Sound (sym here) (sound_of keeps) in
+    let valued : Valued from.records = subst (λ (it : Table). Valued it.records) (sym here) keeps.valued in
+    let most : known.worth.result ≡ worth (length from.records) =
+          known.worth.ensures.value
+          ∙ ap worth (known.len.ensures.value ∙ ap (λ (it : Table). length it.records) (sym here)) in
+    let indexes : known.deref.result.now ≡ from.indexes =
+          known.deref.ensures.value ∙ ap (λ (it : Table). it.indexes) (sym here) in
+    let found : known.fewest.result ≡ fewest pred (worth (length from.records)) from.indexes =
+          known.fewest.ensures.value ∙ (λ j. fewest pred (most j) (indexes j)) in
+    let few : true ≡ is_some (fewest pred (worth (length from.records)) from.indexes).0 =
+          sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap (λ found. is_some found.0) found in
+    part_few args.xid args.table pred db (sym known.in_ok-at.is ∙ known.reader-at.ensures.value) args.most
+      known.check_pred.ensures.value good valued few known.rows_met.ensures.value
+    ∙ ap (λ first. part args.xid args.table pred first args.most db) (sym known.if-from-eq0.is)
+
+pub plan-part-index-requires {𝓁} : needs.plan-part-index-requires-goal {𝓁}
+plan-part-index-requires known =
+    let within = part_fits known.args.most known.index-left.result.now in
+    (omega, omega only (within, known.records_in-count.ensures.value))
 
 pub plan-tries-more-init {𝓁} : needs.plan-tries-more-init-goal {𝓁}
 plan-tries-more-init known =

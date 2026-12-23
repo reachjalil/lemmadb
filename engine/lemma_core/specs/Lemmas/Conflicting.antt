@@ -1,0 +1,264 @@
+-- "Conflict" tells that somebody has ended the version that the transaction sees, and has committed. That commit was the
+-- table's last change, or came before it.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_core.specs.Engine use
+    active_at, commit, is_failed, no_version, snapshot_of
+from Rattle.lemma_core.specs.Heap use may_end, newest, seen_version, state
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use at_place, who_is
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Test, count, made_or_ended_by
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, found_there, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use traced_now
+from Rattle.lemma_core.specs.Lemmas.Replacing use Aims
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row as Shown, after as with_ops
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at, state_begun, state_set
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, Unnamed, any_calls, commit_leaves, unnamed
+from Rattle.lemma_core.specs.Lemmas.Stepping use Kept_by, commits_by, its_commit, known, step
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use thinned_fewer
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use Allowed, may_delete, may_insert, may_update
+from Rattle.lemma_core.specs.Lemmas.UniqueTracing use may_undone
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, among_at
+from Rattle.lemma_core.specs.Sound use Call, Reach
+from Rattle.lemma_core.specs.Table use no_record
+from Rattle.lemma_core.types use Db, Table, TooLate, heap-Version as Version
+from native.Bool use eqb
+from native.List use get_elem?, get_or, set
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Only its own COMMIT commits a transaction, and nobody makes versions in its name after that.
+
+mod _ (y : ℕ) where
+  abbrev Uncommitted : List ℕ → List Table → Type 0
+  Uncommitted status _ = state status y ≢ 1
+
+  still_uncommitted : Kept_by Uncommitted
+  still_uncommitted = record {
+    begins = λ status _ was e. was (sym (state_begun status y) ∙ e);
+    aborts = λ status _ x low _ was e. by_bool (eqb y x)
+        (λ is. absurd (omega only (sym (rw is at (state_set status x 2 y low)) ∙ e)))
+        (λ isnt. was (sym (rw isnt at (state_set status x 2 y low)) ∙ e));
+    same = λ _ _ _ _ was. was;
+    undone = λ _ _ _ _ _ was. was;
+    inserts = λ _ _ _ _ _ _ _ _ was. was;
+    updates = λ _ _ _ _ _ _ _ _ was. was;
+    deletes = λ _ _ _ _ _ _ _ was. was;
+  }
+
+  abbrev Committed : List ℕ → List Table → Type 0
+  Committed status _ = state status y ≡ 1
+
+  still_committed : Kept_by Committed
+  still_committed = record {
+    begins = λ status _ was. state_begun status y ∙ was;
+    aborts = λ status _ x low open_ was. by_bool (eqb y x)
+        (λ is.
+          let same : state status x ≡ 1 = ap (state status) {x = x} {y = y} (grind only is) ∙ was in
+          absurd (elim open_ [ | inl a ↦ omega only (a, same) | inr b ↦ omega only (b, same) ]))
+        (λ isnt. rw isnt at (state_set status x 2 y low) ∙ was);
+    same = λ _ _ _ _ was. was;
+    undone = λ _ _ _ _ _ was. was;
+    inserts = λ _ _ _ _ _ _ _ _ was. was;
+    updates = λ _ _ _ _ _ _ _ _ was. was;
+    deletes = λ _ _ _ _ _ _ _ was. was;
+  }
+
+  pub committed_stays : {db after : Db} → Reach db → Ever db after → state db.status y ≡ 1 → state after.status y ≡ 1
+  committed_stays _ nothing done = done
+  committed_stays reach (and_call {now} {after} before call _) done =
+      step Committed still_committed now after (ever_reach reach before) call
+        (known Committed still_committed now after call
+          (λ xid _ status _ low open_ was. by_bool (eqb y xid)
+            (λ is. absurd (omega only (was, open_, ap (state status) {x = y} {y = xid} (grind only is))))
+            (λ isnt. rw isnt at (state_set status xid 1 y low) ∙ was))
+          (λ _ _. committed_stays reach before done))
+        (committed_stays reach before done)
+
+  mod _ (t : ℕ) where
+    -- `y` has committed, and has made or ended no version of the table.
+    abbrev pub Not_it : (x at : ℕ) → Type 0
+    Not_it x at = at ≡ t → x ≢ y
+
+    abbrev pub Apart_from : List ℕ → List Table → Type 0
+    Apart_from status tables = (state status y ≡ 1) × Allowed tables Not_it
+
+    still_apart : y ≢ 0 → Kept_by Apart_from
+    still_apart real = record {
+      begins = λ status _ was. (state_begun status y ∙ was.0, was.1);
+      aborts = λ status _ x low open_ was. (by_bool (eqb y x)
+          (λ is.
+            let same : state status x ≡ 1 = ap (state status) {x = x} {y = y} (grind only is) ∙ was.0 in
+            absurd (elim open_ [ | inl a ↦ omega only (a, same) | inr b ↦ omega only (b, same) ]))
+          (λ isnt. rw isnt at (state_set status x 2 y low) ∙ was.0), was.1);
+      same = λ _ _ _ cells was. (was.0, λ t id v among. was.1 t id v (subst (Among v) (cells t id) among));
+      undone = λ _ tables x ops _ was. (was.0, may_undone tables Not_it x ops not_zero was.1);
+      inserts = λ status tables table x low sound runs row was.
+          (was.0, may_insert tables status table x low sound Not_it (not_hers status x was.0 runs) (not_zero _) was.1 row);
+      updates = λ status tables table x id spot row it was.
+          (was.0, may_update tables status table x it.low it.sound Not_it (not_hers status x was.0 it.runs) (not_zero _) was.1 id spot row
+            it.place);
+      deletes = λ status tables table x id spot it was.
+          (was.0, may_delete tables status table x it.low it.sound Not_it (not_hers status x was.0 it.runs) (not_zero _) was.1 id spot
+            it.place);
+    }
+      where
+        not_zero : (at : ℕ) → Not_it 0 at
+        not_zero _ _ e = real (sym e)
+        not_hers : (status : List ℕ) (x : ℕ) → state status y ≡ 1 → state status x ≡ 0 → {at : ℕ} → Not_it x at
+        not_hers status x done runs _ e = absurd (omega only (done, runs, ap (state status) e))
+
+    -- ---- 2. A commit that leaves the table alone
+
+    none_among : (p : Test) (vs : List Version) → count p vs ≡ 0 → (v : Version) → Among v vs → p v ≡ false
+    none_among p [] _ v among = absurd among
+    none_among p (first ∷ rest) none_ v (inl here) =
+        let isnt : p first ≡ false = grind only none_ in ap p (sym here) ∙ isnt
+    none_among p (first ∷ rest) none_ v (inr there) = none_among p rest (omega only none_) v there
+
+    commits_apart : (db : Db) → Reach db → Unnamed t y db → state db.status y ≢ 1 → state (commit y db).0.status y ≡ 1
+        → Allowed (commit y db).0.tables Not_it
+    commits_apart db reach leaves open_ done =
+        subst (λ tables. Allowed tables Not_it) (sym (commit_leaves t y db reach leaves).0) (place (active_at y db.active) refl)
+      where
+        truth : Truth db
+        truth = reach_truth db reach
+        s : ℕ → ℕ
+        s = state db.status
+        place : (at : Option ℕ) → active_at y db.active ≡ at → Allowed db.tables Not_it
+        place none is = absurd (open_ (rw is at done))
+        place (some at) is =
+            let (mine, here, same) = active_is y db.active at is in
+            let it = all_at (IsActive db.status) db.active at mine here truth.running.each in
+            by_bool (is_failed at db)
+              (λ off.
+                let self : eqb y y ≡ true = grind in
+                let two : state (set db.status y 2) y ≡ 2 = rw self at (state_set db.status y 2 y (omega only (it.low, same))) in
+                let one : state (set db.status y 2) y ≡ 1 = rw (is, off) at done in
+                absurd (omega only (one, two)))
+              (λ on.
+                let lives : mine.failed ≡ false = (let running = rw here at on in grind only running) in
+                λ at_t id v among x at_it is_t is_y.
+                  let vs = cell db.tables t id in
+                  let old : (old : Shown) → with_ops mine.ops t id old ≡ old =
+                    λ old. unnamed t id mine.ops old (leaves mine (who_is y db.active ∙ ap (at_place db.active) is ∙ here) lives) in
+                  let nothing_there : count (made_or_ended_by mine.xid) vs ≡ 0 =
+                    elim (traced_now s mine.xid mine.ops t id (the db.tables t).next_id vs
+                        (all_at (Working db.tables s) db.active at mine here truth.holds.working lives t id)).effect [
+                      | inl free ↦ free.0
+                      | inr held ↦ absurd (cc only (sym (old none) ∙ held.1 none ∙ sym (held.1 (some [])) ∙ old (some [])))
+                    ] in
+                  let isnt = none_among (made_or_ended_by mine.xid) vs nothing_there v (subst (λ t. Among v (cell db.tables t id)) is_t among) in
+                  elim at_it [
+                    | inl made ↦ absurd (grind only (isnt, made ∙ is_y ∙ sym same))
+                    | inr ended ↦ absurd (grind only (isnt, ended ∙ is_y ∙ sym same))
+                  ])
+
+    apart_after : y ≢ 0 → (now after : Db) → Reach now → Call now after → Apart_from now.status now.tables → Apart_from after.status after.tables
+    apart_after real now after reach call was = step Apart_from (still_apart real) now after reach call
+        (known Apart_from (still_apart real) now after call
+          (λ xid _ status tables low open_ was. (by_bool (eqb y xid)
+            (λ is. absurd (omega only (was.0, open_, ap (state status) {x = y} {y = xid} (grind only is))))
+            (λ isnt. rw isnt at (state_set status xid 1 y low) ∙ was.0), was.1))
+          λ tables thinned. (was.0, λ t id v among. was.1 t id v (thinned_fewer now tables thinned t id v among))) was
+
+    pub apart_stays : y ≢ 0 → {db after : Db} → Reach db → Ever db after → Apart_from db.status db.tables → Apart_from after.status after.tables
+    apart_stays _ _ nothing was = was
+    apart_stays real reach (and_call {now} {after} before call _) was =
+        apart_after real now after (ever_reach reach before) call (apart_stays real reach before was)
+
+    -- Who has committed since then has made or ended no version of the table.
+    pub since : (was db : Db) → Reach was → y ≢ 0 → Calls (Leaves t) was db → state db.status y ≡ 1
+        → (state was.status y ≡ 1) ⊎ Allowed db.tables Not_it
+    since was _ reach real nothing done = inl done
+    since was _ reach real (and_call {now} {after} before call leaves) done = by_bool (eqb (state now.status y) 1)
+        (λ is.
+          let done_now : state now.status y ≡ 1 = grind only is in
+          elim (since was now reach real before done_now) [
+            | inl long_ago ↦ inl long_ago
+            | inr apart ↦ inr (apart_after real now after now_reach call (done_now, apart)).1
+          ])
+        λ isnt. inr (turned call leaves (λ e. grind only (isnt, e)) done)
+      where
+        now_reach : Reach now
+        now_reach = ever_reach reach (any_calls before)
+
+        silent : {after : Db} (call : Call now after) → commits_by y call ≡ false → state now.status y ≢ 1 → state after.status y ≢ 1
+        silent {after} call isnt open_ = step Uncommitted still_uncommitted now after now_reach call
+            (known Uncommitted still_uncommitted now after call
+              (λ xid is status tables low _ was e. by_bool (eqb y xid)
+                (λ same. absurd (cc only (sym is ∙ ap (λ y. commits_by y call) {x = xid} {y = y} (grind only same) ∙ isnt)))
+                (λ differ. was (sym (rw differ at (state_set status xid 1 y low)) ∙ e)))
+              (λ _ _. open_)) open_
+
+        turned : {after : Db} (call : Call now after) → Leaves t now after call → state now.status y ≢ 1 → state after.status y ≡ 1
+            → Allowed after.tables Not_it
+        turned {after} call leaves open_ done = by_bool (commits_by y call)
+            (λ is. its_commit y now (λ after call. Leaves t now after call → state after.status y ≡ 1 → Allowed after.tables Not_it)
+              (λ xid fits same. subst
+                (λ xid. Unnamed t xid now → state (commit xid now).0.status y ≡ 1 → Allowed (commit xid now).0.tables Not_it) (sym same)
+                (λ leaves done. commits_apart now now_reach leaves open_ done))
+              after call is leaves done)
+            λ isnt. absurd (silent call isnt open_ done)
+
+-- ---- 3. The answer
+
+too_late : (status : List ℕ) (own xmax : ℕ) → may_end status own xmax ≡ TooLate
+    → (xmax ≢ 0) × (xmax ≢ own) × (state status xmax ≡ 1)
+too_late status own xmax is = by_bool (eqb xmax 0 || eqb xmax own) (λ a. absurd (cc only (rw a at is)))
+    λ a. by_bool (eqb (state status xmax) 2) (λ b. absurd (cc only (rw (a, b) at is)))
+      λ b. by_bool (eqb (state status xmax) 1) (λ c. (λ e. grind only (a, e), λ e. grind only (a, e), grind only c))
+        λ c. absurd (cc only (rw (a, b, c) at is))
+
+seen_there : (status : List ℕ) (snap : Snapshot) (vs : List Version) (i : ℕ) → seen_version status snap vs ≡ some i
+    → get_elem? vs i ≡ some (get_or vs i no_version)
+seen_there status snap [] i is = absurd (cc only is)
+seen_there status snap (v ∷ rest) i is = go (λ j here. seen_there status snap rest j here) (seen_version status snap rest) refl i is
+  where
+    go : ((j : ℕ) → seen_version status snap rest ≡ some j → get_elem? rest j ≡ some (get_or rest j no_version))
+        → (found : Option ℕ) → seen_version status snap rest ≡ found → (i : ℕ) → newest (visible status snap v.xmin v.xmax) found ≡ some i
+        → get_elem? (v ∷ rest) i ≡ some (get_or (v ∷ rest) i no_version)
+    go _ _ _ zero _ = refl
+    go deeper (some j) there (suc i) is = deeper i (there ∙ cc only is)
+    go _ none _ (suc i) is = by_bool (visible status snap v.xmin v.xmax) (λ here. absurd (cc only (rw here at is)))
+        λ isnt. absurd (cc only (rw isnt at is))
+
+-- Another transaction, committed at `was`, has ended a version of the row that this one sees.
+pub record Ended_before (xid t id : ℕ) (was db : Db) : Type 0 where
+  pub by : ℕ
+  pub other : by ≢ xid
+  pub committed_then : state was.status by ≡ 1
+  pub version : Version
+  pub sees_it : (at : ℕ) × (seen : ℕ) × (active_at xid db.active ≡ some at)
+      × (seen_version db.status (snapshot_of at db) (cell db.tables t id) ≡ some seen)
+      × (get_elem? (cell db.tables t id) seen ≡ some version)
+  pub ends_it : version.xmax ≡ by
+
+pub conflict_then : (t : ℕ) (was db : Db) → Reach was → Calls (Leaves t) was db → (xid id : ℕ) → Aims xid t id TooLate db
+    → Ended_before xid t id was db
+conflict_then t was db reach quiet xid id aim =
+    let records = (the db.tables t).records in
+    let versions = (get_or records aim.place no_record).versions in
+    let v = get_or versions aim.seen no_version in
+    let (real, other, done) = too_late db.status xid v.xmax aim.says in
+    let cells : versions ≡ cell db.tables t id = (found_there id aim.place records aim.there).2 in
+    let there : get_elem? (cell db.tables t id) aim.seen ≡ some v =
+      ap (λ vs. get_elem? vs aim.seen) (sym cells) ∙ seen_there db.status (snapshot_of aim.at db) versions aim.seen aim.sees_it in
+    record {
+      by = v.xmax; other = other; version = v; ends_it = refl;
+      sees_it = (aim.at, aim.seen, aim.listed, ap (λ vs. seen_version db.status (snapshot_of aim.at db) vs) (sym cells) ∙ aim.sees_it, there);
+      committed_then = elim (since v.xmax t was db reach real quiet done) [
+        | inl long_ago ↦ long_ago
+        | inr apart ↦ absurd (apart t id v (among_at v (cell db.tables t id) aim.seen there) v.xmax (inr refl) refl refl)
+      ];
+    }

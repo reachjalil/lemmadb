@@ -7,12 +7,12 @@ use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.specs use first_words, word_bytes
 from Rattle.lemma_core.specs.Lemmas.Finding use row_here, row_missing, row_other
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use
-    Wrote, byte_end, index_end, word_fits, word_next, wrote_gone, wrote_row, wrote_table
+    Wrote, byte_end, index_end, word_fits, word_next, wrote_drop, wrote_gone, wrote_row, wrote_table
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use
-    ReadAt, decode_stop, read_gone, read_gone_not, read_index, read_index_not, read_index_short, read_other,
+    ReadAt, decode_stop, read_drop, read_gone, read_gone_not, read_index, read_index_not, read_index_short, read_other,
     read_put_not, read_row, read_row_short, read_short, read_size_not, read_table
 from Rattle.lemma_row.specs use decode_row, encode_row
-from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from native.List use drop, drop-take, get_elem?, length, take
@@ -115,7 +115,7 @@ ops-put_op-returns known =
                 all ∙ ap (λ l. l ++ bytes) size in
           subst (λ op. Wrote old new true op) (sym way.in-Put.is)
             (subst (λ new. Wrote old new true (Put table id row)) (sym is) (wrote_row old table id row bytes encoded))
-      | inr (inr (inr way)) ↦
+      | inr (inr (inr (inl way))) ↦
           let table = way.in-Gone.field-0 in
           let id = way.in-Gone.field-1 in
           let is : new ≡ ((old ++ [ 4 ]) ++ word_bytes table) ++ word_bytes id =
@@ -123,6 +123,12 @@ ops-put_op-returns known =
                   way.push-in-Gone.ensures.value) in
           subst (λ op. Wrote old new true op) (sym way.in-Gone.is)
             (subst (λ new. Wrote old new true (Gone table id)) (sym is) (wrote_gone old table id))
+      | inr (inr (inr (inr way))) ↦
+          let table = way.in-DropIndex.field-0 in
+          let is : new ≡ (old ++ [ 5 ]) ++ word_bytes table =
+                grind only (way.put_word-in-DropIndex.ensures.value, way.push-in-DropIndex.ensures.value) in
+          subst (λ op. Wrote old new true op) (sym way.in-DropIndex.is)
+            (subst (λ new. Wrote old new true (DropIndex table)) (sym is) (wrote_drop old table))
     ]
 
 -- ---- What `op_at` reads
@@ -223,10 +229,13 @@ ops-op_at-returns known =
       | inr (inr (inr (inl way))) ↦
           subst (ReadAt bytes at) (sym way.value-is)
             (read_gone bytes at tagged first way.in_4.is (sym way.in_ok-id-2.is ∙ way.word_at-id-in_4.ensures.value))
-      | inr (inr (inr (inr way))) ↦
+      | inr (inr (inr (inr (inl way)))) ↦
+          subst (ReadAt bytes at) (sym way.value-is) (read_drop bytes at tagged first way.in_5.is)
+      | inr (inr (inr (inr (inr way)))) ↦
           subst (ReadAt bytes at) (sym way.value-is)
             (read_other bytes at tagged first (grind only way.in_default.is) (grind only way.in_default.is)
-              (grind only way.in_default.is) (grind only way.in_default.is))
+              (grind only way.in_default.is) (grind only way.in_default.is)
+              (grind only way.in_default.is))
     ]
 
 pub ops-decode_ops-returns-in-None {𝓁} : needs.ops-decode_ops-returns-in-None-goal {𝓁}

@@ -65,8 +65,8 @@
   {
     "name": "an insert leaves the index alone",
     "file": "src/lib.rt",
-    "old": "        index_row(&mut into.indexes, id, &row);\n        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        let mut versions",
-    "new": "        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        let mut versions",
+    "old": "        index_row(&mut into.indexes, id, &row);\n        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        // Most rows",
+    "new": "        self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));\n        // Most rows",
     "breaks": "insert"
   },
   {
@@ -149,9 +149,9 @@
   {
     "name": "cleanup ignores the oldest snapshot",
     "file": "src/lib.rt",
-    "old": "let oldest = horizon(&snapshots, self.status.len() as u64);",
-    "new": "let oldest = self.status.len() as u64;",
-    "breaks": "vacuum"
+    "old": "        horizon(&snapshots, self.status.len() as u64)\n",
+    "new": "        self.status.len() as u64\n",
+    "breaks": "oldest"
   },
   {
     "name": "cleanup removes nothing",
@@ -431,7 +431,7 @@
     "file": "src/plan.rt",
     "old": "if eval(pred, &records[i].versions[seen].row) == 1 {",
     "new": "if eval(pred, &records[i].versions[seen].row) < 3 {",
-    "breaks": "rows_all"
+    "breaks": "rows_in"
   },
   {
     "name": "an early stop uses an index on more columns",
@@ -578,14 +578,14 @@
     "file": "src/lib.rt",
     "old": "if !mine.failed && (mine.repeatable || mine.held) {",
     "new": "if !mine.failed && mine.repeatable {",
-    "breaks": "vacuum"
+    "breaks": "oldest"
   },
   {
     "name": "an idle transaction holds vacuum back",
     "file": "src/lib.rt",
     "old": "if !mine.failed && (mine.repeatable || mine.held) {",
     "new": "if !mine.failed {",
-    "breaks": "vacuum"
+    "breaks": "oldest"
   },
   {
     "name": "an idle transaction holds vacuum back through another's snapshot",
@@ -604,8 +604,8 @@
   {
     "name": "vacuum drops a row that has one version left",
     "file": "src/lib.rt",
-    "old": "        if chain.versions.len() > 0 {\n",
-    "new": "        if chain.versions.len() > 1 {\n",
+    "old": "        if chain.versions.len() > 0 {\n            table.records.push(chain);",
+    "new": "        if chain.versions.len() > 1 {\n            table.records.push(chain);",
     "breaks": "vacuum_table"
   },
   {
@@ -732,7 +732,7 @@
     "file": "src/lib.rt",
     "old": "if !mine.failed && (mine.repeatable || mine.held) {",
     "new": "if !mine.failed && !mine.stopped && (mine.repeatable || mine.held) {",
-    "breaks": "vacuum"
+    "breaks": "oldest"
   },
   {
     "name": "two shared locks shut each other out",
@@ -964,5 +964,285 @@
     "old": "        mem::take(&mut self.log)\n",
     "new": "        let mut copy = Vec::new();\n        for byte in &self.log {\n            copy.push(*byte);\n        }\n        copy\n",
     "breaks": "hand_over"
+  },
+  {
+    "name": "the oldest version is not counted as one that can go",
+    "file": "src/lib.rt",
+    "old": "    let mut count = 0;\n    for i in 0..versions.len() {\n        if removable(",
+    "new": "    let mut count = 0;\n    for i in 1..versions.len() {\n        if removable(",
+    "breaks": "removable_in"
+  },
+  {
+    "name": "cleanup leaves the key of the first version in the index",
+    "file": "src/lib.rt",
+    "old": "'gone: for i in 0..gone.len() {",
+    "new": "'gone: for i in 1..gone.len() {",
+    "breaks": "vacuum_record"
+  },
+  {
+    "name": "cleanup asks the versions that go whether a key is needed",
+    "file": "src/lib.rt",
+    "old": "unindex_row(indexes, chain.id, &gone[i].row, &chain.versions);",
+    "new": "unindex_row(indexes, chain.id, &gone[i].row, &gone);",
+    "breaks": "vacuum_record"
+  },
+  {
+    "name": "the first row to clean is left out",
+    "file": "src/lib.rt",
+    "old": "'rows: for i in 0..ids.len() {",
+    "new": "'rows: for i in 1..ids.len() {",
+    "breaks": "vacuum_rows"
+  },
+  {
+    "name": "cleaning rows counts only what the last one lost",
+    "file": "src/lib.rt",
+    "old": "ids[i], &mut self.tables[table]);\n            gone = add_counts(gone, more);",
+    "new": "ids[i], &mut self.tables[table]);\n            gone = more;",
+    "breaks": "vacuum_rows"
+  },
+  {
+    "name": "a row with one version goes with the empty ones",
+    "file": "src/lib.rt",
+    "old": "            if chain.versions.len() > 0 {\n                self.tables",
+    "new": "            if chain.versions.len() > 1 {\n                self.tables",
+    "breaks": "drop_empty"
+  },
+  {
+    "name": "empty rows stay",
+    "file": "src/lib.rt",
+    "old": "            if chain.versions.len() > 0 {\n                self.tables",
+    "new": "            {\n                self.tables",
+    "breaks": "drop_empty"
+  },
+  {
+    "name": "a table without an index can lose one",
+    "file": "src/lib.rt",
+    "old": " || self.tables[table].indexes.len() == 0 {",
+    "new": " {",
+    "breaks": "drop_last_index"
+  },
+  {
+    "name": "the log does not say that an index went",
+    "file": "src/lib.rt",
+    "old": "        ops.push(Op::DropIndex(table));\n",
+    "new": "",
+    "breaks": "drop_last_index"
+  },
+  {
+    "name": "the first index goes and not the last",
+    "file": "src/lib.rt",
+    "old": "self.tables[table].indexes.pop();",
+    "new": "self.tables[table].indexes.remove(0);",
+    "breaks": "drop_last_index"
+  },
+  {
+    "name": "a dropped index comes back after a restart",
+    "file": "src/lib.rt",
+    "old": "                let _dropped = tables[table].indexes.pop();\n",
+    "new": "",
+    "breaks": "note"
+  },
+  {
+    "name": "a log can drop the index of a table that is not there",
+    "file": "src/lib.rt",
+    "old": "Op::DropIndex(table) => *table < tables.len(),",
+    "new": "Op::DropIndex(_table) => true,",
+    "breaks": "can_apply"
+  },
+  {
+    "name": "a dropped index is written as a deleted row",
+    "file": "src/ops.rt",
+    "old": "            out.push(5);",
+    "new": "            out.push(4);",
+    "breaks": "ops-put_op"
+  },
+  {
+    "name": "reading a dropped index skips a word",
+    "file": "src/ops.rt",
+    "old": "5 => Some((Op::DropIndex(first as usize), at + 9)),",
+    "new": "5 => Some((Op::DropIndex(first as usize), at + 17)),",
+    "breaks": "ops-op_at"
+  },
+  {
+    "name": "a part counts rows and not versions",
+    "file": "src/plan.rt",
+    "old": "let count = records[i].versions.len();",
+    "new": "let count = 1;",
+    "breaks": "records_in"
+  },
+  {
+    "name": "a part ends before the row that fills it",
+    "file": "src/plan.rt",
+    "old": "            return i + 1;\n        }\n        left -= count;",
+    "new": "            return i;\n        }\n        left -= count;",
+    "breaks": "records_in"
+  },
+  {
+    "name": "a part looks at one more row",
+    "file": "src/plan.rt",
+    "old": "if count >= left {",
+    "new": "if count > left {",
+    "breaks": "records_in"
+  },
+  {
+    "name": "a part begins after its first row",
+    "file": "src/plan.rt",
+    "old": "let start = position(&here.records, from);",
+    "new": "let start = position(&here.records, from + 1);",
+    "breaks": "part"
+  },
+  {
+    "name": "the next part leaves out a row",
+    "file": "src/plan.rt",
+    "old": "Some(left[count].id) } else",
+    "new": "Some(left[count].id + 1) } else",
+    "breaks": "part"
+  },
+  {
+    "name": "the first part passes for the last",
+    "file": "src/plan.rt",
+    "old": "let next = if count < left.len() {",
+    "new": "let next = if count < left.len() && from > 0 {",
+    "breaks": "part"
+  },
+  {
+    "name": "a later part begins again",
+    "file": "src/plan.rt",
+    "old": "if from == 0 && fewest(",
+    "new": "if fewest(",
+    "breaks": "part"
+  },
+  {
+    "name": "a cut log keeps its bytes",
+    "file": "src/lib.rt",
+    "old": "        self.log = Vec::new();\n        self.frames = frames;",
+    "new": "        self.frames = frames;",
+    "breaks": "cut_log"
+  },
+  {
+    "name": "frames are counted anew after a cut",
+    "file": "src/lib.rt",
+    "old": "        self.log = Vec::new();\n        self.frames = frames;",
+    "new": "        self.log = Vec::new();\n        self.frames = 0;",
+    "breaks": "cut_log"
+  },
+  {
+    "name": "a cut ignores the number that it gets",
+    "file": "src/lib.rt",
+    "old": "        self.log = Vec::new();\n        self.frames = frames;",
+    "new": "        self.log = Vec::new();",
+    "breaks": "cut_log"
+  },
+  {
+    "name": "the number of frames is one too low",
+    "file": "src/lib.rt",
+    "old": "        self.frames\n",
+    "new": "        self.frames.saturating_sub(1)\n",
+    "breaks": "frames"
+  },
+  {
+    "name": "a draft may begin after a mark",
+    "file": "src/lib.rt",
+    "old": "!self.is_failed(at) && !self.active[at].marked && self.active[at].ops.len() == 0",
+    "new": "!self.is_failed(at) && self.active[at].ops.len() == 0",
+    "breaks": "is_idle"
+  },
+  {
+    "name": "a draft may begin after a change",
+    "file": "src/lib.rt",
+    "old": "!self.is_failed(at) && !self.active[at].marked && self.active[at].ops.len() == 0",
+    "new": "!self.is_failed(at) && !self.active[at].marked",
+    "breaks": "is_idle"
+  },
+  {
+    "name": "an index in parts takes a column that the table doesn't have",
+    "file": "src/lib.rt",
+    "old": "            if columns[i] >= self.tables[table].columns {\n                return false;",
+    "new": "            if columns[i] > self.tables[table].columns {\n                return false;",
+    "breaks": "has_columns"
+  },
+  {
+    "name": "a draft goes on without its lock",
+    "file": "src/lib.rt",
+    "old": "            && self.has_columns(draft.table, &draft.columns)\n            && has_lock(&self.locks, draft.xid, draft.table as u64, BUILDING)",
+    "new": "            && self.has_columns(draft.table, &draft.columns)",
+    "breaks": "may_go_on"
+  },
+  {
+    "name": "any lock on the table will do for a draft",
+    "file": "src/lib.rt",
+    "old": "locks[i].owner == owner && locks[i].object == object && locks[i].mode == mode",
+    "new": "locks[i].owner == owner && locks[i].object == object",
+    "breaks": "has_lock"
+  },
+  {
+    "name": "a draft lets others write",
+    "file": "src/lib.rt",
+    "old": "        forget_waits(&mut self.waits, xid);\n        match try_lock(&mut self.locks, xid, table as u64, BUILDING) {",
+    "new": "        forget_waits(&mut self.waits, xid);\n        match try_lock(&mut self.locks, xid, table as u64, WRITING) {",
+    "breaks": "start_index"
+  },
+  {
+    "name": "a new draft still waits as before",
+    "file": "src/lib.rt",
+    "old": "        forget_waits(&mut self.waits, xid);\n        match try_lock(&mut self.locks, xid, table as u64, BUILDING) {",
+    "new": "        match try_lock(&mut self.locks, xid, table as u64, BUILDING) {",
+    "breaks": "start_index"
+  },
+  {
+    "name": "a unique draft looks for no key",
+    "file": "src/lib.rt",
+    "old": "let stage = if unique { Stage::Live } else { Stage::Every };",
+    "new": "let stage = Stage::Every;",
+    "breaks": "start_index"
+  },
+  {
+    "name": "a row between two parts is left out",
+    "file": "src/lib.rt",
+    "old": "            draft.next = records[until].id;",
+    "new": "            draft.next = records[until].id + 1;",
+    "breaks": "grow_index"
+  },
+  {
+    "name": "the second stage begins at the last place",
+    "file": "src/lib.rt",
+    "old": "        draft.next = 0;\n        if draft.stage == Stage::Live {",
+    "new": "        if draft.stage == Stage::Live {",
+    "breaks": "grow_index"
+  },
+  {
+    "name": "a unique draft leaves out old versions",
+    "file": "src/lib.rt",
+    "old": "            draft.stage = Stage::Every;\n            return Growth::More;",
+    "new": "            draft.stage = Stage::Full;\n            return Growth::Complete;",
+    "breaks": "grow_index"
+  },
+  {
+    "name": "a draft forgets that it was refused",
+    "file": "src/lib.rt",
+    "old": "                    draft.stage = Stage::Refused;\n",
+    "new": "",
+    "breaks": "grow_index"
+  },
+  {
+    "name": "half a draft can be finished",
+    "file": "src/lib.rt",
+    "old": "        if draft.stage != Stage::Full || !self.may_go_on(&draft) {",
+    "new": "        if !self.may_go_on(&draft) {",
+    "breaks": "finish_index"
+  },
+  {
+    "name": "a draft is finished after its transaction",
+    "file": "src/lib.rt",
+    "old": "        if draft.stage != Stage::Full || !self.may_go_on(&draft) {",
+    "new": "        if draft.stage != Stage::Full {",
+    "breaks": "finish_index"
+  },
+  {
+    "name": "the log of a finished draft says that keys may repeat",
+    "file": "src/lib.rt",
+    "old": "Op::AddIndex(table, draft.unique, logged)",
+    "new": "Op::AddIndex(table, false, logged)",
+    "breaks": "finish_index"
   }
 ]

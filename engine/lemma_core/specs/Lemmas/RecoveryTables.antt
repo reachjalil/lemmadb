@@ -7,6 +7,7 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use change_versions, changed_at
 from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, later, position
 from Rattle.lemma_core.specs.Lemmas.Finding use find_above
+pub from Rattle.lemma_core.specs.Table use versions_of
 from Rattle.lemma_core.specs.Table use
     add_row, alone, changed, drop_at, drop_row, insert_at, new_table, no_record, put_row, remove_at,
     with_rows, with_versions
@@ -21,10 +22,6 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub the : List Table → ℕ → Table
 the tables t = get_or tables t (new_table 0)
-
-abbrev pub versions_of : ℕ → List Record → List Version
-versions_of _ [] = []
-versions_of id (it ∷ rest) = cond (eqb it.id id) it.versions (versions_of id rest)
 
 -- A row that isn't there has no versions.
 abbrev pub cell : List Table → (t id : ℕ) → List Version

@@ -7,9 +7,8 @@ from Rattle.lemma_wal.specs use Fits, frames
 from Rattle.lemma_wal.specs.Lemmas.Recovering use round_trip
 from Rattle.lemma_core.specs.Engine use fresh, recover, replay
 from Rattle.lemma_core.specs.Lemmas.Unique use Ran, unique_holds
-from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes
 from Rattle.lemma_core.specs.Ops use ops_bytes
-from Rattle.lemma_core.specs.Sound use Reach, committed, recovers
+from Rattle.lemma_core.specs.Sound use Reach, committed, indexes, recovers
 from Rattle.lemma_core.specs.Table use bytes_or_none
 from Rattle.lemma_core.types use AddIndex, AddTable, Db, Put, ops-Op as Op
 from std.Bool use true
@@ -51,11 +50,11 @@ one_index = refl
 pub forged_twice : (committed forged ≡ [ (1, [ (1, row), (2, row) ]) ]) × (indexes forged ≡ [ [ ([ 0 ], true) ] ])
 forged_twice = (ap committed replayed ∙ two_rows, ap indexes replayed ∙ one_index)
 
-never : Ran (replay payloads fresh) → ⊥
+never : (base : ℕ) → Ran base (replay payloads fresh) → ⊥
 unfolding payloads payload
-never ran = absurd (cc only
+never _ ran = absurd (cc only
     (unique_holds (replay payloads fresh) ran 0 _ refl 0 _ refl refl 1 _ refl 0 1 1 2 row row refl refl (λ e. omega only e) refl))
 
 -- So the engine's own log can't come to it.
-pub forged_not_ran : Ran forged → ⊥
-forged_not_ran ran = never (subst Ran replayed ran)
+pub forged_not_ran : (base : ℕ) → Ran base forged → ⊥
+forged_not_ran base ran = never base (subst (Ran base) replayed ran)

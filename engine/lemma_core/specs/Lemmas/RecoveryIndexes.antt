@@ -1,6 +1,6 @@
 -- An index that recovery rebuilds has one entry for each committed row, and no other.
 
-from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌
 from Rattle.lemma_index.specs use Pair, Sorted, cut, has, put, same
 from Rattle.lemma_index.specs.Lemmas.Order use is_same, same_is
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, cut_has, cut_length, cut_sorted, put_has
@@ -15,12 +15,14 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
 from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, look_above, look_first, look_row, numbers, rows_of, rows_rise, seen_rows_of
 from Rattle.lemma_core.specs.Lemmas.Replay use Replayed, kept, more, nothing, recover_keeps
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Plain, REPLAYED, applied, can_all_grow, low_of
-from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_map
+from Rattle.lemma_core.specs.Lemmas.Running use All, all_append, all_map, all_take
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound, recovers
 from Rattle.lemma_core.specs.Table use
-    Tree, alone, any_with_key, apply, changed, apply_all, can_apply, can_apply_all, drop_at, drop_row, fill, fill_versions, key_of,
-    put_row, remove_at, same_bytes, unindex_all, with_tree
-from Rattle.lemma_core.types use AddIndex, AddTable, Db, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+    Tree, alone, any_with_key, apply, changed, apply_all, can_apply, can_apply_all, drop_at, drop_row, fill,
+    fill_versions, key_of, put_row, remove_at, same_bytes, shortened, unindex_all, with_tree
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, Db, DropIndex, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version,
+    ops-Op as Op
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -147,6 +149,9 @@ exacts_applied (AddIndex at unique columns) tables good plain can exact =
       all_append (Exact table.records) table.indexes
         [ record { columns = columns; unique = unique; tree = fill table.records columns [] } ] was
         ((λ key id. fill_has columns key id table.records [] (good t).ascending), tt)
+exacts_applied (DropIndex at) tables good plain can exact =
+    at_table at shortened tables (low_of tables (DropIndex at) can λ _ is. cc only is) exact λ t was.
+      let indexes = (the tables t).indexes in all_take (Exact (the tables t).records) (length indexes - 1) indexes was
 exacts_applied (Put at id row) tables good plain can exact =
     at_table at (put_row id row) tables (low_of tables (Put at id row) can λ _ is. cc only is) exact λ t.
       exacts_put id row (the tables t) (good t).ascending (plain t id)

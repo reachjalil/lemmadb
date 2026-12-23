@@ -5,7 +5,7 @@ from Rattle.lemma_row.specs use encode_row, little_endian, of_little_endian
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use finish, push, turn
 from Rattle.lemma_core.specs.Ops use first_word, joined, op_bytes, ops_bytes, put_bytes, word_bytes, words_bytes
-from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put, ops-Op as Op
 from native.Bool use leb
 from native.List use drop, drop_of_length-le, get_elem?, length, length-drop, take
 from std.Bool use Bool, cond, false, true
@@ -99,6 +99,10 @@ pub wrote_gone : (old : List ℕ) (table id : ℕ)
 wrote_gone old table id =
     (refl, append_assoc (old ++ [ 4 ]) (word_bytes table) (word_bytes id)
       ∙ append_assoc old [ 4 ] (word_bytes table ++ word_bytes id))
+
+pub wrote_drop : (old : List ℕ) (table : ℕ)
+    → Wrote old ((old ++ [ 5 ]) ++ word_bytes table) true (DropIndex table)
+wrote_drop old table = (refl, append_assoc old [ 5 ] (word_bytes table))
 
 pub wrote_row : (old : List ℕ) (table id : ℕ) (row : List Value) (bytes : List ℕ)
     → some bytes ≡ encode_row row

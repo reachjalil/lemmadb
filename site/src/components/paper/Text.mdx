@@ -80,8 +80,8 @@ databases.
 <Parts />
 
 One thread at a time calls the engine, and no call ever sleeps. If another transaction is in the way, the answer says which one, and
-the caller asks again once that one has ended. No call has a precondition either: one that makes no sense, such as a
-write to a table that isn't there, gets an answer that says so.
+the caller asks again once that one has ended. Only one call has a precondition: `finish_index` wants an index that was begun
+in the same database. Any other call that makes no sense, such as a write to a table that isn't there, gets an answer that says so.
 
 <Interface />
 
@@ -270,7 +270,7 @@ what was committed at one moment of the past, never a mixture of two moments.
 
 <M slot="math" block t="\begin{gathered} \mathrm{log}(D) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_k \\ \mathrm{log}(R) = \mathrm{log}(W) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_j \\ \mathrm{committed}(R) = \mathrm{committed}(W) \end{gathered}" />
 
-<span slot="where"><M t="D" /> is a database that the engine itself has come to: by calls from the empty one, and by recovering from the first bytes of its own log. <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> was once, some calls and recoveries ago.</span>
+<span slot="where"><M t="D" /> is a database that the engine itself has come to: by calls from the empty one, and by recovering from the first bytes of its own log. <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. If the first <M t="\mathrm{base}" /> bytes of the log were written anew, to make it shorter, <M t="n" /> has to be that or more. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> was once, some calls and recoveries ago.</span>
 
 </Theorem>
 

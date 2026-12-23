@@ -1,0 +1,158 @@
+-- How long an answer has to wait, on small databases: as long as the theorems in `Telling` ask for, and no byte less.
+-- With one byte less on the disk, a power cut takes back what the answer said.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.lemma_row.types use Flag
+from Rattle.lemma_core.specs.Engine use Rows, begin, commit, create_index, create_table, delete, empty, insert, recover, scan, update
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, From
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, names_any, table_of
+from Rattle.lemma_core.specs.Lemmas.Telling use
+    begun_read_is_safe, commit_is_safe, conflict_is_safe, duplicate_is_safe, insert_is_safe, read_is_safe
+from Rattle.lemma_core.specs.Sound use Begin, Commit, CreateIndex, CreateTable, Delete, Insert, Reach, Update, called, start
+from Rattle.lemma_core.types use Active, Conflict, Db, Duplicate, Row
+from native.List use length, take
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Logic use inr, ◌≢◌
+from std.Option use none, some
+from std.Path use refl, subst, ◌≡◌
+
+-- Two tables, and table 0 has a unique index
+abbrev tables : Db
+tables = (create_index 0 [ 0 ] true (create_table 1 (create_table 1 empty).0).0).0
+
+-- Transaction 1 puts a row into table 0 and commits. After that, transaction 2 puts one into table 1 and commits.
+abbrev wrote : Db
+wrote = (insert 1 0 [ Flag true ] (begin false tables)).0
+
+abbrev first : Db
+first = (commit 1 wrote).0
+
+abbrev second : Db
+second = (commit 2 (insert 2 1 [ Flag false ] (begin false first)).0).0
+
+wrote_reach : Reach wrote
+wrote_reach =
+    let made = called (called start (CreateTable 1 omega)) (CreateTable 1 omega) in
+    called (called (called made (CreateIndex 0 [ 0 ] true omega omega (omega, tt))) (Begin false))
+      (Insert 1 0 [ Flag true ] omega omega (tt, tt))
+
+first_reach : Reach first
+first_reach = called wrote_reach (Commit 1 omega)
+
+second_later : Ever first second
+second_later = and_call (and_call (and_call nothing (Begin false) tt) (Insert 2 1 [ Flag false ] omega omega (tt, tt)) tt) (Commit 2 omega) tt
+
+-- What table `t` has after a power cut, if the disk has kept the first `n` bytes of the log
+abbrev left : (n : ℕ) → Db → (t : ℕ) → Rows
+left n db t = (table_of (recover (take n db.log)).0 t).1
+
+-- ---- "Done" for the COMMIT of transaction 1
+
+commit_waits : From first (length first.log) second
+unfolding second_later
+commit_waits = (commit_is_safe (length first.log) 1 wrote second wrote_reach omega _ refl refl second_later omega).0
+
+pub commit_too_early : (left (length first.log) second 0 ≡ [ (1, [ Flag true ]) ]) × (left (length first.log - 1) second 0 ≡ [])
+unfolding Rattle.lemma_wal.specs.frame_crc
+commit_too_early = (refl, refl)
+
+-- ---- Rows. Transaction 3 reads table 0, and that hasn't changed since the first commit. So the second one needn't be
+-- on the disk yet. For what it reads in table 1 it has to be.
+
+abbrev reading : Db
+reading = begin false second
+
+-- The second transaction has noted nothing for table 0.
+leaves : (mine : Active) → who 2 (insert 2 1 [ Flag false ] (begin false first)).0.active ≡ some mine → names_any 0 mine.ops ≡ false
+leaves mine is = subst (λ it. elim it as (λ _. Type 0) [ none ↦ Unit {0} | some its ↦ names_any 0 its.ops ≡ false ]) is refl
+
+quiet : Calls (Leaves 0) first reading
+quiet = and_call (and_call (and_call (and_call nothing (Begin false) tt) (Insert 2 1 [ Flag false ] omega omega (tt, tt)) tt) (Commit 2 omega)
+    λ mine is _. leaves mine is) (Begin false) tt
+
+rows_wait : From first (length first.log) reading
+unfolding quiet
+rows_wait = (read_is_safe 0 (length first.log) first reading reading first_reach quiet nothing omega 3 _ refl refl _ refl).0
+
+pub rows_too_early :
+    (scan 3 0 reading ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) reading 0 ≡ [ (1, [ Flag true ]) ])
+    × (left (length first.log - 1) reading 0 ≡ [])
+    × (scan 3 1 reading ≡ some [ (1, [ Flag false ]) ]) × (left (length second.log - 1) reading 1 ≡ [])
+unfolding Rattle.lemma_wal.specs.frame_crc
+rows_too_early = (refl, refl, refl, refl, refl)
+
+-- ---- "Duplicate". Transaction 3 can't have the key, since the row of transaction 1 has it. One byte less, and nothing has it.
+
+duplicate_waits : From first (length first.log) reading
+unfolding quiet
+duplicate_waits =
+    (duplicate_is_safe 0 (length first.log) first reading reading first_reach quiet nothing omega 3 _ refl [ Flag true ] refl refl).0
+
+pub duplicate_too_early : ((insert 3 0 [ Flag true ] reading).1 ≡ Duplicate) × (left (length first.log - 1) reading 0 ≡ [])
+unfolding Rattle.lemma_wal.specs.frame_crc
+duplicate_too_early = (refl, refl)
+
+-- ---- REPEATABLE READ. Transaction 3 has begun with one snapshot, and then transaction 4 changes the row and commits. What 3
+-- reads after that needs as much as before and no more, though a new transaction would have to wait for the change.
+
+abbrev changed_since : Db
+changed_since = (commit 4 (update 4 0 1 [ Flag false ] (begin false (begin true second))).0).0
+
+others : Calls (λ _ _ call. caller call ≢ 3) (begin true second) changed_since
+others = and_call (and_call (and_call nothing (Begin false) (λ is. cc only is))
+    (Update 4 0 1 [ Flag false ] omega omega omega (tt, tt)) (λ is. cc only is)) (Commit 4 omega) (λ is. cc only is)
+
+before_it : Calls (Leaves 0) first second
+before_it = and_call (and_call (and_call nothing (Begin false) tt) (Insert 2 1 [ Flag false ] omega omega (tt, tt)) tt) (Commit 2 omega)
+    λ mine is _. leaves mine is
+
+snapshot_waits : From first (length first.log) changed_since
+unfolding others before_it
+snapshot_waits =
+    (begun_read_is_safe 0 (length first.log) first second changed_since changed_since first_reach before_it
+      [ (1, [ Flag true ]) ] others nothing omega refl).0
+
+pub snapshot_needs_no_more :
+    (scan 3 0 changed_since ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) changed_since 0 ≡ [ (1, [ Flag true ]) ])
+    × (left (length first.log - 1) changed_since 0 ≡ []) × (left (length changed_since.log) changed_since 0 ≡ [ (1, [ Flag false ]) ])
+unfolding Rattle.lemma_wal.specs.frame_crc
+snapshot_needs_no_more = (refl, refl, refl, refl)
+
+-- ---- "Conflict". Transactions 2 and 3 see the row, and 2 changes it and commits. One byte less, and the row is as 3 saw it.
+
+abbrev raced : Db
+raced = (commit 2 (update 2 0 1 [ Flag false ] (begin true (begin true first))).0).0
+
+raced_reach : Reach raced
+raced_reach = called (called (called (called first_reach (Begin true)) (Begin true))
+    (Update 2 0 1 [ Flag false ] omega omega omega (tt, tt))) (Commit 2 omega)
+
+conflict_waits : From raced (length raced.log) raced
+conflict_waits =
+    (conflict_is_safe 0 (length raced.log) raced raced raced raced_reach nothing nothing omega 3 _ refl 1 (inr refl)).0
+
+pub conflict_too_early : ((delete 3 0 1 raced).1 ≡ Conflict) × (left (length raced.log - 1) raced 0 ≡ [ (1, [ Flag true ]) ])
+unfolding Rattle.lemma_wal.specs.frame_crc
+conflict_too_early = (refl, refl)
+
+-- ---- A new key. Transaction 2 deletes the row and commits, so transaction 3 can have its key. One byte less, and the key
+-- is still taken.
+
+abbrev emptied : Db
+emptied = begin false (commit 2 (delete 2 0 1 (begin false first)).0).0
+
+emptied_reach : Reach emptied
+emptied_reach = called (called (called (called first_reach (Begin false)) (Delete 2 0 1 omega omega omega)) (Commit 2 omega)) (Begin false)
+
+key_waits : From emptied (length emptied.log) emptied
+key_waits =
+    (insert_is_safe 0 (length emptied.log) emptied emptied emptied emptied_reach 0 _ refl refl nothing nothing omega 3 _ refl refl
+      [ Flag true ] refl 2 refl).0
+
+pub key_too_early : ((insert 3 0 [ Flag true ] emptied).1 ≡ Row 2) × (left (length emptied.log - 1) emptied 0 ≡ [ (1, [ Flag true ]) ])
+unfolding Rattle.lemma_wal.specs.frame_crc
+key_too_early = (refl, refl)

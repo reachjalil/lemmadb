@@ -27,6 +27,7 @@ pub data ops-Op : Type 0 where
   AddIndex : ℕ → Bool → List ℕ → ops-Op
   Put : ℕ → ℕ → List Value → ops-Op
   Gone : ℕ → ℕ → ops-Op
+  DropIndex : ℕ → ops-Op
 
 pub data rowlock-RowMode : Type 0 where
   KeyShare : rowlock-RowMode
@@ -56,6 +57,27 @@ pub record Keyed : Type 0 where
   pub columns : List ℕ
   pub unique : Bool
   pub tree : List (List ℕ × ℕ)
+
+pub data Stage : Type 0 where
+  Live : Stage
+  Every : Stage
+  Full : Stage
+  Refused : Stage
+
+pub data Growth : Type 0 where
+  More : Growth
+  Complete : Growth
+  Twice : Growth
+  Ended : Growth
+
+pub record Draft : Type 0 where
+  pub xid : ℕ
+  pub table : ℕ
+  pub columns : List ℕ
+  pub unique : Bool
+  pub tree : List (List ℕ × ℕ)
+  pub stage : Stage
+  pub next : ℕ
 
 pub record Table : Type 0 where
   pub columns : ℕ

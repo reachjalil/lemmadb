@@ -2,11 +2,13 @@
 -- up all the others: `back_at_mark`. Only going back to an earlier mark, or the end, loses the mark.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_core.specs.Drafts use finish_index
 from Rattle.lemma_core.specs.Engine use
-    begun, changed_at, create_index, create_table, failed, holding, locking, marking, noted, reached_by, resumed,
-    stopped
+    begun, changed_at, create_index, create_table, drop_last_index, failed, holding, locking, marking, noted,
+    reached_by, resumed, stopped
 from Rattle.lemma_core.specs.Lemmas.Locked use
-    Notes, Rising, Same_work, create_index_same, create_table_same, places, rows_held
+    Notes, Rising, Same_work, create_index_same, create_table_same, drop_index_same, finish_index_same, places,
+    rows_held
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, reach_good, reach_truth
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
 from Rattle.lemma_core.specs.Lemmas.RowPlaces use all_first
@@ -15,11 +17,11 @@ from Rattle.lemma_core.specs.Lemmas.Running use
     others_apart, undo_cases
 from Rattle.lemma_core.specs.Lemmas.Undoing.Locks use Left_later, first_of, first_old, kept_old, left_later, take_more
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
-    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, update_keeps
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, start_keeps, update_keeps
 from Rattle.lemma_core.specs.RowLock use kept_locks, strength
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
-    Vacuum, called
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
+    Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called
 from Rattle.lemma_core.types use Active, Db, Gone, Put, ops-Op as Op, rowlock-Locked as Locked
 from native.List use get_elem?, length, length-append, length-set, set, take, take_left
 from std.Bool use false, false≢true
@@ -37,10 +39,10 @@ pub record Since (done : List Op) (old : List Locked) (mine : Active) : Type 0 w
   pub after : All (λ (it : Locked). length done ≤ it.before) later
 
 mod _ (xid : ℕ) (done : List Op) (old : List Locked) where
-  abbrev Its_since : Active → Type 0
+  abbrev pub Its_since : Active → Type 0
   Its_since mine = mine.xid ≡ xid → mine.failed ≡ false → Since done old mine
 
-  abbrev Marked_db : Db → Type 0
+  abbrev pub Marked_db : Db → Type 0
   Marked_db db = (xid < length db.status) × All Its_since db.active
 
   since_noted : (op : Op) (mine : Active) → Its_since mine → Its_since (noted op mine)
@@ -70,14 +72,14 @@ mod _ (xid : ℕ) (done : List Op) (old : List Locked) where
     asks = λ _ _ _ _ _ _ was. was;
     takes = λ at table id mode mine db here _ _ was. (was.0, all_set Its_since db.active at (locking table id (strength mode) mine) was.1
       (since_locking table id (strength mode) mine (all_at Its_since db.active at mine here was.1)));
-    locks = λ _ _ _ was. was;
+    locks = λ _ _ _ _ was. was;
     logs = λ _ _ was. was;
     leaves = λ at _ db _ _ was. (was.0, all_remove Its_since db.active at was.1);
     fails = λ at mine db _ _ was. (was.0, all_set Its_since db.active at (failed mine) was.1 λ _ on. absurd (false≢true (sym on)));
     stops = λ at mine db here was. (was.0, all_set Its_since db.active at (stopped mine) was.1
       λ own on. let it = all_at Its_since db.active at mine here was.1 own on in
         record { more = it.more; later = it.later; ops_are = it.ops_are; locks_are = it.locks_are; after = it.after });
-    settles = λ x outcome db _ _ _ was. (omega only (was.0, length-set db.status x outcome), was.1);
+    aborts = λ x db _ _ was. (omega only (was.0, length-set db.status x 2), was.1);
     inserts = λ _ table at row db _ _ _ was. (was.0, did_since at (Put table _ row) db was);
     updates = λ _ table at id _ _ row db _ _ _ was. (was.0, did_since at (Put table id row) db was);
     deletes = λ _ table at id _ _ db _ _ was. (was.0, did_since at (Gone table id) db was);
@@ -138,12 +140,19 @@ mod _ (xid : ℕ) (done : List Op) (old : List Locked) where
       go _ (Update x table id row _ _ _ _) _ = update_keeps Marked_db db.log keeps x table id row db good story was
       go _ (Delete x table id _ _ _) _ = delete_keeps Marked_db db.log keeps x table id db good story was
       go _ (Lock x table id mode waits _ _ _) _ = lock_keeps Marked_db db.log keeps x table id mode waits db story was
-      go _ (Commit x _) _ = commit_keeps Marked_db db.log keeps x db story was
+      go _ (Commit x _) _ = commit_keeps Marked_db db.log keeps x db (λ now _ _ was. (omega only (was.0, length-set now.status x 1), was.1)) story was
       go _ (Abort x _) _ = abort_keeps Marked_db db.log keeps x db story was
       go _ Vacuum _ = was
+      go _ (VacuumRows _ _) _ = was
+      go _ (DropEmpty _) _ = was
       go _ (CreateTable columns _) _ = same_since db (create_table columns db).0 (create_table_same columns db) was
       go _ (CreateIndex table columns unique _ _ _) _ =
           same_since db (create_index table columns unique db).0 (create_index_same table columns unique db) was
+      go _ (StartIndex x table columns unique _ _) _ = start_keeps Marked_db db.log keeps x table columns unique db story was
+      go _ (FinishIndex draft _ _ _ sorted whole) _ =
+          same_since db (finish_index draft db).0 (finish_index_same draft db sorted whole) was
+      go _ (DropLastIndex table _) _ = same_since db (drop_last_index table db).0 (drop_index_same table db) was
+      go _ (Renew _ _ _) _ = was
 
   -- Calls of anyone, after a mark of `xid`
   pub data From_mark (db : Db) : Db → Type 0 where
@@ -159,6 +168,19 @@ mod _ (xid : ℕ) (done : List Op) (old : List Locked) where
   all_since rises reach (and_then {now} {after} before call leaves) was =
       step_since rises now after (still_reached reach before) call leaves (all_since rises reach before was)
 
+-- Until it goes back before the mark or ends, all that it had done and locked by then is there.
+pub mark_stays : (db after : Db) → Reach db → (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine
+    → From_mark mine.xid mine.ops mine.locked db after → Marked_db mine.xid mine.ops mine.locked after
+mark_stays db after reach at mine here calls =
+    let story : Truth db = reach_truth db reach in
+    let rises = (all_at (Notes (places db.row_locks)) db.active at mine here (rows_held db reach).each).rises in
+    all_since mine.xid mine.ops mine.locked rises reach calls
+      ((all_at (IsActive db.status) db.active at mine here story.running.each).low,
+        all_back (Its_since mine.xid mine.ops mine.locked) db.active at mine here
+          (all_map (λ (it : Active). it.xid ≢ mine.xid) (Its_since mine.xid mine.ops mine.locked) (λ _ differ same _. absurd (differ same)) _
+            (others_apart db.active at mine story.running.ascending here))
+          λ _ _. record { more = []; later = []; ops_are = sym (append-nil mine.ops); locks_are = sym (append-nil mine.locked); after = tt })
+
 -- `now` is what `mine` has become. If it goes back to its mark, it has done and locked what it had then.
 pub back_at_mark : (db after : Db) → Reach db → (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine
     → From_mark mine.xid mine.ops mine.locked db after
@@ -167,16 +189,9 @@ pub back_at_mark : (db after : Db) → Reach db → (at : ℕ) (mine : Active) �
       (back.ops ≡ mine.ops) × (back.locked ≡ mine.locked)
 back_at_mark db after reach at mine here calls i now there own on =
     let done = mine.ops in
-    let story : Truth db = reach_truth db reach in
     let rises = (all_at (Notes (places db.row_locks)) db.active at mine here (rows_held db reach).each).rises in
-    let start : Marked_db mine.xid mine.ops mine.locked db =
-          ((all_at (IsActive db.status) db.active at mine here story.running.each).low,
-            all_back (Its_since mine.xid mine.ops mine.locked) db.active at mine here
-              (all_map (λ (it : Active). it.xid ≢ mine.xid) (Its_since mine.xid mine.ops mine.locked) (λ _ differ same _. absurd (differ same)) _
-                (others_apart db.active at mine story.running.ascending here))
-              λ _ _. record { more = []; later = []; ops_are = sym (append-nil mine.ops); locks_are = sym (append-nil mine.locked); after = tt }) in
     let it = all_at (Its_since mine.xid mine.ops mine.locked) after.active i now there
-          (all_since mine.xid mine.ops mine.locked rises reach calls start).1 own on in
+          (mark_stays db after reach at mine here calls).1 own on in
     let counts = first_old (length done) mine.locked it.later rises it.after in
     (ap (λ l. take (first_of (reached_by mine) l) now.ops) it.locks_are ∙ ap (λ n. take n now.ops) counts
         ∙ ap (take (length done)) it.ops_are ∙ take_left done it.more,

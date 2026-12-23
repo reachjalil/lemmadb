@@ -9,14 +9,14 @@ from Rattle.lemma_core.specs.Engine use
     Spot, before, changed_at, end_version, ended as end_of, ended_in, made, opened, popped, reopened, seen_rows,
     taken_at, taken_back, undo_op, undo_ops, with_new_row, with_new_version
 from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, later
-from Rattle.lemma_core.specs.Lemmas.Cleaning use
-    Rule, over, rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed
+from Rattle.lemma_core.specs.Lemmas.Cleaning use over, rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Ended_well, Follows, Free_for, Linked, dead_end
 from Rattle.lemma_core.specs.Lemmas.Running use All
 from Rattle.lemma_core.specs.Lemmas.Scanning.Rising use ids_changed
-from Rattle.lemma_core.specs.Table use changed, new_table, with_versions
+from Rattle.lemma_core.specs.Table use Rule, changed, new_table, with_versions
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, Gone, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+    Active, AddIndex, AddTable, DropIndex, Gone, Put, Table, heap-Record as Record, heap-Version as Version,
+    ops-Op as Op
 from native.Bool use eqb
 from native.List use drop, get_elem?, get_or, length
 from std.Bool use Bool, cond, false, true
@@ -92,6 +92,7 @@ mod _ (status : List ℕ) (snap : Snapshot) (xid : ℕ) (unseen : seen status sn
   one_undone (Gone at id) t tables = in_changed at t (taken_back xid id false) tables (rows_taken id false)
   one_undone (AddTable _) _ _ = refl
   one_undone (AddIndex _ _ _) _ _ = refl
+  one_undone (DropIndex _) _ _ = refl
 
   pub rows_undone : (ops : List Op) (t : ℕ) (tables : List Table)
       → rows_in t (undo_ops xid ops tables) ≡ rows_in t tables
@@ -126,6 +127,7 @@ length_undone xid (op ∷ rest) tables = one op (undo_ops xid rest tables) ∙ l
     one (Gone at id) tables = length_changed at (taken_back xid id false) tables
     one (AddTable _) _ = refl
     one (AddIndex _ _ _) _ = refl
+    one (DropIndex _) _ = refl
 
 -- ---- One version ended, and one made, and both taken back
 

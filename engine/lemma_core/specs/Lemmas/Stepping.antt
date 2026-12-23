@@ -1,0 +1,260 @@
+-- One walk through the calls for whatever is said of the statuses and the versions alone: what each change of them keeps,
+-- every call keeps.
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, Spot, append_ops, build_index, commit, create_index, create_table, drop_last_index, end_version,
+    table_at, undo_ops, with_locks, with_new_row, with_new_version, with_tables
+from Rattle.lemma_core.specs.Heap use find, ids, state
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases
+from Rattle.lemma_core.specs.Lemmas.Locked use
+    Same_work, create_index_same, create_table_same, drop_index_same, finish_index_same
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Aimed, Writing
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Target
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, added_cell
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at, hold_cases, mark_cases, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Thinning use Thinned, thinned_empty, thinned_rows, thinned_vacuum
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, start_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use built_cell, shorter_cell
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use kept_locks
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Fits, Hold,
+    Insert, Lock, Mark, Reach, Renew, Sound, StartIndex, UndoTo, Update, Vacuum, VacuumRows
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, shortened, with_index
+from Rattle.lemma_core.types use
+    AddIndex, AddTable, BadInput, Db, Done, Draft, DropIndex, Outcome, Table, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What each change has to keep
+
+abbrev pub Same_cells : List Table → List Table → Type 0
+Same_cells tables tables' = (t id : ℕ) → cell tables' t id ≡ cell tables t id
+
+-- The version that UPDATE or DELETE ends: the writer may.
+pub record Ends (status : List ℕ) (tables : List Table) (table x id : ℕ) (spot : Spot) : Type 0 where
+  pub low : table < length tables
+  pub sound : Sound (the tables table)
+  pub runs : state status x ≡ 0
+  pub place : find id (ids (the tables table).records) ≡ some spot.0
+  pub version : Version
+  pub there : get_elem? (cell tables table id) spot.1 ≡ some version
+  pub free : Target (state status) x version
+
+pub record Kept_by (Inv : (status : List ℕ) → List Table → Type 0) : Type 0 where
+  pub begins : (status : List ℕ) (tables : List Table) → Inv status tables → Inv (status ++ [ 0 ]) tables
+  pub aborts : (status : List ℕ) (tables : List Table) (x : ℕ) → x < length status → (state status x ≡ 0) ⊎ (state status x ≡ 2)
+      → Inv status tables → Inv (set status x 2) tables
+  pub same : (status : List ℕ) (tables tables' : List Table) → Same_cells tables tables' → Inv status tables → Inv status tables'
+  pub undone : (status : List ℕ) (tables : List Table) (x : ℕ) (ops : List Op) → state status x ≡ 0
+      → Inv status tables → Inv status (undo_ops x ops tables)
+  pub inserts : (status : List ℕ) (tables : List Table) (table x : ℕ) → table < length tables → Sound (the tables table)
+      → state status x ≡ 0 → (row : List Value) → Inv status tables → Inv status (changed table (with_new_row x row) tables)
+  pub updates : (status : List ℕ) (tables : List Table) (table x id : ℕ) (spot : Spot) (row : List Value) → Ends status tables table x id spot
+      → Inv status tables → Inv status (changed table (with_new_version x id row spot) tables)
+  pub deletes : (status : List ℕ) (tables : List Table) (table x id : ℕ) (spot : Spot) → Ends status tables table x id spot
+      → Inv status tables → Inv status (changed table (end_version x spot) tables)
+
+-- CREATE TABLE and the calls about indexes change no version.
+table_cells : (columns : ℕ) (db : Db) → Same_cells db.tables (create_table columns db).0.tables
+table_cells columns db = go (append_ops (ops_bytes [ AddTable columns ]) db) (append_ops_is [ AddTable columns ] db)
+  where
+    go : (step : Db × Bool) → Logged [ AddTable columns ] db step
+        → Same_cells db.tables (cond {A = Db × Option ℕ} step.1
+          (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables)) (step.0, none)).0.tables
+    go _ refused_it = λ _ _. refl
+    go _ (wrote _ _ _) = added_cell columns db.tables
+
+build_cells : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → table < length db.tables
+    → Same_cells db.tables (build_index table columns unique tree db).0.tables
+build_cells table columns unique tree db low = go (append_ops (ops_bytes [ op ]) db) (append_ops_is [ op ] db)
+  where
+    op : Op
+    op = AddIndex table unique columns
+    all : Tree
+    all = fill (table_at table db).records columns tree
+    go : (step : Db × Bool) → Logged [ op ] db step
+        → Same_cells db.tables (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique all) step.0.tables) step.0, Done) (step.0, BadInput)).0.tables
+    go _ refused_it = λ _ _. refl
+    go _ (wrote _ _ _) = built_cell table columns unique all db.tables low
+
+index_cells : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Same_cells db.tables (create_index table columns unique db).0.tables
+index_cells table columns unique db = by_bool
+    (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+    (λ is. rw is λ _ _. refl)
+    (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Same_cells db.tables it.0.tables) _ _ (blocker 0 table BUILDING db.locks)
+      (by_bool first.1
+        (λ is. rw is (build_cells table columns unique first.0 free (grind only isnt)))
+        (λ isnt. rw isnt λ _ _. refl))
+      (λ _ _ _. refl)))
+  where
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+finish_cells : (draft : Draft) (db : Db) → Sorted draft.tree → Whole draft db → Same_cells db.tables (finish_index draft db).0.tables
+finish_cells draft db sorted whole = finish_cases (λ (it : Db). Same_cells db.tables it.tables) draft db sorted whole (λ _ _. refl)
+    λ going _. build_cells draft.table draft.columns draft.unique draft.tree db going.low
+
+drop_cells : (table : ℕ) (db : Db) → Same_cells db.tables (drop_last_index table db).0.tables
+drop_cells table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+    (λ is. rw is λ _ _. refl)
+    (λ isnt. rw isnt (go (grind only isnt) (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db)))
+  where
+    go : table < length db.tables → (step : Db × Bool) → Logged [ DropIndex table ] db step
+        → Same_cells db.tables (cond {A = Db × Outcome} step.1
+          (with_tables (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0.tables
+    go _ _ refused_it = λ _ _. refl
+    go low _ (wrote _ _ _) = shorter_cell table db.tables low
+
+abbrev pub commits_by : (y : ℕ) → {db after : Db} → Call db after → Bool
+commits_by y (Commit xid _) = eqb xid y
+commits_by _ _ = false
+
+pub its_commit : (y : ℕ) (db : Db) (P : (after : Db) → Call db after → Type 0)
+    → ((xid : ℕ) (fits : Fits xid) → xid ≡ y → P (commit xid db).0 (Commit xid fits))
+    → (after : Db) (call : Call db after) → commits_by y call ≡ true → P after call
+its_commit y db P it _ (Commit xid fits) is = it xid fits (grind only is)
+its_commit _ _ _ _ _ (Begin _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Hold _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Mark _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (UndoTo _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Insert _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Update _ _ _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Delete _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Lock _ _ _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Abort _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ Vacuum is = absurd (cc only is)
+its_commit _ _ _ _ _ (VacuumRows _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (DropEmpty _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (CreateTable _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (CreateIndex _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (StartIndex _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (FinishIndex _ _ _ _ _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (DropLastIndex _ _) is = absurd (cc only is)
+its_commit _ _ _ _ _ (Renew _ _ _) is = absurd (cc only is)
+
+mod _ (Inv : (status : List ℕ) → List Table → Type 0) (each : Kept_by Inv) where
+  abbrev In_it : Db → Type 0
+  In_it db = Inv db.status db.tables
+
+  -- For a COMMIT and for VACUUM, the caller has to know it.
+  abbrev pub Known : (db after : Db) → Call db after → Type 0
+  Known _ _ (Commit xid _) = (status : List ℕ) (tables : List Table) → xid < length status → state status xid ≡ 0
+      → Inv status tables → Inv (set status xid 1) tables
+  Known db after Vacuum = Thinned db after.tables → Inv db.status after.tables
+  Known db after (VacuumRows _ _) = Thinned db after.tables → Inv db.status after.tables
+  Known db after (DropEmpty _) = Thinned db after.tables → Inv db.status after.tables
+  Known _ _ _ = Unit {0}
+
+  pub known : (db after : Db) (call : Call db after)
+      → ((xid : ℕ) → commits_by xid call ≡ true → (status : List ℕ) (tables : List Table) → xid < length status → state status xid ≡ 0
+        → Inv status tables → Inv (set status xid 1) tables)
+      → ((tables : List Table) → Thinned db tables → Inv db.status tables)
+      → Known db after call
+  known _ _ (Commit xid _) commits _ = commits xid (grind)
+  known _ _ (Begin _) _ _ = tt
+  known _ _ (Hold _ _ _) _ _ = tt
+  known _ _ (Mark _ _) _ _ = tt
+  known _ _ (UndoTo _ _ _ _) _ _ = tt
+  known _ _ (Insert _ _ _ _ _ _) _ _ = tt
+  known _ _ (Update _ _ _ _ _ _ _ _) _ _ = tt
+  known _ _ (Delete _ _ _ _ _ _) _ _ = tt
+  known _ _ (Lock _ _ _ _ _ _ _ _) _ _ = tt
+  known _ _ (Abort _ _) _ _ = tt
+  known _ after Vacuum _ thins = thins after.tables
+  known _ after (VacuumRows _ _) _ thins = thins after.tables
+  known _ after (DropEmpty _) _ thins = thins after.tables
+  known _ _ (CreateTable _ _) _ _ = tt
+  known _ _ (CreateIndex _ _ _ _ _ _) _ _ = tt
+  known _ _ (StartIndex _ _ _ _ _ _) _ _ = tt
+  known _ _ (FinishIndex _ _ _ _ _ _) _ _ = tt
+  known _ _ (DropLastIndex _ _) _ _ = tt
+  known _ _ (Renew _ _ _) _ _ = tt
+
+  runs_now : (old : List ℕ) (xid table at : ℕ) (db : Db) → Writing old xid table at db → state db.status xid ≡ 0
+  runs_now old xid table at db w =
+      ap (state db.status) (sym w.it.same) ∙ (all_at (IsActive db.status) db.active at w.it.mine w.it.here w.story.running.each).now
+      ∙ rw w.it.on refl
+
+  ends_it : (old : List ℕ) (xid table at id : ℕ) (from : Db) (spot : Spot) (db : Db) → Aimed old xid table at id from spot db
+      → Ends db.status db.tables table xid id spot
+  ends_it old xid table at id from spot db aim = record {
+    low = aim.writing.low; sound = aim.writing.good table; runs = runs_now old xid table at db aim.writing;
+    place = aim.place; version = aim.version; there = aim.there; free = aim.free;
+  }
+
+  keeps : (old : List ℕ) → Keeps In_it old
+  keeps old = record {
+    waits = λ _ _ was. was;
+    asks = λ _ _ _ _ _ _ was. was;
+    takes = λ _ _ _ _ _ _ _ _ _ was. was;
+    locks = λ _ _ _ _ was. was;
+    logs = λ _ _ was. was;
+    leaves = λ _ _ _ _ _ was. was;
+    fails = λ _ _ _ _ _ was. was;
+    stops = λ _ _ _ _ was. was;
+    aborts = λ xid db. each.aborts db.status db.tables xid;
+    inserts = λ xid table at row db w _ _. each.inserts db.status db.tables table xid w.low (w.good table) (runs_now old xid table at db w) row;
+    updates = λ xid table at id from spot row db aim _ _.
+        each.updates db.status db.tables table xid id spot row (ends_it old xid table at id from spot db aim);
+    deletes = λ xid table at id from spot db aim _.
+        each.deletes db.status db.tables table xid id spot (ends_it old xid table at id from spot db aim);
+  }
+
+  -- The calls about tables and indexes change no version.
+  same_versions : (db after : Db) → Same_work db after → Same_cells db.tables after.tables → In_it db → In_it after
+  same_versions db after same cells was =
+      subst (λ status. Inv status after.tables) (sym same.1) (each.same db.status db.tables after.tables cells was)
+
+  pub step : (db after : Db) → Reach db → (call : Call db after) → Known db after call → In_it db → In_it after
+  step db after reach call fits was = go after call fits
+    where
+      story : Truth db
+      story = reach_truth db reach
+      good : Good db.tables
+      good = reach_good db reach
+      go : (after : Db) (call : Call db after) → Known db after call → In_it after
+      go _ (Begin _) _ = each.begins db.status db.tables was
+      go _ (Hold xid on _) _ = hold_cases In_it xid on db was λ _ _ _ _ _ _. was
+      go _ (Mark xid _) _ = mark_cases In_it xid db was λ _ _ _ _. was
+      go _ (UndoTo xid mark _ _) _ = undo_cases In_it xid mark db was λ at mine here _ on.
+          each.undone db.status db.tables mine.xid (drop (mark - length (kept_locks mark mine.locked)) mine.ops)
+            ((all_at (IsActive db.status) db.active at mine here story.running.each).now ∙ rw on refl) was
+      go _ (Insert xid table row _ _ _) _ = insert_keeps In_it db.log (keeps db.log) xid table row db good story was
+      go _ (Update xid table id row _ _ _ _) _ = update_keeps In_it db.log (keeps db.log) xid table id row db good story was
+      go _ (Delete xid table id _ _ _) _ = delete_keeps In_it db.log (keeps db.log) xid table id db good story was
+      go _ (Lock xid table id mode waits _ _ _) _ = lock_keeps In_it db.log (keeps db.log) xid table id mode waits db story was
+      go _ (Commit xid _) known = commit_keeps In_it db.log (keeps db.log) xid db (λ now. known now.status now.tables) story was
+      go _ (Abort xid _) _ = abort_keeps In_it db.log (keeps db.log) xid db story was
+      go _ Vacuum known = known (thinned_vacuum db good)
+      go _ (VacuumRows table rows) known = known (thinned_rows db table rows)
+      go _ (DropEmpty table) known = known (thinned_empty db table good)
+      go _ (CreateTable columns _) _ =
+          same_versions db (create_table columns db).0 (create_table_same columns db) (table_cells columns db) was
+      go _ (CreateIndex table columns unique _ _ _) _ =
+          same_versions db (create_index table columns unique db).0 (create_index_same table columns unique db)
+            (index_cells table columns unique db) was
+      go _ (StartIndex xid table columns unique _ _) _ = start_keeps In_it db.log (keeps db.log) xid table columns unique db story was
+      go _ (FinishIndex draft _ _ _ sorted whole) _ =
+          same_versions db (finish_index draft db).0 (finish_index_same draft db sorted whole) (finish_cells draft db sorted whole) was
+      go _ (DropLastIndex table _) _ =
+          same_versions db (drop_last_index table db).0 (drop_index_same table db) (drop_cells table db) was
+      go _ (Renew _ _ _) _ = was

@@ -8,13 +8,17 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Prim.Native.Nat use ℕ, ◌≤◌
 use Rattle.lemma_restart.crate.needs as needs
 from Rattle.lemma_core.specs.Engine use begin
+from Rattle.lemma_core.specs.Lemmas.Drafted use Drafted, finish_is_call, starts, whole
+from Rattle.lemma_core.specs.Lemmas.Isolation use and_call, nothing
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
+from Rattle.lemma_core.specs.Lemmas.Showing use ever_reach
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
-    Vacuum, called, recovers, start
+    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, Fits, Hold, Insert, Lock, Mark, Reach,
+    StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, recovers, start
+from Rattle.lemma_core.types use Db, Draft
 from Rattle.lemma_exec.specs use largest, smallest
-from Rattle.lemma_restart.specs use AreReads, reads_input
-from Rattle.lemma_restart.specs.Lemmas use does, same_end, same_next, same_not, survives
+from Rattle.lemma_restart.specs use AreReads, IsOurs, OnlyCalls, reads_input
+from Rattle.lemma_restart.specs.Lemmas use does, one_call, one_part, same_end, same_next, same_not, still_ours, survives
 from Rattle.lemma_row.specs use compare_rows
 from Rattle.lemma_row.specs.Lemmas.Order use compare_equal, rows_equal
 from Rattle.std.specs.Lemmas.Io use all_and_one_more
@@ -25,38 +29,88 @@ from native.List use length
 from std.Bool use false≢true, true
 from std.List use List
 from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- One call
 
-pub act-returns-in_0-clause-reach {𝓁} : needs.act-returns-in_0-clause-reach-goal {𝓁}
-act-returns-in_0-clause-reach known =
-    subst Reach (sym known.begin.ensures.unnamed-2) (called known.requires.reach (Begin _))
+pub act-returns-in_0-clause-calls {𝓁} : needs.act-returns-in_0-clause-calls-goal {𝓁}
+act-returns-in_0-clause-calls known =
+    subst (OnlyCalls known.args.db.old) (sym known.begin.ensures.unnamed-2) (and_call nothing (Begin _) tt)
 
-pub act-returns-clause-reach {𝓁} : needs.act-returns-clause-reach-goal {𝓁}
-act-returns-clause-reach known =
-    let reach = known.requires.reach in
+pub act-returns-clause-calls {𝓁} : needs.act-returns-clause-calls-goal {𝓁}
+act-returns-clause-calls known =
     let xid : Fits known.saturating_sub-xid.result = known.saturating_sub-xid.range in
     let table : Fits known.table.result = omega only known.table.is in
     let id : Fits known.id.result = known.id.range in
     elim known.match-byte.branch [
-      | inl way ↦ does reach way.create_table.ensures.value (CreateTable 2 omega)
-      | inr (inl way) ↦ does reach way.create_index.ensures.value (CreateIndex _ _ _ table
+      | inl way ↦ one_call way.create_table.ensures.value (CreateTable 2 omega)
+      | inr (inl way) ↦ one_call way.create_index.ensures.value (CreateIndex _ _ _ table
           (rw way.vec!from_array.ensures.value omega) (rw way.vec!from_array.ensures.value (omega, tt)))
-      | inr (inr (inl way)) ↦ does reach way.update.ensures.value (Update _ _ _ _ xid table id way.row.ensures.value)
-      | inr (inr (inr (inl way))) ↦ does reach way.delete.ensures.value (Delete _ _ _ xid table id)
-      | inr (inr (inr (inr (inl way)))) ↦ does reach way.commit.ensures.value (Commit _ xid)
-      | inr (inr (inr (inr (inr (inl way))))) ↦ does reach way.abort.ensures.value (Abort _ xid)
-      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ does reach way.vacuum.ensures.value Vacuum
-      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ does reach way.hold.ensures.value (Hold _ _ xid)
-      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ does reach way.mark.ensures.value (Mark _ xid)
+      | inr (inr (inl way)) ↦ one_call way.update.ensures.value (Update _ _ _ _ xid table id way.row.ensures.value)
+      | inr (inr (inr (inl way))) ↦ one_call way.delete.ensures.value (Delete _ _ _ xid table id)
+      | inr (inr (inr (inr (inl way)))) ↦ one_call way.commit.ensures.value (Commit _ xid)
+      | inr (inr (inr (inr (inr (inl way))))) ↦ one_call way.abort.ensures.value (Abort _ xid)
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ one_call way.vacuum.ensures.value Vacuum
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ one_call way.hold.ensures.value (Hold _ _ xid)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ one_call way.mark.ensures.value (Mark _ xid)
       | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦
-          does reach way.undo_to.ensures.value (UndoTo _ _ xid id)
-      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ grind
+          one_call way.undo_to.ensures.value (UndoTo _ _ xid id)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
+          subst (OnlyCalls known.args.db.old) (sym way.end-db) nothing
       | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦
-          does reach way.lock.ensures.value (Lock _ _ _ _ _ xid table id)
-      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))) ↦
-          does reach way.insert.ensures.value (Insert _ _ _ xid table way.row-in_default.ensures.value)
+          one_call way.lock.ensures.value (Lock _ _ _ _ _ xid table id)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦
+          one_call way.vacuum_rows.ensures.value (VacuumRows _ way.deref.result.now)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦
+          one_call way.drop_empty.ensures.value (DropEmpty _)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦
+          one_call way.drop_last_index.ensures.value (DropLastIndex _ table)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))))))) ↦
+          one_call way.insert.ensures.value (Insert _ _ _ xid table way.row-in_default.ensures.value)
+    ]
+
+-- ---- An index in parts
+
+pub build-returns-else-draft-clause-reach {𝓁} : needs.build-returns-else-draft-clause-reach-goal {𝓁}
+build-returns-else-draft-clause-reach known =
+    does known.requires.reach known.start_index.ensures.value
+      (StartIndex _ _ _ _ known.saturating_sub-xid.range omega)
+
+pub build-returns-else-draft-clause-ours {𝓁} : needs.build-returns-else-draft-clause-ours-goal {𝓁}
+build-returns-else-draft-clause-ours known =
+    let is = known.start_index.ensures.value in
+    let columns = known.vec!from_array-columns.ensures.value in
+    elim known.match-start_index.branch [
+      | inl way ↦
+          let begun = starts _ _ _ _ known.requires.reach known.saturating_sub-xid.range omega (rw columns omega)
+                (rw columns (omega, tt)) (sym (ap (λ it. it.1) is) ∙ way.in-Ok.is) in
+          subst (λ it. IsOurs it known.args.db.new) (sym way.value-is)
+            (subst (Drafted way.in-Ok.field-0) (sym (ap (λ it. it.0) is)) begun)
+      | inr way ↦ subst (λ it. IsOurs it known.args.db.new) (sym way.value-is) tt
+    ]
+
+pub build-finish_index-requires-clause-whole {𝓁} : needs.build-finish_index-requires-clause-whole-goal {𝓁}
+build-finish_index-requires-clause-whole known =
+    let ours = subst (λ it. IsOurs it known.args.db.old) known.in-Some.is known.requires.ours in
+    whole (one_part ours known.grow_index.ensures.value)
+
+pub build-returns-clause-reach {𝓁} : needs.build-returns-clause-reach-goal {𝓁}
+build-returns-clause-reach known =
+    let ours = subst (λ it. IsOurs it known.args.db.old) known.in-Some.is known.requires.ours in
+    elim known.match-grow_index.branch [
+      | inl way ↦ subst Reach (sym way.end-db) known.requires.reach
+      | inr way ↦ does known.requires.reach way.finish_index.ensures.value
+          (finish_is_call (one_part ours known.grow_index.ensures.value))
+    ]
+
+pub build-returns-clause-ours {𝓁} : needs.build-returns-clause-ours-goal {𝓁}
+build-returns-clause-ours known =
+    let ours = subst (λ it. IsOurs it known.args.db.old) known.in-Some.is known.requires.ours in
+    elim known.match-grow_index.branch [
+      | inl way ↦ subst (λ it. IsOurs it known.args.db.new) (sym way.value-is)
+          (subst (Drafted known.borrow-grow_index.new) (sym way.end-db) (one_part ours known.grow_index.ensures.value))
+      | inr way ↦ subst (λ it. IsOurs it known.args.db.new) (sym way.value-is) tt
     ]
 
 -- ---- Comparing
@@ -153,15 +207,42 @@ restart-returns-clause-reach known =
     subst Reach (sym known.end-db) (does begun known.abort.ensures.value (Abort _ known.begin-its.range))
 
 pub run-loop-call-init {𝓁} : needs.run-loop-call-init-goal {𝓁}
-run-loop-call-init known = subst Reach (sym known.new-db.ensures.value) start
+run-loop-call-init known = (subst Reach (sym known.new-db.ensures.value) start, tt)
+
+pub run-build-draft-requires-clause-ours {𝓁} : needs.run-build-draft-requires-clause-ours-goal {𝓁}
+run-build-draft-requires-clause-ours known = known.loop-call.invariant.1
+
+pub run-loop-call-preserved {𝓁} : needs.run-loop-call-preserved-goal {𝓁}
+run-loop-call-preserved known =
+    let (reach, ours) = known.loop-call.invariant in
+    let both : (db : Db) (draft : Option Draft) → Reach db → IsOurs draft db
+              → known.if-what-lt20.db ≡ db → known.if-what-lt20.draft ≡ draft
+              → Reach known.if-what-lt20.db × IsOurs known.if-what-lt20.draft known.if-what-lt20.db =
+          λ db draft reached drafted db_is draft_is.
+            (subst Reach (sym db_is) reached,
+              subst (IsOurs known.if-what-lt20.draft) (sym db_is) (subst (λ it. IsOurs it db) (sym draft_is) drafted)) in
+    elim known.if-what-lt20.branch [
+      | inl way ↦
+          let calls = way.act-newest.ensures.calls in
+          both way.borrow-act.new known.loop-call.draft (ever_reach reach calls) (still_ours known.loop-call.draft ours calls)
+            way.db-is way.draft-is
+      | inr way ↦ elim way.if-what-lt23.branch [
+          | inl built ↦
+              both built.borrow-build.new built.build-draft.result built.build-draft.ensures.reach
+                built.build-draft.ensures.ours (way.db-is ∙ built.db-is) (way.draft-is ∙ built.draft-is)
+          | inr again ↦
+              both again.borrow-restart.new none again.restart.ensures.reach tt
+                (way.db-is ∙ again.db-is) (way.draft-is ∙ again.draft-is)
+        ]
+    ]
 
 pub run-returns-then-not-restart {𝓁} : needs.run-returns-then-not-restart-goal {𝓁}
 run-returns-then-not-restart known =
     absurd (false≢true (sym known.if-not-restart.is
-        ∙ known.restart.ensures.same.1 (survives _ known.questions.result known.loop-call.invariant)))
+        ∙ known.restart.ensures.same.1 (survives _ known.questions.result known.loop-call.invariant.0)))
 
 pub run-returns {𝓁} : needs.run-returns-goal {𝓁}
-run-returns known = known.restart-2.ensures.same.1 (survives _ known.questions-2.result known.loop-call.invariant)
+run-returns known = known.restart-2.ensures.same.1 (survives _ known.questions-2.result known.loop-call.invariant.0)
 
 -- ---- Reading
 

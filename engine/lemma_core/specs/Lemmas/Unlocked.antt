@@ -1,0 +1,292 @@
+-- Row locks change no answer of a read or of an INSERT. `unlocked db` is the database without them: nobody
+-- holds one, and no transaction has noted one. Who waits for whom stays as it is.
+--
+-- `scan_unlocked`, `get_unlocked`, `index_scan_unlocked`, `query_unlocked`, `matching_unlocked`, `part_unlocked`,
+-- `early_unlocked`, `insert_unlocked`
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.lemma_exec.specs use ahead, sort
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    LAST, WRITING, active_at, and_then, changed_at, fail, fail_with, failed, fresh_snapshot, get, if_free, index_scan,
+    insert, insert_at_place, is_failed, is_held, keep, lock_table, noted, reader, refused, rolled, row_with, rows_with, running,
+    scan, scan_keyed, seen_rows, snapshot_for, snapshot_of, stays, stop, stopped, store, table_at, undo, wait, waiting,
+    with_active, with_locked, with_new_row, with_row_locks, with_tables, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Plan use
+    Tried, bounds, early, entries_of, fewest, first_id, index_for, is_some, matching_rows, meets, ordered, page, page_of,
+    part, part_at, query, records_from, records_in, rows_in, skipped, tried, tries, tries_from, tries_in, walked, worth,
+    worth_trying
+from Rattle.lemma_core.specs.Table use changed, unique_allows
+from Rattle.lemma_core.types use
+    Active, Db, Deadlock, Duplicate, Free, Keyed, Outcome, Put, Row, TooLate, Wait, heap-Verdict as Verdict, ops-Op as Op
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bare : Active → Active
+bare = with_locked []
+
+abbrev pub unlocked : Db → Db
+unlocked db = with_row_locks [] (with_active (map bare db.active) db)
+
+-- ---- The transactions without their notes
+
+abbrev bare_too : Option Active → Option Active
+bare_too none = none
+bare_too (some mine) = some (bare mine)
+
+at_bare : (active : List Active) (i : ℕ) → get_elem? (map bare active) i ≡ bare_too (get_elem? active i)
+at_bare [] _ = refl
+at_bare (_ ∷ _) zero = refl
+at_bare (_ ∷ rest) (suc i) = at_bare rest i
+
+active_at_bare : (xid : ℕ) (active : List Active) → active_at xid (map bare active) ≡ active_at xid active
+active_at_bare _ [] = refl
+active_at_bare xid (mine ∷ rest) =
+    ap (λ found. cond (eqb mine.xid xid) (some 0) (elim found [ none ↦ none | some i ↦ some (suc i) ])) (active_at_bare xid rest)
+
+running_bare : (active : List Active) → running (map bare active) ≡ running active
+running_bare [] = refl
+running_bare (mine ∷ rest) = ap (λ l. cond mine.failed l (mine.xid ∷ l)) (running_bare rest)
+
+set_bare : (active : List Active) (i : ℕ) (mine : Active) → set (map bare active) i (bare mine) ≡ map bare (set active i mine)
+set_bare [] _ _ = refl
+set_bare (_ ∷ _) zero _ = refl
+set_bare (first ∷ rest) (suc i) mine = ap (λ l. bare first ∷ l) (set_bare rest i mine)
+
+noted_bare : (op : Op) (i : ℕ) (active : List Active) → changed_at i (noted op) (map bare active) ≡ map bare (changed_at i (noted op) active)
+noted_bare _ _ [] = refl
+noted_bare _ zero (_ ∷ _) = refl
+noted_bare op (suc i) (first ∷ rest) = ap (λ l. bare first ∷ l) (noted_bare op i rest)
+
+snapshot_same : (at : ℕ) (db : Db) → snapshot_of at (unlocked db) ≡ snapshot_of at db
+snapshot_same at db = ap (λ found. snapshot_for found (unlocked db)) (at_bare db.active at) ∙ go (get_elem? db.active at)
+  where
+    fresh : (xid : ℕ) → fresh_snapshot xid (unlocked db) ≡ fresh_snapshot xid db
+    fresh xid = ap (λ l. record { own = xid; next = length db.status; running = l }) (running_bare db.active)
+    go : (mine : Option Active) → snapshot_for (bare_too mine) (unlocked db) ≡ snapshot_for mine db
+    go none = fresh 0
+    go (some mine) = by_bool (stays mine) (λ is. rw is refl) λ is. rw is (fresh mine.xid)
+
+failed_same : (at : ℕ) (db : Db) → is_failed at (unlocked db) ≡ is_failed at db
+failed_same at db = ap (λ found. elim found [ none ↦ true | some mine ↦ mine.failed || mine.stopped ]) (at_bare db.active at)
+    ∙ go (get_elem? db.active at)
+  where
+    go : (mine : Option Active) → elim (bare_too mine) [ none ↦ true | some mine ↦ mine.failed || mine.stopped ]
+        ≡ elim mine [ none ↦ true | some mine ↦ mine.failed || mine.stopped ]
+    go none = refl
+    go (some _) = refl
+
+held_same : (at : ℕ) (db : Db) → is_held at (unlocked db) ≡ is_held at db
+held_same at db = ap (λ found. elim found [ none ↦ false | some mine ↦ mine.held ]) (at_bare db.active at)
+    ∙ go (get_elem? db.active at)
+  where
+    go : (mine : Option Active) → elim (bare_too mine) [ none ↦ false | some mine ↦ mine.held ]
+        ≡ elim mine [ none ↦ false | some mine ↦ mine.held ]
+    go none = refl
+    go (some _) = refl
+
+reader_same : (xid table : ℕ) (db : Db) → reader xid table (unlocked db) ≡ reader xid table db
+reader_same xid table db =
+    ap (λ found. elim found [
+      | none ↦ none
+      | some at ↦ cond (is_failed at (unlocked db) || leb (length db.tables) table) none (some at)
+    ]) (active_at_bare xid db.active)
+    ∙ go (active_at xid db.active)
+  where
+    go : (found : Option ℕ) → elim found [
+          | none ↦ none
+          | some at ↦ cond (is_failed at (unlocked db) || leb (length db.tables) table) none (some at)
+        ] ≡ elim found [
+          | none ↦ none
+          | some at ↦ cond (is_failed at db || leb (length db.tables) table) none (some at)
+        ]
+    go none = refl
+    go (some at) = ap (λ off. cond (off || leb (length db.tables) table) none (some at)) (failed_same at db)
+
+-- ---- Reads
+
+-- What a read answers depends on who reads, and then on the snapshot.
+read_same : {A : Type 0} (nothing : A) (answer : ℕ → Db → A) (xid table : ℕ) (db : Db)
+    → ((at : ℕ) → answer at (unlocked db) ≡ answer at db)
+    → elim (reader xid table (unlocked db)) [ none ↦ nothing | some at ↦ answer at (unlocked db) ]
+      ≡ elim (reader xid table db) [ none ↦ nothing | some at ↦ answer at db ]
+read_same nothing answer xid table db same =
+    ap (λ found. elim found [ none ↦ nothing | some at ↦ answer at (unlocked db) ]) (reader_same xid table db)
+    ∙ go (reader xid table db)
+  where
+    go : (found : Option ℕ) → elim found [ none ↦ nothing | some at ↦ answer at (unlocked db) ]
+        ≡ elim found [ none ↦ nothing | some at ↦ answer at db ]
+    go none = refl
+    go (some at) = same at
+
+pub scan_unlocked : (xid table : ℕ) (db : Db) → scan xid table (unlocked db) ≡ scan xid table db
+scan_unlocked xid table db =
+    read_same none (λ at db. some (seen_rows db.status (snapshot_of at db) (table_at table db).records)) xid table db
+      λ at. ap (λ snap. some (seen_rows db.status snap (table_at table db).records)) (snapshot_same at db)
+
+pub get_unlocked : (xid table id : ℕ) (db : Db) → get xid table id (unlocked db) ≡ get xid table id db
+get_unlocked xid table id db = ap (λ rows. elim rows [ none ↦ none | some rows ↦ row_with id rows ]) (scan_unlocked xid table db)
+
+pub index_scan_unlocked : (xid table index : ℕ) (key : List Value) (db : Db)
+    → index_scan xid table index key (unlocked db) ≡ index_scan xid table index key db
+index_scan_unlocked xid table index key db =
+    read_same none (λ at db. scan_keyed (get_elem? (table_at table db).indexes index) key at table db) xid table db
+      λ at. go at (get_elem? (table_at table db).indexes index)
+  where
+    go : (at : ℕ) (keyed : Option Keyed) → scan_keyed keyed key at table (unlocked db) ≡ scan_keyed keyed key at table db
+    go _ none = refl
+    go at (some keyed) = ap (λ snap. cond (eqb (length keyed.columns) (length key))
+        (some (rows_with db.status snap (table_at table db) keyed key)) none) (snapshot_same at db)
+
+pub query_unlocked : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
+    → query xid table pred column desc limit (unlocked db) ≡ query xid table pred column desc limit db
+query_unlocked xid table pred column desc limit db =
+    ap (λ rows. elim rows [ none ↦ none | some rows ↦ some (ordered pred column desc limit rows) ]) (scan_unlocked xid table db)
+
+pub matching_unlocked : (xid table : ℕ) (pred : Pred) (db : Db)
+    → matching_rows xid table pred (unlocked db) ≡ matching_rows xid table pred db
+matching_unlocked xid table pred db =
+    ap (λ rows. elim rows [ none ↦ none | some rows ↦ some (keep (meets pred) rows) ]) (scan_unlocked xid table db)
+
+pub part_unlocked : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db)
+    → part xid table pred from most (unlocked db) ≡ part xid table pred from most db
+part_unlocked xid table pred from most db =
+    read_same none (λ at db. some (part_at at table pred from most db)) xid table db λ at.
+      let here = table_at table db in
+      let rest = records_from from here.records in
+      ap (λ snap. some (cond (eqb from 0 && is_some (fewest pred (worth (length here.records)) here.indexes).0)
+          (rows_in db.status snap pred here.records, none)
+          (rows_in db.status snap pred (take (records_in most rest) rest), first_id (drop (records_in most rest) rest))))
+        (snapshot_same at db)
+
+-- An early stop goes round by round, and each round reads one page.
+mod _ (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db) where
+  page_same : (index most : ℕ)
+      → page at table index pred column desc limit most (unlocked db) ≡ page at table index pred column desc limit most db
+  page_same index most = go (get_elem? (table_at table db).indexes index)
+    where
+      go : (keyed : Option Keyed) → elim keyed as (λ _. Option (List (List Value)) × ℕ) [
+            | none ↦ (none, 0)
+            | some keyed ↦ page_of at table keyed pred column desc limit most (unlocked db)
+          ] ≡ elim keyed as (λ _. Option (List (List Value)) × ℕ) [
+            | none ↦ (none, 0)
+            | some keyed ↦ page_of at table keyed pred column desc limit most db
+          ]
+      go none = refl
+      go (some keyed) =
+          let entries = entries_of desc most (bounds pred keyed.columns) keyed in
+          let from = skipped desc most entries in
+          ap (λ snap.
+            let rows = walked db.status snap (table_at table db).records keyed.columns pred (drop from entries) in
+            ( cond (ltb (length entries) most || leb limit (length rows)) (some (take limit (sort (ahead column desc) rows))) none
+            , length entries + (length entries - from))) (snapshot_same at db)
+
+  rounds_same : (fuel index most reads : ℕ)
+      → tries_from fuel at table index pred column desc limit most reads (unlocked db)
+        ≡ tries_from fuel at table index pred column desc limit most reads db
+  rounds_same zero _ _ _ = refl
+  rounds_same (suc fuel) index most reads =
+      ap₂ (λ page more. cond (ltb most (worth_trying (length (table_at table db).records)))
+          (tried (fewest pred most (table_at table db).indexes) page reads more) (none, none, reads))
+        (page_same index most) (fun_ext λ reads. rounds_same fuel index (most * 4) reads)
+
+  tries_same : tries at table pred column desc limit (unlocked db) ≡ tries at table pred column desc limit db
+  tries_same = ap (cond (ltb 4096 limit) (none, none, 0)) (go (index_for pred column (table_at table db).indexes))
+    where
+      go : (index : Option ℕ) → tries_in index at table pred column desc limit (unlocked db) ≡ tries_in index at table pred column desc limit db
+      go none = refl
+      go (some index) = rounds_same (worth_trying (length (table_at table db).records)) index (limit + 8) 0
+
+pub early_unlocked : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
+    → early xid table pred column desc limit (unlocked db) ≡ early xid table pred column desc limit db
+early_unlocked xid table pred column desc limit db =
+    read_same none (λ at db. (tries at table pred column desc limit db).0) xid table db
+      λ at. ap (λ (it : Tried). it.0) (tries_same at table pred column desc limit db)
+
+-- ---- INSERT gives the same answer, and the same database but for the row locks.
+
+abbrev on : {A : Type 0} → Db × A → Db × A
+on it = (unlocked it.0, it.1)
+
+fail_same : (at : ℕ) (db : Db) → fail at (unlocked db) ≡ unlocked (fail at db)
+fail_same at db = ap (λ mine. fail_with at mine (unlocked db)) (at_bare db.active at) ∙ go (get_elem? db.active at)
+  where
+    go : (mine : Option Active) → fail_with at (bare_too mine) (unlocked db) ≡ unlocked (fail_with at mine db)
+    go none = refl
+    go (some mine) = either mine.marked
+      where
+        either : (marked : Bool) → cond marked (stop at (bare mine) (unlocked db)) (rolled at (bare mine) (unlocked db))
+            ≡ unlocked (cond marked (stop at mine db) (rolled at mine db))
+        either true = ap (λ active. with_row_locks [] (with_active active (with_waits (without_waiter mine.xid db.waits) db)))
+            (set_bare db.active at (stopped mine))
+        either false = ap (λ active. undo mine.xid (with_active active (with_row_locks [] db))) (set_bare db.active at (failed mine))
+
+wait_same : (at xid holder : ℕ) (db : Db) → wait at xid holder (unlocked db) ≡ on (wait at xid holder db)
+wait_same at xid holder db = by_bool (deadlock (waiting xid holder db).waits xid)
+    (λ is. rw is (ap (λ db. (db, Deadlock)) (fail_same at (waiting xid holder db)))) λ is. rw is refl
+
+then_same : {A : Type 0} (it : Db × Result A Outcome) (next : A → Db → Db × Outcome)
+    → ((a : A) (db : Db) → next a (unlocked db) ≡ on (next a db))
+    → and_then (unlocked it.0, it.1) next ≡ on (and_then it next)
+then_same (db, Err _) _ _ = refl
+then_same (db, Ok a) _ same = same a db
+
+if_free_same : (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
+    → next (unlocked db) ≡ on (next db)
+    → if_free at xid late verdict next (unlocked db) ≡ on (if_free at xid late verdict next db)
+if_free_same _ _ _ Free _ _ same = same
+if_free_same at xid _ (Wait holder) _ db _ = wait_same at xid holder db
+if_free_same at _ late TooLate _ db _ = ap (λ db. (db, late)) (fail_same at db)
+
+writer_same : (xid table : ℕ) (db : Db) → writer xid table (unlocked db) ≡ on (writer xid table db)
+writer_same xid table db = ap (λ found. writer_at found xid table (unlocked db)) (active_at_bare xid db.active) ∙ go (active_at xid db.active)
+  where
+    locked : (at : ℕ) (db : Db) → lock_table at xid table (unlocked db) ≡ on (lock_table at xid table db)
+    locked at db = held (blocker xid table WRITING db.locks) refl
+      where
+        held : (holder : Option ℕ) → blocker xid table WRITING db.locks ≡ holder
+            → lock_table at xid table (unlocked db) ≡ on (lock_table at xid table db)
+        held none is = rw is refl
+        held (some holder) is = rw is (ap refused (wait_same at xid holder db))
+    go : (at : Option ℕ) → writer_at at xid table (unlocked db) ≡ on (writer_at at xid table db)
+    go none = refl
+    go (some at) = rw (failed_same at db, held_same at db) (by_bool (is_failed at db) (λ off. rw off refl)
+        λ off. by_bool (is_held at db || leb (length db.tables) table) (λ bad. rw (off, bad) refl)
+          λ bad. rw (off, bad) (locked at (with_waits (without_waiter xid db.waits) db)))
+
+store_same : (at xid table : ℕ) (row : List Value) (db : Db) → store at xid table row (unlocked db) ≡ on (store at xid table row db)
+store_same at xid table row db =
+    let id = (table_at table db).next_id in
+    ap (λ active. (with_row_locks [] (with_active active (with_tables (changed table (with_new_row xid row) db.tables) db)), Row id))
+      (noted_bare (Put table id row) at db.active)
+
+pub insert_unlocked : (xid table : ℕ) (row : List Value) (db : Db)
+    → insert xid table row (unlocked db) ≡ (unlocked (insert xid table row db).0, (insert xid table row db).1)
+insert_unlocked xid table row db =
+    ap (λ it. and_then it (insert_at_place xid table row)) (writer_same xid table db)
+    ∙ then_same (writer xid table db) (insert_at_place xid table row) λ at db.
+      by_bool (not (eqb (length row) (table_at table db).columns) || eqb (table_at table db).next_id LAST)
+        (λ bad. rw bad refl)
+        λ bad. rw bad (if_free_same at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
+          (store at xid table row) db (store_same at xid table row db))
+
+-- So two databases that differ in nothing but row locks give one answer, and differ in nothing else afterwards.
+pub insert_whatever : (xid table : ℕ) (row : List Value) (one two : Db) → unlocked one ≡ unlocked two
+    → ((insert xid table row one).1 ≡ (insert xid table row two).1)
+      × (unlocked (insert xid table row one).0 ≡ unlocked (insert xid table row two).0)
+insert_whatever xid table row one two same =
+    let both : (unlocked (insert xid table row one).0, (insert xid table row one).1)
+          ≡ (unlocked (insert xid table row two).0, (insert xid table row two).1) =
+        sym (insert_unlocked xid table row one) ∙ ap (insert xid table row) same ∙ insert_unlocked xid table row two in
+    (ap (λ (it : Db × Outcome). it.1) both, ap (λ (it : Db × Outcome). it.0) both)
+
+pub scan_whatever : (xid table : ℕ) (one two : Db) → unlocked one ≡ unlocked two → scan xid table one ≡ scan xid table two
+scan_whatever xid table one two same = sym (scan_unlocked xid table one) ∙ ap (scan xid table) same ∙ scan_unlocked xid table two

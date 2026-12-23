@@ -1,7 +1,7 @@
 -- The code's way to replay a log gives what the definition of `recover` says: `gathered_is`, for one operation.
 -- A table is known by its rows and by what its indexes are on, since an index has just the entries of the rows.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
 from Rattle.lemma_index.specs use Above, Pair, Sorted, before, has, same
 from Rattle.lemma_index.specs.Lemmas.Order use before_not_same, before_through, before_total, is_same, same_is
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, has_above
@@ -25,11 +25,12 @@ from Rattle.lemma_core.specs.Replaying use
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
     Covered, Tree, Valued, any_with_key, alone, apply, can_apply_all, changed, drop_at, drop_row, fill, index_row,
-    insert_at, new_table, no_record, put_row, raised, remove_at, unindex_all, unindex_row, with_index, with_rows
+    insert_at, new_table, no_record, put_row, raised, remove_at, shortened, unindex_all, unindex_row, with_index,
+    with_rows
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+    AddIndex, AddTable, DropIndex, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, ltb
-from native.List use get_or, length
+from native.List use get_or, length, length-map, map-take, take
 from std.Bool use Bool, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -293,6 +294,18 @@ mod _ (table : Table) (rows : Rows) (ready : Ready table rows) where
     empty = ready.empty; ascending = ready.ascending; fresh = ready.fresh; valued = ready.valued
   }
 
+  pub finish_shorter : shortened (finish table rows) ≡ finish (shortened table) rows
+  finish_shorter =
+      let fill_it = filled (records_of rows) in
+      let same : length (map fill_it table.indexes) ≡ length table.indexes = length-map table.indexes fill_it in
+      ap (with_rows table table.next_id (records_of rows))
+        (ap (λ n. take (n - 1) (map fill_it table.indexes)) same ∙ sym (map-take fill_it (length table.indexes - 1) table.indexes))
+
+  pub ready_shorter : Ready (shortened table) rows
+  ready_shorter = record {
+    empty = ready.empty; ascending = ready.ascending; fresh = ready.fresh; valued = ready.valued
+  }
+
 -- ---- Every table
 
 pub ready_pair : (tables : List Table) (rows : List Rows) → AllReady tables rows → length rows ≡ length tables
@@ -362,6 +375,9 @@ gathered_ready (AddIndex at unique columns) tables rows _ ready =
     subst (AllReady (changed at (with_index columns unique []) tables)) (same_rows at rows)
       (one_ready (with_index columns unique []) (λ it. it)
         (λ table rows ready. ready_index table rows ready unique columns) at tables rows ready)
+gathered_ready (DropIndex at) tables rows _ ready =
+    subst (AllReady (changed at shortened tables)) (same_rows at rows)
+      (one_ready shortened (λ it. it) (λ table rows ready. ready_shorter table rows ready) at tables rows ready)
 gathered_ready (Put at id row) tables rows brings ready =
     one_ready (with_next id) (put_in id row)
       (λ table rows ready. ready_put table rows ready id row brings.0 brings.1) at tables rows ready
@@ -376,6 +392,9 @@ gathered_is (AddIndex at unique columns) tables rows _ ready =
     ap (finish_all (changed at (with_index columns unique []) tables)) (sym (same_rows at rows))
     ∙ one_finished (λ table. with_index columns unique (fill table.records columns []) table) (with_index columns unique [])
         (λ it. it) (λ table rows ready. finish_index table rows ready unique columns) at tables rows ready
+gathered_is (DropIndex at) tables rows _ ready =
+    ap (finish_all (changed at shortened tables)) (sym (same_rows at rows))
+    ∙ one_finished shortened shortened (λ it. it) (λ table rows ready. finish_shorter table rows ready) at tables rows ready
 gathered_is (Put at id row) tables rows small ready =
     one_finished (put_row id row) (with_next id) (put_in id row)
       (λ table rows ready. finish_put table rows ready id row small) at tables rows ready

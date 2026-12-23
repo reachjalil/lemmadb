@@ -18,11 +18,11 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
 from Rattle.lemma_core.specs.Lemmas.Replay use Replayed, append_or_not, append_room, kept, recover_again, replay_after, with_frame
 from Rattle.lemma_core.specs.Lemmas.Unique use Ran, created, goes_on, restarted
 from Rattle.lemma_core.specs.Ops use ops_of
-from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, start
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, renews, start
 from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
 from Rattle.lemma_core.types use Db, ops-Op as Op
 from native.List use drop, drop_left, length, length-append, take, take-append, take-append-drop, take_left, take_of_length-le
-from std.Bool use Bool, cond, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
@@ -133,10 +133,10 @@ record Fine (now : Moment) : Type 0 where
   reach : Reach now.db
   in_log : Begins (file now) now.db.log
 
-call_adds : (db after : Db) → Reach db → Call db after → Begins db.log after.log
-call_adds db after reach call = go (does db after reach call).1
+call_adds : (db after : Db) → Reach db → (call : Call db after) → renews call ≡ false → Begins db.log after.log
+call_adds db after reach call same_log_still = go (subst (Grew db after) same_log_still (does db after reach call).1)
   where
-    go : Grew db after → Begins db.log after.log
+    go : Grew db after false → Begins db.log after.log
     go (still same) = ([], same ∙ sym (append-nil db.log))
     go (by_one payload _ same) = (frame (suc db.frames) payload, same)
 
@@ -147,9 +147,9 @@ start_fine found _ now = record {
 }
 
 step_fine : (now next : Moment) → Step now next → Fine now → Fine next
-step_fine now _ (Calls {db} call) fine = record {
+step_fine now _ (Calls {db} call goes_on_) fine = record {
   reach = called fine.reach call;
-  in_log = begins_on fine.in_log (call_adds now.db db fine.reach call);
+  in_log = begins_on fine.in_log (call_adds now.db db fine.reach call goes_on_);
 }
 step_fine now _ (Writes n) fine =
     let (missing, is) = fine.in_log in
@@ -217,8 +217,8 @@ OneRun (and_step so_far _) = OneRun so_far
 
 log_grows : {then now : Moment} → Later new then → (since : Later then now) → OneRun since → Begins then.db.log now.db.log
 log_grows _ no_step _ = begins_itself _
-log_grows before (and_step {now} so_far (Calls {db} call)) one =
-    begins_on (log_grows before so_far one) (call_adds now.db db (always_fine (later_on before so_far)).reach call)
+log_grows before (and_step {now} so_far (Calls {db} call goes_on_)) one =
+    begins_on (log_grows before so_far one) (call_adds now.db db (always_fine (later_on before so_far)).reach call goes_on_)
 log_grows _ (and_step _ (Killed _)) one = absurd one
 log_grows _ (and_step _ (PowerCut _)) one = absurd one
 log_grows before (and_step so_far _) one = log_grows before so_far one
@@ -295,15 +295,16 @@ from_first db bytes (lost, is) =
     (length log, ap (λ (it : Db × ℕ). it.0) (sym (recover_again bytes))
       ∙ ap (λ log. (recover log).0) (sym (ap (take (length log)) is ∙ take_left log lost)))
 
-abbrev start_ran : (now : Moment) → Ran now.db → (found : List ℕ) → Known now found → Ran (recover (now.sure ++ found)).0
+abbrev start_ran : (now : Moment) → Ran 0 now.db → (found : List ℕ) → Known now found → Ran 0 (recover (now.sure ++ found)).0
 start_ran now ran found it =
     let (n, same) = from_first now.db (now.sure ++ found) it in
-    subst Ran (sym same) (restarted n ran)
+    subst (Ran 0) (sym same) (restarted n ran omega)
 
--- What the engine went through in these steps: the calls and the starts
-abbrev pub only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran now.db
+-- What the engine went through in these steps: the calls and the starts. Nothing of its log was written anew.
+abbrev pub only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran 0 now.db
 only_calls no_step _ = created
-only_calls (and_step before (Calls call)) all = goes_on (only_calls before all) call
+only_calls (and_step before (Calls {db} call goes_on_)) all =
+    subst (λ again. Ran (cond again (length db.log) 0) db) goes_on_ (goes_on (only_calls before all) call)
 only_calls (and_step {now} before (Killed found)) (all, it) = start_ran now (only_calls before all) found it
 only_calls (and_step {now} before (PowerCut found)) (all, it) = start_ran now (only_calls before all) found it
 only_calls (and_step before _) all = only_calls before all
@@ -315,4 +316,4 @@ pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) 
 was_there {now} before all found it =
     let ran = only_calls before all in
     let (n, same) = from_first now.db (now.sure ++ found) it in
-    subst (λ start. Once start ran) (sym same) (cut_was_there n ran)
+    subst (λ start. Once start ran) (sym same) (cut_was_there n ran omega)

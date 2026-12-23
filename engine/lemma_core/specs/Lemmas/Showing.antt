@@ -1,0 +1,94 @@
+-- What a reply shows is safe once the disk has the log as it was then. Wherever the power goes after that,
+-- recovery starts from that moment, or from a later one.
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_wal.specs use frame
+from Rattle.lemma_core.specs.Engine use recover
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, same_log, torn_view
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, anew, by_one, does, still
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, renews
+from Rattle.lemma_core.types use Db
+from native.Bool use leb, leb-eq-true_iff
+from native.List use length, take, take-append, take_of_length-le
+from std.Bool use Bool, cond, false
+from std.List use append-nil, ◌++◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- ---- 1. What is left from a moment on
+
+-- Any calls, also a compaction
+abbrev pub Ever : Db → Db → Type 0
+Ever = Calls (λ _ _ _. Unit {0})
+
+-- How much of the file has to be safe: all that it had at that moment, or all that a compaction has written since.
+abbrev pub needed : {was db : Db} → Ever was db → ℕ
+needed {was} nothing = length was.log
+needed (and_call {now} {after} before call _) = cond (renews call) (length after.log) (needed before)
+
+-- Recovery from the first `n` bytes gives what was committed at `left`, which came after `was`.
+pub record From (was : Db) (n : ℕ) (db : Db) : Type 0 where
+  pub left : Db
+  pub since : Ever was left
+  pub until : Ever left db
+  pub log : (recover (take n db.log)).0.log ≡ left.log
+  pub view : committed (recover (take n db.log)).0 ≡ committed left
+
+pub ever_reach : {was db : Db} → Reach was → Ever was db → Reach db
+ever_reach reach nothing = reach
+ever_reach reach (and_call before call _) = called (ever_reach reach before) call
+
+uncut : (n : ℕ) (was db : Db) → Reach db → Ever was db → length db.log ≤ n → From was n db
+uncut n was db reach calls past =
+    let all : take n db.log ≡ db.log = take_of_length-le db.log past in
+    record {
+      left = db; since = calls; until = nothing;
+      log = ap (λ log. (recover log).0.log) all ∙ same_log db reach;
+      view = ap (λ log. committed (recover log).0) all ∙ durable db reach;
+    }
+
+one_more_call : (n floor : ℕ) (was now after : Db) → Reach now → Ever was now → (call : Call now after)
+    → (floor ≤ n → From was n now) → cond (renews call) (length after.log) floor ≤ n → From was n after
+one_more_call n floor was now after reach before call past low = by_bool (leb (length after.log) n)
+    (λ is. uncut n was after (called reach call) (and_call before call tt) ((leb-eq-true_iff (length after.log) n).0 is))
+    (λ isnt. go (renews call) (does now after reach call).1 low (grind only isnt))
+  where
+    small : (n m : ℕ) → leb m n ≡ false → n < m
+    small n m isnt = grind only isnt
+    go : (again : Bool) → Grew now after again → cond again (length after.log) floor ≤ n → n < length after.log → From was n after
+    go _ anew low short = absurd (omega only (low, short))
+    go _ (still same) low _ =
+        let old = past low in
+        record {
+          left = old.left; since = old.since; until = and_call old.until call tt;
+          log = ap (λ log. (recover (take n log)).0.log) same ∙ old.log;
+          view = ap (λ log. committed (recover (take n log)).0) same ∙ old.view;
+        }
+    go _ (by_one payload room same) low short = by_bool (leb (length now.log) n)
+        (λ is.
+          let views = torn_view now reach payload room n ((leb-eq-true_iff (length now.log) n).0 is)
+                (omega only (short, ap (λ l. length l) same)) in
+          record {
+            left = now; since = before; until = and_call nothing call tt;
+            log = ap (λ log. (recover (take n log)).0.log) same ∙ views.1;
+            view = ap (λ log. committed (recover (take n log)).0) same ∙ views.0;
+          })
+        (λ isnt.
+          let old = past low in
+          let first : take n after.log ≡ take n now.log =
+            ap (take n) same ∙ take-append n now.log (frame (suc now.frames) payload)
+            ∙ ap (λ m. take n now.log ++ take m (frame (suc now.frames) payload)) {x = n - length now.log} {y = 0}
+                (omega only (small n (length now.log) isnt))
+            ∙ append-nil (take n now.log) in
+          record {
+            left = old.left; since = old.since; until = and_call old.until call tt;
+            log = ap (λ log. (recover log).0.log) first ∙ old.log;
+            view = ap (λ log. committed (recover log).0) first ∙ old.view;
+          })
+
+-- Whatever was committed at `was` is there, however much was written later and wherever the file ends now.
+pub still_there : (n : ℕ) (was db : Db) → Reach was → (calls : Ever was db) → needed calls ≤ n → From was n db
+still_there n was _ reach nothing low = uncut n was was reach nothing low
+still_there n was _ reach (and_call {now} {after} before call _) low =
+    one_more_call n (needed before) was now after (ever_reach reach before) before call (still_there n was now reach before) low

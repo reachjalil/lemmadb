@@ -44,7 +44,7 @@ append_or_not payload db = by_bool (not (eqb db.frames LAST) && leb (length payl
 abbrev pub Applies : (payload : List ℕ) → List Op → Db → Type 0
 Applies payload ops db = (ops_of payload ≡ some ops) × (can_apply_all db.tables ops ≡ true) × Room payload db
 
-replay_one : (payload : List ℕ) (ops : List Op) (rest : List (List ℕ)) (db : Db) → Applies payload ops db
+pub replay_one : (payload : List ℕ) (ops : List Op) (rest : List (List ℕ)) (db : Db) → Applies payload ops db
     → replay (payload ∷ rest) db ≡ replay rest (with_frame (apply_all ops db.tables) payload db)
 replay_one payload ops rest db can =
     rw (can.0, can.1, append_room payload db can.2) refl
@@ -102,6 +102,7 @@ pub record Kept (ps : List (List ℕ)) (db : Db) : Type 0 where
   pub fits : Fits ps
   pub status : db.status ≡ [ 2, 1 ]
   pub active : db.active ≡ []
+  pub locks : db.locks ≡ []
   pub row_locks : db.row_locks ≡ []
   pub good : Good db.tables
   pub plain : (t id : ℕ) → Plain (cell db.tables t id)
@@ -115,7 +116,7 @@ one_more ps payload = sym (append-nil _) ∙ append_assoc (frames 1 ps) (frame (
 
 pub kept : (ps : List (List ℕ)) (db : Db) → Replayed ps db → Kept ps db
 kept _ _ nothing = record {
-  log = refl; count = refl; fits = tt; status = refl; active = refl; row_locks = refl;
+  log = refl; count = refl; fits = tt; status = refl; active = refl; locks = refl; row_locks = refl;
   good = λ _. new_sound 0; plain = λ _ _. inl refl; numbers = λ _. (omega, omega, refl);
 }
 kept _ _ (more {ps} {db} payload ops can before) =
@@ -125,7 +126,7 @@ kept _ _ (more {ps} {db} payload ops can before) =
       log = ap₂ (λ log n. log ++ frame (suc n) payload) was.log was.count ∙ one_more ps payload;
       count = omega only (was.count, length-append ps [ payload ]);
       fits = fits-append ps [ payload ] was.fits (can.2.1, tt);
-      status = was.status; active = was.active; row_locks = was.row_locks;
+      status = was.status; active = was.active; locks = was.locks; row_locks = was.row_locks;
       good = now.good; plain = now.plain was.plain; numbers = now.numbers was.numbers;
     }
 

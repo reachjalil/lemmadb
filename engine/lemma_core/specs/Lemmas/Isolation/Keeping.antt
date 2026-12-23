@@ -224,7 +224,7 @@ view_of mine table db rows is =
     by_bool ((mine.failed || mine.stopped) || leb (length db.tables) table) (λ off. absurd (cc only (rw off at is)))
       λ on. (grind only on, grind only on, cc only (rw on at is))
 
-view_to : (mine : Active) (table : ℕ) (db : Db) (rows : Rows)
+pub view_to : (mine : Active) (table : ℕ) (db : Db) (rows : Rows)
     → (mine.failed || mine.stopped) ≡ false
     → table < length db.tables
     → seen_rows db.status (snapshot_for (some mine) db) (table_at table db).records ≡ rows

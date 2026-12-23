@@ -1,0 +1,219 @@
+-- The rows that a snapshot lets through, version by version. It lets at most one version of a row through, so one
+-- list says both which row it sees and that there is no other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use seen, state
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use before, changed_at, ended_in, opened, popped, reopened
+from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_by
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Dead, State, Test, Untouched, count, last, last_none, or_row
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use
+    Close, Fair, Tidy, back, back_apart, back_append, back_left, back_op, back_step, close_back, cut_place, fair
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row, after, after_append, after_op
+from Rattle.lemma_core.specs.Table use left
+from Rattle.lemma_core.types use heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-length, drop-nil, drop_of_length-le, get_elem?, length, length-append, take,
+    take-append_of_le, take-length, take-nil, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub passing : Test → List Version → List (List Value)
+passing _ [] = []
+passing p (v ∷ rest) = cond (p v) (v.row ∷ passing p rest) (passing p rest)
+
+abbrev pub listed : Row → List (List Value)
+listed none = []
+listed (some row) = [ row ]
+
+-- ---- The list and the last row
+
+drop_false : (row : Row) (other : List Value) → or_row row false other ≡ row
+drop_false none _ = refl
+drop_false (some _) _ = refl
+
+abbrev last_of : List (List Value) → Row
+last_of [] = none
+last_of (row ∷ rest) = or_row (last_of rest) true row
+
+last_passing : (p : Test) (vs : List Version) → last p vs ≡ last_of (passing p vs)
+last_passing p [] = refl
+last_passing p (v ∷ rest) = by_bool (p v)
+    (λ is. rw is (ap (λ row. or_row row true v.row) (last_passing p rest)))
+    (λ isnt. rw isnt (drop_false (last p rest) v.row ∙ last_passing p rest))
+
+pub shows_row : (p : Test) (vs : List Version) (row : Row) → passing p vs ≡ listed row → last p vs ≡ row
+shows_row p vs row is = last_passing p vs ∙ ap last_of is ∙ go row
+  where
+    go : (row : Row) → last_of (listed row) ≡ row
+    go none = refl
+    go (some _) = refl
+
+none_pass : (p : Test) (vs : List Version) → count p vs ≡ 0 → passing p vs ≡ []
+none_pass _ [] _ = refl
+none_pass p (v ∷ rest) none_of =
+    let isnt : p v ≡ false = grind only none_of in rw isnt (none_pass p rest (omega only none_of))
+
+pub one_passes : (p : Test) (vs : List Version) → count p vs ≤ 1 → passing p vs ≡ listed (last p vs)
+one_passes _ [] _ = refl
+one_passes p (v ∷ rest) one_of = by_bool (p v)
+    (λ is.
+      let few : count p (v ∷ rest) ≤ 1 = one_of in
+      let no_more : count p rest ≡ 0 = omega only (rw is at few) in
+      rw (is, none_pass p rest no_more, last_none p rest no_more) refl)
+    (λ isnt. rw isnt (one_passes p rest (omega only one_of) ∙ ap listed (sym (drop_false (last p rest) v.row))))
+
+-- ---- What a change of the list does
+
+pub passing_append : (p : Test) (vs ws : List Version) → passing p (vs ++ ws) ≡ passing p vs ++ passing p ws
+passing_append p [] ws = refl
+passing_append p (v ∷ rest) ws = by_bool (p v)
+    (λ is. rw is (ap (λ l. v.row ∷ l) (passing_append p rest ws))) (λ isnt. rw isnt (passing_append p rest ws))
+
+one_fewer : (p : Test) (change : Version → Version) (vs : List Version) (i : ℕ) (v : Version) → get_elem? vs i ≡ some v
+    → p v ≡ true → p (change v) ≡ false → suc (length (passing p (changed_at i change vs))) ≡ length (passing p vs)
+one_fewer _ _ [] _ _ is _ _ = absurd cc
+one_fewer p change (w ∷ rest) zero v is sees blind = let same : w ≡ v = cc only is in rw (same, sees, blind) refl
+one_fewer p change (w ∷ rest) (suc i) v is sees blind = by_bool (p w)
+    (λ passes. rw passes (ap suc (one_fewer p change rest i v is sees blind)))
+    (λ stops. rw stops (one_fewer p change rest i v is sees blind))
+
+-- The version that it saw has an end, so it sees none.
+pub passing_ended : (p : Test) (change : Version → Version) (vs : List Version) (i : ℕ) (v : Version) (row : Row) → get_elem? vs i ≡ some v
+    → p v ≡ true → p (change v) ≡ false → passing p vs ≡ listed row → passing p (changed_at i change vs) ≡ []
+passing_ended p change vs i v row is sees blind shows =
+    empty_ (passing p (changed_at i change vs))
+      (omega only (one_fewer p change vs i v is sees blind, ap (λ l. length l) shows, at_most row))
+  where
+    at_most : (row : Row) → length (listed row) ≤ 1
+    at_most none = omega
+    at_most (some _) = omega
+    empty_ : (l : List (List Value)) → length l ≡ 0 → l ≡ []
+    empty_ [] _ = refl
+    empty_ (_ ∷ _) is = absurd (omega only is)
+
+pub passing_left : (p gone : Test) (vs : List Version) → ((v : Version) → gone v ≡ true → p v ≡ false)
+    → passing p (left gone vs) ≡ passing p vs
+passing_left _ _ [] _ = refl
+passing_left p gone (v ∷ rest) drops = by_bool (gone v)
+    (λ is. rw (is, drops v is) (passing_left p gone rest drops))
+    (λ isnt. rw isnt (ap (λ l. cond (p v) (v.row ∷ l) l) (passing_left p gone rest drops)))
+
+pub passing_close : (s : State) (p : Test) → Fair s p → (vs ws : List Version) → Close s vs ws → passing p vs ≡ passing p ws
+passing_close _ _ _ [] [] _ = refl
+passing_close s p all (v ∷ vs) (w ∷ ws) close =
+    ap₂ (λ b l. cond b (v.row ∷ l) l) (all v w close.0) (passing_close s p all vs ws close.1)
+    ∙ ap (λ row. cond (p w) (row ∷ passing p ws) (passing p ws)) close.0.1
+passing_close _ _ _ [] (_ ∷ _) close = absurd close
+passing_close _ _ _ (_ ∷ _) [] close = absurd close
+
+-- Whoever sees nothing of `x` sees no difference when `x` goes back.
+mod _ (x : ℕ) (p : Test) (blind : (v : Version) → v.xmin ≡ x → p v ≡ false)
+    (opens : (v : Version) → v.xmax ≡ x → p (opened v) ≡ p v) where
+  popped_passing : (vs : List Version) → passing p (popped x vs) ≡ passing p vs
+  popped_passing [] = refl
+  popped_passing (v ∷ []) = by_bool (eqb v.xmin x)
+      (λ is. let no_ : p v ≡ false = blind v (grind only is) in rw (is, no_) refl)
+      (λ isnt. rw isnt refl)
+  popped_passing (v ∷ (w ∷ rest)) = ap (λ l. cond (p v) (v.row ∷ l) l) (popped_passing (w ∷ rest))
+
+  reopened_passing : (vs : List Version) → passing p (reopened x vs) ≡ passing p vs
+  reopened_passing [] = refl
+  reopened_passing (v ∷ rest) = by_bool (ended_in x rest)
+      (λ is. rw is (ap (λ l. cond (p v) (v.row ∷ l) l) (reopened_passing rest)))
+      (λ isnt. rw isnt (by_bool (eqb v.xmax x)
+        (λ mine. rw mine (ap (λ b. cond b (v.row ∷ passing p rest) (passing p rest)) (opens v (grind only mine))))
+        (λ other. rw other refl)))
+
+  pub passing_back : (ops : List Op) (t id : ℕ) (vs : List Version) → passing p (back x ops t id vs) ≡ passing p vs
+  passing_back [] _ _ _ = refl
+  passing_back (op ∷ later) t id vs =
+      back_step (λ ws. passing p ws ≡ passing p (back x later t id vs)) x op t id (back x later t id vs) refl
+        (λ added. before_passing added (back x later t id vs))
+      ∙ passing_back later t id vs
+    where
+      before_passing : (added : Bool) (vs : List Version) → passing p (before x added vs) ≡ passing p vs
+      before_passing true vs = reopened_passing (popped x vs) ∙ popped_passing vs
+      before_passing false vs = reopened_passing vs
+
+-- ---- What a snapshot lets through
+
+mod _ (status : List ℕ) (snap : Snapshot) where
+  -- It sees no transaction that failed or still runs, except its own.
+  unseen_by : (y : ℕ) → y ≢ snap.own → state status y ≢ 1 → seen status snap y ≡ false
+  unseen_by y other isnt =
+      let a : eqb y snap.own ≡ false = grind only other in let b : eqb (state status y) 1 ≡ false = grind only isnt in rw (a, b) grind
+
+  pub seen_fair : state status snap.own ≡ 0 → Fair (state status) (seen_by status snap)
+  seen_fair open_ = fair (state status) (λ m a. seen status snap m && (eqb a 0 || not (seen status snap a)))
+      λ m a b one two. rw (failed_ a one, failed_ b two) grind
+    where
+      failed_ : (a : ℕ) → state status a ≡ 2 → seen status snap a ≡ false
+      failed_ a two = unseen_by a (λ e. omega only (open_, two, ap (state status) e)) (λ e. omega only (e, two))
+
+  pub seen_blind : (y : ℕ) → y ≢ snap.own → state status y ≢ 1 → (v : Version) → v.xmin ≡ y → seen_by status snap v ≡ false
+  seen_blind y other isnt v is = let no_ : seen status snap v.xmin ≡ false = ap (seen status snap) is ∙ unseen_by y other isnt in rw no_ refl
+
+  pub seen_opens : (y : ℕ) → y ≢ snap.own → state status y ≢ 1
+      → (v : Version) → v.xmax ≡ y → seen_by status snap (opened v) ≡ seen_by status snap v
+  seen_opens y other isnt v is = let no_ : seen status snap v.xmax ≡ false = ap (seen status snap) is ∙ unseen_by y other isnt in rw no_ grind
+
+-- ---- At each mark `k`, what it lets through of the row before the later changes is what the first `k` made of `base`.
+
+abbrev pub Reads : Test → (x : ℕ) → List Op → (t id : ℕ) → Row → List Version → Type 0
+Reads p x ops t id base vs = (k : ℕ) → passing p (back x (drop k ops) t id vs) ≡ listed (after (take k ops) t id base)
+
+mod _ (p : Test) (x : ℕ) (t id : ℕ) (base : Row) where
+  pub reads_now : (ops : List Op) (vs : List Version) → Reads p x ops t id base vs → passing p vs ≡ listed (after ops t id base)
+  reads_now ops vs all =
+      sym (ap (λ later. passing p (back x later t id vs)) (drop-length ops)) ∙ all (length ops)
+      ∙ ap (λ ops. listed (after ops t id base)) (take-length ops)
+
+  pub reads_new : (vs : List Version) → passing p vs ≡ listed base → Reads p x [] t id base vs
+  reads_new vs is k = rw (take-nil k, drop-nil k) is
+
+  -- It changes something, and that can be taken back.
+  pub reads_more : (s : State) → s x ≡ 0 → Fair s p → (ops : List Op) (op : Op) (vs vs' : List Version) → Close s vs (back_op x op t id vs')
+      → passing p vs' ≡ listed (after_op op t id (after ops t id base)) → Reads p x ops t id base vs → Reads p x (ops ++ [ op ]) t id base vs'
+  reads_more s running all_fair ops op vs vs' close now all k = by_bool (leb k (length ops))
+      (λ is.
+        let low : k ≤ length ops = (leb-eq-true_iff k (length ops)).0 is in
+        rw (take-append_of_le k ops [ op ] low, drop-append_of_le k ops [ op ] low, back_append x (drop k ops) [ op ] t id vs')
+          (sym (passing_close s p all_fair (back x (drop k ops) t id vs) (back x (drop k ops) t id (back_op x op t id vs'))
+            (close_back s x running (drop k ops) t id vs (back_op x op t id vs') close)) ∙ all k))
+      λ isnt.
+        let long : length (ops ++ [ op ]) ≤ k = omega only (length-append ops [ op ], not_less k (length ops) isnt) in
+        rw (take_of_length-le (ops ++ [ op ]) long, drop_of_length-le (ops ++ [ op ]) long)
+          (now ∙ ap listed (sym (after_append ops op t id base)))
+    where
+      not_less : (a b : ℕ) → leb a b ≡ false → suc b ≤ a
+      not_less a b isnt = grind only isnt
+
+  -- It goes back itself.
+  pub reads_cut : (m : ℕ) (ops : List Op) (vs : List Version) → Reads p x ops t id base vs
+      → Reads p x (take m ops) t id base (back x (drop m ops) t id vs)
+  reads_cut m ops vs all k =
+      let (n, front, rest) = cut_place k m ops in
+      ap (passing p) (sym (back_append x (drop k (take m ops)) (drop m ops) t id vs) ∙ ap (λ later. back x later t id vs) rest)
+      ∙ all n ∙ ap (λ ops. listed (after ops t id base)) (sym front)
+
+  -- Others change a row that it hasn't touched.
+  pub reads_other : (ops : List Op) (vs vs' : List Version) → Untouched x vs → Untouched x vs' → passing p vs' ≡ passing p vs
+      → Reads p x ops t id base vs → Reads p x ops t id base vs'
+  reads_other ops vs vs' free free' same all k =
+      ap (passing p) (back_apart x (drop k ops) t id vs' free') ∙ same ∙ ap (passing p) (sym (back_apart x (drop k ops) t id vs free)) ∙ all k
+
+  -- VACUUM takes what it doesn't see.
+  pub reads_left : (s : State) (gone : Test) → Dead s gone → s x ≡ 0 → s 0 ≡ 2 → ((v : Version) → gone v ≡ true → p v ≡ false)
+      → (ops : List Op) (vs : List Version) → ((k : ℕ) → Tidy s x (back x (drop k ops) t id vs))
+      → Reads p x ops t id base vs → Reads p x ops t id base (left gone vs)
+  reads_left s gone dead running zeroth drops ops vs tidy all k =
+      ap (passing p) (back_left s gone dead x running zeroth (drop k ops) t id vs
+          λ j. subst (λ later. Tidy s x (back x later t id vs)) (sym (drop-drop j k ops)) (tidy (k + j)))
+      ∙ passing_left p gone (back x (drop k ops) t id vs) drops ∙ all k

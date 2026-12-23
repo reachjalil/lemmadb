@@ -1,0 +1,407 @@
+-- What a transaction has noted: only its own writes that went well add to it. So a commit leaves every table as it was
+-- where none of them went well.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use finish_index
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append_ops, begun, build_index, commit, commit_logged,
+    create_index, create_table, delete, delete_at_place, did, drop_last_index, end_version, fail, fail_with, failed, holding,
+    if_free, insert, insert_at_place, is_failed, is_held, leave, let_go, logged, marking, may_target, noted, old_row, replace,
+    resumed, rolled, settle, snapshot_of, stop, stopped, store, table_at, taking, target, target_at, target_seen, update,
+    update_at_place, update_mode, wait, waiting, with_locked, with_locks, with_new_row, with_new_version, with_row_locks,
+    with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Drafting use start_cases
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use logged_only, written
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who_at
+from Rattle.lemma_core.specs.Lemmas.Locked use finish_index_same
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use At, on_there
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_truth
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, all_append, all_at, all_changed, all_map, all_remove, all_set, hold_cases, mark_cases, set_there, undo_cases
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Unnamed, names, names_any
+from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, lock_cases, taking_cases
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows
+from Rattle.lemma_core.specs.Table use all_under, fill_unique, no_record, unique_allows
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, Blocked, Db, Done, DropIndex, Duplicate, Free, Gone, Outcome, Put, Row, Table,
+    TooLate, Update as RowUpdate, Wait, heap-Verdict as Verdict, heap-Version as Version,
+    ops-Op as Op, rowlock-RowMode as RowMode
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, set, take, take-length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. What a write came to
+
+abbrev pub went_well : Outcome → Bool
+went_well Done = true
+went_well (Row _) = true
+went_well _ = false
+
+-- A write by `x` to table `t` that went well
+abbrev pub writes_to : (x t : ℕ) → {db after : Db} → Call db after → Bool
+writes_to x t {db} (Insert xid table row _ _ _) = (eqb xid x && eqb table t) && went_well (insert xid table row db).1
+writes_to x t {db} (Update xid table id row _ _ _ _) = (eqb xid x && eqb table t) && went_well (update xid table id row db).1
+writes_to x t {db} (Delete xid table id _ _ _) = (eqb xid x && eqb table t) && went_well (delete xid table id db).1
+writes_to _ _ _ = false
+
+index_active : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → (create_index table columns unique db).0.active ≡ db.active
+index_active table columns unique db =
+    by_bool (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+      (λ bad. rw bad refl) λ fine. rw fine (go (blocker 0 table BUILDING db.locks))
+  where
+    built : (tree : List (List ℕ × ℕ)) (db : Db) → (build_index table columns unique tree db).0.active ≡ db.active
+    built tree db =
+        let (_, _, is) = written (ops_bytes [ AddIndex table unique columns ]) db in
+        let same = ap (λ (it : Db). it.active) is in
+        by_bool (append_ops (ops_bytes [ AddIndex table unique columns ]) db).1 (λ is. rw is same) λ isnt. rw isnt same
+    Same : Db × Outcome → Type 0
+    Same it = it.0.active ≡ db.active
+    go : (found : Option ℕ) → Same (elim found [
+        | some holder ↦ (db, Blocked holder)
+        | none ↦
+            let free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+            let first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true) in
+            cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
+      ])
+    go (some _) = refl
+    go none =
+        let free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db in
+        let first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true) in
+        by_bool first.1 (λ is. rw is (built first.0 free)) λ isnt. rw isnt refl
+
+drop_active : (table : ℕ) (db : Db) → (drop_last_index table db).0.active ≡ db.active
+drop_active table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0) (λ bad. rw bad refl)
+    λ fine. rw fine (
+      let (_, _, is) = written (ops_bytes [ DropIndex table ]) db in
+      let same = ap (λ (it : Db). it.active) is in
+      by_bool (append_ops (ops_bytes [ DropIndex table ]) db).1 (λ is. rw is same) λ isnt. rw isnt same)
+
+table_active : (columns : ℕ) (db : Db) → (create_table columns db).0.active ≡ db.active
+table_active columns db =
+    let (_, _, is) = written (ops_bytes [ AddTable columns ]) db in
+    let same = ap (λ (it : Db). it.active) is in
+    by_bool (append_ops (ops_bytes [ AddTable columns ]) db).1 (λ is. rw is same) λ isnt. rw isnt same
+
+-- `P` holds for what `x` has noted, while it hasn't failed.
+abbrev pub Of : (x : ℕ) → (List Op → Type 0) → Active → Type 0
+Of x P mine = mine.xid ≡ x → mine.failed ≡ false → P mine.ops
+
+abbrev pub Has : (x : ℕ) → (List Op → Type 0) → Db → Type 0
+Has x P db = All (Of x P) db.active
+
+pub has_then : (x : ℕ) (P Q : List Op → Type 0) → ((ops : List Op) → P ops → Q ops) → (db : Db) → Has x P db → Has x Q db
+has_then x P Q each db = all_map (Of x P) (Of x Q) (λ mine it own on. each mine.ops (it own on)) db.active
+
+-- What the answer says was noted
+abbrev pub new_row : (table : ℕ) → List Value → Outcome → Option Op
+new_row table row (Row id) = some (Put table id row)
+new_row _ _ _ = none
+
+abbrev pub if_done : Op → Outcome → Option Op
+if_done op Done = some op
+if_done _ _ = none
+
+mod _ (x : ℕ) (Before After : List Op → Type 0) where
+  abbrev pub Grows : (xid : ℕ) → Option Op → Type 0
+  Grows _ none = Unit {0}
+  Grows xid (some op) = xid ≡ x → (ops : List Op) → Before ops → After (ops ++ [ op ])
+
+  abbrev pub Grown_by : {db after : Db} → Call db after → Type 0
+  Grown_by {db} (Insert xid table row _ _ _) = Grows xid (new_row table row (insert xid table row db).1)
+  Grown_by {db} (Update xid table id row _ _ _ _) = Grows xid (if_done (Put table id row) (update xid table id row db).1)
+  Grown_by {db} (Delete xid table id _ _ _) = Grows xid (if_done (Gone table id) (delete xid table id db).1)
+  Grown_by _ = Unit {0}
+
+mod _ (x : ℕ) (Before After : List Op → Type 0) (cut : (n : ℕ) (ops : List Op) → Before ops → After (take n ops)) where
+  weaker : (db : Db) → Has x Before db → Has x After db
+  weaker = has_then x Before After λ ops is. subst After (take-length ops) (cut (length ops) ops is)
+
+  -- ---- 2. The steps of a write
+
+  fail_notes : (at : ℕ) (db : Db) → Has x Before db → Has x After (fail at db)
+  fail_notes at db all = go (get_elem? db.active at) refl
+    where
+      go : (found : Option Active) → get_elem? db.active at ≡ found → Has x After (fail_with at found db)
+      go none _ = weaker db all
+      go (some mine) is = pick mine.marked
+        where
+          pick : (marked : Bool) → Has x After (cond marked (stop at mine db) (rolled at mine db))
+          pick true = all_set (Of x After) db.active at (stopped mine) (weaker db all) (all_at (Of x After) db.active at mine is (weaker db all))
+          pick false = all_set (Of x After) db.active at (failed mine) (weaker db all) (λ _ on. absurd (cc only on))
+
+  wait_notes : (at xid holder : ℕ) (db : Db) → Has x Before db → Has x After (wait at xid holder db).0
+  wait_notes at xid holder db all = by_bool (deadlock (waiting xid holder db).waits xid)
+      (λ is. rw is (fail_notes at (waiting xid holder db) all)) λ isnt. rw isnt (weaker db all)
+
+  mod _ (xid table : ℕ) where
+    -- The transaction can go on at its place.
+    abbrev Placed : Db × Result ℕ Outcome → Type 0
+    Placed (db, Err _) = Has x After db
+    Placed (db, Ok at) = At at xid db.active × Has x Before db
+
+    abbrev Found : (at : ℕ) → Db × Result Spot Outcome → Type 0
+    Found _ (db, Err _) = Has x After db
+    Found at (db, Ok _) = At at xid db.active × Has x Before db
+
+    writer_notes : (db : Db) → Has x Before db → Placed (writer xid table db)
+    writer_notes db all = go (active_at xid db.active) refl
+      where
+        go : (found : Option ℕ) → active_at xid db.active ≡ found → Placed (writer_at found xid table db)
+        go none _ = weaker db all
+        go (some at) is = by_bool (is_failed at db) (λ off. rw off (weaker db all))
+            λ on. by_bool (is_held at db || leb (length db.tables) table) (λ out. rw (on, out) (weaker db all))
+              λ low. rw (on, low) (free (blocker xid table WRITING db.locks) (on_there at xid db is on))
+          where
+            free : (found : Option ℕ) → At at xid db.active
+                → Placed (elim found [
+                  | none ↦ (with_locks (tried xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db), Ok at)
+                  | some holder ↦ ((wait at xid holder (with_waits (without_waiter xid db.waits) db)).0,
+                      Err (wait at xid holder (with_waits (without_waiter xid db.waits) db)).1)
+                ])
+            free none it = (it, all)
+            free (some holder) _ = wait_notes at xid holder (with_waits (without_waiter xid db.waits) db) all
+
+    target_notes : (at id : ℕ) (db : Db) → At at xid db.active → Has x Before db → Found at (target at xid table id db)
+    target_notes at id db it all = go (find id (ids (table_at table db).records))
+      where
+        allowed : (spot : Spot) (verdict : Verdict) → Found at (may_target at xid spot verdict db)
+        allowed _ Free = (it, all)
+        allowed _ (Wait holder) = wait_notes at xid holder db all
+        allowed _ TooLate = fail_notes at db all
+        seen : (place : ℕ) (versions : List Version) (found : Option ℕ) → Found at (target_seen at xid place versions found db)
+        seen _ _ none = weaker db all
+        seen place versions (some v) = allowed (place, v) (may_end db.status xid (get_or versions v _).xmax)
+        go : (found : Option ℕ) → Found at (target_at at xid (table_at table db).records found db)
+        go none = weaker db all
+        go (some place) =
+            let versions = (get_or (table_at table db).records place no_record).versions in
+            seen place versions (seen_version db.status (snapshot_of at db) versions)
+
+    -- An answer that says that the transaction noted something is allowed to.
+    abbrev Fair : (Outcome → Option Op) → Db × Outcome → Type 0
+    Fair says (db, outcome) = Grows x Before After xid (says outcome) → Has x After db
+
+    if_free_notes : (says : Outcome → Option Op) (at : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
+        → Has x Before db → Fair says (next db) → Fair says (if_free at xid late verdict next db)
+    if_free_notes _ _ _ Free _ _ _ after = after
+    if_free_notes _ at _ (Wait holder) _ db all _ = λ _. wait_notes at xid holder db all
+    if_free_notes _ at _ TooLate _ db all _ = λ _. fail_notes at db all
+
+    did_notes : (at : ℕ) (change : Table → Table) (op : Op) (db : Db) → At at xid db.active → Has x Before db
+        → Grows x Before After xid (some op) → Has x After (did at table change op db)
+    did_notes at change op db it all grows =
+        all_changed (Of x After) db.active at (noted op) (λ mine here _ own on.
+          let one : mine ≡ it.mine = cc only (here, it.here) in
+          let same : mine.xid ≡ it.mine.xid = ap (λ (mine : Active). mine.xid) one in
+          grows (sym it.same ∙ sym same ∙ own) mine.ops (all_at (Of x Before) db.active at mine here all own on)) (weaker db all)
+
+    taking_notes : (says : Outcome → Option Op) (at id : ℕ) (mode : RowMode) (next : Db → Db × Outcome) (db : Db) → At at xid db.active
+        → Has x Before db → ((now : Db) → At at xid now.active → Has x Before now → Fair says (next now))
+        → Fair says (taking at xid table id mode next db)
+    taking_notes says at id mode next db it all goes =
+        taking_cases at xid table id mode db it.mine it.here (λ step. Fair says step) next
+          (λ locks holder _. wait_notes at xid holder (with_row_locks locks db) all)
+          λ locks locked. goes (holding_rows at it.mine locked locks db)
+            (record {
+              mine = with_locked locked it.mine; here = set_there db.active at it.mine (with_locked locked it.mine) it.here;
+              same = it.same; on = it.on;
+            })
+            (all_set (Of x Before) db.active at (with_locked locked it.mine) all (all_at (Of x Before) db.active at it.mine it.here all))
+
+    insert_notes : (row : List Value) (db : Db) → Has x Before db → Fair (new_row table row) (insert xid table row db)
+    insert_notes row db all = go (writer xid table db) (writer_notes db all)
+      where
+        go : (step : Db × Result ℕ Outcome) → Placed step → Fair (new_row table row) (and_then step (insert_at_place xid table row))
+        go (db, Err _) all = λ _. all
+        go (db, Ok at) (it, all) =
+            let here = table_at table db in
+            by_bool (not (eqb (length row) here.columns) || eqb here.next_id LAST) (λ bad. rw bad (λ _. weaker db all))
+              λ fine. rw fine (
+                if_free_notes (new_row table row) at Duplicate (unique_allows db.status xid here none row) (store at xid table row) db all
+                  (did_notes at (with_new_row xid row) (Put table here.next_id row) db it all))
+
+    update_notes : (id : ℕ) (row : List Value) (db : Db) → Has x Before db → Fair (if_done (Put table id row)) (update xid table id row db)
+    update_notes id row db all = go (writer xid table db) (writer_notes db all)
+      where
+        changes : (at : ℕ) (step : Db × Result Spot Outcome) → Found at step
+            → Fair (if_done (Put table id row)) (and_then step λ spot db.
+              taking at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes)
+                (replace at xid table id row spot) db)
+        changes _ (db, Err _) all = λ _. all
+        changes at (db, Ok spot) (it, all) =
+            taking_notes (if_done (Put table id row)) at id (update_mode (old_row table spot db) row (table_at table db).indexes)
+              (replace at xid table id row spot) db it all λ now it all.
+                if_free_notes (if_done (Put table id row)) at Duplicate (unique_allows now.status xid (table_at table now) (some id) row)
+                  (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) now all
+                  (did_notes at (with_new_version xid id row spot) (Put table id row) now it all)
+        go : (step : Db × Result ℕ Outcome) → Placed step → Fair (if_done (Put table id row)) (and_then step (update_at_place xid table id row))
+        go (db, Err _) all = λ _. all
+        go (db, Ok at) (it, all) = by_bool (eqb (length row) (table_at table db).columns)
+            (λ fine. rw fine (changes at (target at xid table id db) (target_notes at id db it all)))
+            λ bad. rw bad (λ _. weaker db all)
+
+    delete_notes : (id : ℕ) (db : Db) → Has x Before db → Fair (if_done (Gone table id)) (delete xid table id db)
+    delete_notes id db all = go (writer xid table db) (writer_notes db all)
+      where
+        ends : (at : ℕ) (step : Db × Result Spot Outcome) → Found at step
+            → Fair (if_done (Gone table id)) (and_then step λ spot. taking at xid table id RowUpdate
+              (λ db. (did at table (end_version xid spot) (Gone table id) db, Done)))
+        ends _ (db, Err _) all = λ _. all
+        ends at (db, Ok spot) (it, all) =
+            taking_notes (if_done (Gone table id)) at id RowUpdate (λ db. (did at table (end_version xid spot) (Gone table id) db, Done)) db it all
+              λ now it all. did_notes at (end_version xid spot) (Gone table id) now it all
+        go : (step : Db × Result ℕ Outcome) → Placed step → Fair (if_done (Gone table id)) (and_then step (delete_at_place xid table id))
+        go (db, Err _) all = λ _. all
+        go (db, Ok at) (it, all) = ends at (target at xid table id db) (target_notes at id db it all)
+
+  -- ---- 3. The other calls
+
+  leaves_notes : (at outcome xid : ℕ) (db after : Db) → after.active ≡ db.active → Has x Before db
+      → Has x After (leave at (settle outcome xid after))
+  leaves_notes at outcome xid db after same all =
+      all_remove (Of x After) after.active at (subst (All (Of x After)) (sym same) (weaker db all))
+
+  commit_notes : (xid : ℕ) (db : Db) → Has x Before db → Has x After (commit xid db).0
+  commit_notes xid db all = place (active_at xid db.active) refl
+    where
+      ends : (at : ℕ) (step : Db × Bool) → step.0.active ≡ db.active → Has x After (commit_logged at xid step).0
+      ends at (after, true) same = leaves_notes at 1 xid db after same all
+      ends at (after, false) same = leaves_notes at 2 xid db after same all
+      place : (at : Option ℕ) → active_at xid db.active ≡ at → Has x After (commit xid db).0
+      place none is = rw is (weaker db all)
+      place (some at) is =
+          let freed = let_go at xid db in
+          let (_, _, same) = logged_only at freed in
+          rw is (by_bool (is_failed at db) (λ off. rw off (leaves_notes at 2 xid db freed refl all))
+            λ on. rw on (ends at (logged at freed) (ap (λ (it : Db). it.active) same)))
+
+  abort_notes : (xid : ℕ) (db : Db) → Has x Before db → Has x After (abort xid db).0
+  abort_notes xid db all = place (active_at xid db.active) refl
+    where
+      place : (at : Option ℕ) → active_at xid db.active ≡ at → Has x After (abort xid db).0
+      place none is = rw is (weaker db all)
+      place (some at) is = rw is (leaves_notes at 2 xid db (let_go at xid db) refl all)
+
+  pub one_notes : After [] → (db after : Db) → (call : Call db after) → Grown_by x Before After call → Has x Before db → Has x After after
+  one_notes nil db _ call grown all = go call grown
+    where
+      later_all : Has x After db
+      later_all = weaker db all
+      set_one : (at : ℕ) (mine to : Active) → get_elem? db.active at ≡ some mine → (Of x After mine → Of x After to)
+          → All (Of x After) (set db.active at to)
+      set_one at mine to here moves = all_set (Of x After) db.active at to later_all (moves (all_at (Of x After) db.active at mine here later_all))
+      same_active : (after : Db) → after.active ≡ db.active → Has x After after
+      same_active after same = subst (All (Of x After)) (sym same) later_all
+      go : {after : Db} (call : Call db after) → Grown_by x Before After call → Has x After after
+      go (Begin repeatable) _ = all_append (Of x After) db.active [ begun repeatable db ] later_all (λ _ _. nil, tt)
+      go (Hold xid on _) _ = hold_cases (Has x After) xid on db later_all λ at mine here _ _ _. set_one at mine (holding on db mine) here λ it. it
+      go (Mark xid _) _ = mark_cases (Has x After) xid db later_all λ at mine here _. set_one at mine (marking mine) here λ it. it
+      go (UndoTo xid mark _ _) _ = undo_cases (Has x After) xid mark db later_all λ at mine here _ _.
+          all_set (Of x After) db.active at (resumed _ mark mine) later_all
+            λ own on. cut _ mine.ops (all_at (Of x Before) db.active at mine here all own on)
+      go (Insert xid table row _ _ _) grows = insert_notes xid table row db all grows
+      go (Update xid table id row _ _ _ _) grows = update_notes xid table id row db all grows
+      go (Delete xid table id _ _ _) grows = delete_notes xid table id db all grows
+      go (Lock xid table id mode waits _ _ _) _ = lock_cases (Has x After) xid table id mode db waits later_all (λ _ _. later_all)
+          λ at mine here _ _. (
+            (λ locks its. fail_notes at (with_waits its (with_row_locks locks db)) all),
+            λ _ _ locked. set_one at mine (with_locked locked mine) here λ it. it)
+      go (Commit xid _) _ = commit_notes xid db all
+      go (Abort xid _) _ = abort_notes xid db all
+      go Vacuum _ = later_all
+      go (VacuumRows _ _) _ = later_all
+      go (DropEmpty _) _ = later_all
+      go (CreateTable columns _) _ = same_active (create_table columns db).0 (table_active columns db)
+      go (CreateIndex table columns unique _ _ _) _ =
+          same_active (create_index table columns unique db).0 (index_active table columns unique db)
+      go (StartIndex xid table columns unique _ _) _ = start_cases (Has x After) xid table columns unique db later_all
+          (λ _ _ _ _ _ _ _. later_all) λ at _ holder _ _ _ _. wait_notes at xid holder (with_waits (without_waiter xid db.waits) db) all
+      go (FinishIndex draft _ _ _ sorted whole) _ =
+          same_active (finish_index draft db).0 (finish_index_same draft db sorted whole).0
+      go (DropLastIndex table _) _ = same_active (drop_last_index table db).0 (drop_active table db)
+      go (Renew _ _ _) _ = later_all
+
+-- ---- 4. A transaction whose writes to the table haven't gone well
+
+names_more : (t : ℕ) (a b : List Op) → names_any t (a ++ b) ≡ (names_any t a || names_any t b)
+names_more _ [] _ = refl
+names_more t (op ∷ rest) b = rw (names_more t rest b) grind
+
+pub names_first : (t n : ℕ) (ops : List Op) → names_any t ops ≡ false → names_any t (take n ops) ≡ false
+names_first _ zero _ _ = refl
+names_first _ (suc _) [] _ = refl
+names_first t (suc n) (op ∷ rest) isnt =
+    let first : names t op ≡ false = grind only isnt in
+    let others : names_any t rest ≡ false = grind only isnt in rw (first, names_first t n rest others) refl
+
+abbrev pub Nothing : (x t : ℕ) → Db → Type 0
+Nothing x t = Has x (λ ops. names_any t ops ≡ false)
+
+mod _ (x t : ℕ) where
+  abbrev None : List Op → Type 0
+  None ops = names_any t ops ≡ false
+
+  other_table : (xid table : ℕ) (op : Op) → names t op ≡ eqb table t → ((eqb xid x && eqb table t) && true) ≡ false → Grows x None None xid (some op)
+  other_table xid table op is miss own ops none_ =
+      let other : names t op ≡ false = grind only (own, miss, is) in names_more t ops [ op ] ∙ rw (none_, other) refl
+
+  row_elsewhere : (xid table : ℕ) (row : List Value) (outcome : Outcome) → ((eqb xid x && eqb table t) && went_well outcome) ≡ false
+      → Grows x None None xid (new_row table row outcome)
+  row_elsewhere xid table row (Row id) miss = other_table xid table (Put table id row) refl miss
+  row_elsewhere _ _ _ _ _ = tt
+
+  done_elsewhere : (xid table : ℕ) (op : Op) (outcome : Outcome) → names t op ≡ eqb table t
+      → ((eqb xid x && eqb table t) && went_well outcome) ≡ false → Grows x None None xid (if_done op outcome)
+  done_elsewhere xid table op Done is miss = other_table xid table op is miss
+  done_elsewhere _ _ _ _ _ _ = tt
+
+  elsewhere : {db after : Db} (call : Call db after) → writes_to x t call ≡ false → Grown_by x None None call
+  elsewhere {db} (Insert xid table row _ _ _) miss = row_elsewhere xid table row (insert xid table row db).1 miss
+  elsewhere {db} (Update xid table id row _ _ _ _) miss = done_elsewhere xid table (Put table id row) (update xid table id row db).1 refl miss
+  elsewhere {db} (Delete xid table id _ _ _) miss = done_elsewhere xid table (Gone table id) (delete xid table id db).1 refl miss
+  elsewhere (Begin _) _ = tt
+  elsewhere (Hold _ _ _) _ = tt
+  elsewhere (Mark _ _) _ = tt
+  elsewhere (UndoTo _ _ _ _) _ = tt
+  elsewhere (Lock _ _ _ _ _ _ _ _) _ = tt
+  elsewhere (Commit _ _) _ = tt
+  elsewhere (Abort _ _) _ = tt
+  elsewhere Vacuum _ = tt
+  elsewhere (VacuumRows _ _) _ = tt
+  elsewhere (DropEmpty _) _ = tt
+  elsewhere (CreateTable _ _) _ = tt
+  elsewhere (CreateIndex _ _ _ _ _ _) _ = tt
+  elsewhere (StartIndex _ _ _ _ _ _) _ = tt
+  elsewhere (FinishIndex _ _ _ _ _ _) _ = tt
+  elsewhere (DropLastIndex _ _) _ = tt
+  elsewhere (Renew _ _ _) _ = tt
+
+  pub still_nothing : (was db : Db) → Calls (λ _ _ call. writes_to x t call ≡ false) was db → Nothing x t was → Nothing x t db
+  still_nothing was _ nothing all = all
+  still_nothing was _ (and_call {now} {after} before call spares) all =
+      one_notes x None None (names_first t) refl now after call (elsewhere call spares) (still_nothing was now before all)
+
+-- The next transaction has no changes yet.
+pub none_yet : (t : ℕ) (db : Db) → Reach db → Nothing (length db.status) t db
+none_yet t db reach = all_map (IsActive db.status) (Of (length db.status) (λ ops. names_any t ops ≡ false))
+    (λ mine is same _. absurd (omega only (is.low, same))) db.active (reach_truth db reach).running.each
+
+-- If no write of the transaction to a table went well, its commit leaves the table alone.
+pub unnamed_yet : (t : ℕ) (was db : Db) → Reach was → Calls (λ _ _ call. writes_to (length was.status) t call ≡ false) was db
+    → Unnamed t (length was.status) db
+unnamed_yet t was db reach calls mine is =
+    let (at, here, same) = who_at (length was.status) db.active mine is in
+    all_at (Of (length was.status) (λ ops. names_any t ops ≡ false)) db.active at mine here
+      (still_nothing (length was.status) t was db calls (none_yet t was reach)) same

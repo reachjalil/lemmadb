@@ -44,9 +44,30 @@
   {
     "name": "a log that was not read to its end passes",
     "file": "src/main.rt",
-    "old": "let same = read == log.len()\n        && crc32c",
-    "new": "let same = crc32c",
+    "old": "let same = read == log.len()\n        && counted",
+    "new": "let same = counted",
     "breaks": "restart"
+  },
+  {
+    "name": "a new database that counts other frames passes",
+    "file": "src/main.rt",
+    "old": "        && counted\n",
+    "new": "",
+    "breaks": "restart"
+  },
+  {
+    "name": "a call brings a new database",
+    "file": "src/main.rt",
+    "old": "14 => { db.drop_empty(table); }",
+    "new": "14 => { *db = Db::new(); }",
+    "breaks": "act"
+  },
+  {
+    "name": "a draft outlives its database",
+    "file": "src/main.rt",
+    "old": "            draft = None;\n            if !restart",
+    "new": "            if !restart",
+    "breaks": "run"
   },
   {
     "name": "the new database is compared with itself",

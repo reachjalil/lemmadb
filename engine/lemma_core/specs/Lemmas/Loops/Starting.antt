@@ -9,7 +9,7 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use LAST, Rows, append, changed_at, fresh, replay, with_tables
 from Rattle.lemma_core.specs.Lemmas.Loops use bool_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallIds, small_ops
-from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_shorter
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
     Mapped, at_fits, at_set, finish as pushed_all, changed_set, mapped_end, mapped_next, table_past, table_set,
     take_turn, turn
@@ -26,9 +26,10 @@ from Rattle.lemma_core.specs.Replaying use
     version_entries, with_next
 from Rattle.lemma_core.specs.Sound use AllSorted
 from Rattle.lemma_core.specs.Table use
-    Covered, Tree, alone, can_apply_all, fill, fill_versions, key_of, raised, with_index, with_rows, with_tree
+    Covered, Tree, alone, can_apply_all, fill, fill_versions, key_of, raised, shortened, with_index, with_rows,
+    with_tree
 from Rattle.lemma_core.types use
-    AddIndex, Db, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+    AddIndex, Db, DropIndex, Gone, Keyed, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
 from native.List use drop, drop_of_length-le, get_elem?, length, set, take
 from native.Bool use eqb, leb
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
@@ -333,6 +334,10 @@ mod _ (tables : List Table) (rows : List Rows) (at : ℕ) where
         ap (λ now. (set tables at now, rows)) is
         ∙ ap (λ tables. (tables, rows)) (table_set tables at (with_index columns unique []) there)
 
+    pub noted_drop : (now : Table) → now ≡ shortened its → (set tables at now, rows) ≡ gathered (DropIndex at) tables rows
+    noted_drop now is =
+        ap (λ now. (set tables at now, rows)) is ∙ ap (λ tables. (tables, rows)) (table_set tables at shortened there)
+
     mod _ {found : Rows} (found_there : get_elem? rows at ≡ some found) where
       pub noted_put : (id : ℕ) (row : List Value) (now : Table) (after : Rows) → now ≡ with_next id its
           → after ≡ put_in id row found
@@ -364,6 +369,9 @@ mod _ (tables : List Table) (rows : List Rows) (at : ℕ) where
     noted_no_index unique columns =
         ap (λ tables. (tables, rows)) (sym (table_past tables at (with_index columns unique []) past))
 
+    pub noted_no_drop : (tables, rows) ≡ gathered (DropIndex at) tables rows
+    noted_no_drop = ap (λ tables. (tables, rows)) (sym (table_past tables at shortened past))
+
     rows_none : (edit : Rows → Rows) → rows ≡ changed_at at edit rows
     rows_none edit = sym (rows_past rows at edit (omega (past, ready_pair tables rows ready)))
 
@@ -393,6 +401,9 @@ mod _ (table now : Table) (keeps : Keeps table) (empty : table.records ≡ []) w
       one_more : (l : List Keyed) → AllSorted l → AllSorted (l ++ [ last ])
       one_more [] _ = (tt, tt)
       one_more (_ ∷ l) sorted = (sorted.0, one_more l sorted.1)
+
+  pub keeps_noted_drop : now ≡ shortened table → Keeps now
+  keeps_noted_drop is = keeps_shorter table now keeps is
 
   pub keeps_noted_id : (id : ℕ) → now ≡ with_next id table → Keeps now
   keeps_noted_id id is = subst Keeps (sym is) (record {

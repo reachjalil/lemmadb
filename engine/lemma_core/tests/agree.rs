@@ -50,6 +50,7 @@ pub fn run(seed: u64, steps: usize) {
     let mut db = Db::new();
     let mut open: Vec<u64> = Vec::new();
     let mut marks: Vec<(u64, u64)> = Vec::new();
+    let mut drafts: Vec<Draft> = Vec::new();
     // Half of the histories fight over two rows of one table.
     let hot = seed % 2 == 0;
     println!("start\t\t{db:?}");
@@ -61,12 +62,30 @@ pub fn run(seed: u64, steps: usize) {
         let xid = if open.is_empty() || random.below(25) == 0 { random.below(9) }
             else { open[random.below(open.len() as u64) as usize] };
         let id = if hot { 1 + random.below(2) } else { random.below(5) };
+        if !drafts.is_empty() && random.below(3) == 0 {
+            let at = random.below(drafts.len() as u64) as usize;
+            let before = format!("{:?}", drafts[at]);
+            if drafts[at].stage == Stage::Full || random.below(8) == 0 {
+                let answer = db.finish_index(drafts.swap_remove(at));
+                println!("finish_index {before}\t{answer:?}\t{db:?}");
+            } else {
+                let count = random.below(4) as usize;
+                let answer = db.grow_index(&mut drafts[at], count);
+                println!("grow_index {count} {before}\t({:?}, {answer:?})\t", drafts[at]);
+            }
+            continue;
+        }
         // A table, two committed rows, and then three transactions that change them.
         let choice = match step {
             0 => 0,
+            // The others begin with an index, before any writer can be in its way.
+            1 if !hot => 1,
+            5 if seed % 4 == 0 => 1,
             1 | 5 | 6 | 7 if hot => 3,
             2 | 3 if hot => 10,
             4 if hot => 31,
+            // Cleaning up, or cutting the log
+            _ if random.below(7) == 0 => 37 + random.below(4).min(2),
             _ if hot && open.len() < 3 && random.below(2) == 0 => 3,
             _ if hot && random.below(4) == 0 => 45,
             _ if hot && random.below(4) > 0 => 16 + random.below(9),
@@ -83,6 +102,19 @@ pub fn run(seed: u64, steps: usize) {
             if random.below(3) == 0 { names.push(random.below(columns as u64) as usize); }
             if random.below(12) == 0 { names.clear(); }
             let unique = random.below(2) == 0;
+            if step > 1 && random.below(3) > 0 {
+                // Mostly for a transaction that has just begun
+                let xid = if random.below(5) == 0 { xid } else {
+                    open.push(db.begin(false));
+                    println!("begin false\t{}\t{db:?}", open[open.len() - 1]);
+                    open[open.len() - 1]
+                };
+                let call = format!("start_index {xid} {table} {names:?} {unique}");
+                let answer = db.start_index(xid, table, names, unique);
+                println!("{call}\t{answer:?}\t{db:?}");
+                drafts.extend(answer.ok());
+                continue;
+            }
             let call = format!("create_index {table} {names:?} {unique}");
             let answer = db.create_index(table, names, unique);
             println!("{call}\t{answer:?}\t{db:?}");
@@ -116,8 +148,12 @@ pub fn run(seed: u64, steps: usize) {
             println!("reads {xid} {table} {pred:?} {column} {desc} {limit}\t{reads:?}\t");
             let early = plan::stops_early(&db, xid, table, &pred, column, desc, limit);
             println!("stops_early {xid} {table} {pred:?} {column} {desc} {limit}\t{early:?}\t");
+            let first = plan::early(&db, xid, table, &pred, column, desc, limit);
+            println!("early {xid} {table} {pred:?} {column} {desc} {limit}\t{first:?}\t");
             println!("index_used {table} {pred:?}\t{:?}\t", plan::uses_index(&db, table, &pred));
             println!("matching_rows {xid} {table} {pred:?}\t{:?}\t", plan::matching(&db, xid, table, &pred));
+            let (from, most) = (random.below(4), random.below(5) as usize);
+            println!("part {xid} {table} {pred:?} {from} {most}\t{:?}\t", plan::part(&db, xid, table, &pred, from, most));
         } else if choice == 28 {
             let on = random.below(3) > 0;
             let answer = db.hold(xid, on);
@@ -156,6 +192,12 @@ pub fn run(seed: u64, steps: usize) {
             open.retain(|it| *it != xid);
             let answer = db.abort(xid);
             println!("abort {xid}\t{answer:?}\t{db:?}");
+        } else if choice == 37 && random.below(3) > 0 {
+            // Mostly on a table that has an index
+            let indexed = db.tables.iter().position(|it| !it.indexes.is_empty());
+            let table = if random.below(4) > 0 { indexed.unwrap_or(table) } else { table };
+            let answer = db.drop_last_index(table);
+            println!("drop_last_index {table}\t{answer:?}\t{db:?}");
         } else if choice == 37 {
             println!("stored\t{:?}\t", db.stored());
         } else if choice == 38 && step % 3 == 0 {
@@ -172,10 +214,32 @@ pub fn run(seed: u64, steps: usize) {
                 println!("start\t\t{back:?}");
                 db = back;
                 open.clear();
+                drafts.clear();
             }
         } else {
-            let answer = db.vacuum();
-            println!("vacuum\t{answer:?}\t{db:?}");
+            match random.below(8) {
+                0 => {
+                    let answer = db.vacuum();
+                    println!("vacuum\t{answer:?}\t{db:?}");
+                }
+                1 => {
+                    let answer = db.drop_empty(table);
+                    println!("drop_empty {table}\t{answer:?}\t{db:?}");
+                }
+                2 => println!("oldest\t{:?}\t", db.oldest()),
+                6 => {
+                    // Mostly as after storing the log, and else as after a file that was written anew
+                    let frames = if random.below(3) > 0 { db.frames() } else { random.below(9) };
+                    db.cut_log(frames);
+                    println!("cut_log {frames}\t\t{db:?}");
+                }
+                7 => println!("frame_count\t{:?}\t", db.frames()),
+                _ => {
+                    let ids: Vec<u64> = (0..random.below(5)).map(|_| random.below(6)).collect();
+                    let answer = db.vacuum_rows(table, &ids);
+                    println!("vacuum_rows {table} {ids:?}\t{answer:?}\t{db:?}");
+                }
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 -- What the database means.
 pub mod Disk
+pub mod Drafts
 pub mod Engine
 pub mod Heap
 pub mod Ops
@@ -10,6 +11,7 @@ pub mod Sound
 pub mod Table
 pub mod Lemmas
 
+pub from Drafts use *
 pub from Engine use *
 pub from Heap use *
 pub from Ops use *

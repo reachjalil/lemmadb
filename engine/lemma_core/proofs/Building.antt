@@ -7,7 +7,7 @@ use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.specs use can_apply, has_null, ids_with, key_of, project
 from Rattle.lemma_core.specs.Lemmas.Loops use under_end
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use index_fits, put_fits, put_nowhere, tree_twice
-from Rattle.lemma_core.types use Gone, Table
+from Rattle.lemma_core.types use DropIndex, Gone, Table
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from native.List use get_elem?, length
 from std.Bool use false, true
@@ -50,6 +50,9 @@ gone_is (_ ∷ rest) zero _ =
 gone_is (_ ∷ rest) (suc at) id =
     let same : ltb (suc at) (suc (length rest)) ≡ ltb at (length rest) = grind in same ∙ gone_is rest at id
 
+drop_is : (tables : List Table) (at : ℕ) → ltb at (length tables) ≡ can_apply tables (DropIndex at)
+drop_is tables at = gone_is tables at 0
+
 pub can_apply-returns {𝓁} : needs.can_apply-returns-goal {𝓁}
 can_apply-returns known =
     let tables = known.args.tables.now in
@@ -79,10 +82,14 @@ can_apply-returns known =
                     grind only (put_fits tables at large.element-tables.is id row, large.if-id-lt18446744073709551615.is)
               ]
           ] ∙ ap (can_apply tables) (sym way.in-Put.is)
-      | inr (inr (inr way)) ↦
+      | inr (inr (inr (inl way))) ↦
           let at = way.in-Gone.field-0 in
           let id = way.in-Gone.field-1 in
           way.value-is
           ∙ ap (ltb at) way.len-in-Gone.ensures.value ∙ gone_is tables at id
           ∙ ap (can_apply tables) (sym way.in-Gone.is)
+      | inr (inr (inr (inr way))) ↦
+          way.value-is
+          ∙ ap (ltb way.in-DropIndex.field-0) way.len-in-DropIndex.ensures.value ∙ drop_is tables way.in-DropIndex.field-0
+          ∙ ap (can_apply tables) (sym way.in-DropIndex.is)
     ]

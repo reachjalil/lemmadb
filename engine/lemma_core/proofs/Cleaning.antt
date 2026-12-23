@@ -6,9 +6,8 @@ from Prim.Native.Nat use ◌+◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
 from Rattle.lemma_core.specs use
-    append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows, with_tables
-from Rattle.lemma_mvcc.specs use horizon
-from Rattle.lemma_core.specs.Lemmas.Loops.Checks use count_next, count_start, live_end
+    append, can_apply_all, fresh, ops_of, replay, vacuum_table, with_rows, with_tables
+from Rattle.lemma_core.specs.Lemmas.Loops.Checks use count_next, count_start
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_vacuum
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
 from Rattle.lemma_core.specs.Lemmas.Loops.Logging use recover_is, vacuum_is
@@ -64,7 +63,7 @@ impl-Db-stored-loop-i-preserved known it found =
 pub impl-Db-vacuum-tables-preserved {𝓁} : needs.impl-Db-vacuum-tables-preserved-goal {𝓁}
 impl-Db-vacuum-tables-preserved known =
     let db = known.args.self.old in
-    let low = known.horizon-oldest.result in
+    let low = known.oldest-oldest.result in
     let tables = known.tables.self-tables in
     let t = known.tables.t in
     let its = known.element-value.value in
@@ -72,25 +71,22 @@ impl-Db-vacuum-tables-preserved known =
     let (_, so_far) = known.tables.invariant in
     let there : get_elem? tables t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
     let is : (now, known.vacuum_table-more.result) ≡ vacuum_table db.status low its =
-          known.vacuum_table-more.ensures.value ∙ ap (λ status. vacuum_table status low its) known.deref-3.ensures.value in
+          known.vacuum_table-more.ensures.value ∙ ap (λ status. vacuum_table status low its) known.deref.ensures.value in
     let after : known.borrow-deref_mut.new ≡ set tables t now =
           grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
     ( refl
-    , rw (counted t _ _ known.tables-test.is known.len-3.range, after, known.add_counts-gone.ensures.value)
+    , rw (counted t _ _ known.tables-test.is known.len.range, after, known.add_counts-gone.ensures.value)
         (swept_next db.status low db.tables tables t known.tables.gone now known.vacuum_table-more.result there is so_far))
 
 pub impl-Db-vacuum-returns {𝓁} : needs.impl-Db-vacuum-returns-goal {𝓁}
 impl-Db-vacuum-returns known =
     let db = known.args.self.old in
-    let low = known.horizon-oldest.result in
+    let low = known.oldest-oldest.result in
     let (_, so_far) = known.tables.invariant in
-    let all = live_end db db.active known.loop-i.i known.loop-i.snapshots
-          (omega only (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant in
-    let lowest : low ≡ horizon (live_snapshots db.active db) (length db.status) =
-          grind only (known.horizon-oldest.ensures.value, known.deref-2.ensures.value, known.len-2.ensures.value, all) in
     let ended = swept_end db.status low db.tables known.tables.self-tables known.tables.t known.tables.gone
-          (omega only (known.tables-test.is, known.len-3.ensures.value)) so_far in
-    ap (λ now. (now, known.tables.gone)) known.end-self ∙ vacuum_is db known.tables.self-tables known.tables.gone low lowest ended
+          (omega only (known.tables-test.is, known.len.ensures.value)) so_far in
+    ap (λ now. (now, known.tables.gone)) known.end-self
+    ∙ vacuum_is db known.tables.self-tables known.tables.gone low known.oldest-oldest.ensures.value ended
 
 pub impl-Db-recover-returns {𝓁} : needs.impl-Db-recover-returns-goal {𝓁}
 impl-Db-recover-returns known =

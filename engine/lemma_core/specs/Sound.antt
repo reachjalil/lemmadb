@@ -4,16 +4,18 @@ from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index, start_index
 from Rattle.lemma_core.specs.Engine use
-    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, hold, insert, lock,
-    mark, recover, seen_rows, undo_to, update, vacuum
+    Rows, abort, begin, commit, create_index, create_table, delete, drop_empty, drop_last_index, empty, fresh_snapshot,
+    hold, insert, lock, mark, recover, seen_rows, undo_to, update, vacuum, vacuum_rows, with_log
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use Words
 from Rattle.lemma_core.specs.Table use Covered
-from Rattle.lemma_core.types use Db, Keyed, Table, rowlock-RowMode as RowMode
+from Rattle.lemma_core.types use Db, Draft, Keyed, Table, rowlock-RowMode as RowMode
 from native.List use length
-from std.Bool use Bool
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌∷◌
+from std.Path use ◌≡◌
 
 -- ---- One table
 
@@ -30,6 +32,26 @@ pub record Sound (table : Table) : Type 0 where
 abbrev pub AllSound : List Table → Type 0
 AllSound [] = Unit {0}
 AllSound (table ∷ rest) = Sound table × AllSound rest
+
+-- ---- What a new transaction sees of the whole database
+
+abbrev pub table_rows : Db → Table → ℕ × Rows
+table_rows db table = (table.columns, seen_rows db.status (fresh_snapshot 0 db) table.records)
+
+abbrev pub committed : Db → List (ℕ × Rows)
+committed db = map (table_rows db) db.tables
+
+-- Table by table, the columns of each index and whether it is unique
+abbrev pub indexes : Db → List (List (List ℕ × Bool))
+indexes db = map (λ (table : Table). map (λ (it : Keyed). (it.columns, it.unique)) table.indexes) db.tables
+
+-- What another log has to be to take the place of the log so far, as after compaction. It is read to its
+-- end, and gives the same committed rows and the same indexes.
+pub record Stands_for (bytes : List ℕ) (frames : ℕ) (db : Db) : Type 0 where
+  pub whole : (recover bytes).0.log ≡ bytes
+  pub count : (recover bytes).0.frames ≡ frames
+  pub rows : committed (recover bytes).0 ≡ committed db
+  pub promises : indexes (recover bytes).0 ≡ indexes db
 
 -- ---- Every database that calls can reach. The bounds are what the code's types ensure.
 
@@ -50,19 +72,30 @@ pub data Call (db : Db) : Db → Type 0 where
   Commit : (xid : ℕ) → Fits xid → Call db (commit xid db).0
   Abort : (xid : ℕ) → Fits xid → Call db (abort xid db).0
   Vacuum : Call db (vacuum db).0
+  VacuumRows : (table : ℕ) (rows : List ℕ) → Call db (vacuum_rows table rows db).0
+  DropEmpty : (table : ℕ) → Call db (drop_empty table db).0
   CreateTable : (columns : ℕ) → Fits columns → Call db (create_table columns db).0
   CreateIndex : (table : ℕ) (columns : List ℕ) (unique : Bool) → Fits table → Fits (length columns) → Words columns
       → Call db (create_index table columns unique db).0
+  StartIndex : (xid table : ℕ) (columns : List ℕ) (unique : Bool) → Fits xid → Fits table
+      → Call db (start_index xid table columns unique db).0
+  FinishIndex : (draft : Draft) → Fits draft.table → Fits (length draft.columns) → Words draft.columns → Sorted draft.tree
+      → Whole draft db → Call db (finish_index draft db).0
+  DropLastIndex : (table : ℕ) → Fits table → Call db (drop_last_index table db).0
+  Renew : (bytes : List ℕ) (frames : ℕ) → Stands_for bytes frames db → Call db (with_log bytes frames db)
+
+abbrev pub renews : {db after : Db} → Call db after → Bool
+renews (Renew _ _ _) = true
+renews _ = false
 
 pub data Reach : Db → Type 0 where
   start : Reach empty
   recovers : (bytes : List ℕ) → Reach (recover bytes).0
   called : {db after : Db} → Reach db → Call db after → Reach after
 
--- ---- What a new transaction sees of the whole database
-
-abbrev pub table_rows : Db → Table → ℕ × Rows
-table_rows db table = (table.columns, seen_rows db.status (fresh_snapshot 0 db) table.records)
-
-abbrev pub committed : Db → List (ℕ × Rows)
-committed db = map (table_rows db) db.tables
+-- The first `base` bytes of the log were written anew and flushed whole. The calls after that added to them.
+pub data Since : (base : ℕ) → Db → Type 0 where
+  begins : Since 0 empty
+  recovered : (bytes : List ℕ) → Since 0 (recover bytes).0
+  goes_on : {base : ℕ} {db after : Db} → Since base db → (call : Call db after)
+      → Since (cond (renews call) (length after.log) base) after

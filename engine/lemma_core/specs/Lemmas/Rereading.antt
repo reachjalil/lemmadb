@@ -1,0 +1,404 @@
+-- A transaction that keeps one snapshot from its BEGIN on shows every row that it hasn't changed itself as it was committed
+-- then, whatever it and the others have done since.
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use Finished, Later, seen, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Seeing use never_changes
+from Rattle.lemma_mvcc.specs.Lemmas.Vacuum use Deleted, removable_means
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use finish_index
+from Rattle.lemma_core.specs.Engine use
+    Rows, Spot, begin, begun, changed_at, create_index, create_table, drop_last_index, end_version, ended,
+    failed, fresh_snapshot, holding, locking, made, marking, noted, oldest, resumed, scan, seen_rows,
+    snapshot_for, stopped, with_new_row, with_new_version
+from Rattle.lemma_core.specs.Heap use state
+from Rattle.lemma_core.specs.Lemmas.Conflicting use apart_stays, committed_stays, since
+from Rattle.lemma_core.specs.Lemmas.Freeing use apart_from_row, on_row_any
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing, open_is_active
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    held_is, own_or_committed, scan_is, snapshot_held, view, view_of, who, who_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use reach_holds, unseen_by_all
+from Rattle.lemma_core.specs.Lemmas.Locked use
+    Same_work, create_index_same, create_table_same, drop_index_same, finish_index_same
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
+    Test, count, last, last_append_none, last_changed, last_left, last_same, live, made_or_ended_by, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use
+    below_none, cell, the, the_changed, versions_append, versions_changed, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use back_last, cell_back, traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, look_row, rows_of
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Row as Shown
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, Running, all_append, all_at, all_changed, all_map, all_remove, all_set, first_low, hold_cases,
+    later_begun, later_set, mark_cases, state_begun, state_set, taken_now, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, committed_row, later, rows_by, table_of
+from Rattle.lemma_core.specs.Lemmas.Stepping use Ends, Kept_by, known, step
+from Rattle.lemma_core.specs.Lemmas.Thinning use Thinned, cells_left, gone_from
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, start_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among
+from Rattle.lemma_core.specs.RowLock use kept_locks, strength
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called
+from Rattle.lemma_core.specs.Table use changed
+from Rattle.lemma_core.types use Active, Db, Gone, Put, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use get_elem?, get_or-eq_default, length, length-append, length-set, set
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. It keeps its snapshot, whoever does what.
+
+abbrev Keeps_it : (x : ℕ) → Snapshot → Active → Type 0
+Keeps_it x snap mine = mine.xid ≡ x → mine.failed ≡ false → (mine.snapshot ≡ snap) × (mine.repeatable ≡ true)
+
+mod _ (x : ℕ) (snap : Snapshot) where
+  abbrev Its : Active → Type 0
+  Its = Keeps_it x snap
+
+  abbrev Kept_in : Db → Type 0
+  Kept_in db = (x < length db.status) × All Its db.active
+
+  noted_by_it : (at : ℕ) (op : Op) (db : Db) → Kept_in db → All Its (changed_at at (noted op) db.active)
+  noted_by_it at op db was = all_changed Its db.active at (noted op) (λ _ _ it. it) was.1
+
+  snapshot_keeps : (log : List ℕ) → Keeps Kept_in log
+  snapshot_keeps log = record {
+    waits = λ _ _ was. was;
+    asks = λ _ _ _ _ _ _ was. was;
+    takes = λ at table id mode mine db here _ _ was.
+        (was.0, all_set Its db.active at (locking table id (strength mode) mine) was.1 (all_at Its db.active at mine here was.1));
+    locks = λ _ _ _ _ was. was;
+    logs = λ _ _ was. was;
+    leaves = λ at _ db _ _ was. (was.0, all_remove Its db.active at was.1);
+    fails = λ at mine db _ _ was. (was.0, all_set Its db.active at (failed mine) was.1 λ _ on. absurd (false≢true (sym on)));
+    stops = λ at mine db here was. (was.0, all_set Its db.active at (stopped mine) was.1 (all_at Its db.active at mine here was.1));
+    aborts = λ y db _ _ was. (omega only (was.0, length-set db.status y 2), was.1);
+    inserts = λ _ table at row db _ _ _ was. (was.0, noted_by_it at (Put table _ row) db was);
+    updates = λ _ table at id _ _ row db _ _ _ was. (was.0, noted_by_it at (Put table id row) db was);
+    deletes = λ _ table at id _ _ db _ _ was. (was.0, noted_by_it at (Gone table id) db was);
+  }
+
+  same_kept : (db after : Db) → Same_work db after → Kept_in db → Kept_in after
+  same_kept db after same was =
+      (subst (λ status. x < length status) (sym same.1) was.0, subst (All Its) (sym same.0) was.1)
+
+  snapshot_stays : (db after : Db) → Reach db → Call db after → Kept_in db → Kept_in after
+  snapshot_stays db after reach call was = go after call
+    where
+      story : Truth db
+      story = reach_truth db reach
+      good : Good db.tables
+      good = reach_good db reach
+      each : Keeps Kept_in db.log
+      each = snapshot_keeps db.log
+
+      go : (after : Db) → Call db after → Kept_in after
+      go _ (Begin repeatable) =
+          (omega only (was.0, length-append db.status [ 0 ]), all_append Its db.active [ begun repeatable db ] was.1
+            ((λ own _. absurd (omega only (own, was.0))), tt))
+      go _ (Hold y on _) = hold_cases Kept_in y on db was λ at mine here is_y on_ looks.
+          (was.0, all_set Its db.active at (holding on db mine) was.1 λ own lives.
+            absurd (false≢true (sym looks ∙ (all_at Its db.active at mine here was.1 own lives).1)))
+      go _ (Mark y _) = mark_cases Kept_in y db was λ at mine here _.
+          (was.0, all_set Its db.active at (marking mine) was.1 (all_at Its db.active at mine here was.1))
+      go _ (UndoTo y to _ _) = undo_cases Kept_in y to db was λ at mine here _ _.
+          (was.0, all_set Its db.active at (resumed (to - length (kept_locks to mine.locked)) to mine) was.1
+            (all_at Its db.active at mine here was.1))
+      go _ (Insert y table row _ _ _) = insert_keeps Kept_in db.log each y table row db good story was
+      go _ (Update y table id row _ _ _ _) = update_keeps Kept_in db.log each y table id row db good story was
+      go _ (Delete y table id _ _ _) = delete_keeps Kept_in db.log each y table id db good story was
+      go _ (Lock y table id mode waits _ _ _) = lock_keeps Kept_in db.log each y table id mode waits db story was
+      go _ (Commit y _) = commit_keeps Kept_in db.log each y db (λ now _ _ was. (omega only (was.0, length-set now.status y 1), was.1)) story was
+      go _ (Abort y _) = abort_keeps Kept_in db.log each y db story was
+      go _ Vacuum = was
+      go _ (VacuumRows _ _) = was
+      go _ (DropEmpty _) = was
+      go _ (CreateTable columns _) = same_kept db (create_table columns db).0 (create_table_same columns db) was
+      go _ (CreateIndex table columns unique _ _ _) =
+          same_kept db (create_index table columns unique db).0 (create_index_same table columns unique db) was
+      go _ (StartIndex y table columns unique _ _) = start_keeps Kept_in db.log each y table columns unique db story was
+      go _ (FinishIndex draft _ _ _ sorted whole) = same_kept db (finish_index draft db).0 (finish_index_same draft db sorted whole) was
+      go _ (DropLastIndex table _) = same_kept db (drop_last_index table db).0 (drop_index_same table db) was
+      go _ (Renew _ _ _) = was
+
+-- ---- 2. The rows that were committed at its BEGIN stay, as long as it runs.
+
+mod _ (old : List ℕ) (zeroth : state old 0 ≡ 2) (x : ℕ) (base : (t id : ℕ) → Shown) where
+  abbrev s : ℕ → ℕ
+  s = state old
+
+  abbrev Then : List ℕ → List Table → Type 0
+  Then status tables = Later old status × (state status x ≡ 0 → (t id : ℕ) → last (live s) (cell tables t id) ≡ base t id)
+
+  -- Whoever isn't committed now wasn't then.
+  not_then : (status : List ℕ) (y : ℕ) → Later old status → state status y ≢ 1 → eqb (s y) 1 ≡ false
+  not_then status y later_ isnt = by_bool (eqb (s y) 1)
+      (λ is. let one : s y ≡ 1 = grind only is in absurd (isnt (later_ y (inl one) ∙ one))) λ no_. no_
+
+  still_done : (status : List ℕ) → Later old status → (z : ℕ) → Finished old z → Finished status z
+  still_done status later_ z (inl one) = inl (later_ z (inl one) ∙ one)
+  still_done status later_ z (inr two) = inr (later_ z (inr two) ∙ two)
+
+  one_row : (tables : List Table) (table id : ℕ) (change : Table → Table) (vs : List Version) → table < length tables
+      → ((j : ℕ) → versions_of j (change (the tables table)).records ≡ cond (eqb id j) vs (cell tables table j))
+      → last (live s) vs ≡ last (live s) (cell tables table id)
+      → (t j : ℕ) → last (live s) (cell (changed table change tables) t j) ≡ last (live s) (cell tables t j)
+  one_row tables table id change vs low rows same t j = by_bool (eqb table t)
+      (λ is.
+        let at_t : table ≡ t = grind only is in
+        let it : the (changed table change tables) t ≡ change (the tables table) =
+          (rw is at (the_changed table t change tables low)) ∙ ap (λ t. change (the tables t)) (sym at_t) in
+        ap (λ (it : Table). last (live s) (versions_of j it.records)) it ∙ ap (last (live s)) (rows j)
+        ∙ by_bool (eqb id j)
+            (λ here. rw here (same ∙ ap (λ id. last (live s) (cell tables table id)) (grind only here)))
+            (λ isnt. rw isnt refl)
+        ∙ ap (λ t. last (live s) (cell tables t j)) at_t)
+      λ isnt. ap (λ (it : Table). last (live s) (versions_of j it.records)) (rw isnt at (the_changed table t change tables low))
+
+  ended_as_before : (status : List ℕ) (tables : List Table) (table w id : ℕ) (spot : Spot) → Later old status
+      → Ends status tables table w id spot
+      → last (live s) (changed_at spot.1 (ended w) (cell tables table id)) ≡ last (live s) (cell tables table id)
+  ended_as_before status tables table w id spot later_ it =
+      let v = it.version in
+      let one = not_then status w later_ (λ e. omega only (e, it.runs)) in
+      let two = not_then status v.xmax later_ (λ e. omega only (e, it.free.1)) in
+      last_changed (live s) spot.1 (ended w) (cell tables table id) v it.there (rw (one, two) refl) refl
+
+  made_unseen : (status : List ℕ) (w : ℕ) (row : List Value) → Later old status → state status w ≡ 0 → live s (made w row) ≡ false
+  made_unseen status w row later_ runs = rw (not_then status w later_ (λ e. omega only (e, runs))) refl
+
+  still_then : Kept_by Then
+  still_then = record {
+    begins = λ status _ was. (λ y done. state_begun status y ∙ was.0 y done, λ runs. was.1 (sym (state_begun status x) ∙ runs));
+    aborts = λ status _ y low open_ was.
+        (λ z done. later_set status y 2 low open_ z (still_done status was.0 z done) ∙ was.0 z done,
+          λ runs. was.1 (by_bool (eqb x y)
+            (λ is. absurd (omega only (sym (rw is at (state_set status y 2 x low)) ∙ runs)))
+            (λ isnt. sym (rw isnt at (state_set status y 2 x low)) ∙ runs)));
+    same = λ _ _ _ cells was. (was.0, λ runs t id. ap (last (live s)) (cells t id) ∙ was.1 runs t id);
+    undone = λ status tables y ops runs was. (was.0, λ now t id.
+        let hidden = not_then status y was.0 (λ e. omega only (e, runs)) in
+        ap (last (live s)) (cell_back y ops t id tables)
+        ∙ back_last y (live s) (λ v is. rw (ap (λ y. eqb (s y) 1) is ∙ hidden) refl)
+            (λ v is. grind only (zeroth, ap (λ y. eqb (s y) 1) is ∙ hidden)) ops t id (cell tables t id)
+        ∙ was.1 now t id);
+    inserts = λ status tables table y low sound runs row was. (was.0, λ now t id.
+        let new = (the tables table).next_id in
+        one_row tables table new (with_new_row y row) [ made y row ] low
+          (λ j. versions_append j (record { id = new; versions = [ made y row ] }) (the tables table).records sound.fresh)
+          (rw (made_unseen status y row was.0 runs) refl
+            ∙ sym (ap (last (live s)) (below_none new (the tables table).records sound.fresh))) t id
+        ∙ was.1 now t id);
+    updates = λ status tables table y id spot row it was. (was.0, λ now t j.
+        let vs = changed_at spot.1 (ended y) (cell tables table id) in
+        one_row tables table id (with_new_version y id row spot) (vs ++ [ made y row ]) it.low
+          (λ j. versions_changed id spot.0 j (λ vs. changed_at spot.1 (ended y) vs ++ [ made y row ]) (the tables table).records it.place)
+          (last_append_none (live s) vs (made y row) (made_unseen status y row was.0 it.runs)
+            ∙ ended_as_before status tables table y id spot was.0 it) t j
+        ∙ was.1 now t j);
+    deletes = λ status tables table y id spot it was. (was.0, λ now t j.
+        one_row tables table id (end_version y spot) (changed_at spot.1 (ended y) (cell tables table id)) it.low
+          (λ j. versions_changed id spot.0 j (changed_at spot.1 (ended y)) (the tables table).records it.place)
+          (ended_as_before status tables table y id spot was.0 it) t j
+        ∙ was.1 now t j);
+  }
+
+  commits_then : (y : ℕ) (status : List ℕ) (tables : List Table) → y < length status → state status y ≡ 0 → Then status tables
+      → Then (set status y 1) tables
+  commits_then y status tables low open_ was =
+      (λ z done. later_set status y 1 low (inl open_) z (still_done status was.0 z done) ∙ was.0 z done,
+        λ runs. was.1 (by_bool (eqb x y)
+          (λ is. absurd (omega only (sym (rw is at (state_set status y 1 x low)) ∙ runs)))
+          (λ isnt. sym (rw isnt at (state_set status y 1 x low)) ∙ runs)))
+
+-- ---- 3. All of it, from the BEGIN on
+
+last_alike : (p q : Test) (vs : List Version) → ((v : Version) → Among v vs → p v ≡ q v) → last p vs ≡ last q vs
+last_alike p q [] _ = refl
+last_alike p q (v ∷ rest) same = rw (same v (inl refl), last_alike p q rest λ w there. same w (inr there)) refl
+
+mod _ (db : Db) (reach : Reach db) where
+  abbrev its_own : ℕ
+  its_own = length db.status
+
+  abbrev its_snapshot : Snapshot
+  its_snapshot = fresh_snapshot its_own db
+
+  abbrev then_live : Test
+  then_live = live (state db.status)
+
+  abbrev base : (t id : ℕ) → Shown
+  base t id = last then_live (cell db.tables t id)
+
+  fine : Running db.status db.active
+  fine = (reach_truth db reach).running
+
+  abbrev Still : List ℕ → List Table → Type 0
+  Still = Then db.status fine.first its_own base
+
+  -- It sees what was committed then, and what it does itself.
+  sees : (status : List ℕ) → Later db.status status → (y : ℕ)
+      → seen status its_snapshot y ≡ (not (eqb y 0) && (eqb y its_own || eqb (state db.status y) 1))
+  sees status later_ y =
+      never_changes db.status status its_own its_snapshot (taken_now db its_own fine λ _. get_or-eq_default db.status 0 omega) later_ y
+      ∙ own_or_committed db fine its_own y
+
+  -- VACUUM takes nothing away that this snapshot may still show.
+  swept : (now : Db) → Reach now → Kept_in its_own its_snapshot now → Still now.status now.tables
+      → (tables : List Table) → Thinned now tables → Still now.status tables
+  swept now reach_now kept was tables thinned = (was.0, λ runs t id.
+      let (mine, is, lives) = open_is_active now reach_now its_own kept.0 runs in
+      let (at, there, own) = who_at its_own now.active mine is in
+      let its = all_at (Its its_own its_snapshot) now.active at mine there kept.1 own lives in
+      let holds = reach_holds now reach_now in
+      let active = all_at (IsActive now.status) now.active at mine there holds.transactions.each in
+      let looks : snapshot_for (some mine) now ≡ its_snapshot =
+        snapshot_held mine now (rw its.1 refl) ∙ held_is now.status mine active ∙ its.0 in
+      let gone : (v : Version) → gone_from now tables thinned t id v ≡ true → then_live v ≡ false = λ v went.
+        let dead = (thinned.each t).allowed id v went in
+        let unseen : visible now.status its_snapshot v.xmin v.xmax ≡ false =
+          subst (λ snap. visible now.status snap v.xmin v.xmax ≡ false) looks
+            (unseen_by_all now holds (snapshot_for (some mine) now) (inr (mine, at, there, lives, refl)) v.xmin v.xmax dead) in
+        hidden now.status was.0 runs v ((removable_means now.status (oldest now) v.xmin v.xmax).0 dead)
+          (sym (visible_is now.status was.0 v) ∙ unseen) in
+      ap (last then_live) (cells_left now tables thinned t id)
+      ∙ last_left then_live (gone_from now tables thinned t id) (cell now.tables t id) gone
+      ∙ was.1 runs t id)
+    where
+      shows : Version → Bool
+      shows v = (not (eqb v.xmin 0) && (eqb v.xmin its_own || eqb (state db.status v.xmin) 1))
+          && (eqb v.xmax 0 || not (not (eqb v.xmax 0) && (eqb v.xmax its_own || eqb (state db.status v.xmax) 1)))
+      visible_is : (status : List ℕ) → Later db.status status → (v : Version) → visible status its_snapshot v.xmin v.xmax ≡ shows v
+      visible_is status later_ v = rw (sees status later_ v.xmin, sees status later_ v.xmax) refl
+      hidden : (status : List ℕ) → Later db.status status → state status its_own ≡ 0 → (v : Version)
+          → (v.xmin ≡ 0) ⊎ ((state status v.xmin ≡ 2) ⊎ Deleted status (oldest now) v.xmax) → shows v ≡ false → then_live v ≡ false
+      hidden status later_ _ v (inl zero_) _ = rw (ap (state db.status) zero_ ∙ fine.first) refl
+      hidden status later_ _ v (inr (inl two)) _ =
+          let no_ = not_then db.status fine.first its_own base status v.xmin later_ (λ e. omega only (e, two)) in rw no_ refl
+      hidden status later_ runs v (inr (inr (real, _, done))) unseen =
+          let other : v.xmax ≢ its_own = λ e. omega only (done, runs, ap (state status) e) in
+          grind only (unseen, real, other, fine.first, ap (state db.status) {x = v.xmin} {y = 0})
+
+  abbrev Kept_all : Db → Type 0
+  Kept_all now = Kept_in its_own its_snapshot now × Still now.status now.tables
+
+  start : Kept_all (begin true db)
+  start =
+      ((omega only (length-append db.status [ 0 ]),
+          all_append (Its its_own its_snapshot) db.active [ begun true db ]
+            (all_map (IsActive db.status) (Its its_own its_snapshot) (λ (it : Active) is own _. absurd (omega only (own, is.low))) db.active fine.each)
+            ((λ _ _. (refl, refl)), tt)),
+        (later_begun db.status, λ _ _ _. refl))
+
+  since_begin : {after : Db} → Ever (begin true db) after → Kept_all after
+  since_begin nothing = start
+  since_begin (and_call {now} {after} before call _) =
+      let was = since_begin before in
+      let now_reach = ever_reach (called reach (Begin true)) before in
+      let each = still_then db.status fine.first its_own base in
+      (snapshot_stays its_own its_snapshot now after now_reach call was.0,
+        step Still each now after now_reach call
+          (known Still each now after call (λ y _. commits_then db.status fine.first its_own base y) (swept now now_reach was.0 was.1)) was.1)
+
+  mod _ (after : Db) (calls : Ever (begin true db) after) (mine : Active) (is : who (length db.status) after.active ≡ some mine)
+      (t : ℕ) (rows : Rows) (here : scan (length db.status) t after ≡ some rows) where
+    now_reach : Reach after
+    now_reach = ever_reach (called reach (Begin true)) calls
+    truth : Truth after
+    truth = reach_truth after now_reach
+    kept : Kept_all after
+    kept = since_begin calls
+    abbrev records : List Record
+    records = (the after.tables t).records
+    abbrev p : Test
+    p v = visible after.status its_snapshot v.xmin v.xmax
+
+    place : (at : ℕ) × (get_elem? after.active at ≡ some mine) × (mine.xid ≡ its_own)
+    place = who_at its_own after.active mine is
+    active : IsActive after.status mine
+    active = all_at (IsActive after.status) after.active place.0 mine place.1 truth.running.each
+    found : ((mine.failed || mine.stopped) ≡ false) × (t < length after.tables)
+        × (seen_rows after.status (snapshot_for (some mine) after) records ≡ rows)
+    found = view_of mine t after rows (ap (λ it. view it t after) (sym is) ∙ sym (scan_is its_own t after) ∙ here)
+    lives : mine.failed ≡ false
+    lives = grind only found.0
+    its : (mine.snapshot ≡ its_snapshot) × (mine.repeatable ≡ true)
+    its = all_at (Its its_own its_snapshot) after.active place.0 mine place.1 kept.0.1 place.2 lives
+    runs : state after.status its_own ≡ 0
+    runs = ap (state after.status) (sym place.2) ∙ active.now ∙ rw lives refl
+
+    shows : rows ≡ rows_of p records
+    shows = sym found.2
+        ∙ ap (λ snap. seen_rows after.status snap records) (snapshot_held mine after (rw its.1 refl) ∙ held_is after.status mine active ∙ its.0)
+        ∙ rows_by after.status its_snapshot p (λ _. refl) records
+
+    row_is : (id : ℕ) → look id rows ≡ last p (cell after.tables t id)
+    row_is id = ap (look id) shows ∙ look_row p id records (reach_good after now_reach t).ascending
+
+    -- What it reads at any later moment, of a row that it hasn't changed
+    pub reread : (id : ℕ) → on_row_any t id mine.ops ≡ false → look id rows ≡ look id (table_of db t).1
+    reread id untouched =
+        row_is id ∙ last_same (made_or_ended_by its_own) p then_live vs nothing_there same
+        ∙ kept.1.1 runs t id ∙ sym (committed_row t id db reach)
+      where
+        vs : List Version
+        vs = cell after.tables t id
+
+        same : (v : Version) → made_or_ended_by its_own v ≡ false → p v ≡ then_live v
+        same v isnt = grind only (sees after.status kept.1.0 v.xmin, sees after.status kept.1.0 v.xmax, isnt, fine.first,
+            ap (state db.status) {x = v.xmin} {y = 0}, ap (state db.status) {x = v.xmax} {y = 0})
+
+        nothing_there : count (made_or_ended_by its_own) vs ≡ 0
+        nothing_there = subst (λ x. count (made_or_ended_by x) vs ≡ 0) place.2 (
+            elim (traced_now (state after.status) mine.xid mine.ops t id (the after.tables t).next_id vs
+                (all_at (Working after.tables (state after.status)) after.active place.0 mine place.1 truth.holds.working lives t id)).effect [
+              | inl free ↦ free.0
+              | inr held ↦
+                  let old = λ (old : Shown). apart_from_row t id mine.ops old untouched in
+                  absurd (cc only (sym (old none) ∙ held.1 none ∙ sym (held.1 (some [])) ∙ old (some [])))
+            ])
+
+    -- Whether it sees a version is decided by itself and by who had committed when the table last changed before its BEGIN.
+    pub decided_then : (was : Db) → Reach was → Calls (Leaves t) was db → (id : ℕ)
+        → look id rows ≡ last (stands (state was.status) (length db.status)) (cell after.tables t id)
+    decided_then was was_reach quiet id = row_is id ∙ last_alike p q (cell after.tables t id) λ v among.
+        rw (sees after.status kept.1.0 v.xmin, sees after.status kept.1.0 v.xmax, alike v among v.xmin (inl refl), alike v among v.xmax (inr refl))
+          (grind only (named v.xmin, named v.xmax))
+      where
+        q : Test
+        q = stands (state was.status) its_own
+
+        -- 0 is nobody, and never a transaction of its own.
+        named : (y : ℕ) → eqb y 0 ≡ true → (eqb y its_own || eqb (state was.status y) 1) ≡ false
+        named y is =
+            let zero_ : y ≡ 0 = grind only is in
+            let first : state was.status 0 ≡ 2 = (reach_truth was was_reach).running.first in
+            let real : its_own ≢ 0 = λ e. omega only (e, first_low db.status db.active fine) in
+            rw zero_ (grind only (real, first))
+        alike : (v : Version) → Among v (cell after.tables t id) → (y : ℕ) → (v.xmin ≡ y) ⊎ (v.xmax ≡ y)
+            → eqb (state db.status y) 1 ≡ eqb (state was.status y) 1
+        alike v among y marks = by_bool (eqb y 0)
+            (λ is.
+              let zero_ : y ≡ 0 = grind only is in
+              rw zero_ (rw (fine.first, (reach_truth was was_reach).running.first) refl))
+            λ isnt. by_bool (eqb (state was.status y) 1)
+              (λ one. rw one (rw (committed_stays y was_reach (any_calls quiet) (grind only one)) refl))
+              λ no_. by_bool (eqb (state db.status y) 1)
+                (λ one.
+                  let real : y ≢ 0 = grind only isnt in
+                  absurd (elim (since y t was db was_reach real quiet (grind only one)) [
+                    | inl long_ago ↦ grind only (long_ago, no_)
+                    | inr apart ↦
+                        (apart_stays y t real reach (later (and_call nothing (Begin true) tt) calls) (grind only one, apart)).1
+                          t id v among y marks refl refl
+                  ]))
+                λ none_. none_ ∙ sym no_

@@ -9,7 +9,7 @@
 #![never_panics]
 
 use lemma_core::rowlock::RowMode;
-use lemma_core::{Db, plan};
+use lemma_core::{Db, Draft, Growth, plan};
 use lemma_exec::{Pred, count_sum, join_eq, min_max};
 use lemma_row::{Value, check_row, compare, compare_rows};
 use lemma_wal::crc32c;
@@ -93,26 +93,28 @@ fn questions(call: &[u8]) -> Questions {
 
 // ---- Doing it
 
-/// How many versions are stored, and which index a query would use. A restart may change that, so nothing compares it.
-/// The questions are here for the verdict to cover the code that answers them.
+/// How many versions are stored, which index a query would use, and where a part of a table ends. A restart may change
+/// that, so nothing compares it. The questions are here for the verdict to cover the code that answers them.
 #[total]
 fn ask(db: &Db, xid: u64, table: usize, call: &[u8]) {
     let pred = condition(call);
+    let limit = byte(call, 6) as usize;
     db.stored();
     plan::uses_index(db, table, &pred);
-    plan::stops_early(db, xid, table, &pred, 0, false, byte(call, 6) as usize);
+    plan::stops_early(db, xid, table, &pred, 0, false, limit);
+    plan::early(db, xid, table, &pred, 0, false, limit);
+    plan::part(db, xid, table, &pred, byte(call, 3) as u64, limit);
 }
 
 /// Does one call and gives the newest transaction. What the engine answers isn't looked at.
 #[total]
 fn act(db: &mut Db, newest: u64, call: &[u8]) -> u64
-    requires reach { specs.Reach db.old }
-    ensures reach { specs.Reach db.new }
+    ensures calls { specs.OnlyCalls db.old db.new }
 {
     let xid = newest.saturating_sub(byte(call, 1) as u64 % 4);
     let table = byte(call, 2) as usize % 4;
     let id = byte(call, 3) as u64 % 16;
-    match byte(call, 0) % 16 {
+    match byte(call, 0) % 24 {
         0 => return db.begin(id % 2 == 0),
         1 => { db.create_table(2); }
         2 => { db.create_index(table, vec![byte(call, 4) as usize % 2], id % 2 == 0); }
@@ -126,9 +128,38 @@ fn act(db: &mut Db, newest: u64, call: &[u8]) -> u64
         10 => { db.undo_to(xid, id); }
         11 => ask(db, xid, table, call),
         12 => { db.lock(xid, table, id, mode(byte(call, 4)), byte(call, 5) % 2 == 0); }
+        13 => { db.vacuum_rows(table, &vec![id, byte(call, 4) as u64 % 16]); }
+        14 => { db.drop_empty(table); }
+        15 => { db.drop_last_index(table); }
         _ => { db.insert(xid, table, row(call)); }
     }
     newest
+}
+
+/// Takes the next step with an index that is built in parts, and gives the draft back if there is more to do. Any
+/// calls can come between two of these steps.
+#[total]
+fn build(db: &mut Db, draft: Option<Draft>, newest: u64, call: &[u8]) -> Option<Draft>
+    requires reach { specs.Reach db.old }
+    requires ours { specs.IsOurs draft db.old }
+    ensures reach { specs.Reach db.new }
+    ensures ours { specs.IsOurs result db.new }
+{
+    let Some(mut draft) = draft else {
+        let xid = newest.saturating_sub(byte(call, 1) as u64 % 4);
+        let columns = vec![byte(call, 4) as usize % 2];
+        return match db.start_index(xid, byte(call, 2) as usize % 4, columns, byte(call, 3) % 2 == 0) {
+            Ok(draft) => Some(draft),
+            Err(_) => None,
+        };
+    };
+    match db.grow_index(&mut draft, byte(call, 6) as usize % 4) {
+        Growth::More => Some(draft),
+        _ => {
+            db.finish_index(draft);
+            None
+        }
+    }
 }
 
 // ---- Comparing
@@ -258,7 +289,8 @@ fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, ask: &Questions) -> bo
 }
 
 /// Starts again from the log that the database hands over, and gives whether nothing is lost by that: all of the log was
-/// read, the new database has a log with the same checksum, and it shows a new transaction what the old one shows it.
+/// read, the new database has as many frames and a log with the same checksum, and it shows a new transaction what the
+/// old one shows it. The old one goes on behind that log meanwhile.
 ///
 /// For a database that no calls could have made, it can be false.
 #[total]
@@ -269,8 +301,12 @@ fn restart(db: &mut Db, ask: &Questions) -> bool
     let mine = db.begin(true);
     let log = db.hand_over();
     let (mut again, read) = Db::recover(&log);
+    let frames = again.frames();
+    let counted = frames == db.frames();
+    db.cut_log(frames);
     let its = again.begin(true);
     let same = read == log.len()
+        && counted
         && crc32c(again.log()) == crc32c(&log)
         && same_tables(db, mine, &again, its, ask);
     again.abort(its);
@@ -287,11 +323,19 @@ fn run(input: &[u8]) -> bool
 {
     let mut db = Db::new();
     let mut newest = 0;
+    let mut draft = None;
     for call in input.chunks(8) {
-        if byte(call, 0) % 16 != 15 {
+        let what = byte(call, 0) % 24;
+        if what < 20 {
             newest = act(&mut db, newest, call);
-        } else if !restart(&mut db, &questions(call)) {
-            return false;
+        } else if what < 23 {
+            draft = build(&mut db, draft, newest, call);
+        } else {
+            // The log knows nothing of a draft, so it ends with the old database.
+            draft = None;
+            if !restart(&mut db, &questions(call)) {
+                return false;
+            }
         }
     }
     restart(&mut db, &questions(input))

@@ -7,15 +7,18 @@
 --    notes: `has_noted`.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use Compatible, In, after, blocker, conflicts, entry, holds, released, tried
 from Rattle.lemma_lock.specs.Lemmas.Table use
     blocked_keeps, blocker_none, blocker_real, granted_holds_it, recorded_from, tried_compatible, tried_keeps
 from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, append_ops, begun, changed_at, create_index, create_table, failed, holding, locking, marking, noted,
-    recover, resumed, stopped, table_at, with_locks, with_tables
+    BUILDING, append_ops, begun, build_index, changed_at, create_index, create_table, drop_last_index, failed, holding,
+    locking, marking, noted, recover, resumed, stopped, table_at, with_locks, with_tables
 from Rattle.lemma_core.specs.Heap use Ascending
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use At
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_call, by_option, reach_good, reach_truth
@@ -30,18 +33,19 @@ from Rattle.lemma_core.specs.Lemmas.Running use
     All, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, all_true, hold_cases, mark_cases,
     others_apart, undo_cases, xids
 from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
-    Keeps, abort_keeps, commit_keeps, delete_keeps, held_in, insert_keeps, lock_keeps, update_keeps
+    Keeps, abort_keeps, commit_keeps, delete_keeps, held_in, insert_keeps, lock_keeps, start_keeps, update_keeps
 from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.RowLock use
     RowLocks, came_before, free_each, free_rows, kept_locks, row_blocker, row_is_new, row_locks_at, row_tried,
     still, strength, way_of
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update as
-    Updates, Vacuum
-from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, remove_at, with_index
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
+    Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update as Updates, Vacuum, VacuumRows
+from Rattle.lemma_core.specs.Table use
+    Tree, all_under, changed, fill, fill_unique, new_table, remove_at, shortened, with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Db, Done, Gone, KeyShare, NoKeyUpdate, Outcome, Put, Share, Update, ops-Op
-    as Op, rowlock-Locked as Locked, rowlock-RowMode as RowMode
+    Active, AddIndex, AddTable, BadInput, Db, Done, Draft, DropIndex, Gone, KeyShare, NoKeyUpdate, Outcome, Put, Share,
+    Update, ops-Op as Op, rowlock-Locked as Locked, rowlock-RowMode as RowMode
 from native.Bool use eqb, leb
 from native.List use drop, get_elem?, get_or, length, length-append, length-take, length-take_of_le, set, take
 from std.Bool use Bool, cond, false, not, true, ◌||◌
@@ -418,12 +422,12 @@ keeps_held old = record {
   takes = λ at table id mode mine db here free new was.
       same_places (set db.active at (locking table id (strength mode) mine)) (λ t w. tried_at t w mine.xid table id (strength mode) db.row_locks)
         (held_more db.active at mine here (places db.row_locks) table id (strength mode) free new was);
-  locks = λ _ _ _ was. was;
+  locks = λ _ _ _ _ was. was;
   logs = λ _ _ was. was;
   leaves = λ at mine db running here was. held_left db.active at mine here db.row_locks running.ascending was;
   fails = λ at mine db running here was. held_failed db.active at mine here db.row_locks running.ascending was (failed mine) refl;
   stops = λ at mine db here was. held_same db.active at mine here (stopped mine) (places db.row_locks) refl refl omega was;
-  settles = λ _ _ _ _ _ _ was. was;
+  aborts = λ _ _ _ _ was. was;
   inserts = λ xid table at row db w _ _ was. did_more at xid (Put table (table_at table db).next_id row) db w.it was;
   updates = λ xid table at id _ _ row db aim _ _ was. did_more at xid (Put table id row) db aim.writing.it was;
   deletes = λ xid table at id _ _ db aim _ was. did_more at xid (Gone table id) db aim.writing.it was;
@@ -442,27 +446,44 @@ create_table_same columns db = go (append_ops (ops_bytes [ AddTable columns ]) d
     go _ refused_it = (refl, refl, refl)
     go _ (wrote _ _ _) = (refl, refl, refl)
 
+build_same : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → Same_work db (build_index table columns unique tree db).0
+build_same table columns unique tree db = go (append_ops (ops_bytes [ op ]) db) (append_ops_is [ op ] db)
+  where
+    op : Op
+    op = AddIndex table unique columns
+    go : (step : Db × Bool) → Logged [ op ] db step
+        → Same_work db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique (fill (table_at table db).records columns tree)) step.0.tables) step.0, Done)
+          (step.0, BadInput)).0
+    go _ refused_it = (refl, refl, refl)
+    go _ (wrote _ _ _) = (refl, refl, refl)
+
+pub finish_index_same : (draft : Draft) (db : Db) → Sorted draft.tree → Whole draft db → Same_work db (finish_index draft db).0
+finish_index_same draft db sorted whole = finish_cases (Same_work db) draft db sorted whole (refl, refl, refl)
+    λ _ _. build_same draft.table draft.columns draft.unique draft.tree db
+
 pub create_index_same : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Same_work db (create_index table columns unique db).0
 create_index_same table columns unique db = by_bool
     (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
     (λ is. rw is (refl, refl, refl))
     (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Same_work db it.0) _ _ (blocker 0 table BUILDING db.locks)
       (by_bool first.1
-        (λ is. rw is (go (append_ops (ops_bytes [ op ]) free) (append_ops_is [ op ] free)))
+        (λ is. rw is (build_same table columns unique first.0 free))
         (λ isnt. rw isnt (refl, refl, refl)))
       (λ _. (refl, refl, refl))))
   where
-    op : Op
-    op = AddIndex table unique columns
     free : Db
     free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
     first : Tree × Bool
     first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
-    tree : Tree
-    tree = fill (table_at table db).records columns first.0
-    go : (step : Db × Bool) → Logged [ op ] free step
+
+pub drop_index_same : (table : ℕ) (db : Db) → Same_work db (drop_last_index table db).0
+drop_index_same table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+    (λ is. rw is (refl, refl, refl)) (λ isnt. rw isnt (go (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db)))
+  where
+    go : (step : Db × Bool) → Logged [ DropIndex table ] db step
         → Same_work db (cond {A = Db × Outcome} step.1
-          (with_tables (changed table (with_index columns unique tree) step.0.tables) step.0, Done) (step.0, BadInput)).0
+          (with_tables (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0
     go _ refused_it = (refl, refl, refl)
     go _ (wrote _ _ _) = (refl, refl, refl)
 
@@ -499,12 +520,19 @@ step_held db after reach call was = go after call
     go _ (Updates xid table id row _ _ _ _) = update_keeps Row_locks_fit db.log keeps xid table id row db good story was
     go _ (Delete xid table id _ _ _) = delete_keeps Row_locks_fit db.log keeps xid table id db good story was
     go _ (Lock xid table id mode waits _ _ _) = lock_keeps Row_locks_fit db.log keeps xid table id mode waits db story was
-    go _ (Commit xid _) = commit_keeps Row_locks_fit db.log keeps xid db story was
+    go _ (Commit xid _) = commit_keeps Row_locks_fit db.log keeps xid db (λ _ _ _ was. was) story was
     go _ (Abort xid _) = abort_keeps Row_locks_fit db.log keeps xid db story was
     go _ Vacuum = was
+    go _ (VacuumRows _ _) = was
+    go _ (DropEmpty _) = was
     go _ (CreateTable columns _) = same_fit db (create_table columns db).0 (create_table_same columns db) was
     go _ (CreateIndex table columns unique _ _ _) =
         same_fit db (create_index table columns unique db).0 (create_index_same table columns unique db) was
+    go _ (StartIndex xid table columns unique _ _) = start_keeps Row_locks_fit db.log keeps xid table columns unique db story was
+    go _ (FinishIndex draft _ _ _ sorted whole) =
+        same_fit db (finish_index draft db).0 (finish_index_same draft db sorted whole) was
+    go _ (DropLastIndex table _) = same_fit db (drop_last_index table db).0 (drop_index_same table db) was
+    go _ (Renew _ _ _) = was
 
 nothing_held : Rows_held [] (places [])
 nothing_held = record {

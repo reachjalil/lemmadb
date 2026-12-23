@@ -5,8 +5,8 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,308 lines of Rattle**.
-Beside them stand **25,109 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,589 lines of Rattle**.
+Beside them stand **31,656 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
 and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
@@ -108,6 +108,9 @@ Two more theorems, `crash` and `cut_was_there`, are about a log that ends too ea
 committed at some moment before, and never half a commit. A power cut can also leave later bytes of a commit
 without those before them, and then a checksum has to show it. None of the three says anything about the disk.
 
+And the theorems in [`Telling.antt`](engine/lemma_core/specs/Lemmas/Telling.antt) say for each kind of answer, such as rows
+or "duplicate key", how much of the log has to be on the disk before it may go out, so that no power cut makes it wrong.
+
 The code reads like Rust, and its functions have contracts. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:
 
@@ -130,16 +133,16 @@ The Rattle compiler has proved every such line of the engine.
 ![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
-339 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
+340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
 about 12,000 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
-refused all 275.
+refused all 315.
 
 The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
-from the checker's own arithmetic on numbers and strings. Another 3,000 lines hold loop invariants and answers to the
+from the checker's own arithmetic on numbers and strings. Another 3,678 lines hold loop invariants and answers to the
 compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 ## What is proved, and what isn't
@@ -147,7 +150,7 @@ compiler's own questions. Only the Rattle compiler can check those, and it has.
 | | What it means | What it covers |
 |---|---|---|
 | ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | The source of the whole engine: rows, keys, snapshots, locks, indexes, the log, operators, transactions, queries, recovery and cleanup |
-| □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
+| □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, what an answer has to wait for, snapshots, savepoints, index scans, query plans, key order, deadlocks, cleanup |
 | **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The program that you run: the engine as Rust's compiler builds it, and the SQL, the files and the protocol around it |
 | **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler and library, the Rust around the engine, the operating system, the processor, the disk |
 

@@ -1,0 +1,196 @@
+-- A statement of READ COMMITTED reads what is committed, with the transaction's own changes on top: `reads_own`.
+-- So one that has changed nothing reads what is committed, and the snapshot that `hold` takes for it is as good
+-- as a new transaction: `hold_is_new`, `copies_one_moment`, `still_idle`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_core.specs.Engine use
+    Rows, active_at, begin, fresh_snapshot, hold, holding, row_at, scan, seen_rows, snapshot_for, stays, with_active
+from Rattle.lemma_core.specs.Heap use Ascending, ids, seen_version
+from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_by
+from Rattle.lemma_core.specs.Lemmas.Holding use hold_sees, held, past_both, who_set
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, begin_sees, committed_at, nothing, rows_of as rows_in
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    at_place, own_or_committed, scan_is, snapshot_new, view, view_of, who, who_at, who_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller, reach_does
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, Test, last, last_same, live, made_or_ended_by, never, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use Effect, traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use last_row, look, look_row, rows_of, rows_rise, same_rows, seen_rows_of, shown_in
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use after, shown
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, Running, all_at, running_set
+from Rattle.lemma_core.specs.Sound use Call, Fits, Hold, Reach, called, committed, table_rows
+from Rattle.lemma_core.types use
+    Active, Db, Done, NoTransaction, Outcome, Table, heap-Record as Record, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a snapshot shows of a row
+
+last_seen : (status : List ℕ) (snap : Snapshot) (vs : List Version) → row_at vs (seen_version status snap vs) ≡ last (seen_by status snap) vs
+last_seen _ _ [] = refl
+last_seen status snap (v ∷ rest) = last_row (seen_by status snap) v rest (seen_version status snap rest) (last_seen status snap rest)
+
+pub rows_seen : (status : List ℕ) (snap : Snapshot) (records : List Record)
+    → seen_rows status snap records ≡ rows_of (seen_by status snap) records
+rows_seen _ _ [] = refl
+rows_seen status snap (it ∷ rest) = rw (last_seen status snap it.versions, rows_seen status snap rest) refl
+
+pub rows_alike : (p q : Test) (a b : List Record) → Ascending (ids a) → Ascending (ids b)
+    → ((id : ℕ) → last p (versions_of id a) ≡ last q (versions_of id b)) → rows_of p a ≡ rows_of q b
+rows_alike p q a b rise_a rise_b same =
+    same_rows (rows_of p a) (rows_of q b) (rows_rise p a rise_a) (rows_rise q b rise_b)
+      λ id. look_row p id a rise_a ∙ same id ∙ sym (look_row q id b rise_b)
+
+-- ---- Its own changes, on top of what is committed
+
+effect_shows : (s : State) (x : ℕ) (ops : List Op) (t id next : ℕ) (vs : List Version) → Effect s x ops t id next vs
+    → last (stands s x) vs ≡ after ops t id (last (live s) vs)
+effect_shows s x ops t id next vs (inl it) =
+    last_same (made_or_ended_by x) (stands s x) (live s) vs it.0 (λ v isnt. grind only isnt) ∙ sym (it.1 (last (live s) vs))
+effect_shows s x ops t id next vs (inr it) = sym (it.1 (last (live s) vs))
+
+pub fresh_stands : (db : Db) → Running db.status db.active → (x : ℕ) → x ≢ 0 → (v : Version)
+    → seen_by db.status (fresh_snapshot x db) v ≡ stands (state db.status) x v
+fresh_stands db fine x real v =
+    let isnt : eqb x 0 ≡ false = grind only real in
+    grind only (own_or_committed db fine x v.xmin, own_or_committed db fine x v.xmax, fine.first, isnt,
+      ap (state db.status) {x = v.xmin} {y = 0}, ap (state db.status) {x = v.xmax} {y = 0})
+
+mod _ (db : Db) (reach : Reach db) where
+  pub own_shown : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.failed ≡ false → (t id : ℕ)
+      → last (seen_by db.status (fresh_snapshot mine.xid db)) (cell db.tables t id)
+        ≡ after mine.ops t id (shown (state db.status) db.tables t id)
+  own_shown at mine here lives t id =
+      let story : Truth db = reach_truth db reach in
+      let s = state db.status in
+      let vs = cell db.tables t id in
+      let its = all_at (IsActive db.status) db.active at mine here story.running.each in
+      let traced = all_at (Working db.tables s) db.active at mine here story.holds.working lives t id in
+      last_same (λ _. false) (seen_by db.status (fresh_snapshot mine.xid db)) (stands s mine.xid) vs (never vs)
+        (λ v _. fresh_stands db story.running mine.xid its.real v)
+      ∙ effect_shows s mine.xid mine.ops t id (the db.tables t).next_id vs
+          (traced_now s mine.xid mine.ops t id (the db.tables t).next_id vs traced).effect
+
+  -- `look id rows` is the row with this id, if there is one.
+  pub reads_own : (xid : ℕ) (mine : Active) → who xid db.active ≡ some mine → stays mine ≡ false
+      → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows
+      → (id : ℕ) → look id rows ≡ after mine.ops table id (look id (table_rows db (the db.tables table)).1)
+  reads_own xid mine is new table rows here id =
+      let good = reach_good db reach in
+      let records = (the db.tables table).records in
+      let (at, there, _) = who_at xid db.active mine is in
+      let (lives, _, shows) = view_of mine table db rows (ap (λ it. view it table db) (sym is) ∙ sym (scan_is xid table db) ∙ here) in
+      let snap = fresh_snapshot mine.xid db in
+      ap (look id) (sym shows ∙ ap (λ snap. seen_rows db.status snap records) (snapshot_new mine db new) ∙ rows_seen db.status snap records)
+      ∙ look_row (seen_by db.status snap) id records (good table).ascending
+      ∙ own_shown at mine there (grind only lives) table id
+      ∙ ap (after mine.ops table id) (sym (shown_in db (reach_truth db reach).running good table id))
+
+  -- It has changed nothing, so it reads what is committed.
+  pub reads_committed : (xid : ℕ) (mine : Active) → who xid db.active ≡ some mine → stays mine ≡ false
+      → (mine.failed || mine.stopped) ≡ false → mine.ops ≡ []
+      → (table : ℕ) → scan xid table db ≡ rows_in (get_elem? (committed db) table)
+  reads_committed xid mine is new lives idle table =
+      let records = (the db.tables table).records in
+      let rises = (reach_good db reach table).ascending in
+      let (at, there, _) = who_at xid db.active mine is in
+      let story : Truth db = reach_truth db reach in
+      let mine_sees = seen_by db.status (fresh_snapshot mine.xid db) in
+      let all_see = seen_by db.status (fresh_snapshot 0 db) in
+      let same : rows_of mine_sees records ≡ rows_of (live (state db.status)) records =
+        rows_alike mine_sees (live (state db.status)) records records rises rises
+          λ id. own_shown at mine there (grind only lives) table id
+            ∙ ap (λ ops. after ops table id (shown (state db.status) db.tables table id)) idle in
+      scan_is xid table db ∙ ap (λ it. view it table db) is
+      ∙ ap (λ off. cond (off || leb (length db.tables) table) none (some (seen_rows db.status (snapshot_for (some mine) db) records))) lives
+      ∙ ap (λ (rows : Rows). cond (leb (length db.tables) table) none (some rows))
+          (ap (λ snap. seen_rows db.status snap records) (snapshot_new mine db new)
+            ∙ rows_seen db.status (fresh_snapshot mine.xid db) records ∙ same ∙ sym (seen_rows_of db story.running records))
+      ∙ sym (committed_at db db.tables table)
+
+-- ---- A transaction that only takes snapshots
+
+abbrev Taken_at : (xid : ℕ) → Bool → Db → Active → Type 0
+Taken_at xid on db mine =
+    (at : ℕ) × (active_at xid db.active ≡ some at) × (get_elem? db.active at ≡ some mine)
+    × ((hold xid on db).0 ≡ with_active (set db.active at (holding on db mine)) db)
+
+mod _ (xid : ℕ) (db : Db) (mine : Active) (is : who xid db.active ≡ some mine)
+    (lives : (mine.failed || mine.stopped) ≡ false) (looks : mine.repeatable ≡ false) where
+  hold_does : (on : Bool) → Taken_at xid on db mine
+  hold_does on = go (active_at xid db.active) refl
+    where
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → Taken_at xid on db mine
+      go none nowhere = absurd (cc only (sym is ∙ who_is xid db.active ∙ ap (at_place db.active) nowhere))
+      go (some at) there =
+          let here : get_elem? db.active at ≡ some mine = sym (ap (at_place db.active) there) ∙ sym (who_is xid db.active) ∙ is in
+          (at, there, here, rw (there, here) (ap (λ (it : Db × Outcome). it.0)
+            (past_both (mine.failed || mine.stopped) mine.repeatable (db, NoTransaction) (db, Done)
+              (with_active (set db.active at (holding on db mine)) db, Done) lives looks)))
+
+  hold_who : (on : Bool) → who xid (hold xid on db).0.active ≡ some (holding on db mine)
+  hold_who on =
+      let (at, there, here, does) = hold_does on in
+      ap (λ (db : Db). who xid db.active) does ∙ who_set xid db.active at mine (holding on db mine) there here refl
+
+  hold_commits_nothing : (on : Bool) → committed (hold xid on db).0 ≡ committed db
+  hold_commits_nothing on =
+      let (at, _, here, does) = hold_does on in
+      ap committed does
+      ∙ ap (λ running. map
+            (λ (table : Table).
+              (table.columns, seen_rows db.status (record { own = 0; next = length db.status; running = running }) table.records)) db.tables)
+          (running_set db.active at mine (holding on db mine) here refl refl)
+
+  -- With `hold`, it reads what a transaction reads that begins now ..
+  pub hold_is_new : Fits xid → Reach db → mine.ops ≡ []
+      → (table : ℕ) → scan xid table (hold xid true db).0 ≡ scan (length db.status) table (begin true db)
+  hold_is_new fits reach idle table =
+      hold_sees xid table db
+      ∙ reads_committed (hold xid false db).0 (called reach (Hold xid false fits)) xid (holding false db mine) (hold_who false)
+          (rw looks refl) lives idle table
+      ∙ ap (λ views. rows_in (get_elem? views table)) (hold_commits_nothing false)
+      ∙ sym (begin_sees db reach true table)
+
+  -- .. and so it does later on, whatever the others do.
+  pub copies_one_moment : (after : Db) → Fits xid → Reach db → mine.ops ≡ []
+      → Calls (λ _ _ call. caller call ≢ xid) (hold xid true db).0 after
+      → (table : ℕ) (rows : Rows) → scan (length db.status) table (begin true db) ≡ some rows
+      → scan xid table after ≡ some rows
+  copies_one_moment after fits reach idle calls table rows here =
+      held xid db after fits reach calls table rows
+        (sym (hold_sees xid table db) ∙ hold_is_new fits reach idle table ∙ here)
+
+-- The others do what they like, and `xid` only takes snapshots and gives them back.
+abbrev pub Only_holds : ℕ → (db after : Db) → Call db after → Type 0
+Only_holds xid db after call = (caller call ≢ xid) ⊎ ((on : Bool) × (after ≡ (hold xid on db).0))
+
+abbrev pub Idle : ℕ → Db → Type 0
+Idle xid db = (mine : Active) × (who xid db.active ≡ some mine)
+    × ((mine.failed || mine.stopped) ≡ false) × (mine.repeatable ≡ false) × (mine.ops ≡ [])
+
+pub still_idle : (xid : ℕ) (db after : Db) → Reach db → Idle xid db → Calls (Only_holds xid) db after → Idle xid after
+still_idle xid db after reach idle calls = (go calls).1
+  where
+    step : {now next : Db} → Reach now → (call : Call now next) → Only_holds xid now next call → Idle xid now → Idle xid next
+    step {now} {next} reach call (inl apart) (mine, is, lives, looks, none_) =
+        let (at, there, named) = who_at xid now.active mine is in
+        let its = all_at (IsActive now.status) now.active at mine there (reach_truth now reach).running.each in
+        let (_, other, kept) = (reach_does now next reach call).kept xid (λ e. its.real (named ∙ e))
+              (λ e. omega only (e, named, its.low)) apart in
+        (mine, kept.others xid other ∙ is, lives, looks, none_)
+    step {now} _ _ (inr (on, same)) (mine, is, lives, looks, none_) =
+        subst (Idle xid) (sym same) (holding on now mine, hold_who xid now mine is lives looks on, lives, looks, none_)
+
+    go : {now : Db} → Calls (Only_holds xid) db now → Reach now × Idle xid now
+    go nothing = (reach, idle)
+    go (and_call before call allowed) = let (reach, idle) = go before in (called reach call, step reach call allowed idle)

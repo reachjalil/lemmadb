@@ -1,0 +1,222 @@
+-- "Duplicate" tells of a row that is committed, or the transaction's own. So this answer has to wait for the last
+-- change of the table as a read of it does, and for nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, tried
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    LAST, WRITING, active_at, and_then, if_free, insert, insert_at_place, is_failed, is_held, store,
+    table_at, wait, waiting, with_locks, with_waits, without_waiter, writer_at
+from Rattle.lemma_core.specs.Heap use find, holds_key, ids, key_kept
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who, who_at
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Test, count, last, last_none, one, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, found_there, the, versions_of
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, shown_in, view_at
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use after as with_ops
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at
+from Rattle.lemma_core.specs.Lemmas.Showing use ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, as_then, stands_is, table_of
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.specs.Table use
+    all_allow, has_null, ids_allow, ids_with, is_own, key_allows, key_of, or_else, project,
+    record_holds, same_bytes, unique_allows, versions_at
+from Rattle.lemma_core.types use
+    Active, Db, Duplicate, Free, Keyed, Outcome, Row, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Whose key it is
+
+either : (a b : Verdict) → or_else a b ≡ TooLate → (P : Type 0) → (a ≡ TooLate → P) → (b ≡ TooLate → P) → P
+either Free _ is _ _ second = second is
+either (Wait _) _ is _ _ _ = absurd cc
+either TooLate _ _ _ first _ = first refl
+
+kept_stands : (status : List ℕ) (own xmax : ℕ) → state status 0 ≡ 2 → own ≢ 0 → key_kept status own xmax ≡ TooLate
+    → (eqb xmax own || eqb (state status xmax) 1) ≡ false
+kept_stands status own xmax zeroth real is = by_bool (eqb xmax 0)
+    (λ none_. let same : xmax ≡ 0 = grind only none_ in rw (same, zeroth) (grind only real))
+    λ some_. by_bool (eqb xmax own) (λ hers. absurd (cc only (rw (some_, hers) at is)))
+      λ others. by_bool (eqb (state status xmax) 2) (λ back. grind only (others, back))
+        λ stays. by_bool (eqb (state status xmax) 1) (λ done. absurd (cc only (rw (some_, others, stays, done) at is)))
+          λ runs. absurd (cc only (rw (some_, others, stays, runs) at is))
+
+holder_stands : (status : List ℕ) (own : ℕ) (v : Version) → state status 0 ≡ 2 → own ≢ 0 → holds_key status own v ≡ TooLate
+    → stands (state status) own v ≡ true
+holder_stands status own v zeroth real is = by_bool (eqb v.xmin own)
+    (λ hers. let ends = kept_stands status own v.xmax zeroth real (rw hers at is) in rw (hers, ends) refl)
+    λ others. by_bool (eqb (state status v.xmin) 2) (λ back. absurd (cc only (rw (others, back) at is)))
+      λ stays. by_bool (eqb (state status v.xmin) 1)
+        (λ done. let ends = kept_stands status own v.xmax zeroth real (rw (others, stays, done) at is) in rw (others, done, ends) refl)
+        λ runs. absurd (cc only (rw (others, stays, runs) at is))
+
+-- One version passes the test, so it is the last that does.
+last_there : (p : Test) (i : ℕ) (vs : List Version) (v : Version) → get_elem? vs i ≡ some v → p v ≡ true → count p vs ≤ 1
+    → last p vs ≡ some v.row
+last_there _ _ [] _ is _ _ = absurd cc
+last_there p zero (w ∷ rest) v is passes single =
+    let same : w ≡ v = cc only is in
+    let others : count p rest ≡ 0 = omega only (single, ap one (ap p same ∙ passes)) in
+    rw (last_none p rest others, same, passes) refl
+last_there p (suc i) (w ∷ rest) v is passes single =
+    rw (last_there p i rest v is passes (omega only single)) refl
+
+record_taken : (status : List ℕ) (own : ℕ) (vs : List Version) (columns key : List ℕ) → record_holds status own vs columns key ≡ TooLate
+    → (i : ℕ) × (v : Version) × (get_elem? vs i ≡ some v) × (same_bytes (key_of columns v.row) key ≡ true)
+      × (holds_key status own v ≡ TooLate)
+record_taken _ _ [] _ _ is = absurd cc
+record_taken status own (v ∷ rest) columns key is =
+    either (cond (same_bytes (key_of columns v.row) key) (holds_key status own v) Free) (record_holds status own rest columns key) is
+      ((i : ℕ) × (w : Version) × (get_elem? (v ∷ rest) i ≡ some w) × (same_bytes (key_of columns w.row) key ≡ true)
+        × (holds_key status own w ≡ TooLate))
+      (λ here. by_bool (same_bytes (key_of columns v.row) key) (λ same. (0, v, refl, same, rw same at here))
+        λ other. absurd (cc only (rw other at here)))
+      λ later. let (i, w, there, same, held) = record_taken status own rest columns key later in (suc i, w, there, same, held)
+
+ids_taken : (status : List ℕ) (own : ℕ) (records : List Record) (id : Option ℕ) (columns key found : List ℕ)
+    → ids_allow status own records id columns key found ≡ TooLate
+    → (other : ℕ) × (is_own id other ≡ false)
+      × (record_holds status own (versions_at records (find other (ids records))) columns key ≡ TooLate)
+ids_taken _ _ _ _ _ _ [] is = absurd cc
+ids_taken status own records id columns key (other ∷ rest) is =
+    let held = record_holds status own (versions_at records (find other (ids records))) columns key in
+    either (cond (is_own id other) Free held) (ids_allow status own records id columns key rest) is
+      ((other : ℕ) × (is_own id other ≡ false)
+        × (record_holds status own (versions_at records (find other (ids records))) columns key ≡ TooLate))
+      (λ here. by_bool (is_own id other) (λ hers. absurd (cc only (rw hers at here))) λ not_hers. (other, not_hers, rw not_hers at here))
+      (ids_taken status own records id columns key rest)
+
+index_taken : (status : List ℕ) (own : ℕ) (table : Table) (id : Option ℕ) (row : List Value) (indexes : List Keyed)
+    → all_allow status own table id row indexes ≡ TooLate
+    → (i : ℕ) × (it : Keyed) × (get_elem? indexes i ≡ some it) × (it.unique ≡ true)
+      × (key_allows status own table id it.columns it.tree (key_of it.columns row) ≡ TooLate)
+index_taken _ _ _ _ _ [] is = absurd cc
+index_taken status own table id row (it ∷ rest) is =
+    let asked = it.unique && not (has_null (project row it.columns)) in
+    let allows = key_allows status own table id it.columns it.tree (key_of it.columns row) in
+    either (cond asked allows Free) (all_allow status own table id row rest) is
+      ((i : ℕ) × (other : Keyed) × (get_elem? (it ∷ rest) i ≡ some other) × (other.unique ≡ true)
+        × (key_allows status own table id other.columns other.tree (key_of other.columns row) ≡ TooLate))
+      (λ here. by_bool asked (λ is. (0, it, refl, grind only is, rw is at here)) λ isnt. absurd (cc only (rw isnt at here)))
+      λ later. let (i, other, there, unique, taken) = index_taken status own table id row rest later in
+        (suc i, other, there, unique, taken)
+
+versions_there : (id : ℕ) (records : List Record) (v : Version) (i : ℕ)
+    → get_elem? (versions_at records (find id (ids records))) i ≡ some v → get_elem? (versions_of id records) i ≡ some v
+versions_there id records v i is = go (find id (ids records)) refl is
+  where
+    go : (at : Option ℕ) → find id (ids records) ≡ at → get_elem? (versions_at records at) i ≡ some v
+        → get_elem? (versions_of id records) i ≡ some v
+    go none _ is = absurd cc
+    go (some at) found is =
+        subst (λ (vs : List Version). get_elem? vs i ≡ some v) (found_there id at records found).2 is
+
+-- Another row than `id` has the row's key in a unique index. It is committed, or the transaction itself has written it.
+pub record Key_taken (t : ℕ) (id : Option ℕ) (row : List Value) (mine : Active) (then_ now : Db) : Type 0 where
+  pub place : ℕ
+  pub index : Keyed
+  pub there : get_elem? (the now.tables t).indexes place ≡ some index
+  pub unique : index.unique ≡ true
+  pub other : ℕ
+  pub differs : is_own id other ≡ false
+  pub by : List Value
+  pub same : same_bytes (key_of index.columns by) (key_of index.columns row) ≡ true
+  pub shown : with_ops mine.ops t other (look other (table_of then_ t).1) ≡ some by
+
+pub taken_shows : (t xid : ℕ) (id : Option ℕ) (row : List Value) (db : Db) → Reach db
+    → (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false
+    → unique_allows db.status xid (table_at t db) id row ≡ TooLate → Key_taken t id row mine db db
+taken_shows t xid id row db reach mine is lives late =
+    let truth = reach_truth db reach in
+    let s = state db.status in
+    let table = the db.tables t in
+    let (at, here, own) = who_at xid db.active mine is in
+    let active = all_at (IsActive db.status) db.active at mine here truth.running.each in
+    let (place, index, there, unique, taken) = index_taken db.status xid table id row table.indexes late in
+    let key = key_of index.columns row in
+    let (other, differs, held) = ids_taken db.status xid table.records id index.columns key (ids_with index.tree key) taken in
+    let (i, v, found, same, holds) =
+      record_taken db.status xid (versions_at table.records (find other (ids table.records))) index.columns key held in
+    let runs : s mine.xid ≡ 0 = active.now ∙ rw lives refl in
+    let vs = cell db.tables t other in
+    let v_stands : stands s mine.xid v ≡ true =
+      subst (λ x. stands s x v ≡ true) (sym own)
+        (holder_stands db.status xid v truth.running.first (λ zero_. active.real (own ∙ zero_)) holds) in
+    let row_is = last_there (stands s mine.xid) i vs v (versions_there other table.records v i found) v_stands
+          ((truth.holds.cells t other).single mine.xid runs) in
+    let effect = (traced_now s mine.xid mine.ops t other table.next_id vs
+          (all_at (Working db.tables s) db.active at mine here truth.holds.working lives t other)).effect in
+    record {
+      place = place; index = index; there = there; unique = unique; other = other; differs = differs; by = v.row; same = same;
+      shown =
+        ap (with_ops mine.ops t other) (ap (λ (it : ℕ × _). look other it.1) (view_at db db.tables t)
+          ∙ shown_in db truth.running (reach_good db reach) t other)
+        ∙ sym (stands_is s mine.xid mine.ops t other table.next_id vs effect) ∙ row_is;
+    }
+
+-- ---- 2. What the answer to an INSERT says
+
+abbrev pub Says : Table → Outcome → Verdict → Type 0
+Says _ Duplicate verdict = verdict ≡ TooLate
+Says here (Row id) verdict = (verdict ≡ Free) × (id ≡ here.next_id)
+Says _ _ _ = Unit {0}
+
+waits_says : (at xid holder : ℕ) (db : Db) (here : Table) (verdict : Verdict) → Says here (wait at xid holder db).1 verdict
+waits_says at xid holder db here verdict = by_bool (deadlock (waiting xid holder db).waits xid) (λ stuck. rw stuck tt) λ waits. rw waits tt
+
+insert_says : (xid t : ℕ) (row : List Value) (db : Db)
+    → Says (table_at t db) (insert xid t row db).1 (unique_allows db.status xid (table_at t db) none row)
+insert_says xid t row db = go (active_at xid db.active)
+  where
+    asked : Verdict
+    asked = unique_allows db.status xid (table_at t db) none row
+    asks : (at : ℕ) (now : Db) (verdict : Verdict) → Says (table_at t now) (if_free at xid Duplicate verdict (store at xid t row) now).1 verdict
+    asks _ _ Free = (refl, refl)
+    asks at now (Wait holder) = waits_says at xid holder now (table_at t now) (Wait holder)
+    asks _ _ TooLate = refl
+    go : (at : Option ℕ) → Says (table_at t db) (and_then (writer_at at xid t db) (insert_at_place xid t row)).1 asked
+    go none = tt
+    go (some at) = by_bool (is_failed at db) (λ off. rw off tt)
+        λ on. by_bool (is_held at db || leb (length db.tables) t) (λ out. rw (on, out) tt)
+          λ low. rw (on, low) (free (blocker xid t WRITING db.locks))
+      where
+        rested : Db
+        rested = with_waits (without_waiter xid db.waits) db
+        free : (found : Option ℕ) → Says (table_at t db) (and_then (elim found [
+            | none ↦ (with_locks (tried xid t WRITING db.locks) rested, Ok at)
+            | some holder ↦ ((wait at xid holder rested).0, Err (wait at xid holder rested).1)
+          ]) (insert_at_place xid t row)).1 asked
+        free none =
+            let here = table_at t db in
+            by_bool (not (eqb (length row) here.columns) || eqb here.next_id LAST) (λ bad. rw bad tt)
+              λ fine. rw fine (asks at (with_locks (tried xid t WRITING db.locks) rested) asked)
+        free (some holder) = waits_says at xid holder rested (table_at t db) asked
+
+pub says : (xid t : ℕ) (row : List Value) (db : Db) (outcome : Outcome) → (insert xid t row db).1 ≡ outcome
+    → Says (table_at t db) outcome (unique_allows db.status xid (table_at t db) none row)
+says xid t row db outcome is =
+    subst (λ outcome. Says (table_at t db) outcome (unique_allows db.status xid (table_at t db) none row)) is (insert_says xid t row db)
+
+-- The key was already taken when the table last changed, or the transaction has taken it itself.
+pub duplicate_then : (t : ℕ) (was db : Db) → Reach was → (quiet : Calls (Leaves t) was db)
+    → (xid : ℕ) (row : List Value) (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false
+    → (insert xid t row db).1 ≡ Duplicate → Key_taken t none row mine was db
+duplicate_then t was db reach quiet xid row mine is lives refused =
+    let now = taken_shows t xid none row db (ever_reach reach (any_calls quiet)) mine is lives (says xid t row db Duplicate refused) in
+    record {
+      place = now.place; index = now.index; there = now.there; unique = now.unique; other = now.other; differs = now.differs;
+      by = now.by; same = now.same;
+      shown = ap (λ (it : ℕ × _). with_ops mine.ops t now.other (look now.other it.1)) (sym (as_then t was db reach quiet)) ∙ now.shown;
+    }

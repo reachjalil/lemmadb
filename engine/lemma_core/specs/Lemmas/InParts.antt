@@ -1,0 +1,272 @@
+-- A transaction reads the rows of a table that meet a condition in parts, and others do what they like between two of
+-- them. Together the parts are what one read of the whole table would have given at the start: `as_at_once`. There are
+-- always such parts: `there_are_parts`. The reader has to hold one snapshot, which the example at the end shows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_exec.types use IsNull, Not, Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Flag, Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, begin, commit, create_table, delete, empty, insert, keep, reader, scan, seen_row, seen_rows, snapshot_of, stays,
+    table_at, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids, position
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing, stays_same
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
+from Rattle.lemma_core.specs.Lemmas.Parts use found_again, from_start, goes_on, is_last
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good
+from Rattle.lemma_core.specs.Lemmas.Showing use ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use any_calls
+from Rattle.lemma_core.specs.Plan use
+    fewest, first_id, matching_rows, meets, part, part_at, records_from, records_in, rows_part, worth
+from Rattle.lemma_core.specs.Sound use Commit, Delete, Reach
+from Rattle.lemma_core.types use Active, Db, heap-Record as Record
+from RattleLanguage.Options use is_some
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-drop, length, length-drop
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Others : (xid : ℕ) → Db → Db → Type 0
+Others xid = Calls (λ _ _ call. caller call ≢ xid)
+
+-- `rows` are those of all parts from id `from` on, one after the other. Each part may look at another number of versions.
+pub data In_parts (xid table : ℕ) (pred : Pred) : (from : ℕ) → Db → (rows : Rows) → Type 0 where
+  last_part : {from : ℕ} {db : Db} {rows : Rows} (most : ℕ) → part xid table pred from most db ≡ some (rows, none)
+      → In_parts xid table pred from db rows
+  one_part : {from next : ℕ} {db after : Db} {rows rest : Rows} (most : ℕ)
+      → part xid table pred from most db ≡ some (rows, some next) → Others xid db after
+      → In_parts xid table pred next after rest → In_parts xid table pred from db (rows ++ rest)
+
+-- ---- The rows from an id on
+
+abbrev since : (from : ℕ) → Rows → Rows
+since _ [] = []
+since from (it ∷ rest) = cond (ltb it.0 from) (since from rest) (it ∷ since from rest)
+
+mod _ (status : List ℕ) (snap : Snapshot) (from : ℕ) where
+  all_since : (first : ℕ) (records : List Record) → from ≤ first → AllAbove first (ids records)
+      → since from (seen_rows status snap records) ≡ seen_rows status snap records
+  all_since _ [] _ _ = refl
+  all_since first (it ∷ rest) least above = go (seen_row status snap it) (all_since first rest least above.1)
+    where
+      go : (row : Option (List Value)) → since from (seen_rows status snap rest) ≡ seen_rows status snap rest
+          → since from (with_id it.id row (seen_rows status snap rest)) ≡ with_id it.id row (seen_rows status snap rest)
+      go none later = later
+      go (some row) later =
+          let not_less : ltb it.id from ≡ false = grind only (least, above.0) in rw not_less (ap (λ l. (it.id, row) ∷ l) later)
+
+  -- In rising order, the records from an id on give the rows from that id on.
+  from_place : (records : List Record) → Ascending (ids records)
+      → seen_rows status snap (records_from from records) ≡ since from (seen_rows status snap records)
+  from_place [] _ = refl
+  from_place (it ∷ rest) rises = by_bool (ltb it.id from)
+      (λ less. rw less (from_place rest rises.1 ∙ skipped (seen_row status snap it) less))
+      λ reached. rw reached (sym (kept (seen_row status snap it) reached))
+    where
+      skipped : (row : Option (List Value)) → ltb it.id from ≡ true
+          → since from (seen_rows status snap rest) ≡ since from (with_id it.id row (seen_rows status snap rest))
+      skipped none _ = refl
+      skipped (some _) less = rw less refl
+      kept : (row : Option (List Value)) → ltb it.id from ≡ false
+          → since from (with_id it.id row (seen_rows status snap rest)) ≡ with_id it.id row (seen_rows status snap rest)
+      kept none reached = all_since it.id rest (grind only reached) rises.0
+      kept (some row) reached =
+          rw reached (ap (λ l. (it.id, row) ∷ l) (all_since it.id rest (grind only reached) rises.0))
+
+-- ---- One part
+
+-- What is left to read from an id on
+abbrev left_of : Pred → Rows → (from : ℕ) → Rows
+left_of pred rows from = keep (meets pred) (since from rows)
+
+-- A part and what is left after it are what was left before.
+abbrev Leaves : Pred → (from : ℕ) → (rows got : Rows) → (next : Option ℕ) → Type 0
+Leaves pred from rows got none = got ≡ left_of pred rows from
+Leaves pred from rows got (some next) = got ++ left_of pred rows next ≡ left_of pred rows from
+
+mod _ (at : ℕ) (table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) where
+  abbrev records : List Record
+  records = (table_at table db).records
+
+  abbrev left : ℕ → Rows
+  left = left_of pred (seen_rows db.status (snapshot_of at db) records)
+
+  goes_on_at : Ascending (ids records)
+      → Leaves pred from (seen_rows db.status (snapshot_of at db) records) (part_at at table pred from most db).0
+          (part_at at table pred from most db).1
+  goes_on_at rises = by_bool (eqb from 0 && is_some (fewest pred (worth (length records)) (table_at table db).indexes).0)
+      (λ all. rw all (all_of_it (grind only all)))
+      λ some_. rw some_ (place (rows_part at pred most db (records_from from records)).1 refl)
+    where
+      seen_from : (id : ℕ) → keep (meets pred) (seen_rows db.status (snapshot_of at db) (records_from id records)) ≡ left id
+      seen_from id = ap (keep (meets pred)) (from_place db.status (snapshot_of at db) id records rises)
+
+      all_of_it : from ≡ 0 → keep (meets pred) (seen_rows db.status (snapshot_of at db) records) ≡ left from
+      all_of_it start = ap (λ l. keep (meets pred) (seen_rows db.status (snapshot_of at db) l)) (sym (from_start records))
+          ∙ seen_from 0 ∙ ap left (sym start)
+
+      place : (next : Option ℕ) → (rows_part at pred most db (records_from from records)).1 ≡ next
+          → Leaves pred from (seen_rows db.status (snapshot_of at db) records)
+              (rows_part at pred most db (records_from from records)).0
+              (rows_part at pred most db (records_from from records)).1
+      place none is = rw is (is_last at pred most db records from is ∙ seen_from from)
+      place (some next) is =
+          rw is (ap (λ l. (rows_part at pred most db (records_from from records)).0 ++ l) (sym (seen_from next))
+            ∙ goes_on at pred most db records from rises is ∙ seen_from from)
+
+-- What `part` gives of a table, next to what `scan` gives of it
+one_step : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) (rows got : Rows) (next : Option ℕ) → Reach db
+    → scan xid table db ≡ some rows → part xid table pred from most db ≡ some (got, next) → Leaves pred from rows got next
+one_step xid table pred from most db rows got next reach = go (reader xid table db)
+  where
+    go : (it : Option ℕ)
+        → elim it [ none ↦ none | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records) ]
+          ≡ some rows
+        → elim it [ none ↦ none | some at ↦ some (part_at at table pred from most db) ] ≡ some (got, next)
+        → Leaves pred from rows got next
+    go none here _ = absurd cc
+    go (some at) here is =
+        let same : seen_rows db.status (snapshot_of at db) (table_at table db).records ≡ rows = cc only here in
+        let parted : part_at at table pred from most db ≡ (got, next) = cc only is in
+        subst (λ rows. Leaves pred from rows got next) same
+          (subst (λ (it : Rows × Option ℕ).
+              Leaves pred from (seen_rows db.status (snapshot_of at db) (table_at table db).records) it.0 it.1) parted
+            (goes_on_at at table pred from most db (reach_good db reach table).ascending))
+
+-- ---- All parts
+
+and_then : {xid : ℕ} {db now after : Db} → Others xid db now → Others xid now after → Others xid db after
+and_then before nothing = before
+and_then before (and_call more call apart) = and_call (and_then before more) call apart
+
+-- The transaction holds one snapshot, and reads all of the table once at the start.
+mod _ (xid table : ℕ) (pred : Pred) (mine : Active) (start : Db) (reach : Reach start)
+    (here : who xid start.active ≡ some mine) (holds : stays mine ≡ true) (rows : Rows)
+    (once : scan xid table start ≡ some rows) where
+  step_later : {db : Db} → Others xid start db → {from most : ℕ} {got : Rows} {next : Option ℕ}
+      → part xid table pred from most db ≡ some (got, next) → Leaves pred from rows got next
+  step_later {db} others {from} {most} {got} {next} = one_step xid table pred from most db rows got next
+      (ever_reach reach (any_calls others)) (stays_same xid mine start db reach here holds others table rows once)
+
+  all_parts : {from : ℕ} {db : Db} {got : Rows} → Others xid start db → In_parts xid table pred from db got
+      → got ≡ left_of pred rows from
+  all_parts others (last_part _ is) = step_later others is
+  all_parts others (one_part {rows = got} _ is between more) =
+      ap (λ l. got ++ l) (all_parts (and_then others between) more) ∙ step_later others is
+
+all_ids : (rows : Rows) → since 0 rows ≡ rows
+all_ids [] = refl
+all_ids (it ∷ rest) = let not_less : ltb it.0 0 ≡ false = grind only in rw not_less (ap (λ l. it ∷ l) (all_ids rest))
+
+mod _ {xid table : ℕ} {pred : Pred} {db : Db} where
+  reads : {from most : ℕ} {got : Rows × Option ℕ} → part xid table pred from most db ≡ some got
+      → (rows : Rows) × (scan xid table db ≡ some rows)
+  reads {from} {most} {got} = go (reader xid table db)
+    where
+      go : (it : Option ℕ) → elim it [ none ↦ none | some at ↦ some (part_at at table pred from most db) ] ≡ some got
+          → (rows : Rows)
+            × (elim it [ none ↦ none | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records) ]
+              ≡ some rows)
+      go none is = absurd cc
+      go (some _) _ = (_, refl)
+
+  can_read : {from : ℕ} {got : Rows} → In_parts xid table pred from db got → (rows : Rows) × (scan xid table db ≡ some rows)
+  can_read (last_part _ is) = reads is
+  can_read (one_part _ is _ _) = reads is
+
+-- Whoever holds one snapshot and reads a table in parts gets what one read would have given at the start, however many
+-- versions each part looks at, and whatever others have changed, committed or cleaned since.
+pub as_at_once : (xid table : ℕ) (pred : Pred) (mine : Active) (start : Db) {got : Rows} → Reach start
+    → who xid start.active ≡ some mine → stays mine ≡ true → In_parts xid table pred 0 start got
+    → matching_rows xid table pred start ≡ some got
+as_at_once xid table pred mine start reach here holds parts =
+    let (rows, once) = can_read parts in
+    rw once (ap some (sym (all_parts xid table pred mine start reach here holds rows once nothing parts
+        ∙ ap (keep (meets pred)) (all_ids rows))))
+
+-- ---- The parts come to an end
+
+shorter : (most : ℕ) (records : List Record) {next : ℕ} → first_id (drop (records_in most records) records) ≡ some next
+    → length (drop (records_in most records) records) < length records
+shorter _ [] is = absurd cc
+shorter most (it ∷ rest) _ = by_bool (leb most (length it.versions)) (λ full. rw full omega)
+    λ fits. rw fits (omega (length-drop (records_in (most - length it.versions) rest) rest))
+
+mod _ (xid table : ℕ) (pred : Pred) (most : ℕ) (db : Db) (at : ℕ) (can : reader xid table db ≡ some at) (reach : Reach db) where
+  abbrev here : (from : ℕ) → List Record
+  here from = records_from from (table_at table db).records
+
+  -- A part that names a next one looks at one record or more.
+  less_left : (from : ℕ) {next : ℕ} → (part_at at table pred from most db).1 ≡ some next → length (here next) < length (here from)
+  less_left from {next} is =
+      by_bool (eqb from 0 && is_some (fewest pred (worth (length (table_at table db).records)) (table_at table db).indexes).0)
+        (λ all. absurd (cc only (rw all at is)))
+        λ some_. go (rw some_ at is)
+    where
+      go : first_id (drop (records_in most (here from)) (here from)) ≡ some next → length (here next) < length (here from)
+      go is =
+          let all = (table_at table db).records in
+          let start = position from (ids all) in
+          let count = records_in most (here from) in
+          let joined : drop count (here from) ≡ drop (start + count) all = drop-drop count start all in
+          let there : here next ≡ drop count (here from) =
+                found_again (start + count) all (reach_good db reach table).ascending (ap first_id (sym joined) ∙ is) ∙ sym joined in
+          rw there (shorter most (here from) is)
+
+  gives : {from : ℕ} (next : Option ℕ) → (part_at at table pred from most db).1 ≡ next
+      → part xid table pred from most db ≡ some ((part_at at table pred from most db).0, next)
+  gives {from} _ is = rw can (λ j. some ((part_at at table pred from most db).0, is j))
+
+  rest_of : (n from : ℕ) → length (here from) < n → (got : Rows) × In_parts xid table pred from db got
+  rest_of zero _ few = absurd (omega few)
+  rest_of (suc n) from few = go (part_at at table pred from most db).1 refl
+      λ next is. rest_of n next (omega (less_left from is, few))
+    where
+      go : (next : Option ℕ) → (part_at at table pred from most db).1 ≡ next
+          → ((next : ℕ) → (part_at at table pred from most db).1 ≡ some next → (got : Rows) × In_parts xid table pred next db got)
+          → (got : Rows) × In_parts xid table pred from db got
+      go none is _ = ((part_at at table pred from most db).0, last_part most (gives none is))
+      go (some next) is again =
+          let (rest, more) = again next is in
+          ((part_at at table pred from most db).0 ++ rest, one_part most (gives (some next) is) nothing more)
+
+-- Whoever can read a table can read it in parts of any size. So `as_at_once` asks for nothing that there isn't.
+pub there_are_parts : (xid table : ℕ) (pred : Pred) (most : ℕ) (db : Db) (rows : Rows) → Reach db → scan xid table db ≡ some rows
+    → (got : Rows) × In_parts xid table pred 0 db got
+there_are_parts xid table pred most db rows reach = go (reader xid table db) refl
+  where
+    go : (it : Option ℕ) → reader xid table db ≡ it
+        → elim it [ none ↦ none | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records) ]
+          ≡ some rows
+        → (got : Rows) × In_parts xid table pred 0 db got
+    go none _ is = absurd cc
+    go (some at) can _ =
+        rest_of xid table pred most db at can reach (suc (length (records_from 0 (table_at table db).records))) 0 omega
+
+-- ---- Why it has to hold one snapshot
+
+-- Table 0 has two rows. Transactions 2 and 3 begin, and 2 holds one snapshot or none.
+abbrev begun_with : (one_snapshot : Bool) → Db
+begun_with one_snapshot =
+    let filled = (insert 1 0 [ Flag false ] (insert 1 0 [ Flag true ] (begin true (create_table 1 empty).0)).0).0 in
+    begin true (begin one_snapshot (commit 1 filled).0)
+
+-- Between two parts of one version each, transaction 3 deletes the second row and commits.
+gone : (one_snapshot : Bool) → Others 2 (begun_with one_snapshot) (commit 3 (delete 3 0 2 (begun_with one_snapshot)).0).0
+gone _ = and_call (and_call nothing (Delete 3 0 2 omega omega omega) (λ is. cc only is)) (Commit 3 omega) (λ is. cc only is)
+
+-- With one snapshot the second part still has the row, as `as_at_once` says.
+has_both : In_parts 2 0 (Not (IsNull 0)) 0 (begun_with true) [ (1, [ Flag true ]), (2, [ Flag false ]) ]
+has_both = one_part 1 refl (gone true) (last_part 1 refl)
+
+-- With a new one for each part it hasn't, though one read at the start would have had it.
+has_one : In_parts 2 0 (Not (IsNull 0)) 0 (begun_with false) [ (1, [ Flag true ]) ]
+has_one = one_part 1 refl (gone false) (last_part 1 refl)
+
+one_read : matching_rows 2 0 (Not (IsNull 0)) (begun_with false) ≡ some [ (1, [ Flag true ]), (2, [ Flag false ]) ]
+one_read = refl

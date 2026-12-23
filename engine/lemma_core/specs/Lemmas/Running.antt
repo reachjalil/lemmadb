@@ -12,8 +12,7 @@ from Rattle.lemma_core.specs.Table use remove_at
 from Rattle.lemma_core.types use Active, BadInput, Db, Done, NoTransaction, Outcome, ops-Op as Op
 from native.Bool use eqb, ltb
 from native.List use
-    get_elem?, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set,
-    set
+    get_elem?, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
@@ -46,6 +45,11 @@ mod _ {A : Type 0} where
   all_remove P [] _ _ = tt
   all_remove P (_ ∷ rest) zero all = all.1
   all_remove P (_ ∷ rest) (suc i) all = (all.0, all_remove P rest i all.1)
+
+  pub all_take : (P : A → Type 0) (n : ℕ) (xs : List A) → All P xs → All P (take n xs)
+  all_take _ zero _ _ = tt
+  all_take _ (suc _) [] _ = tt
+  all_take P (suc n) (_ ∷ rest) all = (all.0, all_take P n rest all.1)
 
   pub all_changed : (P : A → Type 0) (xs : List A) (i : ℕ) (change : A → A)
       → ((x : A) → get_elem? xs i ≡ some x → P x → P (change x))

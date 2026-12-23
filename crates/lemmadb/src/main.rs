@@ -275,6 +275,7 @@ impl Catalog {
                     let kind = if unique { "a unique index" } else { "an index" };
                     said.push(format!("add {kind} on columns {columns:?} of {}", self.name(table)));
                 }
+                Op::DropIndex(table) => said.push(format!("drop the last index of {}", self.name(table))),
                 Op::Put(0, id, _) => said.extend(self.rows.get(&id).map(|(_, sql)| sql.clone())),
                 Op::Gone(0, id) => said.extend(self.rows.get(&id).map(|(what, _)| format!("drop {what}"))),
                 Op::Put(table, ..) => rows.entry(table).or_default()[0] += 1,

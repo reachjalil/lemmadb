@@ -123,7 +123,7 @@
     {
       "name": "one_holder",
       "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
-      "line": 528,
+      "line": 556,
       "statement": "pub one_holder : (db : Db) → Reach db\n    → (i j : ℕ) (one two : Active) → get_elem? db.active i ≡ some one → get_elem? db.active j ≡ some two → one.xid ≢ two.xid\n    → (p q : ℕ) (its other : Locked) → get_elem? one.locked p ≡ some its → get_elem? two.locked q ≡ some other\n    → its.table ≡ other.table → its.id ≡ other.id\n    → conflicts its.mode other.mode ≡ false",
       "comment": "Two open transactions never hold one row in modes that conflict.",
       "under": []
@@ -131,7 +131,7 @@
     {
       "name": "waits_for",
       "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
-      "line": 548,
+      "line": 576,
       "statement": "pub waits_for : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode) (holder : ℕ)\n    → row_blocker xid table id (strength mode) db.row_locks ≡ some holder\n    → (holder ≢ xid) × Any (λ (it : Active). (it.xid ≡ holder) × Stands_in table id mode it) db.active",
       "comment": "Whoever has to wait for a row waits for another open transaction that stands in the way.",
       "under": []
@@ -139,7 +139,7 @@
     {
       "name": "free_to_take",
       "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
-      "line": 560,
+      "line": 588,
       "statement": "pub free_to_take : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode)\n    → row_blocker xid table id (strength mode) db.row_locks ≡ none\n    → (i : ℕ) (mine : Active) → get_elem? db.active i ≡ some mine → mine.xid ≢ xid\n    → (p : ℕ) (it : Locked) → get_elem? mine.locked p ≡ some it → it.table ≡ table → it.id ≡ id\n    → conflicts it.mode (strength mode) ≡ false",
       "comment": "Whoever doesn't have to wait has nobody in the way.",
       "under": []
@@ -147,7 +147,7 @@
     {
       "name": "held_by_open",
       "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
-      "line": 573,
+      "line": 601,
       "statement": "pub held_by_open : (db : Db) → Reach db → (table id : ℕ) (held : Held) → In held (row_locks_at table id db.row_locks)\n    → Any (Owns table (way_of id) held) db.active",
       "comment": "No lock outlives its transaction.",
       "under": []
@@ -155,9 +155,33 @@
     {
       "name": "as_postgres",
       "file": "engine/lemma_core/specs/Lemmas/Locked.antt",
-      "line": 65,
+      "line": 69,
       "statement": "pub as_postgres : (held wanted : RowMode) → conflicts (strength held) (strength wanted) ≡ row_conflict held wanted",
       "comment": "",
+      "under": []
+    },
+    {
+      "name": "scan_whatever",
+      "file": "engine/lemma_core/specs/Lemmas/Unlocked.antt",
+      "line": 291,
+      "statement": "pub scan_whatever : (xid table : ℕ) (one two : Db) → unlocked one ≡ unlocked two → scan xid table one ≡ scan xid table two",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "query_unlocked",
+      "file": "engine/lemma_core/specs/Lemmas/Unlocked.antt",
+      "line": 149,
+      "statement": "pub query_unlocked : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)\n    → query xid table pred column desc limit (unlocked db) ≡ query xid table pred column desc limit db",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "insert_whatever",
+      "file": "engine/lemma_core/specs/Lemmas/Unlocked.antt",
+      "line": 282,
+      "statement": "pub insert_whatever : (xid table : ℕ) (row : List Value) (one two : Db) → unlocked one ≡ unlocked two\n    → ((insert xid table row one).1 ≡ (insert xid table row two).1)\n      × (unlocked (insert xid table row one).0 ≡ unlocked (insert xid table row two).0)",
+      "comment": "So two databases that differ in nothing but row locks give one answer, and differ in nothing else afterwards.",
       "under": []
     },
     {
@@ -221,7 +245,7 @@
     {
       "name": "reach_sound",
       "file": "engine/lemma_core/specs/Lemmas/Scanning/Reaching.antt",
-      "line": 432,
+      "line": 460,
       "statement": "pub reach_sound : (db : Db) → Reach db → AllSound db.tables",
       "comment": "",
       "under": []
@@ -229,23 +253,55 @@
     {
       "name": "unique_holds",
       "file": "engine/lemma_core/specs/Lemmas/Unique.antt",
-      "line": 332,
-      "statement": "pub unique_holds : (db : Db) → Ran db\n    → (t : ℕ) (table : Table) → get_elem? db.tables t ≡ some table\n    → (i : ℕ) (index : Keyed) → get_elem? table.indexes i ≡ some index → index.unique ≡ true\n    → (columns : ℕ) (rows : Rows) → get_elem? (committed db) t ≡ some (columns, rows)\n    → (p q a b : ℕ) (x y : List Value) → get_elem? rows p ≡ some (a, x) → get_elem? rows q ≡ some (b, y) → a ≢ b\n    → project x index.columns ≡ project y index.columns → has_null (project x index.columns) ≡ true",
+      "line": 402,
+      "statement": "pub unique_holds : {base : ℕ} (db : Db) → Ran base db\n    → (t : ℕ) (table : Table) → get_elem? db.tables t ≡ some table\n    → (i : ℕ) (index : Keyed) → get_elem? table.indexes i ≡ some index → index.unique ≡ true\n    → (columns : ℕ) (rows : Rows) → get_elem? (committed db) t ≡ some (columns, rows)\n    → (p q a b : ℕ) (x y : List Value) → get_elem? rows p ≡ some (a, x) → get_elem? rows q ≡ some (b, y) → a ≢ b\n    → project x index.columns ≡ project y index.columns → has_null (project x index.columns) ≡ true",
       "comment": "Two rows that a new transaction reads from one table never have the same key in a unique index, unless there is a NULL in it. `Ran` is needed, and `Reach` isn't enough: see `UniqueForged`.",
       "under": []
     },
     {
       "name": "ran_reach",
       "file": "engine/lemma_core/specs/Lemmas/Unique.antt",
-      "line": 63,
-      "statement": "pub ran_reach : {db : Db} → Ran db → Reach db",
+      "line": 72,
+      "statement": "pub ran_reach : {base : ℕ} {db : Db} → Ran base db → Reach db",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "as_in_one_step",
+      "file": "engine/lemma_core/specs/Lemmas/Drafted.antt",
+      "line": 286,
+      "statement": "pub as_in_one_step : {draft : Draft} {db : Db} → (drafted : Drafted draft db) → Unswept drafted → draft.stage ≡ Full\n    → may_go_on draft db ≡ true → unlocked (finish_index draft db) ≡ create_index draft.table draft.columns draft.unique (with_locks [] db)",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "as_refused",
+      "file": "engine/lemma_core/specs/Lemmas/Drafted.antt",
+      "line": 300,
+      "statement": "pub as_refused : {draft : Draft} {db : Db} → (drafted : Drafted draft db) → Unswept drafted → draft.stage ≡ Refused\n    → may_go_on draft db ≡ true → (create_index draft.table draft.columns draft.unique (with_locks [] db)).1 ≡ Duplicate",
+      "comment": "A draft that has found a key twice: so has the one step.",
+      "under": []
+    },
+    {
+      "name": "finish_is_call",
+      "file": "engine/lemma_core/specs/Lemmas/Drafted.antt",
+      "line": 241,
+      "statement": "pub finish_is_call : {draft : Draft} {db : Db} → Drafted draft db → Call db (finish_index draft db).0",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "gets_done",
+      "file": "engine/lemma_core/specs/Lemmas/Drafted.antt",
+      "line": 309,
+      "statement": "pub gets_done : {draft : Draft} {db : Db} (count : ℕ) → Drafted draft db → may_go_on draft db ≡ true → 0 < count\n    → (draft.stage ≡ Live) ⊎ (draft.stage ≡ Every)\n    → to_do (grow_index count draft db).0 (table_at draft.table db).records < to_do draft (table_at draft.table db).records",
       "comment": "",
       "under": []
     },
     {
       "name": "forged_twice",
       "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt",
-      "line": 51,
+      "line": 50,
       "statement": "pub forged_twice : (committed forged ≡ [ (1, [ (1, row), (2, row) ]) ]) × (indexes forged ≡ [ [ ([ 0 ], true) ] ])",
       "comment": "",
       "under": []
@@ -253,7 +309,7 @@
     {
       "name": "forged_reach",
       "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt",
-      "line": 39,
+      "line": 38,
       "statement": "pub forged_reach : Reach forged",
       "comment": "",
       "under": []
@@ -261,8 +317,8 @@
     {
       "name": "forged_not_ran",
       "file": "engine/lemma_core/specs/Lemmas/UniqueForged.antt",
-      "line": 60,
-      "statement": "pub forged_not_ran : Ran forged → ⊥",
+      "line": 59,
+      "statement": "pub forged_not_ran : (base : ℕ) → Ran base forged → ⊥",
       "comment": "So the engine's own log can't come to it.",
       "under": []
     },
@@ -325,9 +381,89 @@
     {
       "name": "ops_round_trip",
       "file": "engine/lemma_core/specs/Lemmas/Codec.antt",
-      "line": 175,
+      "line": 181,
       "statement": "pub ops_round_trip : (ops : List Op) (bytes : List ℕ) → AreOps ops → ops_bytes ops ≡ some bytes\n    → ops_of bytes ≡ some ops",
       "comment": "What a commit wrote is what recovery reads.",
+      "under": []
+    },
+    {
+      "name": "handed_reach",
+      "file": "engine/lemma_core/specs/Lemmas/HandingOver.antt",
+      "line": 37,
+      "statement": "pub handed_reach : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → Reach (on_file given db)",
+      "comment": "With the pieces in front of its log, the database is one that calls have made. It has kept its whole log.",
+      "under": []
+    },
+    {
+      "name": "handed_durable",
+      "file": "engine/lemma_core/specs/Lemmas/HandingOver.antt",
+      "line": 41,
+      "statement": "pub handed_durable : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db\n    → committed (recover (given ++ db.log)).0 ≡ committed db",
+      "comment": "The pieces and the rest of the log bring back all that is committed.",
+      "under": []
+    },
+    {
+      "name": "handed_cut",
+      "file": "engine/lemma_core/specs/Lemmas/HandingOver.antt",
+      "line": 46,
+      "statement": "pub handed_cut : {given : List ℕ} {base : ℕ} {db : Db} → Handed given base db → (n : ℕ) → base ≤ n → CutAt n (on_file given db)",
+      "comment": "If they end too early, they bring back what was committed at some moment before.",
+      "under": []
+    },
+    {
+      "name": "query_along",
+      "file": "engine/lemma_core/specs/Lemmas/Filing.antt",
+      "line": 387,
+      "statement": "  pub query_along : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)\n      → query xid table pred column desc limit (on_file file db) ≡ query xid table pred column desc limit db",
+      "comment": "",
+      "under": [
+        "mod _ (file : List ℕ) where"
+      ]
+    },
+    {
+      "name": "insert_along",
+      "file": "engine/lemma_core/specs/Lemmas/Filing.antt",
+      "line": 134,
+      "statement": "  pub insert_along : (xid table : ℕ) (row : List Value) (db : Db)\n      → insert xid table row (on_file file db) ≡ on (insert xid table row db)",
+      "comment": "",
+      "under": [
+        "mod _ (file : List ℕ) where"
+      ]
+    },
+    {
+      "name": "update_along",
+      "file": "engine/lemma_core/specs/Lemmas/Filing.antt",
+      "line": 172,
+      "statement": "  pub update_along : (xid table id : ℕ) (row : List Value) (db : Db)\n      → update xid table id row (on_file file db) ≡ on (update xid table id row db)",
+      "comment": "",
+      "under": [
+        "mod _ (file : List ℕ) where"
+      ]
+    },
+    {
+      "name": "commit_along",
+      "file": "engine/lemma_core/specs/Lemmas/Filing.antt",
+      "line": 254,
+      "statement": "  pub commit_along : (xid : ℕ) (db : Db) → commit xid (on_file file db) ≡ on (commit xid db)",
+      "comment": "",
+      "under": [
+        "mod _ (file : List ℕ) where"
+      ]
+    },
+    {
+      "name": "written_anew",
+      "file": "engine/lemma_core/specs/Lemmas/Compacting.antt",
+      "line": 608,
+      "statement": "pub written_anew : (db : Db) → Reach db → (ps : List (List ℕ)) → Copies ps db → length ps ≤ LAST\n    → Stands_for (frames 1 ps) (length ps) db",
+      "comment": "A file with a copy of what is committed",
+      "under": []
+    },
+    {
+      "name": "carried_over",
+      "file": "engine/lemma_core/specs/Lemmas/Compacting.antt",
+      "line": 615,
+      "statement": "pub carried_over : (old now : Db) → Reach old → Reach now → (ps rest : List (List ℕ)) → Copies ps old\n    → Fits rest → now.log ≡ old.log ++ frames (suc old.frames) rest → length (ps ++ rest) ≤ LAST\n    → Stands_for (frames 1 (ps ++ rest)) (length (ps ++ rest)) now",
+      "comment": "The copy is of what was committed at some time, and `rest` is what the old log got since then. Each payload comes in a frame with a new number.",
       "under": []
     },
     {
@@ -440,7 +576,7 @@
     {
       "name": "query_answers",
       "file": "engine/lemma_core/specs/Lemmas/Valuing.antt",
-      "line": 170,
+      "line": 186,
       "statement": "  pub query_answers : (column : ℕ) (desc : Bool) (limit : ℕ)\n      → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db",
       "comment": "",
       "under": [
@@ -484,9 +620,41 @@
       "under": []
     },
     {
+      "name": "as_at_once",
+      "file": "engine/lemma_core/specs/Lemmas/InParts.antt",
+      "line": 184,
+      "statement": "pub as_at_once : (xid table : ℕ) (pred : Pred) (mine : Active) (start : Db) {got : Rows} → Reach start\n    → who xid start.active ≡ some mine → stays mine ≡ true → In_parts xid table pred 0 start got\n    → matching_rows xid table pred start ≡ some got",
+      "comment": "Whoever holds one snapshot and reads a table in parts gets what one read would have given at the start, however many versions each part looks at, and whatever others have changed, committed or cleaned since.",
+      "under": []
+    },
+    {
+      "name": "there_are_parts",
+      "file": "engine/lemma_core/specs/Lemmas/InParts.antt",
+      "line": 239,
+      "statement": "pub there_are_parts : (xid table : ℕ) (pred : Pred) (most : ℕ) (db : Db) (rows : Rows) → Reach db → scan xid table db ≡ some rows\n    → (got : Rows) × In_parts xid table pred 0 db got",
+      "comment": "Whoever can read a table can read it in parts of any size. So `as_at_once` asks for nothing that there isn't.",
+      "under": []
+    },
+    {
+      "name": "one_read",
+      "file": "engine/lemma_core/specs/Lemmas/InParts.antt",
+      "line": 271,
+      "statement": "one_read : matching_rows 2 0 (Not (IsNull 0)) (begun_with false) ≡ some [ (1, [ Flag true ]), (2, [ Flag false ]) ]",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "has_one",
+      "file": "engine/lemma_core/specs/Lemmas/InParts.antt",
+      "line": 268,
+      "statement": "has_one : In_parts 2 0 (Not (IsNull 0)) 0 (begun_with false) [ (1, [ Flag true ]) ]",
+      "comment": "With a new one for each part it hasn't, though one read at the start would have had it.",
+      "under": []
+    },
+    {
       "name": "repeatable",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 144,
+      "line": 162,
       "statement": "pub repeatable : (xid : ℕ) (mine : Active) (db after : Db)\n    → Reach db\n    → who xid db.active ≡ some mine\n    → mine.repeatable ≡ true\n    → Calls (λ _ _ call. caller call ≢ xid) db after\n    → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows\n    → scan xid table after ≡ some rows",
       "comment": "",
       "under": []
@@ -494,7 +662,7 @@
     {
       "name": "no_dirty_read",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 238,
+      "line": 256,
       "statement": "pub no_dirty_read : (db : Db) (xid table : ℕ) (rows : Rows) (i : ℕ) (row : ℕ × List Value)\n    → scan xid table db ≡ some rows\n    → get_elem? rows i ≡ some row\n    → Origin\n        (table_at table db).records\n        row\n        λ version. (version.xmin ≡ xid) ⊎ (state db.status version.xmin ≡ 1)",
       "comment": "What a scan shows was written by the transaction itself, or by one that has committed.",
       "under": []
@@ -502,7 +670,7 @@
     {
       "name": "one_version",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 566,
+      "line": 584,
       "statement": "pub one_version : (db : Db)\n    → Reach db\n    → (snap : Snapshot) → InUse db snap\n    → (t r : ℕ) (table : Table) (it : Record) → get_elem? db.tables t ≡ some table\n    → get_elem? table.records r ≡ some it\n    → (i j : ℕ) (one two : Version) → get_elem? it.versions i ≡ some one\n    → get_elem? it.versions j ≡ some two\n    → visible db.status snap one.xmin one.xmax ≡ true\n    → visible db.status snap two.xmin two.xmax ≡ true\n    → i ≡ j",
       "comment": "No snapshot in use sees two versions of a row.",
       "under": []
@@ -510,7 +678,7 @@
     {
       "name": "rolled_back",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 285,
+      "line": 303,
       "statement": "pub rolled_back : (db after : Db)\n    → Reach db\n    → Calls (λ _ _ call. may_commit call ≡ false) db after\n    → committed after ≡ committed db",
       "comment": "Until some transaction commits, a new one sees what it saw before, whatever was written or rolled back.",
       "under": []
@@ -518,7 +686,7 @@
     {
       "name": "begin_sees",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 324,
+      "line": 342,
       "statement": "pub begin_sees : (db : Db)\n    → Reach db\n    → (repeatable : Bool) (table : ℕ)\n    → scan (length db.status) table (begin repeatable db) ≡ rows_of (get_elem? (committed db) table)",
       "comment": "A new transaction sees the committed view.",
       "under": []
@@ -526,7 +694,7 @@
     {
       "name": "commit_shows",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 389,
+      "line": 407,
       "statement": "pub commit_shows : (db : Db)\n    → Reach db\n    → (xid : ℕ) (mine : Active) → who xid db.active ≡ some mine\n    → stays mine ≡ false\n    → (commit xid db).1 ≡ Done\n    → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows\n    → rows_of (get_elem? (committed (commit xid db).0) table) ≡ some rows",
       "comment": "When a transaction commits that sees each commit at once, the committed view is what it saw, all of it.",
       "under": []
@@ -614,45 +782,45 @@
     {
       "name": "back_at_mark",
       "file": "engine/lemma_core/specs/Lemmas/Marking.antt",
-      "line": 163,
+      "line": 185,
       "statement": "pub back_at_mark : (db after : Db) → Reach db → (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine\n    → From_mark mine.xid mine.ops mine.locked db after\n    → (i : ℕ) (now : Active) → get_elem? after.active i ≡ some now → now.xid ≡ mine.xid → now.failed ≡ false\n    → let mark = reached_by mine in let back = resumed (first_of mark now.locked) mark now in\n      (back.ops ≡ mine.ops) × (back.locked ≡ mine.locked)",
       "comment": "`now` is what `mine` has become. If it goes back to its mark, it has done and locked what it had then.",
       "under": []
     },
     {
-      "name": "insert_undone",
-      "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 645,
-      "statement": "  pub insert_undone : (table : ℕ) (row : List Value)\n      → If_done As_marked (insert xid table row (Engine.mark xid before).0)",
-      "comment": "",
+      "name": "returns",
+      "file": "engine/lemma_core/specs/Lemmas/Returning.antt",
+      "line": 675,
+      "statement": "  pub returns : mine.repeatable ≡ true → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows → scan xid table back_db ≡ some rows",
+      "comment": "REPEATABLE READ: it reads exactly the rows that it read at the savepoint.",
       "under": [
-        "mod _ (xid mark : ℕ) (before : Db) (fits : Fits xid) (reach : Reach before)\n    (marks_it : (Engine.mark xid before).1 ≡ some mark) where"
+        "mod _ (db there_ : Db) (reach : Reach db) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)\n    (calls : From_mark xid mine.ops mine.locked db there_) (done : (undo_to xid (reached_by mine) there_).1 ≡ Done)\n    (fits : Fits xid) (fits_mark : Fits (reached_by mine)) where"
       ]
     },
     {
-      "name": "update_undone",
-      "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 650,
-      "statement": "  pub update_undone : (table id : ℕ) (row : List Value)\n      → If_done As_marked (update xid table id row (Engine.mark xid before).0)",
-      "comment": "",
+      "name": "returns_row",
+      "file": "engine/lemma_core/specs/Lemmas/Returning.antt",
+      "line": 715,
+      "statement": "  pub returns_row : stays mine ≡ false → (table : ℕ) (rows rows' : Rows) → scan xid table db ≡ some rows → scan xid table back_db ≡ some rows'\n      → (id : ℕ) → (look id rows' ≡ look id rows)\n        ⊎ ((look id rows ≡ look id (table_rows db (the db.tables table)).1)\n          × (look id rows' ≡ look id (table_rows back_db (the back_db.tables table)).1))",
+      "comment": "So a row is the one that it read at the savepoint, or it hadn't changed the row by then, and reads what is committed.",
       "under": [
-        "mod _ (xid mark : ℕ) (before : Db) (fits : Fits xid) (reach : Reach before)\n    (marks_it : (Engine.mark xid before).1 ≡ some mark) where"
+        "mod _ (db there_ : Db) (reach : Reach db) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)\n    (calls : From_mark xid mine.ops mine.locked db there_) (done : (undo_to xid (reached_by mine) there_).1 ≡ Done)\n    (fits : Fits xid) (fits_mark : Fits (reached_by mine)) where"
       ]
     },
     {
-      "name": "delete_undone",
-      "file": "engine/lemma_core/specs/Lemmas/Undoing.antt",
-      "line": 655,
-      "statement": "  pub delete_undone : (table id : ℕ) → If_done As_marked (delete xid table id (Engine.mark xid before).0)",
-      "comment": "",
+      "name": "returns_committed",
+      "file": "engine/lemma_core/specs/Lemmas/Returning.antt",
+      "line": 704,
+      "statement": "  pub returns_committed : stays mine ≡ false → (table : ℕ) (rows : Rows) → scan xid table back_db ≡ some rows\n      → (id : ℕ) → look id rows ≡ after mine.ops table id (look id (table_rows back_db (the back_db.tables table)).1)",
+      "comment": "READ COMMITTED: it reads its changes up to the savepoint, on top of what is committed now.",
       "under": [
-        "mod _ (xid mark : ℕ) (before : Db) (fits : Fits xid) (reach : Reach before)\n    (marks_it : (Engine.mark xid before).1 ≡ some mark) where"
+        "mod _ (db there_ : Db) (reach : Reach db) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)\n    (calls : From_mark xid mine.ops mine.locked db there_) (done : (undo_to xid (reached_by mine) there_).1 ≡ Done)\n    (fits : Fits xid) (fits_mark : Fits (reached_by mine)) where"
       ]
     },
     {
       "name": "durable",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 52,
+      "line": 53,
       "statement": "  pub durable : committed (recover db.log).0 ≡ committed db",
       "comment": "",
       "under": [
@@ -662,7 +830,7 @@
     {
       "name": "same_log",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 56,
+      "line": 57,
       "statement": "  pub same_log : (recover db.log).0.log ≡ db.log",
       "comment": "Its log is what it was, too, so nothing is lost for the next time.",
       "under": [
@@ -672,7 +840,7 @@
     {
       "name": "same_indexes",
       "file": "engine/lemma_core/specs/Lemmas/UniqueIndexes.antt",
-      "line": 49,
+      "line": 48,
       "statement": "pub same_indexes : (db : Db) → Reach db → indexes (recover db.log).0 ≡ indexes db",
       "comment": "",
       "under": []
@@ -680,7 +848,7 @@
     {
       "name": "crash",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 115,
+      "line": 116,
       "statement": "pub crash : (xid : ℕ) (db : Db) → Reach db → Fits xid → (written : List ℕ) → written ≢ []\n    → (commit xid db).0.log ≡ db.log ++ written\n    → ((front back : List ℕ) → written ≡ front ++ back → back ≢ [] → committed (recover (db.log ++ front)).0 ≡ committed db)\n      × (committed (recover (db.log ++ written)).0 ≡ committed (commit xid db).0)",
       "comment": "If COMMIT wrote a frame, a crash before the last byte of it leaves what was committed before, and the whole frame leaves what is committed after.",
       "under": []
@@ -688,7 +856,7 @@
     {
       "name": "behind",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 61,
+      "line": 62,
       "statement": "  pub behind : (rest : List ℕ) → Ends (suc db.frames) rest → recover (db.log ++ rest) ≡ recover db.log",
       "comment": "Whatever stands behind the log, such as part of a commit or damage, changes nothing, unless it begins with a frame whose number and checksum are right.",
       "under": [
@@ -698,7 +866,7 @@
     {
       "name": "zeros_behind",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 68,
+      "line": 69,
       "statement": "  pub zeros_behind : (n : ℕ) → recover (db.log ++ replicate n 0) ≡ recover db.log",
       "comment": "Zeros behind the log are room for the next commits, and never one of them.",
       "under": [
@@ -708,23 +876,167 @@
     {
       "name": "cut_was_there",
       "file": "engine/lemma_core/specs/Lemmas/RecoveryPast.antt",
-      "line": 98,
-      "statement": "pub cut_was_there : (n : ℕ) {db : Db} (ran : Ran db) → Once (recover (take n db.log)).0 ran",
-      "comment": "The log is cut after any number of bytes, and nothing stands behind the cut.",
+      "line": 159,
+      "statement": "pub cut_was_there : (n : ℕ) {base : ℕ} {db : Db} (ran : Ran base db) → base ≤ n → Once (recover (take n db.log)).0 ran",
+      "comment": "The log is cut after any number of bytes, but not inside of what was written anew, and nothing stands behind the cut.",
       "under": []
     },
     {
       "name": "cut_keeps",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
-      "line": 229,
+      "line": 244,
       "statement": "pub cut_keeps : (db : Db) → Reach db\n    → (payloads : List (List ℕ)) × (db.log ≡ frames 1 payloads)\n      × ((n : ℕ) → (recover (take n db.log)).0.log ≡ frames 1 (inside n payloads))",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "commit_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 37,
+      "statement": "pub commit_is_safe : (n xid : ℕ) (db now : Db) → Reach db → Fits xid\n    → (mine : Active) → who xid db.active ≡ some mine → (commit xid db).1 ≡ Done\n    → (calls : Ever (commit xid db).0 now) → needed calls ≤ n\n    → From (commit xid db).0 n now\n      × ((t id : ℕ) → look id (table_of (commit xid db).0 t).1 ≡ with_ops mine.ops t id (look id (table_of db t).1))",
+      "comment": "\"Done\" for a COMMIT, once the disk has the log up to its end: recovery starts from this commit, or from a later moment. This commit has all changes of the transaction and nothing else that is new.",
+      "under": []
+    },
+    {
+      "name": "empty_commit_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 46,
+      "statement": "pub empty_commit_is_safe : (xid : ℕ) (db : Db) → Reach db → Fits xid → (mine : Active) → who xid db.active ≡ some mine\n    → mine.ops ≡ [] → (commit xid db).1 ≡ Done\n    → (t id : ℕ) → look id (table_of (commit xid db).0 t).1 ≡ look id (table_of db t).1",
+      "comment": "A COMMIT that has nothing to write changes no row, so it needs nothing on the disk. Its reads have named what they need.",
+      "under": []
+    },
+    {
+      "name": "commit_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 59,
+      "statement": "pub commit_too_early : (left (length first.log) second 0 ≡ [ (1, [ Flag true ]) ]) × (left (length first.log - 1) second 0 ≡ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "read_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 61,
+      "statement": "  pub read_is_safe : stays mine ≡ false → (rows : Rows) → scan xid t db ≡ some rows\n      → From was n now × ((id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1))",
+      "comment": "What a SELECT shows was committed at `was`, but for the transaction's own changes.",
+      "under": [
+        "mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (calls : Ever db now)\n    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine) where"
+      ]
+    },
+    {
+      "name": "begun_read_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 109,
+      "statement": "  pub begun_read_is_safe : (between : Calls (λ _ _ call. caller call ≢ length db.status) (begin true db) after) (calls : Ever after now)\n      → needed (later (and_call (any_calls quiet) (Begin true) tt) (later (any_calls between) calls)) ≤ n\n      → scan (length db.status) t (begin true db) ≡ some rows\n      → From was n now × (scan (length db.status) t after ≡ some rows) × (rows ≡ (table_of was t).1)",
+      "comment": "REPEATABLE READ, since its BEGIN",
+      "under": [
+        "mod _ (t n : ℕ) (was db after now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (rows : Rows) where"
+      ]
+    },
+    {
+      "name": "own_read_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 133,
+      "statement": "  pub own_read_is_safe : (since : Ever (begin true db) after) (calls : Ever after now)\n      → needed (later (and_call (any_calls quiet) (Begin true) tt) (later since calls)) ≤ n\n      → (mine : Active) → who (length db.status) after.active ≡ some mine → scan (length db.status) t after ≡ some rows\n      → From was n now\n        × ((id : ℕ) → on_row_any t id mine.ops ≡ false → look id rows ≡ look id (table_of was t).1)\n        × ((id : ℕ) → look id rows ≡ last (stands (state was.status) (length db.status)) (cell after.tables t id))",
+      "comment": "REPEATABLE READ once more, also after its own changes. A row that it hasn't changed is as it was. For the others, which version it sees is decided by itself and by who had committed at `was`.",
+      "under": [
+        "mod _ (t n : ℕ) (was db after now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (rows : Rows) where"
+      ]
+    },
+    {
+      "name": "held_read_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 147,
+      "statement": "  pub held_read_is_safe : (xid : ℕ) (fits : Fits xid) (mine : Active) → who xid (hold xid false db).0.active ≡ some mine\n      → stays mine ≡ false\n      → (between : Calls (λ _ _ call. caller call ≢ xid) (hold xid true db).0 after) (calls : Ever after now)\n      → needed (later (and_call (any_calls quiet) (Hold xid true fits) tt) (later (any_calls between) calls)) ≤ n\n      → scan xid t (hold xid false db).0 ≡ some rows\n      → From was n now × (scan xid t after ≡ some rows)\n        × ((id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1))",
+      "comment": "READ COMMITTED, since it holds one for a statement",
+      "under": [
+        "mod _ (t n : ℕ) (was db after now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (rows : Rows) where"
+      ]
+    },
+    {
+      "name": "rows_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 81,
+      "statement": "pub rows_too_early :\n    (scan 3 0 reading ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) reading 0 ≡ [ (1, [ Flag true ]) ])\n    × (left (length first.log - 1) reading 0 ≡ [])\n    × (scan 3 1 reading ≡ some [ (1, [ Flag false ]) ]) × (left (length second.log - 1) reading 1 ≡ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "snapshot_needs_no_more",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 119,
+      "statement": "pub snapshot_needs_no_more :\n    (scan 3 0 changed_since ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) changed_since 0 ≡ [ (1, [ Flag true ]) ])\n    × (left (length first.log - 1) changed_since 0 ≡ []) × (left (length changed_since.log) changed_since 0 ≡ [ (1, [ Flag false ]) ])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "duplicate_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 69,
+      "statement": "  pub duplicate_is_safe : (row : List Value) → mine.failed ≡ false → (insert xid t row db).1 ≡ Duplicate\n      → From was n now × Key_taken t none row mine was db",
+      "comment": "The row that has the key was committed at `was`, or the transaction's own.",
+      "under": [
+        "mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (calls : Ever db now)\n    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine) where"
+      ]
+    },
+    {
+      "name": "insert_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 94,
+      "statement": "  pub insert_is_safe : (new : ℕ) → (insert xid t row db).1 ≡ Row new → From was n now × Was_free none",
+      "comment": "",
+      "under": [
+        "mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (place : ℕ) (index : Keyed) (there : get_elem? (the db.tables t).indexes place ≡ some index)\n    (unique : index.unique ≡ true) (quiet : Calls (Keeps_keys t index.columns) was db) (calls : Ever db now)\n    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)\n    (lives : mine.failed ≡ false) (row : List Value) (real : has_null (project row index.columns) ≡ false) where"
+      ]
+    },
+    {
+      "name": "update_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 99,
+      "statement": "  pub update_is_safe : (id : ℕ) → (update xid t id row db).1 ≡ Done → From was n now × Was_free (some id)",
+      "comment": "",
+      "under": [
+        "mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (place : ℕ) (index : Keyed) (there : get_elem? (the db.tables t).indexes place ≡ some index)\n    (unique : index.unique ≡ true) (quiet : Calls (Keeps_keys t index.columns) was db) (calls : Ever db now)\n    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)\n    (lives : mine.failed ≡ false) (row : List Value) (real : has_null (project row index.columns) ≡ false) where"
+      ]
+    },
+    {
+      "name": "duplicate_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 95,
+      "statement": "pub duplicate_too_early : ((insert 3 0 [ Flag true ] reading).1 ≡ Duplicate) × (left (length first.log - 1) reading 0 ≡ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "key_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 156,
+      "statement": "pub key_too_early : ((insert 3 0 [ Flag true ] emptied).1 ≡ Row 2) × (left (length emptied.log - 1) emptied 0 ≡ [ (1, [ Flag true ]) ])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "conflict_is_safe",
+      "file": "engine/lemma_core/specs/Lemmas/Telling.antt",
+      "line": 75,
+      "statement": "  pub conflict_is_safe : (id : ℕ) → ((row : List Value) × ((update xid t id row db).1 ≡ Conflict)) ⊎ ((delete xid t id db).1 ≡ Conflict)\n      → From was n now × Ended_before xid t id was db",
+      "comment": "Who was first had committed at `was`. An UPDATE or DELETE gives this answer.",
+      "under": [
+        "mod _ (t n : ℕ) (was db now : Db) (reach : Reach was) (quiet : Calls (Leaves t) was db) (calls : Ever db now)\n    (low : needed (later (any_calls quiet) calls) ≤ n) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine) where"
+      ]
+    },
+    {
+      "name": "conflict_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 138,
+      "statement": "pub conflict_too_early : ((delete 3 0 1 raced).1 ≡ Conflict) × (left (length raced.log - 1) raced 0 ≡ [ (1, [ Flag true ]) ])",
       "comment": "",
       "under": []
     },
     {
       "name": "recover_again",
       "file": "engine/lemma_core/specs/Lemmas/Replay.antt",
-      "line": 142,
+      "line": 143,
       "statement": "pub recover_again : (bytes : List ℕ) → recover (recover bytes).0.log ≡ recover bytes",
       "comment": "",
       "under": []
@@ -732,7 +1044,7 @@
     {
       "name": "indexes_rebuilt",
       "file": "engine/lemma_core/specs/Lemmas/RecoveryIndexes.antt",
-      "line": 201,
+      "line": 206,
       "statement": "pub indexes_rebuilt : (bytes : List ℕ) (t : ℕ) → let db = (recover bytes).0 in\n    All (Rebuilt (seen_rows db.status (fresh_snapshot 0 db) (the db.tables t).records)) (the db.tables t).indexes",
       "comment": "",
       "under": []
@@ -756,7 +1068,7 @@
     {
       "name": "vacuum_unseen",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 101,
+      "line": 100,
       "statement": "pub vacuum_unseen :\n    (db : Db) → Reach db → (xid table : ℕ) → scan xid table (vacuum db).0 ≡ scan xid table db",
       "comment": "Every scan gives the same after VACUUM ..",
       "under": []
@@ -764,9 +1076,25 @@
     {
       "name": "vacuum_commits_nothing",
       "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
-      "line": 106,
+      "line": 105,
       "statement": "pub vacuum_commits_nothing : (db : Db) → Reach db → committed (vacuum db).0 ≡ committed db",
       "comment": ".. and so does what a new transaction would see.",
+      "under": []
+    },
+    {
+      "name": "vacuum_rows_unseen",
+      "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
+      "line": 110,
+      "statement": "pub vacuum_rows_unseen : (table : ℕ) (rows : List ℕ) (db : Db) → Reach db\n    → (xid other : ℕ) → scan xid other (vacuum_rows table rows db).0 ≡ scan xid other db",
+      "comment": "The same holds if only some rows of a table are cleaned ..",
+      "under": []
+    },
+    {
+      "name": "drop_empty_unseen",
+      "file": "engine/lemma_core/specs/Lemmas/Isolation.antt",
+      "line": 120,
+      "statement": "pub drop_empty_unseen : (table : ℕ) (db : Db) → Reach db\n    → (xid other : ℕ) → scan xid other (drop_empty table db).0 ≡ scan xid other db",
+      "comment": ".. and if the rows without a version go.",
       "under": []
     },
     {
@@ -828,7 +1156,7 @@
     {
       "name": "was_there",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 313,
+      "line": 314,
       "statement": "pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) (found : List ℕ) → Known now found\n    → Once (recover (now.sure ++ found)).0 (only_calls before all)",
       "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went through before.",
       "under": []

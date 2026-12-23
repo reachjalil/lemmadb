@@ -11,6 +11,8 @@ pub enum Op {
     AddIndex(usize, bool, Vec<usize>),
     Put(usize, u64, Vec<Value>),
     Gone(usize, u64),
+    /// Takes the last index of a table away, so the others keep their numbers.
+    DropIndex(usize),
 }
 
 /// The next `u64` and where it ends.
@@ -70,6 +72,11 @@ pub fn put_op(out: &mut Vec<u8>, op: &Op) -> bool {
             put_word(out, *id);
             true
         }
+        Op::DropIndex(table) => {
+            out.push(5);
+            put_word(out, *table as u64);
+            true
+        }
     }
 }
 
@@ -127,6 +134,7 @@ fn op_at(bytes: &[u8], at: usize) -> Option<(Op, usize)> {
             let id = word_at(bytes, at + 9)?;
             Some((Op::Gone(first as usize, id), at + 17))
         }
+        5 => Some((Op::DropIndex(first as usize), at + 9)),
         _ => None,
     }
 }

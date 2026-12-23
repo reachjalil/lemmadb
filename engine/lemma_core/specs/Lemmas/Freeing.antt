@@ -1,0 +1,162 @@
+-- A successful INSERT tells that no row has its keys, and an UPDATE that changes a key tells the same. So their answers
+-- wait for the last commit that took a key of the table away, and not for those that only added rows or changed other
+-- columns.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use table_at
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who, who_at
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row as Shown, after as with_ops, after_op
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at
+from Rattle.lemma_core.specs.Lemmas.Showing use ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, committed_row, one_leaves, stands_is, table_of
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Clash, Dead, allowed_apart, last_among, shape, shapes
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, committed, table_rows
+from Rattle.lemma_core.specs.Table use has_null, is_own, key_bytes, project, unique_allows
+from Rattle.lemma_core.types use Active, Db, Free, Gone, Keyed, Put, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb
+from native.List use get_elem?, get_or-eq_default, length, length-map
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Commits that take no key away
+
+-- Each row that was there is there, and has the same values in these columns.
+abbrev pub Keys_stay : (t : ℕ) (columns : List ℕ) → Db → Db → Type 0
+Keys_stay t columns db after = (id : ℕ) (row : List Value) → look id (table_of db t).1 ≡ some row
+    → (now : List Value) × (look id (table_of after t).1 ≡ some now) × (project now columns ≡ project row columns)
+
+abbrev pub Keeps_keys : (t : ℕ) (columns : List ℕ) → (db after : Db) → Call db after → Type 0
+Keeps_keys t columns db after (Commit _ _) = Keys_stay t columns db after
+Keeps_keys _ _ _ _ _ = Unit {0}
+
+same_rows_stay : (t : ℕ) (columns : List ℕ) (db after : Db) → table_of after t ≡ table_of db t → Keys_stay t columns db after
+same_rows_stay t columns db after same id row there = (row, ap (λ (it : ℕ × _). look id it.1) same ∙ there, refl)
+
+one_keeps : (t : ℕ) (columns : List ℕ) (db after : Db) → Reach db → (call : Call db after) → Keeps_keys t columns db after call
+    → Keys_stay t columns db after
+one_keeps t columns db _ reach call keeps = go call keeps
+  where
+    same : {after : Db} (call : Call db after) → Leaves t db after call → Keys_stay t columns db after
+    same {after} call leaves = same_rows_stay t columns db after (one_leaves t db after reach call leaves)
+    go : {after : Db} (call : Call db after) → Keeps_keys t columns db after call → Keys_stay t columns db after
+    go (Commit _ _) keeps = keeps
+    go (CreateTable a b) _ = by_bool (eqb t (length db.tables))
+        (λ new id row there.
+          let nothing_there : table_of db t ≡ (0, []) = get_or-eq_default (committed db) (0, [])
+            (let same : t ≡ length db.tables = grind only new in omega only (same, length-map db.tables (table_rows db))) in
+          absurd (cc only (sym there ∙ ap (λ (it : ℕ × _). look id it.1) nothing_there)))
+        λ old. same (CreateTable a b) (grind only old)
+    go (Begin a) _ = same (Begin a) tt
+    go (Hold a b c) _ = same (Hold a b c) tt
+    go (Mark a b) _ = same (Mark a b) tt
+    go (UndoTo a b c d) _ = same (UndoTo a b c d) tt
+    go (Insert a b c d e f) _ = same (Insert a b c d e f) tt
+    go (Update a b c d e f g h) _ = same (Update a b c d e f g h) tt
+    go (Delete a b c d e f) _ = same (Delete a b c d e f) tt
+    go (Lock a b c d e f g h) _ = same (Lock a b c d e f g h) tt
+    go (Abort a b) _ = same (Abort a b) tt
+    go Vacuum _ = same Vacuum tt
+    go (VacuumRows a b) _ = same (VacuumRows a b) tt
+    go (DropEmpty a) _ = same (DropEmpty a) tt
+    go (CreateIndex a b c d e f) _ = same (CreateIndex a b c d e f) tt
+    go (StartIndex a b c d e f) _ = same (StartIndex a b c d e f) tt
+    go (FinishIndex a b c d e f) _ = same (FinishIndex a b c d e f) tt
+    go (DropLastIndex a b) _ = same (DropLastIndex a b) tt
+    go (Renew a b c) _ = same (Renew a b c) tt
+
+pub keys_then : (t : ℕ) (columns : List ℕ) (was db : Db) → Reach was → Calls (Keeps_keys t columns) was db → Keys_stay t columns was db
+keys_then t columns was _ reach nothing = same_rows_stay t columns was was refl
+keys_then t columns was _ reach (and_call {now} {after} before call keeps) = λ id row there.
+    let (then_, here, same) = keys_then t columns was now reach before id row there in
+    let (last, now_there, still) = one_keeps t columns now after (ever_reach reach (any_calls before)) call keeps id then_ here in
+    (last, now_there, still ∙ same)
+
+-- ---- 2. A write that goes well
+
+abbrev pub on_row : (t id : ℕ) → Op → Bool
+on_row t id (Put at i _) = eqb at t && eqb i id
+on_row t id (Gone at i) = eqb at t && eqb i id
+on_row _ _ _ = false
+
+abbrev pub on_row_any : (t id : ℕ) → List Op → Bool
+on_row_any _ _ [] = false
+on_row_any t id (op ∷ rest) = on_row t id op || on_row_any t id rest
+
+pub apart_from_row : (t id : ℕ) (ops : List Op) (old : Shown) → on_row_any t id ops ≡ false → with_ops ops t id old ≡ old
+apart_from_row _ _ [] _ _ = refl
+apart_from_row t id (op ∷ rest) old is = ap (with_ops rest t id) (one op (grind only is)) ∙ apart_from_row t id rest old (grind only is)
+  where
+    one : (op : Op) → on_row t id op ≡ false → after_op op t id old ≡ old
+    one (Put _ _ _) isnt = rw isnt refl
+    one (Gone _ _) isnt = rw isnt refl
+    one _ _ = refl
+
+-- What the transaction would commit has no other row with a key of the new one.
+-- An INSERT writes no row that is there, an UPDATE the row `id`.
+alone_now : (t xid : ℕ) (id : Option ℕ) (row : List Value) (db : Db) → Reach db → (mine : Active) → who xid db.active ≡ some mine
+    → mine.failed ≡ false → unique_allows db.status xid (table_at t db) id row ≡ Free
+    → (place : ℕ) (index : Keyed) → get_elem? (the db.tables t).indexes place ≡ some index → index.unique ≡ true
+    → (other : ℕ) → is_own id other ≡ false → (by : List Value) → with_ops mine.ops t other (look other (table_of db t).1) ≡ some by
+    → Clash index.columns row by → ⊥
+alone_now t xid id row db reach mine is lives free place index there unique other not_own by shown clash =
+    let truth = reach_truth db reach in
+    let s = state db.status in
+    let table = the db.tables t in
+    let good = reach_good db reach t in
+    let (at, here, own) = who_at xid db.active mine is in
+    let active = all_at (IsActive db.status) db.active at mine here truth.running.each in
+    let vs = cell db.tables t other in
+    let effect = (traced_now s mine.xid mine.ops t other table.next_id vs
+          (all_at (Working db.tables s) db.active at mine here truth.holds.working lives t other)).effect in
+    let last_is = stands_is s mine.xid mine.ops t other table.next_id vs effect
+          ∙ ap (with_ops mine.ops t other) (sym (committed_row t other db reach)) ∙ shown in
+    let (v, among, v_stands, row_is) = last_among (stands s mine.xid) vs by last_is in
+    let promise : Among (index.columns, true) (shapes table) =
+      at_place table.indexes place there in
+    let same : Clash index.columns row v.row = subst (Clash index.columns row) (sym row_is) clash in
+    let runs : s mine.xid ≡ 0 = active.now ∙ rw lives refl in
+    dead v v_stands runs (subst (λ x. Dead s v ⊎ (v.xmax ≡ x)) (sym own)
+      (allowed_apart db.status xid table id row good.covered free index.columns promise other v not_own among same))
+  where
+    at_place : (indexes : List Keyed) (i : ℕ) → get_elem? indexes i ≡ some index → Among (index.columns, true) (map shape indexes)
+    at_place [] _ is = absurd cc
+    at_place (it ∷ rest) (suc i) is = inr (at_place rest i is)
+    at_place (it ∷ _) zero is =
+        let same : it ≡ index = cc only is in
+        inl (ap (λ (it : Keyed). shape it) same ∙ ap (λ unique. (index.columns, unique)) unique)
+    dead : (v : Version) → stands (state db.status) mine.xid v ≡ true → state db.status mine.xid ≡ 0
+        → Dead (state db.status) v ⊎ (v.xmax ≡ mine.xid) → ⊥
+    dead v up runs (inl (inl never)) = grind only (up, runs, never, ap (state db.status) {x = v.xmin} {y = mine.xid})
+    dead v up _ (inl (inr done)) = grind only (up, done)
+    dead v up _ (inr hers) = grind only (up, hers)
+
+-- If a committed row had one of its keys at `was`, the transaction has changed or deleted that row itself.
+pub key_was_free : (t : ℕ) (was db : Db) → Reach was → (xid : ℕ) (id : Option ℕ) (row : List Value) (mine : Active)
+    → who xid db.active ≡ some mine → mine.failed ≡ false → unique_allows db.status xid (table_at t db) id row ≡ Free
+    → (place : ℕ) (index : Keyed) → get_elem? (the db.tables t).indexes place ≡ some index → index.unique ≡ true
+    → Calls (Keeps_keys t index.columns) was db → has_null (project row index.columns) ≡ false
+    → (other : ℕ) → is_own id other ≡ false → (by : List Value) → look other (table_of was t).1 ≡ some by
+    → project by index.columns ≡ project row index.columns
+    → on_row_any t other mine.ops ≡ true
+key_was_free t was db reach xid id row mine is lives free place index there unique quiet real other not_own by here same =
+    let (now, still, keys) = keys_then t index.columns was db reach quiet other by here in
+    let key : project now index.columns ≡ project row index.columns = keys ∙ same in
+    by_bool (on_row_any t other mine.ops) (λ hers. hers) λ apart. absurd (
+      alone_now t xid id row db (ever_reach reach (any_calls quiet)) mine is lives free place index there unique other not_own now
+        (apart_from_row t other mine.ops (look other (table_of db t).1) apart ∙ still)
+        (real, ap has_null key ∙ real, ap key_bytes (sym key)))

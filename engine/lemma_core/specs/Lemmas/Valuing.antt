@@ -3,13 +3,13 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.lemma_exec.types use Pred
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_mvcc.specs use removable
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Spot, before, changed_at, end_version, ended, ended_in, made, no_version, popped, reopened, row_at, seen_rows,
-    snapshot_of, table_at, taken_at, taken_back, with_id, with_new_row, with_new_version
+    Spot, before, changed_at, end_version, ended, ended_in, made, no_version, not_empty, popped, reopened, row_at,
+    seen_rows, snapshot_of, table_at, taken_at, taken_back, vacuum_at, vacuum_each, vacuum_row, with_id, with_new_row,
+    with_new_version
 from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
 from Rattle.lemma_core.specs.Lemmas.Ordering use query_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
@@ -17,8 +17,8 @@ from Rattle.lemma_core.specs.Lemmas.Planning use matching_is
 from Rattle.lemma_core.specs.Plan use AreConstants, matching_rows, matching_run, query, query_run
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use
-    Valued, VersionsValued, alone, drop_at, drop_row, insert_at, put_row, remove_at, unindex_row, vacuum_record,
-    vacuum_records, vacuum_versions, with_versions
+    Rule, Valued, VersionsValued, alone, drop_at, drop_row, insert_at, left, put_row, remove_at, removed_by,
+    vacuum_record, vacuum_records, with_versions
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_or, length
@@ -53,15 +53,11 @@ versions_reopened xid (v ∷ rest) ok = by_bool (ended_in xid rest)
     (λ is. rw is (ok.0, versions_reopened xid rest ok.1))
     λ isnt. rw isnt (by_bool (eqb v.xmax xid) (λ is. rw is ok) λ other. rw other ok)
 
-pub versions_left : (status : List ℕ) (horizon id : ℕ) (kept versions : List Version) (indexes : List Keyed)
-    → VersionsValued kept → VersionsValued versions
-    → VersionsValued (vacuum_versions status horizon id kept versions indexes).0
-versions_left _ _ _ _ [] _ ok _ = ok
-versions_left status horizon id kept (version ∷ rest) indexes ok more =
-    by_bool (removable status horizon version.xmin version.xmax)
-      (λ is. rw is (versions_left status horizon id kept rest (unindex_row id version.row (kept ++ rest) indexes) ok more.1))
-      λ isnt. rw isnt (versions_left status horizon id (kept ++ [ version ]) rest indexes
-        (versions_join kept [ version ] ok (more.0, tt)) more.1)
+versions_left : (gone : Rule) (versions : List Version) → VersionsValued versions → VersionsValued (left gone versions)
+versions_left _ [] _ = tt
+versions_left gone (version ∷ rest) ok =
+    by_bool (gone version) (λ is. rw is (versions_left gone rest ok.1))
+      λ isnt. rw isnt (ok.0, versions_left gone rest ok.1)
 
 -- ---- The rows of a table
 
@@ -103,7 +99,7 @@ valued_vacuum _ _ [] _ _ = tt
 valued_vacuum status horizon (it ∷ rest) indexes ok =
     let first = vacuum_record status horizon it indexes in
     let here : VersionsValued first.0.versions =
-      versions_left status horizon it.id [] it.versions indexes tt ok.0 in
+      versions_left (removed_by status horizon) it.versions ok.0 in
     let others = valued_vacuum status horizon rest first.1 ok.1 in
     by_bool (eqb (length first.0.versions) 0) (λ none_left. rw none_left others) λ some_left. rw some_left (here, others)
 
@@ -138,6 +134,26 @@ valued_taken xid id added table ok = go (find id (ids table.records))
     go : (at : Option ℕ) → Valued (taken_at xid id added at table).records
     go none = ok
     go (some place) = valued_changed place (before xid added) table.records (keeps added) ok
+
+mod _ (status : List ℕ) (horizon : ℕ) where
+  pub valued_row : (id : ℕ) (table : Table) → Valued table.records → Valued (vacuum_row status horizon id table).0.records
+  valued_row id table ok = go (find id (ids table.records))
+    where
+      go : (at : Option ℕ) → Valued (vacuum_at status horizon id at table).0.records
+      go none = ok
+      go (some place) = valued_changed place (left (removed_by status horizon)) table.records
+          (versions_left (removed_by status horizon)) ok
+
+  pub valued_each : (rows : List ℕ) (table : Table) → Valued table.records
+      → Valued (vacuum_each status horizon rows table).0.records
+  valued_each [] _ ok = ok
+  valued_each (id ∷ rest) table ok = valued_each rest (vacuum_row status horizon id table).0 (valued_row id table ok)
+
+pub valued_not_empty : (records : List Record) → Valued records → Valued (not_empty records)
+valued_not_empty [] _ = tt
+valued_not_empty (it ∷ rest) ok =
+    let others = valued_not_empty rest ok.1 in
+    by_bool (eqb (length it.versions) 0) (λ is. rw is others) λ isnt. rw isnt (ok.0, others)
 
 -- ---- What a scan sees of them
 

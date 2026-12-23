@@ -1,0 +1,642 @@
+-- A log written anew, as compaction writes one: the tables, their committed rows, their indexes, and then what
+-- the old log got later. It can take the place of the old log.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use Fits, MAX_PAYLOAD, frames, recover as recovered_frames
+from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, frames-append, round_trip
+from Rattle.lemma_core.specs.Engine use LAST, Rows, changed_at, fresh, recover, replay
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_copy
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use live
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use the, the_append, the_changed
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use
+    look, look_above, look_first, numbers, rows_rise, same_view, seen_rows_of, shown_in, view_at
+from Rattle.lemma_core.specs.Lemmas.Replay use
+    Applies, Kept, Replayed, kept, more, nothing, recover_log, replay_after, replay_one, replays, with_frame
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use
+    Alike, Good, NoTable, REPLAYED, Row, after, after_op, alike_all, alike_append, alike_applied, alike_back, alike_grown,
+    alike_through, all_applied, applied, can_all_grow, can_grow, low_of, shown
+from Rattle.lemma_core.specs.Lemmas.Running use All, Running, recovers_running
+from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
+from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use all_promise, same_indexes
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use promising, promising_all
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use drop_shapes, index_shapes, put_shapes, shorter_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Shape, among_append, shapes
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Sound use Reach, Stands_for, committed, indexes, table_rows
+from Rattle.lemma_core.specs.Table use
+    apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill, new_table, put_row, shortened, with_index
+from Rattle.lemma_core.types use AddIndex, AddTable, Db, DropIndex, Gone, Put, Table, ops-Op as Op
+from native.Bool use eqb
+from native.List use get_or, length, length-append, length-map, take
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. Every row and every index that a log gives could be added once more
+
+abbrev Rows_fit : List Table → Type 0
+Rows_fit tables = (t id : ℕ) (row : List Value) → shown REPLAYED tables t id ≡ some row → can_apply tables (Put t id row) ≡ true
+
+abbrev Keys_fit : List Table → Type 0
+Keys_fit tables = (t : ℕ) (it : Shape) → Among it (shapes (the tables t)) → can_apply tables (AddIndex t it.1 it.0) ≡ true
+
+rows_fit : (op : Op) (tables : List Table) → Good tables → can_apply tables op ≡ true → Rows_fit tables → Rows_fit (apply op tables)
+rows_fit op tables good can fit t id row is =
+    let now = applied op tables good can in
+    can_grow tables (apply op tables) now.grown (Put t id row) (before op can (sym (now.rows t id) ∙ is))
+  where
+    before : (op : Op) → can_apply tables op ≡ true → after_op op t id (shown REPLAYED tables t id) ≡ some row
+        → can_apply tables (Put t id row) ≡ true
+    before (Put at i new) can is = by_bool (eqb at t && eqb i id)
+        (λ here.
+          let same : new ≡ row = cc only (rw here at is) in
+          let there : at ≡ t = grind only here in
+          let named : i ≡ id = grind only here in
+          subst (λ t. can_apply tables (Put t id row) ≡ true) there
+            (subst (λ id. can_apply tables (Put at id row) ≡ true) named
+              (subst (λ row. can_apply tables (Put at i row) ≡ true) same can)))
+        (λ isnt. fit t id row (rw isnt at is))
+    before (Gone at i) _ is = by_bool (eqb at t && eqb i id)
+        (λ here. absurd (cc only (rw here at is)))
+        (λ isnt. fit t id row (rw isnt at is))
+    before (AddTable _) _ is = fit t id row is
+    before (AddIndex _ _ _) _ is = fit t id row is
+    before (DropIndex _) _ is = fit t id row is
+
+among_less : (it : Shape) (n : ℕ) (l : List Shape) → Among it (take n l) → Among it l
+among_less it zero _ is = absurd is
+among_less it (suc _) [] is = is
+among_less it (suc n) (x ∷ rest) (inl is) = inl is
+among_less it (suc n) (x ∷ rest) (inr is) = inr (among_less it n rest is)
+
+keys_fit : (op : Op) (tables : List Table) → Good tables → can_apply tables op ≡ true → Keys_fit tables → Keys_fit (apply op tables)
+keys_fit op tables good can fit t it is =
+    can_grow tables (apply op tables) (applied op tables good can).grown (AddIndex t it.1 it.0) (before op can is)
+  where
+    Was : Type 0
+    Was = can_apply tables (AddIndex t it.1 it.0) ≡ true
+    one : (at : ℕ) (change : Table → Table) → at < length tables
+        → (at ≡ t → Among it (shapes (change (the tables t))) → Was) → Among it (shapes (the (changed at change tables) t)) → Was
+    one at change low here is = by_bool (eqb at t)
+        (λ same. here (grind only same) (rw (the_changed at t change tables low, same) at is))
+        (λ isnt. fit t it (rw (the_changed at t change tables low, isnt) at is))
+    before : (op : Op) → can_apply tables op ≡ true → Among it (shapes (the (apply op tables) t)) → Was
+    before (AddTable columns) _ is = by_bool (eqb t (length tables))
+        (λ last. absurd (rw (the_append columns t tables, last) at is))
+        (λ isnt. fit t it (rw (the_append columns t tables, isnt) at is))
+    before (AddIndex at unique columns) can is =
+        one at (λ table. with_index columns unique (fill table.records columns []) table)
+          (low_of tables (AddIndex at unique columns) can λ _ is. cc only is)
+          (λ same there.
+            let table = the tables t in
+            elim (among_append it (shapes table) [ (columns, unique) ]
+                (subst (Among it) (index_shapes columns unique (fill table.records columns []) table) there)) [
+              | inl old ↦ fit t it old
+              | inr new ↦ elim new [
+                | inl is ↦ subst (λ (it : Shape). can_apply tables (AddIndex t it.1 it.0) ≡ true) is
+                    (subst (λ t. can_apply tables (AddIndex t unique columns) ≡ true) same can)
+                | inr none_left ↦ absurd none_left
+              ]
+            ])
+          is
+    before (DropIndex at) can is =
+        one at shortened (low_of tables (DropIndex at) can λ _ is. cc only is)
+          (λ _ there. fit t it (among_less it _ (shapes (the tables t)) (subst (Among it) (shorter_shapes (the tables t)) there))) is
+    before (Put at id row) can is =
+        one at (put_row id row) (low_of tables (Put at id row) can λ _ is. cc only is)
+          (λ _ there. fit t it (subst (Among it) (put_shapes id row (the tables t)) there)) is
+    before (Gone at id) can is =
+        one at (drop_row id) (low_of tables (Gone at id) can λ _ is. cc only is)
+          (λ _ there. fit t it (subst (Among it) (drop_shapes id (the tables t)) there)) is
+
+fit_all : (ops : List Op) (tables : List Table) → Good tables → can_apply_all tables ops ≡ true
+    → Rows_fit tables × Keys_fit tables → Rows_fit (apply_all ops tables) × Keys_fit (apply_all ops tables)
+fit_all [] _ _ _ fit = fit
+fit_all (op ∷ rest) tables good can fit =
+    let first : can_apply tables op ≡ true = grind only can in
+    let now = applied op tables good first in
+    fit_all rest (apply op tables) now.good (can_all_grow tables (apply op tables) now.grown rest (grind only can))
+      (rows_fit op tables good first fit.0, keys_fit op tables good first fit.1)
+
+pub all_fit : (ps : List (List ℕ)) (db : Db) → Replayed ps db → Rows_fit db.tables × Keys_fit db.tables
+all_fit _ _ nothing = ((λ _ _ _ is. absurd (cc only is)), λ _ _ is. absurd is)
+all_fit _ _ (more {ps} {db} payload ops can before) =
+    fit_all ops db.tables (kept ps db before).good can.1 (all_fit ps db before)
+
+-- ---- 2. Two logs that give the same still do after the same frames
+
+pub record Like (a b : List Table) : Type 0 where
+  pub alike : Alike a b
+  pub rows : (t id : ℕ) → shown REPLAYED a t id ≡ shown REPLAYED b t id
+  pub promises : map shapes a ≡ map shapes b
+
+alike_on : (op : Op) (a b : List Table) → NoTable op → Alike a b → Alike (apply op a) (apply op b)
+alike_on op a b here one = alike_through (apply op a) a (apply op b) (alike_applied op a here)
+    (alike_through a b (apply op b) one (alike_back (apply op b) b (alike_applied op b here)))
+
+alike_op : (op : Op) (a b : List Table) → Alike a b → Alike (apply op a) (apply op b)
+alike_op (AddTable columns) a b one = alike_append columns a b one
+alike_op (AddIndex at unique columns) a b one = alike_on (AddIndex at unique columns) a b (λ _ is. cc only is) one
+alike_op (DropIndex at) a b one = alike_on (DropIndex at) a b (λ _ is. cc only is) one
+alike_op (Put at id row) a b one = alike_on (Put at id row) a b (λ _ is. cc only is) one
+alike_op (Gone at id) a b one = alike_on (Gone at id) a b (λ _ is. cc only is) one
+
+alike_ops : (ops : List Op) (a b : List Table) → Alike a b → Alike (apply_all ops a) (apply_all ops b)
+alike_ops [] _ _ one = one
+alike_ops (op ∷ rest) a b one = alike_ops rest (apply op a) (apply op b) (alike_op op a b one)
+
+like_ops : (ops : List Op) (a b : List Table) → Good a → Good b → can_apply_all a ops ≡ true → can_apply_all b ops ≡ true
+    → Like a b → Like (apply_all ops a) (apply_all ops b)
+like_ops ops a b good_a good_b can_a can_b one = record {
+  alike = alike_ops ops a b one.alike;
+  rows = λ t id. (all_applied ops a good_a can_a).rows t id ∙ ap (after ops t id) (one.rows t id)
+      ∙ sym ((all_applied ops b good_b can_b).rows t id);
+  promises = all_promise ops a ∙ ap (promising_all ops) one.promises ∙ sym (all_promise ops b);
+}
+
+-- Every one of these payloads can be applied, one after the other.
+abbrev Runs : List (List ℕ) → Db → Type 0
+Runs [] _ = Unit {0}
+Runs (payload ∷ rest) db = (ops : List Op) × Applies payload ops db × Runs rest (with_frame (apply_all ops db.tables) payload db)
+
+runs_on : (xs : List (List ℕ)) (payload : List ℕ) (ops : List Op) (start db : Db) → Runs xs start → replay xs start ≡ db
+    → Applies payload ops db → Runs (xs ++ [ payload ]) start
+runs_on [] payload ops start db _ is can = (ops, subst (Applies payload ops) (sym is) can, tt)
+runs_on (x ∷ rest) payload ops start db (first, applies, later) is can =
+    (first, applies, runs_on rest payload ops (with_frame (apply_all first start.tables) x start) db later
+      (sym (replay_one x first rest start applies) ∙ is) can)
+
+runs : (ps : List (List ℕ)) (db : Db) → Replayed ps db → Runs ps fresh
+runs _ _ nothing = tt
+runs _ _ (more {ps} {db} payload ops can before) = runs_on ps payload ops fresh db (runs ps db before) (replays ps db before) can
+
+runs_after : (xs rest : List (List ℕ)) (start : Db) → Runs (xs ++ rest) start → Runs rest (replay xs start)
+runs_after [] _ _ all = all
+runs_after (x ∷ xs) rest start (ops, can, later) =
+    subst (Runs rest) (sym (replay_one x ops xs start can))
+      (runs_after xs rest (with_frame (apply_all ops start.tables) x start) later)
+
+abbrev Ends_like : (qs : List (List ℕ)) → List Table → Type 0
+Ends_like qs tables = (b : Db) × Replayed qs b × Like tables b.tables
+
+follows : (rest ps qs : List (List ℕ)) (a b : Db) → Replayed ps a → Replayed qs b → Like a.tables b.tables → Runs rest a
+    → length qs + length rest ≤ LAST → Ends_like (qs ++ rest) (replay rest a).tables
+follows [] ps qs a b _ is_b one _ _ = (b, subst (λ qs. Replayed qs b) (sym (append-nil qs)) is_b, one)
+follows (x ∷ rest) ps qs a b is_a is_b one (ops, can, later) room =
+    let holds_a = kept ps a is_a in
+    let holds_b = kept qs b is_b in
+    let can_b = can_all_grow a.tables b.tables (alike_grown a.tables b.tables one.alike) ops can.1 in
+    let applies : Applies x ops b = (can.0, can_b, ((λ full. omega only (full, holds_b.count, room)), can.2.1)) in
+    let (end, is_end, same) = follows rest (ps ++ [ x ]) (qs ++ [ x ]) (with_frame (apply_all ops a.tables) x a)
+          (with_frame (apply_all ops b.tables) x b) (more x ops can is_a) (more x ops applies is_b)
+          (like_ops ops a.tables b.tables holds_a.good holds_b.good can.1 can_b one) later
+          (omega only (length-append qs [ x ], room)) in
+    (end, subst (λ qs. Replayed qs end) (append_assoc qs [ x ] rest) is_end,
+      subst (λ (it : Db). Like it.tables end.tables) (sym (replay_one x ops rest a can)) same)
+
+-- ---- 3. The copy
+
+-- What a copy says: every table, then every row that is committed, then every index.
+abbrev pub tables_of : List (ℕ × Rows) → List Op
+tables_of views = map (λ (it : ℕ × Rows). AddTable it.0) views
+
+abbrev pub puts_in : (at : ℕ) → Rows → List Op
+puts_in at rows = map (λ (row : ℕ × List Value). Put at row.0 row.1) rows
+
+abbrev pub rows_from : (at : ℕ) → List (ℕ × Rows) → List Op
+rows_from _ [] = []
+rows_from at (it ∷ rest) = puts_in at it.1 ++ rows_from (suc at) rest
+
+abbrev pub keys_in : (at : ℕ) → List Shape → List Op
+keys_in at l = map (λ (it : Shape). AddIndex at it.1 it.0) l
+
+abbrev pub keys_from : (at : ℕ) → List (List Shape) → List Op
+keys_from _ [] = []
+keys_from at (it ∷ rest) = keys_in at it ++ keys_from (suc at) rest
+
+-- These payloads say these operations, however they are split.
+pub data Says : List (List ℕ) → List Op → Type 0 where
+  no_more : Says [] []
+  one_says : {ps : List (List ℕ)} {ops : List Op} (payload : List ℕ) (first : List Op) → ops_of payload ≡ some first
+      → length payload ≤ MAX_PAYLOAD → Says ps ops → Says (payload ∷ ps) (first ++ ops)
+
+pub record Copies (ps : List (List ℕ)) (db : Db) : Type 0 where
+  pub tables : List (List ℕ)
+  pub rows : List (List ℕ)
+  pub keys : List (List ℕ)
+  pub parts : ps ≡ tables ++ (rows ++ keys)
+  pub all_tables : Says tables (tables_of (committed db))
+  pub all_rows : Says rows (rows_from 0 (committed db))
+  pub all_keys : Says keys (keys_from 0 (indexes db))
+
+-- What each of the three does to the tables
+
+can_both : (tables : List Table) (a b : List Op) → can_apply_all tables a ≡ true → can_apply_all tables b ≡ true
+    → can_apply_all tables (a ++ b) ≡ true
+can_both _ [] _ _ can = can
+can_both tables (op ∷ rest) b can_a can_b =
+    let first : can_apply tables op ≡ true = grind only can_a in rw first (can_both tables rest b (grind only can_a) can_b)
+
+can_first : (tables : List Table) (a b : List Op) → can_apply_all tables (a ++ b) ≡ true → can_apply_all tables a ≡ true
+can_first _ [] _ _ = refl
+can_first tables (op ∷ rest) b can =
+    let first : can_apply tables op ≡ true = grind only can in rw first (can_first tables rest b (grind only can))
+
+can_second : (tables : List Table) (a b : List Op) → can_apply_all tables (a ++ b) ≡ true → can_apply_all tables b ≡ true
+can_second _ [] _ can = can
+can_second tables (_ ∷ rest) b can = can_second tables rest b (grind only can)
+
+apply_both : (a b : List Op) (tables : List Table) → apply_all (a ++ b) tables ≡ apply_all b (apply_all a tables)
+apply_both [] _ _ = refl
+apply_both (op ∷ rest) b tables = apply_both rest b (apply op tables)
+
+said : {ps : List (List ℕ)} {ops : List Op} → Says ps ops → (before : List (List ℕ)) (db : Db) → Replayed before db
+    → can_apply_all db.tables ops ≡ true → length before + length ps ≤ LAST
+    → (now : Db) × Replayed (before ++ ps) now × (now.tables ≡ apply_all ops db.tables)
+said no_more before db is _ _ = (db, subst (λ ps. Replayed ps db) (sym (append-nil before)) is, refl)
+said (one_says {ps} {ops} payload first reads small rest) before db is can room =
+    let holds = kept before db is in
+    let can_now = can_first db.tables first ops can in
+    let applies : Applies payload first db = (reads, can_now, ((λ full. omega only (full, holds.count, room)), small)) in
+    let step = all_applied first db.tables holds.good can_now in
+    let (now, is_now, same) = said rest (before ++ [ payload ]) (with_frame (apply_all first db.tables) payload db)
+          (more payload first applies is)
+          (can_all_grow db.tables (apply_all first db.tables) step.grown ops (can_second db.tables first ops can))
+          (omega only (length-append before [ payload ], room)) in
+    (now, subst (λ ps. Replayed ps now) (append_assoc before [ payload ] ps) is_now, same ∙ sym (apply_both first ops db.tables))
+
+can_tables : (views : List (ℕ × Rows)) (tables : List Table) → can_apply_all tables (tables_of views) ≡ true
+can_tables [] _ = refl
+can_tables (_ ∷ rest) tables = can_tables rest tables
+
+abbrev bare : List (ℕ × Rows) → List Table
+bare views = map (λ (it : ℕ × Rows). new_table it.0) views
+
+made : (views : List (ℕ × Rows)) (tables : List Table) → apply_all (tables_of views) tables ≡ tables ++ bare views
+made [] tables = sym (append-nil tables)
+made (it ∷ rest) tables = made rest (tables ++ [ new_table it.0 ]) ∙ append_assoc tables [ new_table it.0 ] (bare rest)
+
+bare_at : (views : List (ℕ × Rows)) (t : ℕ) → the (bare views) t ≡ new_table (get_or views t (0, [])).0
+bare_at [] _ = refl
+bare_at (_ ∷ _) zero = refl
+bare_at (_ ∷ rest) (suc t) = bare_at rest t
+
+can_rows : (tables : List Table) (at : ℕ) (rows : Rows)
+    → ((id : ℕ) (row : List Value) → Among (id, row) rows → can_apply tables (Put at id row) ≡ true)
+    → can_apply_all tables (puts_in at rows) ≡ true
+can_rows _ _ [] _ = refl
+can_rows tables at (row ∷ rest) each =
+    rw (each row.0 row.1 (inl refl)) (can_rows tables at rest λ id other there. each id other (inr there))
+
+can_rows_from : (tables : List Table) (at : ℕ) (views : List (ℕ × Rows))
+    → ((i id : ℕ) (row : List Value) → Among (id, row) (get_or views i (0, [])).1 → can_apply tables (Put (at + i) id row) ≡ true)
+    → can_apply_all tables (rows_from at views) ≡ true
+can_rows_from _ _ [] _ = refl
+can_rows_from tables at (it ∷ rest) each =
+    can_both tables (puts_in at it.1) (rows_from (suc at) rest)
+      (can_rows tables at it.1 λ id row there.
+        subst (λ t. can_apply tables (Put t id row) ≡ true) {x = at + 0} {y = at} omega (each 0 id row there))
+      (can_rows_from tables (suc at) rest λ i id row there.
+        subst (λ t. can_apply tables (Put t id row) ≡ true) {x = at + suc i} {y = suc at + i} omega (each (suc i) id row there))
+
+can_keys : (tables : List Table) (at : ℕ) (l : List Shape)
+    → ((it : Shape) → Among it l → can_apply tables (AddIndex at it.1 it.0) ≡ true) → can_apply_all tables (keys_in at l) ≡ true
+can_keys _ _ [] _ = refl
+can_keys tables at (it ∷ rest) each = rw (each it (inl refl)) (can_keys tables at rest λ other there. each other (inr there))
+
+can_keys_from : (tables : List Table) (at : ℕ) (all : List (List Shape))
+    → ((i : ℕ) (it : Shape) → Among it (get_or all i []) → can_apply tables (AddIndex (at + i) it.1 it.0) ≡ true)
+    → can_apply_all tables (keys_from at all) ≡ true
+can_keys_from _ _ [] _ = refl
+can_keys_from tables at (l ∷ rest) each =
+    can_both tables (keys_in at l) (keys_from (suc at) rest)
+      (can_keys tables at l λ it there.
+        subst (λ t. can_apply tables (AddIndex t it.1 it.0) ≡ true) {x = at + 0} {y = at} omega (each 0 it there))
+      (can_keys_from tables (suc at) rest λ i it there.
+        subst (λ t. can_apply tables (AddIndex t it.1 it.0) ≡ true) {x = at + suc i} {y = suc at + i} omega (each (suc i) it there))
+
+-- The rows
+
+after_both : (a b : List Op) (t id : ℕ) (old : Row) → after (a ++ b) t id old ≡ after b t id (after a t id old)
+after_both [] _ _ _ _ = refl
+after_both (op ∷ rest) b t id old = after_both rest b t id (after_op op t id old)
+
+after_tables : (views : List (ℕ × Rows)) (t id : ℕ) (old : Row) → after (tables_of views) t id old ≡ old
+after_tables [] _ _ _ = refl
+after_tables (_ ∷ rest) t id old = after_tables rest t id old
+
+after_keys_in : (at : ℕ) (l : List Shape) (t id : ℕ) (old : Row) → after (keys_in at l) t id old ≡ old
+after_keys_in _ [] _ _ _ = refl
+after_keys_in at (_ ∷ rest) t id old = after_keys_in at rest t id old
+
+after_keys : (at : ℕ) (all : List (List Shape)) (t id : ℕ) (old : Row) → after (keys_from at all) t id old ≡ old
+after_keys _ [] _ _ _ = refl
+after_keys at (l ∷ rest) t id old =
+    after_both (keys_in at l) (keys_from (suc at) rest) t id old
+    ∙ after_keys (suc at) rest t id (after (keys_in at l) t id old) ∙ after_keys_in at l t id old
+
+abbrev else_old : (old new : Row) → Row
+else_old old none = old
+else_old _ (some row) = some row
+
+elsewhere : (at : ℕ) (rows : Rows) (t id : ℕ) (old : Row) → eqb at t ≡ false → after (puts_in at rows) t id old ≡ old
+elsewhere _ [] _ _ _ _ = refl
+elsewhere at (_ ∷ rest) t id old isnt = rw isnt (elsewhere at rest t id old isnt)
+
+right_here : (at : ℕ) (rows : Rows) (id : ℕ) (old : Row) → Ascending (numbers rows)
+    → after (puts_in at rows) at id old ≡ else_old old (look id rows)
+right_here _ [] _ _ _ = refl
+right_here at (row ∷ rest) id old rises =
+    let itself : eqb at at ≡ true = grind in
+    by_bool (eqb row.0 id)
+    (λ is.
+      let none_later : look id rest ≡ none =
+        look_above id rest (subst (λ n. AllAbove n (numbers rest)) (grind only is) rises.0) in
+      rw (itself, is) (right_here at rest id (some row.1) rises.1 ∙ ap (else_old (some row.1)) none_later))
+    (λ isnt. rw (itself, isnt) (right_here at rest id old rises.1))
+
+before_these : (at : ℕ) (views : List (ℕ × Rows)) (t id : ℕ) (old : Row) → t < at → after (rows_from at views) t id old ≡ old
+before_these _ [] _ _ _ _ = refl
+before_these at (it ∷ rest) t id old low =
+    after_both (puts_in at it.1) (rows_from (suc at) rest) t id old
+    ∙ before_these (suc at) rest t id (after (puts_in at it.1) t id old) (omega only low)
+    ∙ elsewhere at it.1 t id old (grind only low)
+
+after_rows : (at : ℕ) (views : List (ℕ × Rows)) (i id : ℕ) (old : Row)
+    → ((i : ℕ) → Ascending (numbers (get_or views i (0, [])).1))
+    → after (rows_from at views) (at + i) id old ≡ else_old old (look id (get_or views i (0, [])).1)
+after_rows _ [] _ _ _ _ = refl
+after_rows at (it ∷ rest) zero id old rises =
+    ap (λ t. after (rows_from at (it ∷ rest)) t id old) {x = at + 0} {y = at} omega
+    ∙ after_both (puts_in at it.1) (rows_from (suc at) rest) at id old
+    ∙ before_these (suc at) rest at id (after (puts_in at it.1) at id old) omega
+    ∙ right_here at it.1 id old (rises 0)
+after_rows at (it ∷ rest) (suc i) id old rises =
+    after_both (puts_in at it.1) (rows_from (suc at) rest) (at + suc i) id old
+    ∙ ap (after (rows_from (suc at) rest) (at + suc i) id) (elsewhere at it.1 (at + suc i) id old (grind only))
+    ∙ ap (λ t. after (rows_from (suc at) rest) t id old) {x = at + suc i} {y = suc at + i} omega
+    ∙ after_rows (suc at) rest i id old λ i. rises (suc i)
+
+among_look : (id : ℕ) (row : List Value) (rows : Rows) → Ascending (numbers rows) → Among (id, row) rows → look id rows ≡ some row
+among_look _ _ [] _ there = absurd there
+among_look id row (first ∷ rest) rises (inl is) =
+    ap (λ (it : ℕ × List Value). look it.0 (first ∷ rest)) (sym is) ∙ look_first first rest
+    ∙ ap (λ (it : ℕ × List Value). some it.1) is
+among_look id row (first ∷ rest) rises (inr there) =
+    let found : look id rest ≡ some row = among_look id row rest rises.1 there in
+    by_bool (eqb first.0 id)
+    (λ same.
+      let gone : look id rest ≡ none =
+        look_above id rest (subst (λ n. AllAbove n (numbers rest)) (grind only same) rises.0) in
+      absurd (cc only (sym gone ∙ found)))
+    (λ isnt. rw isnt found)
+
+-- The indexes
+
+abbrev blanks : {A : Type 0} → List A → List (List Shape)
+blanks all = map (λ _. []) all
+
+promise_tables : (views : List (ℕ × Rows)) (l : List (List Shape)) → promising_all (tables_of views) l ≡ l ++ blanks views
+promise_tables [] l = sym (append-nil l)
+promise_tables (_ ∷ rest) l = promise_tables rest (l ++ [ [] ]) ∙ append_assoc l [ [] ] (blanks rest)
+
+promise_both : (a b : List Op) (l : List (List Shape)) → promising_all (a ++ b) l ≡ promising_all b (promising_all a l)
+promise_both [] _ _ = refl
+promise_both (op ∷ rest) b l = promise_both rest b (promising op l)
+
+promise_puts : (at : ℕ) (rows : Rows) (l : List (List Shape)) → promising_all (puts_in at rows) l ≡ l
+promise_puts _ [] _ = refl
+promise_puts at (_ ∷ rest) l = promise_puts at rest l
+
+promise_rows : (at : ℕ) (views : List (ℕ × Rows)) (l : List (List Shape)) → promising_all (rows_from at views) l ≡ l
+promise_rows _ [] _ = refl
+promise_rows at (it ∷ rest) l = promise_both (puts_in at it.1) (rows_from (suc at) rest) l
+    ∙ promise_rows (suc at) rest (promising_all (puts_in at it.1) l) ∙ promise_puts at it.1 l
+
+changed_here : (front : List (List Shape)) (l : List Shape) (rest : List (List Shape)) (change : List Shape → List Shape)
+    → changed_at (length front) change (front ++ (l ∷ rest)) ≡ front ++ (change l ∷ rest)
+changed_here [] _ _ _ = refl
+changed_here (x ∷ front) l rest change = ap (λ l. x ∷ l) (changed_here front l rest change)
+
+promise_keys_in : (front : List (List Shape)) (so_far l : List Shape) (rest : List (List Shape))
+    → promising_all (keys_in (length front) l) (front ++ (so_far ∷ rest)) ≡ front ++ ((so_far ++ l) ∷ rest)
+promise_keys_in front so_far [] rest = ap (λ l. front ++ (l ∷ rest)) (sym (append-nil so_far))
+promise_keys_in front so_far (it ∷ l) rest =
+    ap (promising_all (keys_in (length front) l)) (changed_here front so_far rest λ s. s ++ [ (it.0, it.1) ])
+    ∙ promise_keys_in front (so_far ++ [ it ]) l rest ∙ ap (λ l. front ++ (l ∷ rest)) (append_assoc so_far [ it ] l)
+
+promise_keys : (front all : List (List Shape)) (at : ℕ) → length front ≡ at
+    → promising_all (keys_from at all) (front ++ blanks all) ≡ front ++ all
+promise_keys _ [] _ _ = refl
+promise_keys front (l ∷ rest) at is =
+    promise_both (keys_in at l) (keys_from (suc at) rest) (front ++ ([] ∷ blanks rest))
+    ∙ ap (promising_all (keys_from (suc at) rest))
+        (subst (λ at. promising_all (keys_in at l) (front ++ ([] ∷ blanks rest)) ≡ front ++ (l ∷ blanks rest)) is
+          (promise_keys_in front [] l (blanks rest)))
+    ∙ ap (promising_all (keys_from (suc at) rest)) (sym (append_assoc front [ l ] (blanks rest)))
+    ∙ promise_keys (front ++ [ l ]) rest (suc at) (omega only (length-append front [ l ], is))
+    ∙ append_assoc front [ l ] rest
+
+same_blanks : (db : Db) (tables : List Table) → blanks (map (table_rows db) tables) ≡ blanks (map shapes tables)
+same_blanks _ [] = refl
+same_blanks db (_ ∷ rest) = ap (λ l. [] ∷ l) (same_blanks db rest)
+
+-- All three together, on the tables that the old log gives
+
+mod _ (db : Db) (fits : Rows_fit db.tables × Keys_fit db.tables) (holds : (ps : List (List ℕ)) × Kept ps db) where
+  abbrev views : List (ℕ × Rows)
+  views = committed db
+
+  fine : Running db.status db.active
+  fine = subst (λ status. Running status db.active) (sym holds.1.status)
+      (subst (Running [ 2, 1 ]) (sym holds.1.active) recovers_running)
+
+  view_is : (t : ℕ) → get_or views t (0, []) ≡ table_rows db (the db.tables t)
+  view_is t = view_at db db.tables t
+
+  rise : (t : ℕ) → Ascending (numbers (get_or views t (0, [])).1)
+  rise t = subst (λ (it : ℕ × Rows). Ascending (numbers it.1)) (sym (view_is t))
+      (subst (λ rows. Ascending (numbers rows)) (sym (seen_rows_of db fine (the db.tables t).records))
+        (rows_rise (live (state db.status)) (the db.tables t).records (holds.1.good t).ascending))
+
+  shows : (t id : ℕ) → look id (get_or views t (0, [])).1 ≡ shown REPLAYED db.tables t id
+  shows t id = ap (λ (it : ℕ × Rows). look id it.1) (view_is t) ∙ shown_in db fine holds.1.good t id
+      ∙ ap (λ status. shown (state status) db.tables t id) holds.1.status
+
+  bare_alike : Alike db.tables (bare views)
+  bare_alike = record {
+    size = sym (length-map views (λ (it : ℕ × Rows). new_table it.0) ∙ length-map db.tables (table_rows db));
+    widths = λ t. sym (ap (λ (table : Table). table.columns) (bare_at views t) ∙ ap (λ (it : ℕ × Rows). it.0) (view_is t));
+  }
+
+  no_table : (at : ℕ) (rows : Rows) (rest : List Op) → All NoTable rest → All NoTable (puts_in at rows ++ rest)
+  no_table _ [] _ all = all
+  no_table at (_ ∷ rows) rest all = ((λ _ is. cc only is), no_table at rows rest all)
+
+  no_tables : (at : ℕ) (views : List (ℕ × Rows)) → All NoTable (rows_from at views)
+  no_tables _ [] = tt
+  no_tables at (it ∷ rest) = no_table at it.1 (rows_from (suc at) rest) (no_tables (suc at) rest)
+
+  abbrev with_rows : List Table
+  with_rows = apply_all (rows_from 0 views) (bare views)
+
+  rows_alike : Alike db.tables with_rows
+  rows_alike = alike_through db.tables (bare views) with_rows bare_alike
+      (alike_back with_rows (bare views) (alike_all (rows_from 0 views) (bare views) (no_tables 0 views)))
+
+  can_put : can_apply_all (bare views) (rows_from 0 views) ≡ true
+  can_put = can_all_grow db.tables (bare views) (alike_grown db.tables (bare views) bare_alike) (rows_from 0 views)
+      (can_rows_from db.tables 0 views λ t id row there.
+        subst (λ t. can_apply db.tables (Put t id row) ≡ true) {x = t} {y = 0 + t} omega
+          (fits.0 t id row (sym (shows t id) ∙ among_look id row (get_or views t (0, [])).1 (rise t) there)))
+
+  shapes_at : (tables : List Table) (t : ℕ) → get_or (map shapes tables) t [] ≡ shapes (the tables t)
+  shapes_at [] _ = refl
+  shapes_at (_ ∷ _) zero = refl
+  shapes_at (_ ∷ rest) (suc t) = shapes_at rest t
+
+  can_add : can_apply_all with_rows (keys_from 0 (indexes db)) ≡ true
+  can_add = can_all_grow db.tables with_rows (alike_grown db.tables with_rows rows_alike) (keys_from 0 (indexes db))
+      (can_keys_from db.tables 0 (indexes db) λ t it there.
+        subst (λ t. can_apply db.tables (AddIndex t it.1 it.0) ≡ true) {x = t} {y = 0 + t} omega
+          (fits.1 t it (subst (Among it) (shapes_at db.tables t) there)))
+
+  abbrev whole_copy : List Table
+  whole_copy = apply_all (keys_from 0 (indexes db)) with_rows
+
+  copy_like : (bare_good : Good (bare views)) → ((t id : ℕ) → shown REPLAYED (bare views) t id ≡ none) → Like db.tables whole_copy
+  copy_like bare_good empty =
+      let put = all_applied (rows_from 0 views) (bare views) bare_good can_put in
+      let added = all_applied (keys_from 0 (indexes db)) with_rows put.good can_add in
+      record {
+        alike = alike_through db.tables with_rows whole_copy rows_alike
+          (alike_back whole_copy with_rows (alike_all (keys_from 0 (indexes db)) with_rows (only_keys 0 (indexes db))));
+        rows = λ t id. sym (added.rows t id ∙ after_keys 0 (indexes db) t id (shown REPLAYED with_rows t id) ∙ put.rows t id
+          ∙ ap (after (rows_from 0 views) t id) (empty t id)
+          ∙ ap (λ t. after (rows_from 0 views) t id none) {x = t} {y = 0 + t} omega
+          ∙ after_rows 0 views t id none rise ∙ from_none (look id (get_or views t (0, [])).1) ∙ shows t id);
+        promises = sym (all_promise (keys_from 0 (indexes db)) with_rows
+          ∙ ap (promising_all (keys_from 0 (indexes db))) (all_promise (rows_from 0 views) (bare views)
+            ∙ promise_rows 0 views (map shapes (bare views)) ∙ bare_shapes views ∙ same_blanks db db.tables)
+          ∙ promise_keys [] (indexes db) 0 refl);
+      }
+    where
+      from_none : (row : Row) → else_old none row ≡ row
+      from_none none = refl
+      from_none (some _) = refl
+      bare_shapes : (views : List (ℕ × Rows)) → map shapes (bare views) ≡ blanks views
+      bare_shapes [] = refl
+      bare_shapes (_ ∷ rest) = ap (λ l. [] ∷ l) (bare_shapes rest)
+      keys_only : (at : ℕ) (l : List Shape) (rest : List Op) → All NoTable rest → All NoTable (keys_in at l ++ rest)
+      keys_only _ [] _ all = all
+      keys_only at (_ ∷ l) rest all = ((λ _ is. cc only is), keys_only at l rest all)
+      only_keys : (at : ℕ) (all : List (List Shape)) → All NoTable (keys_from at all)
+      only_keys _ [] = tt
+      only_keys at (l ∷ rest) = keys_only at l (keys_from (suc at) rest) (only_keys (suc at) rest)
+
+  pub copied : (ps : List (List ℕ)) → Copies ps db → length ps ≤ LAST → Ends_like ps db.tables
+  copied ps copy room =
+      let sizes : length ps ≡ length copy.tables + (length copy.rows + length copy.keys) =
+        ap (λ l. length l) copy.parts ∙ length-append copy.tables (copy.rows ++ copy.keys)
+        ∙ ap (λ n. length copy.tables + n) (length-append copy.rows copy.keys) in
+      let (one, is_one, tables_one) = said copy.all_tables [] fresh nothing (can_tables views []) (omega only (sizes, room)) in
+      let bare_is : one.tables ≡ bare views = tables_one ∙ made views [] in
+      let holds_one = kept copy.tables one is_one in
+      let (two, is_two, tables_two) = said copy.all_rows copy.tables one is_one
+            (subst (λ tables. can_apply_all tables (rows_from 0 views) ≡ true) (sym bare_is) can_put) (omega only (sizes, room)) in
+      let rows_are : two.tables ≡ with_rows = tables_two ∙ ap (apply_all (rows_from 0 views)) bare_is in
+      let (three, is_three, tables_three) = said copy.all_keys (copy.tables ++ copy.rows) two is_two
+            (subst (λ tables. can_apply_all tables (keys_from 0 (indexes db)) ≡ true) (sym rows_are) can_add)
+            (omega only (sizes, room, length-append copy.tables copy.rows)) in
+      let all_are : three.tables ≡ whole_copy = tables_three ∙ ap (apply_all (keys_from 0 (indexes db))) rows_are in
+      let empty = λ (t id : ℕ). ap (λ tables. shown REPLAYED tables t id) tables_one
+            ∙ (all_applied (tables_of views) [] (λ _. new_sound 0) (can_tables views [])).rows t id ∙ after_tables views t id none in
+      (three, subst (λ ps. Replayed ps three) (append_assoc copy.tables copy.rows copy.keys ∙ sym copy.parts) is_three,
+        subst (Like db.tables) (sym all_are) (copy_like (subst Good bare_is holds_one.good)
+          λ t id. ap (λ tables. shown REPLAYED tables t id) (sym bare_is) ∙ empty t id))
+
+-- ---- 4. So it can take the place of the old log
+
+stands : (db : Db) (reach : Reach db) (ps : List (List ℕ)) (b : Db) → Replayed ps b → Like (mirror db reach).copy.tables b.tables
+    → Stands_for (frames 1 ps) (length ps) db
+stands db reach ps b is same =
+    let it : Mirror db.tables db.status db.log db.frames = mirror db reach in
+    let holds = kept ps b is in
+    let old = kept it.payloads it.copy it.replayed in
+    let read : (recover (frames 1 ps)).0 ≡ b =
+      ap (λ log. (recover log).0) (sym holds.log) ∙ ap (λ (it : Db × ℕ). it.0) (recover_log ps b is) in
+    let copy_is : (recover db.log).0 ≡ it.copy = ap (λ (it : Db × ℕ). it.0) (recover_is_copy db reach) in
+    record {
+      whole = ap (λ (db : Db). db.log) read ∙ holds.log;
+      count = ap (λ (db : Db). db.frames) read ∙ holds.count;
+      rows = ap committed read
+        ∙ same_view b it.copy (now_fine b holds.status holds.active) (now_fine it.copy old.status old.active)
+            holds.good old.good (alike_back it.copy.tables b.tables same.alike)
+            (λ t id. ap (λ status. shown (state status) b.tables t id) holds.status ∙ sym (same.rows t id)
+              ∙ ap (λ status. shown (state status) it.copy.tables t id) (sym old.status))
+        ∙ ap committed (sym copy_is) ∙ durable db reach;
+      promises = ap indexes read ∙ sym same.promises ∙ ap indexes (sym copy_is) ∙ same_indexes db reach;
+    }
+  where
+    now_fine : (db : Db) → db.status ≡ [ 2, 1 ] → db.active ≡ [] → Running db.status db.active
+    now_fine db status active = subst (λ status. Running status db.active) (sym status)
+        (subst (Running [ 2, 1 ]) (sym active) recovers_running)
+
+copy_of : (db : Db) (reach : Reach db) (ps : List (List ℕ)) → Copies ps db → length ps ≤ LAST
+    → Ends_like ps (mirror db reach).copy.tables
+copy_of db reach ps copy room =
+    let it : Mirror db.tables db.status db.log db.frames = mirror db reach in
+    let copy_is : (recover db.log).0 ≡ it.copy = ap (λ (it : Db × ℕ). it.0) (recover_is_copy db reach) in
+    let same_rows : committed db ≡ committed it.copy = sym (durable db reach) ∙ ap committed copy_is in
+    let same_keys : indexes db ≡ indexes it.copy = sym (same_indexes db reach) ∙ ap indexes copy_is in
+    copied it.copy (all_fit it.payloads it.copy it.replayed) (it.payloads, kept it.payloads it.copy it.replayed) ps
+      (record {
+        tables = copy.tables; rows = copy.rows; keys = copy.keys; parts = copy.parts;
+        all_tables = subst (λ views. Says copy.tables (tables_of views)) same_rows copy.all_tables;
+        all_rows = subst (λ views. Says copy.rows (rows_from 0 views)) same_rows copy.all_rows;
+        all_keys = subst (λ all. Says copy.keys (keys_from 0 all)) same_keys copy.all_keys;
+      }) room
+
+-- A file with a copy of what is committed
+pub written_anew : (db : Db) → Reach db → (ps : List (List ℕ)) → Copies ps db → length ps ≤ LAST
+    → Stands_for (frames 1 ps) (length ps) db
+written_anew db reach ps copy room =
+    let (b, is, same) = copy_of db reach ps copy room in stands db reach ps b is same
+
+-- The copy is of what was committed at some time, and `rest` is what the old log got since then. Each payload
+-- comes in a frame with a new number.
+pub carried_over : (old now : Db) → Reach old → Reach now → (ps rest : List (List ℕ)) → Copies ps old
+    → Fits rest → now.log ≡ old.log ++ frames (suc old.frames) rest → length (ps ++ rest) ≤ LAST
+    → Stands_for (frames 1 (ps ++ rest)) (length (ps ++ rest)) now
+carried_over old now reach_old reach_now ps rest copy fits grew room =
+    let was : Mirror old.tables old.status old.log old.frames = mirror old reach_old in
+    let is : Mirror now.tables now.status now.log now.frames = mirror now reach_now in
+    let holds = kept was.payloads was.copy was.replayed in
+    let holds_now = kept is.payloads is.copy is.replayed in
+    let sizes = length-append ps rest in
+    let log_was : old.log ≡ frames 1 was.payloads = sym was.log_is ∙ holds.log in
+    let log_now : now.log ≡ frames 1 (was.payloads ++ rest) =
+      grew ∙ ap₂ (λ log n. log ++ frames (suc n) rest) log_was (sym was.frames_is ∙ holds.count)
+      ∙ ap (λ n. frames 1 was.payloads ++ frames n rest) {x = suc (length was.payloads)} {y = 1 + length was.payloads} omega
+      ∙ sym (frames-append 1 was.payloads rest) in
+    let same_ps : is.payloads ≡ was.payloads ++ rest =
+      sym (ap (λ (it : List (List ℕ) × ℕ). it.0) (round_trip is.payloads holds_now.fits))
+      ∙ ap (λ log. (recovered_frames log).0) (sym holds_now.log ∙ is.log_is ∙ log_now)
+      ∙ ap (λ (it : List (List ℕ) × ℕ). it.0)
+          (round_trip (was.payloads ++ rest) (fits-append was.payloads rest holds.fits fits)) in
+    let all : Replayed (was.payloads ++ rest) is.copy = subst (λ ps. Replayed ps is.copy) same_ps is.replayed in
+    let on_it : Runs rest was.copy =
+      subst (Runs rest) (replays was.payloads was.copy was.replayed)
+        (runs_after was.payloads rest fresh (runs (was.payloads ++ rest) is.copy all)) in
+    let ends : replay rest was.copy ≡ is.copy =
+      sym (replay_after was.payloads was.copy was.replayed rest) ∙ replays (was.payloads ++ rest) is.copy all in
+    let (a, is_a, same) = copy_of old reach_old ps copy (omega only (sizes, room)) in
+    let (b, is_b, same_b) = follows rest was.payloads ps was.copy a was.replayed is_a same on_it (omega only (sizes, room)) in
+    stands now reach_now (ps ++ rest) b is_b (subst (λ (db : Db). Like db.tables b.tables) ends same_b)

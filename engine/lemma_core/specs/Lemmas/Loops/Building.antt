@@ -9,8 +9,8 @@ from Rattle.lemma_core.specs.Table use
     Tree, all_under, can_apply, can_apply_all, counts, fill_unique, fill_unique_versions, fits_width, has_null,
     ids_with, is_none, key_of, project, width
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Free, Gone, Put, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict,
-    heap-Version as Version, ops-Op as Op
+    AddIndex, AddTable, DropIndex, Free, Gone, Put, Table, TooLate, Wait, heap-Record as Record,
+    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, ltb
 from native.List use drop, drop_of_length-le, get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -121,7 +121,13 @@ mod _ (tables : List Table) (at : ℕ) where
     pub gone_nowhere : (id : ℕ) → false ≡ can_apply tables (Gone at id)
     gone_nowhere id = ap (fits_width (Gone at id)) (sym (width_past tables at past))
 
+    pub drop_nowhere : false ≡ can_apply tables (DropIndex at)
+    drop_nowhere = ap (fits_width (DropIndex at)) (sym (width_past tables at past))
+
   mod _ {its : Table} (found : get_elem? tables at ≡ some its) where
+    pub drop_fits : true ≡ can_apply tables (DropIndex at)
+    drop_fits = ap (fits_width (DropIndex at)) (sym (width_at tables at found))
+
     pub index_fits : (unique : Bool) (columns : List ℕ)
         → all_under its.columns columns ≡ can_apply tables (AddIndex at unique columns)
     index_fits unique columns = ap (fits_width (AddIndex at unique columns)) (sym (width_at tables at found))
@@ -168,6 +174,7 @@ both_true false _ is = absurd cc
 pub small_op : (tables : List Table) (op : Op) → can_apply tables op ≡ true → SmallId op
 small_op _ (AddTable _) _ = tt
 small_op _ (AddIndex _ _ _) _ = tt
+small_op _ (DropIndex _) _ = tt
 small_op tables (Put at id row) can = go (width tables at) can
   where
     go : (count : Option ℕ) → fits_width (Put at id row) count ≡ true → id < 18446744073709551615

@@ -1,0 +1,727 @@
+-- After ROLLBACK TO SAVEPOINT a transaction reads what it read at the savepoint, by itself, whatever it and the others
+-- did in between. In REPEATABLE READ that is the same rows: `returns`. In READ COMMITTED it is the same changes of its
+-- own on top of what is committed now: `returns_committed`.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, released, tried
+from Rattle.lemma_mvcc.specs use Later, Taken, ended as ended_before, seen, state, visible
+from Rattle.lemma_mvcc.specs.Lemmas.Seeing use never_changes
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, Rows, active_at, append_ops, back_to, begin, begun, build_index, changed_at, create_index, create_table,
+    did, drop_last_index, end_version, ended, failed, holding, locking, made, marking, noted, reached_by, recover,
+    resumed, scan, seen_rows, settle, snapshot_for, snapshot_of, stays, stopped, table_at, undo_ops, undo_to,
+    with_active, with_locks, with_new_row, with_new_version, with_tables
+from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_by
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases
+from Rattle.lemma_core.specs.Lemmas.Holding use who_set
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    held, scan_is, snapshot_held, view, view_of, view_to, who, who_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use InUse, reach_holds, unseen_by_all
+from Rattle.lemma_core.specs.Lemmas.LetThrough use
+    Reads, listed, one_passes, passing, passing_append, passing_back, passing_close, passing_ended, reads_cut, reads_left, reads_more,
+    reads_new, reads_now, reads_other, seen_blind, seen_fair, seen_opens, shows_row
+from Rattle.lemma_core.specs.Lemmas.Marking use From_mark, and_then, at_mark, back_at_mark, mark_stays, still_reached
+from Rattle.lemma_core.specs.Lemmas.OwnChanges use fresh_stands, reads_own, rows_alike, rows_seen
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use
+    Aimed, Turned, Writing, delete_row, delete_turn, store_row, store_turn, update_row, update_turn
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
+    State, Untouched, count, count_same, last, made_or_ended_by, never, others_away, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working, changed_is, the_others
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, length_changed, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use
+    Close, back, back_apart, back_less, back_op, cell_back, close_count, close_other, close_same, fair_touched
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look
+from Rattle.lemma_core.specs.Lemmas.Replay use kept, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row, added_cell, after, after_op
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, IsActive, active_there, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, begins_running, hold_cases, later_begun,
+    later_set, later_through, mark_cases, set_there, state_begun, undo_cases
+from Rattle.lemma_core.specs.Lemmas.Thinning use Thinned, cells_left, gone_dead, gone_from, thinned_empty, thinned_rows, thinned_vacuum
+from Rattle.lemma_core.specs.Lemmas.Undoing.Locks use first_of
+from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use length_undone
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, start_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use built_cell, shorter_cell
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use strength
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Fits, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, recovers, start,
+    table_rows
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, shortened, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, DropIndex, Gone, NoTransaction, Outcome, Put, Table, heap-Version as Version,
+    ops-Op as Op
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, length-append, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. A snapshot sees the same later.
+
+abbrev Took : List ℕ → Snapshot → Type 0
+Took status snap = (before : List ℕ) × Taken before snap.next snap × Later before status
+
+took_later : (status after : List ℕ) (snap : Snapshot) → Later status after → Took status snap → Took after snap
+took_later status after snap later (before, taken, passed) = (before, taken, later_through before status after passed later)
+
+seen_later : (status after : List ℕ) (snap : Snapshot) → Later status after → Took status snap → seen_by after snap ≡ seen_by status snap
+seen_later status after snap later (before, taken, passed) =
+    fun_ext λ v. ap₂ (λ m a. m && (eqb v.xmax 0 || not a)) (same v.xmin) (same v.xmax)
+  where
+    same : (xid : ℕ) → seen after snap xid ≡ seen status snap xid
+    same xid = never_changes before after snap.next snap taken (later_through before status after passed later) xid
+        ∙ sym (never_changes before status snap.next snap taken passed xid)
+
+-- ---- 2. What a transaction of REPEATABLE READ reads
+
+-- What it saw when it began, row by row
+pub record Base : Type 0 where
+  pub repeats : Bool
+  pub rows : (t id : ℕ) → Row
+
+-- It reads these rows with its own changes on top, and it did so at each of its marks.
+abbrev View : Base → List Table → List ℕ → Active → Type 0
+View base tables status mine =
+    (mine.repeatable ≡ base.repeats)
+    × (mine.failed ≡ false → mine.repeatable ≡ true
+      → Took status (held mine)
+        × ((t id : ℕ) → Reads (seen_by status (held mine)) mine.xid mine.ops t id (base.rows t id) (cell tables t id)))
+
+-- Also, there are at least `n` tables.
+abbrev Viewed : (ℕ → Base) → ℕ → Db → Type 0
+Viewed bases n db = (n ≤ length db.tables) × All (λ (it : Active). View (bases it.xid) db.tables db.status it) db.active
+
+view_later : (base : Base) (tables : List Table) (status after : List ℕ) → Later status after → (mine : Active)
+    → View base tables status mine → View base tables after mine
+view_later base tables status after later mine its = (its.0, λ on again.
+  let (took, reads) = its.1 on again in
+  (took_later status after (held mine) later took,
+    λ t id. subst (λ p. Reads p mine.xid mine.ops t id (base.rows t id) (cell tables t id))
+      (sym (seen_later status after (held mine) later took)) (reads t id)))
+
+view_cells : (base : Base) (tables tables' : List Table) (status : List ℕ) → ((t id : ℕ) → cell tables' t id ≡ cell tables t id)
+    → (mine : Active) → View base tables status mine → View base tables' status mine
+view_cells base tables tables' status same mine its = (its.0, λ on again.
+  let (took, reads) = its.1 on again in
+  (took, λ t id. subst (Reads (seen_by status (held mine)) mine.xid mine.ops t id (base.rows t id)) (sym (same t id)) (reads t id)))
+
+by_row : (P : (i j : ℕ) → Type 0) (t id : ℕ) → P t id → ((i j : ℕ) → (eqb t i && eqb id j) ≡ false → P i j) → (i j : ℕ) → P i j
+by_row P t id there others i j = by_bool (eqb t i && eqb id j)
+    (λ is. subst (λ j. P i j) (grind only is) (subst (λ i. P i id) (grind only is) there)) (others i j)
+
+itself : (n : ℕ) → eqb n n ≡ true
+itself n = grind
+
+-- ---- 3. A transaction changes a row.
+
+mod _ (bases : ℕ → Base) (n : ℕ) (old : List ℕ) (xid table at id : ℕ) (op : Op) (change : Table → Table) (db : Db)
+    (w : Writing old xid table at db)
+    (turned : Turned (state db.status) xid op table id (cell db.tables) (cell (changed table change db.tables)))
+    (quiet : (i j : ℕ) → (eqb table i && eqb id j) ≡ false → (row : Row) → after_op op i j row ≡ row)
+    (shows : (row : Row) → w.it.mine.repeatable ≡ true
+      → passing (seen_by db.status (held w.it.mine)) (cell db.tables table id) ≡ listed row
+      → passing (seen_by db.status (held w.it.mine)) (cell (changed table change db.tables) table id) ≡ listed (after_op op table id row)) where
+
+  abbrev s : State
+  s = state db.status
+
+  abbrev mine : Active
+  mine = w.it.mine
+
+  abbrev tables' : List Table
+  tables' = changed table change db.tables
+
+  it_turned : Turned s mine.xid op table id (cell db.tables) (cell tables')
+  it_turned = subst (λ x. Turned s x op table id (cell db.tables) (cell tables')) (sym w.it.same) turned
+
+  runs : s mine.xid ≡ 0
+  runs = (all_at (IsActive db.status) db.active at mine w.it.here w.story.running.each).now ∙ rw w.it.on refl
+
+  its_own : View (bases mine.xid) db.tables db.status mine → View (bases mine.xid) tables' db.status (noted op mine)
+  its_own was = (was.0, λ on again.
+    let (took, reads) = was.1 on again in
+    let p = seen_by db.status (held mine) in
+    let base = (bases mine.xid).rows in
+    let fairly = seen_fair db.status (held mine) runs in
+    (took, by_row (λ i j. Reads p mine.xid (mine.ops ++ [ op ]) i j (base i j) (cell tables' i j)) table id
+      (reads_more p mine.xid table id (base table id) s runs fairly mine.ops op (cell db.tables table id) (cell tables' table id)
+        (close_other s (back_op mine.xid op table id (cell tables' table id)) (cell db.tables table id) it_turned.undoes)
+        (shows (after mine.ops table id (base table id)) again
+          (reads_now p mine.xid table id (base table id) mine.ops (cell db.tables table id) (reads table id)))
+        (reads table id))
+      λ i j isnt.
+        let vs = cell db.tables i j in
+        let (same, stays_so) = it_turned.elsewhere i j isnt in
+        subst (Reads p mine.xid (mine.ops ++ [ op ]) i j (base i j)) (sym same)
+          (reads_more p mine.xid i j (base i j) s runs fairly mine.ops op vs vs (subst (Close s vs) (sym (stays_so vs)) (close_same s vs))
+            (reads_now p mine.xid i j (base i j) mine.ops vs (reads i j) ∙ ap listed (sym (quiet i j isnt (after mine.ops i j (base i j)))))
+            (reads i j))))
+
+  -- The others haven't touched the row, and don't see what `mine` does.
+  another : (it : Active) → mine.xid ≢ it.xid → (it.failed ≡ false → s it.xid ≡ 0) → View (bases it.xid) db.tables db.status it
+      → View (bases it.xid) tables' db.status it
+  another it differ now was = (was.0, λ on again.
+    let (took, reads) = was.1 on again in
+    let p = seen_by db.status (held it) in
+    let base = (bases it.xid).rows in
+    let fairly = seen_fair db.status (held it) (now on) in
+    let vs = cell db.tables table id in
+    let vs' = cell tables' table id in
+    let back_then = back_op mine.xid op table id vs' in
+    let real : it.xid ≢ 0 = λ e. omega only (w.story.running.first, now on, ap s e) in
+    let isnt_one : s mine.xid ≢ 1 = λ e. omega only (e, runs) in
+    let free' : Untouched it.xid vs' = others_away s mine.xid it.xid vs' it_turned.held (now on) differ in
+    let less = back_less mine.xid (made_or_ended_by it.xid) (λ v is. grind only (is, real)) [ op ] table id vs' in
+    let free : Untouched it.xid vs =
+      sym (close_count s (made_or_ended_by it.xid) (fair_touched s it.xid (now on)) back_then vs it_turned.undoes) ∙ omega only (free', less) in
+    let same : passing p vs' ≡ passing p vs =
+      sym (passing_back mine.xid p (seen_blind db.status (held it) mine.xid differ isnt_one)
+          (seen_opens db.status (held it) mine.xid differ isnt_one) [ op ] table id vs')
+      ∙ passing_close s p fairly back_then vs it_turned.undoes in
+    (took, by_row (λ i j. Reads p it.xid it.ops i j (base i j) (cell tables' i j)) table id
+      (reads_other p it.xid table id (base table id) it.ops vs vs' free free' same (reads table id))
+      λ i j isnt. subst (Reads p it.xid it.ops i j (base i j)) (sym (it_turned.elsewhere i j isnt).0) (reads i j)))
+
+  written : Viewed bases n db → Viewed bases n (did at table change op db)
+  written (low, was) =
+      let V = λ (it : Active). View (bases it.xid) db.tables db.status it in
+      let V' = λ (it : Active). View (bases it.xid) tables' db.status it in
+      (omega only (low, length_changed table change db.tables),
+        subst (All V') (sym (changed_is (noted op) db.active at mine w.it.here))
+          (all_put V' db.active at (noted op mine)
+            (the_others db.status db.active at mine w.story.running w.it.here V V' was another)
+            (its_own (all_at V db.active at mine w.it.here was))))
+
+-- What it makes is there for it, and what it ends isn't.
+made_seen : (status : List ℕ) (snap : Snapshot) (x : ℕ) → snap.own ≡ x → x ≢ 0 → (row : List Value)
+    → passing (seen_by status snap) [ made x row ] ≡ [ row ]
+made_seen status snap x own real row =
+    let isnt : eqb x 0 ≡ false = grind only real in
+    let is : eqb x snap.own ≡ true = grind only own in
+    let sees : seen_by status snap (made x row) ≡ true = rw (isnt, is) grind in rw sees refl
+
+ended_unseen : (status : List ℕ) (snap : Snapshot) (x : ℕ) → snap.own ≡ x → x ≢ 0 → (v : Version) → seen_by status snap (ended x v) ≡ false
+ended_unseen status snap x own real v =
+    let isnt : eqb x 0 ≡ false = grind only real in
+    let is : eqb x snap.own ≡ true = grind only own in rw (isnt, is) grind
+
+mod _ (bases : ℕ → Base) (n : ℕ) (old : List ℕ) where
+  real_id : (xid table at : ℕ) (db : Db) → Writing old xid table at db → xid ≢ 0
+  real_id xid table at db w e =
+      (all_at (IsActive db.status) db.active at w.it.mine w.it.here w.story.running.each).real (w.it.same ∙ e)
+
+  stored : (xid table at : ℕ) (row : List Value) (db : Db) → Writing old xid table at db → Viewed bases n db
+      → Viewed bases n (did at table (with_new_row xid row) (Put table (the db.tables table).next_id row) db)
+  stored xid table at row db w =
+      let id = (the db.tables table).next_id in
+      written bases n old xid table at id (Put table id row) (with_new_row xid row) db w (store_turn old xid table at row db w)
+        (λ i j isnt _. rw isnt refl)
+        λ _ _ _. ap (passing (seen_by db.status (held w.it.mine))) (store_row old xid table at row db w)
+          ∙ made_seen db.status (held w.it.mine) xid w.it.same (real_id xid table at db w) row
+          ∙ sym (rw (itself table, itself id) refl)
+
+  mod _ (xid table at id : ℕ) (from : Db) (spot : ℕ × ℕ) (db : Db) (aim : Aimed old xid table at id from spot db) where
+    abbrev its : Active
+    its = aim.writing.it.mine
+
+    abbrev p : Version → Bool
+    p = seen_by db.status (held its)
+
+    -- It saw the version that it ends, and no other.
+    ends_all : (row : Row) → its.repeatable ≡ true → passing p (cell db.tables table id) ≡ listed row
+        → passing p (changed_at spot.1 (ended xid) (cell db.tables table id)) ≡ []
+    ends_all row again shows =
+        let looks : snapshot_of at db ≡ held its =
+          ap (λ found. snapshot_for found db) aim.writing.it.here ∙ snapshot_held its db (rw again refl) in
+        passing_ended p (ended xid) (cell db.tables table id) spot.1 aim.version row aim.there
+          (subst (λ snap. visible db.status snap aim.version.xmin aim.version.xmax ≡ true) looks aim.sees)
+          (ended_unseen db.status (held its) xid aim.writing.it.same (real_id xid table at db aim.writing) aim.version) shows
+
+    replaced : (row : List Value) → Viewed bases n db → Viewed bases n (did at table (with_new_version xid id row spot) (Put table id row) db)
+    replaced row = written bases n old xid table at id (Put table id row) (with_new_version xid id row spot) db aim.writing
+        (update_turn old xid table at id from spot db aim row) (λ i j isnt _. rw isnt refl)
+        λ before again shows. ap (passing p) (update_row old xid table at id from spot db aim row)
+          ∙ passing_append p (changed_at spot.1 (ended xid) (cell db.tables table id)) [ made xid row ]
+          ∙ ap₂ (λ a b. a ++ b) (ends_all before again shows)
+              (made_seen db.status (held its) xid aim.writing.it.same (real_id xid table at db aim.writing) row)
+          ∙ sym (rw (itself table, itself id) refl)
+
+    deleted : Viewed bases n db → Viewed bases n (did at table (end_version xid spot) (Gone table id) db)
+    deleted = written bases n old xid table at id (Gone table id) (end_version xid spot) db aim.writing
+        (delete_turn old xid table at id from spot db aim) (λ i j isnt _. rw isnt refl)
+        λ before again shows. ap (passing p) (delete_row old xid table at id from spot db aim) ∙ ends_all before again shows
+          ∙ sym (rw (itself table, itself id) refl)
+
+  settled_viewed : (xid outcome : ℕ) (db : Db) → xid < length db.status → outcome ≢ 0
+      → (state db.status xid ≡ 0) ⊎ (state db.status xid ≡ outcome) → Viewed bases n db → Viewed bases n (settle outcome xid db)
+  settled_viewed xid outcome db low _ ends was = (was.0,
+    all_map (λ it. View (bases it.xid) db.tables db.status it) (λ it. View (bases it.xid) db.tables (set db.status xid outcome) it)
+      (λ it. view_later (bases it.xid) db.tables db.status (set db.status xid outcome) (later_set db.status xid outcome low ends) it)
+      db.active was.1)
+
+  keeps_viewed : Keeps (Viewed bases n) old
+  keeps_viewed = record {
+    waits = λ _ _ was. was;
+    asks = λ _ _ _ _ _ _ was. was;
+    takes = λ at table id mode mine db here _ _ was. (was.0,
+      all_set (V db) db.active at (locking table id (strength mode) mine) was.1 (all_at (V db) db.active at mine here was.1));
+    locks = λ _ _ _ _ was. was;
+    logs = λ _ _ was. was;
+    leaves = λ at _ db _ _ was. (was.0, all_remove (V db) db.active at was.1);
+    fails = λ at mine db _ here was. (was.0,
+      all_set (V db) db.active at (failed mine) was.1 ((all_at (V db) db.active at mine here was.1).0, λ on _. absurd (cc only on)));
+    stops = λ at mine db here was. (was.0, all_set (V db) db.active at (stopped mine) was.1 (all_at (V db) db.active at mine here was.1));
+    aborts = λ xid db low ends. settled_viewed xid 2 db low (λ e. omega only e) ends;
+    inserts = λ xid table at row db w _ _. stored xid table at row db w;
+    updates = λ xid table at id from spot row db aim _ _. replaced xid table at id from spot db aim row;
+    deletes = λ xid table at id from spot db aim _. deleted xid table at id from spot db aim;
+  }
+    where
+      V : Db → Active → Type 0
+      V db it = View (bases it.xid) db.tables db.status it
+
+-- ---- 4. BEGIN
+
+all_last : {A : Type 0} (P : A → Type 0) (xs : List A) (x : A) → All P (xs ++ [ x ]) → P x
+all_last P [] x all = all.0
+all_last P (_ ∷ rest) x all = all_last P rest x all.1
+
+mod _ (bases : ℕ → Base) (n : ℕ) (repeatable : Bool) (db : Db) (reach : Reach db) where
+  abbrev x : ℕ
+  x = length db.status
+
+  abbrev begun_ : Active
+  begun_ = begun repeatable db
+
+  abbrev after_it : List ℕ
+  after_it = db.status ++ [ 0 ]
+
+  abbrev its_base : Base
+  its_base = record { repeats = repeatable; rows = λ t id. last (seen_by after_it (held begun_)) (cell db.tables t id) }
+
+  abbrev with_base : ℕ → Base
+  with_base y = cond (eqb y x) its_base (bases y)
+
+  others_base : (y : ℕ) → y < x → with_base y ≡ bases y
+  others_base y low = let isnt : eqb y x ≡ false = grind only low in rw isnt refl
+
+  story : Truth db
+  story = reach_truth db reach
+
+  is_new : IsActive after_it begun_
+  is_new = all_last (IsActive after_it) db.active begun_ (begins_running repeatable db story.running).each
+
+  sees_all : (v : Version) → seen_by after_it (held begun_) v ≡ stands (state db.status) x v
+  sees_all v =
+      let same : (xid : ℕ) → seen after_it (held begun_) xid ≡ seen db.status (held begun_) xid =
+        λ xid. ap (λ n. not (eqb xid 0) && (eqb xid x || (ended_before (held begun_) xid && eqb n 1))) (state_begun db.status xid) in
+      ap₂ (λ m a. m && (eqb v.xmax 0 || not a)) (same v.xmin) (same v.xmax) ∙ fresh_stands db story.running x is_new.real v
+
+  one_each : (t id : ℕ) → count (seen_by after_it (held begun_)) (cell db.tables t id) ≤ 1
+  one_each t id =
+      let vs = cell db.tables t id in
+      omega only (count_same (λ _. false) (seen_by after_it (held begun_)) (stands (state db.status) x) vs (never vs) (λ v _. sees_all v),
+        (story.holds.cells t id).single x (sym (state_begun db.status x) ∙ is_new.now))
+
+  new_view : View its_base db.tables after_it begun_
+  new_view = (refl, λ _ _. (is_new.taken, λ t id.
+    let p = seen_by after_it (held begun_) in
+    let vs = cell db.tables t id in reads_new p x t id (last p vs) vs (one_passes p vs (one_each t id))))
+
+  begins : Viewed bases n db → Viewed with_base n (begin repeatable db)
+  begins was = (was.0,
+    all_append (λ (it : Active). View (with_base it.xid) db.tables after_it it) db.active [ begun_ ]
+      (all_both (IsActive db.status) (λ (it : Active). View (bases it.xid) db.tables db.status it)
+        (λ (it : Active). View (with_base it.xid) db.tables after_it it)
+        (λ it active its. subst (λ base. View base db.tables after_it it) (sym (others_base it.xid active.low))
+          (view_later (bases it.xid) db.tables db.status after_it (later_begun db.status) it its))
+        db.active story.running.each was.1)
+      (subst (λ base. View base db.tables after_it begun_) (sym (rw (itself x) refl)) new_view, tt))
+
+-- ---- 5. ROLLBACK TO SAVEPOINT, VACUUM and new tables
+
+mod _ (bases : ℕ → Base) (n : ℕ) (db : Db) (reach : Reach db) where
+  abbrev V : Active → Type 0
+  V it = View (bases it.xid) db.tables db.status it
+
+  went_back : (at to : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.failed ≡ false → Viewed bases n db
+      → Viewed bases n (back_to at to mine db)
+  went_back at to mine here on (low, was) =
+      (omega only (low, length_undone mine.xid later db.tables),
+        all_put V' db.active at (resumed first to mine)
+          (the_others db.status db.active at mine story.running here V V' was another)
+          (its_own (all_at V db.active at mine here was)))
+    where
+      story : Truth db
+      story = reach_truth db reach
+      first : ℕ
+      first = first_of to mine.locked
+      later : List Op
+      later = drop first mine.ops
+      V' : Active → Type 0
+      V' it = View (bases it.xid) (undo_ops mine.xid later db.tables) db.status it
+      runs : state db.status mine.xid ≡ 0
+      runs = (all_at (IsActive db.status) db.active at mine here story.running.each).now ∙ rw on refl
+
+      its_own : V mine → V' (resumed first to mine)
+      its_own its = (its.0, λ on again.
+        let (took, reads) = its.1 on again in
+        let p = seen_by db.status (held mine) in
+        (took, λ t id. subst (Reads p mine.xid (take first mine.ops) t id ((bases mine.xid).rows t id))
+          (sym (cell_back mine.xid later t id db.tables))
+          (reads_cut p mine.xid t id ((bases mine.xid).rows t id) first mine.ops (cell db.tables t id) (reads t id))))
+
+      another : (it : Active) → mine.xid ≢ it.xid → (it.failed ≡ false → state db.status it.xid ≡ 0) → V it → V' it
+      another it differ now its = (its.0, λ on again.
+        let (took, reads) = its.1 on again in
+        let p = seen_by db.status (held it) in
+        let isnt_one : state db.status mine.xid ≢ 1 = λ e. omega only (e, runs) in
+        let real : it.xid ≢ 0 = λ e. omega only (story.running.first, now on, ap (state db.status) e) in
+        (took, λ t id.
+          let vs = cell db.tables t id in
+          let base = (bases it.xid).rows t id in
+          subst (Reads p it.xid it.ops t id base) (sym (cell_back mine.xid later t id db.tables))
+            (elim ((story.holds.cells t id).holder mine.xid runs) [
+              | inl free ↦ subst (Reads p it.xid it.ops t id base) (sym (back_apart mine.xid later t id vs free)) (reads t id)
+              | inr holds ↦
+                  let away : Untouched it.xid vs = others_away (state db.status) mine.xid it.xid vs holds (now on) differ in
+                  let less = back_less mine.xid (made_or_ended_by it.xid) (λ v is. grind only (is, real)) later t id vs in
+                  reads_other p it.xid t id base it.ops vs (back mine.xid later t id vs) away (omega only (away, less))
+                    (passing_back mine.xid p (seen_blind db.status (held it) mine.xid differ isnt_one)
+                      (seen_opens db.status (held it) mine.xid differ isnt_one) later t id vs)
+                    (reads t id)
+            ])))
+
+  all_there : {A : Type 0} (P Q : A → Type 0) (xs : List A) → ((i : ℕ) (x : A) → get_elem? xs i ≡ some x → P x → Q x) → All P xs → All Q xs
+  all_there P Q [] _ _ = tt
+  all_there P Q (x ∷ rest) each all = (each 0 x refl all.0, all_there P Q rest (λ i. each (suc i)) all.1)
+
+  -- VACUUM takes nothing that it sees or has to go back to.
+  cleaned : (tables : List Table) → Thinned db tables → Viewed bases n db → Viewed bases n (with_tables tables db)
+  cleaned tables thinned (low, was) =
+      (omega only (low, thinned.size),
+        all_there V (λ (it : Active). View (bases it.xid) tables db.status it) db.active (λ at it there its. (its.0, λ on again.
+          let story : Truth db = reach_truth db reach in
+          let (took, reads) = its.1 on again in
+          let p = seen_by db.status (held it) in
+          let s = state db.status in
+          let open_ : s it.xid ≡ 0 = (all_at (IsActive db.status) db.active at it there story.running.each).now ∙ rw on refl in
+          let used : InUse db (held it) = inr (it, at, there, on, sym (snapshot_held it db (rw again refl))) in
+          (took, λ t id. subst (Reads p it.xid it.ops t id ((bases it.xid).rows t id)) (sym (cells_left db tables thinned t id))
+            (reads_left p it.xid t id ((bases it.xid).rows t id) s (gone_from db tables thinned t id)
+              (gone_dead db tables thinned story.running.first t id) open_ story.running.first
+              (λ v went. unseen_by_all db (reach_holds db reach) (held it) used v.xmin v.xmax ((thinned.each t).allowed id v went))
+              it.ops (cell db.tables t id)
+              (λ k. (all_at (Working db.tables s) db.active at it there story.holds.working on t id k).tidy) (reads t id))))) was)
+
+-- No row changes, and no transaction.
+abbrev Same_cells : Db → Db → Type 0
+Same_cells db after =
+    (after.active ≡ db.active) × (after.status ≡ db.status) × (length db.tables ≤ length after.tables)
+    × ((t id : ℕ) → cell after.tables t id ≡ cell db.tables t id)
+
+no_change : (db : Db) → Same_cells db db
+no_change db = (refl, refl, omega, λ _ _. refl)
+
+table_added : (columns : ℕ) (db : Db) → Same_cells db (create_table columns db).0
+table_added columns db = go (append_ops (ops_bytes [ AddTable columns ]) db) (append_ops_is [ AddTable columns ] db)
+  where
+    go : (step : Db × Bool) → Logged [ AddTable columns ] db step
+        → Same_cells db (cond {A = Db × Option ℕ} step.1
+          (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables)) (step.0, none)).0
+    go _ refused_it = no_change db
+    go _ (wrote _ _ _) = (refl, refl, omega only (length-append db.tables [ new_table columns ]), added_cell columns db.tables)
+
+built_added : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → table < length db.tables
+    → Same_cells db (build_index table columns unique tree db).0
+built_added table columns unique tree db low = go (append_ops (ops_bytes [ op ]) db) (append_ops_is [ op ] db)
+  where
+    op : Op
+    op = AddIndex table unique columns
+    all : Tree
+    all = fill (table_at table db).records columns tree
+    go : (step : Db × Bool) → Logged [ op ] db step
+        → Same_cells db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique all) step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ refused_it = no_change db
+    go _ (wrote _ _ _) =
+        (refl, refl, omega only (length_changed table (with_index columns unique all) db.tables), built_cell table columns unique all db.tables low)
+
+index_added : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Same_cells db (create_index table columns unique db).0
+index_added table columns unique db = by_bool
+    (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+    (λ is. rw is (no_change db))
+    (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Same_cells db it.0) _ _ (blocker 0 table BUILDING db.locks)
+      (by_bool first.1
+        (λ is. rw is (built_added table columns unique first.0 free (grind only isnt)))
+        (λ isnt. rw isnt (no_change db)))
+      (λ _. no_change db)))
+  where
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+index_dropped : (table : ℕ) (db : Db) → Same_cells db (drop_last_index table db).0
+index_dropped table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+    (λ is. rw is (no_change db))
+    (λ isnt. rw isnt (go (grind only isnt) (append_ops (ops_bytes [ DropIndex table ]) db) (append_ops_is [ DropIndex table ] db)))
+  where
+    go : table < length db.tables → (step : Db × Bool) → Logged [ DropIndex table ] db step
+        → Same_cells db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table shortened step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ _ refused_it = no_change db
+    go low _ (wrote _ _ _) = (refl, refl, omega only (length_changed table shortened db.tables), shorter_cell table db.tables low)
+
+defined : (bases : ℕ → Base) (n : ℕ) (db after : Db) → Same_cells db after → Viewed bases n db → Viewed bases n after
+defined bases n db after (active, status, more, same) (low, was) =
+    (omega only (low, more),
+      subst (All λ (it : Active). View (bases it.xid) after.tables after.status it) (sym active)
+        (subst (λ status. All (λ (it : Active). View (bases it.xid) after.tables status it) db.active) (sym status)
+          (all_map (λ (it : Active). View (bases it.xid) db.tables db.status it) (λ (it : Active). View (bases it.xid) after.tables db.status it)
+            (λ it. view_cells (bases it.xid) db.tables after.tables db.status same it) db.active was)))
+
+-- ---- 6. Every call. Only BEGIN adds a transaction, and what the others saw stays.
+
+abbrev Goes_on : (ℕ → Base) → ℕ → Db → Db → Type 0
+Goes_on bases n db after = (next : ℕ → Base) × ((y : ℕ) → y < length db.status → next y ≡ bases y) × Viewed next n after
+
+step_viewed : (bases : ℕ → Base) (n : ℕ) (db after : Db) → Reach db → Call db after → Viewed bases n db → Goes_on bases n db after
+step_viewed bases n db after reach call was = go after call
+  where
+    story : Truth db
+    story = reach_truth db reach
+    keeps : Keeps (Viewed bases n) db.log
+    keeps = keeps_viewed bases n db.log
+    V : Active → Type 0
+    V it = View (bases it.xid) db.tables db.status it
+
+    same : (after : Db) → Viewed bases n after → Goes_on bases n db after
+    same after now = (bases, (λ _ _. refl), now)
+
+    go : (after : Db) → Call db after → Goes_on bases n db after
+    go _ (Begin repeatable) = (with_base bases n repeatable db reach, others_base bases n repeatable db reach, begins bases n repeatable db reach was)
+    go _ (Hold xid on _) = hold_cases (Goes_on bases n db) xid on db (same db was) λ at mine here _ _ looks.
+        same (with_active (set db.active at (holding on db mine)) db)
+          (was.0, all_set V db.active at (holding on db mine) was.1
+            ((all_at V db.active at mine here was.1).0, λ _ again. absurd (cc only (sym looks ∙ again))))
+    go _ (Mark xid _) = mark_cases (Goes_on bases n db) xid db (same db was) λ at mine here _.
+        same (with_active (set db.active at (marking mine)) db)
+          (was.0, all_set V db.active at (marking mine) was.1 (all_at V db.active at mine here was.1))
+    go _ (UndoTo xid to _ _) = undo_cases (Goes_on bases n db) xid to db (same db was) λ at mine here _ on.
+        same (back_to at to mine db) (went_back bases n db reach at to mine here on was)
+    go after (Insert xid table row _ _ _) = same after (insert_keeps (Viewed bases n) db.log keeps xid table row db (reach_good db reach) story was)
+    go after (Update xid table id row _ _ _ _) =
+        same after (update_keeps (Viewed bases n) db.log keeps xid table id row db (reach_good db reach) story was)
+    go after (Delete xid table id _ _ _) = same after (delete_keeps (Viewed bases n) db.log keeps xid table id db (reach_good db reach) story was)
+    go after (Lock xid table id mode waits _ _ _) = same after (lock_keeps (Viewed bases n) db.log keeps xid table id mode waits db story was)
+    go after (Commit xid _) = same after (commit_keeps (Viewed bases n) db.log keeps xid db
+        (λ now low open_. settled_viewed bases n db.log xid 1 now low (λ e. omega only e) (inl open_)) story was)
+    go after (Abort xid _) = same after (abort_keeps (Viewed bases n) db.log keeps xid db story was)
+    go after Vacuum = same after (cleaned bases n db reach after.tables (thinned_vacuum db (reach_good db reach)) was)
+    go after (VacuumRows table rows) = same after (cleaned bases n db reach after.tables (thinned_rows db table rows) was)
+    go after (DropEmpty table) = same after (cleaned bases n db reach after.tables (thinned_empty db table (reach_good db reach)) was)
+    go after (CreateTable columns _) = same after (defined bases n db after (table_added columns db) was)
+    go after (CreateIndex table columns unique _ _ _) = same after (defined bases n db after (index_added table columns unique db) was)
+    go after (StartIndex xid table columns unique _ _) =
+        same after (start_keeps (Viewed bases n) db.log keeps xid table columns unique db story was)
+    go after (FinishIndex draft _ _ _ sorted whole) = same after (defined bases n db after (finish_cases (Same_cells db) draft db sorted whole
+        (no_change db) λ going _. built_added draft.table draft.columns draft.unique draft.tree db going.low) was)
+    go after (DropLastIndex table _) = same after (defined bases n db after (index_dropped table db) was)
+    go after (Renew _ _ _) = same after was
+
+has_view : (db : Db) → Reach db → (bases : ℕ → Base) × Viewed bases 0 db
+has_view _ start = ((λ _. record { repeats = false; rows = λ _ _. none }), (omega, tt))
+has_view _ (recovers bytes) =
+    let is = kept (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1 in
+    let base : ℕ → Base = λ _. record { repeats = false; rows = λ _ _. none } in
+    (base, (omega, subst (All λ (it : Active). View (base it.xid) (recover bytes).0.tables (recover bytes).0.status it) (sym is.active) tt))
+has_view _ (called {db} {after} before call) =
+    let (bases, was) = has_view db before in
+    let (next, _, now) = step_viewed bases 0 db after before call was in (next, now)
+
+-- ---- 7. Back at the savepoint
+
+-- `undo_to` answered `Done`, so it went back.
+abbrev Went : (xid to : ℕ) → Db → Type 0
+Went xid to db =
+    (i : ℕ) × (now : Active) × (active_at xid db.active ≡ some i) × (get_elem? db.active i ≡ some now) × (now.xid ≡ xid)
+    × (now.failed ≡ false) × ((undo_to xid to db).0 ≡ back_to i to now db)
+
+undo_went : (xid to : ℕ) (db : Db) → (undo_to xid to db).1 ≡ Done → Went xid to db
+undo_went xid to db = place (active_at xid db.active) refl
+  where
+    split : (i : ℕ) (now : Active) (fails out : Bool)
+        → (cond {A = Db × Outcome} fails (db, NoTransaction) (cond out (db, BadInput) (back_to i to now db, Done))).1 ≡ Done
+        → (fails ≡ false)
+          × ((cond {A = Db × Outcome} fails (db, NoTransaction) (cond out (db, BadInput) (back_to i to now db, Done))).0 ≡ back_to i to now db)
+    split _ _ true _ done = absurd (cc only done)
+    split _ _ false true done = absurd (cc only done)
+    split _ _ false false _ = (refl, refl)
+
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → (undo_to xid to db).1 ≡ Done → Went xid to db
+    place none is done = absurd (cc only (rw is at done))
+    place (some i) is done =
+        let (now, here, own) = active_there xid db.active i is in
+        let (on, same) = split i now now.failed (not now.marked || ltb (reached_by now) to) (rw (is, here) at done) in
+        (i, now, is, here, own, on, rw (is, here) same)
+
+-- What a list of changes does to a row: it decides the row, or leaves it alone.
+decided : (ops : List Op) (t id : ℕ)
+    → ((a b : Row) → after ops t id a ≡ after ops t id b) ⊎ ((a : Row) → after ops t id a ≡ a)
+decided [] _ _ = inr (λ _. refl)
+decided (op ∷ rest) t id = elim (decided rest t id) [
+  | inl fixed ↦ inl (λ a b. fixed (after_op op t id a) (after_op op t id b))
+  | inr alone ↦ elim (one op) [
+      | inl fixed ↦ inl (λ a b. ap (after rest t id) (fixed a b))
+      | inr same ↦ inr (λ a. alone (after_op op t id a) ∙ same a)
+    ]
+]
+  where
+    pick : (here : Bool) (new : Row) → ((a b : Row) → cond here new a ≡ cond here new b) ⊎ ((a : Row) → cond here new a ≡ a)
+    pick true _ = inl (λ _ _. refl)
+    pick false _ = inr (λ _. refl)
+
+    one : (op : Op) → ((a b : Row) → after_op op t id a ≡ after_op op t id b) ⊎ ((a : Row) → after_op op t id a ≡ a)
+    one (Put at i row) = pick (eqb at t && eqb i id) (some row)
+    one (Gone at i) = pick (eqb at t && eqb i id) none
+    one (AddTable _) = inr (λ _. refl)
+    one (AddIndex _ _ _) = inr (λ _. refl)
+    one (DropIndex _) = inr (λ _. refl)
+
+-- `db` is the database at the savepoint, `mine` the transaction then, and `there_` the database when it goes back. In
+-- between, it and the others made any calls, except that it didn't go back to an earlier savepoint.
+mod _ (db there_ : Db) (reach : Reach db) (xid : ℕ) (mine : Active) (is : who xid db.active ≡ some mine)
+    (calls : From_mark xid mine.ops mine.locked db there_) (done : (undo_to xid (reached_by mine) there_).1 ≡ Done)
+    (fits : Fits xid) (fits_mark : Fits (reached_by mine)) where
+  abbrev mark : ℕ
+  mark = reached_by mine
+
+  abbrev back_db : Db
+  back_db = (undo_to xid mark there_).0
+
+  record Is_back : Type 0 where
+    now : Active
+    place : ℕ
+    self : who xid (back_to place mark now there_).active ≡ some (resumed (first_of mark now.locked) mark now)
+    there : get_elem? (back_to place mark now there_).active place ≡ some (resumed (first_of mark now.locked) mark now)
+    same : now.xid ≡ xid
+    on : now.failed ≡ false
+    ops : take (first_of mark now.locked) now.ops ≡ mine.ops
+    went : back_db ≡ back_to place mark now there_
+
+  is_back : Is_back
+  is_back =
+      let (at, here, own) = who_at xid db.active mine is in
+      let (i, now, found, there, same, on, went) = undo_went xid mark there_ done in
+      let its = resumed (first_of mark now.locked) mark now in
+      let calls' = subst (λ x. From_mark x mine.ops mine.locked db there_) (sym own) calls in
+      record {
+        now = now; place = i; self = who_set xid there_.active i now its found there refl;
+        there = set_there there_.active i now its there; same = same; on = on;
+        ops = (back_at_mark db there_ reach at mine here calls' i now there (same ∙ sym own) on).0; went = went;
+      }
+
+  reach_back : Reach back_db
+  reach_back = called (still_reached xid mine.ops mine.locked reach calls) (UndoTo xid mark fits fits_mark)
+
+  -- It has the isolation level that it had, and in REPEATABLE READ what it saw at BEGIN.
+  bases_stay : (bases : ℕ → Base) (n : ℕ) → Viewed bases n db → (after : Db) → From_mark xid mine.ops mine.locked db after
+      → (next : ℕ → Base) × (next xid ≡ bases xid) × Viewed next n after
+  bases_stay bases n was _ at_mark = (bases, refl, was)
+  bases_stay bases n was _ (and_then {now} {after} before call _) =
+      let (at, here, own) = who_at xid db.active mine is in
+      let (mid, same, its) = bases_stay bases n was now before in
+      let (next, keeps, fine) = step_viewed mid n now after (still_reached xid mine.ops mine.locked reach before) call its in
+      let before' = subst (λ x. From_mark x mine.ops mine.locked db now) (sym own) before in
+      (next, keeps xid (subst (λ x. x < length now.status) own (mark_stays db now reach at mine here before').0) ∙ same, fine)
+
+  -- Both views, at the savepoint and after going back
+  record Both : Type 0 where
+    base : Base
+    then_ : View base db.tables db.status mine
+    now_ : View base back_db.tables back_db.status (resumed (first_of mark is_back.now.locked) mark is_back.now)
+    more : length db.tables ≤ length back_db.tables
+
+  both : Both
+  both =
+      let (at, here, own) = who_at xid db.active mine is in
+      let (bases, was) = has_view db reach in
+      let (next, same, fine) = bases_stay bases (length db.tables) (omega, was.1) back_db
+            (and_then calls (UndoTo xid mark fits fits_mark) (λ _. omega)) in
+      let b = is_back in
+      let its = resumed (first_of mark b.now.locked) mark b.now in
+      let there : get_elem? back_db.active b.place ≡ some its =
+        subst (λ (d : Db). get_elem? d.active b.place ≡ some its) (sym b.went) b.there in
+      let V = λ (it : Active). View (next it.xid) back_db.tables back_db.status it in
+      record {
+        base = bases xid;
+        then_ = subst (λ x. View (bases x) db.tables db.status mine) own
+          (all_at (λ (it : Active). View (bases it.xid) db.tables db.status it) db.active at mine here was.1);
+        now_ = subst (λ base. View base back_db.tables back_db.status its) (ap next b.same ∙ same) (all_at V back_db.active b.place its there fine.1);
+        more = fine.0;
+      }
+
+  -- REPEATABLE READ: it reads exactly the rows that it read at the savepoint.
+  pub returns : mine.repeatable ≡ true → (table : ℕ) (rows : Rows) → scan xid table db ≡ some rows → scan xid table back_db ≡ some rows
+  returns again table rows at_mark_ =
+      let b = is_back in
+      let two = both in
+      let its = resumed (first_of mark b.now.locked) mark b.now in
+      let (lives, low, shows) = view_of mine table db rows (ap (λ it. view it table db) (sym is) ∙ sym (scan_is xid table db) ∙ at_mark_) in
+      let again' : its.repeatable ≡ true = two.now_.0 ∙ sym two.then_.0 ∙ again in
+      let first = two.then_.1 (grind only lives) again in
+      let later = two.now_.1 b.on again' in
+      let p = seen_by db.status (held mine) in
+      let q = seen_by back_db.status (held its) in
+      let row : (id : ℕ) → last p (cell db.tables table id) ≡ last q (cell back_db.tables table id) = λ id.
+        let base = two.base.rows table id in
+        shows_row p (cell db.tables table id) (after mine.ops table id base)
+          (reads_now p mine.xid table id base mine.ops (cell db.tables table id) (first.1 table id))
+        ∙ sym (shows_row q (cell back_db.tables table id) (after mine.ops table id base)
+            (reads_now q its.xid table id base its.ops (cell back_db.tables table id) (later.1 table id)
+              ∙ ap (λ ops. listed (after ops table id base)) b.ops)) in
+      let a = (the db.tables table).records in
+      let c = (the back_db.tables table).records in
+      let same : seen_rows back_db.status (snapshot_for (some its) back_db) c ≡ rows =
+        ap (λ snap. seen_rows back_db.status snap c) (snapshot_held its back_db (rw again' refl)) ∙ rows_seen back_db.status (held its) c
+        ∙ sym (rows_alike p q a c (reach_good db reach table).ascending (reach_good back_db reach_back table).ascending row)
+        ∙ sym (rows_seen db.status (held mine) a) ∙ ap (λ snap. seen_rows db.status snap a) (sym (snapshot_held mine db (rw again refl))) ∙ shows in
+      scan_is xid table back_db
+      ∙ ap (λ it. view it table back_db) (subst (λ (d : Db). who xid d.active ≡ some its) (sym b.went) b.self)
+      ∙ view_to its table back_db rows (rw b.on refl) (omega only (low, two.more)) same
+
+  -- READ COMMITTED: it reads its changes up to the savepoint, on top of what is committed now.
+  pub returns_committed : stays mine ≡ false → (table : ℕ) (rows : Rows) → scan xid table back_db ≡ some rows
+      → (id : ℕ) → look id rows ≡ after mine.ops table id (look id (table_rows back_db (the back_db.tables table)).1)
+  returns_committed new table rows here id =
+      let b = is_back in
+      let two = both in
+      let its = resumed (first_of mark b.now.locked) mark b.now in
+      let new' : stays its ≡ false = grind only (two.now_.0, two.then_.0, new) in
+      reads_own back_db reach_back xid its (subst (λ (d : Db). who xid d.active ≡ some its) (sym b.went) b.self) new' table rows here id
+      ∙ ap (λ ops. after ops table id (look id (table_rows back_db (the back_db.tables table)).1)) b.ops
+
+  -- So a row is the one that it read at the savepoint, or it hadn't changed the row by then, and reads what is committed.
+  pub returns_row : stays mine ≡ false → (table : ℕ) (rows rows' : Rows) → scan xid table db ≡ some rows → scan xid table back_db ≡ some rows'
+      → (id : ℕ) → (look id rows' ≡ look id rows)
+        ⊎ ((look id rows ≡ look id (table_rows db (the db.tables table)).1)
+          × (look id rows' ≡ look id (table_rows back_db (the back_db.tables table)).1))
+  returns_row new table rows rows' first later id =
+      let then_ = reads_own db reach xid mine is new table rows first id in
+      let now_ = returns_committed new table rows' later id in
+      let old_row = look id (table_rows db (the db.tables table)).1 in
+      let new_row = look id (table_rows back_db (the back_db.tables table)).1 in
+      elim (decided mine.ops table id) [
+        | inl fixed ↦ inl (now_ ∙ fixed new_row old_row ∙ sym then_)
+        | inr alone ↦ inr (then_ ∙ alone old_row, now_ ∙ alone new_row)
+      ]

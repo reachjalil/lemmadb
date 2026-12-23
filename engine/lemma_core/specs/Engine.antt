@@ -14,13 +14,13 @@ from Rattle.lemma_core.specs.RowLock use
     RowLocks, free_rows, free_since, kept_locks, row_blocker, row_is_new, row_tried, strength
 pub from Rattle.lemma_core.specs.RowLock use changed_at
 from Rattle.lemma_core.specs.Table use
-    all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row,
-    key_bytes, key_of, new_table, no_record, remove_at, same_bytes, same_keys, unindex_row, unique_allows,
-    vacuum_tables, versions_at, with_index, with_rows, with_versions
+    all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row, key_bytes, key_of,
+    new_table, no_record, remove_at, same_bytes, same_keys, shortened, unindex_row, unique_allows, left, removed_by,
+    taken_out, unindex_each, unless_empty, vacuum_tables, versions_at, with_index, with_rows, with_versions
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone,
-    Keyed, KeyShare, Missing, NoKeyUpdate, NoTransaction, Outcome, Put, RolledBack, Row, Share, Table, TooLate,
-    Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
+    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, DropIndex, Duplicate, Free, Gone,
+    Keyed, KeyShare, Missing, NoKeyUpdate, NoTransaction, Outcome, Put, RolledBack, Row, Share, Table, TooLate, Update,
+    Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
     rowlock-Locked as Locked, rowlock-RowMode as RowMode
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length, set, take
@@ -43,6 +43,21 @@ BUILDING = 5
 
 abbrev pub log : Db → List ℕ
 log db = db.log
+
+-- The number of the last frame, also if the log was handed over
+abbrev pub frame_count : Db → ℕ
+frame_count db = db.frames
+
+abbrev pub with_log : (log : List ℕ) (frames : ℕ) → Db → Db
+with_log log frames db = record db { log = log; frames = frames }
+
+-- The log is in a file, which has so many frames. The next one gets the number after them.
+abbrev pub cut_log : (frames : ℕ) → Db → Db
+cut_log = with_log []
+
+-- The log goes to whoever writes it to that file.
+abbrev pub hand_over : Db → Db × List ℕ
+hand_over db = (cut_log db.frames db, db.log)
 
 abbrev pub statuses : Db → List ℕ
 statuses db = db.status
@@ -69,13 +84,6 @@ with_locks locks db = record db { locks = locks }
 
 abbrev pub with_row_locks : RowLocks → Db → Db
 with_row_locks row_locks db = record db { row_locks = row_locks }
-
-abbrev pub with_log : List ℕ → Db → Db
-with_log log db = record db { log = log }
-
--- The log goes to whoever writes it to the disk. The number of its last frame stays, since the next one goes on.
-abbrev pub hand_over : Db → Db × List ℕ
-hand_over db = (with_log [] db, db.log)
 
 -- ---- Transactions
 
@@ -645,6 +653,7 @@ undo_op xid (Put table id _) tables = changed table (taken_back xid id true) tab
 undo_op xid (Gone table id) tables = changed table (taken_back xid id false) tables
 undo_op _ (AddTable _) tables = tables
 undo_op _ (AddIndex _ _ _) tables = tables
+undo_op _ (DropIndex _) tables = tables
 
 -- The newest goes first.
 abbrev pub undo_ops : (xid : ℕ) → List Op → List Table → List Table
@@ -711,6 +720,43 @@ abbrev pub vacuum : Db → Db × ℕ
 vacuum db =
     let left = vacuum_tables db.status (oldest db) db.tables in (with_tables left.0 db, left.1)
 
+-- One row is cleaned. It stays in the list, even if no version of it is left.
+abbrev pub vacuum_at : (status : List ℕ) (horizon id : ℕ) → Option ℕ → Table → Table × ℕ
+vacuum_at _ _ _ none table = (table, 0)
+vacuum_at status horizon id (some place) table =
+    let gone = removed_by status horizon in
+    let versions = (get_or table.records place no_record).versions in
+    let kept = change_versions place (left gone) table in
+    (with_rows kept kept.next_id kept.records
+        (unindex_each id (taken_out gone versions) (left gone versions) kept.indexes),
+      length (taken_out gone versions))
+
+abbrev pub vacuum_row : (status : List ℕ) (horizon id : ℕ) → Table → Table × ℕ
+vacuum_row status horizon id table = vacuum_at status horizon id (find id (ids table.records)) table
+
+abbrev pub vacuum_each : (status : List ℕ) (horizon : ℕ) (rows : List ℕ) → Table → Table × ℕ
+vacuum_each _ _ [] table = (table, 0)
+vacuum_each status horizon (id ∷ rest) table =
+    let first = vacuum_row status horizon id table in
+    let others = vacuum_each status horizon rest first.0 in (others.0, first.1 + others.1)
+
+abbrev pub vacuum_rows : (table : ℕ) (rows : List ℕ) → Db → Db × ℕ
+vacuum_rows table rows db =
+    (with_tables (changed table (λ it. (vacuum_each db.status (oldest db) rows it).0) db.tables) db,
+      (vacuum_each db.status (oldest db) rows (table_at table db)).1)
+
+-- The rows that have a version
+abbrev pub not_empty : List Record → List Record
+not_empty [] = []
+not_empty (it ∷ rest) = unless_empty it (not_empty rest)
+
+abbrev pub without_empty : Table → Table
+without_empty table = with_rows table table.next_id (not_empty table.records) table.indexes
+
+abbrev pub drop_empty : (table : ℕ) → Db → Db × ℕ
+drop_empty table db =
+    (with_tables (changed table without_empty db.tables) db, length (not_empty (table_at table db).records))
+
 abbrev pub stored_in : List Record → ℕ
 stored_in [] = 0
 stored_in (it ∷ rest) = length it.versions + stored_in rest
@@ -753,6 +799,13 @@ create_index table columns unique db =
                   (fill_unique db.status (table_at table db).records columns []) ([], true) in
             cond first.1 (build_index table columns unique first.0 free) (free, Duplicate)
       ])
+
+-- An index is known by its place, so only the last one can go.
+abbrev pub drop_last_index : (table : ℕ) → Db → Db × Outcome
+drop_last_index table db =
+    cond (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0) (db, BadInput)
+      (let written = append_ops (ops_bytes [ DropIndex table ]) db in
+        cond written.1 (with_tables (changed table shortened written.0.tables) written.0, Done) (written.0, BadInput))
 
 -- ---- Recovery
 

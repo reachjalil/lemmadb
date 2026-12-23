@@ -6,35 +6,36 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, recover as recovered_frames
+from Rattle.lemma_core.specs.Drafts use Whole, finish_index, start_index
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index, commit,
-    commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail, fail_with, fresh, hold,
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index, commit, commit_logged,
+    create_index, create_table, delete, delete_at_place, drop_last_index, end_version, fail, fail_with, fresh, hold,
     if_free, insert, insert_at_place, is_failed, is_held, let_go, lock, lock_table, logged, mark, may_target,
     no_version, old_row, oldest, ops_at, replace, replay, rolled, snapshot_of, stop, store, table_at, target,
     taken_back, target_at, target_seen, undo_op, undo_ops, undo_to, update, update_at_place, update_mode, vacuum,
-    wait, waiting, with_active, with_locks, with_new_row, with_new_version, with_row_locks, with_tables, with_waits,
-    without_waiter, writer, writer_at
+    vacuum_each, wait, waiting, with_active, with_locks, with_new_row, with_new_version, with_row_locks, with_tables,
+    with_waits, without_empty, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Drafting use finish_cases, start_cases
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Running use hold_cases, mark_cases, undo_cases
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
-    delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, taken_sound,
-    update_sound, vacuum_sound
+    delete_sound, drop_sound, each_sound, empty_sound, index_sound, insert_sound, new_sound, put_sound, shortened_sound,
+    taken_sound, update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Lemmas.Taking use lock_cases, taking_goes
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.RowLock use kept_locks
 from Rattle.lemma_core.specs.Sound use
-    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, Sound,
-    UndoTo, Update, Vacuum, called, recovers, start
+    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold,
+    Insert, Lock, Mark, Reach, Renew, Sound, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called, recovers, start
 from Rattle.lemma_core.specs.Table use
-    RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill,
-    fill_unique, fits_width, new_table, no_record, put_row, unique_allows, vacuum_tables, width,
-    with_index
+    RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill, fill_unique,
+    fits_width, new_table, no_record, put_row, shortened, unique_allows, vacuum_tables, width, with_index
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Db, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Update as RowUpdate, Wait,
-    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op, rowlock-RowMode as
-    RowMode
+    AddIndex, AddTable, Db, Draft, DropIndex, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Update as RowUpdate,
+    Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
+    rowlock-RowMode as RowMode
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
 from native.List use drop, get_elem?, get_or, length
@@ -347,6 +348,24 @@ create_index_good table columns unique db good =
     first_sorted true = unique_sorted columns db.status (table_at table db).records [] tt
     first_sorted false = tt
 
+start_index_good : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Good db → Good (start_index xid table columns unique db).0
+start_index_good xid table columns unique db good = start_cases Good xid table columns unique db good (λ _ _ _ _ _ _ _. good)
+    λ at _ holder _ _ _ _. wait_good at xid holder (with_waits (without_waiter xid db.waits) db) good
+
+finish_index_good : (draft : Draft) (db : Db) → Sorted draft.tree → Whole draft db → Good db → Good (finish_index draft db).0
+finish_index_good draft db sorted whole good = finish_cases Good draft db sorted whole good
+    λ _ _. build_good draft.table draft.columns draft.unique draft.tree db sorted good
+
+drop_index_good : (table : ℕ) (db : Db) → Good db → Good (drop_last_index table db).0
+drop_index_good table db good =
+    let written = append_ops (ops_bytes [ DropIndex table ]) db in
+    let kept = append_good (ops_bytes [ DropIndex table ]) db good in
+    by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
+      (λ is. rw is good)
+      λ isnt. rw isnt (by_bool written.1
+        (λ is. rw is (table_changes table shortened written.0.tables kept λ it _ sound. shortened_sound it sound))
+        λ is. rw is kept)
+
 -- ---- Recovery
 
 put_fits : (at id : ℕ) (row : List Value) (count : Option ℕ)
@@ -364,6 +383,7 @@ apply_sound (AddIndex at unique columns) _ tables _ sound =
     table_changes at _ tables sound λ it _ it_sound.
       index_sound columns unique (fill it.records columns []) it it_sound
         (fill_sorted columns it.records [] tt) (fill_covers columns it.records [])
+apply_sound (DropIndex at) _ tables _ sound = table_changes at shortened tables sound λ it _ it_sound. shortened_sound it it_sound
 apply_sound (Put at id row) before tables fits sound =
     table_changes at (put_row id row) tables sound
       λ it _ it_sound. put_sound id row it it_sound (put_fits at id row (width before at) fits)
@@ -408,6 +428,7 @@ ops_undone xid (op ∷ later) tables sound = one op (undo_ops xid later tables) 
         table_changes table (taken_back xid id false) tables sound λ it _. taken_sound xid id false it
     one (AddTable _) _ sound = sound
     one (AddIndex _ _ _) _ sound = sound
+    one (DropIndex _) _ sound = sound
 
 -- So after `undo_to`, too, an index gives what a full scan gives.
 undo_good : (xid to : ℕ) (db : Db) → Good db → Good (undo_to xid to db).0
@@ -426,8 +447,15 @@ call_good db _ (Lock xid table id mode waits _ _ _) good = lock_row_good xid tab
 call_good db _ (Commit xid _) good = commit_good xid db good
 call_good db _ (Abort xid _) good = abort_good xid db good
 call_good db _ Vacuum good = vacuum_good db good
+call_good db _ (VacuumRows table rows) good =
+    table_changes table (λ it. (vacuum_each db.status (oldest db) rows it).0) db.tables good λ it _. each_sound db.status (oldest db) rows it
+call_good db _ (DropEmpty table) good = table_changes table without_empty db.tables good λ it _. empty_sound it
 call_good db _ (CreateTable columns _) good = create_table_good columns db good
 call_good db _ (CreateIndex table columns unique _ _ _) good = create_index_good table columns unique db good
+call_good db _ (StartIndex xid table columns unique _ _) good = start_index_good xid table columns unique db good
+call_good db _ (FinishIndex draft _ _ _ sorted whole) good = finish_index_good draft db sorted whole good
+call_good db _ (DropLastIndex table _) good = drop_index_good table db good
+call_good db _ (Renew _ _ _) good = good
 
 pub reach_sound : (db : Db) → Reach db → AllSound db.tables
 reach_sound _ start = tt

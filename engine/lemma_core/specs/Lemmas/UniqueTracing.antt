@@ -3,11 +3,9 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_lock.types use Held as Lock
 from Rattle.lemma_mvcc.specs use Later, state
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use changed_at, noted, opened, resumed, undo_ops
-from Rattle.lemma_core.specs.Lemmas.Cleaning use left
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Turned
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Dead as Gone_for, State, Test, Untouched, count, made_or_ended_by, others_away
 from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Working, changed_is, the_others
@@ -16,8 +14,9 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use
     Alike_end, Came, Close, From, Tidy, back, back_append, back_apart, back_left, back_less, back_op, came_back, cell_back, close_back, close_same,
     cut_place, traced_now
 from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, Running, all_at, all_map, all_put
-from Rattle.lemma_core.specs.Lemmas.UniqueTables use Locked, Parted, Unique, same_promises, undone_shapes
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use Allowed, Parted, Unique, same_promises, undone_shapes
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Apart, Clash, among_left, apart_back, apart_later, clash_back, shapes
+from Rattle.lemma_core.specs.Table use left
 from Rattle.lemma_core.types use Active, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb, leb-eq-true_iff
 from native.List use drop, drop-append_of_le, drop-drop, drop_of_length-le, get_elem?, length, length-append, set, take
@@ -37,7 +36,7 @@ pub record Safe (tables : List Table) (status : List ℕ) (active : List Active)
 
 -- ---- Versions that come from others
 
-among_none : (p : Test) (vs : List Version) (v : Version) → count p vs ≡ 0 → Among v vs → p v ≡ false
+pub among_none : (p : Test) (vs : List Version) (v : Version) → count p vs ≡ 0 → Among v vs → p v ≡ false
 among_none _ [] _ _ among = absurd among
 among_none p (w ∷ rest) v none_of (inl here) = ap p (sym here) ∙ grind only none_of
 among_none p (w ∷ rest) v none_of (inr there) = among_none p rest v (omega only none_of) there
@@ -308,19 +307,19 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
         (the_others status active at mine fine here (Backed tables s) (Backed after s) was.backs other_after) own_after;
   }
 
--- Whoever is still at work in a row holds the lock of its table.
-pub locked_undone : (tables : List Table) (status : List ℕ) (locks : List Lock) (x : ℕ) (ops : List Op) → state status 0 ≡ 2
-    → Locked tables status locks → Locked (undo_ops x ops tables) status locks
-locked_undone tables status locks x ops zeroth was t id v among y at_it running =
+-- What comes back has nobody's mark that wasn't there, but for the 0 of a version that is open again.
+pub may_undone : (tables : List Table) (May : (x t : ℕ) → Type 0) (x : ℕ) (ops : List Op) → ((t : ℕ) → May 0 t)
+    → Allowed tables May → Allowed (undo_ops x ops tables) May
+may_undone tables May x ops zero_may was t id v among y at_it =
     let (w, there, from) = came_among x (back x ops t id (cell tables t id)) (cell tables t id) v (came_back x ops t id (cell tables t id))
           (subst (Among v) (cell_back x ops t id tables) among) in
-    was t id w there y (its w from) running
+    its w there from
   where
-    its : (w : Version) → From x v w → (w.xmin ≡ y) ⊎ (w.xmax ≡ y)
-    its w (inl same) = subst (λ (v : Version). (v.xmin ≡ y) ⊎ (v.xmax ≡ y)) (sym same) at_it
-    its w (inr (_, same)) = elim at_it [
-      | inl made ↦ inl (ap (λ (v : Version). v.xmin) same ∙ made)
-      | inr ended ↦ absurd (omega only (zeroth, running, ap (state status) (ap (λ (v : Version). v.xmax) same ∙ ended)))
+    its : (w : Version) → Among w (cell tables t id) → From x v w → May y t
+    its w there (inl same) = was t id w there y (subst (λ (v : Version). (v.xmin ≡ y) ⊎ (v.xmax ≡ y)) (sym same) at_it)
+    its w there (inr (_, same)) = elim at_it [
+      | inl made ↦ was t id w there y (inl (ap (λ (v : Version). v.xmin) same ∙ made))
+      | inr ended ↦ subst (λ y. May y t) (ap (λ (v : Version). v.xmax) same ∙ ended) (zero_may t)
     ]
 
 -- ---- The other calls
@@ -338,12 +337,13 @@ safe_later tables status status' active later was = record {
         apart_later status status' later v w (old t columns there a b differ v w in_a in_b clash)
 
 -- VACUUM takes the versions that nobody sees again.
-pub safe_left : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : Test) → Gone_for (state status) gone
+pub safe_left : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : (t id : ℕ) → Test)
+    → ((t id : ℕ) → Gone_for (state status) (gone t id))
     → Running status active → Holds tables status active → ((t : ℕ) → shapes (the tables' t) ≡ shapes (the tables t))
-    → ((t id : ℕ) → cell tables' t id ≡ left gone (cell tables t id)) → Safe tables status active → Safe tables' status active
+    → ((t id : ℕ) → cell tables' t id ≡ left (gone t id) (cell tables t id)) → Safe tables status active → Safe tables' status active
 safe_left tables tables' status active gone dead fine holds same cells was = record {
   now = parted_fewer tables tables' (state status) (cell tables) (cell tables') same
-      (λ t id v among. among_left v gone (cell tables t id) (subst (Among v) (cells t id) among)) was.now;
+      (λ t id v among. among_left v (gone t id) (cell tables t id) (subst (Among v) (cells t id) among)) was.now;
   backs = go active fine.each holds.working was.backs;
 }
   where
@@ -357,9 +357,9 @@ safe_left tables tables' status active gone dead fine holds same cells was = rec
             let all = λ (j : ℕ).
                   subst (λ later. Tidy (state status) y (back y later t id (cell tables t id))) (sym (drop-drop j k it.ops))
                     (working on t id (k + j)).tidy in
-            among_left v gone (back y later t id (cell tables t id))
+            among_left v (gone t id) (back y later t id (cell tables t id))
               (subst (Among v) (ap (back y later t id) (cells t id)
-                ∙ back_left (state status) gone dead y running fine.first later t id (cell tables t id) all) among))
+                ∙ back_left (state status) (gone t id) (dead t id) y running fine.first later t id (cell tables t id) all) among))
           (backs on k)
     go : (active : List Active) → All (IsActive status) active → All (Working tables (state status)) active
         → All (Backed tables (state status)) active

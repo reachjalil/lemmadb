@@ -2,24 +2,25 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues, IsValue
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use Rows, keep, kept_by, no_version, reader, seen_id, seen_rows, table_at, with_id
 from Rattle.lemma_core.specs.Heap use find, ids, seen_version
-from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, finish, push, turn
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, finish, push, turn
 from Rattle.lemma_core.specs.Lemmas.Valuing use matching_answers, query_answers
 from Rattle.lemma_core.specs.Plan use
-    AreConstants, Bounds, Few, Tried, both_after, bounds, ceiling, few_from, fewest, fixed, floor, ids_between,
-    index_for, index_used, is_some, matching_rows, matching_run, narrows, nulls, page, query, query_run, reads,
-    rising, rows_by, rows_met, sorted_rows, stops_early, tried, tries, tries_from, tries_in, without_ids, worth,
-    worth_trying
+    AreConstants, Bounds, Few, Tried, both_after, bounds, ceiling, early, few_from, fewest, fixed, floor, ids_between,
+    first_id, index_for, index_used, is_some, matching_rows, matching_run, narrows, nulls, page, part, query,
+    query_run, reads, records_from, records_in, rising, rows_all, rows_by, rows_met, rows_part, sorted_rows,
+    stops_early, tried, tries, tries_from, tries_in, without_ids, worth, worth_trying
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use Valued, no_record, versions_at
-from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record, heap-Version as Version
-from native.Bool use leb, ltb
-from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-drop
-from std.Bool use Bool, false, true
+from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-drop, take, take_of_length-le
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -154,7 +155,53 @@ mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) (record
   pick_end rows i past =
       finish (kept_by status snap records test) found i rows (kept_by status snap records test found) past refl
 
--- ---- `rows_all`
+-- ---- `records_in`
+
+mod _ (most : ℕ) (records : List Record) where
+  abbrev pub Filling : ℕ → ℕ → Type 0
+  Filling left i = (i ≤ length records) × (i + records_in left (drop i records) ≡ records_in most records)
+
+  mod _ (left i : ℕ) {it : Record} (found : get_elem? records i ≡ some it) where
+    in_turn : i + records_in left (drop i records) ≡ i + records_in left (it ∷ drop (i + 1) records)
+    in_turn = ap (λ l. i + records_in left l) (turn records i found)
+
+    pub fill_here : left ≤ length it.versions → Filling left i → i + 1 ≡ records_in most records
+    fill_here full so_far =
+        let last : leb left (length it.versions) ≡ true = grind only full in
+        ap (λ b. i + cond b 1 (suc (records_in (left - length it.versions) (drop (i + 1) records)))) (sym last)
+        ∙ sym in_turn ∙ so_far.1
+
+    pub fill_next : length it.versions < left → Filling left i → Filling (left - length it.versions) (i + 1)
+    fill_next fits so_far =
+        let more : leb left (length it.versions) ≡ false = grind only fits in
+        let after : ℕ = records_in (left - length it.versions) (drop (i + 1) records) in
+        let step : i + 1 + after ≡ i + suc after = omega in
+        ( omega (at_fits records i found)
+        , step ∙ ap (λ b. i + cond b 1 (suc after)) (sym more) ∙ sym in_turn ∙ so_far.1)
+
+  pub fill_end : (left i : ℕ) → length records ≤ i → Filling left i → length records ≡ records_in most records
+  fill_end left i past so_far =
+      let all : length records ≡ i + 0 = omega (past, so_far.0) in
+      all ∙ ap (λ l. i + records_in left l) (sym (drop_of_length-le records past)) ∙ so_far.1
+
+-- ---- `part`: the records that it looks at, and where the next part begins
+
+pub left_is : (records : List Record) (start : ℕ) → take (length records - start) (drop start records) ≡ drop start records
+left_is records start = take_of_length-le (drop start records) (omega (length-drop start records))
+
+pub part_fits : (most : ℕ) (left : List Record) → records_in most left ≤ length left
+part_fits _ [] = omega
+part_fits most (it ∷ rest) = by_bool (leb most (length it.versions)) (λ full. rw full omega)
+    λ more. rw more (omega (part_fits (most - length it.versions) rest))
+
+pub next_there : (left : List Record) (count : ℕ) {it : Record} → get_elem? left count ≡ some it
+    → some it.id ≡ first_id (drop count left)
+next_there left count found = ap first_id (sym (turn left count found))
+
+pub next_none : (left : List Record) (count : ℕ) → length left ≤ count → none ≡ first_id (drop count left)
+next_none left count past = ap first_id (sym (drop_of_length-le left past))
+
+-- ---- `rows_in`
 
 mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) (records : List Record) where
   seen_kept : List Record → Rows
@@ -289,6 +336,35 @@ mod _ (xid table : ℕ) (pred : Pred) (db : Db) where
       let runs : some rows ≡ matching_run xid table pred db = rw (sym reads, sym is) refl in
       runs ∙ matching_answers xid table pred db good sound ok
 
+  -- ---- `part`
+  pub part_none : {from most : ℕ} → none ≡ reader xid table db → none ≡ part xid table pred from most db
+  part_none is = rw (sym is) refl
+
+  abbrev here : Table
+  here = table_at table db
+
+  abbrev by_index : Bool
+  by_index = is_some (fewest pred (worth (length here.records)) here.indexes).0
+
+  mod _ {at : ℕ} (reading : some at ≡ reader xid table db) (most : ℕ) where
+    -- An index leaves few rows, and the first part has them all.
+    pub part_few : {read : ℕ} {rows : Rows} → AreConstants pred → Sound here → Valued here.records
+        → true ≡ by_index → (rows, read) ≡ rows_met at table pred db
+        → some (rows, none) ≡ part xid table pred 0 most db
+    part_few {rows = rows} good sound ok few is =
+        let whole : some rows ≡ some (rows_all at table pred db) =
+              match_some good sound ok reading is ∙ rw (sym reading) refl in
+        let same : rows ≡ rows_all at table pred db = cc only whole in
+        rw (sym reading, sym few) (ap (λ (l : Rows). some (l, none)) same)
+
+    pub part_later : {from : ℕ} → 0 < from
+        → some (rows_part at pred most db (records_from from here.records)) ≡ part xid table pred from most db
+    part_later {from} later = let isnt : eqb from 0 ≡ false = grind only later in rw (sym reading, isnt) refl
+
+    pub part_first : false ≡ by_index
+        → some (rows_part at pred most db (records_from 0 here.records)) ≡ part xid table pred 0 most db
+    part_first many = rw (sym reading, sym many) refl
+
   mod _ (column : ℕ) (desc : Bool) (limit : ℕ) where
     pub count_none : none ≡ reader xid table db → (none, 0) ≡ query_run xid table pred column desc limit db
     count_none is = rw (sym is) refl
@@ -320,6 +396,22 @@ mod _ (xid table : ℕ) (pred : Pred) (db : Db) where
       pub stops_is : {it : Tried} → it ≡ tries at table pred column desc limit db
           → is_some it.0 ≡ stops_early xid table pred column desc limit db
       stops_is is = ap (λ (it : Tried). is_some it.0) is ∙ rw (sym reading) refl
+
+      pub early_is : {it : Tried} → it ≡ tries at table pred column desc limit db
+          → it.0 ≡ early xid table pred column desc limit db
+      early_is is = ap (λ (it : Tried). it.0) is ∙ rw (sym reading) refl
+
+      -- If `early` gives rows, they are the answer of `query`.
+      pub early_answers : {rows : List (List Value)} {found : Option (List ℕ)} {read : ℕ} → AreConstants pred
+          → Sound (table_at table db) → Valued (table_at table db).records
+          → (some rows, found, read) ≡ tries at table pred column desc limit db
+          → some rows ≡ query xid table pred column desc limit db
+      early_answers {rows = rows} good sound ok is =
+          let runs : some rows ≡ (query_run xid table pred column desc limit db).0 = rw (sym reading, sym is) refl in
+          runs ∙ query_answers xid table pred db good sound ok column desc limit
+
+    pub early_none : none ≡ reader xid table db → none ≡ early xid table pred column desc limit db
+    early_none is = rw (sym is) refl
 
     pub stops_not : none ≡ reader xid table db → false ≡ stops_early xid table pred column desc limit db
     stops_not is = rw (sym is) refl

@@ -1,0 +1,139 @@
+-- An index that is built in parts. The draft isn't in the database, so no query can use it before it is finished.
+--
+-- Each draft needs a transaction of its own. That one can end as soon as the index is finished, also if the index is
+-- part of some longer work. An index changes no answer (`query_is`), so readers can't notice it. A unique one can refuse
+-- a write, so whoever calls the engine has to keep writers out until that work is done. If it fails, `drop_last_index`
+-- takes the index away.
+--
+-- `start_index` refuses a transaction that has changed something or has a mark. `create_index` can still build the index
+-- in one step then.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.lemma_lock.specs use blocker, holds, tried
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, append_ops, active_at, is_failed, refused, table_at, wait, with_locks, with_tables, with_waits, without_waiter
+from Rattle.lemma_core.specs.Heap use ids, position
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Table use
+    Among, RecordsIn, all_under, changed, counts, fill, fill_unique, key_of, no_record, versions_of, with_index
+from Rattle.lemma_core.types use
+    AddIndex, BadInput, Complete, Db, Done, Draft, Ended, Every, Full, Growth, Live, More, NoTransaction, Outcome,
+    Refused, Stage, Twice, heap-Record as Record, heap-Version as Version
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use Err, Ok, Result
+
+-- It can go on, has changed nothing, and has no mark. So it has nothing to take back.
+abbrev pub is_idle : (at : ℕ) → Db → Bool
+is_idle at db = elim (get_elem? db.active at) [
+  | none ↦ false
+  | some mine ↦ not (mine.failed || mine.stopped) && (not mine.marked && eqb (length mine.ops) 0)
+]
+
+abbrev pub has_columns : (table : ℕ) (columns : List ℕ) → Db → Bool
+has_columns table columns db =
+    not (leb (length db.tables) table) && (not (eqb (length columns) 0) && all_under (table_at table db).columns columns)
+
+abbrev pub first_stage : (unique : Bool) → Stage
+first_stage unique = cond unique Live Every
+
+abbrev pub new_draft : (xid table : ℕ) (columns : List ℕ) (unique : Bool) → Draft
+new_draft xid table columns unique = record {
+  xid = xid; table = table; columns = columns; unique = unique; tree = []; stage = first_stage unique; next = 0
+}
+
+-- The lock lets reads go on and stops writes to the table. `xid` keeps it until its end.
+abbrev pub share_table : (at xid table : ℕ) (columns : List ℕ) (unique : Bool) → Db → Db × Result Draft Outcome
+share_table at xid table columns unique db = elim (blocker xid table BUILDING db.locks) [
+  | none ↦ (with_locks (tried xid table BUILDING db.locks) db, Ok (new_draft xid table columns unique))
+  | some holder ↦ refused (wait at xid holder db)
+]
+
+abbrev pub start_index : (xid table : ℕ) (columns : List ℕ) (unique : Bool) → Db → Db × Result Draft Outcome
+start_index xid table columns unique db = elim (active_at xid db.active) [
+  | none ↦ (db, Err NoTransaction)
+  | some at ↦ cond (is_failed at db) (db, Err NoTransaction)
+      (cond (is_idle at db && has_columns table columns db)
+        (share_table at xid table columns unique (with_waits (without_waiter xid db.waits) db)) (db, Err BadInput))
+]
+
+abbrev pub has_lock : (owner object mode : ℕ) → List Held → Bool
+has_lock owner object mode locks = holds owner object mode locks
+
+-- The transaction of the draft still keeps the table as it is.
+abbrev pub may_go_on : Draft → Db → Bool
+may_go_on draft db = elim (active_at draft.xid db.active) [
+  | none ↦ false
+  | some at ↦ is_idle at db && (has_columns draft.table draft.columns db && has_lock draft.xid draft.table BUILDING db.locks)
+]
+
+abbrev pub redrafted : Draft → List (List ℕ × ℕ) → Stage → (next : ℕ) → Draft
+redrafted draft tree stage next = record draft { tree = tree; stage = stage; next = next }
+
+-- After `count` rows from place `from` on, `until` is the place of the next one.
+abbrev pub until : (count from : ℕ) → List Record → ℕ
+until count from records = cond (leb (length records - from) count) (length records) (from + count)
+
+abbrev pub part_of : (count from : ℕ) → List Record → List Record
+part_of count from records = take (until count from records - from) (drop from records)
+
+-- A unique index first gets the rows that are there, and then every version. Any other index starts with the second.
+abbrev pub next_stage : Stage → Stage
+next_stage Live = Every
+next_stage _ = Full
+
+abbrev pub stage_says : Stage → Growth
+stage_says Full = Complete
+stage_says _ = More
+
+abbrev pub moved_on : (count from : ℕ) → List Record → Draft → Draft × Growth
+moved_on count from records draft =
+    let place = until count from records in
+    cond (leb (length records) place)
+      (redrafted draft draft.tree (next_stage draft.stage) 0, stage_says (next_stage draft.stage))
+      (redrafted draft draft.tree draft.stage (get_or records place no_record).id, More)
+
+abbrev pub grown_by : Stage → (count from : ℕ) (status : List ℕ) → List Record → Draft → Draft × Growth
+grown_by Live count from status records draft =
+    let it = fill_unique status (part_of count from records) draft.columns draft.tree in
+    cond it.1 (moved_on count from records (redrafted draft it.0 Live draft.next)) (redrafted draft it.0 Refused draft.next, Twice)
+grown_by Every count from _ records draft =
+    moved_on count from records (redrafted draft (fill (part_of count from records) draft.columns draft.tree) Every draft.next)
+grown_by Full _ _ _ _ draft = (draft, Complete)
+grown_by Refused _ _ _ _ draft = (draft, Twice)
+
+abbrev pub grow_index : (count : ℕ) → Draft → Db → Draft × Growth
+grow_index count draft db =
+    let records = (table_at draft.table db).records in
+    cond (may_go_on draft db) (grown_by draft.stage count (position draft.next (ids records)) db.status records draft) (draft, Ended)
+
+abbrev pub is_full : Stage → Bool
+is_full Full = true
+is_full _ = false
+
+-- The log gets one entry, and the table the index. Before that nothing of it is in the log.
+abbrev pub finish_index : Draft → Db → Db × Outcome
+finish_index draft db = cond (is_full draft.stage && may_go_on draft db)
+    (let written = append_ops (ops_bytes [ AddIndex draft.table draft.unique draft.columns ]) db in
+      cond written.1
+        (with_tables (changed draft.table (with_index draft.columns draft.unique draft.tree) written.0.tables) written.0, Done)
+        (written.0, BadInput))
+    (db, BadInput)
+
+-- No two rows that are there have one key.
+abbrev pub Distinct : (status columns : List ℕ) → List Record → Type 0
+Distinct status columns records = (a b : ℕ) → a ≢ b → (v w : Version) → Among v (versions_of a records) → Among w (versions_of b records)
+    → counts status columns v ≡ true → counts status columns w ≡ true → key_of columns v.row ≡ key_of columns w.row → ⊥
+
+-- What `finish_index` asks for: a full draft has every version of the table as it is now, and a unique one has found
+-- no key twice. Every draft that `start_index` and `grow_index` have made is like that: `Lemmas.Drafted`.
+abbrev pub Whole : Draft → Db → Type 0
+Whole draft db = draft.stage ≡ Full → may_go_on draft db ≡ true
+    → let records = (table_at draft.table db).records in
+      RecordsIn draft.columns draft.tree records × (draft.unique ≡ true → Distinct db.status draft.columns records)

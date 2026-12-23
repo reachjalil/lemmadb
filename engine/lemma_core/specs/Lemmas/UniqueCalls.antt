@@ -7,15 +7,17 @@ from Rattle.lemma_lock.specs.Lemmas.Table use granted_holds_it
 from Rattle.lemma_lock.types use Held as Lock
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use start_index
 from Rattle.lemma_core.specs.Engine use
-    LAST, Spot, WRITING, abort, active_at, and_then, commit, commit_logged, delete, delete_at_place, did,
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, commit, commit_logged, delete, delete_at_place, did,
     end_version, fail, failed, if_free, insert, insert_at_place, is_failed, is_held, leave, let_go, lock, locked_at,
-    locking, logged, may_target, no_version, old_row, ops_at, replace, settle, snapshot_of, stopped, store,
-    table_at, taking, target, target_at, target_seen, undo, update, update_at_place, update_mode, wait, waiting,
-    with_active, with_locks, with_new_version, with_row_locks, with_waits, without_waiter, writer, writer_at
+    locking, logged, may_target, no_version, old_row, ops_at, replace, settle, snapshot_of, stopped, store, table_at,
+    taking, target, target_at, target_seen, undo, update, update_at_place, update_mode, wait, waiting, with_active,
+    with_locks, with_new_version, with_row_locks, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Drafting use start_cases
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use
-    Aimed, At, Post, Story, Writing, active_is, held_writing, on_there, still_aimed, target_post, writer_post
+    Aimed, At, Post, Story, Writing, active_is, held_writing, looks_same, on_there, still_aimed, target_post, writer_post
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.Replay use with_frame
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
@@ -32,7 +34,7 @@ from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length, set
 from std.Bool use Bool, false, not, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -61,7 +63,7 @@ mod _ (Inv : Db → Type 0) where
         → holds mine.xid id (strength mode) (row_locks_at table id db.row_locks) ≡ false → Inv db
         → Inv (holding_rows at mine (locking table id (strength mode) mine).locked
           (row_tried mine.xid table id (strength mode) db.row_locks) db)
-    pub locks : (xid table : ℕ) (db : Db) → Inv db → Inv (with_locks (tried xid table WRITING db.locks) db)
+    pub locks : (xid table mode : ℕ) (db : Db) → Inv db → Inv (with_locks (tried xid table mode db.locks) db)
     pub logs : (payload : List ℕ) (db : Db) → Inv db → Inv (with_frame db.tables payload db)
     pub leaves : (at : ℕ) (mine : Active) (db : Db) → Running db.status db.active → get_elem? db.active at ≡ some mine → Inv db
         → Inv (leave at (free_of mine db))
@@ -69,8 +71,9 @@ mod _ (Inv : Db → Type 0) where
         → Inv (with_active (set db.active at (failed mine)) (free_of mine db))
     pub stops : (at : ℕ) (mine : Active) (db : Db) → get_elem? db.active at ≡ some mine → Inv db
         → Inv (with_active (set db.active at (stopped mine)) db)
-    pub settles : (xid outcome : ℕ) (db : Db) → xid < length db.status → outcome ≢ 0
-        → (state db.status xid ≡ 0) ⊎ (state db.status xid ≡ outcome) → Inv db → Inv (settle outcome xid db)
+    -- A COMMIT that goes through isn't a step here: `commit_keeps` asks for it.
+    pub aborts : (xid : ℕ) (db : Db) → xid < length db.status → (state db.status xid ≡ 0) ⊎ (state db.status xid ≡ 2) → Inv db
+        → Inv (settle 2 xid db)
     pub inserts : (xid table at : ℕ) (row : List Value) (db : Db) → Writing old xid table at db → In (entry xid table WRITING) db.locks
         → unique_allows db.status xid (table_at table db) none row ≡ Free → Inv db → Inv (store at xid table row db).0
     pub updates : (xid table at id : ℕ) (from : Db) (spot : Spot) (row : List Value) (db : Db) → Aimed old xid table at id from spot db
@@ -85,7 +88,7 @@ mod _ (Inv : Db → Type 0) where
         (keeps.stops at it.mine (with_waits (without_waiter it.mine.xid db.waits) db) it.here
           (keeps.waits (without_waiter it.mine.xid db.waits) db was))
         (let is = all_at (IsActive db.status) db.active at it.mine it.here story.running.each in
-          keeps.settles it.mine.xid 2 (with_active (set db.active at (failed it.mine)) (free_of it.mine db)) is.low (λ e. omega only e)
+          keeps.aborts it.mine.xid (with_active (set db.active at (failed it.mine)) (free_of it.mine db)) is.low
             (inl (is.now ∙ rw it.on refl)) (keeps.fails at it.mine db story.running it.here was))
 
     wait_keeps : (at xid holder : ℕ) (db : Db) → At at xid db.active → Story old db → Inv db → Inv (wait at xid holder db).0
@@ -93,6 +96,15 @@ mod _ (Inv : Db → Type 0) where
         let waits = keeps.waits (db.waits ++ [ (xid, holder) ]) db was in
         by_bool (deadlock (waiting xid holder db).waits xid)
           (λ is. rw is (fail_keeps at xid (waiting xid holder db) it story waits)) (λ isnt. rw isnt waits)
+
+    pub start_keeps : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Story old db → Inv db
+        → Inv (start_index xid table columns unique db).0
+    start_keeps xid table columns unique db story was =
+        let free : Inv (with_waits (without_waiter xid db.waits) db) = keeps.waits (without_waiter xid db.waits) db was in
+        start_cases Inv xid table columns unique db was
+          (λ _ _ _ _ _ _ _. keeps.locks xid table BUILDING (with_waits (without_waiter xid db.waits) db) free)
+          λ at mine holder here own idle _. wait_keeps at xid holder (with_waits (without_waiter xid db.waits) db)
+            (record { mine = mine; here = here; same = own; on = idle.on }) story free
 
     free_keeps : (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db) → At at xid db.active
         → Story old db → Inv db → (verdict ≡ Free → Inv (next db).0) → Inv (if_free at xid late verdict next db).0
@@ -138,7 +150,7 @@ mod _ (Inv : Db → Type 0) where
                   | some holder ↦ ((wait at xid holder free).0, Err (wait at xid holder free).1)
                 ])
             lock none granted _ = (held_in xid table WRITING (tried xid table WRITING db.locks) (granted_holds_it xid table WRITING db.locks granted),
-              keeps.locks xid table free (keeps.waits (without_waiter xid db.waits) db was))
+              keeps.locks xid table WRITING free (keeps.waits (without_waiter xid db.waits) db was))
             lock (some holder) _ it = wait_keeps at xid holder free it story (keeps.waits (without_waiter xid db.waits) db was)
 
     abbrev Hits : (xid table at id : ℕ) → Db → Spot → Db → Type 0
@@ -186,14 +198,15 @@ mod _ (Inv : Db → Type 0) where
 
     -- UPDATE or DELETE goes on with the row locked.
     taking_keeps : (xid table at id : ℕ) (mode : RowMode) (next : Db → Db × Outcome) (db : Db) → Works xid table at db
-        → ((now : Db) → now.tables ≡ db.tables → now.status ≡ db.status → Works xid table at now → Inv (next now).0)
+        → ((now : Db) → now.tables ≡ db.tables → now.status ≡ db.status → snapshot_of at now ≡ snapshot_of at db
+          → Works xid table at now → Inv (next now).0)
         → Inv (taking at xid table id mode next db).0
     taking_keeps xid table at id mode next db works goes =
         let it = works.0.it in
         let all = row_tried xid table id (strength mode) db.row_locks in
         taking_exact at xid table id mode db it.mine it.here (λ it. Inv it.0) next
           (λ holder is. wait_keeps at xid holder (with_row_locks all db) it works.0.story (keeps.asks xid table id mode db is works.1.1))
-          λ locked asked. goes (holding_rows at it.mine locked all db) refl refl
+          λ locked asked. goes (holding_rows at it.mine locked all db) refl refl (looks_same at it.mine locked all db it.here)
             (held_writing old xid table at locked all db works.0,
               (works.1.0, asked_keeps at xid table id mode it.mine locked db it.here it.same asked works.1.1))
 
@@ -228,18 +241,18 @@ mod _ (Inv : Db → Type 0) where
             (λ is. rw is (then_keeps (Hits xid table at id db) (target at xid table id db) _
               (target_gives xid table at id db works)
               λ spot from aim. taking_keeps xid table at id (update_mode (old_row table spot from) row (table_at table from).indexes)
-                (replace at xid table id row spot) from (aim.0.writing, aim.1) λ now tables status works.
+                (replace at xid table id row spot) from (aim.0.writing, aim.1) λ now tables status looks works.
                 free_keeps at xid Duplicate (unique_allows now.status xid (table_at table now) (some id) row) _ now
                   works.0.it works.0.story works.1.1 λ free. keeps.updates xid table at id now spot row now
-                    (still_aimed old xid table at id db spot from now aim.0 tables status works.0) works.1.0 free works.1.1))
+                    (still_aimed old xid table at id db spot from now aim.0 tables status looks works.0) works.1.0 free works.1.1))
             (λ isnt. rw isnt works.1.1)
 
     pub delete_keeps : (xid table id : ℕ) (db : Db) → Good db.tables → Story old db → Inv db → Inv (delete xid table id db).0
     delete_keeps xid table id db good story was =
         then_keeps (Works xid table) (writer xid table db) (delete_at_place xid table id) (writer_gives xid table db good story was)
           λ at db works. then_keeps (Hits xid table at id db) (target at xid table id db) _ (target_gives xid table at id db works)
-            λ spot from aim. taking_keeps xid table at id RowUpdate _ from (aim.0.writing, aim.1) λ now tables status works.
-              keeps.deletes xid table at id now spot now (still_aimed old xid table at id db spot from now aim.0 tables status works.0)
+            λ spot from aim. taking_keeps xid table at id RowUpdate _ from (aim.0.writing, aim.1) λ now tables status looks works.
+              keeps.deletes xid table at id now spot now (still_aimed old xid table at id db spot from now aim.0 tables status looks works.0)
                 works.1.0 works.1.1
 
     -- It leaves, and its rows are free.
@@ -255,13 +268,14 @@ mod _ (Inv : Db → Type 0) where
     undone_keeps at xid db is story was =
         let (mine, here, same) = active_is xid db.active at is in
         let it = all_at (IsActive db.status) db.active at mine here story.running.each in
-        keeps.settles xid 2 (leave at (let_go at xid db)) (omega only (it.low, same)) (λ e. omega only e)
+        keeps.aborts xid (leave at (let_go at xid db)) (omega only (it.low, same))
           (subst (λ xid. (state db.status xid ≡ 0) ⊎ (state db.status xid ≡ 2)) same
             (by_bool mine.failed (λ off. inr (it.now ∙ rw off refl)) (λ on. inl (it.now ∙ rw on refl))))
           (gone_keeps at xid db is story was)
 
-    pub commit_keeps : (xid : ℕ) (db : Db) → Story old db → Inv db → Inv (commit xid db).0
-    commit_keeps xid db story was = go (active_at xid db.active) refl
+    pub commit_keeps : (xid : ℕ) (db : Db) → ((now : Db) → xid < length now.status → state now.status xid ≡ 0 → Inv now → Inv (settle 1 xid now))
+        → Story old db → Inv db → Inv (commit xid db).0
+    commit_keeps xid db commits story was = go (active_at xid db.active) refl
       where
         Ends : ℕ → Db × Bool → Type 0
         Ends at step = (step ≡ (let_go at xid db, true)) ⊎ Logged (ops_at at db.active) (let_go at xid db) step
@@ -278,13 +292,13 @@ mod _ (Inv : Db → Type 0) where
             is = all_at (IsActive db.status) db.active at it.mine it.here story.running.each
             low : xid < length db.status
             low = omega only (is.low, it.same)
-            open_ : (state db.status xid ≡ 0) ⊎ (state db.status xid ≡ 1)
-            open_ = inl (ap (state db.status) (sym it.same) ∙ is.now ∙ rw it.on refl)
+            open_ : state db.status xid ≡ 0
+            open_ = ap (state db.status) (sym it.same) ∙ is.now ∙ rw it.on refl
             go : (step : Db × Bool) → Ends at step → Inv (commit_logged at xid step).0
             go step (inl is) = subst (λ step. Inv (commit_logged at xid step).0) (sym is)
-                (keeps.settles xid 1 left low (λ e. omega only e) open_ gone)
+                (commits left low open_ gone)
             go _ (inr (wrote payload _ _)) =
-                keeps.settles xid 1 (with_frame db.tables payload left) low (λ e. omega only e) open_ (keeps.logs payload left gone)
+                commits (with_frame db.tables payload left) low open_ (keeps.logs payload left gone)
             go _ (inr refused_it) = undone_keeps at xid db there story was
 
         go : (found : Option ℕ) → active_at xid db.active ≡ found → Inv (commit xid db).0

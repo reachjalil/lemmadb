@@ -7,6 +7,7 @@ from Rattle.lemma_mvcc.specs use state, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Drafts use start_index
 from Rattle.lemma_core.specs.Engine use
     LAST, Spot, WRITING, active_at, and_then, change_versions, changed_at, delete, delete_at_place, did,
     end_version, ended, fail, if_free, insert, insert_at_place, is_failed, is_held, lock, made, may_target,
@@ -14,9 +15,11 @@ from Rattle.lemma_core.specs.Engine use
     target, target_at, target_seen, update, update_at_place, update_mode, wait, waiting, with_locked, with_locks,
     with_new_row, with_new_version, with_row_locks, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, may_end, newest, seen_version
+from Rattle.lemma_core.specs.Lemmas.Drafting use start_cases
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
-    Cell, Held, Ready, State, Target, beyond, count, ends_known, ends_unseen, last, last_none, live, made_known, made_last, made_unseen, makes_it, no_row, not_held, ends_it, stands
+    Cell, Held, Ready, State, Target, beyond, count, ends_it, ends_known, ends_unseen, last, last_none, live, made_known, made_last,
+    made_unseen, makes_it, no_row, not_held, stands
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Mirror, mirror_same
 from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Holds, Working, holds_abort, holds_entry, holds_fail, holds_write
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use
@@ -27,7 +30,7 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use Noted, gone_noted, put_no
 from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use popped_made
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, NoTable, Numbered, Row, after_op, alike_back, alike_changed, alike_grown, shown, width_low
 from Rattle.lemma_core.specs.Lemmas.Running use
-    IsActive, Running, all_at, fail_cases, fails_running, notes_running, same_running, set_there
+    IsActive, Running, all_at, fail_cases, fails_running, notes_running, running_set, same_running, set_there
 from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, lock_cases, taking_cases
 from Rattle.lemma_core.specs.RowLock use RowLocks
 from Rattle.lemma_core.specs.Table use can_apply, changed, no_record, unique_allows
@@ -81,6 +84,17 @@ on_there at xid db is on =
     let it = active_is xid db.active at is in
     record { mine = it.0; here = it.1; same = it.2; on = let running = rw it.1 at on in grind only running }
 
+-- It sees the same with other row locks.
+pub looks_same : (at : ℕ) (mine : Active) (locked : List Locked) (all : RowLocks) (db : Db) → get_elem? db.active at ≡ some mine
+    → snapshot_of at (holding_rows at mine locked all db) ≡ snapshot_of at db
+looks_same at mine locked all db here =
+    let its = with_locked locked mine in
+    ap (λ found. snapshot_for found (holding_rows at mine locked all db)) (set_there db.active at mine its here)
+    ∙ ap (λ others. cond (stays mine)
+        (record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running })
+        (record { own = mine.xid; next = length db.status; running = others })) (running_set db.active at mine its here refl refl)
+    ∙ ap (λ found. snapshot_for found db) (sym here)
+
 -- What a change did to the cells, and that it can be taken back
 pub record Turned (s : State) (x : ℕ) (op : Op) (t id : ℕ) (old new : (t id : ℕ) → List Version) : Type 0 where
   pub elsewhere : (i j : ℕ) → (eqb t i && eqb id j) ≡ false → (new i j ≡ old i j) × ((ws : List Version) → back_op x op i j ws ≡ ws)
@@ -119,6 +133,11 @@ mod _ (old : List ℕ) where
   wait_story : (at xid holder : ℕ) (db : Db) → At at xid db.active → Story db → Story (wait at xid holder db).0
   wait_story at xid holder db it story = by_bool (deadlock (waiting xid holder db).waits xid)
       (λ is. rw is (fail_story at xid (waiting xid holder db) it story)) λ isnt. rw isnt story
+
+  pub start_story : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Story db → Story (start_index xid table columns unique db).0
+  start_story xid table columns unique db story = start_cases Story xid table columns unique db story (λ _ _ _ _ _ _ _. story)
+      λ at mine holder here own idle _. wait_story at xid holder (with_waits (without_waiter xid db.waits) db)
+        (record { mine = mine; here = here; same = own; on = idle.on }) story
 
   -- ---- One step after another
 
@@ -179,12 +198,14 @@ mod _ (old : List ℕ) where
 
   -- UPDATE or DELETE goes on with the row locked.
   taking_story : (xid table at id : ℕ) (mode : RowMode) (next : Db → Db × Outcome) (db : Db) → Writing xid table at db
-      → ((now : Db) → now.tables ≡ db.tables → now.status ≡ db.status → Writing xid table at now → Story (next now).0)
+      → ((now : Db) → now.tables ≡ db.tables → now.status ≡ db.status → snapshot_of at now ≡ snapshot_of at db
+        → Writing xid table at now → Story (next now).0)
       → Story (taking at xid table id mode next db).0
   taking_story xid table at id mode next db w goes =
       taking_cases at xid table id mode db mine w.it.here (λ it. Story it.0) next
         (λ all holder. wait_story at xid holder (with_row_locks all db) w.it w.story)
-        λ all locked. goes (holding_rows at mine locked all db) refl refl (held_writing xid table at locked all db w)
+        λ all locked. goes (holding_rows at mine locked all db) refl refl (looks_same at mine locked all db w.it.here)
+          (held_writing xid table at locked all db w)
     where
       mine : Active
       mine = w.it.mine
@@ -313,6 +334,10 @@ mod _ (old : List ℕ) where
         rw (itself table, itself id) (subst (λ ws. Close s ws (cell db.tables table id)) (sym (ap (reopened xid) (popped_made xid row [])))
           (subst (Close s []) (sym (below_none id (the db.tables table).records (w.good table).fresh)) tt))
 
+    pub store_row : cell (changed table (with_new_row xid row) db.tables) table (the db.tables table).next_id ≡ [ made xid row ]
+    store_row = here_it_is xid table at db w (with_new_row xid row) (Put table (the db.tables table).next_id row) (the db.tables table).next_id
+        [ made xid row ] new_rows (λ i j isnt ws. rw isnt refl) new_is.1 new_undoes
+
     pub store_turn : Turned (state db.status) xid (Put table (the db.tables table).next_id row) table (the db.tables table).next_id
         (cell db.tables) (cell (changed table (with_new_row xid row) db.tables))
     store_turn = row_turn xid table at db w (with_new_row xid row) (Put table (the db.tables table).next_id row) (the db.tables table).next_id
@@ -401,6 +426,7 @@ mod _ (old : List ℕ) where
     pub version : Version
     pub there : get_elem? (cell db.tables table id) spot.1 ≡ some version
     pub free : Target (state db.status) xid version
+    pub sees : visible db.status (snapshot_of at db) version.xmin version.xmax ≡ true
 
   pub target_post : (xid table at id : ℕ) (db : Db) → Writing xid table at db → Post (Aimed xid table at id db) (target at xid table id db)
   target_post xid table at id db w = go (find id (ids records)) refl
@@ -423,22 +449,28 @@ mod _ (old : List ℕ) where
                 ap (λ vs. get_elem? vs i) (sym (found_there id place records is).2) ∙ it.0 in
               let real : xid ≢ 0 = λ e. omega only (w.story.running.first, (running_now xid table at db w).0, ap (state db.status) e) in
               may (may_end db.status xid v.xmax) refl there
-                (aims db.status (snapshot_of at db) xid v w.story.running.first real (snapshot_own at xid db w.it) it.1)
+                (aims db.status (snapshot_of at db) xid v w.story.running.first real (snapshot_own at xid db w.it) it.1) it.1
             where
               may : (verdict : Verdict) → may_end db.status xid (get_or (get_or records place no_record).versions i no_version).xmax ≡ verdict
                   → get_elem? (cell db.tables table id) i ≡ some (get_or (get_or records place no_record).versions i no_version)
                   → (may_end db.status xid (get_or (get_or records place no_record).versions i no_version).xmax ≡ Free
                     → Target (state db.status) xid (get_or (get_or records place no_record).versions i no_version))
+                  → visible db.status (snapshot_of at db) (get_or (get_or records place no_record).versions i no_version).xmin
+                      (get_or (get_or records place no_record).versions i no_version).xmax ≡ true
                   → Post (Aimed xid table at id db) (may_target at xid (place, i) verdict db)
-              may Free free there aim = record { same = refl; writing = w; place = is; version = _; there = there; free = aim free }
-              may (Wait holder) _ _ _ = wait_story at xid holder db w.it w.story
-              may TooLate _ _ _ = fail_story at xid db w.it w.story
+              may Free free there aim sees_it = record {
+                same = refl; writing = w; place = is; version = _; there = there; free = aim free; sees = sees_it
+              }
+              may (Wait holder) _ _ _ _ = wait_story at xid holder db w.it w.story
+              may TooLate _ _ _ _ = fail_story at xid db w.it w.story
 
   -- The row is still there, once it is locked.
   pub still_aimed : (xid table at id : ℕ) (from : Db) (spot : Spot) (db now : Db) → Aimed xid table at id from spot db
-      → now.tables ≡ db.tables → now.status ≡ db.status → Writing xid table at now → Aimed xid table at id now spot now
-  still_aimed xid table at id from spot db now aim tables status w = record {
-    same = refl; writing = w; place = rw tables aim.place; version = aim.version; there = rw tables aim.there; free = rw status aim.free
+      → now.tables ≡ db.tables → now.status ≡ db.status → snapshot_of at now ≡ snapshot_of at db → Writing xid table at now
+      → Aimed xid table at id now spot now
+  still_aimed xid table at id from spot db now aim tables status looks w = record {
+    same = refl; writing = w; place = rw tables aim.place; version = aim.version; there = rw tables aim.there; free = rw status aim.free;
+    sees = rw (looks, status) aim.sees
   }
 
   below_at : (n id i : ℕ) (l : List ℕ) → AllBelow n l → get_elem? l i ≡ some id → id < n
@@ -506,6 +538,10 @@ mod _ (old : List ℕ) where
       put_undoes = rw (itself table, itself id) (unmade s xid now.0 w.story.running.first (cell db.tables table id) spot.1 aim.version
           aim.there aim.free (w.story.holds.cells table id) tidy row)
 
+      pub update_row : cell (changed table (with_new_version xid id row spot) db.tables) table id ≡ vs ++ [ made xid row ]
+      update_row = here_it_is xid table at db w (with_new_version xid id row spot) (Put table id row) id (vs ++ [ made xid row ])
+          (rows_after (λ vs. changed_at spot.1 (ended xid) vs ++ [ made xid row ])) (λ i j isnt ws. rw isnt refl) put_is.1 put_undoes
+
       pub update_turn : Turned s xid (Put table id row) table id (cell db.tables) (cell (changed table (with_new_version xid id row spot) db.tables))
       update_turn = row_turn xid table at db w (with_new_version xid id row spot) (Put table id row) id (vs ++ [ made xid row ])
           (rows_after (λ vs. changed_at spot.1 (ended xid) vs ++ [ made xid row ])) (λ i j isnt ws. rw isnt refl) put_is.1 put_undoes
@@ -513,6 +549,10 @@ mod _ (old : List ℕ) where
     gone_undoes : Close s (back_op xid (Gone table id) table id vs) (cell db.tables table id)
     gone_undoes = rw (itself table, itself id) (reopens s xid now.0 w.story.running.first (cell db.tables table id) spot.1 aim.version aim.there
         aim.free (w.story.holds.cells table id) tidy)
+
+    pub delete_row : cell (changed table (end_version xid spot) db.tables) table id ≡ vs
+    delete_row = here_it_is xid table at db w (end_version xid spot) (Gone table id) id vs (rows_after (changed_at spot.1 (ended xid)))
+        (λ i j isnt ws. rw isnt refl) ready.held gone_undoes
 
     pub delete_turn : Turned s xid (Gone table id) table id (cell db.tables) (cell (changed table (end_version xid spot) db.tables))
     delete_turn = row_turn xid table at db w (end_version xid spot) (Gone table id) id vs (rows_after (changed_at spot.1 (ended xid)))
@@ -560,8 +600,8 @@ mod _ (old : List ℕ) where
           (λ is. rw is (then_story (Aimed xid table at id db) (target at xid table id db) _
             (target_post xid table at id db w) λ spot from found.
             taking_story xid table at id (update_mode (old_row table spot from) row (table_at table from).indexes)
-              (replace at xid table id row spot) from found.writing λ db' tables status w.
-              let aim = still_aimed xid table at id db spot from db' found tables status w in
+              (replace at xid table id row spot) from found.writing λ db' tables status looks w.
+              let aim = still_aimed xid table at id db spot from db' found tables status looks w in
               let same_width : eqb (length row) (the db'.tables table).columns ≡ true =
                 ap (λ tables. eqb (length row) (the tables table).columns) (tables ∙ ap (λ (db : Db). db.tables) found.same) ∙ is in
               if_free_story at xid Duplicate (unique_allows db'.status xid (table_at table db') (some id) row) _ db'
@@ -572,5 +612,5 @@ mod _ (old : List ℕ) where
   delete_story xid table id db fits good story =
       then_story (Writing xid table) (writer xid table db) (delete_at_place xid table id) (writer_post xid table db good story)
         λ at db w. then_story (Aimed xid table at id db) (target at xid table id db) _ (target_post xid table at id db w)
-          λ spot from found. taking_story xid table at id RowUpdate _ from found.writing λ db' tables status w.
-            delete_there xid table at id db' spot db' (still_aimed xid table at id db spot from db' found tables status w) fits
+          λ spot from found. taking_story xid table at id RowUpdate _ from found.writing λ db' tables status looks w.
+            delete_there xid table at id db' spot db' (still_aimed xid table at id db spot from db' found tables status looks w) fits

@@ -9,7 +9,7 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, turn
 from Rattle.lemma_core.specs.Ops use
     Read, before_ops, body_of, first_word, first_words, gone_of, index_count, index_of, op_of, ops_from, ops_of,
     put_id_of, put_of, put_size_of, with_word, words_of
-from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use
     drop, drop-drop, drop-take, drop_of_length-le, get_elem?, length, length-append, length-drop, take,
@@ -147,11 +147,14 @@ mod _ (bytes : List ℕ) (at : ℕ) where
       nine_there : at + 9 ≤ length bytes
       nine_there = omega (there (at + 1) read, at_fits bytes at tagged)
 
-      pub read_other : tag ≢ 1 → tag ≢ 2 → tag ≢ 3 → tag ≢ 4 → ReadAt bytes at none
-      read_other a b c d = body ∙ grind only (a, b, c, d)
+      pub read_other : tag ≢ 1 → tag ≢ 2 → tag ≢ 3 → tag ≢ 4 → tag ≢ 5 → ReadAt bytes at none
+      read_other a b c d e = body ∙ grind only (a, b, c, d, e)
 
       pub read_table : tag ≡ 1 → ReadAt bytes at (some (AddTable first, at + 9))
       read_table is = (omega, nine_there, body ∙ rw is refl)
+
+      pub read_drop : tag ≡ 5 → ReadAt bytes at (some (DropIndex first, at + 9))
+      read_drop is = (omega, nine_there, body ∙ rw is refl)
 
       -- The second word of `Put` and `Gone`
       second : (next : ℕ → List ℕ → Read) {id : ℕ} → some id ≡ first_word (drop (at + 9) bytes)

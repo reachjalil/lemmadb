@@ -1,0 +1,155 @@
+-- `start_index` and `finish_index`, case by case. The tree of a full draft has all that `create_index` would put into
+-- it. So `finish_index` does what `create_index` does once it has the lock: `same_end`.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool, put_present
+from Rattle.lemma_lock.specs use blocker, holds, tried
+from Rattle.lemma_core.specs.Drafts use
+    Distinct, Whole, finish_index, has_columns, is_full, is_idle, may_go_on, new_draft, start_index
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, active_at, append_ops, build_index, is_failed, refused, table_at, wait, with_locks, with_tables, with_waits,
+    without_waiter
+from Rattle.lemma_core.specs.Lemmas.Running use active_there
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Table use
+    RecordsIn, Tree, VersionsIn, all_under, changed, fill, fill_versions, key_of, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, BadInput, Db, Done, Draft, Every, Full, Live, Outcome, Refused, Stage, heap-Record as Record,
+    heap-Version as Version, ops-Op as Op
+from RattleGenerated.Prelude use Ok, Result
+from native.Bool use leb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A tree that has the entries stays as it is
+
+versions_present : (columns : List ℕ) (id : ℕ) (vs : List Version) (tree : Tree) → Sorted tree → VersionsIn columns tree id vs
+    → fill_versions columns id vs tree ≡ tree
+versions_present _ _ [] _ _ _ = refl
+versions_present columns id (v ∷ rest) tree sorted all =
+    ap (λ tree. fill_versions columns id rest tree) (put_present (key_of columns v.row, id) tree sorted all.0)
+    ∙ versions_present columns id rest tree sorted all.1
+
+pub fill_present : (records : List Record) (columns : List ℕ) (tree : Tree) → Sorted tree → RecordsIn columns tree records
+    → fill records columns tree ≡ tree
+fill_present [] _ _ _ _ = refl
+fill_present (it ∷ rest) columns tree sorted all =
+    ap (λ tree. fill rest columns tree) (versions_present columns it.id it.versions tree sorted all.0)
+    ∙ fill_present rest columns tree sorted all.1
+
+-- ---- What a draft's transaction is like while the draft can go on
+
+pub record Idle (mine : Active) : Type 0 where
+  pub on : mine.failed ≡ false
+  pub unmarked : mine.marked ≡ false
+  pub nothing : mine.ops ≡ []
+
+no_ops : (ops : List Op) → length ops ≡ 0 → ops ≡ []
+no_ops [] _ = refl
+no_ops (_ ∷ _) is = absurd cc
+
+pub idle_means : (at : ℕ) (mine : Active) (db : Db) → get_elem? db.active at ≡ some mine → is_idle at db ≡ true → Idle mine
+idle_means at mine db here is =
+    let all = rw here at is in
+    record { on = grind only all; unmarked = grind only all; nothing = no_ops mine.ops (grind only all) }
+
+pub record Going (draft : Draft) (db : Db) : Type 0 where
+  pub at : ℕ
+  pub mine : Active
+  pub here : get_elem? db.active at ≡ some mine
+  pub same : mine.xid ≡ draft.xid
+  pub idle : Idle mine
+  pub low : draft.table < length db.tables
+  pub has_them : has_columns draft.table draft.columns db ≡ true
+  pub under : all_under (table_at draft.table db).columns draft.columns ≡ true
+  pub locked : holds draft.xid draft.table BUILDING db.locks ≡ true
+
+pub table_low : (table : ℕ) (columns : List ℕ) (db : Db) → has_columns table columns db ≡ true → table < length db.tables
+table_low table columns db is = let low : leb (length db.tables) table ≡ false = grind only is in grind only low
+
+pub goes_means : (draft : Draft) (db : Db) → may_go_on draft db ≡ true → Going draft db
+goes_means draft db goes = place (active_at draft.xid db.active) refl
+  where
+    place : (at : Option ℕ) → active_at draft.xid db.active ≡ at → Going draft db
+    place none is = absurd (cc only (rw is at goes))
+    place (some at) is =
+        let (mine, here, same) = active_there draft.xid db.active at is in
+        let all : is_idle at db && (has_columns draft.table draft.columns db && holds draft.xid draft.table BUILDING db.locks) ≡ true =
+          rw is at goes in
+        let idle : is_idle at db ≡ true = grind only all in
+        let has_them : has_columns draft.table draft.columns db ≡ true = grind only all in
+        record {
+          at = at; mine = mine; here = here; same = same; idle = idle_means at mine db here idle;
+          low = table_low draft.table draft.columns db has_them; has_them = has_them;
+          under = grind only has_them; locked = grind only all;
+        }
+
+-- ---- The two calls
+
+pub start_cases : (P : Db → Type 0) (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db)
+    → P db
+    → ((at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.xid ≡ xid → Idle mine → has_columns table columns db ≡ true
+      → blocker xid table BUILDING db.locks ≡ none
+      → P (with_locks (tried xid table BUILDING db.locks) (with_waits (without_waiter xid db.waits) db)))
+    → ((at : ℕ) (mine : Active) (holder : ℕ) → get_elem? db.active at ≡ some mine → mine.xid ≡ xid → Idle mine
+      → table < length db.tables → P (wait at xid holder (with_waits (without_waiter xid db.waits) db)).0)
+    → P (start_index xid table columns unique db).0
+start_cases P xid table columns unique db same takes waits_ = place (active_at xid db.active) refl
+  where
+    free : Db
+    free = with_waits (without_waiter xid db.waits) db
+    lock : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.xid ≡ xid → Idle mine → has_columns table columns db ≡ true
+        → (found : Option ℕ) → blocker xid table BUILDING db.locks ≡ found
+        → P (elim found as (λ _. Db × Result Draft Outcome) [
+          | none ↦ (with_locks (tried xid table BUILDING db.locks) free, Ok (new_draft xid table columns unique))
+          | some holder ↦ refused (wait at xid holder free)
+        ]).0
+    lock at mine here own idle has_them none granted = takes at mine here own idle has_them granted
+    lock at mine here own idle has_them (some holder) _ = waits_ at mine holder here own idle (table_low table columns db has_them)
+    place : (at : Option ℕ) → active_at xid db.active ≡ at → P (start_index xid table columns unique db).0
+    place none is = rw is same
+    place (some at) is =
+        let (mine, here, own) = active_there xid db.active at is in
+        by_bool (is_failed at db) (λ off. rw (is, off) same)
+          λ on. by_bool (is_idle at db && has_columns table columns db)
+            (λ fine.
+              let idle : is_idle at db ≡ true = grind only fine in
+              rw (is, on, fine) (lock at mine here own (idle_means at mine db here idle) (grind only fine) (blocker xid table BUILDING db.locks) refl))
+            λ isnt. rw (is, on, isnt) same
+
+full_is : (stage : Stage) → is_full stage ≡ true → stage ≡ Full
+full_is Full _ = refl
+full_is Live is = absurd cc
+full_is Every is = absurd cc
+full_is Refused is = absurd cc
+
+pub same_end : (draft : Draft) (db : Db) → Sorted draft.tree → draft.stage ≡ Full → may_go_on draft db ≡ true
+    → RecordsIn draft.columns draft.tree (table_at draft.table db).records
+    → finish_index draft db ≡ build_index draft.table draft.columns draft.unique draft.tree db
+same_end draft db sorted full goes all =
+    let is : is_full draft.stage ≡ true = rw full refl in
+    rw (is, goes) (ap with_tree (sym (fill_present (table_at draft.table db).records draft.columns draft.tree sorted all)))
+  where
+    with_tree : Tree → Db × Outcome
+    with_tree tree =
+        let written = append_ops (ops_bytes [ AddIndex draft.table draft.unique draft.columns ]) db in
+        cond written.1
+          (with_tables (changed draft.table (with_index draft.columns draft.unique tree) written.0.tables) written.0, Done)
+          (written.0, BadInput)
+
+pub finish_cases : (P : Db → Type 0) (draft : Draft) (db : Db) → Sorted draft.tree → Whole draft db
+    → P db
+    → (Going draft db → (draft.unique ≡ true → Distinct db.status draft.columns (table_at draft.table db).records)
+      → P (build_index draft.table draft.columns draft.unique draft.tree db).0)
+    → P (finish_index draft db).0
+finish_cases P draft db sorted whole same builds = by_bool (is_full draft.stage && may_go_on draft db)
+    (λ all.
+      let full : draft.stage ≡ Full = full_is draft.stage (grind only all) in
+      let goes : may_go_on draft db ≡ true = grind only all in
+      let (covers, apart) = whole full goes in
+      subst (λ (it : Db × Outcome). P it.0) (sym (same_end draft db sorted full goes covers)) (builds (goes_means draft db goes) apart))
+    (λ isnt. rw isnt same)

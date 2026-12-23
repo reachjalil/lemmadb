@@ -2,22 +2,23 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_lock.specs use blocker, deadlock, recorded
+from Rattle.lemma_lock.specs use blocker, deadlock, recorded, tried
 from Rattle.lemma_mvcc.specs use seen, state, visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+from Rattle.lemma_core.specs.Drafts use start_index
 from Rattle.lemma_core.specs.Engine use
-    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun, change_versions, changed_at,
-    commit, commit_logged, delete, delete_at_place, did, end_version, ended as end_of, fail, fresh_snapshot, hold,
-    holding, if_free, insert, insert_at_place, is_failed, is_held, leave, let_go, lock, lock_table, logged, made,
-    mark, marking, may_target, no_version, old_row, ops_at, replace, snapshot_for, snapshot_of, stays, store,
-    table_at, target, target_at, target_seen, taking, undo, update, update_at_place, update_mode, wait, waiting,
-    with_active, with_locked, with_new_row, with_new_version, with_row_locks, with_waits, without_waiter, writer,
-    writer_at
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun, change_versions,
+    changed_at, commit, commit_logged, delete, delete_at_place, did, end_version, ended as end_of, fail, fresh_snapshot,
+    hold, holding, if_free, insert, insert_at_place, is_failed, is_held, leave, let_go, lock, lock_table, logged, made,
+    mark, marking, may_target, no_version, old_row, ops_at, replace, snapshot_for, snapshot_of, stays, store, table_at,
+    target, target_at, target_seen, taking, undo, update, update_at_place, update_mode, wait, waiting, with_active,
+    with_locked, with_log, with_new_row, with_new_version, with_row_locks, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed, shown_more
+from Rattle.lemma_core.specs.Lemmas.Drafting use start_cases
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     Allowed, Kept, Quiet, Ready, at_place, bare_quiet, did_quiet, entry_quiet, fail_quiet,
     get_or_is, get_or_none, held_is, kept_through, leave_kept, passes, quiet_through, set_changes,
@@ -266,6 +267,16 @@ waits_quiet at xid table holder mine db fine ready =
             there = ready.there;
           }))))
       λ is. rw is start
+
+pub start_quiet : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Holds db → Quiet xid db (start_index xid table columns unique db).0
+start_quiet xid table columns unique db fine = start_cases (Quiet xid db) xid table columns unique db (quiet_same xid db fine)
+    (λ _ _ _ _ _ _ _.
+      bare_quiet xid db fine (tried xid table BUILDING db.locks) (without_waiter xid db.waits) db.log db.frames db.row_locks)
+    λ at mine holder here own idle there.
+      let free = with_waits (without_waiter xid db.waits) db in
+      quiet_through xid db free (wait at xid holder free).0
+        (bare_quiet xid db fine db.locks (without_waiter xid db.waits) db.log db.frames db.row_locks)
+        (waits_quiet at xid table holder mine free fine (record { here = here; same = own; unfailed = idle.on; there = there }))
 
 -- What the first step gives, if it gives something
 abbrev Gives : {A : Type 0} → (Db → A → Type 0) → Db × Result A Outcome → Type 0
@@ -594,18 +605,6 @@ lock_quiet xid table id mode waits db fine =
     beside all its = bare_quiet xid db fine db.locks its db.log db.frames all
 
 -- ---- COMMIT and ROLLBACK
-
-abbrev pub with_log : (log : List ℕ) (frames : ℕ) → Db → Db
-with_log log frames db = record {
-  tables = db.tables;
-  status = db.status;
-  active = db.active;
-  locks = db.locks;
-  waits = db.waits;
-  log = log;
-  frames = frames;
-  row_locks = db.row_locks;
-}
 
 -- A write to the log changes the log, if it succeeds.
 abbrev pub OnlyLog : Db → Db → Type 0

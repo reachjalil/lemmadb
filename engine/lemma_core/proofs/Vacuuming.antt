@@ -1,0 +1,239 @@
+-- `lib.rt`: the vacuum of chosen rows, `drop_empty` and `drop_last_index`
+from RattleGenerated.Prelude use ThisTarget
+mod Vacuuming ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_core.specs use
+    append, find, ids, not_empty, ops_bytes, removed_by, shortened, vacuum_row, with_rows, with_tables,
+    without_empty
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_empty, keeps_front, keeps_row, keeps_shorter
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_set, counted, set_twice
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use append_keeps, drop_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use
+    Emptying, count_goes, count_stays, emptying_cut, emptying_here, emptying_keep, emptying_start, row_cleaned,
+    rowing_end, rowing_next, rows_done
+from Rattle.lemma_core.types use Done, DropIndex, Table, heap-Record as Record
+from native.List use get_elem?, length, set
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub removable_in-loop-i-preserved {𝓁} : needs.removable_in-loop-i-preserved-goal {𝓁}
+removable_in-loop-i-preserved known =
+    let gone = removed_by known.args.status.now known.args.horizon in
+    let versions = known.args.versions.now in
+    let i = known.loop-i.i in
+    let count = known.loop-i.count in
+    rw (counted i _ _ known.loop-i-test.is known.len.range) (elim known.if-removable.branch [
+      | inl way ↦ rw (way.count-is, way.count.is)
+          (count_goes gone versions i count known.element-versions.is known.loop-i.invariant
+            (sym known.removable.ensures.value ∙ way.if-removable.is))
+      | inr way ↦ rw way.count-is
+          (count_stays gone versions i count known.element-versions.is known.loop-i.invariant
+            (sym known.removable.ensures.value ∙ way.if-removable.is))
+    ])
+
+pub vacuum_row-invariant_of-table {𝓁} : needs.vacuum_row-invariant_of-table-goal {𝓁}
+vacuum_row-invariant_of-table known =
+    let args = known.args in
+    let old = args.table.old in
+    let place = known.in-Some.field-0 in
+    let now : Table = record old {
+          records = known.borrow-deref_mut.new; indexes = known.borrow-vacuum_record-2.new
+        } in
+    let found : find args.id (ids old.records) ≡ some place =
+          grind only (known.in-Some.is, known.find-at.ensures.value, known.deref.ensures.value) in
+    let there : get_elem? old.records place ≡ some known.element-value.value =
+          grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let records : now.records ≡ set old.records place known.borrow-vacuum_record.new =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    let is = row_cleaned args.status.now args.horizon args.id old now place known.vacuum_record.result found there
+          (ap (λ l. with_rows old old.next_id l now.indexes) records) known.vacuum_record.ensures.value in
+    keeping now (keeps_row old now (kept known.ranges.table-invariant) args.status.now args.horizon args.id
+      (ap (λ (left : Table × ℕ). left.0) is))
+
+pub vacuum_row-returns {𝓁} : needs.vacuum_row-returns-goal {𝓁}
+vacuum_row-returns known =
+    let args = known.args in
+    let old = args.table.old in
+    let place = known.in-Some.field-0 in
+    let now : Table = record old {
+          records = known.borrow-deref_mut.new; indexes = known.borrow-vacuum_record-2.new
+        } in
+    let found : find args.id (ids old.records) ≡ some place =
+          grind only (known.in-Some.is, known.find-at.ensures.value, known.deref.ensures.value) in
+    let there : get_elem? old.records place ≡ some known.element-value.value =
+          grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let records : now.records ≡ set old.records place known.borrow-vacuum_record.new =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    ap (λ table. (table, known.vacuum_record.result)) known.end-table
+    ∙ row_cleaned args.status.now args.horizon args.id old now place known.vacuum_record.result found there
+        (ap (λ l. with_rows old old.next_id l now.indexes) records) known.vacuum_record.ensures.value
+
+-- ---- `vacuum_rows`
+
+pub impl-Db-vacuum_rows-rows-preserved {𝓁} : needs.impl-Db-vacuum_rows-rows-preserved-goal {𝓁}
+impl-Db-vacuum_rows-rows-preserved known =
+    let db = known.args.self.old in
+    let t = known.args.table in
+    let low = known.oldest-oldest.result in
+    let tables = known.rows.self-tables in
+    let i = known.rows.i in
+    let id = known.element-ids.value in
+    let its = known.element-value.value in
+    let now = known.borrow-vacuum_row.new in
+    let (_, so_far) = known.rows.invariant in
+    let there : get_elem? tables t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let is : (now, known.vacuum_row-more.result) ≡ vacuum_row db.status low id its =
+          known.vacuum_row-more.ensures.value ∙ ap (λ status. vacuum_row status low id its) known.deref.ensures.value in
+    let after : known.borrow-deref_mut.new ≡ set tables t now =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    ( refl
+    , rw (counted i _ _ known.rows-test.is known.len-2.range, after, known.add_counts-gone.ensures.value)
+        (rowing_next db.status low t known.args.ids.now db.tables tables now i known.rows.gone
+          known.vacuum_row-more.result there known.element-ids.is is so_far))
+
+pub impl-Db-vacuum_rows-returns {𝓁} : needs.impl-Db-vacuum_rows-returns-goal {𝓁}
+impl-Db-vacuum_rows-returns known =
+    let db = known.args.self.old in
+    let t = known.args.table in
+    let rows = known.args.ids.now in
+    let low = known.oldest-oldest.result in
+    let tables = known.rows.self-tables in
+    let gone = known.rows.gone in
+    let (_, so_far) = known.rows.invariant in
+    let (_, there) = has_some db.tables t (omega only (known.if-table-len.is, known.len.ensures.value)) in
+    ap (λ now. (now, gone)) known.end-self
+    ∙ rows_done db t rows tables gone low there known.oldest-oldest.ensures.value
+        (rowing_end db.status low t rows db.tables tables known.rows.i gone
+          (omega only (known.rows-test.is, known.len-2.ensures.value)) so_far)
+
+-- ---- `drop_empty`
+
+pub impl-Db-drop_empty-invariant_of-deref_mut {𝓁} : needs.impl-Db-drop_empty-invariant_of-deref_mut-goal {𝓁}
+impl-Db-drop_empty-invariant_of-deref_mut known =
+    let its = known.element-value.value in
+    let now : Table = record its { records = known.borrow-take.new } in
+    keeping now (keeps_front its now (kept known.invariant_of-value) [] its.records refl
+      (ap (λ l. with_rows its its.next_id l its.indexes) known.take-records.ensures.left))
+
+pub impl-Db-drop_empty-records-init {𝓁} : needs.impl-Db-drop_empty-records-init-goal {𝓁}
+impl-Db-drop_empty-records-init known =
+    let old = known.args.self.old.tables in
+    let t = known.args.table in
+    let its = known.element-value.value in
+    let second = known.element-value-2.value in
+    let bare : Table = with_rows its its.next_id [] its.indexes in
+    let there : get_elem? old t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let once : known.borrow-deref_mut.new ≡ set old t bare =
+          sym known.deref_mut.ensures.after ∙ known.end-value
+          ∙ (λ j. set (known.deref_mut.ensures.before j) t
+              (with_rows its its.next_id (known.take-records.ensures.left j) its.indexes)) in
+    let same : second ≡ bare = grind only (known.element-value-2.is, known.deref_mut-2.ensures.before, once,
+          at_set old t bare (at_fits old t there)) in
+    let twice : known.borrow-deref_mut-2.new ≡ set old t bare =
+          sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ (λ j. set ((known.deref_mut-2.ensures.before ∙ once) j) t
+              (with_rows second second.next_id (known.reserve.ensures.keeps j) second.indexes))
+          ∙ set_twice old t bare second ∙ ap (set old t) same in
+    ( refl
+    , emptying_start old t known.borrow-deref_mut-2.new known.into_iter.result there twice
+        (known.into_iter.ensures.value ∙ known.take-records.ensures.taken) )
+
+pub impl-Db-drop_empty-invariant_of-deref_mut-then-len-gt0 {𝓁} : needs.impl-Db-drop_empty-invariant_of-deref_mut-then-len-gt0-goal {𝓁}
+impl-Db-drop_empty-invariant_of-deref_mut-then-len-gt0 known =
+    let old = known.args.self.old.tables in
+    let t = known.args.table in
+    let tables = known.records.self-tables in
+    let chain = known.in-Some.field-0 in
+    let rest : List Record = known.borrow-next.new in
+    let its = known.element-value.value in
+    let last = known.element-value-3.value in
+    let now : Table = record last { records = known.borrow-push.new } in
+    let there : get_elem? old t ≡ some its = grind only (known.element-value.is, known.deref_mut.ensures.before) in
+    let here : get_elem? tables t ≡ some last =
+          grind only (known.element-value-3.is, known.deref_mut-then-len-gt0.ensures.before) in
+    let left : known.records.records-iterator ≡ chain ∷ rest =
+          grind only (known.next.ensures.value, known.in-Some.is) in
+    let some_ : length chain.versions ≢ 0 = omega only (known.if-len-gt0.is, known.len-3.ensures.value) in
+    let (_, so_far) = known.records.invariant in
+    let next = emptying_keep old t tables rest chain (subst (Emptying old t tables) left so_far) here some_ in
+    let full : now ≡ with_rows last last.next_id (last.records ++ [ chain ]) last.indexes =
+          ap (λ l. with_rows last last.next_id l last.indexes) known.push.ensures.value in
+    let after : get_elem? (set tables t now) t ≡ some now = at_set tables t now (at_fits tables t here) in
+    let (is, filled) = emptying_here old t (set tables t now) rest
+          (subst (λ (now : Table). Emptying old t (set tables t now) rest) (sym full) next) there after in
+    let clean : Table = without_empty its in
+    let good : Keeps clean = keeps_empty its clean (kept known.invariant_of-value) refl in
+    keeping now (keeps_front clean now good now.records (not_empty rest) filled is)
+
+pub impl-Db-drop_empty-records-preserved {𝓁} : needs.impl-Db-drop_empty-records-preserved-goal {𝓁}
+impl-Db-drop_empty-records-preserved known =
+    let old = known.args.self.old.tables in
+    let t = known.args.table in
+    let tables = known.records.self-tables in
+    let chain = known.in-Some.field-0 in
+    let rest : List Record = known.borrow-next.new in
+    let left : known.records.records-iterator ≡ chain ∷ rest =
+          grind only (known.next.ensures.value, known.in-Some.is) in
+    let (_, before) = known.records.invariant in
+    let so_far : Emptying old t tables (chain ∷ rest) = subst (Emptying old t tables) left before in
+    ( refl
+    , elim known.if-len-gt0.branch [
+        | inl way ↦
+            let last = way.element-value-3.value in
+            let here : get_elem? tables t ≡ some last =
+                  grind only (way.element-value-3.is, way.deref_mut-then-len-gt0.ensures.before) in
+            let after : known.if-len-gt0.self-tables
+                  ≡ set tables t (with_rows last last.next_id (last.records ++ [ chain ]) last.indexes) =
+                  way.self-tables-is ∙ sym way.deref_mut-then-len-gt0.ensures.after ∙ way.end-value-3
+                  ∙ (λ j. set (way.deref_mut-then-len-gt0.ensures.before j) t
+                      (with_rows last last.next_id (way.push.ensures.value j) last.indexes)) in
+            rw after (emptying_keep old t tables rest chain so_far here
+              (omega only (way.if-len-gt0.is, known.len-3.ensures.value)))
+        | inr way ↦
+            rw way.self-tables-is (emptying_cut old t tables rest chain so_far
+              (omega only (way.if-len-gt0.is, known.len-3.ensures.value)))
+      ] )
+
+-- ---- `drop_last_index`
+
+pub impl-Db-drop_last_index-invariant_of-deref_mut {𝓁} : needs.impl-Db-drop_last_index-invariant_of-deref_mut-goal {𝓁}
+impl-Db-drop_last_index-invariant_of-deref_mut known =
+    let its = known.element-value-2.value in
+    let now : Table = record its { indexes = known.borrow-pop.new } in
+    keeping now (keeps_shorter its now (kept known.invariant_of-value-2)
+      (ap (λ l. with_rows its its.next_id its.records l) known.pop-_dropped.ensures.rest))
+
+pub impl-Db-drop_last_index-returns {𝓁} : needs.impl-Db-drop_last_index-returns-goal {𝓁}
+impl-Db-drop_last_index-returns known =
+    let db = known.args.self.old in
+    let t = known.args.table in
+    let its = known.element-value.value in
+    let there : get_elem? db.tables t ≡ some its = grind only (known.element-value.is, known.deref.ensures.value) in
+    let some_ : length its.indexes ≢ 0 = grind only (known.if-len-eq0.is, known.len-else-table-len.ensures.value) in
+    let given : known.deref-2.result.now ≡ [ DropIndex t ] =
+          known.deref-2.ensures.value ∙ known.push.ensures.value
+          ∙ ap (λ l. l ++ [ DropIndex t ]) known.new-ops.ensures.value in
+    let payload = known.in-Some.field-0 in
+    let bytes : some payload ≡ ops_bytes [ DropIndex t ] =
+          sym known.in-Some.is ∙ known.encode_ops.ensures.value ∙ ap ops_bytes given in
+    let now = known.borrow-append.new in
+    let wrote : (now, true) ≡ append payload db =
+          (λ j. (now, sym known.if-not-append.is j)) ∙ known.append.ensures.value
+          ∙ ap (λ bytes. append bytes db) known.deref-in-Some.ensures.value in
+    let still : get_elem? now.tables t ≡ some its =
+          ap (λ tables. get_elem? tables t) (append_keeps payload db now true wrote).0 ∙ there in
+    let later = known.element-value-2.value in
+    let one : later ≡ its = grind only (known.element-value-2.is, known.deref_mut.ensures.before, still) in
+    let after : Table = record later { indexes = known.borrow-pop.new } in
+    let tables : known.borrow-deref_mut.new ≡ set now.tables t after =
+          grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+    (λ j. ((known.end-self ∙ ap (λ tables. with_tables tables now) tables) j, Done))
+    ∙ drop_is t db there some_ bytes now after wrote
+        (ap (λ l. with_rows later later.next_id later.records l) known.pop-_dropped.ensures.rest ∙ ap shortened one)

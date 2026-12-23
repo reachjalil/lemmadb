@@ -1,0 +1,229 @@
+-- What the answers to UPDATE and DELETE say about the version of the row that the transaction sees. With "Done" it was the
+-- one that would stand if the transaction committed. With "Conflict" somebody has ended it for good.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, tried
+from Rattle.lemma_lock.types use Held as Lock
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Spot, WRITING, active_at, and_then, delete, delete_at_place, did, end_version, get, if_free, is_failed, is_held,
+    may_target, no_version, old_row, replace, snapshot_for, snapshot_of, table_at, taking, target, target_at,
+    target_seen, update, update_at_place, update_mode, wait, waiting, with_locks, with_new_version, with_row_locks,
+    with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version, state
+from Rattle.lemma_core.specs.Lemmas.Getting use get_is
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use get_or_is
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use Aimed, Post, Writing, on_there, target_post
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Test, count, last, last_none, one, stands, v_stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, found_there, the
+from Rattle.lemma_core.specs.Lemmas.Running use IsActive, all_at
+from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, taking_cases
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.specs.Table use no_record, unique_allows
+from Rattle.lemma_core.types use
+    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone, Missing, NoTransaction, Outcome, Put,
+    TooLate, Update as RowUpdate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 1. What an UPDATE or DELETE has found
+
+-- The version of row `id` that its transaction sees, and whether it may be ended
+pub record Aims (xid t id : ℕ) (verdict : Verdict) (db : Db) : Type 0 where
+  pub at : ℕ
+  pub listed : active_at xid db.active ≡ some at
+  pub on : is_failed at db ≡ false
+  pub known : leb (length db.tables) t ≡ false
+  pub place : ℕ
+  pub there : find id (ids (the db.tables t).records) ≡ some place
+  pub seen : ℕ
+  pub sees_it : seen_version db.status (snapshot_of at db) (get_or (the db.tables t).records place no_record).versions ≡ some seen
+  pub says : may_end db.status xid (get_or (get_or (the db.tables t).records place no_record).versions seen no_version).xmax ≡ verdict
+
+-- The answers that a write can give before it has found a row that it may change
+pub record Before_it (T : Outcome → Type 0) : Type 0 where
+  pub nobody : T NoTransaction
+  pub bad : T BadInput
+  pub missing : T Missing
+  pub waits : (holder : ℕ) → T (Blocked holder)
+  pub dead : T Deadlock
+
+mod _ (xid t id : ℕ) (db : Db) (T : Outcome → Type 0) (early : Before_it T) (late : Aims xid t id TooLate db → T Conflict) where
+  -- The writer has the table's lock and doesn't wait for anyone.
+  abbrev ready : List Lock → List (ℕ × ℕ) → Db
+  ready locks waits = with_locks locks (with_waits waits db)
+
+  waits_says : (at holder : ℕ) (now : Db) → T (wait at xid holder now).1
+  waits_says at holder now = by_bool (deadlock (waiting xid holder now).waits xid) (λ is. rw is early.dead) λ isnt. rw isnt (early.waits holder)
+
+  writer_says : (next : ℕ → Db → Db × Outcome)
+      → ((at : ℕ) → active_at xid db.active ≡ some at → is_failed at db ≡ false → leb (length db.tables) t ≡ false
+        → (locks : List Lock) (waits : List (ℕ × ℕ)) → T (next at (ready locks waits)).1)
+      → T (and_then (writer xid t db) next).1
+  writer_says next goes = go (active_at xid db.active) refl
+    where
+      go : (found : Option ℕ) → active_at xid db.active ≡ found → T (and_then (writer_at found xid t db) next).1
+      go none _ = early.nobody
+      go (some at) listed = by_bool (is_failed at db) (λ off. rw off early.nobody)
+          λ on. by_bool (is_held at db || leb (length db.tables) t) (λ out. rw (on, out) early.bad)
+            λ low. rw (on, low) (locked on (grind only low) (blocker xid t WRITING db.locks))
+        where
+          rested : Db
+          rested = with_waits (without_waiter xid db.waits) db
+          locked : is_failed at db ≡ false → leb (length db.tables) t ≡ false → (found : Option ℕ)
+              → T (and_then (elim found [
+                  | none ↦ (with_locks (tried xid t WRITING db.locks) rested, Ok at)
+                  | some holder ↦ ((wait at xid holder rested).0, Err (wait at xid holder rested).1)
+                ]) next).1
+          locked on known none = goes at listed on known (tried xid t WRITING db.locks) (without_waiter xid db.waits)
+          locked _ _ (some holder) = waits_says at holder rested
+
+  looks_alike : (at : ℕ) (locks : List Lock) (waits : List (ℕ × ℕ)) → snapshot_of at (ready locks waits) ≡ snapshot_of at db
+  looks_alike at locks waits = go (get_elem? db.active at)
+    where
+      go : (found : Option Active) → snapshot_for found (ready locks waits) ≡ snapshot_for found db
+      go none = refl
+      go (some _) = refl
+
+  target_says : (at : ℕ) → active_at xid db.active ≡ some at → is_failed at db ≡ false → leb (length db.tables) t ≡ false
+      → (locks : List Lock) (waits : List (ℕ × ℕ)) (goes : Spot → Db → Db × Outcome)
+      → ((aim : Aims xid t id Free db) → aim.at ≡ at → T (goes (aim.place, aim.seen) (ready locks waits)).1)
+      → T (and_then (target at xid t id (ready locks waits)) goes).1
+  target_says at listed on known locks waits goes free = placed (find id (ids records)) refl
+    where
+      records : List Record
+      records = (the db.tables t).records
+      now : Db
+      now = ready locks waits
+
+      placed : (place : Option ℕ) → find id (ids records) ≡ place → T (and_then (target_at at xid records place now) goes).1
+      placed none _ = early.missing
+      placed (some place) there = seen_one (seen_version db.status (snapshot_of at now) versions)
+          (ap (λ snap. seen_version db.status snap versions) (sym (looks_alike at locks waits)))
+        where
+          versions : List Version
+          versions = (get_or records place no_record).versions
+
+          seen_one : (seen : Option ℕ) → seen_version db.status (snapshot_of at db) versions ≡ seen
+              → T (and_then (target_seen at xid place versions seen now) goes).1
+          seen_one none _ = early.missing
+          seen_one (some seen) sees_it = may (may_end db.status xid (get_or versions seen no_version).xmax) refl
+            where
+              aim : (verdict : Verdict) → may_end db.status xid (get_or versions seen no_version).xmax ≡ verdict → Aims xid t id verdict db
+              aim verdict says = record {
+                at = at; listed = listed; on = on; known = known; place = place; there = there; seen = seen; sees_it = sees_it; says = says;
+              }
+              may : (verdict : Verdict) → may_end db.status xid (get_or versions seen no_version).xmax ≡ verdict
+                  → T (and_then (may_target at xid (place, seen) verdict now) goes).1
+              may Free says = free (aim Free says) refl
+              may (Wait holder) _ = waits_says at holder now
+              may TooLate says = late (aim TooLate says)
+
+  pub update_says : (row : List Value) → T Duplicate
+      → (Aims xid t id Free db → unique_allows db.status xid (table_at t db) (some id) row ≡ Free → T Done)
+      → T (update xid t id row db).1
+  update_says row twice done = writer_says (update_at_place xid t id row) λ at listed on known locks waits.
+      let now = ready locks waits in
+      by_bool (eqb (length row) (table_at t db).columns)
+        (λ wide. rw wide (target_says at listed on known locks waits
+          (λ spot now. taking at xid t id (update_mode (old_row t spot now) row (table_at t now).indexes) (replace at xid t id row spot) now)
+          λ aim _.
+            let it = on_there at xid db listed on in
+            let spot : Spot = (aim.place, aim.seen) in
+            taking_cases at xid t id (update_mode (old_row t spot now) row (table_at t now).indexes) now it.mine it.here
+              (λ step. T step.1) (replace at xid t id row spot)
+              (λ all holder. waits_says at holder (with_row_locks all now))
+              λ all locked. asks at spot (holding_rows at it.mine locked all now) aim (unique_allows db.status xid (table_at t db) (some id) row) refl))
+        λ narrow. rw narrow early.bad
+    where
+      asks : (at : ℕ) (spot : Spot) (now : Db) → Aims xid t id Free db → (verdict : Verdict)
+          → unique_allows db.status xid (table_at t db) (some id) row ≡ verdict
+          → T (if_free at xid Duplicate verdict (λ db. (did at t (with_new_version xid id row spot) (Put t id row) db, Done)) now).1
+      asks _ _ _ aim Free allowed = done aim allowed
+      asks at _ now _ (Wait holder) _ = waits_says at holder now
+      asks _ _ _ _ TooLate _ = twice
+
+  pub delete_says : (Aims xid t id Free db → T Done) → T (delete xid t id db).1
+  delete_says done = writer_says (delete_at_place xid t id) λ at listed on known locks waits.
+      let now = ready locks waits in
+      target_says at listed on known locks waits
+        (λ spot. taking at xid t id RowUpdate (λ db. (did at t (end_version xid spot) (Gone t id) db, Done)))
+        λ aim _.
+          let it = on_there at xid db listed on in
+          taking_cases at xid t id RowUpdate now it.mine it.here (λ step. T step.1)
+            (λ db. (did at t (end_version xid (aim.place, aim.seen)) (Gone t id) db, Done))
+            (λ all holder. waits_says at holder (with_row_locks all now)) λ _ _. done aim
+
+-- The answers that aren't `it`
+apart_from : (it : Outcome) (Fact : Type 0) → NoTransaction ≢ it → BadInput ≢ it → Missing ≢ it → ((holder : ℕ) → Blocked holder ≢ it)
+    → Deadlock ≢ it → Before_it (λ outcome. outcome ≡ it → Fact)
+apart_from it Fact a b c d e = record {
+  nobody = λ is. absurd (a is); bad = λ is. absurd (b is); missing = λ is. absurd (c is); waits = λ holder is. absurd (d holder is);
+  dead = λ is. absurd (e is);
+}
+
+pub update_found : (xid t id : ℕ) (row : List Value) (db : Db) → (update xid t id row db).1 ≡ Done
+    → Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free)
+update_found xid t id row db =
+    let Fact = Aims xid t id Free db × (unique_allows db.status xid (table_at t db) (some id) row ≡ Free) in
+    update_says xid t id db (λ outcome. outcome ≡ Done → Fact) (apart_from Done Fact cc cc cc (λ _. cc) cc) (λ _ e. absurd (cc only e)) row
+      (λ e. absurd (cc only e)) λ aim allowed _. (aim, allowed)
+
+pub update_late : (xid t id : ℕ) (row : List Value) (db : Db) → (update xid t id row db).1 ≡ Conflict → Aims xid t id TooLate db
+update_late xid t id row db =
+    update_says xid t id db (λ outcome. outcome ≡ Conflict → Aims xid t id TooLate db)
+      (apart_from Conflict (Aims xid t id TooLate db) cc cc cc (λ _. cc) cc) (λ aim _. aim) row
+      (λ e. absurd (cc only e)) λ _ _ e. absurd (cc only e)
+
+pub delete_late : (xid t id : ℕ) (db : Db) → (delete xid t id db).1 ≡ Conflict → Aims xid t id TooLate db
+delete_late xid t id db =
+    delete_says xid t id db (λ outcome. outcome ≡ Conflict → Aims xid t id TooLate db)
+      (apart_from Conflict (Aims xid t id TooLate db) cc cc cc (λ _. cc) cc) (λ aim _. aim) λ _ e. absurd (cc only e)
+
+-- ---- 2. The version that it replaces
+
+last_alone : (p : Test) (vs : List Version) (i : ℕ) (v : Version) → get_elem? vs i ≡ some v → p v ≡ true → count p vs ≤ 1
+    → last p vs ≡ some v.row
+last_alone p [] _ _ is _ _ = absurd (cc only is)
+last_alone p (first ∷ rest) zero v is here single =
+    let same : first ≡ v = cc only is in
+    let first_here : p first ≡ true = ap p same ∙ here in
+    rw (last_none p rest (omega only (single, ap one first_here)), first_here) (ap (λ (v : Version). some v.row) same)
+last_alone p (first ∷ rest) (suc i) v is here single =
+    rw (last_alone p rest i v is here (omega only single)) refl
+
+pub replaces : (xid t id : ℕ) (db : Db) → Reach db → Aims xid t id Free db
+    → (old : List Value) × (last (stands (state db.status) xid) (cell db.tables t id) ≡ some old) × (some old ≡ get xid t id db)
+replaces xid t id db reach it =
+    let truth = reach_truth db reach in
+    let s = state db.status in
+    let versions = (get_or (the db.tables t).records it.place no_record).versions in
+    let mine = on_there it.at xid db it.listed it.on in
+    let runs : s xid ≡ 0 =
+      ap s (sym mine.same) ∙ (all_at (IsActive db.status) db.active it.at mine.mine mine.here truth.running.each).now ∙ rw mine.on refl in
+    let writing : Writing db.log xid t it.at db = record {
+      story = truth; good = reach_good db reach; it = mine; low = less (length db.tables) t it.known;
+    } in
+    let hits : target it.at xid t id db ≡ (db, Ok (it.place, it.seen)) = rw (it.there, it.sees_it, it.says) refl in
+    let aim = subst (Post db.log (Aimed db.log xid t it.at id db)) hits (target_post db.log xid t it.at id db writing) in
+    let vs = cell db.tables t id in
+    let cells = truth.holds.cells t id in
+    let there : get_elem? versions it.seen ≡ some aim.version =
+      ap (λ vs. get_elem? vs it.seen) (found_there id it.place (the db.tables t).records it.there).2 ∙ aim.there in
+    let is : get_or versions it.seen no_version ≡ aim.version = get_or_is versions it.seen no_version aim.version there in
+    (aim.version.row,
+      last_alone (stands s xid) vs it.seen aim.version aim.there (v_stands s xid runs vs it.seen aim.version aim.there aim.free cells)
+        (cells.single xid runs),
+      get_is xid t id it.at db (some aim.version.row) (reach_good db reach t).ascending
+        (rw (it.listed, it.on, it.known) refl) (rw (it.there, it.sees_it) (ap (λ (v : Version). some v.row) (sym is))))
+  where
+    less : (a b : ℕ) → leb a b ≡ false → b < a
+    less a b isnt = grind only isnt

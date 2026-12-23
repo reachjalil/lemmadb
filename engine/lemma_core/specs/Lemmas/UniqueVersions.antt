@@ -8,13 +8,14 @@ from Rattle.lemma_mvcc.specs use Later, has as has_id, state
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use changed_at, ended
 from Rattle.lemma_core.specs.Heap use find, holds_key, ids, key_kept
-from Rattle.lemma_core.specs.Lemmas.Cleaning use left
 from Rattle.lemma_core.specs.Lemmas.Finding use ids_with_has, same_bytes_iff
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use State, Test, last, live
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use absent, found_there, versions_of
+pub from Rattle.lemma_core.specs.Table use Among
 from Rattle.lemma_core.specs.Table use
-    Covered, RecordsIn, Tree, VersionsIn, all_allow, counts, fill_unique, fill_unique_versions, has_null, ids_allow, ids_with, is_none, is_own,
-    key_allows, key_of, or_else, project, record_holds, same_bytes, unique_allows, versions_at
+    Covered, RecordsIn, Tree, VersionsIn, all_allow, counts, fill_unique, fill_unique_versions, has_null, ids_allow,
+    ids_with, is_none, is_own, key_allows, key_of, left, or_else, project, record_holds, same_bytes, unique_allows,
+    versions_at
 from Rattle.lemma_core.types use Free, Keyed, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_elem?
@@ -27,10 +28,6 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- ---- What is in a list
 
 mod _ {A : Type 0} where
-  abbrev pub Among : A → List A → Type 0
-  Among _ [] = ⊥
-  Among x (y ∷ rest) = (y ≡ x) ⊎ Among x rest
-
   pub among_at : (x : A) (xs : List A) (i : ℕ) → get_elem? xs i ≡ some x → Among x xs
   among_at x [] _ is = absurd cc
   among_at x (y ∷ rest) zero is = inl (cc only is)
@@ -193,7 +190,7 @@ versions_in _ _ _ [] _ _ among = absurd among
 versions_in columns tree id (v ∷ rest) w all (inl here) = subst (λ (v : Version). has (key_of columns v.row, id) tree ≡ true) here all.0
 versions_in columns tree id (v ∷ rest) w all (inr there) = versions_in columns tree id rest w all.1 there
 
-records_in : (columns : List ℕ) (tree : Tree) (id : ℕ) (records : List Record) (w : Version) → RecordsIn columns tree records
+pub records_in : (columns : List ℕ) (tree : Tree) (id : ℕ) (records : List Record) (w : Version) → RecordsIn columns tree records
     → Among w (versions_of id records) → has (key_of columns w.row, id) tree ≡ true
 records_in _ _ _ [] _ _ among = absurd among
 records_in columns tree id (it ∷ rest) w all among = by_bool (eqb it.id id)
@@ -246,7 +243,7 @@ none_has _ [] is = absurd cc
 none_has _ (_ ∷ _) _ = refl
 
 -- The versions of one row: the tree grows, and it had no key of a version that counts.
-versions_fill : (status columns : List ℕ) (id : ℕ) (vs : List Version) (tree : Tree)
+pub versions_fill : (status columns : List ℕ) (id : ℕ) (vs : List Version) (tree : Tree)
     → (fill_unique_versions status columns id vs tree).1 ≡ true
     → ((x : List ℕ × ℕ) → has x tree ≡ true → has x (fill_unique_versions status columns id vs tree).0 ≡ true)
       × ((v : Version) → Among v vs → counts status columns v ≡ true
@@ -280,7 +277,7 @@ versions_fill status columns id (v ∷ rest) tree goes = by_bool (counts status 
     or_true true = refl
     or_true false = refl
 
-fill_steps : (status : List ℕ) (it : Record) (rest : List Record) (columns : List ℕ) (tree : Tree)
+pub fill_steps : (status : List ℕ) (it : Record) (rest : List Record) (columns : List ℕ) (tree : Tree)
     → (fill_unique status (it ∷ rest) columns tree).1 ≡ true
     → let first = fill_unique_versions status columns it.id it.versions tree in
       (first.1 ≡ true) × ((fill_unique status rest columns first.0).1 ≡ true)
@@ -288,7 +285,7 @@ fill_steps status it rest columns tree goes =
     let first = fill_unique_versions status columns it.id it.versions tree in
     by_bool first.1 (λ is. (is, rw is at goes)) (λ isnt. absurd (cc only (rw isnt at goes)))
 
-records_fill : (status : List ℕ) (records : List Record) (columns : List ℕ) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
+pub records_fill : (status : List ℕ) (records : List Record) (columns : List ℕ) (tree : Tree) → (fill_unique status records columns tree).1 ≡ true
     → (b : ℕ) (w : Version) → Among w (versions_of b records) → counts status columns w ≡ true
     → (other : ℕ) → has (key_of columns w.row, other) tree ≡ true → ⊥
 records_fill _ [] _ _ _ _ _ among _ _ _ = absurd among

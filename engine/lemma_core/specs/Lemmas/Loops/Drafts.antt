@@ -1,0 +1,165 @@
+-- An index that is built in parts: the loops and the exits of `has_columns`, `has_lock`, `grow_index` and `finish_index`
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_lock.specs use holds, is_entry
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs.Drafts use
+    finish_index, grow_index, grown_by, has_columns, has_lock, is_full, may_go_on, moved_on, next_stage, part_of, redrafted, stage_says,
+    until
+from Rattle.lemma_core.specs.Engine use append, append_ops, with_tables
+from Rattle.lemma_core.specs.Heap use ids, position
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, pass, ran, stop, table_set
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use append_keeps
+from Rattle.lemma_core.specs.Lemmas.Parting use sorted_grown
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, no_record, with_index
+from Rattle.lemma_core.types use
+    AddIndex, BadInput, Complete, Db, Done, Draft, Every, Full, Growth, Live, More, Outcome, Refused, Table, Twice,
+    heap-Record as Record
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, set
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `has_columns`, after its first test
+
+mod _ (table : ℕ) (columns : List ℕ) (db : Db) {its : Table} (there : get_elem? db.tables table ≡ some its) (some_ : length columns ≢ 0) where
+  pub columns_are : (answer : Bool) → answer ≡ all_under its.columns columns → answer ≡ has_columns table columns db
+  columns_are answer is =
+      let inside : leb (length db.tables) table ≡ false = grind only (at_fits db.tables table there) in
+      let any_ : eqb (length columns) 0 ≡ false = grind only some_ in
+      is ∙ ap (λ (its : Table). all_under its.columns columns) (sym (at_or db.tables table (new_table 0) there)) ∙ sym (rw (inside, any_) refl)
+
+-- ---- `has_lock`
+
+mod _ (owner object mode : ℕ) (locks : List Held) (i : ℕ) where
+  abbrev pub Searching : Type 0
+  Searching = holds owner object mode (drop i locks) ≡ holds owner object mode locks
+
+  mod _ {held : Held} (found : get_elem? locks i ≡ some held) (is : Searching) where
+    pub lock_here : held.owner ≡ owner → held.object ≡ object → held.mode ≡ mode → true ≡ has_lock owner object mode locks
+    lock_here own same as_ =
+        let yes : is_entry owner object mode held ≡ true = grind only (own, same, as_) in
+        stop (holds owner object mode) locks i (holds owner object mode locks) found
+          (ap (λ b. b || holds owner object mode (drop (i + 1) locks)) yes) is
+
+    pub lock_next : is_entry owner object mode held ≡ false
+        → holds owner object mode (drop (i + 1) locks) ≡ holds owner object mode locks
+    lock_next isnt =
+        pass (holds owner object mode) locks i (holds owner object mode locks) found
+          (ap (λ b. b || holds owner object mode (drop (i + 1) locks)) isnt) is
+
+  pub lock_end : length locks ≤ i → Searching → false ≡ has_lock owner object mode locks
+  lock_end past = ran (holds owner object mode) locks i (holds owner object mode locks) past refl
+
+-- ---- `grow_index`, once the draft may go on
+
+pub until_is : (count start : ℕ) (records : List Record) (last : ℕ)
+    → ((length records - start ≤ count) × (last ≡ length records)) ⊎ ((count < length records - start) × (last ≡ start + count))
+    → last ≡ until count start records
+until_is count start records _ (inl (few, is)) =
+    let all : leb (length records - start) count ≡ true = grind only few in is ∙ sym (rw all refl)
+until_is count start records _ (inr (more, is)) =
+    let some_ : leb (length records - start) count ≡ false = grind only more in is ∙ sym (rw some_ refl)
+
+mod _ (count : ℕ) (draft : Draft) (db : Db) {its : Table} (there : get_elem? db.tables draft.table ≡ some its)
+    (going : true ≡ may_go_on draft db) where
+  abbrev from_ : ℕ
+  from_ = position draft.next (ids its.records)
+
+  abbrev part : List Record
+  part = part_of count from_ its.records
+
+  abbrev place : ℕ
+  place = until count from_ its.records
+
+  grown : grown_by draft.stage count from_ db.status its.records draft ≡ grow_index count draft db
+  grown =
+      ap (λ (its : Table). grown_by draft.stage count (position draft.next (ids its.records)) db.status its.records draft)
+        (sym (at_or db.tables draft.table (new_table 0) there))
+      ∙ rw (sym going) refl
+
+  pub grow_sorted : (now : Draft) (says : Growth) → (now, says) ≡ grow_index count draft db → Sorted draft.tree → Sorted now.tree
+  grow_sorted now says is was =
+      subst (λ (it : Draft × Growth). Sorted it.0.tree) (sym (is ∙ sym grown)) (sorted_grown db.status its.records draft count was)
+
+  abbrev after_first : Tree × Bool → Draft × Growth
+  after_first it =
+      cond it.1 (moved_on count from_ its.records (redrafted draft it.0 Live draft.next)) (redrafted draft it.0 Refused draft.next, Twice)
+
+  pub grow_twice : (tree : Tree) → draft.stage ≡ Live
+      → (tree, false) ≡ fill_unique db.status (part_of count (position draft.next (ids its.records)) its.records) draft.columns draft.tree
+      → (redrafted draft tree Refused draft.next, Twice) ≡ grow_index count draft db
+  grow_twice tree live is =
+      ap after_first is ∙ ap (λ stage. grown_by stage count from_ db.status its.records draft) (sym live) ∙ grown
+
+  -- The tree with this part, in either pass
+  abbrev pub Filled : Tree → Type 0
+  Filled tree =
+      ((draft.stage ≡ Live) × ((tree, true) ≡ fill_unique db.status (part_of count (position draft.next (ids its.records)) its.records)
+        draft.columns draft.tree))
+      ⊎ ((draft.stage ≡ Every) × (tree ≡ fill (part_of count (position draft.next (ids its.records)) its.records) draft.columns draft.tree))
+
+  mod _ (tree : Tree) (fills : Filled tree) where
+    moved : moved_on count from_ its.records (redrafted draft tree draft.stage draft.next) ≡ grow_index count draft db
+    moved = elim fills [
+      | inl (live, is) ↦
+          ap (λ stage. moved_on count from_ its.records (redrafted draft tree stage draft.next)) live ∙ ap after_first is
+          ∙ ap (λ stage. grown_by stage count from_ db.status its.records draft) (sym live) ∙ grown
+      | inr (every, is) ↦
+          ap (λ stage. moved_on count from_ its.records (redrafted draft tree stage draft.next)) every
+          ∙ ap (λ tree. moved_on count from_ its.records (redrafted draft tree Every draft.next)) is
+          ∙ ap (λ stage. grown_by stage count from_ db.status its.records draft) (sym every) ∙ grown
+    ]
+
+    pub grow_more : {next : Record} → get_elem? its.records (until count (position draft.next (ids its.records)) its.records) ≡ some next
+        → (redrafted draft tree draft.stage next.id, More) ≡ grow_index count draft db
+    grow_more {next} at_it =
+        let more : leb (length its.records) place ≡ false = grind only (at_fits its.records place at_it) in
+        ap (λ (it : Record). (redrafted draft tree draft.stage it.id, More)) (sym (at_or its.records place no_record at_it))
+        ∙ sym (rw more refl) ∙ moved
+
+    mod _ (past : length its.records ≤ until count (position draft.next (ids its.records)) its.records) where
+      over : (redrafted draft tree (next_stage draft.stage) 0, stage_says (next_stage draft.stage)) ≡ grow_index count draft db
+      over = let done : leb (length its.records) place ≡ true = grind only past in sym (rw done refl) ∙ moved
+
+      pub grow_over : draft.stage ≡ Live → (redrafted draft tree Every 0, More) ≡ grow_index count draft db
+      grow_over live = ap (λ stage. (redrafted draft tree (next_stage stage) 0, stage_says (next_stage stage))) (sym live) ∙ over
+
+      pub grow_full : draft.stage ≢ Live → (redrafted draft tree Full 0, Complete) ≡ grow_index count draft db
+      grow_full other = elim fills [
+        | inl (live, _) ↦ absurd (other live)
+        | inr (every, _) ↦
+            ap (λ stage. (redrafted draft tree (next_stage stage) 0, stage_says (next_stage stage))) (sym every) ∙ over
+      ]
+
+-- ---- `finish_index`, once the draft is full and may go on
+
+mod _ (draft : Draft) (db : Db) (full : draft.stage ≡ Full) (going : true ≡ may_go_on draft db) {payload : List ℕ}
+    (bytes : some payload ≡ ops_bytes [ AddIndex draft.table draft.unique draft.columns ]) (now : Db) where
+  abbrev after_log : Db × Bool → Db × Outcome
+  after_log written = cond written.1
+      (with_tables (changed draft.table (with_index draft.columns draft.unique draft.tree) written.0.tables) written.0, Done)
+      (written.0, BadInput)
+
+  finishing : after_log (append payload db) ≡ finish_index draft db
+  finishing =
+      let may : is_full draft.stage && may_go_on draft db ≡ true = ap (λ stage. is_full stage && may_go_on draft db) full ∙ sym going in
+      ap (λ bytes. after_log (append_ops bytes db)) bytes ∙ sym (rw may refl)
+
+  pub finish_refused : (now, false) ≡ append payload db → (now, BadInput) ≡ finish_index draft db
+  finish_refused wrote = ap after_log wrote ∙ finishing
+
+  pub finish_done : {its : Table} → get_elem? db.tables draft.table ≡ some its → (after : Table) → (now, true) ≡ append payload db
+      → after ≡ with_index draft.columns draft.unique draft.tree its
+      → (with_tables (set now.tables draft.table after) now, Done) ≡ finish_index draft db
+  finish_done {its} there after wrote is =
+      let still : get_elem? now.tables draft.table ≡ some its =
+            ap (λ tables. get_elem? tables draft.table) (append_keeps payload db now true wrote).0 ∙ there in
+      ap (λ tables. (with_tables tables now, Done))
+        (ap (set now.tables draft.table) is ∙ table_set now.tables draft.table (with_index draft.columns draft.unique draft.tree) still)
+      ∙ ap after_log wrote ∙ finishing

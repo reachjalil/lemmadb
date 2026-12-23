@@ -16,8 +16,8 @@ from Rattle.lemma_core.specs.Lemmas.Running use active_there
 from Rattle.lemma_core.specs.RowLock use RowLocks, free_since, kept_locks
 from Rattle.lemma_core.specs.Table use no_record, unindex_row, with_rows, with_versions
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Keyed, NoTransaction, Put, Table, heap-Record as Record,
-    heap-Version as Version, ops-Op as Op, rowlock-Locked as Locked
+    Active, AddIndex, AddTable, BadInput, Db, Done, DropIndex, Gone, Keyed, NoTransaction, Put, Table,
+    heap-Record as Record, heap-Version as Version, ops-Op as Op, rowlock-Locked as Locked
 from native.Bool use eqb, ltb
 from native.List use
     drop, drop_of_length-le, get_elem?, length, length-append, length-set, length-take_of_le, set, set-get_or,
@@ -270,6 +270,9 @@ mod _ (xid : ℕ) (db : Db) where
   pub op_index : (table : ℕ) (unique : Bool) (columns : List ℕ)
       → db ≡ with_tables (undo_op xid (AddIndex table unique columns) db.tables) db
   op_index _ _ _ = refl
+
+  pub op_drop : (table : ℕ) → db ≡ with_tables (undo_op xid (DropIndex table) db.tables) db
+  op_drop _ = refl
 
 -- ---- `undo_to`
 

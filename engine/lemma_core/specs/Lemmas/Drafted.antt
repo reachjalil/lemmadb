@@ -1,0 +1,314 @@
+-- An index in parts. While the draft can go on, no call but VACUUM changes the rows of its table: `same_rows`. Without
+-- VACUUM the end is what `create_index` does in one step: `as_in_one_step`, `as_refused`. With VACUUM, and whatever
+-- else happened in between, `finish_index` is a call like any other, so all that holds for calls holds for it:
+-- `finish_is_call`. Every part leaves less to do: `gets_done`.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.lemma_index.specs use Sorted
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, entry, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use granted_holds_it
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_wal.specs use MAX_PAYLOAD
+from Rattle.lemma_core.specs.Drafts use
+    Whole, finish_index, grow_index, grown_by, has_columns, is_full, is_idle, may_go_on, new_draft, redrafted, start_index
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, LAST, WRITING, active_at, append_ops, build_index, create_index, is_failed, refused, table_at, wait,
+    with_locks, with_tables, with_waits, without_waiter
+from Rattle.lemma_core.specs.Heap use Ascending, ids, position
+from Rattle.lemma_core.specs.Lemmas.Drafting use Going, goes_means
+from Rattle.lemma_core.specs.Lemmas.Guarding use Facts, Guarded, Its, Later_ok, Shrinks, cleans, step_guarded
+from Rattle.lemma_core.specs.Lemmas.Parting use
+    Exact, Has_it, Loose, each_version, exact, exact_grown, exact_later, from_first, grown_cases, less_to_do, loose, loose_grown,
+    loose_later, loose_shrinks, one_pass, records_all, sorted_grown, to_do
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, all_at
+from Rattle.lemma_core.specs.Lemmas.Sharing use decided, locks_fit
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use held_in
+from Rattle.lemma_core.specs.Ops use Words, ops_bytes
+from Rattle.lemma_core.specs.Sound use Call, FinishIndex, Fits, Reach, StartIndex, called
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, with_index
+from Rattle.lemma_core.types use
+    AddIndex, BadInput, Db, Done, Draft, Duplicate, Every, Full, Live, Outcome, Refused, heap-Record as Record
+from RattleGenerated.Prelude use Ok, Result
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Every draft that there can be, with any calls between its parts, also of others.
+pub data Drafted : Draft → Db → Type 0 where
+  starts : {db : Db} {draft : Draft} (xid table : ℕ) (columns : List ℕ) (unique : Bool) → Reach db → Fits xid → Fits table
+      → Fits (length columns) → Words columns → (start_index xid table columns unique db).1 ≡ Ok draft
+      → Drafted draft (start_index xid table columns unique db).0
+  grows : {db : Db} {draft : Draft} (count : ℕ) → Drafted draft db → Drafted (grow_index count draft db).0 db
+  waits : {db after : Db} {draft : Draft} → Drafted draft db → Call db after → Drafted draft after
+
+-- No VACUUM in between, of any kind
+abbrev pub Unswept : {draft : Draft} {db : Db} → Drafted draft db → Type 0
+Unswept (starts _ _ _ _ _ _ _ _ _ _) = Unit {0}
+Unswept (grows _ before) = Unswept before
+Unswept (waits before call) = Unswept before × (cleans call ≡ false)
+
+pub drafted_reach : {draft : Draft} {db : Db} → Drafted draft db → Reach db
+drafted_reach (starts xid table columns unique reach fits_xid fits_table _ _ _) =
+    called reach (StartIndex xid table columns unique fits_xid fits_table)
+drafted_reach (grows _ before) = drafted_reach before
+drafted_reach (waits before call) = called (drafted_reach before) call
+
+-- ---- What the lock says, for whatever is known of the rows
+
+facts_of : (P : List ℕ → List Record → Type 0) (draft : Draft) (db : Db) → Reach db → Going draft db
+    → P db.status (table_at draft.table db).records → Facts draft.xid draft.table P db.locks db.tables db.status
+facts_of P draft db reach going rows = record {
+  low = going.low;
+  ours = held_in draft.xid draft.table BUILDING db.locks going.locked;
+  no_other = λ y writes. by_bool (eqb y draft.xid) (λ is. grind only is) λ isnt.
+    let differ : y ≢ draft.xid = λ e. grind only (isnt, e) in
+    absurd (cc only (locks_fit db reach (entry y draft.table WRITING) (entry draft.xid draft.table BUILDING) writes
+      (held_in draft.xid draft.table BUILDING db.locks going.locked) differ refl));
+  rises = (reach_good db reach draft.table).ascending;
+  settled = decided draft db reach going;
+  rows = rows;
+}
+
+active_of : (draft : Draft) (db : Db) → Reach db → (going : Going draft db) → IsActive db.status going.mine
+active_of draft db reach going = all_at (IsActive db.status) db.active going.at going.mine going.here (reach_truth db reach).running.each
+
+real_of : (draft : Draft) (db : Db) → Reach db → Going draft db → draft.xid ≢ 0
+real_of draft db reach going is = (active_of draft db reach going).real (going.same ∙ is)
+
+all_of : {A : Type 0} (P : A → Type 0) → ((x : A) → P x) → (xs : List A) → All P xs
+all_of _ _ [] = tt
+all_of P each (x ∷ rest) = (each x, all_of P each rest)
+
+guarded_of : (P : List ℕ → List Record → Type 0) (draft : Draft) (db : Db) → Reach db → Going draft db
+    → P db.status (table_at draft.table db).records → Guarded draft.xid draft.table P db
+guarded_of P draft db reach going rows =
+    let facts = facts_of P draft db reach going rows in
+    (subst (λ xid. xid < length db.status) going.same (active_of draft db reach going).low,
+      all_of (Its draft.xid draft.table P db) (λ _ _ _ _. facts) db.active)
+
+facts_in : (P : List ℕ → List Record → Type 0) (draft : Draft) (db : Db) → Reach db → Going draft db → Guarded draft.xid draft.table P db
+    → Facts draft.xid draft.table P db.locks db.tables db.status
+facts_in P draft db reach going guarded =
+    let open_ : state db.status going.mine.xid ≡ 0 = (active_of draft db reach going).now ∙ rw going.idle.on refl in
+    all_at (Its draft.xid draft.table P db) db.active going.at going.mine going.here guarded.1 going.same
+      (subst (λ xid. state db.status xid ≡ 0) going.same open_) going.idle
+
+-- While the draft can go on, only VACUUM takes something from the table, and nothing adds to it.
+pub same_rows : (draft : Draft) (db after : Db) → Reach db → may_go_on draft db ≡ true → (call : Call db after) → cleans call ≡ false
+    → may_go_on draft after ≡ true → (table_at draft.table after).records ≡ (table_at draft.table db).records
+same_rows draft db after reach goes call isnt still =
+    let Same : List ℕ → List Record → Type 0 = λ _ records. records ≡ (table_at draft.table db).records in
+    let going = goes_means draft db goes in
+    let stays : Guarded draft.xid draft.table Same after =
+      step_guarded draft.xid draft.table Same (real_of draft db reach going) (λ _ _ _ _ _ _ is. is) db after reach call
+        (λ is. absurd (cc only (is, isnt))) (guarded_of Same draft db reach going refl) in
+    (facts_in Same draft after (called reach call) (goes_means draft after still) stays).rows
+
+-- ---- The first part of a draft
+
+started : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) {draft : Draft} → (start_index xid table columns unique db).1 ≡ Ok draft
+    → (draft ≡ new_draft xid table columns unique)
+      × (may_go_on (new_draft xid table columns unique) (start_index xid table columns unique db).0 ≡ true)
+started xid table columns unique db {draft} ok = place (active_at xid db.active) refl
+  where
+    new : Draft
+    new = new_draft xid table columns unique
+    free : Db
+    free = with_waits (without_waiter xid db.waits) db
+    Goal : Db × Result Draft Outcome → Type 0
+    Goal it = it.1 ≡ Ok draft → (draft ≡ new) × (may_go_on new it.0 ≡ true)
+    ok_is : (a b : Draft) → Path (Result Draft Outcome) (Ok a) (Ok b) → b ≡ a
+    ok_is a b is = cc only is
+    lock : (at : ℕ) → active_at xid db.active ≡ some at → is_idle at db ≡ true → has_columns table columns db ≡ true
+        → (found : Option ℕ) → blocker xid table BUILDING db.locks ≡ found
+        → Goal (elim found as (λ _. Db × Result Draft Outcome) [
+          | none ↦ (with_locks (tried xid table BUILDING db.locks) free, Ok new)
+          | some holder ↦ refused (wait at xid holder free)
+        ])
+    lock at is idle has_them none granted given =
+        (ok_is new draft given, rw (is, idle, has_them, granted_holds_it xid table BUILDING db.locks granted) refl)
+    lock _ _ _ _ (some _) _ given = absurd cc
+    place : (at : Option ℕ) → active_at xid db.active ≡ at
+        → (draft ≡ new) × (may_go_on new (start_index xid table columns unique db).0 ≡ true)
+    place none is = absurd (cc only (rw is at ok))
+    place (some at) is = by_bool (is_failed at db) (λ off. absurd (cc only (rw (is, off) at ok)))
+        λ on. by_bool (is_idle at db && has_columns table columns db)
+          (λ fine. rw (is, on, fine) (lock at is (grind only fine) (grind only fine) (blocker xid table BUILDING db.locks) refl
+            (rw (is, on, fine) at ok)))
+          λ isnt. absurd (cc only (rw (is, on, isnt) at ok))
+
+-- A part changes the tree, the stage and the place, and nothing else.
+redrafted_is : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ)
+    → let new = (grown_by draft.stage count (position draft.next (ids records)) status records draft).0 in
+      new ≡ redrafted draft new.tree new.stage new.next
+redrafted_is status records draft count = grown_cases status records draft count
+    (λ new. new ≡ redrafted draft new.tree new.stage new.next) refl (λ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _. refl) (λ _ _. refl)
+
+pub record Given (draft : Draft) : Type 0 where
+  pub real : draft.xid ≢ 0
+  pub fits_table : Fits draft.table
+  pub fits_columns : Fits (length draft.columns)
+  pub words : Words draft.columns
+  pub sorted : Sorted draft.tree
+
+pub given : {draft : Draft} {db : Db} → Drafted draft db → Given draft
+given (starts {db} xid table columns unique reach fits_xid fits_table fits_columns words ok) =
+    let (is, goes) = started xid table columns unique db ok in
+    let new = new_draft xid table columns unique in
+    let after = (start_index xid table columns unique db).0 in
+    let real = real_of new after (called reach (StartIndex xid table columns unique fits_xid fits_table)) (goes_means new after goes) in
+    subst Given (sym is) (record { real = real; fits_table = fits_table; fits_columns = fits_columns; words = words; sorted = tt })
+given (grows {db} {draft} count before) = by_bool (may_go_on draft db)
+    (λ goes.
+      let records = (table_at draft.table db).records in
+      let was = given before in
+      let sorted = sorted_grown db.status records draft count was.sorted in
+      let new = (grown_by draft.stage count (position draft.next (ids records)) db.status records draft).0 in
+      rw goes (subst Given (sym (redrafted_is db.status records draft count))
+        (record { real = was.real; fits_table = was.fits_table; fits_columns = was.fits_columns; words = was.words; sorted = sorted })))
+    λ ended_. rw ended_ (given before)
+given (waits before _) = given before
+
+-- ---- What every draft has, for both ways to say what is in it
+
+mod _ (Told : Draft → List ℕ → List Record → Type 0)
+    (later : (draft : Draft) → Later_ok draft.xid draft.table (Told draft))
+    (begins : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (status : List ℕ) (records : List Record)
+      → Told (new_draft xid table columns unique) status records)
+    (grown : (status : List ℕ) (records : List Record) (draft : Draft) (count : ℕ) → Ascending (ids records) → Told draft status records
+      → Told (grown_by draft.stage count (position draft.next (ids records)) status records draft).0 status records) where
+  walk : {draft : Draft} {db : Db} → (drafted : Drafted draft db)
+      → ((draft : Draft) → Shrinks draft.xid draft.table (Told draft)) ⊎ Unswept drafted
+      → Guarded draft.xid draft.table (Told draft) db
+  walk (starts {db} xid table columns unique reach fits_xid fits_table _ _ ok) _ =
+      let (is, goes) = started xid table columns unique db ok in
+      let new = new_draft xid table columns unique in
+      let after = (start_index xid table columns unique db).0 in
+      let reach = called reach (StartIndex xid table columns unique fits_xid fits_table) in
+      subst (λ (draft : Draft). Guarded draft.xid draft.table (Told draft) after) (sym is)
+        (guarded_of (Told new) new after reach (goes_means new after goes)
+          (begins xid table columns unique after.status (table_at table after).records))
+  walk (grows {db} {draft} count before) shrinks = by_bool (may_go_on draft db)
+      (λ goes.
+        let records = (table_at draft.table db).records in
+        let reach = drafted_reach before in
+        let facts = facts_in (Told draft) draft db reach (goes_means draft db goes) (walk before shrinks) in
+        let new = (grown_by draft.stage count (position draft.next (ids records)) db.status records draft).0 in
+        let shaped = redrafted draft new.tree new.stage new.next in
+        let is : new ≡ shaped = redrafted_is db.status records draft count in
+        let told : Told shaped db.status records =
+          subst (λ draft. Told draft db.status records) is (grown db.status records draft count facts.rises facts.rows) in
+        rw goes (subst (λ (draft : Draft). Guarded draft.xid draft.table (Told draft) db) (sym is)
+          (guarded_of (Told shaped) shaped db reach (goes_means shaped db goes) told)))
+      λ ended_. rw ended_ (walk before shrinks)
+  walk (waits {db} {after} {draft} before call) shrinks =
+      step_guarded draft.xid draft.table (Told draft) (given before).real (later draft) db after (drafted_reach before) call
+        (elim shrinks [ inl each ↦ (λ _. each draft) | inr (_, isnt) ↦ (λ is. absurd (cc only (is, isnt))) ])
+        (walk before (elim shrinks [ inl each ↦ inl each | inr (unswept, _) ↦ inr unswept ]))
+
+  told_now : {draft : Draft} {db : Db} → (drafted : Drafted draft db)
+      → ((draft : Draft) → Shrinks draft.xid draft.table (Told draft)) ⊎ Unswept drafted → may_go_on draft db ≡ true
+      → Facts draft.xid draft.table (Told draft) db.locks db.tables db.status
+  told_now {draft} {db} drafted shrinks goes =
+      facts_in (Told draft) draft db (drafted_reach drafted) (goes_means draft db goes) (walk drafted shrinks)
+
+loose_begins : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (status : List ℕ) (records : List Record)
+    → Loose (new_draft xid table columns unique) status records
+loose_begins _ _ _ true _ _ = ((λ _ _ _ small _. absurd omega), λ _ _ _ small _ _ _ _ _ _ _ _. absurd omega)
+loose_begins _ _ _ false _ _ = ((λ is. absurd cc), λ _ _ _ small _. absurd omega)
+
+exact_begins : (xid table : ℕ) (columns : List ℕ) (unique : Bool) (status : List ℕ) (records : List Record)
+    → Exact (new_draft xid table columns unique) status records
+exact_begins _ _ _ true _ records = (refl, rw (from_first records) refl)
+exact_begins _ _ _ false _ records = (refl, rw (from_first records) refl)
+
+-- ---- However it was made, a draft may be finished
+
+pub whole : {draft : Draft} {db : Db} → Drafted draft db → Whole draft db
+whole {draft} {db} drafted full goes =
+    let records = (table_at draft.table db).records in
+    let facts = told_now Loose (λ draft. loose_later draft.xid draft.table draft) loose_begins loose_grown drafted
+          (inl λ draft. loose_shrinks draft.xid draft.table draft) goes in
+    let has_all = subst (λ stage. loose stage draft db.status records) full facts.rows in
+    (records_all draft.columns draft.tree records (each_version (Has_it draft.columns draft.tree) records facts.rises has_all.1), has_all.0)
+
+pub finish_is_call : {draft : Draft} {db : Db} → Drafted draft db → Call db (finish_index draft db).0
+finish_is_call {draft} drafted =
+    let has_ = given drafted in FinishIndex draft has_.fits_table has_.fits_columns has_.words has_.sorted (whole drafted)
+
+pub finish_reached : {draft : Draft} {db : Db} → Drafted draft db → Reach (finish_index draft db).0
+finish_reached drafted = called (drafted_reach drafted) (finish_is_call drafted)
+
+-- ---- Without VACUUM, the end is that of one step
+
+exactly : {draft : Draft} {db : Db} → (drafted : Drafted draft db) → Unswept drafted → may_go_on draft db ≡ true
+    → Exact draft db.status (table_at draft.table db).records
+exactly drafted unswept goes =
+    (told_now Exact (λ draft. exact_later draft.xid draft.table draft) exact_begins exact_grown drafted (inr unswept) goes).rows
+
+-- The last step of both: the log's entry, and then the index
+abbrev built : Draft → Tree → Db → Db × Outcome
+built draft tree db =
+    let written = append_ops (ops_bytes [ AddIndex draft.table draft.unique draft.columns ]) db in
+    cond written.1
+      (with_tables (changed draft.table (with_index draft.columns draft.unique tree) written.0.tables) written.0, Done)
+      (written.0, BadInput)
+
+abbrev unlocked : Db × Outcome → Db × Outcome
+unlocked it = (with_locks [] it.0, it.1)
+
+built_unlocked : (draft : Draft) (tree : Tree) (db : Db) → unlocked (built draft tree db) ≡ built draft tree (with_locks [] db)
+built_unlocked draft tree db = go (ops_bytes [ AddIndex draft.table draft.unique draft.columns ])
+  where
+    ends : Db × Bool → Db × Outcome
+    ends written = cond written.1
+        (with_tables (changed draft.table (with_index draft.columns draft.unique tree) written.0.tables) written.0, Done) (written.0, BadInput)
+    go : (bytes : Option (List ℕ)) → unlocked (ends (append_ops bytes db)) ≡ ends (append_ops bytes (with_locks [] db))
+    go none = refl
+    go (some payload) = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD) (λ is. rw is refl) λ isnt. rw isnt refl
+
+-- What `create_index` does when nobody holds a lock
+one_step : (draft : Draft) (db : Db) → has_columns draft.table draft.columns db ≡ true
+    → let first = one_pass draft.unique db.status draft.columns (table_at draft.table db).records in
+      create_index draft.table draft.columns draft.unique (with_locks [] db)
+        ≡ cond first.1 (build_index draft.table draft.columns draft.unique first.0 (with_locks [] db)) (with_locks [] db, Duplicate)
+one_step draft db has_them =
+    let fine : (leb (length db.tables) draft.table
+          || (eqb (length draft.columns) 0 || not (all_under (table_at draft.table db).columns draft.columns))) ≡ false = grind only has_them in
+    rw fine refl
+
+pub as_in_one_step : {draft : Draft} {db : Db} → (drafted : Drafted draft db) → Unswept drafted → draft.stage ≡ Full
+    → may_go_on draft db ≡ true → unlocked (finish_index draft db) ≡ create_index draft.table draft.columns draft.unique (with_locks [] db)
+as_in_one_step {draft} {db} drafted unswept full goes =
+    let records = (table_at draft.table db).records in
+    let first = one_pass draft.unique db.status draft.columns records in
+    let was = subst (λ stage. exact stage draft db.status records) full (exactly drafted unswept goes) in
+    let is_full_ : is_full draft.stage ≡ true = rw full refl in
+    let parts : finish_index draft db ≡ built draft draft.tree db = rw (is_full_, goes) refl in
+    let one : create_index draft.table draft.columns draft.unique (with_locks [] db)
+          ≡ build_index draft.table draft.columns draft.unique first.0 (with_locks [] db) =
+      one_step draft db (goes_means draft db goes).has_them ∙ rw was.0 refl in
+    ap unlocked parts ∙ built_unlocked draft draft.tree db ∙ ap (λ tree. built draft tree (with_locks [] db)) (sym was.1) ∙ sym one
+
+-- A draft that has found a key twice: so has the one step.
+pub as_refused : {draft : Draft} {db : Db} → (drafted : Drafted draft db) → Unswept drafted → draft.stage ≡ Refused
+    → may_go_on draft db ≡ true → (create_index draft.table draft.columns draft.unique (with_locks [] db)).1 ≡ Duplicate
+as_refused {draft} {db} drafted unswept refused_ goes =
+    let records = (table_at draft.table db).records in
+    let was = subst (λ stage. exact stage draft db.status records) refused_ (exactly drafted unswept goes) in
+    ap (λ (it : Db × Outcome). it.1) (one_step draft db (goes_means draft db goes).has_them) ∙ rw was refl
+
+-- ---- It gets done
+
+pub gets_done : {draft : Draft} {db : Db} (count : ℕ) → Drafted draft db → may_go_on draft db ≡ true → 0 < count
+    → (draft.stage ≡ Live) ⊎ (draft.stage ≡ Every)
+    → to_do (grow_index count draft db).0 (table_at draft.table db).records < to_do draft (table_at draft.table db).records
+gets_done {draft} {db} count drafted goes some_ working =
+    let rises = (reach_good db (drafted_reach drafted) draft.table).ascending in
+    rw goes (less_to_do db.status (table_at draft.table db).records draft count rises some_ working)

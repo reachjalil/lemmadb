@@ -123,6 +123,20 @@ fn a_catalog_that_does_not_fit_is_refused() {
     }
 }
 
+/// The engine can take the last index of a table away. LemmaDB doesn't use that yet, since 0.1.0 can't read it.
+#[test]
+fn a_log_that_drops_an_index_can_be_opened() {
+    let mut all = commits();
+    let Value::Int(number) = entry(&mut all, "c")[3] else { panic!("a table has a number") };
+    let c = number as usize;
+    all.push(vec![Op::AddIndex(c, true, vec![1])]);
+    all.push(vec![Op::DropIndex(c), Op::AddIndex(c, false, vec![1]), Op::DropIndex(c)]);
+    open(&all).unwrap().connect().run("INSERT INTO c VALUES (3, 'y')").unwrap();
+    // The last one that is left has a name in the catalog.
+    all.push(vec![Op::DropIndex(c)]);
+    assert_eq!(open(&all).err().unwrap().code, "XX001");
+}
+
 /// A crash leaves the first commits of a log, however many. None of these logs may look like a wrong one.
 #[test]
 fn whatever_a_crash_leaves_can_be_opened() {
@@ -169,7 +183,7 @@ impl Random {
         let at = self.below(commits.len());
         let (other, number) = (self.below(commits.len()), self.number());
         let place = self.below(commits[at].len().max(1));
-        match (self.below(8), commits[at].get_mut(place)) {
+        match (self.below(9), commits[at].get_mut(place)) {
             (0, _) => drop(commits.remove(at)),
             (1, _) => commits.swap(at, other),
             (2, _) => commits[at].insert(place, Op::AddTable(number)),
@@ -177,6 +191,7 @@ impl Random {
                 let columns = (0..self.of(&[0, 1, 2, 40])).map(|column| column % 3).collect();
                 commits[at].insert(place, Op::AddIndex(number, self.below(2) == 0, columns));
             }
+            (4, _) => commits[at].insert(place, Op::DropIndex(number)),
             (_, Some(op)) => self.change_op(op, number),
             _ => {}
         }
@@ -190,7 +205,7 @@ impl Random {
                 1 => *unique = !*unique,
                 _ => columns.push(number),
             },
-            Op::Gone(table, _) => *table = number,
+            Op::Gone(table, _) | Op::DropIndex(table) => *table = number,
             Op::Put(table, id, row) => match self.below(6) {
                 0 => *table = number,
                 1 => *id = self.of(&[0, 1, 2, u64::MAX - 1, u64::MAX]),

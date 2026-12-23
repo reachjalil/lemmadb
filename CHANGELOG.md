@@ -20,6 +20,9 @@ of those before it, from 0.1.0 on.
   `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. The
   aggregates `stddev` and `variance`, each also for all values and not only for a sample, and `bit_and`, `bit_or` and
   `bit_xor`.
+- **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
+  transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
+  its updates it takes a second now.
 - **Repairs**: a file `log` with nothing in it, as a copy to a full disk can leave it, is refused now, and stays as it is.
   0.1.0 opened a new database in its place. And an empty query commits what a pipeline has done before it. 0.1.0 said
   that no transaction was open, while the rows weren't committed yet.

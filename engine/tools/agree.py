@@ -152,18 +152,23 @@ HEAD = """-- Written by engine/tools/agree.py from calls that the code made. AnT
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
-from Rattle.lemma_core.specs.Plan use index_used, matching_rows, query, reads, stops_early
+from Rattle.lemma_core.specs.Drafts use finish_index, grow_index, start_index
+from Rattle.lemma_core.specs.Plan use early, index_used, matching_rows, part, query, reads, stops_early
 from Rattle.lemma_core.specs.Engine use
-    abort, begin, commit, create_index, create_table, delete, get, hold, index_scan, insert, lock, mark,
-    recover, scan, stored, undo_to, update, vacuum
+    abort, begin, commit, create_index, create_table, cut_log, delete, drop_empty, drop_last_index, get, hold,
+    index_scan, insert, lock, mark, oldest, recover, scan, stored, undo_to, update, vacuum, vacuum_rows
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Gone, KeyShare,
-    Missing, NoKeyUpdate, NoTransaction, Put, RolledBack, Row, Share, Update
+    AddIndex, AddTable, BadInput, Blocked, Complete, Conflict, Db, Deadlock, Done, Duplicate, Ended, Every, Full, Gone,
+    KeyShare, Live, Missing, More, NoKeyUpdate, NoTransaction, Put, Refused, RolledBack, Row, Share, Twice, Update
+from RattleGenerated.Prelude use Err, Ok
 from RattleIntegers.Integer use negsuc, pos
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
+
+abbrev frame_count : Db → ℕ
+frame_count db = db.frames
 
 """
 
@@ -188,19 +193,19 @@ def statements(lines):
         inputs = []
         while reader.peek() is not None:
             inputs.append(reader.value())
-        result = term(Reader(answer).value())
+        result = term(Reader(answer).value()) if answer else None
         left = " ".join([name] + [argument(x) for x in inputs] + ([] if name == "recover" else [state]))
-        if name == "begin":
-            left, result, state = left, None, keep(after)
-            right = state
+        if name in ("begin", "cut_log"):
+            right = state = keep(after)
         elif after:
             state = keep(after)
             right = f"({state}, {result})"
         else:
             right = result
         count += 1
-        kind = re.match(r"\(?(\w+)", answer).group(1) if name not in ("begin", "vacuum", "stored", "recover") else ""
-        kind = "" if kind.isdigit() else kind
+        # A part of an index gives the draft first, and then how far it came.
+        kind = re.search(r"\w+(?=\)$)" if name == "grow_index" else r"\w+", answer)
+        kind = "" if kind is None or kind[0].isdigit() or name == "recover" else kind[0]
         tried[(name, kind)] = tried.get((name, kind), 0) + 1
         out.append(f"c{count} : {left} ≡ {right}\nunfolding Rattle.lemma_index.specs.cmp Rattle.lemma_wal.specs.frame_crc\nc{count} = refl\n\n")
     return "".join(out), count, tried

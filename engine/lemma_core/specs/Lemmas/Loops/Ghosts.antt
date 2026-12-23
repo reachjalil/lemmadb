@@ -5,20 +5,22 @@ from Prim.Native.Nat use ℕ
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Spot, end_version, taken_back, with_new_row, with_new_version
-from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
+from Rattle.lemma_core.specs.Engine use
+    Spot, end_version, taken_back, vacuum_row, with_new_row, with_new_version, without_empty
+from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
-    delete_sound, index_sound, insert_sound, new_sound, taken_sound, update_sound, vacuum_sound
+    delete_sound, empty_sound, index_sound, insert_sound, new_sound, row_sound, shortened_sound, taken_sound,
+    update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Lemmas.Valuing use
-    valued_delete, valued_insert, valued_taken, valued_update, valued_vacuum
+    valued_delete, valued_insert, valued_not_empty, valued_row, valued_taken, valued_update, valued_vacuum
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
-    Covered, Tree, Valued, fill, fill_unique, new_table, vacuum_records, with_index, with_rows
-from Rattle.lemma_core.types use Table, heap-Record as Record
+    Covered, RecordsIn, Tree, Valued, fill, fill_unique, new_table, shortened, vacuum_records, with_index, with_rows
+from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record
 from native.List use get_elem?
 from std.Bool use Bool, true
-from std.List use List, []
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌≡◌
 
@@ -42,6 +44,33 @@ keeps_of now is sound valued = subst Keeps (sym is) (record {
 
 pub keeps_new : (columns : ℕ) → Keeps (new_table columns)
 keeps_new columns = keeps_of (new_table columns) refl (new_sound columns) tt
+
+-- What holds for all rows holds for a front part of them.
+front_above : (id : ℕ) (made rest : List Record) → AllAbove id (ids (made ++ rest)) → AllAbove id (ids made)
+front_above _ [] _ _ = tt
+front_above id (_ ∷ made) rest above = (above.0, front_above id made rest above.1)
+
+front_rises : (made rest : List Record) → Ascending (ids (made ++ rest)) → Ascending (ids made)
+front_rises [] _ _ = tt
+front_rises (it ∷ made) rest rises = (front_above it.id made rest rises.0, front_rises made rest rises.1)
+
+front_below : (n : ℕ) (made rest : List Record) → AllBelow n (ids (made ++ rest)) → AllBelow n (ids made)
+front_below _ [] _ _ = tt
+front_below n (_ ∷ made) rest below = (below.0, front_below n made rest below.1)
+
+front_in : (columns : List ℕ) (tree : Tree) (made rest : List Record) → RecordsIn columns tree (made ++ rest)
+    → RecordsIn columns tree made
+front_in _ _ [] _ _ = tt
+front_in columns tree (_ ∷ made) rest has = (has.0, front_in columns tree made rest has.1)
+
+front_covered : (made rest : List Record) (indexes : List Keyed) → Covered (made ++ rest) indexes → Covered made indexes
+front_covered _ _ [] _ = tt
+front_covered made rest (keyed ∷ indexes) has =
+    (front_in keyed.columns keyed.tree made rest has.0, front_covered made rest indexes has.1)
+
+front_valued : (made rest : List Record) → Valued (made ++ rest) → Valued made
+front_valued [] _ _ = tt
+front_valued (_ ∷ made) rest valued = (valued.0, front_valued made rest valued.1)
 
 mod _ (table now : Table) (keeps : Keeps table) where
   -- `check_row` gives `AreValues row`.
@@ -74,14 +103,39 @@ mod _ (table now : Table) (keeps : Keeps table) where
       keeps_of now is (vacuum_sound status horizon table (sound_of keeps))
         (valued_vacuum status horizon table.records table.indexes keeps.valued)
 
+  pub keeps_row : (status : List ℕ) (horizon id : ℕ) → now ≡ (vacuum_row status horizon id table).0 → Keeps now
+  keeps_row status horizon id is =
+      keeps_of now is (row_sound status horizon id table (sound_of keeps)) (valued_row status horizon id table keeps.valued)
+
+  pub keeps_empty : now ≡ without_empty table → Keeps now
+  keeps_empty is = keeps_of now is (empty_sound table (sound_of keeps)) (valued_not_empty table.records keeps.valued)
+
+  pub keeps_shorter : now ≡ shortened table → Keeps now
+  keeps_shorter is = keeps_of now is (shortened_sound table (sound_of keeps)) keeps.valued
+
+  -- `drop_empty` in between, when it has kept only a front part of the rows
+  pub keeps_front : (made rest : List Record) → made ++ rest ≡ table.records
+      → now ≡ with_rows table table.next_id made table.indexes → Keeps now
+  keeps_front made rest all is = subst Keeps (sym is) (record {
+    ascending = front_rises made rest (subst (λ l. Ascending (ids l)) (sym all) keeps.ascending);
+    fresh = front_below table.next_id made rest (subst (λ l. AllBelow table.next_id (ids l)) (sym all) keeps.fresh);
+    sorted = keeps.sorted;
+    covered = front_covered made rest table.indexes (subst (λ l. Covered l table.indexes) (sym all) keeps.covered);
+    valued = front_valued made rest (subst Valued (sym all) keeps.valued)
+  })
+
+  -- The tree of a draft
+  pub keeps_draft : (columns : List ℕ) (unique : Bool) (tree : Tree) → Sorted tree → RecordsIn columns tree table.records
+      → now ≡ with_index columns unique tree table → Keeps now
+  keeps_draft columns unique tree sorted whole is =
+      keeps_of now is (index_sound columns unique tree table (sound_of keeps) sorted whole) keeps.valued
+
   -- The tree that `create_index` builds
   pub keeps_index : (columns : List ℕ) (unique : Bool) (first : Tree) → Sorted first
       → now ≡ with_index columns unique (fill table.records columns first) table → Keeps now
-  keeps_index columns unique first sorted is =
-      keeps_of now is
-        (index_sound columns unique (fill table.records columns first) table (sound_of keeps)
-          (fill_sorted columns table.records first sorted) (fill_covers columns table.records first))
-        keeps.valued
+  keeps_index columns unique first sorted =
+      keeps_draft columns unique (fill table.records columns first)
+        (fill_sorted columns table.records first sorted) (fill_covers columns table.records first)
 
 -- The tree that `fill` starts from
 pub first_sorted : (status : List ℕ) (records : List Record) (columns : List ℕ) (tree : Tree)

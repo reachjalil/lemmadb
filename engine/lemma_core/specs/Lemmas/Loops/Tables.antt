@@ -2,23 +2,26 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_index.specs use cut, put
-from Rattle.lemma_mvcc.specs use removable
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    drop_empty, not_empty, oldest, table_at, vacuum_at, vacuum_each, vacuum_row, vacuum_rows, with_tables, without_empty
+from Rattle.lemma_core.specs.Heap use find, ids
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use
-    Mapped, at_fits, cut_back, cut_front, mapped_end, mapped_here, mapped_kept, mapped_next, take_turn,
-    turn
+    Mapped, at_fits, at_or, at_set, changed_set, mapped_end, mapped_here, mapped_kept, mapped_next, or_past, set_same,
+    set_twice, table_past, table_set, turn
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use found_there
 from Rattle.lemma_core.specs.Table use
-    any_with_key, index_row, key_of, unindex_row, unless_empty, vacuum_record, vacuum_records, vacuum_table,
-    vacuum_tables, vacuum_versions, with_tree, without_entry
-from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record, heap-Version as Version
+    Rule, any_with_key, index_row, key_of, left, new_table, no_record, removed_by, taken_out, unindex_each, unindex_row,
+    unless_empty, vacuum_record, vacuum_records, vacuum_table, vacuum_tables, with_rows, with_tree, with_versions,
+    without_entry
+from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
-from native.List use
-    drop, drop_of_length-le, get_elem?, length, length-append, length-drop,
-    length-take_of_le, set, take, take_of_length-le
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, set
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
-from std.Option use some
+from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- `index_row` and `unindex_row`
@@ -58,69 +61,161 @@ mod _ (id : ℕ) (gone : List Value) (left : List Version) (old : List Keyed) wh
 
 -- ---- VACUUM
 
+mod _ (gone : Rule) where
+  -- `removable_in`
+  mod _ (versions : List Version) where
+    abbrev pub Counted : (i count : ℕ) → Type 0
+    Counted i count =
+        (count ≤ i) × (count + length (taken_out gone (drop i versions)) ≡ length (taken_out gone versions))
+
+    pub count_start : Counted 0 0
+    count_start = (omega, omega)
+
+    mod _ (i count : ℕ) {v : Version} (found : get_elem? versions i ≡ some v) (so_far : Counted i count) where
+      pub count_goes : gone v ≡ true → Counted (i + 1) (count + 1)
+      count_goes is =
+          let step : length (taken_out gone (drop i versions)) ≡ suc (length (taken_out gone (drop (i + 1) versions))) =
+                ap (λ l. length (taken_out gone l)) (turn versions i found) ∙ rw is refl in
+          (omega only so_far.0, omega only (so_far.1, step))
+
+      pub count_stays : gone v ≡ false → Counted (i + 1) count
+      count_stays isnt =
+          let step : length (taken_out gone (drop i versions)) ≡ length (taken_out gone (drop (i + 1) versions)) =
+                ap (λ l. length (taken_out gone l)) (turn versions i found) ∙ rw isnt refl in
+          (omega only so_far.0, omega only (so_far.1, step))
+
+    pub count_end : (i count : ℕ) → length versions ≤ i → Counted i count → count ≡ length (taken_out gone versions)
+    count_end i count past so_far =
+        omega only (so_far.1, ap (λ l. length (taken_out gone l)) (drop_of_length-le versions past))
+
+  -- Then `vacuum_record` splits them. `rest` are the versions to come.
+  mod _ (old : List Version) where
+    abbrev pub Splitting : (stays goes rest : List Version) → Type 0
+    Splitting stays goes rest =
+        (stays ++ left gone rest ≡ left gone old) × (goes ++ taken_out gone rest ≡ taken_out gone old)
+
+    pub split_start : Splitting [] [] old
+    split_start = (refl, refl)
+
+    mod _ (stays goes rest : List Version) (v : Version) (so_far : Splitting stays goes (v ∷ rest)) where
+      pub split_goes : gone v ≡ true → Splitting stays (goes ++ [ v ]) rest
+      split_goes is =
+          let known = rw is at so_far in (known.0, append_assoc goes [ v ] (taken_out gone rest) ∙ known.1)
+
+      pub split_stays : gone v ≡ false → Splitting (stays ++ [ v ]) goes rest
+      split_stays isnt =
+          let known = rw isnt at so_far in (append_assoc stays [ v ] (left gone rest) ∙ known.0, known.1)
+
+    pub split_end : (stays goes : List Version) → Splitting stays goes []
+        → (stays ≡ left gone old) × (goes ≡ taken_out gone old)
+    split_end stays goes so_far = (sym (append-nil stays) ∙ so_far.0, sym (append-nil goes) ∙ so_far.1)
+
+  -- Nothing goes.
+  none_go : (versions : List Version) → length (taken_out gone versions) ≡ 0
+      → (left gone versions ≡ versions) × (taken_out gone versions ≡ [])
+  none_go [] _ = (refl, refl)
+  none_go (v ∷ rest) none_ = by_bool (gone v) (λ is. absurd (omega only (rw is at none_)))
+      λ isnt. let more = none_go rest (rw isnt at none_) in rw isnt (ap (λ l. v ∷ l) more.0, more.1)
+
+-- The entries of the versions that went, one version after the other
+mod _ (id : ℕ) (goes stays : List Version) (before : List Keyed) where
+  abbrev pub Dropping : (indexes : List Keyed) (i : ℕ) → Type 0
+  Dropping indexes i = unindex_each id (drop i goes) stays indexes ≡ unindex_each id goes stays before
+
+  pub dropping_start : Dropping before 0
+  dropping_start = refl
+
+  pub dropping_next : (indexes : List Keyed) (i : ℕ) {v : Version} → get_elem? goes i ≡ some v → Dropping indexes i
+      → Dropping (unindex_row id v.row stays indexes) (i + 1)
+  dropping_next indexes i found is = sym (ap (λ l. unindex_each id l stays indexes) (turn goes i found)) ∙ is
+
+  pub dropping_end : (indexes : List Keyed) (i : ℕ) → length goes ≤ i → Dropping indexes i
+      → indexes ≡ unindex_each id goes stays before
+  dropping_end indexes i past is = sym (ap (λ l. unindex_each id l stays indexes) (drop_of_length-le goes past)) ∙ is
+
 mod _ (status : List ℕ) (horizon : ℕ) where
-  -- `vacuum_record`: the versions before `i` are kept.
-  mod _ (id : ℕ) (old : List Version) (before : List Keyed) where
-    abbrev pub Cleaning : (versions : List Version) (indexes : List Keyed) (i gone : ℕ) → Type 0
-    Cleaning versions indexes i gone =
-        (i ≤ length versions) × (gone + length versions ≤ length old)
-        × (let left = vacuum_versions status horizon id (take i versions) (drop i versions) indexes in
-           (left.0, left.1, gone + left.2) ≡ vacuum_versions status horizon id [] old before)
+  abbrev may_go : Rule
+  may_go = removed_by status horizon
 
-    pub clean_start : Cleaning old before 0 0
-    clean_start =
-        let left = vacuum_versions status horizon id [] old before in
-        let same : 0 + left.2 ≡ left.2 = omega in
-        (omega, omega, ap (λ n. (left.0, left.1, n)) same)
+  pub clean_row : (old now : Record) (before indexes : List Keyed) (count : ℕ) → now.id ≡ old.id
+      → now.versions ≡ left may_go old.versions
+      → indexes ≡ unindex_each old.id (taken_out may_go old.versions) (left may_go old.versions) before
+      → count ≡ length (taken_out may_go old.versions)
+      → (now, indexes, count) ≡ vacuum_record status horizon old before
+  clean_row old now before indexes count same stays kept counted =
+      λ j. (record { id = same j; versions = stays j }, kept j, counted j)
 
-    mod _ (versions : List Version) (indexes : List Keyed) (i gone : ℕ) {v : Version}
-        (found : get_elem? versions i ≡ some v) (so_far : Cleaning versions indexes i gone) where
-      pub clean_cut : removable status horizon v.xmin v.xmax ≡ true
-          → let after = take i versions ++ drop (i + 1) versions in
-            Cleaning after (unindex_row id v.row after indexes) i (gone + 1)
-      clean_cut dead =
-          let rest = drop (i + 1) versions in
-          let after = take i versions ++ rest in
-          let next = unindex_row id v.row after indexes in
-          let left = vacuum_versions status horizon id (take i versions) rest next in
-          let short : length after + 1 ≡ length versions =
-                omega (length-append (take i versions) rest, length-take_of_le i versions so_far.0,
-                  length-drop (i + 1) versions, at_fits versions i found) in
-          let count : gone + 1 + left.2 ≡ gone + suc left.2 = omega in
-          ( omega (short, at_fits versions i found)
-          , omega (short, so_far.1)
-          , (λ j. let left = vacuum_versions status horizon id (cut_front versions rest i so_far.0 j)
-                      (cut_back versions rest i so_far.0 j) next in (left.0, left.1, gone + 1 + left.2))
-            ∙ ap (λ n. (left.0, left.1, n)) count
-            ∙ sym (ap (λ l. let left = vacuum_versions status horizon id (take i versions) l indexes in
-                  (left.0, left.1, gone + left.2)) (turn versions i found) ∙ rw dead refl)
-            ∙ so_far.2)
+  pub clean_none : (old : Record) (before : List Keyed) (count : ℕ) → count ≡ length (taken_out may_go old.versions)
+      → count ≡ 0 → (old, before, 0) ≡ vacuum_record status horizon old before
+  clean_none old before count counted zero_ =
+      let nothing = none_go may_go old.versions (sym counted ∙ zero_) in
+      λ j. (record { id = old.id; versions = sym nothing.0 j },
+        unindex_each old.id (sym nothing.1 j) (sym nothing.0 j) before, length (sym nothing.1 j))
 
-      pub clean_keep : removable status horizon v.xmin v.xmax ≡ false → Cleaning versions indexes (i + 1) gone
-      clean_keep lives =
-          ( omega (at_fits versions i found), so_far.1
-          , ap (λ l. let left = vacuum_versions status horizon id l (drop (i + 1) versions) indexes in
-                (left.0, left.1, gone + left.2)) (take_turn versions i found)
-            ∙ sym (ap (λ l. let left = vacuum_versions status horizon id (take i versions) l indexes in
-                  (left.0, left.1, gone + left.2)) (turn versions i found) ∙ rw lives refl)
-            ∙ so_far.2)
+  -- `vacuum_row`
+  pub row_absent : (id : ℕ) (table : Table) → find id (ids table.records) ≡ none
+      → (table, 0) ≡ vacuum_row status horizon id table
+  row_absent id table absent = sym (ap (λ at. vacuum_at status horizon id at table) absent)
 
-    pub clean_end : (versions : List Version) (indexes : List Keyed) (i gone : ℕ) → length versions ≤ i
-        → Cleaning versions indexes i gone
-        → (versions, indexes, gone) ≡ vacuum_versions status horizon id [] old before
-    clean_end versions indexes i gone past (_, _, is) =
-        let same : gone + 0 ≡ gone = omega in
-        sym ((λ j. let left = vacuum_versions status horizon id (take_of_length-le versions past j)
-                (drop_of_length-le versions past j) indexes in (left.0, left.1, gone + left.2))
-          ∙ ap (λ n. (versions, indexes, n)) same) ∙ is
+  pub row_cleaned : (id : ℕ) (old now : Table) (place n : ℕ) {it after : Record}
+      → find id (ids old.records) ≡ some place → get_elem? old.records place ≡ some it
+      → now ≡ with_rows old old.next_id (set old.records place after) now.indexes
+      → (after, now.indexes, n) ≡ vacuum_record status horizon it old.indexes
+      → (now, n) ≡ vacuum_row status horizon id old
+  row_cleaned id old now place n {it} {after} found there is cleaned =
+      let clean : Record → Record = λ it. with_versions it (left may_go it.versions) in
+      let here : it ≡ get_or old.records place no_record = sym (at_or old.records place no_record there) in
+      let named : it.id ≡ id = ap (λ (it : Record). it.id) here ∙ (found_there id place old.records found).1 in
+      ap (λ now. (now, n)) is
+      ∙ ap (λ (left : Record × List Keyed × ℕ).
+          (with_rows old old.next_id (set old.records place left.0) left.1, left.2)) cleaned
+      ∙ (λ j. (with_rows old old.next_id (changed_set old.records place clean there j)
+            (unindex_each (named j) (taken_out may_go (here j).versions) (left may_go (here j).versions) old.indexes),
+          length (taken_out may_go (here j).versions)))
+      ∙ sym (ap (λ at. vacuum_at status horizon id at old) found)
 
-  -- The same for the whole row, as the contract has it
-  pub clean_row : (old now : Record) (before indexes : List Keyed) (i gone : ℕ) → now.id ≡ old.id
-      → length now.versions ≤ i → Cleaning old.id old.versions before now.versions indexes i gone
-      → (now, indexes, gone) ≡ vacuum_record status horizon old before
-  clean_row old now before indexes i gone same past so_far =
-      let left = clean_end old.id old.versions before now.versions indexes i gone past so_far in
-      λ j. (record { id = same j; versions = (left j).0 }, (left j).1, (left j).2)
+  -- `vacuum_rows`, one row after the other. The table is at place `t` of `tables`.
+  mod _ (t : ℕ) (rows : List ℕ) (old : List Table) where
+    abbrev table_in : List Table → Table
+    table_in tables = get_or tables t (new_table 0)
+
+    abbrev pub Rowing : (tables : List Table) (i gone : ℕ) → Type 0
+    Rowing tables i gone =
+        let left = vacuum_each status horizon (drop i rows) (table_in tables) in
+        let all = vacuum_each status horizon rows (table_in old) in
+        ◌≡◌ {A = List Table × ℕ} (set tables t left.0, gone + left.1) (set old t all.0, all.1)
+
+    pub rowing_start : Rowing old 0 0
+    rowing_start =
+        let all = vacuum_each status horizon rows (table_in old) in
+        let same : 0 + all.1 ≡ all.1 = omega in ap (λ n. (set old t all.0, n)) same
+
+    pub rowing_next : (tables : List Table) (now : Table) (i gone n : ℕ) {id : ℕ} {it : Table}
+        → get_elem? tables t ≡ some it → get_elem? rows i ≡ some id
+        → (now, n) ≡ vacuum_row status horizon id it → Rowing tables i gone → Rowing (set tables t now) (i + 1) (gone + n)
+    rowing_next tables now i gone n {id} {it} there found cleaned so_far =
+        let rest = drop (i + 1) rows in
+        let left = vacuum_each status horizon rest now in
+        let here : table_in (set tables t now) ≡ now =
+              at_or (set tables t now) t (new_table 0) (at_set tables t now (at_fits tables t there)) in
+        let count : gone + n + left.1 ≡ gone + (n + left.1) = omega in
+        ap (λ it. let left = vacuum_each status horizon rest it in (set (set tables t now) t left.0, gone + n + left.1)) here
+        ∙ (λ j. (set_twice tables t now left.0 j, count j))
+        ∙ ap (λ (first : Table × ℕ).
+            let left = vacuum_each status horizon rest first.0 in (set tables t left.0, gone + (first.1 + left.1)))
+            (cleaned ∙ ap (vacuum_row status horizon id) (sym (at_or tables t (new_table 0) there)))
+        ∙ sym (ap (λ l. let left = vacuum_each status horizon l (table_in tables) in (set tables t left.0, gone + left.1))
+            (turn rows i found))
+        ∙ so_far
+
+    pub rowing_end : (tables : List Table) (i gone : ℕ) → length rows ≤ i → Rowing tables i gone
+        → let all = vacuum_each status horizon rows (table_in old) in ◌≡◌ {A = List Table × ℕ} (tables, gone) (set old t all.0, all.1)
+    rowing_end tables i gone past so_far =
+        let count : gone ≡ gone + 0 = omega in
+        (λ j. (sym (set_same tables t (new_table 0)) j, count j))
+        ∙ sym (ap (λ l. let left = vacuum_each status horizon l (table_in tables) in (set tables t left.0, gone + left.1))
+            (drop_of_length-le rows past))
+        ∙ so_far
 
   -- `vacuum_table`. `made` are the rows kept so far, `rest` those to come, and `gone` what went.
   mod _ (old : List Record) (before : List Keyed) where
@@ -210,3 +305,121 @@ mod _ (status : List ℕ) (horizon : ℕ) where
           let ended : gone ≡ (vacuum_tables status horizon old).1 =
                 omega (count, ap (λ l. (vacuum_tables status horizon l).1) (drop_of_length-le old past)) in
           λ j. ((mapped_end swept old tables t past rows ∙ sym (tables_are old)) j, ended j)
+
+-- ---- `drop_empty`. `made` are the rows that it kept, and `rest` those to come.
+
+mod _ (old : List Record) where
+  abbrev pub Filling : (made rest : List Record) → Type 0
+  Filling made rest = made ++ not_empty rest ≡ not_empty old
+
+  pub filling_start : Filling [] old
+  filling_start = refl
+
+  mod _ (made rest : List Record) (it : Record) (so_far : Filling made (it ∷ rest)) where
+    pub filling_cut : length it.versions ≡ 0 → Filling made rest
+    filling_cut nothing = let empty : eqb (length it.versions) 0 ≡ true = grind only nothing in rw empty at so_far
+
+    pub filling_keep : length it.versions ≢ 0 → Filling (made ++ [ it ]) rest
+    filling_keep some_ =
+        let full : eqb (length it.versions) 0 ≡ false = grind only some_ in
+        append_assoc made [ it ] (not_empty rest) ∙ (rw full at so_far)
+
+  pub filling_end : (made : List Record) → Filling made [] → made ≡ not_empty old
+  filling_end made so_far = sym (append-nil made) ∙ so_far
+
+-- The same in the list of tables: `tables` has only the kept rows at `t`, and else what `old` has.
+mod _ (old : List Table) (t : ℕ) where
+  abbrev made_of : List Table → List Record
+  made_of tables = (get_or tables t (new_table 0)).records
+
+  abbrev pub Emptying : (tables : List Table) (rest : List Record) → Type 0
+  Emptying tables rest = (it : Table) → get_elem? old t ≡ some it
+      → (tables ≡ set old t (with_rows it it.next_id (made_of tables) it.indexes))
+        × Filling it.records (made_of tables) rest
+
+  pub emptying_start : (tables : List Table) (rest : List Record) {its : Table} → get_elem? old t ≡ some its
+      → tables ≡ set old t (with_rows its its.next_id [] its.indexes) → rest ≡ its.records → Emptying tables rest
+  emptying_start tables rest {its} there is rest_is it found =
+      let same : its ≡ it = cc only (sym there ∙ found) in
+      let bare : Table = with_rows its its.next_id [] its.indexes in
+      let here : get_or tables t (new_table 0) ≡ bare =
+            ap (λ l. get_or l t (new_table 0)) is
+            ∙ at_or (set old t bare) t (new_table 0) (at_set old t bare (at_fits old t there)) in
+      ( is ∙ (λ j. set old t (with_rows (same j) (same j).next_id (sym here j).records (same j).indexes))
+      , (λ j. (here j).records ++ not_empty (rest_is j)) ∙ ap (λ (it : Table). not_empty it.records) same )
+
+  mod _ (tables : List Table) (rest : List Record) (so_far : Emptying tables rest) {it now : Table}
+      (found : get_elem? old t ≡ some it) (there : get_elem? tables t ≡ some now) where
+    -- The table in between, for its invariant
+    pub emptying_here : (now ≡ with_rows it it.next_id now.records it.indexes) × Filling it.records now.records rest
+    emptying_here =
+        let (is, filled) = so_far it found in
+        let here : get_or tables t (new_table 0) ≡ now = at_or tables t (new_table 0) there in
+        let left : Table = with_rows it it.next_id (made_of tables) it.indexes in
+        ( sym here ∙ ap (λ l. get_or l t (new_table 0)) is
+          ∙ at_or (set old t left) t (new_table 0) (at_set old t left (at_fits old t found))
+          ∙ ap (λ (now : Table). with_rows it it.next_id now.records it.indexes) here
+        , subst (λ (now : Table). Filling it.records now.records rest) here filled )
+
+  mod _ (tables : List Table) (rest : List Record) (chain : Record) (so_far : Emptying tables (chain ∷ rest)) where
+    pub emptying_cut : length chain.versions ≡ 0 → Emptying tables rest
+    emptying_cut nothing it found =
+        let (is, filled) = so_far it found in
+        (is, filling_cut it.records (made_of tables) rest chain filled nothing)
+
+    pub emptying_keep : {now : Table} → get_elem? tables t ≡ some now → length chain.versions ≢ 0
+        → Emptying (set tables t (with_rows now now.next_id (now.records ++ [ chain ]) now.indexes)) rest
+    emptying_keep {now} there some_ it found =
+        let more : Table = with_rows now now.next_id (now.records ++ [ chain ]) now.indexes in
+        let (now_is, filled) = emptying_here tables (chain ∷ rest) so_far found there in
+        let after : get_or (set tables t more) t (new_table 0) ≡ more =
+              at_or (set tables t more) t (new_table 0) (at_set tables t more (at_fits tables t there)) in
+        ( ap (λ l. set l t more) (so_far it found).0 ∙ set_twice old t _ more
+          ∙ (λ j. set old t (with_rows (now_is j) (now_is j).next_id (now.records ++ [ chain ]) (now_is j).indexes))
+          ∙ ap (λ (l : Table). set old t (with_rows it it.next_id l.records it.indexes)) (sym after)
+        , subst (λ (l : Table). Filling it.records l.records rest) (sym after)
+            (filling_keep it.records now.records rest chain filled some_) )
+
+-- ---- `vacuum_rows` and `drop_empty` on the whole database
+
+-- A table that isn't there has no rows to clean.
+none_there : (status rows : List ℕ) (horizon : ℕ) → vacuum_each status horizon rows (new_table 0) ≡ (new_table 0, 0)
+none_there _ [] _ = refl
+none_there status (_ ∷ rest) horizon = ap (λ (left : Table × ℕ). (left.0, 0 + left.1)) (none_there status rest horizon)
+
+mod _ (db : Db) (t : ℕ) where
+  table_beyond : length db.tables ≤ t → table_at t db ≡ new_table 0
+  table_beyond past = or_past db.tables t (new_table 0) past
+
+  pub rows_past : (rows : List ℕ) → length db.tables ≤ t → (db, 0) ≡ vacuum_rows t rows db
+  rows_past rows past =
+      let clean : Table → Table = λ it. (vacuum_each db.status (oldest db) rows it).0 in
+      λ j. (with_tables (sym (table_past db.tables t clean past) j) db,
+        sym (ap (λ it. (vacuum_each db.status (oldest db) rows it).1) (table_beyond past)
+          ∙ ap (λ (left : Table × ℕ). left.1) (none_there db.status rows (oldest db))) j)
+
+  pub rows_done : (rows : List ℕ) (tables : List Table) (gone low : ℕ) {it : Table} → get_elem? db.tables t ≡ some it
+      → low ≡ oldest db
+      → (let all = vacuum_each db.status low rows (table_at t db) in
+          ◌≡◌ {A = List Table × ℕ} (tables, gone) (set db.tables t all.0, all.1))
+      → (with_tables tables db, gone) ≡ vacuum_rows t rows db
+  rows_done rows tables gone low there lowest is =
+      let clean : Table → Table = λ it. (vacuum_each db.status (oldest db) rows it).0 in
+      ap (λ (left : List Table × ℕ). (with_tables left.0 db, left.1))
+        (is ∙ ap (λ low. let all = vacuum_each db.status low rows (table_at t db) in (set db.tables t all.0, all.1)) lowest)
+      ∙ ap (λ tables. (with_tables tables db, (vacuum_each db.status (oldest db) rows (table_at t db)).1))
+          (ap (λ it. set db.tables t (clean it)) (at_or db.tables t (new_table 0) there) ∙ table_set db.tables t clean there)
+
+  pub empty_past : length db.tables ≤ t → (db, 0) ≡ drop_empty t db
+  empty_past past =
+      λ j. (with_tables (sym (table_past db.tables t without_empty past) j) db,
+        sym (ap (λ (it : Table). length (not_empty it.records)) (table_beyond past)) j)
+
+  pub empty_done : (now : Table) {it : Table} → get_elem? db.tables t ≡ some it
+      → now ≡ with_rows it it.next_id now.records it.indexes → now.records ≡ not_empty it.records
+      → (with_tables (set db.tables t now) db, length now.records) ≡ drop_empty t db
+  empty_done now {it} there same filled =
+      (λ j. (with_tables (set db.tables t ((same ∙ ap (λ l. with_rows it it.next_id l it.indexes) filled) j)) db,
+        length (filled j)))
+      ∙ (λ j. (with_tables (table_set db.tables t without_empty there j) db,
+          length (not_empty (sym (at_or db.tables t (new_table 0) there) j).records)))

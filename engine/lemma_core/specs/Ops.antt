@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌^◌, ◌<◌
 from Rattle.lemma_row.specs use AreValues, decode_row, encode_row, little_endian, of_little_endian
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop, length, take
 from std.Bool use cond
@@ -32,6 +32,7 @@ op_bytes (AddIndex table unique columns) =
       ++ (cond unique 1 0 ∷ word_bytes (length columns) ++ words_bytes columns))
 op_bytes (Put table id row) = put_bytes table id (encode_row row)
 op_bytes (Gone table id) = some (4 ∷ word_bytes table ++ word_bytes id)
+op_bytes (DropIndex table) = some (5 ∷ word_bytes table)
 
 abbrev pub joined : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
 joined (some a) (some b) = some (a ++ b)
@@ -98,7 +99,8 @@ body_of tag table rest =
     cond (eqb tag 1) (some (AddTable table, rest))
     (cond (eqb tag 2) (index_of table rest)
     (cond (eqb tag 3) (with_word rest (put_id_of table))
-    (cond (eqb tag 4) (with_word rest (gone_of table)) none)))
+    (cond (eqb tag 4) (with_word rest (gone_of table))
+    (cond (eqb tag 5) (some (DropIndex table, rest)) none))))
 
 abbrev pub op_of : List ℕ → Read
 op_of [] = none
@@ -133,6 +135,7 @@ IsOp (Put table id row) =
     (table < 2 ^ 64) × (id < 2 ^ 64) × AreValues row
     × ((bytes : List ℕ) → encode_row row ≡ some bytes → length bytes < 2 ^ 64)
 IsOp (Gone table id) = (table < 2 ^ 64) × (id < 2 ^ 64)
+IsOp (DropIndex table) = table < 2 ^ 64
 
 abbrev pub AreOps : List Op → Type 0
 AreOps [] = Unit {0}

@@ -18,7 +18,7 @@ use crate::lemma_row::{Value, check_row, copy_row, copy_value};
 use crate::lemma_wal::append_frame;
 use core::cmp::Ordering;
 use core::mem;
-use heap::{Record, Verdict, Version, find, holds_key, may_end, seen_version, state};
+use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version, state};
 use ops::{Op, decode_ops, encode_ops};
 use rowlock::{Locked, RowMode, free_rows, free_since, strength, try_row};
 use std::collections::BTreeMap;
@@ -54,6 +54,41 @@ struct Keyed {
     columns: Vec<usize>,
     unique: bool,
     tree: Index,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stage {
+    /// A unique index first takes the rows that are there, and refuses two with one key.
+    Live,
+    /// Then it takes every version, as any other index does from the start.
+    Every,
+    Full,
+    Refused,
+}
+
+/// How far a step of building an index came.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Growth {
+    More,
+    Complete,
+    /// Two rows have one key, and the index is unique.
+    Twice,
+    /// The draft's transaction has ended, or has changed something.
+    Ended,
+}
+
+/// An index that is being built. The database doesn't have it, so no query can use it.
+
+pub struct Draft {
+    /// It has the lock that keeps the table as it is.
+    xid: u64,
+    table: usize,
+    columns: Vec<usize>,
+    unique: bool,
+    tree: Index,
+    stage: Stage,
+    /// In this stage it has every row below this id.
+    next: u64,
 }
 
 struct Table {
@@ -258,23 +293,52 @@ fn add_version(versions: &mut Vec<Version>, version: Version) {
     versions.push(version);
 }
 
-/// Removes what no transaction can see any more, and gives how many versions went.
-fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut Vec<Keyed>) -> usize {
-    let mut gone = 0;
-    let mut i = 0;
-    'versions: while i < chain.versions.len() {
-        let version = &chain.versions[i];
-        if removable(status, horizon, version.xmin, version.xmax) {
-            let version = chain.versions.remove(i);
-            unindex_row(indexes, chain.id, &version.row, &chain.versions);
-            gone += 1;
-        } else {
-            i += 1;
+/// How many versions no transaction can see any more
+fn removable_in(status: &[u8], horizon: u64, versions: &[Version]) -> usize {
+    let mut count = 0;
+    for i in 0..versions.len() {
+        if removable(status, horizon, versions[i].xmin, versions[i].xmax) {
+            count += 1;
         }
     }
+    count
+}
+
+/// Removes what no transaction can see any more, and gives how many versions went.
+///
+/// The versions that go are taken out together, and an index entry goes if no version that stays has its key.
+/// So a row with one version left takes as many steps as it had versions.
+fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut Vec<Keyed>) -> usize {
+    let count = removable_in(status, horizon, &chain.versions);
+    // Most rows have nothing to clean, and need no new list. The list of one whose changes were taken back can be too long.
+    if count == 0 {
+        chain.versions.shrink_to(2);
+        return 0;
+    }
+    let versions = mem::take(&mut chain.versions);
+    let left = versions.len().saturating_sub(count);
     // Most rows have one version from here on, and there are many rows. One that changed keeps room for its next change.
-    chain.versions.shrink_to(2);
-    gone
+    chain.versions = Vec::with_capacity(if left == 1 { 2 } else { left });
+    let mut gone = Vec::with_capacity(count);
+    'versions: for version in versions {
+        if removable(status, horizon, version.xmin, version.xmax) {
+            gone.push(version);
+        } else {
+            chain.versions.push(version);
+        }
+    }
+    'gone: for i in 0..gone.len() {
+        unindex_row(indexes, chain.id, &gone[i].row, &chain.versions);
+    }
+    count
+}
+
+/// Cleans one row, if there is one with this id. It stays in the list, even if it has no version left.
+fn vacuum_row(status: &[u8], horizon: u64, id: u64, table: &mut Table) -> usize {
+    let Some(at) = find(&table.records, id) else {
+        return 0;
+    };
+    vacuum_record(status, horizon, &mut table.records[at], &mut table.indexes)
 }
 
 /// Builds the list of rows anew, so the time doesn't depend on how many go.
@@ -414,6 +478,18 @@ impl Db {
     /// Gives the log since the last time to whoever writes it to the disk, and keeps none of it.
     pub fn hand_over(&mut self) -> Vec<u8> {
         mem::take(&mut self.log)
+    }
+
+    /// The number of the last frame of the log, also if it was handed over.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Goes on behind a file that was written anew and has this many frames. `log` is empty then, and the next
+    /// frame gets the number after them. The file has to give back all that is committed now, and all indexes.
+    pub fn cut_log(&mut self, frames: u64) {
+        self.log = Vec::new();
+        self.frames = frames;
     }
 
     fn fresh_snapshot(&self, xid: u64) -> Snapshot {
@@ -691,6 +767,7 @@ impl Db {
         into.next_id = id + 1;
         index_row(&mut into.indexes, id, &row);
         self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
+        // Most rows never get a second version, and `Vec::new` would make room for four.
         let mut versions = Vec::with_capacity(1);
         versions.push(Version { xmin: xid, xmax: 0, row });
         into.records.push(Record { id, versions });
@@ -867,9 +944,9 @@ impl Db {
         Outcome::Done
     }
 
-    /// Frees what no running or later transaction can see, and gives how many versions went. A READ COMMITTED
-    /// transaction that holds no snapshot keeps nothing back, however old it is.
-    pub fn vacuum(&mut self) -> usize {
+    /// The oldest transaction that a snapshot in use may still take for unfinished. What an older one ended or
+    /// rolled back can go. A READ COMMITTED transaction that holds no snapshot keeps nothing back, however old it is.
+    pub fn oldest(&self) -> u64 {
         let mut snapshots = Vec::new();
         for i in 0..self.active.len() {
             let mine = &self.active[i];
@@ -877,7 +954,42 @@ impl Db {
                 snapshots.push(waited_for(&self.status, &mine.snapshot));
             }
         }
-        let oldest = horizon(&snapshots, self.status.len() as u64);
+        horizon(&snapshots, self.status.len() as u64)
+    }
+
+    /// Cleans only these rows, as `vacuum` does, and gives how many versions went. An id may come twice or be
+    /// unknown. A row without versions stays in the list until `drop_empty`, since taking it out moves all after it.
+    pub fn vacuum_rows(&mut self, table: usize, ids: &[u64]) -> usize {
+        if table >= self.tables.len() {
+            return 0;
+        }
+        let oldest = self.oldest();
+        let mut gone = 0;
+        'rows: for i in 0..ids.len() {
+            let more = vacuum_row(&self.status, oldest, ids[i], &mut self.tables[table]);
+            gone = add_counts(gone, more);
+        }
+        gone
+    }
+
+    /// Takes out the rows of a table that have no version left, and gives how many rows remain.
+    pub fn drop_empty(&mut self, table: usize) -> usize {
+        if table >= self.tables.len() {
+            return 0;
+        }
+        let records = mem::take(&mut self.tables[table].records);
+        self.tables[table].records.reserve(records.len());
+        'records: for chain in records {
+            if chain.versions.len() > 0 {
+                self.tables[table].records.push(chain);
+            }
+        }
+        self.tables[table].records.len()
+    }
+
+    /// Frees what no running or later transaction can see, and gives how many versions went.
+    pub fn vacuum(&mut self) -> usize {
+        let oldest = self.oldest();
         let mut gone = 0;
         'tables: for t in 0..self.tables.len() {
             let more = vacuum_table(&self.status, oldest, &mut self.tables[t]);
@@ -946,6 +1058,138 @@ impl Db {
         Outcome::Done
     }
 
+    // ---- An index that is built in parts, so that others run in between
+
+    /// Whether the transaction can go on, has changed nothing and has no mark. Then it has nothing to take back.
+    fn is_idle(&self, at: usize) -> bool {
+        !self.is_failed(at) && !self.active[at].marked && self.active[at].ops.len() == 0
+    }
+
+    fn has_columns(&self, table: usize, columns: &[usize]) -> bool {
+        if table >= self.tables.len() || columns.len() == 0 {
+            return false;
+        }
+        for i in 0..columns.len() {
+            if columns[i] >= self.tables[table].columns {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the draft's transaction still keeps the table as it is.
+    fn may_go_on(&self, draft: &Draft) -> bool {
+        let Some(at) = active_at(&self.active, draft.xid) else {
+            return false;
+        };
+        self.is_idle(at)
+            && self.has_columns(draft.table, &draft.columns)
+            && has_lock(&self.locks, draft.xid, draft.table as u64, BUILDING)
+    }
+
+    /// Begins an index. From here until the transaction ends, nobody can write to the table, and everybody can read it.
+    ///
+    /// The transaction must have changed nothing and have no mark, so give each index one of its own.
+    /// `create_index` builds an index in one step, and needs no transaction.
+    pub fn start_index(&mut self, xid: u64, table: usize, columns: Vec<usize>, unique: bool) -> Result<Draft, Outcome> {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Err(Outcome::NoTransaction);
+        };
+        if self.is_failed(at) {
+            return Err(Outcome::NoTransaction);
+        }
+        if !self.is_idle(at) || !self.has_columns(table, &columns) {
+            return Err(Outcome::BadInput);
+        }
+        forget_waits(&mut self.waits, xid);
+        match try_lock(&mut self.locks, xid, table as u64, BUILDING) {
+            None => {
+                let stage = if unique { Stage::Live } else { Stage::Every };
+                Ok(Draft { xid, table, columns, unique, tree: Index::new(), stage, next: 0 })
+            }
+            Some(holder) => Err(self.wait(at, xid, holder)),
+        }
+    }
+
+    /// Takes the next `count` rows into the draft. A unique index goes through the table twice.
+    pub fn grow_index(&self, draft: &mut Draft, count: usize) -> Growth {
+        if !self.may_go_on(draft) {
+            return Growth::Ended;
+        }
+        let records = &self.tables[draft.table].records;
+        let from = position(records, draft.next);
+        let until = if records.len() - from <= count { records.len() } else { from + count };
+        match draft.stage {
+            Stage::Live => {
+                if !fill_unique(&self.status, &records[from..until], &draft.columns, &mut draft.tree) {
+                    draft.stage = Stage::Refused;
+                    return Growth::Twice;
+                }
+            }
+            Stage::Every => fill(&records[from..until], &draft.columns, &mut draft.tree),
+            Stage::Full => return Growth::Complete,
+            Stage::Refused => return Growth::Twice,
+        }
+        if until < records.len() {
+            draft.next = records[until].id;
+            return Growth::More;
+        }
+        draft.next = 0;
+        if draft.stage == Stage::Live {
+            draft.stage = Stage::Every;
+            return Growth::More;
+        }
+        draft.stage = Stage::Full;
+        Growth::Complete
+    }
+
+    /// Adds a full draft to its table as the last index. It has to be a draft of this database.
+    pub fn finish_index(&mut self, draft: Draft) -> Outcome {
+        if draft.stage != Stage::Full || !self.may_go_on(&draft) {
+            return Outcome::BadInput;
+        }
+        let table = draft.table;
+        let mut logged = Vec::new();
+        logged.extend_from_slice(&draft.columns);
+        let mut ops = Vec::new();
+        ops.push(Op::AddIndex(table, draft.unique, logged));
+        match encode_ops(&ops) {
+            Some(payload) => {
+                if !self.append(&payload) {
+                    return Outcome::BadInput;
+                }
+            }
+            None => return Outcome::BadInput,
+        }
+        self.tables[table].indexes.push(Keyed { columns: draft.columns, unique: draft.unique, tree: draft.tree });
+        Outcome::Done
+    }
+
+    /// Takes the last index of a table away, so the others keep their numbers.
+    ///
+    /// The next index gets the number that is free now. A plan that names it from before is out of date.
+    ///
+    /// The log gets an entry that LemmaDB 0.1.0 can't read. It would take that for damage and cut the log off there, with
+    /// every commit behind it. So whoever keeps the log in a file has to give that a newer form first, which 0.1.0
+    /// refuses to open.
+    pub fn drop_last_index(&mut self, table: usize) -> Outcome {
+        if table >= self.tables.len() || self.tables[table].indexes.len() == 0 {
+            return Outcome::BadInput;
+        }
+        let mut ops = Vec::new();
+        ops.push(Op::DropIndex(table));
+        match encode_ops(&ops) {
+            Some(payload) => {
+                if !self.append(&payload) {
+                    return Outcome::BadInput;
+                }
+            }
+            None => return Outcome::BadInput,
+        }
+        let _dropped = self.tables[table].indexes.pop();
+        Outcome::Done
+    }
+
     // ---- Recovery
 
     /// The database that a log describes, and how much of the log is good. `hand_over` gives that part again.
@@ -972,6 +1216,15 @@ impl Db {
         let good = db.log.len();
         (db, good)
     }
+}
+
+fn has_lock(locks: &[Held], owner: u64, object: u64, mode: u8) -> bool {
+    for i in 0..locks.len() {
+        if locks[i].owner == owner && locks[i].object == object && locks[i].mode == mode {
+            return true;
+        }
+    }
+    false
 }
 
 /// The live rows go in first, and two with one key are refused.
@@ -1057,6 +1310,7 @@ fn can_apply(tables: &[Table], op: &Op) -> bool {
             *table < tables.len() && row.len() == tables[*table].columns && *id > 0 && *id < u64::MAX
         }
         Op::Gone(table, _id) => *table < tables.len(),
+        Op::DropIndex(table) => *table < tables.len(),
     }
 }
 
@@ -1084,6 +1338,11 @@ fn note(tables: &mut Vec<Table>, rows: &mut Vec<BTreeMap<u64, Vec<Value>>>, op: 
         Op::Gone(table, id) => {
             if table < tables.len() {
                 let _before = rows[table].remove(&id);
+            }
+        }
+        Op::DropIndex(table) => {
+            if table < tables.len() {
+                let _dropped = tables[table].indexes.pop();
             }
         }
     }

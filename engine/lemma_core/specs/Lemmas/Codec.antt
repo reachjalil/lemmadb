@@ -8,7 +8,7 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Ops use
     AreOps, IsOp, Words, before_ops, body_of, gone_of, index_columns, index_count, joined, op_bytes, op_of, ops_bytes, ops_from, ops_of, put_bytes,
     put_id_of, put_of, put_row_of, put_size_of, with_part, with_word, word_bytes, words_bytes, words_of
-from Rattle.lemma_core.types use AddIndex, AddTable, Gone, Put, ops-Op as Op
+from Rattle.lemma_core.types use AddIndex, AddTable, DropIndex, Gone, Put, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop_left, length, length-append, take_left
 from std.Bool use Bool, cond, false, true
@@ -67,6 +67,10 @@ gone_reads table id small_table small_id rest =
     ∙ word_read table (word_bytes id ++ rest) (body_of 4) small_table
     ∙ word_read id rest (gone_of table) small_id
 
+drop_reads : (table : ℕ) → table < 2 ^ 64 → Reads (DropIndex table) (5 ∷ word_bytes table)
+unfolding Reads
+drop_reads table small rest = word_read table rest (body_of 5) small
+
 index_reads : (table : ℕ) (unique : Bool) (columns : List ℕ) → IsOp (AddIndex table unique columns)
     → Reads (AddIndex table unique columns)
       (2 ∷ word_bytes table ++ (cond unique 1 0 ∷ word_bytes (length columns) ++ words_bytes columns))
@@ -107,6 +111,7 @@ moved op a b is it = subst (Reads op) (cc is) it
 pub op_read : (op : Op) (bytes : List ℕ) → IsOp op → op_bytes op ≡ some bytes → Reads op bytes
 op_read (AddTable columns) bytes small is = moved _ _ bytes is (table_reads columns small)
 op_read (Gone table id) bytes small is = moved _ _ bytes is (gone_reads table id small.0 small.1)
+op_read (DropIndex table) bytes small is = moved _ _ bytes is (drop_reads table small)
 op_read (AddIndex table unique columns) bytes small is =
     moved _ _ bytes is (index_reads table unique columns small)
 op_read (Put table id row) bytes small is = split (encode_row row) refl is
@@ -124,6 +129,7 @@ some_bytes op [] is = absurd (never op is)
     never (AddTable _) is = cc
     never (AddIndex _ _ _) is = cc
     never (Gone _ _) is = cc
+    never (DropIndex _) is = cc
     never (Put table id row) is = empty (encode_row row) is
       where
         empty : (e : Option (List ℕ)) → put_bytes table id e ≡ some [] → ⊥

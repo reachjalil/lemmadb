@@ -8,35 +8,39 @@ from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
 from Rattle.lemma_core.crate.given use
     active_at-given, any_with_key-given, can_apply-given, can_apply_all-given, fill-given, fill_unique-given,
-    finish-given, finish_all-given, forget_both-given, forget_waits-given, has_null-given, heap-position-given,
-    heap-seen_version-given, impl-Db-create_index-given, impl-Db-index_scan-given, impl-Db-recover-given,
-    impl-Db-scan-given, impl-Db-stored-given, impl-Db-undo_to-given, impl-Db-vacuum-given, index_entries-given,
-    index_row-given, key_allows-given, key_bytes-given, ops-columns_at-given, ops-decode_ops-given,
-    ops-encode_ops-given, ops-put_op-given, ops-put_word-given, ops-word_at-given, plan-bounds-given,
-    plan-fewest-given, plan-in_order-given, plan-index_for-given, plan-rising-given, plan-rows_all-given,
-    plan-rows_by-given, plan-ties-given, plan-tries-given, plan-walk-given, plan-with_nulls-given,
-    plan-without_ids-given, project-given, record_holds-given, records_of-given, reopen-given,
-    rowlock-free_rows-given, rowlock-free_since-given, rowlock-try_row-given, running-given, same_bytes-given,
-    same_keys-given, unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given, waited_for-given
+    finish-given, finish_all-given, forget_both-given, forget_waits-given, has_null-given,
+    has_lock-given, heap-position-given, heap-seen_version-given, impl-Db-create_index-given, impl-Db-drop_empty-given,
+    impl-Db-has_columns-given, impl-Db-index_scan-given, impl-Db-oldest-given, impl-Db-recover-given, impl-Db-scan-given,
+    impl-Db-stored-given, impl-Db-undo_to-given, impl-Db-vacuum-given, impl-Db-vacuum_rows-given,
+    index_entries-given, index_row-given, key_allows-given, key_bytes-given, ops-columns_at-given,
+    ops-decode_ops-given, ops-encode_ops-given, ops-put_op-given, ops-put_word-given, ops-word_at-given,
+    plan-bounds-given, plan-fewest-given, plan-in_order-given, plan-index_for-given, plan-records_in-given,
+    plan-rising-given, plan-rows_by-given, plan-rows_in-given, plan-ties-given, plan-tries-given,
+    plan-walk-given, plan-with_nulls-given, plan-without_ids-given, project-given, record_holds-given,
+    records_of-given, removable_in-given, reopen-given, rowlock-free_rows-given, rowlock-free_since-given,
+    rowlock-try_row-given, running-given, same_bytes-given, same_keys-given, unindex_row-given,
+    unique_allows-given, vacuum_record-given, vacuum_table-given, waited_for-given
 use Rattle.lemma_core.specs as specs
 from Rattle.lemma_core.specs.Lemmas.Loops use Forgetting, rising, shifted
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use Applies, Building, Built
+from Rattle.lemma_core.specs.Lemmas.Loops.Drafts use Searching
 from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use Encoded, Word, index_bytes
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
     Allowing, Among, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use Once
 from Rattle.lemma_core.specs.Lemmas.Loops.Pages use Ordering_by, Seeking, Tying, Walking
-from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Bounding, Fewest, Keeping, Padding, Picking, Trying
+from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Bounding, Fewest, Filling, Keeping, Padding, Picking, Trying
 from Rattle.lemma_core.specs.Lemmas.Loops.RowLocks use Backing, Freeing, Keeping_keys, Padded
 from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
     Entering, Entering_row, Finishing, Gathering, Gathering_ops, Putting, Recording, Refilled
-from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Sweeping, Swept, Unindexed
+from Rattle.lemma_core.specs.Lemmas.Loops.Tables use
+    Counted as Counted_out, Dropping, Emptying, Indexed, Rowing, Splitting, Sweeping, Swept, Unindexed
 from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use Behind, Leaving, Taking, before_loop
 from Rattle.lemma_row.specs use little_endian
 from Rattle.lemma_core.types use Table, heap-Record as Record
 from RattleOwnership.References use RefValue
-from native.List use drop, get_elem?, get_or, length, take
+from native.List use drop, get_elem?, get_or, length, set, take
 from std.List use [], ◌++◌
 from std.Option use some
 from std.Path use ◌≡◌
@@ -168,13 +172,19 @@ unindex_row = record {
 abbrev pub any_with_key {𝓁} : any_with_key-given {𝓁, _}
 any_with_key = record { loop-i = λ now. Looking now.columns.now now.key.now now.versions.now now.i; }
 
+abbrev pub removable_in {𝓁} : removable_in-given {𝓁, _}
+removable_in = record {
+  loop-i = λ now. Counted_out (specs.removed_by now.status.now now.horizon) now.versions.now now.i now.count;
+}
+
 abbrev pub vacuum_record {𝓁} : vacuum_record-given {𝓁, _}
 vacuum_record = record {
   versions = λ now.
       (now.chain.old.id ≡ now.args.chain.old.id)
-      × Cleaning now.status.now now.horizon now.args.chain.old.id now.args.chain.old.versions now.args.indexes.old
-          now.chain.old.versions now.indexes.old now.i now.gone;
-  versions-measure = λ now. length now.chain.versions - now.i;
+      × Splitting (specs.removed_by now.status.now now.horizon) now.args.chain.old.versions now.chain.old.versions
+          now.gone now.versions-iterator;
+  gone = λ now.
+      Dropping now.args.chain.old.id now.gone now.chain.old.versions now.args.indexes.old now.indexes.old now.i;
 }
 
 -- ---- lib.rt: transactions
@@ -242,9 +252,26 @@ vacuum_table = record {
           now.table.old.records now.records-iterator now.table.old.indexes now.gone;
 }
 
+abbrev pub impl-Db-oldest {𝓁} : impl-Db-oldest-given {𝓁, _}
+impl-Db-oldest = record { loop-i = λ now. Live now.self.now now.self.now.active now.snapshots now.i; }
+
+abbrev pub impl-Db-vacuum_rows {𝓁} : impl-Db-vacuum_rows-given {𝓁, _}
+impl-Db-vacuum_rows = record {
+  rows = λ now.
+      (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
+      × Rowing now.args.self.old.status now.oldest now.table now.ids.now now.args.self.old.tables now.self.old.tables
+          now.i now.gone;
+}
+
+abbrev pub impl-Db-drop_empty {𝓁} : impl-Db-drop_empty-given {𝓁, _}
+impl-Db-drop_empty = record {
+  records = λ now.
+      (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
+      × Emptying now.args.self.old.tables now.table now.self.old.tables now.records-iterator;
+}
+
 abbrev pub impl-Db-vacuum {𝓁} : impl-Db-vacuum-given {𝓁, _}
 impl-Db-vacuum = record {
-  loop-i = λ now. Live now.self.old now.self.old.active now.snapshots now.i;
   tables = λ now.
       (now.self.old ≡ specs.with_tables now.self.old.tables now.args.self.old)
       × Swept now.args.self.old.status now.oldest now.args.self.old.tables now.self.old.tables now.t now.gone;
@@ -264,6 +291,16 @@ impl-Db-create_index = record {
       (its : Table) → get_elem? now.self.old.tables now.table ≡ some its
       → specs.all_under its.columns (drop now.i now.columns) ≡ specs.all_under its.columns now.columns;
 }
+
+abbrev pub impl-Db-has_columns {𝓁} : impl-Db-has_columns-given {𝓁, _}
+impl-Db-has_columns = record {
+  loop-i = λ now.
+      (its : Table) → get_elem? now.self.now.tables now.table ≡ some its
+      → specs.all_under its.columns (drop now.i now.columns.now) ≡ specs.all_under its.columns now.columns.now;
+}
+
+abbrev pub has_lock {𝓁} : has_lock-given {𝓁, _}
+has_lock = record { loop-i = λ now. Searching now.owner now.object now.mode now.locks.now now.i; }
 
 -- Inside, frame `i` is in the log, and `ops-iterator` is what is left of it.
 abbrev pub impl-Db-recover {𝓁} : impl-Db-recover-given {𝓁, _}
@@ -360,8 +397,11 @@ plan-rows_by = record {
       Picking now.db.now.status now.snapshot (specs.meets now.pred.now) now.records.now now.ids.now now.rows now.i;
 }
 
-abbrev pub plan-rows_all {𝓁} : plan-rows_all-given {𝓁, _}
-plan-rows_all = record {
+abbrev pub plan-records_in {𝓁} : plan-records_in-given {𝓁, _}
+plan-records_in = record { loop-i = λ now. Filling now.most now.records.now now.left now.i; }
+
+abbrev pub plan-rows_in {𝓁} : plan-rows_in-given {𝓁, _}
+plan-rows_in = record {
   loop-i = λ now.
       Keeping now.db.now.status now.snapshot (specs.meets now.pred.now) now.records.now now.rows now.i;
 }

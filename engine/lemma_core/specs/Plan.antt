@@ -8,7 +8,7 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.specs use IsValue
 from Rattle.lemma_row.types use Null, Value
 from Rattle.lemma_core.specs.Engine use Rows, keep, kept_by, reader, row_at, scan, seen_rows, snapshot_of, table_at
-from Rattle.lemma_core.specs.Heap use find, ids, seen_version
+from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
 from Rattle.lemma_core.specs.Table use is_null, key_bytes, key_of, same_bytes, versions_at
 from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record
 from native.Bool use eqb, leb, ltb
@@ -161,8 +161,11 @@ abbrev pub rows_by : (at table : ℕ) → Pred → (found : List ℕ) → Db →
 rows_by at table pred found db =
     kept_by db.status (snapshot_of at db) (table_at table db).records (meets pred) found
 
+abbrev pub rows_in : (status : List ℕ) → Snapshot → Pred → List Record → Rows
+rows_in status snap pred records = keep (meets pred) (seen_rows status snap records)
+
 abbrev pub rows_all : (at table : ℕ) → Pred → Db → Rows
-rows_all at table pred db = keep (meets pred) (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+rows_all at table pred db = rows_in db.status (snapshot_of at db) pred (table_at table db).records
 
 abbrev pub rows_few : Few × ℕ → (at table : ℕ) → Pred → Db → Rows × ℕ
 rows_few (some it, reads) at table pred db = (rows_by at table pred (rising it.1) db, reads + length (rising it.1))
@@ -171,6 +174,40 @@ rows_few (none, reads) at table pred db = (rows_all at table pred db, reads + le
 abbrev pub rows_met : (at table : ℕ) → Pred → Db → Rows × ℕ
 rows_met at table pred db =
     let from = table_at table db in rows_few (fewest pred (worth (length from.records)) from.indexes) at table pred db
+
+-- ---- A table in parts
+
+-- How many of these records have `most` versions together, and one at least
+abbrev pub records_in : (most : ℕ) → List Record → ℕ
+records_in _ [] = 0
+records_in most (it ∷ rest) =
+    cond (leb most (length it.versions)) 1 (suc (records_in (most - length it.versions) rest))
+
+abbrev pub first_id : List Record → Option ℕ
+first_id [] = none
+first_id (it ∷ _) = some it.id
+
+-- The rows of the records that are looked at, and the id of the first one after them
+abbrev pub rows_part : (at : ℕ) → Pred → (most : ℕ) → Db → List Record → Rows × Option ℕ
+rows_part at pred most db records =
+    ( rows_in db.status (snapshot_of at db) pred (take (records_in most records) records)
+    , first_id (drop (records_in most records) records))
+
+abbrev pub records_from : (from : ℕ) → List Record → List Record
+records_from from records = drop (position from (ids records)) records
+
+abbrev pub part_at : (at table : ℕ) → Pred → (from most : ℕ) → Db → Rows × Option ℕ
+part_at at table pred from most db =
+    let here = table_at table db in
+    cond (eqb from 0 && is_some (fewest pred (worth (length here.records)) here.indexes).0)
+      (rows_all at table pred db, none)
+      (rows_part at pred most db (records_from from here.records))
+
+abbrev pub part : (xid table : ℕ) → Pred → (from most : ℕ) → Db → Option (Rows × Option ℕ)
+part xid table pred from most db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ some (part_at at table pred from most db)
+]
 
 -- ---- Rows in the order of an index
 
@@ -309,6 +346,14 @@ abbrev pub matching_run : (xid table : ℕ) → Pred → Db → Option Rows
 matching_run xid table pred db = elim (reader xid table db) [
   | none ↦ none
   | some at ↦ some (rows_met at table pred db).0
+]
+
+-- What an index in the order of the column has at its start, if that is enough
+abbrev pub early : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) → Db
+    → Option (List (List Value))
+early xid table pred column desc limit db = elim (reader xid table db) [
+  | none ↦ none
+  | some at ↦ (tries at table pred column desc limit db).0
 ]
 
 -- ---- For EXPLAIN

@@ -2,10 +2,12 @@
 pub mod Lemmas
 
 from Prim.Native.Nat use ℕ, ◌<◌
-from Rattle.lemma_core.specs.Engine use LAST, begin, get, hand_over, index_scan, recover, scan
+from Rattle.lemma_core.specs.Engine use LAST, begin, cut_log, get, hand_over, index_scan, recover, scan
+from Rattle.lemma_core.specs.Lemmas.Drafted use Drafted
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever
 from Rattle.lemma_core.specs.Plan use matching_rows, query
 pub from Rattle.lemma_core.specs.Sound use Reach
-from Rattle.lemma_core.types use Db
+from Rattle.lemma_core.types use Db, Draft
 from Rattle.lemma_restart.types use Questions
 pub from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_wal.specs use crc32c
@@ -17,7 +19,17 @@ from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
+
+-- Calls of the engine have made the second database of the first, and nothing else has.
+abbrev pub OnlyCalls : Db → Db → Type 0
+OnlyCalls = Ever
+
+-- If there is a draft, `start_index` has made it for this database, and only calls came after that.
+abbrev pub IsOurs : Option Draft → Db → Type 0
+IsOurs none _ = Unit {0}
+IsOurs (some draft) db = Drafted draft db
 
 -- Both transactions get the same answers to these questions about a table.
 abbrev pub SameAnswers : (mine : ℕ) → Db → (its : ℕ) → Db → (table : ℕ) → Questions → Type 0
@@ -33,15 +45,16 @@ abbrev pub SameTables : (mine : ℕ) → Db → (its : ℕ) → Db → Questions
 SameTables mine one its other ask = (table : ℕ) → table < LAST
     → (scan mine table one ≡ scan its table other) × SameAnswers mine one its other table ask
 
--- The database hands its log over and goes on without it. What the log gives has read all of it and has a log with the
--- same checksum, and a new transaction sees there what it sees here.
+-- The database hands its log over and goes on behind it. What the log gives has read all of it, has as many frames and
+-- a log with the same checksum, and a new transaction sees there what it sees here.
 abbrev pub Survives : Db → Questions → Type 0
 Survives db ask =
     let (old, log) = hand_over (begin true db) in
     let again = recover log in
     (again.1 ≡ length log)
+    × (again.0.frames ≡ old.frames)
     × (crc32c again.0.log ≡ crc32c log)
-    × SameTables (length db.status) old (length again.0.status) (begin true again.0) ask
+    × SameTables (length db.status) (cut_log again.0.frames old) (length again.0.status) (begin true again.0) ask
 
 abbrev pub reads_input : Exchange → Bool
 reads_input call =

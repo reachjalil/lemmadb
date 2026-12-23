@@ -1,19 +1,22 @@
 -- Why a database survives a restart, why every answer is then the same, and the steps of the loops that compare.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_core.specs.Drafts use grow_index
 from Rattle.lemma_core.specs.Engine use
-    Rows, begin, hand_over, index_scan, keep, matching, reader, recover, row_with, scan, scan_keyed, seen_rows, snapshot_of, table_at
-from Rattle.lemma_core.specs.Lemmas.HandingOver use same_scan
-from Rattle.lemma_core.specs.Lemmas.Isolation use begin_sees, rows_of
+    Rows, begin, cut_log, index_scan, keep, matching, reader, recover, row_with, scan, scan_keyed, seen_rows,
+    snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Drafted use Drafted, grows, waits
+from Rattle.lemma_core.specs.Lemmas.HandingOver use handed_scan
+from Rattle.lemma_core.specs.Lemmas.Isolation use and_call, begin_sees, nothing, rows_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use take_turn
-from Rattle.lemma_core.specs.Lemmas.Recovery use durable, recover_is_copy, same_log
-from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes, same_indexes
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_copy, same_log
+from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use same_indexes
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shape, shapes
 from Rattle.lemma_core.specs.Plan use meets, ordered
-from Rattle.lemma_core.specs.Sound use Call, Reach, called, recovers
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, indexes, recovers
 from Rattle.lemma_core.specs.Table use has_null, key_bytes, new_table
-from Rattle.lemma_core.types use Db, Keyed, Table
-from Rattle.lemma_restart.specs use SameAnswers, Survives
+from Rattle.lemma_core.types use Db, Draft, Growth, Keyed, Table
+from Rattle.lemma_restart.specs use IsOurs, OnlyCalls, SameAnswers, Survives
 from Rattle.lemma_restart.types use Questions
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use crc32c
@@ -29,6 +32,20 @@ from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 pub does : {A : Type 0} {db after : Db} {answer : A} {said : Db × A} → Reach db
     → (after, answer) ≡ said → Call db said.0 → Reach after
 does reach is call = subst Reach (sym (ap (λ it. it.0) is)) (called reach call)
+
+pub one_call : {A : Type 0} {db after : Db} {answer : A} {said : Db × A}
+    → (after, answer) ≡ said → Call db said.0 → OnlyCalls db after
+one_call {db = db} is call = subst (OnlyCalls db) (sym (ap (λ it. it.0) is)) (and_call nothing call tt)
+
+-- Whatever the calls are, a draft can go on after them.
+pub still_ours : (draft : Option Draft) {db after : Db} → IsOurs draft db → OnlyCalls db after → IsOurs draft after
+still_ours none _ _ = tt
+still_ours (some _) ours nothing = ours
+still_ours (some draft) ours (and_call before call _) = waits (still_ours (some draft) ours before) call
+
+pub one_part : {before after : Draft} {db : Db} {count : ℕ} {answer : Growth} → Drafted before db
+    → (after, answer) ≡ grow_index count before db → Drafted after db
+one_part {db = db} {count} drafted is = subst (λ draft. Drafted draft db) (sym (ap (λ it. it.0) is)) (grows count drafted)
 
 -- ---- An index scan. What it finds depends on the rows that the transaction sees and on the columns of the index.
 
@@ -104,12 +121,15 @@ same_answers mine its table ask one other alike rows =
 pub survives : (db : Db) (ask : Questions) → Reach db → Survives db ask
 survives db ask reach =
     let again = (recover db.log).0 in
-    let old = (hand_over (begin true db)).0 in
+    let frames : again.frames ≡ db.frames = ap (λ (it : Db × ℕ). it.0.frames) (recover_is_copy db reach) ∙ (mirror db reach).frames_is in
+    let old = cut_log again.frames (begin true db) in
     (ap (λ it. it.1) (recover_is_copy db reach),
+      frames,
       ap crc32c (same_log db reach),
       λ table _.
         let rows : scan (length db.status) table old ≡ scan (length again.status) table (begin true again) =
-              same_scan [] (length db.status) table (begin true db)
+              ap (λ frames. scan (length db.status) table (cut_log frames (begin true db))) frames
+              ∙ handed_scan (length db.status) table (begin true db)
               ∙ begin_sees db reach true table
               ∙ ap (λ it. rows_of (get_elem? it table)) (sym (durable db reach))
               ∙ sym (begin_sees again (recovers db.log) true table) in

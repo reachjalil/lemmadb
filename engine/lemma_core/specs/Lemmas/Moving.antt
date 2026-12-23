@@ -1,0 +1,334 @@
+-- A commit takes no key of the table away if its transaction hasn't deleted a row there and no UPDATE has changed the
+-- key, compared with the row as the transaction itself saw it just before.
+
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, active_at, append_ops, commit, commit_logged, create_table, delete, get, insert, is_failed, let_go, logged, table_at,
+    update, with_log, with_tables
+from Rattle.lemma_core.specs.Heap use state
+from Rattle.lemma_core.specs.Lemmas.Freeing use Keeps_keys, Keys_stay
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use OnlyLog, logged_only, written
+from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use may_commit, reach_does
+from Rattle.lemma_core.specs.Lemmas.Noting use
+    Grown_by, Grows, Has, Nothing, Of, has_then, if_done, names_first, new_row, one_notes
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Held, Untouched, last, last_same, live, made_or_ended_by, others_away, stands
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working, the_others
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use below_none, cell, the, the_append
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use Effect, back_apart, traced_now
+from Rattle.lemma_core.specs.Lemmas.RecoveryViews use look, view_at
+from Rattle.lemma_core.specs.Lemmas.Refusing use says
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Row as Shown, after as with_ops, after_append, after_op, shown
+from Rattle.lemma_core.specs.Lemmas.Replacing use replaces, update_found
+from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, all_at, all_both
+from Rattle.lemma_core.specs.Lemmas.Showing use ever_reach
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use any_calls, commit_ends, committed_row, names_any, stands_is, table_of, unnamed
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Fits, Hold,
+    Insert, Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows, called
+from Rattle.lemma_core.specs.Table use new_table, project, remove_at
+from Rattle.lemma_core.types use
+    Active, AddTable, Db, Done, Gone, Outcome, Put, Row, heap-Version as Version, ops-Op as Op
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use
+    drop, get_elem?, get_or, get_or-eq_default, length, length-append, take, take-append_of_le, take-length, take-nil, take-take,
+    take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (t : ℕ) (columns : List ℕ) where
+  abbrev Same_key : List Value → Shown → Type 0
+  Same_key row after = (now : List Value) × (after ≡ some now) × (project now columns ≡ project row columns)
+
+  -- At each mark, the noted changes leave every committed row there with the key that it has.
+  abbrev pub Same_keys : Db → List Op → Type 0
+  Same_keys db ops = (n id : ℕ) (row : List Value) → look id (table_of db t).1 ≡ some row
+      → Same_key row (with_ops (take n ops) t id (some row))
+
+  whole : (db : Db) (ops : List Op) → Same_keys db ops → (id : ℕ) (row : List Value) → look id (table_of db t).1 ≡ some row
+      → Same_key row (with_ops ops t id (some row))
+  whole db ops same id row there =
+      subst (λ ops. Same_key row (with_ops ops t id (some row))) (take-length ops) (same (length ops) id row there)
+
+  same_cut : (db : Db) (n : ℕ) (ops : List Op) → Same_keys db ops → Same_keys db (take n ops)
+  same_cut db n ops same m id row there = rw (take-take m n ops) (same _ id row there)
+
+  same_more : (db : Db) (ops : List Op) (op : Op) → Same_keys db ops
+      → ((id : ℕ) (row : List Value) → look id (table_of db t).1 ≡ some row → Same_key row (after_op op t id (with_ops ops t id (some row))))
+      → Same_keys db (ops ++ [ op ])
+  same_more db ops op same then_ n id row there = by_bool (leb n (length ops))
+      (λ is. rw (take-append_of_le n ops [ op ] ((leb-eq-true_iff n (length ops)).0 is)) (same n id row there))
+      λ isnt.
+        let long : length (ops ++ [ op ]) ≤ n = omega only (length-append ops [ op ], not_less n (length ops) isnt) in
+        rw (take_of_length-le (ops ++ [ op ]) long, after_append ops op t id (some row)) (then_ id row there)
+    where
+      not_less : (a b : ℕ) → leb a b ≡ false → suc b ≤ a
+      not_less a b isnt = grind only isnt
+
+  -- ---- 1. The transaction's own writes
+
+  mod _ (x : ℕ) where
+    -- A write of `x` to the table that says "Done" takes no key away. `old` is the row that it saw.
+    abbrev pub Keeps_key : (db after : Db) → Call db after → Type 0
+    Keeps_key db _ (Update xid table id row _ _ _ _) = xid ≡ x → table ≡ t → (update xid table id row db).1 ≡ Done
+        → (old : List Value) → get xid table id db ≡ some old → project row columns ≡ project old columns
+    Keeps_key db _ (Delete xid table id _ _ _) = xid ≡ x → table ≡ t → (delete xid table id db).1 ≡ Done → ⊥
+    Keeps_key _ _ _ = Unit {0}
+
+    abbrev Before : Db → List Op → Type 0
+    Before db ops = Same_keys db ops
+        × ((id : ℕ) → last (stands (state db.status) x) (cell db.tables t id) ≡ with_ops ops t id (look id (table_of db t).1))
+
+    before_has : (db : Db) → Reach db → Has x (Same_keys db) db → Has x (Before db) db
+    before_has db reach all =
+        let truth = reach_truth db reach in
+        let s = state db.status in
+        all_both (Working db.tables s) (Of x (Same_keys db)) (Of x (Before db)) (λ mine work same own lives.
+          (same own lives, λ id. subst (λ x. last (stands s x) (cell db.tables t id) ≡ with_ops mine.ops t id (look id (table_of db t).1)) own
+            (stands_is s mine.xid mine.ops t id (the db.tables t).next_id (cell db.tables t id)
+              (traced_now s mine.xid mine.ops t id (the db.tables t).next_id (cell db.tables t id) (work lives t id)).effect
+              ∙ ap (with_ops mine.ops t id) (sym (committed_row t id db reach)))))
+          db.active truth.holds.working all
+
+    new_id : (xid table id : ℕ) (row : List Value) (db : Db) → Reach db → (insert xid table row db).1 ≡ Row id
+        → look id (table_of db table).1 ≡ none
+    new_id xid table id row db reach went =
+        let fresh : id ≡ (table_at table db).next_id = (says xid table row db (Row id) went).1 in
+        let no_versions : cell db.tables table id ≡ [] =
+          ap (cell db.tables table) fresh ∙ below_none (table_at table db).next_id (table_at table db).records (reach_good db reach table).fresh in
+        committed_row table id db reach ∙ ap (last (live (state db.status))) no_versions
+
+    grown : (db after : Db) → Reach db → (call : Call db after) → Keeps_key db after call → Grown_by x (Before db) (Same_keys db) call
+    grown db _ reach call keeps = go call keeps
+      where
+        inserted : (xid table : ℕ) (row : List Value) (outcome : Outcome) → (insert xid table row db).1 ≡ outcome
+            → Grows x (Before db) (Same_keys db) xid (new_row table row outcome)
+        inserted xid table row (Row new) went = λ own ops before.
+            same_more db ops (Put table new row) before.0 λ id old there. by_bool (eqb table t && eqb new id)
+              (λ here.
+                let at_t : table ≡ t = grind only here in
+                let at_id : new ≡ id = grind only here in
+                let gone : look id (table_of db t).1 ≡ none =
+                  subst (λ t. look id (table_of db t).1 ≡ none) at_t
+                    (subst (λ id. look id (table_of db table).1 ≡ none) at_id (new_id xid table new row db reach went)) in
+                absurd (cc only (gone, there)))
+              λ isnt. rw isnt (whole db ops before.0 id old there)
+        inserted _ _ _ _ _ = tt
+
+        updated : (xid table id : ℕ) (row : List Value) → (xid ≡ x → table ≡ t → (update xid table id row db).1 ≡ Done
+              → (old : List Value) → get xid table id db ≡ some old → project row columns ≡ project old columns)
+            → (outcome : Outcome) → (update xid table id row db).1 ≡ outcome → Grows x (Before db) (Same_keys db) xid (if_done (Put table id row) outcome)
+        updated xid table id row keeps Done went = λ own ops before.
+            same_more db ops (Put table id row) before.0 λ other old there. by_bool (eqb table t && eqb id other)
+              (λ here.
+                let at_t : table ≡ t = grind only here in
+                let at_id : id ≡ other = grind only here in
+                let (seen, stood, read) = replaces xid table id db reach (update_found xid table id row db went).0 in
+                let (now, is, key) = whole db ops before.0 other old there in
+                let stood_here : last (stands (state db.status) x) (cell db.tables t other) ≡ some seen =
+                  subst (λ x. last (stands (state db.status) x) (cell db.tables t other) ≡ some seen) own
+                    (subst (λ t. last (stands (state db.status) xid) (cell db.tables t other) ≡ some seen) at_t
+                      (subst (λ id. last (stands (state db.status) xid) (cell db.tables table id) ≡ some seen) at_id stood)) in
+                let same : seen ≡ now =
+                  cc only (sym stood_here ∙ before.1 other ∙ ap (with_ops ops t other) there ∙ is) in
+                rw here (row, refl, keeps own at_t went seen (sym read) ∙ ap (λ row. project row columns) same ∙ key))
+              λ isnt. rw isnt (whole db ops before.0 other old there)
+        updated _ _ _ _ _ _ _ = tt
+
+        deleted : (xid table id : ℕ) → (xid ≡ x → table ≡ t → (delete xid table id db).1 ≡ Done → ⊥)
+            → (outcome : Outcome) → (delete xid table id db).1 ≡ outcome → Grows x (Before db) (Same_keys db) xid (if_done (Gone table id) outcome)
+        deleted xid table id never Done went = λ own ops before.
+            same_more db ops (Gone table id) before.0 λ other old there. by_bool (eqb table t && eqb id other)
+              (λ here. absurd (never own (grind only here) went)) λ isnt. rw isnt (whole db ops before.0 other old there)
+        deleted _ _ _ _ _ _ = tt
+
+        go : {after : Db} (call : Call db after) → Keeps_key db after call → Grown_by x (Before db) (Same_keys db) call
+        go (Insert xid table row _ _ _) _ = inserted xid table row (insert xid table row db).1 refl
+        go (Update xid table id row _ _ _ _) keeps = updated xid table id row keeps (update xid table id row db).1 refl
+        go (Delete xid table id _ _ _) never = deleted xid table id never (delete xid table id db).1 refl
+        go (Begin _) _ = tt
+        go (Hold _ _ _) _ = tt
+        go (Mark _ _) _ = tt
+        go (UndoTo _ _ _ _) _ = tt
+        go (Lock _ _ _ _ _ _ _ _) _ = tt
+        go (Commit _ _) _ = tt
+        go (Abort _ _) _ = tt
+        go Vacuum _ = tt
+        go (VacuumRows _ _) _ = tt
+        go (DropEmpty _) _ = tt
+        go (CreateTable _ _) _ = tt
+        go (CreateIndex _ _ _ _ _ _) _ = tt
+        go (StartIndex _ _ _ _ _ _) _ = tt
+        go (FinishIndex _ _ _ _ _ _) _ = tt
+        go (DropLastIndex _ _) _ = tt
+        go (Renew _ _ _) _ = tt
+
+    -- ---- 2. The other calls change no committed row, but for the commits of others.
+
+    table_stays : (width : ℕ) (db : Db) (id : ℕ) → look id (table_of (create_table width db).0 t).1 ≡ look id (table_of db t).1
+    table_stays width db id =
+        let payload = ops_bytes [ AddTable width ] in
+        go (append_ops payload db).0 (append_ops payload db).1 (written payload db)
+      where
+        go : (after : Db) (ok : Bool) → OnlyLog db after
+            → look id (table_of (cond {A = Db × Option ℕ} ok
+                (with_tables (after.tables ++ [ new_table width ]) after, some (length db.tables)) (after, none)).0 t).1
+              ≡ look id (table_of db t).1
+        go after false (log, frames, is) = subst (λ after. look id (table_of after t).1 ≡ look id (table_of db t).1) (sym is) refl
+        go after true (log, frames, is) =
+            subst (λ after. look id (table_of (with_tables (after.tables ++ [ new_table width ]) after) t).1 ≡ look id (table_of db t).1) (sym is)
+              (let now = with_tables (db.tables ++ [ new_table width ]) (with_log log frames db) in
+                ap (λ (it : ℕ × Rows). look id it.1) (view_at now now.tables t)
+                ∙ by_bool (eqb t (length db.tables))
+                  (λ new.
+                    let none_there : the db.tables t ≡ new_table 0 =
+                      get_or-eq_default db.tables (new_table 0) (let same : t ≡ length db.tables = grind only new in omega only same) in
+                    rw (the_append width t db.tables, new, none_there) refl)
+                  (λ old. rw (the_append width t db.tables, old) refl)
+                ∙ ap (λ (it : ℕ × Rows). look id it.1) (sym (view_at db db.tables t)))
+
+    -- Another transaction ends. Where this one has changed a row, the other one hasn't.
+    mod _ (db : Db) (reach : Reach db) (at : ℕ) (mine : Active) (here : get_elem? db.active at ≡ some mine)
+        (after : Db) (tables : after.tables ≡ db.tables) (reach_after : Reach after)
+        (rows : ((mine.failed ≡ false) × ((t id : ℕ) → shown (state after.status) db.tables t id ≡ with_ops mine.ops t id (shown (state db.status) db.tables t id)))
+          ⊎ ((t id : ℕ) → shown (state after.status) db.tables t id ≡ shown (state db.status) db.tables t id)) where
+      abbrev s : ℕ → ℕ
+      s = state db.status
+
+      abbrev vs : ℕ → List Version
+      vs id = cell db.tables t id
+
+      now_is : (id : ℕ) → look id (table_of after t).1 ≡ shown (state after.status) db.tables t id
+      now_is id = committed_row t id after reach_after ∙ ap (λ tables. shown (state after.status) tables t id) tables
+
+      untouched : (id : ℕ) → (mine.failed ≡ false → Untouched mine.xid (vs id)) → look id (table_of after t).1 ≡ look id (table_of db t).1
+      untouched id free = now_is id ∙ elim rows [
+        | inr same ↦ same t id
+        | inl (lives, noted) ↦
+            noted t id
+            ∙ sym (stands_is s mine.xid mine.ops t id (the db.tables t).next_id (vs id)
+                (traced_now s mine.xid mine.ops t id (the db.tables t).next_id (vs id)
+                  (all_at (Working db.tables s) db.active at mine here (reach_truth db reach).holds.working lives t id)).effect)
+            ∙ last_same (made_or_ended_by mine.xid) (stands s mine.xid) (live s) (vs id) (free lives) (λ v isnt. grind only isnt)
+      ] ∙ sym (committed_row t id db reach)
+
+      other_keeps : (it : Active) → mine.xid ≢ it.xid → s it.xid ≡ 0 → it.failed ≡ false → Working db.tables s it
+          → Same_keys db it.ops → Same_keys after it.ops
+      other_keeps it differ runs lives work same n id row there = elim (((reach_truth db reach).holds.cells t id).holder it.xid runs) [
+        | inr held ↦ held_so held
+        | inl free ↦ elim (subst (Effect s it.xid (take n it.ops) t id (the db.tables t).next_id) (back_apart it.xid (drop n it.ops) t id (vs id) free)
+              (work lives t id n).effect) [
+            | inl nothing_done ↦ (row, nothing_done.1 (some row), refl)
+            | inr held ↦ held_so held.0
+          ]
+      ]
+        where
+          held_so : Held s it.xid (vs id) → Same_key row (with_ops (take n it.ops) t id (some row))
+          held_so held = same n id row (sym (untouched id λ lives.
+            others_away s it.xid mine.xid (vs id) held
+              ((all_at (IsActive db.status) db.active at mine here (reach_truth db reach).running.each).now ∙ rw lives refl)
+              (λ e. differ (sym e))) ∙ there)
+
+      others_keep : Has x (Same_keys db) db → All (Of x (Same_keys after)) (remove_at at db.active)
+      others_keep all =
+          let truth = reach_truth db reach in
+          the_others db.status db.active at mine truth.running here
+            (λ it. Working db.tables s it × Of x (Same_keys db) it) (Of x (Same_keys after))
+            (all_both (Working db.tables s) (Of x (Same_keys db)) (λ it. Working db.tables s it × Of x (Same_keys db) it)
+              (λ _ a b. (a, b)) db.active truth.holds.working all)
+            λ it differ runs both own lives. other_keeps it differ (runs lives) lives both.0 (both.1 own lives)
+
+    commit_active : (xid at : ℕ) (db : Db) → active_at xid db.active ≡ some at → (commit xid db).0.active ≡ remove_at at db.active
+    commit_active xid at db is = rw is (by_bool (is_failed at db) (λ off. rw off refl) λ on. rw on (ends (logged at freed) (logged_only at freed)))
+      where
+        freed : Db
+        freed = let_go at xid db
+        ends : (step : Db × Bool) → OnlyLog freed step.0 → (commit_logged at xid step).0.active ≡ remove_at at db.active
+        ends (after, true) (_, _, same) = ap (λ (it : Db). remove_at at it.active) same
+        ends (after, false) (_, _, same) = ap (λ (it : Db). remove_at at it.active) same
+
+    commit_keeps : (xid : ℕ) (fits : Fits xid) (db : Db) → Reach db → Has x (Same_keys db) db → Has x (Same_keys (commit xid db).0) (commit xid db).0
+    commit_keeps xid fits db reach all = place (active_at xid db.active) refl
+      where
+        place : (at : Option ℕ) → active_at xid db.active ≡ at → Has x (Same_keys (commit xid db).0) (commit xid db).0
+        place none is = rw is all
+        place (some at) is =
+            let (mine, here, same) = active_is xid db.active at is in
+            let after = (commit xid db).0 in
+            let (tables, rows) = commit_ends xid at mine db reach is here same in
+            subst (All (Of x (Same_keys after))) (sym (commit_active xid at db is))
+              (others_keep db reach at mine here after tables (called reach (Commit xid fits))
+                (elim rows [ | inl noted ↦ inl noted | inr back ↦ inr back.1 ]) all)
+
+    one_keeps : (db after : Db) → Reach db → (call : Call db after) → Keeps_key db after call → Has x (Same_keys db) db → Has x (Same_keys after) after
+    one_keeps db _ reach call keeps all = go call keeps
+      where
+        noted : {after : Db} (call : Call db after) → Keeps_key db after call
+            → ((id : ℕ) → look id (table_of after t).1 ≡ look id (table_of db t).1) → Has x (Same_keys after) after
+        noted {after} call keeps stay =
+            has_then x (Same_keys db) (Same_keys after) (λ ops same n id row there. same n id row (sym (stay id) ∙ there)) after
+              (one_notes x (Before db) (Same_keys db) (λ n ops before. same_cut db n ops before.0)
+                (λ n id row there. rw (take-nil n) (row, refl, refl)) db after call (grown db after reach call keeps) (before_has db reach all))
+        silent : {after : Db} (call : Call db after) → Keeps_key db after call → may_commit call ≡ false → Has x (Same_keys after) after
+        silent {after} call keeps none_ = noted call keeps λ id.
+            ap (λ tables. look id (get_or tables t (0, [])).1) ((reach_does db after reach call).silent none_)
+        go : {after : Db} (call : Call db after) → Keeps_key db after call → Has x (Same_keys after) after
+        go (Commit xid fits) _ = commit_keeps xid fits db reach all
+        go (CreateTable width fits) keeps = noted (CreateTable width fits) keeps (table_stays width db)
+        go (Begin a) keeps = silent (Begin a) keeps refl
+        go (Hold a b c) keeps = silent (Hold a b c) keeps refl
+        go (Mark a b) keeps = silent (Mark a b) keeps refl
+        go (UndoTo a b c d) keeps = silent (UndoTo a b c d) keeps refl
+        go (Insert a b c d e f) keeps = silent (Insert a b c d e f) keeps refl
+        go (Update a b c d e f g h) keeps = silent (Update a b c d e f g h) keeps refl
+        go (Delete a b c d e f) keeps = silent (Delete a b c d e f) keeps refl
+        go (Lock a b c d e f g h) keeps = silent (Lock a b c d e f g h) keeps refl
+        go (Abort a b) keeps = silent (Abort a b) keeps refl
+        go Vacuum keeps = silent Vacuum keeps refl
+        go (VacuumRows a b) keeps = silent (VacuumRows a b) keeps refl
+        go (DropEmpty a) keeps = silent (DropEmpty a) keeps refl
+        go (CreateIndex a b c d e f) keeps = silent (CreateIndex a b c d e f) keeps refl
+        go (StartIndex a b c d e f) keeps = silent (StartIndex a b c d e f) keeps refl
+        go (FinishIndex a b c d e f) keeps = silent (FinishIndex a b c d e f) keeps refl
+        go (DropLastIndex a b) keeps = silent (DropLastIndex a b) keeps refl
+        go (Renew a b c) keeps = silent (Renew a b c) keeps refl
+
+    -- ---- 3. From a moment on when it has changed nothing in the table
+
+    still_same : (was db : Db) → Reach was → Nothing x t was → Calls Keeps_key was db → Has x (Same_keys db) db
+    still_same was _ reach none_ nothing = has_then x (λ ops. names_any t ops ≡ false) (Same_keys was)
+        (λ ops none_ n id row there. (row, unnamed t id (take n ops) (some row) (names_first t n ops none_), refl)) was none_
+    still_same was _ reach none_ (and_call {now} {after} before call keeps) =
+        one_keeps now after (ever_reach reach (any_calls before)) call keeps (still_same was now reach none_ before)
+
+    -- So it is enough to have watched the transaction's writes: then its commit takes no key of the table away.
+    pub commit_keeps_keys : (was db : Db) (fits : Fits x) → Reach was → Nothing x t was → Calls Keeps_key was db
+        → Keeps_keys t columns db (commit x db).0 (Commit x fits)
+    commit_keeps_keys was db fits reach none_ quiet = place (active_at x db.active) refl
+      where
+        now_reach : Reach db
+        now_reach = ever_reach reach (any_calls quiet)
+        place : (at : Option ℕ) → active_at x db.active ≡ at → Keys_stay t columns db (commit x db).0
+        place none is id row there = (row, rw is there, refl)
+        place (some at) is id row there =
+            let (mine, here, same) = active_is x db.active at is in
+            let after = (commit x db).0 in
+            let (tables, rows) = commit_ends x at mine db now_reach is here same in
+            let now_is : look id (table_of after t).1 ≡ shown (state after.status) db.tables t id =
+              committed_row t id after (called now_reach (Commit x fits)) ∙ ap (λ tables. shown (state after.status) tables t id) tables in
+            let was_is : shown (state db.status) db.tables t id ≡ some row = sym (committed_row t id db now_reach) ∙ there in
+            elim rows [
+              | inr back ↦ (row, now_is ∙ back.1 t id ∙ was_is, refl)
+              | inl (lives, noted) ↦
+                  let (now, is, key) = whole db mine.ops
+                    (all_at (Of x (Same_keys db)) db.active at mine here (still_same was db reach none_ quiet) same lives) id row there in
+                  (now, now_is ∙ noted t id ∙ ap (with_ops mine.ops t id) was_is ∙ is, key)
+            ]

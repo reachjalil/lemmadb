@@ -83,7 +83,8 @@ They share plain types, since Rattle's types can't be shared freely.
   `#![never_panics]` instead, since a program that reads may wait for ever. All of it but the reading
   is `#[total]`.
 - Every contract covers every input. A public function has no `requires`, and returns an error
-  value instead.
+  value instead. There is one exception, the last part of
+  [an index that is built in parts](#how-an-index-is-built-in-parts).
 - Ask what a lazy implementation could return and still pass, and then close that gap.
 - No `proved = False`, `unproved`, axiom, or weaker contract to get a pass. Only the shell has
   `proved = False`. `engine/tools/verify.py` looks for such words.
@@ -117,11 +118,15 @@ fn restart(db: &mut Db, ask: &Questions) -> bool
     ensures reach { specs.Reach db.new }
 ```
 
-`Survives` says that the new database has read the whole log and has one with the same checksum, and that a new transaction
-sees the same tables and rows there and gets the same answers: the row with an id, the rows that an index finds for a key,
-and the rows for a condition, with and without ORDER BY and LIMIT. `restart` has to be right about any database, also about
-one that no calls could have made, so it can't say yes without a look. That a database survives if calls have made it rests
-on the theorems `durable`, `same_log` and `same_indexes`, and so does the exit status.
+`Survives` says that the new database has read the whole log, has as many records and a log with the same checksum, and that
+a new transaction sees the same tables and rows there and gets the same answers: the row with an id, the rows that an index
+finds for a key, and the rows for a condition, with and without ORDER BY and LIMIT. The old database has handed its log over
+by then, and answers without it. `restart` has to be right about any database, also about one that no calls could have
+made, so it can't say yes without a look. That a database survives if calls have made it rests on the theorems `durable`,
+`same_log` and `same_indexes`, and so does the exit status.
+
+The list can also build an index in parts, with any other calls between them. For that, `build` and `act` promise more than
+that the database is a good one: a draft is still one of this database after them.
 
 The rest is said by the source alone, since the result is the same without it: that the program does each call that it has
 read, starts again when the list says so, and would end with 1 if `restart` gave false. So is the comparison of joins,
@@ -154,6 +159,17 @@ may be faster, as long as nobody can tell from the answer:
 `Lemmas/Reading.antt` bounds what a plan reads, counted in index entries and rows: with `i` indexes,
 an early stop reads at most `4/3 * (i + 2) * (n / 128 + 64)` of them.
 
+## How a table is read in parts
+
+A call that reads a large table takes a while, and nobody else has the engine meanwhile. So `plan::part` gives the rows for a
+condition in parts. Each begins at a row id, ends once it has looked at so many versions, and says at which id the next one
+begins. If an index leaves few rows, the first part has them all. `plan::early` gives the answer of an early stop if there is
+one, and then the table needn't be read.
+
+Others can change the table between two parts. `Lemmas/InParts.antt` proves that a transaction with one snapshot gets the rows
+that one read at the start would have given, whatever the others do, and that there is a last part. An example at the end of
+that file shows why it has to be one snapshot.
+
 ## How a row is locked
 
 Two transactions can't change one row at once. The second has to wait until the first has ended. For that, every
@@ -166,7 +182,7 @@ table, by the row's id. A transaction notes which rows it has locked, and gives 
 
 `Lemmas/Locked.antt` proves that two open transactions never hold locks on one row that conflict, that whoever
 waits has a reason, and that no lock outlives its transaction. `Lemmas/RowsTaken.antt` proves that after an answer
-`Done` the transaction has the row.
+`Done` the transaction has the row, and `Lemmas/Unlocked.antt` that these locks change nothing that anybody reads.
 
 ## How a transaction goes back to a savepoint
 
@@ -186,9 +202,45 @@ Row ids that were given out stay given out, as in PostgreSQL. The lock on a tabl
 would release. The rows are free again, so whoever waits for them has to ask again. Tables and indexes don't
 belong to a transaction in the engine, so the Rust around it has to take those back.
 
-`Lemmas/Undoing.antt` proves that nobody else notices, that COMMIT then logs only what came before the savepoint,
-and that everybody reads the same rows again after one change. For several changes in a row, the last of these is
-tested and not proved.
+`Lemmas/Undoing.antt` proves that nobody else notices, and that COMMIT then logs only what came before the savepoint.
+`Lemmas/Returning.antt` proves what the transaction itself reads after that, however many changes it takes back: with
+REPEATABLE READ the rows that it read at the savepoint, and with READ COMMITTED its changes from before the savepoint, on
+top of what is committed by now.
+
+## How old versions go
+
+A version can go once no snapshot sees it, now or later: its insert was rolled back, or its delete committed before anything
+that a snapshot in use may still wait for. `vacuum` goes through every row of every table. It takes out all versions of a row
+that can go together, and then each of their index entries, unless a version that stays has the same key. So the time grows
+with the number of versions that a row had. Taking them out one by one would look at all that are left each time.
+
+`vacuum_rows` cleans the rows with certain ids, for a program that notes which ones were changed. A row that has no version
+left stays in the list until `drop_empty`, since taking it out moves all rows behind it. `Lemmas/Isolation.antt` proves that
+none of the three changes what anybody reads.
+
+## How an index is built in parts
+
+`create_index` builds an index in one call. For a large table there are three:
+
+- `start_index` takes a lock on the table, for a transaction that has done nothing else. Until that one ends, nobody can write
+  to the table, and everybody can read it. It gives a draft, which isn't in the database, so that no query uses it.
+- `grow_index` puts the next rows into the draft, as many as it is told. A unique index goes through the table twice: first
+  through what is committed, to find a key that is there twice, and then through all versions, since older snapshots use the
+  index too.
+- `finish_index` writes the index to the log, and gives the draft to the table.
+
+While the lock is there, only VACUUM changes the rows of the table, by taking versions away (`same_rows` in
+`Lemmas/Drafted.antt`). Without one, the end is the database that `create_index` would have made (`as_in_one_step`). With one,
+the index has some entries more than it needs. That does no harm, and `finish_index` is still a call like any other
+(`finish_is_call`), so all that is proved for every call holds for this one.
+
+`finish_index` can't see whether a draft has an entry for each version without going through all of them again. So here a
+contract asks for something: the draft has them. Only `start_index` makes drafts, and nobody outside can change one. That
+leaves one mistake, which is to give a draft to another database. The Rattle compiler refuses a program that could do that. For
+a program that `rustc` builds, it is up to the code around the engine.
+
+`drop_last_index` takes the last index of a table away again, so that the others keep their numbers. Its entry in the log is of
+a kind that LemmaDB 0.1.0 doesn't know. A program that calls it has to give its file a newer form first.
 
 ## How a start reads the log
 
@@ -207,8 +259,16 @@ last time, and keeps none of it. Only the number of the last commit stays, since
 `Lemmas/HandingOver.antt` proves that this changes nothing else, however often it happens and between any calls. With all
 that was handed over in front of what is left, the database is one that has kept its whole log (`handed_reach`). So the
 theorems about recovery hold for the pieces together: `handed_durable` says that they bring back what was committed, and
-`handed_cut` what they give if they end too early. The model of the disk in the next section has a database that keeps its
-log, and by `handed_reach` it is that one.
+`handed_cut` what they give if they end too early. `Lemmas/Filing.antt` has the reason: each call does the same and gives the
+same answer, whatever stands in front of the log. The models in the next two sections have a database that keeps its log, and
+by `handed_reach` it is this one.
+
+A log only grows, so from time to time a program writes a shorter one that takes its place. If no transaction is open, it can
+go on with the database that it reads from there. `cut_log` is for doing this while some are open: the engine goes on behind
+the new file, and is told how many records that has. The file has to give the same committed rows and the same indexes, which
+is what `Stands_for` in `specs/Sound.antt` says. `Lemmas/Compacting.antt` proves it for a copy of what is committed
+(`written_anew`), and for a copy from an earlier moment with all behind it that the log got since then (`carried_over`), so
+that the copying can take its time.
 
 ## What a crash leaves
 
@@ -234,6 +294,27 @@ LemmaDB's order.
 The idea is from [Stele](https://github.com/larsgart/stele), and the model is ours. That `store.rs` and `log.rs` keep
 to it is tested and not proved. It doesn't have the head and the end mark of the real file, nor the shorter log that
 takes the place of the old one from time to time.
+
+## When an answer may go out
+
+An answer tells of commits, and a power cut mustn't take these back afterwards. Which ones they are depends on the answer.
+`Lemmas/Telling.antt` proves for each kind how much of the log the disk needs before it goes out:
+
+| Answer | The log has to be on the disk up to |
+|---|---|
+| `Done` for a COMMIT | the end of this commit, and nothing if it changed nothing |
+| Rows, with READ COMMITTED | the last commit that changed the table |
+| Rows, with REPEATABLE READ | the last commit that changed the table before the transaction began |
+| `Duplicate` | the last commit that changed the table |
+| `Done` or a new row, if a unique index had to let it in | the last commit that took a key of that index away |
+| `Conflict` | the last commit that changed the table |
+
+Wherever the log ends behind that place, recovery gives the rows of that commit or of a later moment, and what the answer said
+was true at that commit already. If a shorter log was written since, it has to be there as a whole. `Lemmas/Waiting.antt` has
+a small database for each kind, in which one byte less would have been too few.
+
+`store.rs` doesn't tell these apart. It waits for the whole log as it was when the statement had its answer, which is enough for
+each of them. That it does so is tested and not proved. A program that would wait for less has to keep to the table.
 
 ## How a claim is checked
 

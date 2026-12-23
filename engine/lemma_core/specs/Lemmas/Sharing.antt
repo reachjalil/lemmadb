@@ -1,0 +1,158 @@
+-- No two transactions hold locks on one table that conflict: `locks_fit`. So while one of them keeps a table for an
+-- index, everybody who made or ended a row of the table has ended: `decided`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use Compatible, blocker, entry, released, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use empty_compatible, released_compatible, tried_compatible
+from Rattle.lemma_mvcc.specs use state
+from Rattle.lemma_wal.specs use MAX_PAYLOAD
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, LAST, WRITING, append_ops, build_index, create_index, create_table, drop_last_index, recover, table_at, with_locks
+from Rattle.lemma_core.specs.Lemmas.Drafting use Going, finish_cases
+from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Untouched, made_or_ended_by
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_call, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use Working
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell, the
+from Rattle.lemma_core.specs.Lemmas.RecoveryTracing use Stage, traced_now
+from Rattle.lemma_core.specs.Lemmas.Replay use kept, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
+from Rattle.lemma_core.specs.Lemmas.Running use all_at, hold_cases, mark_cases, undo_cases
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, held_in, insert_keeps, lock_keeps, start_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueReach use reach_quiet
+from Rattle.lemma_core.specs.Lemmas.UniqueTables use Decided
+from Rattle.lemma_core.specs.Lemmas.UniqueTracing use among_none
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
+    Lock, Mark, Reach, Renew, StartIndex, UndoTo, Update, Vacuum, VacuumRows
+from Rattle.lemma_core.specs.Table use Tree, all_under, fill_unique
+from Rattle.lemma_core.types use Active, AddIndex, AddTable, Db, Draft, DropIndex, Outcome
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The locks fit together
+
+abbrev Fits_all : Db → Type 0
+Fits_all db = Compatible db.locks
+
+keeps_fits : (old : List ℕ) → Keeps Fits_all old
+keeps_fits old = record {
+  waits = λ _ _ was. was;
+  asks = λ _ _ _ _ _ _ was. was;
+  takes = λ _ _ _ _ _ _ _ _ _ was. was;
+  locks = λ xid table mode db was. tried_compatible xid table mode db.locks was;
+  logs = λ _ _ was. was;
+  leaves = λ _ _ _ _ _ was. was;
+  fails = λ _ _ _ _ _ was. was;
+  stops = λ _ _ _ _ was. was;
+  aborts = λ xid db _ _ was. released_compatible xid db.locks was;
+  inserts = λ _ _ _ _ _ _ _ _ was. was;
+  updates = λ _ _ _ _ _ _ _ _ _ _ _ was. was;
+  deletes = λ _ _ _ _ _ _ _ _ _ was. was;
+}
+
+logged_locks : (payload : Option (List ℕ)) (db : Db) → (append_ops payload db).0.locks ≡ db.locks
+logged_locks none _ = refl
+logged_locks (some payload) db = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD) (λ is. rw is refl) λ isnt. rw isnt refl
+
+table_locks : (columns : ℕ) (db : Db) → (create_table columns db).0.locks ≡ db.locks
+table_locks columns db =
+    let same = logged_locks (ops_bytes [ AddTable columns ]) db in
+    by_bool (append_ops (ops_bytes [ AddTable columns ]) db).1 (λ is. rw is same) λ isnt. rw isnt same
+
+built_locks : (table : ℕ) (columns : List ℕ) (unique : Bool) (tree : Tree) (db : Db) → (build_index table columns unique tree db).0.locks ≡ db.locks
+built_locks table columns unique _ db =
+    let same = logged_locks (ops_bytes [ AddIndex table unique columns ]) db in
+    by_bool (append_ops (ops_bytes [ AddIndex table unique columns ]) db).1 (λ is. rw is same) λ isnt. rw isnt same
+
+dropped_locks : (table : ℕ) (db : Db) → (drop_last_index table db).0.locks ≡ db.locks
+dropped_locks table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0) (λ bad. rw bad refl)
+    λ bad.
+      let same = logged_locks (ops_bytes [ DropIndex table ]) db in
+      by_bool (append_ops (ops_bytes [ DropIndex table ]) db).1 (λ is. rw (bad, is) same) λ isnt. rw (bad, isnt) same
+
+index_fits : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Fits_all db → Fits_all (create_index table columns unique db).0
+index_fits table columns unique db was = by_bool
+    (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+    (λ is. rw is was)
+    (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Fits_all it.0) _ _ (blocker 0 table BUILDING db.locks)
+      (by_bool first.1 (λ is. rw is (subst Compatible (sym (built_locks table columns unique first.0 free)) freed)) λ isnt. rw isnt freed)
+      λ _. was))
+  where
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+    freed : Fits_all free
+    freed = released_compatible 0 (tried 0 table BUILDING db.locks) (tried_compatible 0 table BUILDING db.locks was)
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+
+step_fits : (db after : Db) → Reach db → Call db after → Fits_all db → Fits_all after
+step_fits db after reach call was = go after call
+  where
+    story : Truth db
+    story = reach_truth db reach
+    good : Good db.tables
+    good = reach_good db reach
+    keeps : Keeps Fits_all db.log
+    keeps = keeps_fits db.log
+    go : (after : Db) → Call db after → Fits_all after
+    go _ (Begin _) = was
+    go _ (Hold xid on _) = hold_cases Fits_all xid on db was λ _ _ _ _ _ _. was
+    go _ (Mark xid _) = mark_cases Fits_all xid db was λ _ _ _ _. was
+    go _ (UndoTo xid to _ _) = undo_cases Fits_all xid to db was λ _ _ _ _ _. was
+    go _ (Insert xid table row _ _ _) = insert_keeps Fits_all db.log keeps xid table row db good story was
+    go _ (Update xid table id row _ _ _ _) = update_keeps Fits_all db.log keeps xid table id row db good story was
+    go _ (Delete xid table id _ _ _) = delete_keeps Fits_all db.log keeps xid table id db good story was
+    go _ (Lock xid table id mode waits _ _ _) = lock_keeps Fits_all db.log keeps xid table id mode waits db story was
+    go _ (Commit xid _) = commit_keeps Fits_all db.log keeps xid db (λ now _ _ was. released_compatible xid now.locks was) story was
+    go _ (Abort xid _) = abort_keeps Fits_all db.log keeps xid db story was
+    go _ Vacuum = was
+    go _ (VacuumRows _ _) = was
+    go _ (DropEmpty _) = was
+    go _ (CreateTable columns _) = subst Compatible (sym (table_locks columns db)) was
+    go _ (CreateIndex table columns unique _ _ _) = index_fits table columns unique db was
+    go _ (StartIndex xid table columns unique _ _) = start_keeps Fits_all db.log keeps xid table columns unique db story was
+    go _ (FinishIndex draft _ _ _ sorted whole) = finish_cases Fits_all draft db sorted whole was
+        λ _ _. subst Compatible (sym (built_locks draft.table draft.columns draft.unique draft.tree db)) was
+    go _ (DropLastIndex table _) = subst Compatible (sym (dropped_locks table db)) was
+    go _ (Renew _ _ _) = was
+
+pub locks_fit : (db : Db) → Reach db → Compatible db.locks
+locks_fit = by_call Fits_all empty_compatible
+    (λ bytes. subst Compatible (sym (kept (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1).locks) empty_compatible)
+    step_fits
+
+-- ---- While one transaction keeps the table
+
+-- It has changed nothing, so no version is its own.
+pub none_own : (db : Db) → Reach db → (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → mine.failed ≡ false → mine.ops ≡ []
+    → (t id : ℕ) → Untouched mine.xid (cell db.tables t id)
+none_own db reach at mine here on nothing t id =
+    let story : Truth db = reach_truth db reach in
+    let s = state db.status in
+    let vs = cell db.tables t id in
+    let next = (the db.tables t).next_id in
+    let traced = all_at (Working db.tables s) db.active at mine here story.holds.working on t id in
+    let is = (subst (λ ops. Stage s mine.xid ops t id next vs) nothing (traced_now s mine.xid mine.ops t id next vs traced)).effect in
+    elim is [ inl free ↦ free.0 | inr held ↦ absurd (cc only (held.1 none, held.1 (some []))) ]
+
+pub decided : (draft : Draft) (db : Db) → Reach db → Going draft db → Decided db.tables db.status draft.table
+decided draft db reach going id v among x at_it running = by_bool (eqb x draft.xid)
+    (λ own.
+      let is_its : x ≡ draft.xid = grind only own in
+      let free = among_none (made_or_ended_by going.mine.xid) (cell db.tables draft.table id) v
+            (none_own db reach going.at going.mine going.here going.idle.on going.idle.nothing draft.table id) among in
+      let xids : going.mine.xid ≡ x = going.same ∙ sym is_its in
+      elim at_it [ inl made ↦ absurd (grind only (free, made, xids)) | inr ended ↦ absurd (grind only (free, ended, xids)) ])
+    λ other.
+      let writes = (reach_quiet db reach).1 draft.table id v among x at_it running in
+      let builds = held_in draft.xid draft.table BUILDING db.locks going.locked in
+      let differ : x ≢ draft.xid = λ e. grind only (other, e) in
+      absurd (cc only (locks_fit db reach (entry x draft.table WRITING) (entry draft.xid draft.table BUILDING) writes builds differ refl))

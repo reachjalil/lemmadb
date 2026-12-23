@@ -51,10 +51,25 @@ mod _ {A : Type 0} where
   at_set (_ ∷ _) zero _ _ = refl
   at_set (_ ∷ l) (suc i) x inside = at_set l i x omega
 
+  pub set_twice : (l : List A) (i : ℕ) (x y : A) → set (set l i x) i y ≡ set l i y
+  set_twice [] _ _ _ = refl
+  set_twice (_ ∷ _) zero _ _ = refl
+  set_twice (z ∷ l) (suc i) x y = ap (λ l. z ∷ l) (set_twice l i x y)
+
+  pub set_same : (l : List A) (i : ℕ) (d : A) → set l i (get_or l i d) ≡ l
+  set_same [] _ _ = refl
+  set_same (_ ∷ _) zero _ = refl
+  set_same (x ∷ l) (suc i) d = ap (λ l. x ∷ l) (set_same l i d)
+
   pub at_or : (l : List A) (i : ℕ) (d : A) {x : A} → get_elem? l i ≡ some x → get_or l i d ≡ x
   at_or [] _ _ found = absurd cc
   at_or (_ ∷ _) zero _ found = cc
   at_or (_ ∷ l) (suc i) d found = at_or l i d found
+
+  pub or_past : (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+  or_past [] _ _ _ = refl
+  or_past (_ ∷ _) zero _ past = absurd omega
+  or_past (_ ∷ l) (suc i) d past = or_past l i d omega
 
   -- Taking out, putting in and changing one element
   pub removed_is : (l : List A) (i : ℕ) → take i l ++ drop (i + 1) l ≡ remove_at i l

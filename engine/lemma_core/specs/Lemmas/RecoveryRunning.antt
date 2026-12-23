@@ -6,7 +6,6 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_core.specs.Engine use begun, changed_at, failed, noted, resumed, taken_at, taken_back, undo_op, undo_ops
 from Rattle.lemma_core.specs.Heap use find, ids
-from Rattle.lemma_core.specs.Lemmas.Cleaning use left
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use
     Cell, Dead, Ends, Held, State, Test, aborted_live, beyond, cell_aborts, cell_commits, count, count_less, last,
     last_same, left_cell, count_left, live, made_or_ended_by, never, others_away, stands
@@ -18,10 +17,11 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryWrites use Noted
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use
     Alike, alike_back, alike_changed, alike_grown, alike_through, Grown, NoTable, Numbers, Row, after, after_append, after_op, can_all_grow, shown
 from Rattle.lemma_core.specs.Lemmas.Running use
-    All, IsActive, Running, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, others_apart,
+    All, IsActive, Running, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, all_take, others_apart,
     state_begun, state_set
-from Rattle.lemma_core.specs.Table use can_apply, can_apply_all, changed, remove_at
-from Rattle.lemma_core.types use Active, AddIndex, AddTable, Db, Gone, Put, Table, heap-Version as Version, ops-Op as Op
+from Rattle.lemma_core.specs.Table use can_apply, can_apply_all, changed, left, remove_at
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, Db, DropIndex, Gone, Put, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb
 from native.List use drop, get_elem?, length, length-append, length-set, set, take
 from std.Bool use Bool, false, true, ◌&&◌
@@ -266,18 +266,18 @@ holds_same tables tables' status active grown same more numbers holds = record {
       active holds.written;
 }
 
-pub holds_vacuum : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : Test)
-    → Running status active → Dead (state status) gone → Grown tables tables'
-    → ((t id : ℕ) → cell tables' t id ≡ left gone (cell tables t id)) → ((t : ℕ) → (the tables' t).next_id ≡ (the tables t).next_id)
+pub holds_vacuum : (tables tables' : List Table) (status : List ℕ) (active : List Active) (gone : (t id : ℕ) → Test)
+    → Running status active → ((t id : ℕ) → Dead (state status) (gone t id)) → Grown tables tables'
+    → ((t id : ℕ) → cell tables' t id ≡ left (gone t id) (cell tables t id)) → ((t : ℕ) → (the tables' t).next_id ≡ (the tables t).next_id)
     → Holds tables status active → Holds tables' status active
 holds_vacuum tables tables' status active gone fine dead grown same next holds = record {
-  cells = λ t id. rw (same t id) (left_cell (state status) gone (cell tables t id) (holds.cells t id));
+  cells = λ t id. rw (same t id) (left_cell (state status) (gone t id) (cell tables t id) (holds.cells t id));
   known = λ t id. rw (same t id) (omega only (holds.known t id,
-      count_left (beyond (length status)) gone (cell tables t id)));
+      count_left (beyond (length status)) (gone t id) (cell tables t id)));
   numbers = λ t. let was = holds.numbers t in
-      (omega only (was.0, next t), omega only (was.1, next t), same t 0 ∙ ap (left gone) was.2);
+      (omega only (was.0, next t), omega only (was.1, next t), same t 0 ∙ ap (left (gone t 0)) was.2);
   working = all_both (IsActive status) (Working tables (state status)) (Working tables' (state status))
-      (λ it now was on t id. rw (same t id, next t) (traced_left (state status) gone dead it.xid (now.now ∙ rw on refl) fine.first
+      (λ it now was on t id. rw (same t id, next t) (traced_left (state status) (gone t id) (dead t id) it.xid (now.now ∙ rw on refl) fine.first
         it.ops t id (the tables t).next_id (cell tables t id) (was on t id))) active fine.each holds.working;
   written = all_map (Written tables) (Written tables') (λ it was. (can_all_grow tables tables' grown it.ops was.0, was.1, was.2))
       active holds.written;
@@ -307,6 +307,7 @@ one_undone x (Put at id _) tables = table_undone x at id true tables
 one_undone x (Gone at id) tables = table_undone x at id false tables
 one_undone _ (AddTable _) tables = (record { size = refl; widths = λ _. refl }, λ _. refl)
 one_undone _ (AddIndex _ _ _) tables = (record { size = refl; widths = λ _. refl }, λ _. refl)
+one_undone _ (DropIndex _) tables = (record { size = refl; widths = λ _. refl }, λ _. refl)
 
 pub all_undone : (x : ℕ) (ops : List Op) (tables : List Table)
     → Alike (undo_ops x ops tables) tables × ((t : ℕ) → (the (undo_ops x ops tables) t).next_id ≡ (the tables t).next_id)
@@ -321,11 +322,6 @@ can_front _ zero _ _ = refl
 can_front _ (suc _) [] _ = refl
 can_front tables (suc m) (op ∷ rest) all =
     let first : can_apply tables op ≡ true = grind only all in rw first (can_front tables m rest (grind only all))
-
-pub all_front : (P : Op → Type 0) (m : ℕ) (ops : List Op) → All P ops → All P (take m ops)
-all_front _ zero _ _ = tt
-all_front _ (suc _) [] _ = tt
-all_front P (suc m) (_ ∷ rest) all = (all.0, all_front P m rest all.1)
 
 mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
     (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (holds : Holds tables status active) (m mark : ℕ) where
@@ -371,7 +367,7 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
           holds.written)
         (let was = all_at (Written tables) active at mine here holds.written in
           (can_all_grow tables back_then grown (take m mine.ops) (can_front tables m mine.ops was.0),
-            all_front Noted m mine.ops was.1, all_front NoTable m mine.ops was.2));
+            all_take Noted m mine.ops was.1, all_take NoTable m mine.ops was.2));
   }
     where
       grown : Grown tables back_then
