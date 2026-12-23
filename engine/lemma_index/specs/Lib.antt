@@ -1,7 +1,7 @@
 -- An index means one sorted list of (key, id) pairs. Nothing here knows of pages until the last part.
 pub mod Lemmas
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.types use Entry, PAGE
 from RattleOwnership.References use RefValue
 from native.Bool use eqb, ltb
@@ -164,6 +164,10 @@ abbrev pub spliced : (pages : List (List Pair)) (p i : ℕ) (added : List Pair) 
 spliced pages p i added j =
     flat (take p pages)
     ++ (take i (page_at pages p) ++ (added ++ (drop j (page_at pages p) ++ flat (drop (suc p) pages))))
+
+-- A page that got too large by its last pair keeps all the others. Any other page is cut in the middle.
+abbrev pub cut_after : (i : ℕ) → ℕ
+cut_after i = cond (eqb i PAGE) PAGE (PAGE / 2)
 
 -- Page `p` keeps its first `half` pairs, and the rest become the page after it.
 abbrev pub split_at : List (List Pair) → (p half : ℕ) → List (List Pair)

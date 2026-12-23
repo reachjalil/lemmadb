@@ -211,6 +211,9 @@ fn one_page_splits_in_half() {
         assert!(index.insert(b"k".to_vec(), id));
     }
     assert_eq!(index.pages(), [PAGE]);
+    // Its place is the last but one, so this isn't a list that only grows at its end.
+    assert!(index.remove(b"k", PAGE as u64 - 2));
+    assert!(index.insert(b"l".to_vec(), 0));
     assert!(index.insert(b"k".to_vec(), u64::MAX));
     assert_eq!(index.pages(), [PAGE / 2, PAGE / 2 + 1]);
     assert!(!index.insert(b"k".to_vec(), u64::MAX));
@@ -218,6 +221,19 @@ fn one_page_splits_in_half() {
         assert!(index.remove(b"k", id));
     }
     assert_eq!(index.pages(), [PAGE / 2 + 1]);
+}
+
+#[test]
+fn keys_that_rise_leave_full_pages() {
+    let mut index = Index::new();
+    for id in 0..3 * PAGE as u64 + 1 {
+        assert!(index.insert(number(id), id));
+    }
+    assert_eq!(index.pages(), [PAGE, PAGE, PAGE, 1]);
+    // In front of a full page there is no such place, and it is cut in the middle.
+    assert!(index.insert(Vec::new(), 0));
+    assert_eq!(index.pages(), [PAGE / 2, PAGE / 2 + 1, PAGE, PAGE, 1]);
+    assert_eq!(index.range(b"", None, usize::MAX), Vec::from_iter([0].into_iter().chain(0..3 * PAGE as u64 + 1)));
 }
 
 /// Run it alone with `--ignored --nocapture`. A lookup is the first id at or after a key.

@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs use
     Each, Pair, Paged, Sized, Sorted, ahead, before, cmp, cmp_bytes, cmp_nat, contents, copied, count_before,
-    cut, ends, first, flat, has, has_at, home, kept, left_from, page_at, pair, pairs, point, put, range, rank,
+    cut, cut_after, ends, first, flat, has, has_at, home, kept, left_from, page_at, pair, pairs, point, put, range, rank,
     spliced, split_at, starts_by, sum, under, view, walk, within
 from Rattle.lemma_index.specs.Lemmas.Copying use
     back_end, back_first, back_page, first_is, kept_end, kept_full, kept_next, kept_past, kept_skip, last_is
@@ -256,20 +256,24 @@ view_put pages p i e {page} found =
     ∙ ap (set (view pages) p)
         (map_added pair page i e ∙ ap (λ page. added (pair e) page i) (sym (page_is pages p found)))
 
-two : 2 ≤ PAGE
-two = omega
+cut_some : (i : ℕ) → 0 < cut_after i
+cut_some i = by_bool (eqb i PAGE) (λ is. rw is omega) (λ isnt. rw isnt omega)
+
+pub cut_fits : (i : ℕ) → cut_after i ≤ PAGE
+cut_fits i = by_bool (eqb i PAGE) (λ is. rw is omega) (λ isnt. rw isnt omega)
 
 Placed : (pages after : List (List Entry)) (p i : ℕ) (new : List Pair) (j : ℕ) → Type 0
 Placed pages after p i new j =
     (contents after ≡ spliced (view pages) p i new j) × Paged after
 
 add_is : (pages after : List (List Entry)) (p i : ℕ) (e : Entry) → p < length pages → Paged pages
-    → view after ≡ add PAGE (pair e) (view pages) p i → Placed pages after p i (pair e ∷ []) i
+    → view after ≡ add PAGE (cut_after i) (pair e) (view pages) p i → Placed pages after p i (pair e ∷ []) i
 unfolding Placed
 add_is pages after p i e short paged is =
     let inside = long_enough pages p short in
-    (ap flat is ∙ add_flat PAGE (pair e) (view pages) p i inside,
-      subst (Sized PAGE) (sym is) (add_sized PAGE (pair e) (view pages) p i two paged inside))
+    (ap flat is ∙ add_flat PAGE (cut_after i) (pair e) (view pages) p i inside,
+      subst (Sized PAGE) (sym is) (add_sized PAGE (cut_after i) (pair e) (view pages) p i (cut_some i) (cut_fits i) paged
+          inside))
 
 new_long : (pages : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
     → get_elem? pages p ≡ some page
@@ -295,14 +299,14 @@ put_small pages p i e {page} found short paged fits =
 pub put_large : (pages after : List (List Entry)) (p i : ℕ) (e : Entry) {page : List Entry}
     → get_elem? pages p ≡ some page → p < length pages → Paged pages
     → PAGE < length (take i page ++ (e ∷ drop i page))
-    → view after ≡ split_at (view (set pages p (take i page ++ (e ∷ drop i page)))) p (PAGE / 2)
+    → view after ≡ split_at (view (set pages p (take i page ++ (e ∷ drop i page)))) p (cut_after i)
     → (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after
 unfolding Placed
 put_large pages after p i e {page} found short paged over is =
     let new = added (pair e) (page_at (view pages) p) i in
     let large : ltb PAGE (length new) ≡ true = grind only (over, new_long pages p i e found) in
     add_is pages after p i e short paged
-      (is ∙ ap (λ pages. split_at pages p (PAGE / 2)) (view_put pages p i e found) ∙ rw large refl)
+      (is ∙ ap (λ pages. split_at pages p (cut_after i)) (view_put pages p i e found) ∙ rw large refl)
 
 view_cut : (pages : List (List Entry)) (p i : ℕ) {page : List Entry} → get_elem? pages p ≡ some page
     → view (set pages p (take i page ++ drop (i + 1) page))

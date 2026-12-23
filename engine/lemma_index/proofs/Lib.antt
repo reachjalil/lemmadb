@@ -11,8 +11,8 @@ from Rattle.lemma_index.crate.needs use
 from Rattle.lemma_index.specs.Lemmas.Changed use cut_done, put_done
 from Rattle.lemma_index.specs.Lemmas.Code use
     bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, copy_ends, copy_full,
-    copy_next, copy_over, copy_past, copy_skip, cut_empty, cut_keeps, cut_small, each_push, empty_is, entry_by_id,
-    entry_by_key, first_begins, has_at_is, has_at_none, has_is, in_page_high, in_page_low, in_pages_high,
+    copy_next, copy_over, copy_past, copy_skip, cut_empty, cut_fits, cut_keeps, cut_small, each_push, empty_is,
+    entry_by_id, entry_by_key, first_begins, has_at_is, has_at_none, has_is, in_page_high, in_page_low, in_pages_high,
     in_pages_low, insert_done, insert_longer, insert_same, last_begins, page_is, page_some, page_sorted,
     pages_bound, put_keeps, put_large, put_small, range_begins, range_ends, range_goes_on, range_page, rank_bound,
     remove_done, remove_none, remove_shorter, split_is, step_done, step_first, step_page, sum_push, walk_full,
@@ -24,7 +24,7 @@ from std.Logic use inl, inr
 pub ruleset default_tactic = (auto, length-map, home_bound,
     bytes_less, bytes_more, bytes_short, bytes_long, bytes_done, bytes_next, entry_by_key, entry_by_id,
     in_page_low, in_page_high, rank_bound, in_pages_low, in_pages_high, pages_bound, has_at_is, has_at_none,
-    page_is, page_some, page_sorted, split_is, put_small, put_large, cut_small, cut_empty,
+    page_is, page_some, page_sorted, split_is, put_small, put_large, cut_small, cut_empty, cut_fits,
     has_is, insert_same, insert_done, insert_longer, put_keeps, remove_none, remove_done, remove_shorter,
     cut_keeps, empty_is, walk_next, walk_past, walk_full, walk_over, range_begins, range_page,
     range_goes_on, range_ends, sum_push, each_push, contents_long,
@@ -41,7 +41,8 @@ put_at-returns-clause-contents known =
       (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
         known.insert.ensures.value))
       (elim known.if-len-gt128.branch [
-        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value), way.split.ensures.halves)
+        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value),
+            grind only (way.split.ensures.halves, way.cut_after.ensures.value))
         | inr way ↦ inr (omega only (way.if-len-gt128.is, known.len.ensures.value), way.end-pages)
       ])).0
 
@@ -55,7 +56,8 @@ put_at-returns-clause-paged known =
       (grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
         known.insert.ensures.value))
       (elim known.if-len-gt128.branch [
-        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value), way.split.ensures.halves)
+        | inl way ↦ inl (omega only (way.if-len-gt128.is, known.len.ensures.value),
+            grind only (way.split.ensures.halves, way.cut_after.ensures.value))
         | inr way ↦ inr (omega only (way.if-len-gt128.is, known.len.ensures.value), way.end-pages)
       ])).1
 

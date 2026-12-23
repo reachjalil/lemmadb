@@ -88,9 +88,22 @@ fn is_at(page: &[Entry], i: usize, key: &[u8], id: u64) -> bool {
 
 // ---- Changing one page
 
-/// Moves the back half of page `p` to a page of its own.
-fn split(pages: &mut Vec<Vec<Entry>>, p: usize) {
-    let back = pages[p].split_off(PAGE / 2);
+/// Where a page is cut that got too large by an entry at place `i`. Keys often come in order, and after a cut in
+/// the middle every page behind them would stay half empty.
+fn cut_after(i: usize) -> usize {
+    if i == PAGE { PAGE } else { PAGE / 2 }
+}
+
+/// Takes all but the first `front` entries out of a page, which then has no more room than it needs.
+fn cut_off(page: &mut Vec<Entry>, front: usize) -> Vec<Entry> {
+    let back = page.split_off(front);
+    page.shrink_to_fit();
+    back
+}
+
+/// Moves what page `p` has behind its first `front` entries to a page of its own.
+fn split(pages: &mut Vec<Vec<Entry>>, p: usize, front: usize) {
+    let back = cut_off(&mut pages[p], front);
     pages.insert(p + 1, back);
 }
 
@@ -98,7 +111,7 @@ fn split(pages: &mut Vec<Vec<Entry>>, p: usize) {
 fn put_at(pages: &mut Vec<Vec<Entry>>, p: usize, i: usize, entry: Entry) {
     pages[p].insert(i, entry);
     if pages[p].len() > PAGE {
-        split(pages, p);
+        split(pages, p, cut_after(i));
     }
 }
 
