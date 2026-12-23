@@ -210,7 +210,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made, and this one can't be dropped.
+Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables and sequences, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
 
@@ -763,6 +763,7 @@ These run, and do something else than in PostgreSQL:
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
 | An error in a row or a column that the rest of the statement doesn't use, such as one of a query in `FROM` or in a `WITH`, or of a table that is joined with an empty one | Often isn't met, since only what is used is worked out | Ends the statement, unless it is on the right side of a join, an `INTERSECT` or an `EXCEPT` that has no rows on its left |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
+| `DROP SCHEMA public CASCADE` | Drops the schema too, so nobody can make a table until somebody has made the schema again | Drops all that is in it. The schema itself stays, and `CREATE SCHEMA public` is an error only if there is something in it |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.

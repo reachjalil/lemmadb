@@ -45,7 +45,8 @@ of those before it, from 0.1.0 on.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first. The name of the database can stand in
-  front of a schema, as in `shop.public.city`.
+  front of a schema, as in `shop.public.city`. `DROP SCHEMA public CASCADE` and then `CREATE SCHEMA public`, with which
+  tools start anew, drop all tables and sequences.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,
   `to_hex`, `bit_length`, `encode`, `decode`, `md5`, `sha224`, `sha256`, `sha384` and `sha512`. For bytes alone
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,

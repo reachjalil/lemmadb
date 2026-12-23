@@ -76,6 +76,17 @@ EXPLAIN SELECT * FROM much WHERE small = 1;
 -- Nobody can connect to a template here, and pg_database says so.
 SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datname;
 
+-- The schema `public` is always there. DROP SCHEMA takes what is in it, and only then CREATE SCHEMA can make it.
+SET client_min_messages = warning;
+DROP SCHEMA public CASCADE;
+RESET client_min_messages;
+SELECT current_schema();
+CREATE TABLE again (a int);
+CREATE SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS public;
+DROP TABLE IF EXISTS again;
+CREATE SCHEMA public;
+
 -- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
 -- if that was the wrong one, that client is in there. Its connection ends with the next statement.
 ALTER DATABASE postgres RENAME TO shop;

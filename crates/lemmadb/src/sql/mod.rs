@@ -538,10 +538,6 @@ impl Connection {
                 }
                 tagged(tag, None)
             }
-            Statement::CreateSchema(_) | Statement::Drop(ast::Drop { what: "schema", .. }) => {
-                self.take_snapshot()?;
-                define::schema(statement)?
-            }
             Statement::Vacuum(_) | Statement::DiscardAll if !is_alone => {
                 let what = if *statement == Statement::DiscardAll { "DISCARD ALL" } else { "VACUUM" };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));

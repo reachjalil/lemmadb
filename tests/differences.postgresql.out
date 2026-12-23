@@ -164,6 +164,27 @@ SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datna
  template1 | t
 (2 rows)
 
+-- The schema `public` is always there. DROP SCHEMA takes what is in it, and only then CREATE SCHEMA can make it.
+SET client_min_messages = warning;
+DROP SCHEMA public CASCADE;
+RESET client_min_messages;
+SELECT current_schema();
+ current_schema 
+----------------
+ 
+(1 row)
+
+CREATE TABLE again (a int);
+ERROR:  3F000: no schema has been selected to create in
+LINE 1: CREATE TABLE again (a int);
+                     ^
+CREATE SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS public;
+NOTICE:  42P06: schema "public" already exists, skipping
+DROP TABLE IF EXISTS again;
+NOTICE:  00000: table "again" does not exist, skipping
+CREATE SCHEMA public;
+ERROR:  42P06: schema "public" already exists
 -- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
 -- if that was the wrong one, that client is in there. Its connection ends with the next statement.
 ALTER DATABASE postgres RENAME TO shop;

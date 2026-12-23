@@ -141,6 +141,7 @@ DROP TABLE public.d, public.t, u;
 -- There is only `public`, and it is there already. Tools that keep a history of their changes send the first of these.
 CREATE SCHEMA IF NOT EXISTS public;
 CREATE SCHEMA IF NOT EXISTS "public";
+CREATE TABLE t (a int PRIMARY KEY);
 CREATE SCHEMA public;
 CREATE SCHEMA IF NOT EXISTS;
 CREATE SCHEMA public, b;
@@ -151,6 +152,40 @@ DROP SCHEMA nosuch, other RESTRICT;
 DROP SCHEMA IF EXISTS;
 DROP SCHEMA IF NOT EXISTS nosuch;
 DROP SCHEMA nosuch.b;
+
+-- All that is in it goes with DROP SCHEMA public. Tools that start anew make it again behind that, as Prisma does.
+CREATE SEQUENCE s;
+CREATE TABLE "Two words" (id serial, a int DEFAULT nextval('s'), CHECK (a > 0));
+CREATE SEQUENCE owned OWNED BY "Two words".a;
+CREATE INDEX i ON "Two words" (a);
+INSERT INTO "Two words" DEFAULT VALUES;
+DROP SCHEMA public;
+DROP SCHEMA IF EXISTS nosuch, public RESTRICT;
+DROP SCHEMA public, nosuch CASCADE;
+SET search_path = '';
+DROP SCHEMA public;
+RESET search_path;
+BEGIN;
+DROP SCHEMA public CASCADE;
+SELECT * FROM t;
+ROLLBACK;
+SELECT * FROM "Two words";
+BEGIN;
+DROP SCHEMA IF EXISTS nosuch, public CASCADE;
+CREATE SCHEMA public;
+CREATE TABLE t (b int);
+CREATE SEQUENCE owned;
+COMMIT;
+SELECT * FROM t;
+SELECT * FROM "Two words";
+SELECT nextval('owned'), nextval('s');
+DROP SEQUENCE owned;
+DROP SCHEMA "public" CASCADE;
+CREATE SCHEMA "public";
+SELECT * FROM t;
+DROP SCHEMA public;
+CREATE SCHEMA public;
+CREATE TABLE t (a int);
 
 -- They take a snapshot, and an error ends the transaction as any other.
 BEGIN;
@@ -168,7 +203,6 @@ DROP SCHEMA IF EXISTS nosuch;
 RESET client_min_messages;
 
 -- The search_path says where a name without a schema is looked for.
-CREATE TABLE t (a int);
 SELECT current_schema(), current_schema;
 SET search_path = '';
 SHOW search_path;

@@ -7,10 +7,10 @@
 
 use super::ast::{
     Action, AlterTable, Check, ColumnDef, Counting, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Identity, Key,
-    Name, Node, Statement,
+    Name, Node,
 };
 use super::bind::{Binder, CASTS, is_system};
-use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, sort_of, text_at};
+use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, number_at, row_named, rows_of, sort_of, text_at};
 use super::compact;
 use super::eval::{Exp, Op, internal, is_null};
 use super::lex::{LONGEST, clip};
@@ -18,7 +18,6 @@ use super::parse::SCHEMAS;
 use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
 use super::sequence::{cannot_open, check_counts, not_for};
-use super::tagged;
 use super::types::{Style, Type};
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -562,25 +561,84 @@ fn skipping(error: Error) -> Error {
     Error { message: format!("{}, skipping", error.message), ..error }
 }
 
-/// CREATE SCHEMA public, which is always there, and DROP SCHEMA with names that no schema has. The rest is refused.
-pub fn schema(statement: &Statement) -> Result<Answer, Error> {
-    let Statement::Drop(drop) = statement else {
+/// The schema `public`. It is always there, since the catalog has no row that could say otherwise.
+impl Work<'_> {
+    /// CREATE SCHEMA public. If there is nothing in it, DROP SCHEMA can have been here just now, so that is fine.
+    pub fn create_schema(&mut self, if_not_exists: bool) -> Result<Answer, Error> {
         let there = Error::new("42P06", "schema \"public\" already exists");
-        let is_lenient = *statement == Statement::CreateSchema(true);
-        return if is_lenient { Ok(tagged("CREATE SCHEMA", Some(skipping(there)))) } else { Err(there) };
-    };
-    let mut answer = tagged("DROP SCHEMA", None);
-    for name in &drop.names {
-        if SCHEMAS.split('|').any(|own| own == name.text) {
-            return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
+        if if_not_exists {
+            self.skipped(there);
+        } else if !self.everything().is_empty() {
+            return Err(there);
         }
-        let none = Error::new("3F000", format!("schema \"{}\" does not exist", name.text));
-        if !drop.if_exists {
-            return Err(none);
-        }
-        answer.notices.push(Error { code: "00000", ..skipping(none) });
+        self.tagged("CREATE SCHEMA")
     }
-    Ok(answer)
+
+    /// DROP SCHEMA. Of `public` it drops what is in it, and the schema itself stays.
+    pub fn drop_schema(&mut self, drop: &Drop) -> Result<Answer, Error> {
+        for name in drop.names.iter().filter(|name| name.text != "public") {
+            if SCHEMAS.split('|').any(|own| own == name.text) {
+                return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
+            }
+            let none = Error::new("3F000", format!("schema \"{}\" does not exist", name.text));
+            if !drop.if_exists {
+                return Err(none);
+            }
+            self.skipped(Error { code: "00000", ..none });
+        }
+        if drop.names.iter().any(|name| name.text == "public") {
+            self.drop_everything(drop.cascades)?;
+        }
+        self.tagged("DROP SCHEMA")
+    }
+
+    /// The tables and the sequences of the catalog, each with what it is, and the oldest one first
+    fn everything(&mut self) -> Vec<(&'static str, String)> {
+        self.turn.read_definition((self.transaction.xid, u64::MAX));
+        let mut rows = self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default();
+        rows.retain(|(_, row)| sort_of(row) != "index");
+        rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
+        rows.iter().map(|(_, row)| (sort_of(row), text_at(row, 1).to_string())).collect()
+    }
+
+    /// Drops all of that with CASCADE, and says so as PostgreSQL does.
+    fn drop_everything(&mut self, cascades: bool) -> Result<(), Error> {
+        let mut all = self.everything();
+        // Each of these goes with its table, so nobody hears of it.
+        let owned = self.owned_sequences();
+        all.retain(|(_, name)| !owned.contains(name));
+        let shown: Vec<String> = all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
+        if !cascades && !shown.is_empty() {
+            let error = Error::new("2BP01", "cannot drop schema public because other objects depend on it");
+            let error = error.detail(listed(&shown, |one| format!("{one} depends on schema public")));
+            return Err(error.hint("Use DROP ... CASCADE to drop the dependent objects too."));
+        }
+        // If somebody else has dropped one of them just now, PostgreSQL says nothing about it.
+        let told = std::mem::take(&mut self.notices);
+        for what in ["table", "sequence"] {
+            let names = all.iter().filter(|(sort, _)| *sort == what).map(|(_, name)| Name::known(name)).collect();
+            self.drop_relations(&Drop { what, names, if_exists: true, cascades })?;
+        }
+        self.notices = told;
+        let each = listed(&shown, |one| format!("drop cascades to {one}"));
+        self.notices.extend(match shown.len() {
+            0 => None,
+            1 => Some(Error::new("00000", each)),
+            count => Some(Error::new("00000", format!("drop cascades to {count} other objects")).detail(each)),
+        });
+        Ok(())
+    }
+}
+
+/// A line for each of these. As in PostgreSQL, a hundred are enough.
+fn listed(all: &[String], line: impl Fn(&String) -> String) -> String {
+    let mut lines: Vec<String> = all.iter().take(100).map(line).collect();
+    match all.len() - lines.len() {
+        0 => {}
+        1 => lines.push("and 1 other object".to_string()),
+        more => lines.push(format!("and {more} other objects")),
+    }
+    lines.join("\n")
 }
 
 /// CREATE and DROP

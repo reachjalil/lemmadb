@@ -675,6 +675,18 @@ class Writer:
         """After a crash the numbers of a transaction that was open can come again. So if it can have some, it ends before."""
         return [Step("ROLLBACK")] * (is_open and bool(self.sequences)) + [Step("", crash=True)]
 
+    def start_anew(self):
+        """Drops everything with its schema and makes other tables, as tools do. A ROLLBACK or a crash gives all of it
+        back."""
+        before, self.tables, self.sequences = (self.tables, self.sequences), [], []
+        steps = [Step("BEGIN"), Step("DROP SCHEMA public CASCADE"), Step("CREATE SCHEMA public")]
+        steps += [self.create_table() for _ in range(self.rng.randint(1, 3))]
+        end = self.rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
+        rows = [self.insert(table) for table in self.tables for _ in range(4)] if end.sql == "COMMIT" else []
+        if end.sql != "COMMIT":
+            self.tables, self.sequences = before
+        return [*steps, end, *rows, *(self.everything(table) for table in self.tables)]
+
     def create_bare(self, table):
         return Step(f"CREATE TABLE {table.name} ({', '.join(f'{name} {kind}' for name, kind in table.columns)})")
 
@@ -1472,7 +1484,9 @@ class Writer:
                 steps.append(self.create_index())
             elif choice < 0.12 and not is_open:
                 # A statement that was prepared for a table can't be used for another one.
-                steps += [self.forget(), *self.redefine()] if self.some(0.6) else [self.drop_index()]
+                ways = [self.redefine, self.redefine, self.redefine, self.start_anew, self.drop_index]
+                way = self.rng.choice(ways)
+                steps += [self.drop_index()] if way == self.drop_index else [self.forget(), *way()]
             elif choice < 0.15 and not is_open:
                 steps += [self.forget(), *self.alter()]
             elif choice < 0.17 and not (is_open and level):

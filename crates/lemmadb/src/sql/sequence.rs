@@ -18,7 +18,7 @@ use super::parse::{asks_sequence, relation_name};
 use super::run::{Work, column_of, is_catalog};
 use super::types::{Type, check_text};
 use crate::{Answer, Error, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// How a sequence counts
@@ -802,6 +802,12 @@ impl Work<'_> {
         };
         let all = self.relations("CREATE SEQUENCE").into_iter().filter_map(|it| it.sequence.clone());
         all.filter(is_owned).map(|sequence| sequence.name).collect()
+    }
+
+    /// The names of all sequences that are dropped with some table
+    pub fn owned_sequences(&mut self) -> HashSet<String> {
+        let all = self.relations("CREATE SEQUENCE").into_iter().filter_map(|it| it.sequence.clone());
+        all.filter(|sequence| sequence.owner.is_some()).map(|sequence| sequence.name).collect()
     }
 
     /// Drops sequences. Defaults that use them go with CASCADE, and otherwise there is an error, which says `what` can't
