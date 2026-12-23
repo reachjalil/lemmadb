@@ -7,34 +7,49 @@ from pathlib import Path
 import record
 import table
 
-# `real` is the only theorem that the checker would read here.
-COMMENTS = """\
--- in_line : 0 ≡ 1
-{- A block can hold {- another one -} and goes on
-pub in_block : 0 ≡ 1 -- up to here -}
-mod _ (n : ℕ) where
-  {-
-mod _ (never : ⊥) where
-  pub in_module : 0 ≡ 1
-  -}
+# The proof checker accepts all of this, and only `real` is a theorem.
+SOURCE = """\
+from Prim.Native.Nat use suc, zero, ℕ
+from std.Path use sym, ◌≡◌
+
+-- in_comment : zero ≡ suc zero
+pub record Hope : Type 0 where
+  in_record : zero ≡ suc zero
+
+pub data Wish : Type 0 where
+  in_data : zero ≡ suc zero → Wish
+
+mod _ (n : ℕ) where -- Any number
   -- What it says
-  pub real : "{- no comment" ≡ text n -- pub at_end : 0 ≡ 1
-  real = refl
+  pub real : zero ≡ n → n ≡ zero -- For this one
+  real first = in_proof
+    where
+      in_proof : n ≡ zero
+      in_proof = sym first
 """
 
 
 class Statements(unittest.TestCase):
-    def test_only_what_the_checker_reads(self):
-        with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / "Some.antt"
-            file.write_text(COMMENTS)
-            found = table.statement(file, "real")
-            self.assertEqual((found["line"], found["comment"], found["under"]), (10, "What it says", ["mod _ (n : ℕ) where"]))
-            for name in ("in_line", "in_block", "in_module", "at_end"):
-                with self.subTest(name=name), self.assertRaises(SystemExit):
-                    table.statement(file, name)
-            with self.assertRaisesRegex(SystemExit, "in_block only in a comment"):
-                table.statement(file, "in_block")
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "Some.antt"
+
+    def test_only_a_theorem_counts(self):
+        self.file.write_text(SOURCE)
+        found = table.statement(self.file, "real")
+        self.assertEqual((found["line"], found["comment"], found["under"]),
+                         (13, "What it says", ["mod _ (n : ℕ) where -- Any number"]))
+        with self.assertRaisesRegex(SystemExit, "0 theorems named in_comment"):
+            table.statement(self.file, "in_comment")
+        for name in ("in_record", "in_data", "in_proof"):
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, f"{name} is a part of"):
+                table.statement(self.file, name)
+
+    def test_no_block_comments(self):
+        self.file.write_text("{-\n" + SOURCE + "-}\n")
+        with self.assertRaisesRegex(SystemExit, "has a block comment"):
+            table.statement(self.file, "real")
 
 
 class Evidence(unittest.TestCase):
