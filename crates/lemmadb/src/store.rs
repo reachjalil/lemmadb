@@ -32,7 +32,8 @@
 //! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
 //!
 //! The engine is behind a lock that readers share. If others wait to have it alone, a read that begins later first lets
-//! one of them in. So sessions that read all the time leave room for those that write, and the other way round.
+//! one of them in. So sessions that read all the time leave room for those that write, and the other way round. A
+//! statement that only reads lets go once it has its rows, before it sorts them or adds them up.
 //!
 //! Three mutexes come after the engine, and nobody waits for the engine while they have one. The first has what `sql`
 //! remembers. Then comes the one that says how far the log is durable, and on that everybody sleeps who waits for a flush
@@ -429,8 +430,8 @@ impl Store {
     }
 
     fn turn<'a>(&'a self, held: Held<'a>) -> Result<Turn<'a>, Error> {
-        let mut turn =
-            Turn { store: self, held: Some(held), reader: 0, coming: None, durable: 0, rests: 0.into(), all: false };
+        let (held, rests) = (Some(held), Cell::new(0));
+        let mut turn = Turn { store: self, held, reader: 0, coming: None, durable: 0, rests, all: false, seen: 0 };
         turn.catch_up()?;
         Ok(turn)
     }
@@ -585,7 +586,7 @@ enum Held<'a> {
 /// The engine, while a session has it, alone or together with others who only read.
 pub struct Turn<'a> {
     store: &'a Store,
-    // `None` only while this session sleeps or flushes.
+    // `None` only while this session sleeps or flushes, and once it has let go for good.
     held: Option<Held<'a>>,
     /// The transaction that sees what is durable, for everybody who only reads
     reader: u64,
@@ -598,6 +599,8 @@ pub struct Turn<'a> {
     rests: Cell<u64>,
     /// Whether the answer rests on everything that is in the log at the end
     all: bool,
+    /// Where the log ended for this turn when it let go of the engine
+    seen: u64,
 }
 
 impl Turn<'_> {
@@ -627,6 +630,13 @@ impl Turn<'_> {
             self.held = Some(self.store.alone());
         }
         self.catch_up()
+    }
+
+    /// Lets go of the engine before the answer, since this read has all that it needs of it. It may not come back for
+    /// more: the reader can see newer rows by then, and an answer has to come from one state.
+    pub fn let_go(&mut self) {
+        self.seen = self.engine().needed();
+        self.held = None;
     }
 
     /// Learns how far the log is durable. The two readers can change places while a turn is without the engine.
@@ -1054,7 +1064,8 @@ impl Turn<'_> {
 
     /// Lets go of the engine, and returns once all that the answer rests on is durable. A VACUUM that is due runs then.
     pub fn answer(mut self) -> Result<(), Error> {
-        let (store, end) = (self.store, self.rests.get().max(if self.all { self.engine().needed() } else { 0 }));
+        let all = if self.held.is_some() { self.engine().needed() } else { self.seen };
+        let (store, end) = (self.store, self.rests.get().max(if self.all { all } else { 0 }));
         let is_due = self.is_alone() && self.engine().is_due();
         if end > self.durable {
             self.until(end)?;
@@ -1498,6 +1509,22 @@ mod tests {
         disk.hold(false);
         assert_eq!((soon(&table), soon(&writer), soon(&late)), (Ok(()), Ok(()), Ok(())));
         assert_eq!(disk.disk().after_a_power_cut()[..3], [8, 9, 1]);
+    }
+
+    /// A read that has all that it needs is in nobody's way. Its answer still waits for all that it has seen.
+    #[test]
+    fn whoever_has_let_go_of_the_engine_waits_only_for_the_disk() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        commit(&mut store.enter().unwrap(), 1);
+        let mut turn = store.look().unwrap();
+        turn.rest_on_all();
+        turn.let_go();
+        let other = store.clone();
+        soon(&session(move || commit(&mut other.enter().unwrap(), 2)));
+        assert_eq!(disk.disk().after_a_power_cut(), []);
+        turn.answer().unwrap();
+        assert_eq!(disk.disk().after_a_power_cut()[0], 1);
     }
 
     /// A long log takes a while to read. Only commits and a shorter log need the file meanwhile, and they get it back also

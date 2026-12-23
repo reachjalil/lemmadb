@@ -905,6 +905,42 @@ fn a_long_read_leaves_room_for_other_reads() {
     });
 }
 
+/// The work for each row of these takes long, and it comes after all rows were read. Nobody has to wait for that.
+#[test]
+fn a_long_read_leaves_room_for_a_write_once_it_has_its_rows() {
+    let db = Database::memory();
+    let mut me = db.connect();
+    me.run("CREATE TABLE t (id int, k int); INSERT INTO t SELECT n, n % 3 FROM generate_series(1, 20000) n").unwrap();
+    me.run("CREATE TABLE other (v int); INSERT INTO other VALUES (0)").unwrap();
+    let slow = "length(repeat('x', 9000000 + id))";
+    for sql in [
+        format!("SELECT sum({slow}) FROM t"),
+        format!("SELECT k, max({slow}) FROM t GROUP BY k"),
+        format!("SELECT {slow}, count(*) FROM t GROUP BY 1 HAVING count(*) > 1"),
+        format!("SELECT id FROM t ORDER BY {slow} DESC"),
+        format!("SELECT DISTINCT {slow} FROM t"),
+        format!("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT sum({slow}) FROM t"),
+    ] {
+        let mut long = db.connect();
+        // If the writes wait after all, they do so for no longer than this.
+        long.run("SET statement_timeout = '20s'").unwrap();
+        let stop = long.cancel_token();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| said(&mut long, &sql));
+            for _ in 0..50 {
+                thread::sleep(Duration::from_millis(1));
+                assert_eq!(said(&mut me, "UPDATE other SET v = v + 1"), "UPDATE 1");
+            }
+            assert!(!reader.is_finished(), "the writes had to wait for {sql}");
+            while !reader.is_finished() {
+                stop.cancel();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(reader.join().unwrap(), "57014");
+        });
+    }
+}
+
 #[test]
 fn a_time_limit_ends_a_read_beside_others() {
     let db = Database::memory();
