@@ -31,8 +31,11 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb
 The first line starts a server, and the second connects to it, as any program on your computer can. There are no passwords
 yet. So `127.0.0.1:` before the port leaves out everybody else, and only behind that is `--anyone` safe.
 
-If PostgreSQL already runs there, pick another port, with `-p 127.0.0.1:5433:5432` and `5433` in the address. If you have no
-`psql`, use the one of PostgreSQL's own container:
+If a PostgreSQL already runs on your computer, it has this port. Then Docker says that the port is taken, or `psql` reaches the
+other PostgreSQL, which may say `role "postgres" does not exist`. Remove the container with `docker rm -f lemmadb`, and start it
+again with `-p 127.0.0.1:5433:5432` and with `5433` in the address.
+
+If you have no `psql`, use the one of PostgreSQL's own container:
 
 ```sh
 docker run --rm -it --network container:lemmadb postgres:18-alpine psql --host 127.0.0.1 --username postgres
@@ -41,6 +44,9 @@ docker run --rm -it --network container:lemmadb postgres:18-alpine psql --host 1
 One program at a time can have the database open. Stop the server with `docker rm -f lemmadb` before you use the shell.
 If you keep the database in a folder of your Mac instead of a volume, never open it from the Mac and from a container
 at the same time. Neither sees that the other has it open, and commits can be lost.
+
+On Linux, a folder in place of the volume needs `--user $(id -u):$(id -g)` before the name of the image. The program in the
+container has a user of its own, and without that it says `Permission denied`.
 
 ### Kill it
 

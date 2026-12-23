@@ -16,9 +16,10 @@ cpu=$(uname -m | sed s/arm64/aarch64/) system=$(uname | sed 's/Linux/unknown-lin
 curl -fsSL https://github.com/reachjalil/lemmadb/releases/download/v{{version}}/lemmadb-{{version}}-$cpu-$system.tar.gz | tar -xz
 ```
 
-They make a folder that begins with `lemmadb-{{version}}`, and `lemmadb` in it is the whole program. Put it where your shell looks for programs:
+They make a folder that begins with `lemmadb-{{version}}`, and `lemmadb` in it is the whole program. Put it where your shell looks for programs. A new Mac can lack that folder, so the first line makes it:
 
 ```sh
+sudo mkdir -p /usr/local/bin
 sudo install lemmadb-{{version}}-$cpu-$system/lemmadb /usr/local/bin/
 ```
 

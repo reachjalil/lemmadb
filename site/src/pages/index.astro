@@ -117,8 +117,9 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
         <div class="stack">
           <p>
             That starts LemmaDB in a container, on Linux or on a Mac, for this machine only. If a PostgreSQL has the port
-            already, write <code>5433</code> in both lines where <code>5432</code> comes behind <code>127.0.0.1</code>. Without
-            Docker, <a href="/docs/install">one file for Linux or a Mac</a> is enough.
+            already, run <code>docker rm -f lemmadb</code> and start again, with <code>5433</code> in both lines
+            where <code>5432</code> comes behind <code>127.0.0.1</code>. Without Docker,
+            <a href="/docs/install">one file for Linux or a Mac</a> is enough.
           </p>
           <p>
             <a href="/docs/tutorial">Ten minutes with LemmaDB</a> goes on from there: move money in a transaction, let two
