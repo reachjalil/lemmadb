@@ -2,23 +2,23 @@
   "check": "theorems-again",
   "asks": "Does AnTT's second kernel accept all of that too, with the libraries that it uses?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json --again /tmp/again.txt",
-  "commit": "745db10a760aa075d3140737acfb09076c51ecce",
-  "date": "2026-12-23T06:31:41Z",
+  "commit": "7ccb1a0186d49c231b9f2e300579246c620007c7",
+  "date": "2026-12-23T07:20:13Z",
   "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "antt-core": "sha256 a9dbc56507fe817c40439b587ba354da13e60685043ef237699cc189608c1586",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51266592276",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51274580205",
   "counts": {
-    "files": 415,
-    "items": 24738
+    "files": 416,
+    "items": 24902
   },
-  "seconds": 6.4,
+  "seconds": 8.3,
   "outcome": "passed",
   "reads": {
-    "files": 145,
-    "sha256": "2c12e69d7060cb69309b17f89175b114d89cb8aeb5575c5cf9e26c94c01a778d"
+    "files": 146,
+    "sha256": "d8126ea94971f44456855c773866c4f6307a71a3e2d5cc3effefbb1e8531a0c6"
   }
 }
