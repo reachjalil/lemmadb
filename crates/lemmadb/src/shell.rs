@@ -202,7 +202,7 @@ fn show(answer: &Answer) -> String {
     let Some(columns) = &answer.columns else {
         return format!("{}\n", answer.tag);
     };
-    let is_number = |kind| matches!(kind, Type::Int2 | Type::Int4 | Type::Int8 | Type::Float8);
+    let is_number = |kind| matches!(kind, Type::Int2 | Type::Int4 | Type::Int8 | Type::Numeric | Type::Float8);
     let heads: Vec<_> = columns.iter().map(|column| (column.name.as_str(), is_number(column.kind))).collect();
     let cell = |row, column| answer.text(row, column).unwrap_or_default();
     let row = |row| (0..columns.len()).map(|column| cell(row, column)).collect();

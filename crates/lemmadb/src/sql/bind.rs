@@ -10,7 +10,9 @@ use super::run::{Row, Work};
 use super::select::{self, Query};
 use super::types::{Type, check_text, day_of, from_float, to_float};
 use crate::{Column, Error, Value};
-use Type::{Bool, Bytea, Date, Float8, Int2, Int4, Int8, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar};
+use Type::{
+    Bool, Bytea, Date, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
+};
 use lemmadb_core::lemma_row::copy_value;
 use std::sync::Arc;
 use std::{mem, slice};
@@ -126,12 +128,15 @@ const FUNCTIONS: &[Function] = &[
     ("abs", &[Int2], Int2, Op::Abs(Int2)),
     ("abs", &[Int4], Int4, Op::Abs(Int4)),
     ("abs", &[Int8], Int8, Op::Abs(Int8)),
+    ("abs", &[Numeric], Numeric, Op::Abs(Numeric)),
     ("abs", &[Float8], Float8, Op::Abs(Float8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
     ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("ceil", &[Float8], Float8, Op::Ceil),
+    ("ceil", &[Numeric], Numeric, Op::Missing),
     ("ceiling", &[Float8], Float8, Op::Ceil),
+    ("ceiling", &[Numeric], Numeric, Op::Missing),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
     ("current_catalog", &[], Type::Name, Op::Known),
@@ -141,6 +146,7 @@ const FUNCTIONS: &[Function] = &[
     ("current_timestamp", &[], Timestamptz, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
     ("floor", &[Float8], Float8, Op::Floor),
+    ("floor", &[Numeric], Numeric, Op::Missing),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
@@ -153,21 +159,26 @@ const FUNCTIONS: &[Function] = &[
     ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
     ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
     ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
+    ("mod", &[Numeric, Numeric], Numeric, Op::Math(Binary::Modulo, Numeric)),
     ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("pow", &[Float8, Float8], Float8, Op::Power),
+    ("pow", &[Numeric, Numeric], Numeric, Op::Missing),
     ("power", &[Float8, Float8], Float8, Op::Power),
+    ("power", &[Numeric, Numeric], Numeric, Op::Missing),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[Float8], Float8, Op::Round),
-    ("round", &[Int8, Int4], Int8, Op::Missing),
+    ("round", &[Numeric], Numeric, Op::Missing),
+    ("round", &[Numeric, Int4], Numeric, Op::Missing),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
     ("sqrt", &[Float8], Float8, Op::Sqrt),
+    ("sqrt", &[Numeric], Numeric, Op::Missing),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
     ("substr", &[Text, Int4, Int4], Text, Op::Substring),
@@ -215,7 +226,7 @@ pub const SERIES: &[Function] = &[
 ];
 
 fn is_number(kind: Type) -> bool {
-    matches!(kind, Int2 | Int4 | Int8 | Float8)
+    matches!(kind, Int2 | Int4 | Int8 | Numeric | Float8)
 }
 
 fn is_time(kind: Type) -> bool {
@@ -229,7 +240,7 @@ fn widens(from: Type, to: Type) -> bool {
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
     let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+    is_same || goes(&[Int2, Int4, Int8, Numeric, Float8]) || goes(&[Date, Timestamp, Timestamptz])
 }
 
 /// Whether PostgreSQL makes one type of another to store it in a column
@@ -451,7 +462,8 @@ impl<'a, 'w> Binder<'a, 'w> {
                     let detail = format!("{} versus {}", known.name(), kind.name());
                     return Err(Error::new("42P08", message).detail(detail).at(it.at));
                 }
-                self.work.context.params[number] = kind;
+                // PostgreSQL would take a numeric here, and what fits beside ours is a bigint.
+                self.work.context.params[number] = if kind == Numeric { Int8 } else { kind };
                 it.exp
             }
             other => other,
@@ -824,6 +836,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             _ => return Err(missing()),
         };
+        if (how, kind) == (Binary::Divide, Numeric) {
+            let hint = "PostgreSQL gives a fraction here. Cast one side to double precision or to bigint.";
+            return Err(Error::unsupported("the division of a numeric").hint(hint).at(at));
+        }
         let mut args = [left, right];
         settle_decimals(&mut args)?;
         let mut exps = Vec::new();
@@ -1056,10 +1072,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         settle_decimals(&mut args)?;
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("sum", [Int2 | Int4 | Int8]) => (Total::Sum(Int8), Int8, Int8),
+            ("sum", [Int2 | Int4]) => (Total::Sum(Int8), Int8, Int8),
+            ("sum", [Int8 | Numeric]) => (Total::Sum(Numeric), Numeric, Numeric),
             ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),
             ("avg", [Float8]) => (Total::Average, Float8, Float8),
-            ("avg", [kind @ (Int2 | Int4 | Int8)]) => {
+            ("avg", [kind @ (Int2 | Int4 | Int8 | Numeric)]) => {
                 let what = format!("avg({}), which is a numeric in PostgreSQL,", kind.name());
                 return Err(Error::unsupported(what).hint("Write avg(x::float8) for a double precision.").at(at));
             }

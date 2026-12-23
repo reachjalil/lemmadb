@@ -228,7 +228,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for whole numbers, a `double precision` for `double precision` |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint`, and a `double precision` for `double precision` |
 | `avg(x)` | The mean of `double precision` values. For whole numbers write `avg(x::float8)` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
@@ -317,7 +317,7 @@ These run, and do something else than in PostgreSQL:
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
+| A `numeric`, as `sum` of a `bigint` gives it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |

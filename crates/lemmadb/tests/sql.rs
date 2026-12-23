@@ -485,6 +485,42 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
+/// PostgreSQL's sum of bigints is a numeric. Here it has 64 bits, so what needs a fraction or more digits is refused.
+#[test]
+fn a_sum_of_bigints_is_a_numeric() {
+    let mut me = Database::memory().connect();
+    run(&mut me, "CREATE TABLE sale (id int, cents bigint); INSERT INTO sale VALUES (1, 7), (2, 8)");
+    let types = "SELECT pg_typeof(sum(cents)), pg_typeof(sum(id)), pg_typeof(sum(cents) + 1), \
+        pg_typeof(coalesce(sum(cents), 0)), pg_typeof(sum(cents) * 1::float8) FROM sale";
+    assert_eq!(rows(&mut me, types), "numeric|bigint|numeric|numeric|double precision");
+    assert_eq!(
+        rows(&mut me, "SELECT sum(cents)::bigint / 2, sum(cents) / 2::float8, sum(id) / 2 FROM sale"),
+        "7|7.5|1"
+    );
+    // A parameter beside it is a bigint.
+    let find = me.prepare("SELECT sum(cents) FROM sale HAVING sum(cents) > $1", &[]).unwrap();
+    assert_eq!((&find.params[..], find.columns.unwrap()[0].kind), (&[Type::Int8][..], Type::Numeric));
+    let no_division = "0A000 the division of a numeric is not supported by LemmaDB yet";
+    for (sql, wanted) in [
+        ("sum(cents) / 2 FROM sale", no_division),
+        ("sum(cents) / count(*) FROM sale", no_division),
+        ("2 / (sum(cents) + 1) FROM sale", no_division),
+        ("s / 2 FROM (SELECT sum(cents) AS s FROM sale) AS x", no_division),
+        ("round(sum(cents)) FROM sale", "0A000 the function round(numeric) is not supported by LemmaDB yet"),
+        ("sqrt(sum(cents)) FROM sale", "0A000 the function sqrt(numeric) is not supported by LemmaDB yet"),
+        ("sum(cents) = '15.0' FROM sale", "0A000 a numeric in a text is not supported by LemmaDB yet"),
+        (
+            "sum(cents * 1000000000000000000) FROM sale",
+            "0A000 a numeric of more than 64 bits is not supported by LemmaDB yet",
+        ),
+        ("sum(cents)::boolean FROM sale", "42846 cannot cast type numeric to boolean"),
+        ("sum(cents) || 1 FROM sale", "42883 operator does not exist: numeric || integer"),
+        ("current_date + sum(cents) FROM sale", "42883 operator does not exist: date + numeric"),
+    ] {
+        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+}
+
 /// Where one of several values is the answer, all of them get the same type. So do two that are compared.
 #[test]
 fn values_that_belong_together_get_one_type() {

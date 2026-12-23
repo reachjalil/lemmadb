@@ -921,8 +921,8 @@
       "id": "sql-numeric",
       "area": "sql",
       "label": "missing",
-      "says": "There is no numeric, so SELECT 0.1 is refused until it says 0.1::float8.",
-      "means": "Beside a double precision, or for a column of that type, 0.1 is read as one. An average of integers is refused too, which PostgreSQL gives as numeric. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
+      "says": "There is no numeric with a fraction, so SELECT 0.1 is refused until it says 0.1::float8.",
+      "means": "Beside a double precision, or for a column of that type, 0.1 is read as one. An average of integers is refused too, which PostgreSQL gives as numeric. A sum of bigints is a numeric here too, but with 64 bits at most, and it can't be divided. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

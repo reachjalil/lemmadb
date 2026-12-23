@@ -30,6 +30,18 @@ SELECT shop FROM sale GROUP BY shop HAVING count(amount) = 0;
 SELECT count(*) FROM sale HAVING count(*) > 100;
 SELECT 1 AS one FROM sale HAVING count(*) > 1;
 
+-- A sum of bigints is a numeric, and stays one.
+CREATE TABLE part (id int PRIMARY KEY, size bigint);
+INSERT INTO part VALUES (1, 7), (2, 5000000000), (3, NULL), (4, 8);
+SELECT sum(size), pg_typeof(sum(size)), pg_typeof(sum(id)) FROM part;
+SELECT sum(size) + 1, sum(size) - 0.5::float8, sum(size) % 7, -sum(size), abs(-sum(size)), sum(size)::bigint / 2 FROM part;
+SELECT coalesce(sum(size), 0), greatest(sum(size), 1), sum(size)::text || '!', sum(size)::float8 FROM part;
+SELECT sum(n), max(n), count(n) FROM (SELECT sum(size) AS n FROM part GROUP BY id) AS each;
+SELECT id FROM part WHERE size IN (SELECT sum(size) FROM part GROUP BY id) ORDER BY id;
+SELECT id, sum(size) AS sum FROM part GROUP BY id HAVING sum(size) > 7 ORDER BY sum DESC;
+UPDATE part SET id = (SELECT sum(size) FROM part) WHERE id = 3;
+UPDATE part SET size = (SELECT sum(size) FROM part) WHERE id = 3 RETURNING size;
+
 -- DISTINCT inside an aggregate, and for whole rows.
 SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sale;
 SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;

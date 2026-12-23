@@ -121,6 +121,56 @@ SELECT 1 AS one FROM sale HAVING count(*) > 1;
    1
 (1 row)
 
+-- A sum of bigints is a numeric, and stays one.
+CREATE TABLE part (id int PRIMARY KEY, size bigint);
+INSERT INTO part VALUES (1, 7), (2, 5000000000), (3, NULL), (4, 8);
+SELECT sum(size), pg_typeof(sum(size)), pg_typeof(sum(id)) FROM part;
+    sum     | pg_typeof | pg_typeof 
+------------+-----------+-----------
+ 5000000015 | numeric   | bigint
+(1 row)
+
+SELECT sum(size) + 1, sum(size) - 0.5::float8, sum(size) % 7, -sum(size), abs(-sum(size)), sum(size)::bigint / 2 FROM part;
+  ?column?  |   ?column?   | ?column? |  ?column?   |    abs     |  ?column?  
+------------+--------------+----------+-------------+------------+------------
+ 5000000016 | 5000000014.5 |        3 | -5000000015 | 5000000015 | 2500000007
+(1 row)
+
+SELECT coalesce(sum(size), 0), greatest(sum(size), 1), sum(size)::text || '!', sum(size)::float8 FROM part;
+  coalesce  |  greatest  |  ?column?   |    sum     
+------------+------------+-------------+------------
+ 5000000015 | 5000000015 | 5000000015! | 5000000015
+(1 row)
+
+SELECT sum(n), max(n), count(n) FROM (SELECT sum(size) AS n FROM part GROUP BY id) AS each;
+    sum     |    max     | count 
+------------+------------+-------
+ 5000000015 | 5000000000 |     3
+(1 row)
+
+SELECT id FROM part WHERE size IN (SELECT sum(size) FROM part GROUP BY id) ORDER BY id;
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+SELECT id, sum(size) AS sum FROM part GROUP BY id HAVING sum(size) > 7 ORDER BY sum DESC;
+ id |    sum     
+----+------------
+  2 | 5000000000
+  4 |          8
+(2 rows)
+
+UPDATE part SET id = (SELECT sum(size) FROM part) WHERE id = 3;
+ERROR:  22003: integer out of range
+UPDATE part SET size = (SELECT sum(size) FROM part) WHERE id = 3 RETURNING size;
+    size    
+------------
+ 5000000015
+(1 row)
+
 -- DISTINCT inside an aggregate, and for whole rows.
 SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sale;
  count | count | sum 

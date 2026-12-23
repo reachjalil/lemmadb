@@ -465,6 +465,8 @@ class Writer:
             ways += [f"bool_and({name})", f"bool_or({name})"]
         if kind in ("smallint", "integer", "double precision"):
             ways += [f"sum({name})", f"sum({name})", f"sum(DISTINCT {name})"]
+        if kind == "bigint":  # The sum of the whole ones could have more than 64 bits, and LemmaDB refuses that.
+            ways += [f"sum({name} / 1000)"] * 2
         if kind == "double precision":
             ways += [f"avg({name})"]
         return rng.choice(ways)

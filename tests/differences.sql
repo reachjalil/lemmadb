@@ -13,8 +13,7 @@ SELECT '-0'::float8, '-0'::float8 = 0 AS same;
 -- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
 SELECT '0x1.8p1'::float8;
 
--- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it is a bigint, which
--- can be too small for it.
+-- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it has at most 64 bits.
 CREATE TABLE much (small int, large bigint);
 INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
 SELECT avg(small) FROM much;
