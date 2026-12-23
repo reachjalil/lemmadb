@@ -130,6 +130,10 @@ impl PreparedText {
     pub fn columns(&self) -> Option<&[Column]> {
         self.prepared.as_ref()?.columns.as_deref()
     }
+
+    pub fn statement(&self) -> Option<&Statement> {
+        self.prepared.as_ref().map(|prepared| &prepared.statement)
+    }
 }
 
 /// How many prepared statements or portals a connection can keep
@@ -279,7 +283,7 @@ impl Connection {
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
-        self.check_state(&statement)?;
+        self.check_state(Some(&statement))?;
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
         let params = params.iter().map(|kind| kind.map_or(Type::Unknown, Type::plain)).collect();
@@ -414,8 +418,9 @@ impl Connection {
         &self.settings
     }
 
-    fn check_state(&self, statement: &Statement) -> Result<(), Error> {
-        if self.state != State::Failed || matches!(statement, Statement::Commit | Statement::Rollback) {
+    /// Once a transaction has failed, only the statement that ends it can run.
+    pub(crate) fn check_state(&self, statement: Option<&Statement>) -> Result<(), Error> {
+        if self.state != State::Failed || matches!(statement, Some(Statement::Commit | Statement::Rollback)) {
             return Ok(());
         }
         let message = "current transaction is aborted, commands ignored until end of transaction block";
@@ -434,7 +439,7 @@ impl Connection {
 
     /// Does one statement. After an error the caller ends the transaction.
     fn step(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
-        self.check_state(statement)?;
+        self.check_state(Some(statement))?;
         self.start_clock();
         let (is_alone, is_last) = (call.is_alone, call.is_last);
         if self.state == State::Idle && !matches!(statement, Statement::Commit | Statement::Rollback) {

@@ -666,6 +666,7 @@ impl<'a> Session<'a> {
     fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
         let (name, source) = (body.string()?, body.string()?);
         let statement = self.statement(source)?;
+        self.sql.check_state(statement.statement())?;
         let params = body.params(source, statement.params(), self.sql.settings())?;
         let formats = body.formats()?;
         body.end()?;
@@ -691,11 +692,14 @@ impl<'a> Session<'a> {
         let (statement, formats) = match kind {
             b'S' => (self.statement(name)?, &[][..]),
             b'P' => {
-                let portal = self.portals.get(name).ok_or_else(|| no_portal(name))?;
+                let portal = self.portals.get(name).ok_or_else(|| no_portal(&self.sql, name))?;
                 (portal.statement.clone(), &portal.formats[..])
             }
             _ => return Err(violation(format!("invalid DESCRIBE message subtype {kind}")).into()),
         };
+        if statement.columns().is_some() {
+            self.sql.check_state(None)?;
+        }
         let out = &mut self.client.out;
         if kind == b'S' {
             message(out, b't', |out| {
@@ -714,7 +718,7 @@ impl<'a> Session<'a> {
         let (name, limit) = (body.string()?, body.int32()?);
         body.end()?;
         let out = &mut self.client.out;
-        let portal = self.portals.get_mut(name).ok_or_else(|| no_portal(name))?;
+        let portal = self.portals.get_mut(name).ok_or_else(|| no_portal(&self.sql, name))?;
         let Some(prepared) = &portal.statement.prepared else {
             message(out, b'I', |_| {});
             return Ok(());
@@ -776,8 +780,10 @@ fn ends_portals(tag: &str) -> bool {
     ["COMMIT", "ROLLBACK", "CLOSE CURSOR ALL", "DISCARD ALL"].contains(&tag)
 }
 
-fn no_portal(name: &str) -> Error {
-    Error::new("34000", format!("portal \"{name}\" does not exist"))
+/// The error for a portal that isn't there. A transaction that has failed is the reason then, since it closes them all.
+fn no_portal(sql: &Connection, name: &str) -> Error {
+    let none = || Error::new("34000", format!("portal \"{name}\" does not exist"));
+    sql.check_state(None).err().unwrap_or_else(none)
 }
 
 /// Types that LemmaDB lacks and drivers send, for a time of day for one. An error can name them.

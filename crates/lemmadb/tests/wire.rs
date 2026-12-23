@@ -606,6 +606,34 @@ fn ready_for_query_says_how_the_transaction_is() {
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
 }
 
+/// A driver hears it before the first answer, so it never takes such a statement for one that has begun.
+#[test]
+fn a_failed_transaction_binds_only_its_end() {
+    let mut client = Client::connect(server());
+    let failed = "E ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block";
+    let row = "SELECT $1::int";
+    let no_row = "SET lock_timeout = 0";
+    let prepared =
+        [("row", row), ("no_row", no_row), ("empty", ""), ("end", "COMMIT")].map(|(name, sql)| parse(name, sql, &[]));
+    client.ask(&[prepared.concat(), sync()]);
+    client.query("BEGIN");
+    let open = [bind("open", "row", &[], &[Some(b"1")], &[]), sync()];
+    assert_eq!(client.ask(&open), ["2", "Z T"]);
+    client.query("SELECT 1 / 0");
+    for (name, params) in [("row", &[Some(&b"no number"[..])][..]), ("no_row", &[]), ("empty", &[])] {
+        assert_eq!(client.ask(&[bind("", name, &[], params, &[]), execute("", 0), sync()]), [failed, "Z E"], "{name}");
+    }
+    for (kind, name) in [(b'S', "row"), (b'P', "open")] {
+        assert_eq!(client.ask(&[describe(kind, name), sync()]), [failed, "Z E"], "{name}");
+    }
+    assert_eq!(client.ask(&[execute("open", 0), sync()]), [failed, "Z E"]);
+    // What gives no rows, and what can be read without a table, can still be asked for.
+    assert_eq!(client.ask(&[describe(b'S', "no_row"), describe(b'S', "end"), sync()]), ["t", "n", "t", "n", "Z E"]);
+    assert_eq!(client.ask(&[parse("", "", &[]), parse("", row, &[]), sync()]), ["1", failed, "Z E"]);
+    assert_eq!(client.ask(&[bind("", "end", &[], &[], &[]), execute("", 0), sync()]), ["2", "C ROLLBACK", "Z I"]);
+    assert_eq!(client.ask(&open), ["2", "Z I"]);
+}
+
 /// Many drivers prepare every statement, also those that only say how the transaction should be.
 #[test]
 fn a_prepared_statement_can_set_the_isolation_level() {
