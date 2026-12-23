@@ -1019,6 +1019,19 @@ fn a_name_that_loses_its_end_gets_a_notice() {
     assert_eq!((answers[0].notices[0].code, answers[1].notices.len()), ("42622", 0));
 }
 
+#[test]
+fn a_query_settles_the_isolation_level() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    let late = "25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+    assert_eq!(error(&mut me, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"), late);
+    // One that only reads has no transaction in the engine.
+    run(&mut me, "ROLLBACK; BEGIN; SELECT 1");
+    assert_eq!(error(&mut me, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), late);
+    run(&mut me, "ROLLBACK; BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; COMMIT");
+}
+
 // ---- Several transactions
 
 /// Two accounts with 100 each

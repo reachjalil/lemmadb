@@ -744,9 +744,9 @@
       "area": "storage",
       "label": "tested",
       "says": "Nobody gets an answer before everything that it rests on has been flushed.",
-      "means": "COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it.",
+      "means": "COMMIT waits for the flush of its own bytes. A read outside a transaction shows what is flushed already and waits for nothing. A read that starts after somebody got the answer to a COMMIT sees that commit. Whoever saw a commit that isn't flushed yet waits for that flush, also when the answer is an error. Only a number of a `serial` column is told before that: it is stored with the end of its transaction, and until then it can come again after a stop. On a simulated disk that holds flushes back and is cut after any answer, so it is about what the program asks for, and not about what a disk does with it.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/store.rs", "crashes", "crates/lemmadb/tests/crash.rs"]
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/waiting.rs", "crashes", "crates/lemmadb/tests/crash.rs"]
     },
     {
       "id": "storage-acknowledged",

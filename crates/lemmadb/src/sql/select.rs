@@ -11,9 +11,9 @@ use super::run::{Row, Work};
 use super::types::{Type, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
-use lemmadb_core::lemma_core::plan;
+use lemmadb_core::lemma_core::{Db, plan};
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
-use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
+use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
 use std::mem;
@@ -721,6 +721,15 @@ fn list<T: Display>(all: &[T]) -> String {
     all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether two looks at a row have found the same
+pub fn same_row(one: &(u64, Row), other: &(u64, Row)) -> bool {
+    one.0 == other.0 && same_values(&one.1, &other.1)
+}
+
+fn same_values(one: &Row, other: &Row) -> bool {
+    compare_rows(one, other) == 1
+}
+
 fn too_many() -> Error {
     Error::new("54000", format!("a query can't make more than {MOST_ROWS} rows at once in LemmaDB"))
 }
@@ -778,7 +787,7 @@ impl Work<'_> {
         if let Some((at, preds)) = self.by_choices(table, &exps) {
             return self.fetch_choices(table, name, conditions, first, at, &preds);
         }
-        let xid = self.transaction.xid;
+        let who = self.transaction.view();
         let (mut known, mut others, mut count) = (Vec::new(), Vec::new(), 0);
         for exp in exps {
             match pred(&exp, &self.limits).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
@@ -790,12 +799,12 @@ impl Work<'_> {
             }
         }
         let known = all_preds(known, true);
-        let rows = match &known {
-            Some(pred) => plan::matching(self.turn.db(), xid, table.number, pred),
-            None => self.turn.db().scan(xid, table.number),
-        };
+        let rows = self.turn.read(who, same_row, |db, xid| match &known {
+            Some(pred) => plan::matching(db, xid, table.number, pred),
+            None => db.scan(xid, table.number),
+        });
         if self.plan.is_some() {
-            let number = known.and_then(|pred| plan::uses_index(self.turn.db(), table.number, &pred));
+            let number = known.and_then(|pred| plan::uses_index(self.turn.view(), table.number, &pred));
             let index = table.indexes.iter().find(|index| Some(index.number) == number);
             let parts = in_bounds(index, conditions, first, &self.limits);
             self.step(|| scan_lines(table, name, index.as_slice(), parts));
@@ -809,7 +818,7 @@ impl Work<'_> {
     fn by_choices(&mut self, table: &Table, exps: &[Exp]) -> Option<(usize, Vec<Pred>)> {
         let mut open = (0..exps.len()).filter(|at| is_choice(&exps[*at])).peekable();
         open.peek()?;
-        let (db, limits) = (self.turn.db(), &self.limits);
+        let (db, limits) = (self.turn.view(), &self.limits);
         let has_index = |pred: &Pred| plan::uses_index(db, table.number, pred).is_some();
         // What an index can have its bounds from
         let others = || {
@@ -841,12 +850,13 @@ impl Work<'_> {
         let mut found = BTreeMap::new();
         for pred in preds {
             self.limits.check()?;
-            found.extend(plan::matching(self.turn.db(), self.transaction.xid, table.number, pred).unwrap_or_default());
+            let look = |db: &Db, xid| plan::matching(db, xid, table.number, pred);
+            found.extend(self.turn.read(self.transaction.view(), same_row, look).unwrap_or_default());
         }
         if self.plan.is_some() {
             let mut indexes: Vec<&Index> = Vec::new();
             for pred in preds {
-                let number = plan::uses_index(self.turn.db(), table.number, pred);
+                let number = plan::uses_index(self.turn.view(), table.number, pred);
                 let known = |index: &&Index| Some(index.number) == number;
                 indexes.extend(table.indexes.iter().find(known).filter(|_| !indexes.iter().any(known)));
             }
@@ -1047,7 +1057,7 @@ impl Work<'_> {
         for row in left {
             let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row, &self.limits)?));
             let all = all_preds(given.iter().map(equal).collect::<Result<_, Error>>()?, true);
-            number = all.as_ref().and_then(|pred| plan::uses_index(self.turn.db(), table.number, pred));
+            number = all.as_ref().and_then(|pred| plan::uses_index(self.turn.view(), table.number, pred));
             let (Some(pred), Some(_)) = (all, number) else { return Ok(None) };
             preds.push(pred);
         }
@@ -1111,7 +1121,8 @@ impl Way<'_> {
     fn matches(&mut self, work: &mut Work, number: usize) -> &[Row] {
         match self {
             Way::Lookup(table, preds, found) => {
-                let rows = plan::matching(work.turn.db(), work.transaction.xid, table.number, &preds[number]);
+                let look = |db: &Db, xid| plan::matching(db, xid, table.number, &preds[number]);
+                let rows = work.turn.read(work.transaction.view(), same_row, look);
                 *found = rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect();
                 found
             }
@@ -1403,13 +1414,14 @@ impl Work<'_> {
         let conditions: Vec<Exp> = query.conditions.iter().map(|it| it.exp.clone()).collect();
         let has_choice = conditions.iter().any(is_choice);
         let is_early = (has_choice || self.plan.is_some())
-            && plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
+            && plan::stops_early(self.turn.view(), xid, number, &pred, column, down, end);
         if has_choice && !is_early && self.by_choices(table, &conditions).is_some() {
             return None;
         }
-        let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
+        let look = |db: &Db, xid| plan::query(db, xid, number, &pred, column, down, end);
+        let rows = self.turn.read(self.transaction.view(), same_values, look)?;
         if self.plan.is_some() {
-            let used = plan::uses_index(self.turn.db(), number, &pred);
+            let used = plan::uses_index(self.turn.view(), number, &pred);
             let used = table.indexes.iter().find(|index| Some(index.number) == used);
             let index = if is_early { ordered(table, &pred, column) } else { used };
             let lines = self.table_lines(query, table, index, is_early && down);
@@ -1444,11 +1456,12 @@ impl Work<'_> {
         let (mut row, mut lines) = (Row::new(), group_lines(query.select));
         for (column, down) in ends {
             let (table, pred) = self.question(query, Some(is_known(column)))?;
-            let (db, xid, number) = (self.turn.db(), self.transaction.xid, table.number);
-            if !plan::stops_early(db, xid, number, &pred, column, down, 1) {
+            let number = table.number;
+            if !plan::stops_early(self.turn.view(), self.transaction.xid, number, &pred, column, down, 1) {
                 return None;
             }
-            let rows = plan::query(db, xid, number, &pred, column, down, 1)?;
+            let look = |db: &Db, xid| plan::query(db, xid, number, &pred, column, down, 1);
+            let rows = self.turn.read(self.transaction.view(), same_values, look)?;
             row.push(rows.first().map_or(Value::Null, |row| copy_value(&row[column])));
             if self.plan.is_some() {
                 lines.extend(under(self.table_lines(query, table, ordered(table, &pred, column), down)));

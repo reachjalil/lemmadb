@@ -35,17 +35,34 @@ pub struct Transaction {
     pub made: Vec<usize>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
     claims: bool,
+    /// Where the log ended when it took the snapshot that it keeps, or `u64::MAX` if it keeps none
+    pub sees: u64,
+    /// Whether it has changed a definition
+    pub defines: bool,
+    /// Where the log ended after its last number of a `serial` column. They are stored with its end, whatever that is.
+    pub numbers: u64,
 }
 
 impl Transaction {
     pub fn new(xid: u64, repeatable: bool) -> Transaction {
-        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new(), claims: false }
+        let (made, sees) = (Vec::new(), u64::MAX);
+        Transaction { xid, repeatable, written: 0, size: 0, made, claims: false, sees, defines: false, numbers: 0 }
     }
 
     /// Whether the next statement of the session needs this one. READ COMMITTED looks at everything anew for each
     /// statement, so after one that only reads a new transaction does as well.
     pub fn is_needed(&self) -> bool {
         self.repeatable || self.claims || self.written > 0
+    }
+
+    /// Begins one in the engine.
+    pub fn begin(turn: &mut Turn, repeatable: bool) -> Transaction {
+        let sees = if repeatable { turn.end() } else { u64::MAX };
+        Transaction { sees, ..Transaction::new(turn.begin(repeatable), repeatable) }
+    }
+
+    pub fn view(&self) -> (u64, u64) {
+        (self.xid, self.sees)
     }
 }
 
@@ -301,7 +318,8 @@ impl<'a> Work<'a> {
 
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
-        let found = self.kept().table(self.turn.db(), self.transaction.xid, &name.text)?;
+        self.turn.read_definition(self.transaction.xid);
+        let found = self.kept().table(self.turn.view(), self.transaction.xid, &name.text)?;
         found.ok_or_else(|| no_relation(name))
     }
 
@@ -326,7 +344,8 @@ impl<'a> Work<'a> {
     /// dropped since its snapshot, or not see an index that was made since.
     pub fn defined(&mut self, name: &str) -> Vec<(u64, Row)> {
         let number_of = |rows: &[(u64, Row)]| rows.first().map(|(_, row)| number_at(row, 3));
-        let rows = rows_of(self.turn.db(), self.transaction.xid, name);
+        self.turn.read_definition(self.transaction.xid);
+        let rows = rows_of(self.turn.view(), self.transaction.xid, name);
         let number = number_of(&rows);
         if !self.transaction.repeatable || number.is_none_or(|number| self.transaction.made.contains(&number)) {
             return rows;
@@ -359,6 +378,12 @@ impl<'a> Work<'a> {
         self.transaction.written += 1;
         self.transaction.size += size;
         if self.transaction.size > MAX_PAYLOAD { Err(too_large()) } else { Ok(()) }
+    }
+
+    /// Counts a row that is part of a definition.
+    pub fn wrote_definition(&mut self, size: usize) -> Result<(), Error> {
+        self.transaction.defines = true;
+        self.wrote(size)
     }
 
     // ---- Names and types
@@ -590,15 +615,24 @@ impl<'a> Work<'a> {
     // ---- Work
 
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+        if matches!(ready, Ready::Other(_)) {
+            self.turn.rest_on_all();
+        }
         let answer = self.answer_to(ready);
         // After an error too, since the numbers that it has used are gone.
-        self.write_counters()?;
+        if !matches!(ready, Ready::Query(_) | Ready::Explain(..)) {
+            self.write_counters()?;
+        }
         answer
     }
 
     pub fn write_counters(&mut self) -> Result<(), Error> {
         let mut kept = self.kept();
-        self.transaction.written += write_counters(&mut self.turn, &mut kept)?;
+        let written = write_counters(&mut self.turn, &mut kept)?;
+        if written > 0 {
+            self.transaction.written += written;
+            self.transaction.numbers = self.turn.end();
+        }
         Ok(())
     }
 
@@ -722,6 +756,7 @@ impl<'a> Work<'a> {
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
+                    self.check_keys(table, &row, None);
                     touched.insert(id);
                     return Ok(Some(row));
                 }
@@ -752,6 +787,7 @@ impl<'a> Work<'a> {
         is_refused: bool,
     ) -> Result<Option<(u64, Row)>, Error> {
         let xid = self.transaction.xid;
+        self.turn.rest_on_all();
         let all: Vec<&Index> = table.indexes.iter().filter(|index| conflict.is_about(index)).collect();
         let db = self.turn.db();
         if !is_refused && all.iter().all(|index| holder(db, xid, table, index, row, None).is_none()) {
@@ -832,6 +868,7 @@ impl<'a> Work<'a> {
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
                 self.wrote(size_in_log(&new))?;
+                self.check_keys(table, &new, Some((id, &old)));
                 touched.insert(id);
                 Ok(Some(Some(new)))
             }
@@ -896,6 +933,9 @@ impl<'a> Work<'a> {
             match outcome {
                 Outcome::Done => {
                     self.wrote(if change.set.is_some() { size_in_log(&new) } else { GONE })?;
+                    if change.set.is_some() {
+                        self.check_keys(table, &new, Some((id, &row)));
+                    }
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
@@ -917,6 +957,26 @@ impl<'a> Work<'a> {
             if !self.transaction.repeatable {
                 return Ok(false);
             }
+        }
+    }
+
+    /// That a row could be written says that nobody else has its keys. If somebody has one in the durable state, the
+    /// answer has to wait until that isn't so any more.
+    fn check_keys(&mut self, table: &Table, row: &Row, old: Option<(u64, &Row)>) {
+        if !self.turn.is_ahead() {
+            return;
+        }
+        let (db, reader) = (self.turn.view(), self.turn.reader());
+        let is_new = |index: &&Index| {
+            old.is_none_or(|(_, old)| {
+                let key = |row: &Row| index.columns.iter().map(|at| copy_value(&row[*at])).collect::<Row>();
+                compare_rows(&key(old), &key(row)) != 1
+            })
+        };
+        let own = old.map(|(id, _)| id);
+        let mut indexes = table.indexes.iter().filter(|index| index.unique).filter(is_new);
+        if indexes.any(|index| holder(db, reader, table, index, row, own).is_some()) {
+            self.turn.rest_on_all();
         }
     }
 

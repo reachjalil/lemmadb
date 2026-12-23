@@ -192,20 +192,24 @@ pub fn misfit(what: &str) -> Error {
     Error::new("XX001", format!("this log can't be used, since its catalog doesn't fit its tables: {what}"))
 }
 
-/// Makes the two tables of the catalog, or what a crash has left out of them. They are what every log begins with.
-pub fn prepare(db: &mut Db) -> Result<(), Error> {
+/// An engine with the two tables of the catalog, which are what every log begins with
+pub fn first() -> Result<Db, Error> {
     let mut new = Db::new();
     let is_made = new.create_table(5) == Some(SCHEMA)
         && new.create_index(SCHEMA, vec![1], true) == Outcome::Done
         && new.create_index(SCHEMA, vec![2], false) == Outcome::Done
         && new.create_table(3) == Some(COUNTERS)
         && new.create_index(COUNTERS, vec![0, 1], true) == Outcome::Done;
-    if !is_made {
-        return Err(internal("the catalog can't be made"));
-    }
-    if new.log().starts_with(db.log()) {
-        *db = new;
-    } else if !db.log().starts_with(new.log()) {
+    if is_made { Ok(new) } else { Err(internal("the catalog can't be made")) }
+}
+
+/// Makes the catalog, or what a crash has left out of it.
+pub fn prepare(turn: &mut Turn) -> Result<(), Error> {
+    let new = first()?;
+    let old = turn.db().log();
+    if new.log().starts_with(old) {
+        turn.go_on_with(new)?;
+    } else if !old.starts_with(new.log()) {
         return Err(misfit("the catalog's own aren't the first ones"));
     }
     Ok(())
@@ -302,7 +306,7 @@ impl Work<'_> {
     fn add_entry(&mut self, row: Row) -> Result<(), Error> {
         loop {
             match self.turn.db().insert(self.transaction.xid, SCHEMA, copy_row(&row)) {
-                Outcome::Row(_) => return self.wrote(size_in_log(&row)),
+                Outcome::Row(_) => return self.wrote_definition(size_in_log(&row)),
                 Outcome::Blocked(holder) => self.wait(holder)?,
                 Outcome::Duplicate => return Err(exists(text_at(&row, 1))),
                 other => return Err(failure(other)),
@@ -409,7 +413,7 @@ impl Work<'_> {
             }
             for (id, _) in rows {
                 match self.turn.db().delete(self.transaction.xid, SCHEMA, id) {
-                    Outcome::Done => self.wrote(GONE)?,
+                    Outcome::Done => self.wrote_definition(GONE)?,
                     // An index that is newer than the snapshot of this transaction, which can't delete its row
                     Outcome::Missing => return Err(failure(Outcome::Conflict)),
                     other => return Err(failure(other)),
@@ -539,7 +543,7 @@ impl Work<'_> {
         if self.turn.update(xid, SCHEMA, id, new) != Outcome::Done {
             return Err(refused());
         }
-        self.wrote(size)?;
+        self.wrote_definition(size)?;
         // The counters go on where they are.
         let mut kept = self.kept();
         for column in 0..table.columns.len() {

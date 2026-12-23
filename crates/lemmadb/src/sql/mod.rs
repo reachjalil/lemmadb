@@ -115,7 +115,7 @@ pub struct Prepared {
 /// Makes the catalog of a new database, or what a crash has left out of it.
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
-    catalog::prepare(turn.db())?;
+    catalog::prepare(&mut turn)?;
     let has_nameless = check::check(turn.db())?;
     turn.finish()?;
     if has_nameless {
@@ -241,14 +241,23 @@ impl Connection {
         let mut context = Context::new(self.login.clone(), self.now, params, None);
         let columns = if statement.is_query() {
             let store = self.store.clone();
-            let mut turn = store.enter()?;
-            let transaction = self.take(&mut turn)?;
+            // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
+            let is_whole = self.state == State::Idle;
+            let (turn, transaction, is_lent) = self.turn_for(&store, &statement, is_whole)?;
             let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
             let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
             let Work { mut turn, context: settled, transaction, .. } = work;
             context = settled;
-            self.keep(&mut turn, transaction, columns.is_ok());
-            turn.finish()?;
+            if is_lent {
+                // All that it has seen was durable before.
+                drop(turn);
+            } else {
+                if columns.is_err() {
+                    turn.rest_on_all();
+                }
+                self.keep(&mut turn, transaction, columns.is_ok())?;
+                turn.answer()?;
+            }
             columns?
         } else {
             settings::columns(&statement).transpose()?
@@ -487,16 +496,24 @@ impl Connection {
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         let outcome = turn.commit(transaction.xid, transaction.written);
         let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
-        turn.finish()?;
+        if transaction.defines {
+            turn.define();
+        }
+        turn.rest_on(transaction.numbers);
+        turn.answer()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
             return Err(run::too_large());
         }
-        if is_due {
-            // The commit stands, whatever becomes of this.
-            let _ = compact::compact_if_worth(store, &self.limits);
-        }
+        self.shorten(is_due);
         Ok(())
+    }
+
+    /// Writes a shorter log if that is due. What was done before stands, whatever becomes of this.
+    fn shorten(&self, is_due: bool) {
+        if is_due {
+            let _ = compact::compact_if_worth(&self.store, &self.limits);
+        }
     }
 
     fn rollback(&mut self) {
@@ -508,40 +525,64 @@ impl Connection {
             && let Ok(mut turn) = self.store.enter()
         {
             turn.abort(transaction.xid, transaction.written);
-            if transaction.written > 0 {
-                // The numbers that it has taken aren't given again. An error here comes again with the next statement.
-                let _ = turn.finish();
-            }
+            // The numbers that it has taken aren't given again. An error here comes again with the next statement.
+            turn.rest_on(transaction.numbers);
+            let is_due = compact::is_due(&self.store, &turn);
+            let _ = turn.answer();
+            self.shorten(is_due);
         }
+    }
+
+    /// The engine for a statement, and the transaction that it runs in. Whoever only reads shares the engine. If no
+    /// other statement needs the same snapshot, that can be the one that all share, and the result says whether it is.
+    fn turn_for<'a>(
+        &mut self,
+        store: &'a Store,
+        statement: &Statement,
+        is_whole: bool,
+    ) -> Result<(Turn<'a>, Transaction, bool), Error> {
+        self.has_begun = true;
+        let keeps_snapshot = self.isolation == Isolation::RepeatableRead && !is_whole;
+        let shares = only_reads(statement) && (self.transaction.is_some() || !keeps_snapshot);
+        let mut turn = if shares { store.look()? } else { store.enter()? };
+        let is_lent = shares && self.transaction.is_none();
+        let transaction = if is_lent { Transaction::new(turn.reader(), false) } else { self.take(&mut turn)? };
+        Ok((turn, transaction, is_lent))
     }
 
     /// The transaction that is open, or a new one. That one can stay open while the statement waits for others.
     fn take(&mut self, turn: &mut Turn) -> Result<Transaction, Error> {
-        self.has_begun = true;
         if let Some(transaction) = self.transaction.take() {
             return Ok(transaction);
         }
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
-        Ok(Transaction::new(turn.begin(repeatable), repeatable))
+        Ok(Transaction::begin(turn, repeatable))
     }
 
     /// Keeps a transaction for the next statement of the session, if there is one to come that needs it. Otherwise it
     /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone.
-    fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) {
+    fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) -> Result<(), Error> {
         if goes_on && self.state != State::Idle && transaction.is_needed() {
             self.transaction = Some(transaction);
         } else {
+            turn.leave_others()?;
             turn.abort(transaction.xid, transaction.written);
+            turn.rest_on(transaction.numbers);
         }
+        Ok(())
     }
 
     /// Runs a statement in the engine. It has the engine from here to the end, except while it waits, and
     /// nothing is said before all that it rests on is durable, not even an error.
     fn work(&mut self, statement: &Statement, call: Call) -> Result<Answer, Error> {
         let store = self.store.clone();
-        let mut turn = store.enter()?;
-        let transaction = self.take(&mut turn)?;
+        let is_whole = call.is_last && self.state == State::Implicit && self.transaction.is_none();
+        let (mut turn, transaction, is_lent) = self.turn_for(&store, statement, is_whole)?;
+        if is_whole && !is_lent {
+            // It waits for its own commit, and so for all before it.
+            turn.rest_on_all();
+        }
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
@@ -553,12 +594,21 @@ impl Connection {
             work.run(&ready)
         });
         let Work { mut turn, transaction, .. } = work;
-        if answer.is_ok() && call.is_last && self.state == State::Implicit {
+        if is_lent {
+            // All that it has seen was durable before.
+            drop(turn);
+        } else if answer.is_ok() && call.is_last && self.state == State::Implicit {
             self.state = State::Idle;
+            turn.leave_others()?;
             self.close(&store, turn, transaction)?;
         } else {
-            self.keep(&mut turn, transaction, answer.is_ok());
-            turn.finish()?;
+            if answer.is_err() {
+                turn.rest_on_all();
+            }
+            self.keep(&mut turn, transaction, answer.is_ok())?;
+            let is_due = answer.is_err() && compact::is_due(&store, &turn);
+            turn.answer()?;
+            self.shorten(is_due);
         }
         answer
     }
@@ -575,6 +625,15 @@ pub(crate) fn no_statement(name: &str) -> Error {
     Error::new("26000", format!("prepared statement \"{name}\" does not exist"))
 }
 
+/// Whether a statement can share the engine with others. EXPLAIN of a write waits for its table as the write does.
+fn only_reads(statement: &Statement) -> bool {
+    match statement {
+        Statement::Select(_) => true,
+        Statement::Explain(explained) => only_reads(explained),
+        _ => false,
+    }
+}
+
 /// An answer that is only a tag, and perhaps a notice
 fn tagged(tag: &str, notice: Option<Error>) -> Answer {
     Answer { tag: tag.to_string(), columns: None, rows: Vec::new(), notices: notice.into_iter().collect() }
@@ -584,9 +643,9 @@ fn vacuum(store: &Store, limits: &Limits) -> Result<Answer, Error> {
     if compact::compact(store, limits)? {
         return Ok(tagged("VACUUM", None));
     }
-    let mut turn = store.enter()?;
-    turn.vacuum();
-    turn.finish()?;
+    // The readers let go of old versions once everything is durable.
+    store.enter()?.finish()?;
+    store.enter()?.vacuum();
     let notice = Error::new("00000", "the log stays as long as it is, since other transactions are open");
     Ok(tagged("VACUUM", Some(notice)))
 }

@@ -31,7 +31,7 @@ Try it on the log of four commits:
 A commit is one frame at the end of the log. LemmaDB writes the frame, and then asks the system to flush it to the disk itself. The answer leaves when the flush has come back. No setting turns this off: `SET synchronous_commit = off` is taken, and changes nothing.
 
 - **Commits share a flush.** Those that arrive while the disk is busy go out together with the next flush. So a hundred sessions don't need a hundred flushes.
-- **Reads wait too.** A `SELECT` can see a commit that is still on its way to the disk. Its answer is held back until that commit is stored, so nobody is told of something that a crash could take back.
+- **Reads don't wait.** A `SELECT` outside a transaction shows what is on the disk already, so nobody is told of something that a crash could take back. Inside a transaction that has written, or under `REPEATABLE READ`, it can see a commit that is still on its way. If its answer depends on that commit, it is held back until the commit is stored.
 
 ## What is proved about it, and what isn't
 
