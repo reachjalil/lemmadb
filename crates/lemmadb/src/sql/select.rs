@@ -1630,7 +1630,19 @@ impl Work<'_> {
 
     /// What the items of a select list or of RETURNING give for each row
     pub fn project(&self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
-        rows.into_iter().map(|row| self.values(&row, items)).collect()
+        // SELECT * can return the rows the scan already owns, including their text buffers.
+        let unchanged = items.iter().enumerate().all(|(at, item)| *item == Exp::Column(at));
+        rows.into_iter()
+            .map(|row| {
+                if unchanged && row.len() == items.len() {
+                    self.limits.check()?;
+                    self.makes(0)?;
+                    Ok(row)
+                } else {
+                    self.values(&row, items)
+                }
+            })
+            .collect()
     }
 
     /// What expressions give for a row. The new one takes its place, so only what is longer counts.
@@ -1814,4 +1826,29 @@ impl Work<'_> {
         }
         Ok(rows)
     }
+}
+
+#[test]
+fn selecting_every_column_in_order_reuses_the_row() {
+    use super::{Context, Transaction};
+    let connection = crate::Database::memory().connect();
+    let context = Context::new(connection.login.clone(), &connection.settings, connection.now, vec![], None);
+    let store = &connection.store;
+    let mut work =
+        Work::new(store, store.enter().unwrap(), Transaction::new(0, false), context, connection.limits.clone(), true);
+    let row = vec![Value::Int(42), Value::Text(b"hello".to_vec())];
+    let address = row.as_ptr();
+    let rows = work.project(vec![row], &[Exp::Column(0), Exp::Column(1)]).unwrap();
+    assert_eq!(rows[0].as_ptr(), address);
+    let rows = work.project(rows, &[Exp::Column(1), Exp::Column(0)]).unwrap();
+    assert!(matches!(&rows[0][..], [Value::Text(text), Value::Int(42)] if text == b"hello"));
+    let rows = work.project(rows, &[Exp::Column(0)]).unwrap();
+    assert_eq!(rows[0].len(), 1);
+
+    work.queries.made.set(MOST_MEMORY + 1);
+    assert_eq!(work.project(rows, &[Exp::Column(0)]).err().unwrap().code, "54000");
+    work.queries.made.set(0);
+    work.limits.start(Some(std::time::Duration::ZERO), None);
+    let timed_out = work.project(vec![vec![Value::Null]], &[Exp::Column(0)]);
+    assert_eq!(timed_out.err().unwrap().code, "57014");
 }
