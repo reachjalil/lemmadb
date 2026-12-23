@@ -7,8 +7,9 @@ of those before it, from 0.1.0 on.
 ## 0.2.0
 
 LemmaDB takes much more of PostgreSQL's SQL now, and needs less memory. It opens the databases of 0.1.0 as they are. The
-file keeps its form, so 0.1.0 can also go on with a database that this version has written. Only a table with one of the
-new types is refused there, with the name of the type, and stays as it is.
+file keeps its form, so 0.1.0 can also go on with a database that this version has written. It refuses a table with one of
+the new types, names the type and leaves the table as it is. If `ALTER TABLE` gave a table a second key over the same
+columns, 0.1.0 doesn't open the database at all, and leaves the file as it is.
 
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
   so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
@@ -35,8 +36,7 @@ new types is refused there, with the name of the type, and stays as it is.
   integers. A prepared statement goes on reading its dates in the order that it began with.
 - **Settings**: `IntervalStyle`, which some drivers set as they connect, and `work_mem`, up to which a query keeps the
   answers of its subqueries. There is no type `interval` yet, and sorts and joins stay in memory whatever `work_mem` says.
-- **Memory**: a row takes only the room that it needs, the pages of an index with rising keys stay full, and the log is no
-  longer kept in memory once it is on the disk.
+- **Memory**: a row takes only the room that it needs, and the pages of an index with rising keys stay full.
 - **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
   transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
   its updates it takes a second now.
