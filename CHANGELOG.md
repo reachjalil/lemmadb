@@ -47,7 +47,8 @@ database at all, until this version has dropped one of the two.
   0.1.0 opened a new database in its place. An empty query commits what a pipeline has done before it. 0.1.0 said that no
   transaction was open, while the rows weren't committed yet. A prepared `INSERT .. ON CONFLICT` finds the index that it
   names when it runs, also one that was made after it. `DEALLOCATE` as the first statement of a `REPEATABLE READ`
-  transaction takes its snapshot, as in PostgreSQL.
+  transaction takes its snapshot, as in PostgreSQL. Such a transaction can see two rows with one primary key, one that
+  somebody else has deleted since its snapshot and one of its own. `GROUP BY` that key makes one group of them now.
 - **Tests**: [Jepsen's test for transactions](https://lemmadb.com/notes/jepsen) runs against LemmaDB, and its results are in
   the repository.
 

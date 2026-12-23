@@ -17,9 +17,9 @@ use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
+use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::{iter, mem};
 
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
@@ -903,13 +903,11 @@ fn bytes_of(row: &[Value]) -> usize {
     2 * size_of::<Row>() + row.iter().map(bytes).sum::<usize>()
 }
 
-/// The values of a row as a key of a hash table, where equal rows have the same. This needs the types of the values,
-/// but for the last ones if they depend on the others.
+/// The values of a row as a key of a hash table, where equal rows have the same. This needs the types of the values.
 fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
     if !kinds.iter().any(|kind| kind.has_twins()) {
         return encode_row(row);
     }
-    let kinds = kinds.iter().copied().chain(iter::repeat(Type::Unknown));
     encode_row(&row.iter().zip(kinds).map(|(value, kind)| kind.bare(value)).collect::<Row>())
 }
 
@@ -1609,7 +1607,9 @@ impl Work<'_> {
             for mut key in rows {
                 self.limits.check()?;
                 let args = key.split_off(keys.len());
-                let place = *places.entry(same(&key, kinds)).or_insert(groups.len());
+                // The columns that depend on the others don't count. A snapshot can have two rows with one key: one that
+                // is deleted by now, and one of its own.
+                let place = *places.entry(same(&key[..kinds.len()], kinds)).or_insert(groups.len());
                 if place == groups.len() {
                     groups.push((key, Vec::new()));
                 }

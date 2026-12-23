@@ -1454,6 +1454,19 @@ fn on_conflict_does_not_reach_beyond_its_snapshot() {
     assert_eq!(two, conflict);
 }
 
+/// A snapshot still has a row that somebody else has deleted since, beside the transaction's own new row with its key.
+/// These two are one group, though other columns depend on the key.
+#[test]
+fn two_rows_with_one_key_are_one_group() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account");
+    run(&mut other, "DELETE FROM account WHERE id = 1");
+    run(&mut me, "INSERT INTO account (id, balance) VALUES (1, 7)");
+    let groups = "SELECT id, count(*), sum(balance) FROM account GROUP BY id ORDER BY id";
+    assert_eq!(rows(&mut me, groups), "1|2|107\n2|1|100");
+}
+
 /// Each checks that both accounts together have enough, and takes from another one. REPEATABLE READ allows
 /// that in PostgreSQL too. Only SERIALIZABLE wouldn't, and that is refused here.
 #[test]
