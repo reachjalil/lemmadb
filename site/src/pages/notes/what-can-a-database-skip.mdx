@@ -10,20 +10,21 @@ Last week Anthropic released [Rattle](https://github.com/anthropics/rattle), a l
 difference. Next to a function you write down what it promises, and the compiler checks a proof that the promise holds.
 
 I wanted to try it on something where a mistake really hurts, so we started
-[LemmaDB](https://github.com/reachjalil/lemmadb), an open-source database that you can use with `psql` and ordinary
-PostgreSQL drivers. I expected the proofs to make it safer. What surprised me is how much they have to do with speed.
+[LemmaDB](https://github.com/reachjalil/lemmadb), an open-source database that you can use with `psql` and with
+PostgreSQL drivers such as `psycopg` and `node-postgres`. I expected the proofs to make it safer. What surprised me is how
+much they have to do with speed.
 
 ## The fastest work is the work you skip
 
 Databases do a lot just to be on the safe side. They read rows that might matter, and check things twice. Everyone
 suspects that much of it isn’t needed. The hard part is knowing which part, because if you guess wrong, somebody’s data is gone.
 
-A proof answers exactly that question.
+A proof can answer exactly that question.
 
-Take the newest 20 orders of one customer. The slow way reads every order and sorts them. The fast way walks an index and
-stops after a few entries. On a table with a million rows, that took us from **319 milliseconds to under 10
-microseconds**. Good databases have done this for decades, and it’s easy to get subtly wrong: stop one entry too soon and a row is
-missing, with no error anywhere.
+Take the newest 20 orders in a shop. The slow way reads every order. The fast way walks an index backwards and stops after
+a few entries. With a million orders in LemmaDB, `ORDER BY placed DESC LIMIT 20` took about **a tenth of a second** on my laptop
+without an index on `placed`, and about **a tenth of a millisecond** with one. Good databases have done this for decades, and it’s
+easy to get subtly wrong: stop one entry too soon and a row is missing, with no error anywhere.
 
 So in LemmaDB there’s a theorem that the fast way and the slow way always give the same answer. We can now make the fast way
 bolder, and the checker tells us if we went too far.
@@ -33,34 +34,31 @@ bolder, and the checker tells us if we went too far.
 Rattle doesn’t let you off easily. It lists every step that it can’t follow yet, and you keep going until the list is
 empty.
 
-In one day we went from our first open goal to an empty list, for all eight parts of the engine that LemmaDB comes from: rows, keys,
-snapshots, locks, indexes, the log, query operators, and the core that joins them. We also hid small mistakes in the
-code to see if it would notice. It refused every one.
+LemmaDB’s engine comes from a private project of ours. There we went from our first open goal to an empty list in one day,
+for all eight parts of it: rows, keys, snapshots, locks, indexes, the log, query operators, and the core that joins them.
+For that day you only have our word.
 
-Rattle’s programs are quick, too. Here is the same engine code, built by Rattle and by Rust’s own compiler, with
-100,000 rows on a desktop PC. We measured it just before the last proofs were done:
+For LemmaDB you don’t need it. Its own repository has since been through the same compiler, and
+[GitHub’s machines did it in public](https://github.com/reachjalil/lemmadb/actions/runs/51199132759): all eight parts
+accepted, and nothing left open. Then they gave the compiler the engine with 214 small mistakes in it, one at a time, and it
+refused each of them. [This page](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) says how to
+repeat it.
 
-| | Rattle | Rust’s compiler |
-|---|---:|---:|
-| Insert a row, with an index | 539 ns | 997 ns |
-| Find a row by its key | 983 ns | 1,536 ns |
-| First ten rows in order | 58 µs | 114 µs |
-| Recover after a crash, per row | 764 ns | 1,265 ns |
+That’s about the source of the engine, and about nothing around it. The SQL, the files and the network are tested and not
+proved, and so is the program that you run, which Rust’s own compiler builds from the same source. The engine is also only
+a library so far, and Rattle’s authors say to rely on such proofs once they are about a whole program. And the judge is
+young. It has known holes, by its authors’ own words, and they don’t want anybody to use it for production.
 
-The Rust build checks for mistakes such as overflow while it runs. Rattle can leave out a check wherever it has a proof. These are
-early numbers, and I didn’t expect to see them in week one.
-
-LemmaDB’s own repository has since been through the same compiler, with the same result: all eight parts accepted, and nothing left
-open. [The record](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/rattle.json) names the commit and the compiler’s
-checksum, and [this page](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) says how to repeat it. It’s about
-the engine. The SQL, the files and the network around it are tested and not proved.
+Rattle can make programs quick, too. It can leave out a check, such as whether an index is out of bounds, where there is a
+proof that it never fails. We don’t have numbers for that yet that anybody could repeat, so here are none.
 
 ## Skip the memory, too
 
 Most databases are asleep most of the time. Think of every customer, test and side project that has its own. They still
 hold on to memory, just in case somebody comes back.
 
-So we measured what an empty LemmaDB server needs, next to PostgreSQL on the same Linux machine:
+So we measured what an empty LemmaDB server needs, next to PostgreSQL on
+[the same Linux machine](https://github.com/reachjalil/lemmadb/blob/main/benchmarks/results/2026-12-22-github-linux-x86-64.json):
 
 | | LemmaDB | PostgreSQL |
 |---|---:|---:|
@@ -68,28 +66,33 @@ So we measured what an empty LemmaDB server needs, next to PostgreSQL on the sam
 | From nothing to a first saved row | 3 ms | 550 ms |
 | Killed with 100,000 rows, until it answers again | 0.17 s | 0.51 s |
 
+PostgreSQL’s 550 ms include the making of its files, which happens once. LemmaDB reads its whole log when it starts, so with
+more rows it takes longer. SQLite has no server, so it isn’t in the table, and it does better: inside a program it has the
+100,000 rows again after 0.03 seconds.
+
 A thousand empty LemmaDB servers would fit in about 1.7 GB. And when a database wakes up this fast, it doesn’t have to
 stay awake. Switch it off when nobody’s using it, start it when somebody knocks, and an idle database costs no memory
 at all.
 
 Recovery is what makes that comfortable. Switching off is easy if you trust what comes back, and that is the promise we
-have a theorem for: restarting from the log gives back every committed row and no other.
+have a theorem for: restarting from the whole log gives back every committed row and no other.
 
-Full databases are next on our list. LemmaDB keeps all its rows in memory today, so 100,000 rows take 64 MB, and PostgreSQL
-needs 47. Moving the quiet rows to disk is how we get that down.
+A full database is another matter. LemmaDB keeps all its rows in memory today, so 100,000 rows take 64 MB. PostgreSQL needs
+47, and SQLite 5. Moving the quiet rows to disk is how that can come down, and it’s
+[planned for later](https://github.com/reachjalil/lemmadb/blob/main/ROADMAP.md).
 
 ## Let the agents loose
 
-Claude writes much of LemmaDB’s code and many of its proofs, and it helped with this article too. That’s where I think
-this gets really interesting.
+Claude writes most of LemmaDB, its code and its proofs, and it helped with this article too. That’s where I think this
+gets really interesting.
 
 An agent can try a hundred versions of a function overnight. The trouble has always been finding the one that’s subtly
 wrong. Now give it a promise that can’t change, a compiler that insists on a proof, and a benchmark. It can go after speed as
-hard as it likes, and a wrong answer doesn’t get through.
+hard as it likes, and a version that breaks the promise is refused. The compiler can be wrong as well, so we keep our tests.
 
-We already work this way. LemmaDB reads a single row at about 95% of PostgreSQL’s speed, a few days in. PostgreSQL is
-still well ahead on writes and with many clients at once, and that’s the gap we’re chasing now. We publish every run in
-[the benchmarks](https://github.com/reachjalil/lemmadb/tree/main/benchmarks), so you can watch it close.
+We already work this way. With one client, LemmaDB reads a single row at about 95% of PostgreSQL’s speed. PostgreSQL is
+well ahead on writes and with many clients at once, and that’s the gap we’re chasing now.
+[The benchmarks](https://lemmadb.com/benchmarks) have the whole run, with everything that we lose.
 
 ## Come and break it
 
