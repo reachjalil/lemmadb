@@ -8,6 +8,8 @@ What makes them hard is written down, since an agent that doesn't know it gives 
 You answer for what you send, so read the change before you do. [CONTRIBUTING.md](CONTRIBUTING.md) says how it
 is judged, and an issue first saves two people from doing the same.
 
+Somebody is at work on 2, 8 and 10 right now, so take another one.
+
 | | Gap | Where the work is |
 |---|---|---|
 | [1](#1-json) | The type `json` | SQL |
