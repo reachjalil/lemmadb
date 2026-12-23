@@ -5,13 +5,16 @@
 //! isn't enough, all rows go into a new table of the engine, which takes the name. The old one stays for those who
 //! still see it, and for a ROLLBACK or a crash. It is gone with the next shorter log.
 
-use super::ast::{Action, AlterTable, Check, ColumnDef, CreateIndex, CreateTable, Drop, Expr, Key, Name, Node};
+use super::ast::{
+    Action, AlterTable, Check, ColumnDef, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Key, Name, Node,
+};
 use super::bind::{Binder, CASTS, DEFAULTS, is_system};
 use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, text_at};
 use super::compact;
 use super::eval::{Exp, internal, is_null};
 use super::lex::{LONGEST, clip};
 use super::run::{Fill, GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
+use super::select::Query;
 use super::types::Type;
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -466,13 +469,16 @@ impl Work<'_> {
         if keys_first {
             rows.iter().try_for_each(|row| rules.check(row, self))?;
         }
-        for row in rows {
-            match self.turn.db().insert(self.transaction.xid, table.number, row) {
-                Outcome::Row(_) => {}
-                other => return Err(failure(other)),
-            }
-        }
+        rows.into_iter().try_for_each(|row| self.add_row(table.number, row))?;
         self.write_definition(entries, table)
+    }
+
+    /// Puts a row into a new table, which nobody else knows yet.
+    fn add_row(&mut self, table: usize, row: Row) -> Result<(), Error> {
+        match self.turn.db().insert(self.transaction.xid, table, row) {
+            Outcome::Row(_) => Ok(()),
+            other => Err(failure(other)),
+        }
     }
 
     fn rows(&mut self, table: &Table) -> Vec<Row> {
@@ -512,20 +518,65 @@ impl Work<'_> {
 
 /// CREATE and DROP
 impl Work<'_> {
-    pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
-        let name = &create.name.text;
-        if name == SCHEMA_NAME || row_named(self.turn.db(), self.transaction.xid, name).is_some() {
-            if !create.if_not_exists {
-                return Err(exists(name));
-            }
-            self.skipped(exists(name));
-            return self.tagged("CREATE TABLE");
+    /// Whether a relation has this name already, which is an error without IF NOT EXISTS
+    fn is_there(&mut self, name: &str, if_not_exists: bool) -> Result<bool, Error> {
+        if name != SCHEMA_NAME && row_named(self.turn.db(), self.transaction.xid, name).is_none() {
+            return Ok(false);
         }
+        if !if_not_exists {
+            return Err(exists(name));
+        }
+        self.skipped(exists(name));
+        Ok(true)
+    }
+
+    pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
+        if !self.is_there(&create.name.text, create.if_not_exists)? {
+            let table = self.checked(create)?;
+            self.put_new(table, Vec::new())?;
+        }
+        self.tagged("CREATE TABLE")
+    }
+
+    pub fn create_table_as(&mut self, create: &CreateTableAs, query: &Query) -> Result<Answer, Error> {
+        if self.is_there(&create.name.text, create.if_not_exists)? {
+            return self.tagged("CREATE TABLE AS");
+        }
+        if create.columns.len() > query.columns.len() {
+            return Err(Error::new("42601", "too many column names were specified"));
+        }
+        let columns = query.columns.iter().enumerate().map(|(at, column)| {
+            let own = || Name::new(column.name.clone(), 0);
+            let name = create.columns.get(at).cloned().unwrap_or_else(own);
+            ColumnDef { name, kind: column.kind, not_null: false, default: None, identity: None }
+        });
+        let (name, columns) = (create.name.clone(), columns.collect());
+        let table = CreateTable { name, if_not_exists: false, columns, keys: Vec::new(), checks: Vec::new() };
+        let table = self.checked(&table)?;
+        let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
+        let count = rows.len();
+        self.put_new(table, rows)?;
+        self.tagged(&if create.is_empty { "CREATE TABLE AS".to_string() } else { format!("SELECT {count}") })
+    }
+
+    /// Makes a table with these rows.
+    fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
+        self.make(&mut table)?;
+        for row in rows {
+            self.limits.check()?;
+            self.wrote(size_in_log(&row))?;
+            self.add_row(table.number, row)?;
+        }
+        self.write_definition(Vec::new(), &table)
+    }
+
+    /// The definition of a new table, with names for all its keys and checks
+    fn checked(&mut self, create: &CreateTable) -> Result<Table, Error> {
         if let Some(key) = create.keys.iter().find(|key| key.index.is_some()) {
             return Err(Error::new("0A000", "cannot use an existing index in CREATE TABLE").at(key.name.at));
         }
         check_width(create.columns.len())?;
-        let mut table = Table { name: name.clone(), columns: create.columns.clone(), ..Table::default() };
+        let mut table = Table { name: create.name.text.clone(), columns: create.columns.clone(), ..Table::default() };
         let keys = settled(&create.keys);
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
@@ -542,9 +593,7 @@ impl Work<'_> {
         }
         self.bind_checks(&table, &table.checks)?;
         keys.iter().try_for_each(|key| self.add_key(&mut table, key))?;
-        self.make(&mut table)?;
-        self.write_definition(Vec::new(), &table)?;
-        self.tagged("CREATE TABLE")
+        Ok(table)
     }
 
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {

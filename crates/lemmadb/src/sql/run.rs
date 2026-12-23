@@ -4,7 +4,7 @@
 //! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
-use super::ast::{self, Assign, Check, Expr, Identity, Item, Name, Rows, Statement};
+use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
@@ -103,6 +103,7 @@ pub enum Ready<'q> {
     Query(Box<Query>),
     Insert(Insert),
     Change(Change),
+    CreateTableAs(&'q CreateTableAs, Box<Query>),
     Explain(Box<Ready<'q>>, Vec<Column>),
     /// One that has no expressions to settle
     Other(&'q Statement),
@@ -190,7 +191,7 @@ impl Ready<'_> {
             Ready::Insert(Insert { returning, .. }) | Ready::Change(Change { returning, .. }) => {
                 returning.as_ref().map(|(columns, _)| &columns[..])
             }
-            Ready::Other(_) => None,
+            Ready::CreateTableAs(..) | Ready::Other(_) => None,
         }
     }
 }
@@ -386,6 +387,9 @@ impl<'a> Work<'a> {
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
         Ok(match statement {
             Statement::Select(select) => Ready::Query(Box::new(select::bind(self, select, false)?.0)),
+            Statement::CreateTableAs(create) => {
+                Ready::CreateTableAs(create, Box::new(select::bind(self, &create.select, false)?.0))
+            }
             Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert)?),
             Statement::Update(update) => {
                 let (alias, filter) = (&update.alias, &update.filter);
@@ -651,6 +655,7 @@ impl<'a> Work<'a> {
             }
             Ready::Insert(insert) => self.insert(insert),
             Ready::Change(change) => self.change(change),
+            Ready::CreateTableAs(create, query) => self.create_table_as(create, query),
             Ready::Explain(inner, columns) => {
                 self.explain(inner)?;
                 let mut lines = self.plan.take().unwrap_or_default();

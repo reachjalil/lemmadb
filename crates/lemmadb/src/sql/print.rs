@@ -77,6 +77,7 @@ impl Display for Statement {
             Statement::Commit => out.write_str("COMMIT"),
             Statement::Rollback => out.write_str("ROLLBACK"),
             Statement::CreateTable(create) => create.fmt(out),
+            Statement::CreateTableAs(create) => create.fmt(out),
             Statement::CreateIndex(create) => create.fmt(out),
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::DropTable(drop) => write!(out, "DROP TABLE {drop}"),
@@ -111,6 +112,13 @@ impl Display for CreateTable {
         let mut parts: Vec<String> = self.columns.iter().map(ColumnDef::to_string).collect();
         parts.extend(self.constraints(false));
         write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))
+    }
+}
+
+impl Display for CreateTableAs {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let (exists, no_data) = (when(self.if_not_exists, "IF NOT EXISTS "), when(self.is_empty, " WITH NO DATA"));
+        write!(out, "CREATE TABLE {exists}{}{} AS {}{no_data}", self.name, tuple(&self.columns), self.select)
     }
 }
 

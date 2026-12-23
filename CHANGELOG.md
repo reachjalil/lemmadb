@@ -15,6 +15,8 @@ of those before it, from 0.1.0 on.
   schema can stand in front of a column too, as in `public.city.name`.
 - **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
   statements can be executed by their names, and the other way round.
+- **Making tables** of a query, with `CREATE TABLE .. AS`. `UNLOGGED` and `WITH (fillfactor = 75)` are taken too, and
+  make no difference.
 - **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
   RENAME TO`. `CREATE INDEX` and `DROP INDEX` in a transaction with other statements. What gives a table other columns
   writes all of its rows again, and so it is refused for more than 64 MiB of them. `TRUNCATE` empties tables of any

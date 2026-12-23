@@ -410,7 +410,9 @@ fn what_is_missing_is_refused_by_its_name() {
         ("WITH x AS (SELECT 1) SELECT 1", 0, "WITH"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
         ("CREATE VIEW v AS SELECT 1", 7, "VIEW"),
-        ("CREATE TABLE t AS SELECT 1", 15, "CREATE TABLE AS"),
+        ("CREATE TABLE t AS EXECUTE s", 18, "CREATE TABLE AS EXECUTE"),
+        ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
+        ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
         ("SELECT 1 INTO t", 9, "SELECT INTO"),
         ("DROP SCHEMA s", 5, "SCHEMA"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
@@ -856,7 +858,14 @@ impl Random {
             6 => Statement::Show(self.name()),
             7 => Statement::Reset(self.maybe(Random::name)),
             8 => Statement::Explain(Box::new(self.change())),
-            9..14 => Statement::CreateTable(self.table()),
+            9..13 => Statement::CreateTable(self.table()),
+            13 => Statement::CreateTableAs(CreateTableAs {
+                name: self.name(),
+                if_not_exists: self.flag(),
+                columns: self.some(0, Random::name),
+                select: Box::new(self.select()),
+                is_empty: self.flag(),
+            }),
             _ => self.change(),
         }
     }

@@ -52,6 +52,7 @@ pub enum Statement {
     Commit,
     Rollback,
     CreateTable(CreateTable),
+    CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
     AlterTable(AlterTable),
     DropTable(Drop),
@@ -89,8 +90,8 @@ impl Statement {
     /// Whether it looks at tables as soon as it is prepared. The others have no parameters to settle, and after a SET,
     /// for example, the transaction can still change its isolation.
     pub fn is_query(&self) -> bool {
-        use Statement::{Delete, Explain, Insert, Select, Update};
-        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_))
+        use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update};
+        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_) | CreateTableAs(_))
     }
 }
 
@@ -112,6 +113,18 @@ pub struct CreateTable {
     pub keys: Vec<Key>,
     /// CHECK, of columns and of the table
     pub checks: Vec<Check>,
+}
+
+/// `CREATE TABLE name (columns) AS` a query
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateTableAs {
+    pub name: Name,
+    pub if_not_exists: bool,
+    /// Other names for its first columns
+    pub columns: Vec<Name>,
+    pub select: Box<Select>,
+    /// `WITH NO DATA`
+    pub is_empty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -440,8 +440,9 @@ class Writer:
         else:
             new = Table(old.name)
             new.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(1, 3)]]
-            columns = ", ".join(f"{name} {kind}" for name, kind in new.columns)
-            steps = [Step(f"DROP TABLE {old.name}"), Step(f"CREATE TABLE {old.name} ({columns})")]
+            others = [table for table in self.tables if table is not old]
+            make = self.create_as(new, rng.choice(others)) if others and self.some(0.5) else self.create_bare(new)
+            steps = [Step(f"DROP TABLE {old.name}"), make]
             steps += [self.insert(new) for _ in range(rng.randint(0, 3))]
         self.tables[place] = new
         if self.some(0.3):
@@ -453,6 +454,18 @@ class Writer:
         if end.sql != "COMMIT":
             self.tables[place] = old
         return steps + [end, self.everything(self.tables[place])]
+
+    def create_bare(self, table):
+        return Step(f"CREATE TABLE {table.name} ({', '.join(f'{name} {kind}' for name, kind in table.columns)})")
+
+    def create_as(self, table, source):
+        """The table with its columns, made of the rows of another one"""
+        self.scope, table.in_order = source.columns, source.in_order
+        names = ", ".join(name for name, _ in table.columns)
+        items = ", ".join(f"{self.safe(kind, 1)}::{kind}" for _, kind in table.columns)
+        end = self.rng.choice(["", "", " WITH DATA", " WITH NO DATA"])
+        return Step(f"CREATE TABLE {table.name} ({names}) AS SELECT {items} FROM {source.name}"
+                    f" WHERE {self.condition(1)}{end}")
 
     # ---- ALTER TABLE
 

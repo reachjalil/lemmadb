@@ -49,6 +49,17 @@ DROP INDEX city_name;
 | `DEFAULT` | Any expression without columns |
 | `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
 
+A table can also be made of a query. It has the columns of that with their types, and no keys, checks or defaults:
+
+```sql run
+CREATE TABLE large (id, title) AS
+  SELECT id, name FROM city WHERE people > 1000000;
+CREATE TABLE IF NOT EXISTS small AS SELECT * FROM city WITH NO DATA;
+DROP TABLE large, small;
+```
+
+`WITH (fillfactor = 75)` behind a table or an index changes nothing, since LemmaDB has no pages that could keep room.
+
 Whatever makes, changes or drops a table or an index is part of the transaction it is in, so a `ROLLBACK` undoes it. If the table is there already, it first waits until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for it in turn.
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
@@ -400,6 +411,9 @@ Each of these is refused by name:
 |---|---|
 | `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
 | `ALTER TABLE city ALTER id DROP IDENTITY`, and what else is about the numbers of a column, or its default | A new column with what you want, and an `UPDATE` that fills it |
+| `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
+| `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
+| `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT * FROM city WHERE id = ANY ('{1,2}')` | `id IN (1, 2)` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
@@ -445,6 +459,7 @@ These run, and do something else than in PostgreSQL:
 | `-0` in a `real` or a `double precision`, or a `NaN` that a driver sends with bits of its own | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
+| The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |

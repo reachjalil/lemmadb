@@ -450,6 +450,27 @@ fn nothing_is_left_of_a_table_from_before() {
     assert_eq!(short(&db), short(&other));
 }
 
+/// Its parameters get their types as in any other query, and no index or table is left if the query fails.
+#[test]
+fn a_table_can_be_made_of_a_query() {
+    let db = fresh();
+    let mut me = pets(&db);
+    let make = "CREATE TABLE shares AS SELECT name, 12 / $1 AS share FROM person WHERE age > $2 ORDER BY id";
+    let make = me.prepare(make, &[]).unwrap();
+    assert_eq!((&make.params[..], make.columns.is_none()), (&[Type::Int4, Type::Int4][..], true));
+    let before = db.log_bytes().unwrap().len();
+    assert!(me.execute_and_sync(&make, &[Value::Int(0), Value::Int(9)]).is_err_and(|error| error.code == "22012"));
+    assert_eq!(db.log_bytes().unwrap().len(), before);
+    assert_eq!(me.execute_and_sync(&make, &[Value::Int(4), Value::Int(9)]).unwrap().tag, "SELECT 2");
+    let mut again = reopened(&db).connect();
+    for me in [&mut me, &mut again] {
+        assert_eq!(rows(me, "SELECT * FROM shares"), "Ada|3\nDan|3");
+        run(me, "VACUUM");
+        run(me, "CREATE UNIQUE INDEX ON shares (name)");
+        assert_eq!(rows(me, "SELECT share FROM shares WHERE name = 'Dan'"), "3");
+    }
+}
+
 /// PostgreSQL has them, and so has everybody who drops the last column before adding another one.
 #[test]
 fn a_table_can_have_no_columns() {

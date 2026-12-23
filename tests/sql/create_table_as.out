@@ -1,0 +1,202 @@
+-- Tables that are made of a query
+CREATE TABLE item (id serial PRIMARY KEY, name varchar(5) NOT NULL DEFAULT 'x', price numeric(5, 2) CHECK (price > 0));
+INSERT INTO item (name, price) VALUES ('ale', 1.5), ('bun', 2.25), ('cod', NULL);
+CREATE TABLE cheap AS SELECT * FROM item WHERE price < 2;
+SELECT * FROM cheap;
+ id | name | price 
+----+------+-------
+  1 | ale  |  1.50
+(1 row)
+
+CREATE TABLE names (nr, "Name") AS SELECT id, name, price * 2 AS twice FROM item ORDER BY id DESC;
+SELECT * FROM names;
+ nr | Name | twice 
+----+------+-------
+  3 | cod  |      
+  2 | bun  |  4.50
+  1 | ale  |  3.00
+(3 rows)
+
+-- The types come along with their lengths, but not NOT NULL, defaults, keys and checks
+INSERT INTO cheap VALUES (1, NULL, -5), (1, 'fives', 7.123), (NULL, NULL, NULL);
+SELECT * FROM cheap ORDER BY price;
+ id | name  | price 
+----+-------+-------
+  1 |       | -5.00
+  1 | ale   |  1.50
+  1 | fives |  7.12
+    |       |      
+(4 rows)
+
+INSERT INTO cheap (name) VALUES ('longer');
+ERROR:  22001: value too long for type character varying(5)
+INSERT INTO cheap (price) VALUES (1234.5);
+ERROR:  22003: numeric field overflow
+DETAIL:  A field with precision 5, scale 2 must round to an absolute value less than 10^3.
+SELECT pg_typeof(nr), pg_typeof("Name"), pg_typeof(twice) FROM names LIMIT 1;
+ pg_typeof |     pg_typeof     | pg_typeof 
+-----------+-------------------+-----------
+ integer   | character varying | numeric
+(1 row)
+
+CREATE TABLE kinds AS SELECT 1 AS i, 2.5 AS n, 'x' AS t, NULL AS u, true AS b, date '2026-01-02' AS d, 'a'::char(3) AS c, 1e3::real AS r;
+SELECT pg_typeof(i), pg_typeof(n), pg_typeof(t), pg_typeof(u), pg_typeof(b), pg_typeof(d), pg_typeof(c), pg_typeof(r) FROM kinds;
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------+-----------+-----------+-----------
+ integer   | numeric   | text      | text      | boolean   | date      | character | real
+(1 row)
+
+INSERT INTO kinds (c) VALUES ('four');
+ERROR:  22001: value too long for type character(3)
+-- Every kind of query
+CREATE TABLE a1 AS VALUES (1, 'one'), (2, 'two');
+SELECT * FROM a1;
+ column1 | column2 
+---------+---------
+       1 | one
+       2 | two
+(2 rows)
+
+CREATE TABLE a2 AS (SELECT 1 AS n UNION SELECT 2 ORDER BY n DESC);
+SELECT * FROM a2;
+ n 
+---
+ 2
+ 1
+(2 rows)
+
+CREATE TABLE a3 AS SELECT sum(price), count(*) FROM item;
+SELECT * FROM a3;
+ sum  | count 
+------+-------
+ 3.75 |     3
+(1 row)
+
+CREATE TABLE a4 AS SELECT;
+SELECT count(*) FROM a4;
+ count 
+-------
+     1
+(1 row)
+
+CREATE TABLE a5 AS SELECT count(*) FROM (SELECT name FROM item WHERE id IN (SELECT id FROM cheap)) s;
+SELECT * FROM a5;
+ count 
+-------
+     1
+(1 row)
+
+-- Without its rows
+CREATE TABLE b1 AS SELECT id, 1 / 0 AS never FROM item WITH NO DATA;
+SELECT * FROM b1;
+ id | never 
+----+-------
+(0 rows)
+
+CREATE TABLE b2 AS SELECT id FROM item WITH DATA;
+SELECT count(*) FROM b2;
+ count 
+-------
+     3
+(1 row)
+
+CREATE TABLE IF NOT EXISTS b2 AS SELECT id / 0 FROM item;
+NOTICE:  42P07: relation "b2" already exists, skipping
+CREATE TABLE IF NOT EXISTS b2 AS SELECT nosuch FROM item;
+ERROR:  42703: column "nosuch" does not exist
+LINE 1: CREATE TABLE IF NOT EXISTS b2 AS SELECT nosuch FROM item;
+                                                ^
+SELECT count(*) FROM b2;
+ count 
+-------
+     3
+(1 row)
+
+-- In a transaction
+BEGIN;
+CREATE TABLE b3 AS SELECT * FROM item;
+ALTER TABLE b3 ADD PRIMARY KEY (id);
+INSERT INTO b3 VALUES (1);
+ERROR:  23505: duplicate key value violates unique constraint "b3_pkey"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  b3
+CONSTRAINT NAME:  b3_pkey
+ROLLBACK;
+SELECT * FROM b3;
+ERROR:  42P01: relation "b3" does not exist
+LINE 1: SELECT * FROM b3;
+                      ^
+CREATE TABLE b3 AS SELECT id / (id - 3) FROM item;
+ERROR:  22012: division by zero
+SELECT * FROM b3;
+ERROR:  42P01: relation "b3" does not exist
+LINE 1: SELECT * FROM b3;
+                      ^
+-- What isn't right
+CREATE TABLE item AS SELECT 1 / 0 AS a;
+ERROR:  42P07: relation "item" already exists
+CREATE TABLE c1 AS SELECT 1, 2;
+ERROR:  42701: column "?column?" specified more than once
+CREATE TABLE c1 AS SELECT id AS a, name AS a FROM item;
+ERROR:  42701: column "a" specified more than once
+CREATE TABLE c1 (a, b) AS SELECT id AS a FROM item;
+ERROR:  42601: too many column names were specified
+CREATE TABLE c1 (xmin) AS SELECT id AS a FROM item;
+ERROR:  42701: column name "xmin" conflicts with a system column name
+CREATE TABLE c1 (a, a) AS SELECT 1, 2;
+ERROR:  42701: column "a" specified more than once
+CREATE TABLE c1 AS SELECT nosuch FROM item;
+ERROR:  42703: column "nosuch" does not exist
+LINE 1: CREATE TABLE c1 AS SELECT nosuch FROM item;
+                                  ^
+-- The names of the columns come before what goes wrong with a row
+CREATE TABLE c1 AS SELECT id / 0 AS a, name AS a FROM item;
+ERROR:  42701: column "a" specified more than once
+CREATE TABLE c1 (a, b) AS SELECT id / 0 FROM item;
+ERROR:  42601: too many column names were specified
+CREATE TABLE IF NOT EXISTS item (a, b) AS SELECT 1;
+NOTICE:  42P07: relation "item" already exists, skipping
+CREATE TABLE c1 (a int) AS SELECT 1;
+ERROR:  42601: syntax error at or near "AS"
+LINE 1: CREATE TABLE c1 (a int) AS SELECT 1;
+                                ^
+CREATE TABLE c1 (a, b int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: CREATE TABLE c1 (a, b int);
+                              ^
+CREATE TABLE c1 (a);
+ERROR:  42601: syntax error at or near ";"
+LINE 1: CREATE TABLE c1 (a);
+                           ^
+CREATE TABLE c1 AS SELECT 1 AS a WITH NO x;
+ERROR:  42601: syntax error at or near "x"
+LINE 1: CREATE TABLE c1 AS SELECT 1 AS a WITH NO x;
+                                                 ^
+CREATE TABLE c1 AS SELECT 1 AS a WITH x;
+ERROR:  42601: syntax error at or near "x"
+LINE 1: CREATE TABLE c1 AS SELECT 1 AS a WITH x;
+                                              ^
+CREATE TABLE c1 AS DELETE FROM item RETURNING id;
+ERROR:  42601: syntax error at or near "DELETE"
+LINE 1: CREATE TABLE c1 AS DELETE FROM item RETURNING id;
+                           ^
+PREPARE make AS CREATE TABLE c1 AS SELECT 1;
+ERROR:  42601: syntax error at or near "CREATE"
+LINE 1: PREPARE make AS CREATE TABLE c1 AS SELECT 1;
+                        ^
+-- How much room a page keeps, which changes nothing, and tables that need not be there after a crash
+CREATE TABLE d1 (a int) WITH (fillfactor = 75);
+CREATE UNLOGGED TABLE d2 (a) WITH (fillfactor = 100) AS SELECT 1;
+CREATE INDEX ON d1 (a) WITH (fillfactor = '80');
+CREATE TABLE d3 (a int) WITH (fillfactor = 9);
+ERROR:  22023: value 9 out of bounds for option "fillfactor"
+DETAIL:  Valid values are between "10" and "100".
+CREATE INDEX ON d1 (a) WITH (fillfactor = 101);
+ERROR:  22023: value 101 out of bounds for option "fillfactor"
+DETAIL:  Valid values are between "10" and "100".
+SELECT * FROM d1, d2;
+ a | a 
+---+---
+(0 rows)
+

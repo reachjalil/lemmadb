@@ -97,7 +97,7 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
     publication|recursive view|role|routine|rule|schema|sequence|server|statistics|subscription|temp|temporary|\
-    text search|transform|trigger|trusted|type|unlogged|user|view";
+    text search|transform|trigger|trusted|type|user|view";
 
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
@@ -591,10 +591,9 @@ impl Parser<'_> {
         if !self.eat("( costs off )") && self.is("(") && !self.opens_query() {
             return self.refuse("EXPLAIN with an option other than COSTS OFF");
         }
-        if self.is("execute") {
-            return self.refuse("EXPLAIN EXECUTE");
+        if let Some(what) = self.phrase("create|declare|execute|refresh") {
+            return self.refuse(&format!("EXPLAIN {}", what.to_uppercase()));
         }
-        self.without("declare|refresh")?;
         self.query_or_change().map(Statement::Explain)
     }
 
@@ -629,8 +628,9 @@ impl Parser<'_> {
 impl Parser<'_> {
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
-        if self.eat("table") {
-            return self.create_table().map(Statement::CreateTable);
+        // An UNLOGGED table may be empty after a crash. Here it is one like the others.
+        if self.eat("table|unlogged table") {
+            return self.create_table();
         }
         let unique = self.eat("unique");
         if self.eat("index") {
@@ -672,21 +672,56 @@ impl Parser<'_> {
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
         self.eat("nulls distinct");
-        self.without("nulls not distinct|where")?;
+        self.without("nulls not distinct")?;
+        self.fill_factor()?;
+        self.without("where")?;
         Ok(CreateIndex { name, if_not_exists, unique, table, columns })
     }
 
-    fn create_table(&mut self) -> Parsed<CreateTable> {
+    fn create_table(&mut self) -> Parsed<Statement> {
         let if_not_exists = self.eat("if not exists");
         let name = Name { schema: None, ..self.table()? };
-        if self.is("as") {
-            return self.refuse("CREATE TABLE AS");
+        // Names without types are those for the columns of a query.
+        let has_names = self.is("(") && (self.is_sign(2, ",") || self.is_sign(2, ")"));
+        if has_names || !self.is("(") {
+            let columns = if has_names { self.tuple(Self::name)? } else { Vec::new() };
+            self.fill_factor()?;
+            return self.table_as(name, if_not_exists, columns).map(Statement::CreateTableAs);
         }
         let mut table = CreateTable { name, if_not_exists, columns: vec![], keys: vec![], checks: vec![] };
         if !self.eat("( )") {
             self.tuple(|parser| parser.column_or_constraint(&mut table))?;
         }
-        Ok(table)
+        self.fill_factor()?;
+        Ok(Statement::CreateTable(table))
+    }
+
+    /// The query of a CREATE TABLE, from its AS on
+    fn table_as(&mut self, name: Name, if_not_exists: bool, columns: Vec<Name>) -> Parsed<CreateTableAs> {
+        self.expect("as")?;
+        if self.is("execute") {
+            return self.refuse("CREATE TABLE AS EXECUTE");
+        }
+        let select = Box::new(self.select()?);
+        let mut is_empty = false;
+        if self.eat("with") {
+            is_empty = self.eat("no");
+            self.expect("data")?;
+        }
+        Ok(CreateTableAs { name, if_not_exists, columns, select, is_empty })
+    }
+
+    /// `WITH (fillfactor = 75)`, which says how much room the pages of a file keep. There are none here.
+    fn fill_factor(&mut self) -> Parsed<()> {
+        if !self.eat("with ( fillfactor =") {
+            return Ok(());
+        }
+        let value = self.setting()?;
+        if !value.parse().is_ok_and(|percent| matches!(percent, 10..=100)) {
+            let error = Error::new("22023", format!("value {value} out of bounds for option \"fillfactor\""));
+            return stop(error.detail("Valid values are between \"10\" and \"100\"."));
+        }
+        if self.is(",") { self.refuse("a storage parameter other than fillfactor") } else { self.expect(")") }
     }
 
     /// A column with its keys and checks, or one of those alone
