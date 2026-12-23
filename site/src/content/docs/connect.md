@@ -28,6 +28,8 @@ lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and t
 
 With `--anyone` it takes every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
+The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again.
+
 ## With psql
 
 ```console run terminal=2
@@ -141,6 +143,7 @@ A pool keeps connections open and lends them to one part of your program after a
 |---|---|
 | Simple queries | Yes, also with several statements in one text |
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
+| A simple query in the middle of a pipeline | It commits what the pipeline has done so far. In PostgreSQL a text with one statement leaves that to the `Sync` |
 | The rows of a portal | They are those that are there at its first `Execute`. In PostgreSQL they are those of its `Bind`, which makes a difference if the rows change in between |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
 | Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
