@@ -124,8 +124,9 @@ RATTLE=.local/rattle python3 proofs/record.py rattle-again
 
 The first command builds AnTT and the program that runs its second kernel, once. The other one takes ten minutes and 6 GB of
 memory. It gives the kernel each finished proof about the whole program and the crates that it links, and about Rattle's own
-logic and library: 1.4 million definitions and steps. It passes if the kernel accepts them all and the verdict rests on no
-axiom. What it doesn't look at is whether the verdict says what the contract of `main` says. That is the compiler's word.
+logic and library: 1.4 million definitions and steps. It passes if the kernel accepts them all, and if the verdict rests on no
+axiom and names the contract of `main`. It doesn't look at the code that the verdict is about. That this is the code of the
+program is the compiler's word.
 
 **Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if the
 database shows other rows or gives other answers after a restart in between. The compiler has proved that this never happens.

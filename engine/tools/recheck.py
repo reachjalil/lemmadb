@@ -11,8 +11,9 @@ the kernel each of these files: Rattle's logic, what is proved about each crate 
 verdict on the program. OUT/logs/kernel.log has what the kernel said. It passes only if no proof is refused and none is
 missing, and its last lines name the axioms that the verdict rests on. That takes eight minutes and 6 GB of memory.
 
-What it doesn't look at is the statement of the verdict. That this says what the contract of `main` says is the
-compiler's word, and so is that the program does what the verdict is about.
+The statement of the verdict has to name the contract of `main`, and proofs/Guarantee.antt of the program has that in the
+words of the logic. What nobody looks at here is the code in that statement. That it is the code of this program, and that
+the program does what the verdict is about, is the compiler's word.
 """
 import argparse
 import os
@@ -67,6 +68,9 @@ def main():
     finally:
         shutil.rmtree(run.folder, ignore_errors=True)
     said = (run.out / "logs/kernel.log").read_text().replace(f"{run.binaries()}/", "")
+    # With each hash it names something that the statement of the verdict mentions.
+    if not status and f'"Rattle-{verify.PROGRAM}-contracts.main-guarantee"' not in said:
+        raise SystemExit("The verdict isn't about the contract of `main`.")
     print("\n".join(line for line in said.splitlines() if not line.startswith("-- content hash of ")))
     raise SystemExit(status)
 
