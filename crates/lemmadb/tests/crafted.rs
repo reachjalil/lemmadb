@@ -28,6 +28,7 @@ fn commits() -> Commits {
         "DELETE FROM c WHERE x = 1",
         "BEGIN; CREATE TABLE d (x int UNIQUE); INSERT INTO d VALUES (1); CREATE INDEX d_x ON d (x); COMMIT",
         "DROP TABLE d; CREATE TABLE d (y text PRIMARY KEY)",
+        "CREATE SEQUENCE e MAXVALUE 5 CYCLE OWNED BY c.y; SELECT setval('e', 4)",
     ] {
         me.run(sql).unwrap();
     }
@@ -111,6 +112,9 @@ fn a_catalog_that_does_not_fit_is_refused() {
         ("an index with a gap before it", Box::new(move |all| entry(all, "c_x")[3] = number(1))),
         ("an index of another table", Box::new(|all| entry(all, "c_x")[2] = text("d"))),
         ("an index without a table", Box::new(|all| entry(all, "c_x")[2] = text("nobody"))),
+        ("a sequence that counts for a table", Box::new(move |all| entry(all, "e")[3] = number(2))),
+        ("a sequence that stands still", Box::new(|all| entry(all, "e")[4] = text("CREATE SEQUENCE e INCREMENT 0"))),
+        ("another sequence", Box::new(|all| entry(all, "e")[4] = text("CREATE SEQUENCE f"))),
     ];
     // Another name and other types that fit the same table are no reason.
     let mut fine = commits();

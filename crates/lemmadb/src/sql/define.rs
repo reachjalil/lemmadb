@@ -1,4 +1,4 @@
-//! CREATE, ALTER, DROP and TRUNCATE, for tables and indexes.
+//! CREATE, ALTER, DROP and TRUNCATE, for tables and indexes. What sequences do then is in `sequence`.
 //!
 //! What changes a table first changes its definition, which is a [`Table`]. Then `put` lets the engine and the catalog
 //! follow. The engine gives a table a fixed number of columns, and it can add an index but not drop one. Where that
@@ -6,17 +6,18 @@
 //! still see it, and for a ROLLBACK or a crash. It is gone with the next shorter log.
 
 use super::ast::{
-    Action, AlterTable, Check, ColumnDef, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Key, Name, Node,
-    Statement,
+    Action, AlterTable, Check, ColumnDef, Counting, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Identity, Key,
+    Name, Node, Statement,
 };
 use super::bind::{Binder, CASTS, is_system};
-use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, text_at};
+use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, sort_of, text_at};
 use super::compact;
-use super::eval::{Exp, internal, is_null};
+use super::eval::{Exp, Op, internal, is_null};
 use super::lex::{LONGEST, clip};
 use super::parse::CATALOGS;
-use super::run::{Fill, GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
+use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
+use super::sequence::{cannot_open, not_for};
 use super::tagged;
 use super::types::{Style, Type};
 use crate::{Answer, Error, Value};
@@ -30,14 +31,14 @@ const MOST_COLUMNS: usize = 1600;
 const MOST_KEYS: usize = 32;
 
 /// Rows of the catalog, each with its number in the engine
-type Entries = Vec<(u64, Row)>;
+pub type Entries = Vec<(u64, Row)>;
 
-fn exists(name: &str) -> Error {
+pub fn exists(name: &str) -> Error {
     Error::new("42P07", format!("relation \"{name}\" already exists"))
 }
 
 /// The same error as for a query, but PostgreSQL gives no place here.
-fn no_relation(name: &str) -> Error {
+pub fn no_relation(name: &str) -> Error {
     Error::new("42P01", format!("relation \"{name}\" does not exist"))
 }
 
@@ -46,13 +47,13 @@ fn has_constraint(table: &Table, name: &str) -> Error {
 }
 
 /// PostgreSQL has no place for most of what ALTER TABLE finds.
-fn unplaced(error: Error) -> Error {
+pub fn unplaced(error: Error) -> Error {
     Error { at: None, ..error }
 }
 
 /// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
 /// label, with a number if that is taken. If it is too long, the longer of the first two gets shorter.
-fn free_name(table: &str, columns: &str, label: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+pub fn free_name(table: &str, columns: &str, label: &str, mut taken: impl FnMut(&str) -> bool) -> String {
     let gap = if columns.is_empty() { "" } else { "_" };
     let mut number = String::new();
     loop {
@@ -230,34 +231,43 @@ fn add_check(table: &mut Table, check: &Check) -> Result<(), Error> {
     Ok(())
 }
 
+/// The error for a name that belongs to a relation of another sort
+pub fn is_not(name: &str, what: &str, sort: &str) -> Error {
+    let one = |sort: &str| format!("{} {sort}", if sort == "index" { "an" } else { "a" });
+    Error::new("42809", format!("\"{name}\" is not {}", one(what))).hint(format!(
+        "Use DROP {} to remove {}.",
+        sort.to_uppercase(),
+        one(sort)
+    ))
+}
+
 /// A definition that is changing, and what its rows have to do with those of the old one
-struct Draft {
-    table: Table,
-    /// Where each column gets its value from in a row of the old table
-    fills: Vec<Fill>,
+pub struct Draft {
+    pub table: Table,
+    /// What gives each column its value, from a row of the old table
+    fills: Vec<Exp>,
     /// The names of the checks that the rows haven't passed yet
     fresh: HashSet<String>,
 }
 
 impl Draft {
-    fn of(table: &Table) -> Draft {
-        let fills = (0..table.columns.len()).map(|at| Fill::Value(Exp::Column(at))).collect();
+    pub fn of(table: &Table) -> Draft {
+        let fills = (0..table.columns.len()).map(Exp::Column).collect();
         Draft { table: table.clone(), fills, fresh: HashSet::new() }
     }
 
     /// Whether each column has the same values as the one in its place in the old table
     fn has_same_rows(&self, old: &Table) -> bool {
-        let is_same = |(at, fill): (usize, &Fill)| matches!(fill, Fill::Value(Exp::Column(from)) if *from == at);
-        self.fills.len() == old.columns.len() && self.fills.iter().enumerate().all(is_same)
+        self.fills.len() == old.columns.len()
+            && self.fills.iter().enumerate().all(|(at, fill)| *fill == Exp::Column(at))
     }
 
     /// Whether PostgreSQL would leave the rows as they are. Then it finds two rows with the same key first, and
     /// otherwise last.
     fn keeps_rows(&self, old: &Table) -> bool {
         self.fills.iter().enumerate().all(|(at, fill)| match fill {
-            Fill::Value(Exp::Column(from)) => old.columns[*from].kind.size() == self.table.columns[at].kind.size(),
-            Fill::Value(exp) => exp.is_fixed(),
-            Fill::Next => false,
+            Exp::Column(from) => old.columns[*from].kind.size() == self.table.columns[at].kind.size(),
+            exp => exp.is_fixed(),
         })
     }
 
@@ -311,19 +321,23 @@ impl Rules<'_> {
 /// The steps that all definitions share
 impl Work<'_> {
     /// Notes that there was nothing to do.
-    fn skipped(&mut self, error: Error) {
+    pub fn skipped(&mut self, error: Error) {
         self.notices.push(skipping(error));
     }
 
-    fn tagged(&mut self, tag: &str) -> Result<Answer, Error> {
+    pub fn tagged(&mut self, tag: &str) -> Result<Answer, Error> {
         Ok(self.answer(tag.to_string(), None, Vec::new()))
     }
 
     /// Whether a relation has this name, in the catalog or in the new definition of this table
-    fn is_taken(&mut self, table: &Table, name: &str) -> bool {
+    pub fn is_taken(&mut self, table: &Table, name: &str) -> bool {
         let is_own = name == table.name || table.indexes.iter().any(|index| index.name == name);
         let named = row_named(self.turn.db(), self.transaction.xid, name);
-        is_own || name == SCHEMA_NAME || named.is_some_and(|(_, row)| text_at(&row, 2) != table.name)
+        is_own
+            || name == SCHEMA_NAME
+            || named.is_some_and(|(_, row)| text_at(&row, 2) != table.name)
+            || table.counts_with(name).is_some()
+            || self.implied(name).is_some_and(|other| other.name != table.name)
     }
 
     /// Adds a row to the catalog. Two transactions that take the same name wait for each other here.
@@ -338,7 +352,7 @@ impl Work<'_> {
         }
     }
 
-    fn drop_entry(&mut self, id: u64) -> Result<(), Error> {
+    pub fn drop_entry(&mut self, id: u64) -> Result<(), Error> {
         match self.turn.db().delete(self.transaction.xid, SCHEMA, id) {
             Outcome::Done => self.wrote_definition(GONE),
             // An index that is newer than the snapshot of this transaction, which can't delete its row
@@ -348,7 +362,7 @@ impl Work<'_> {
     }
 
     /// Writes a definition to the catalog, in the place of these rows. Those that stay the same aren't touched.
-    fn write_definition(&mut self, old: Entries, table: &Table) -> Result<(), Error> {
+    pub fn write_definition(&mut self, old: Entries, table: &Table) -> Result<(), Error> {
         let mut new: Entries = table.entries().into_iter().map(|row| (0, row)).collect();
         // Nobody could use a table that can't be read again.
         self.kept().read(&new)?;
@@ -364,7 +378,7 @@ impl Work<'_> {
     }
 
     /// Makes a table of the engine for this definition, with its indexes and no rows.
-    fn make(&mut self, table: &mut Table) -> Result<(), Error> {
+    pub fn make(&mut self, table: &mut Table) -> Result<(), Error> {
         let refused = || internal("the engine can't make a table");
         let db = self.turn.db();
         table.number = db.create_table(table.columns.len()).ok_or_else(refused)?;
@@ -378,7 +392,7 @@ impl Work<'_> {
 
     /// Closes the table that has this name, or whose index has it, and gives its definition with the rows of the
     /// catalog. Without such a name there is none.
-    fn close(&mut self, name: &str) -> Result<Option<(Arc<Table>, Entries)>, Error> {
+    pub fn close(&mut self, name: &str) -> Result<Option<(Arc<Table>, Entries)>, Error> {
         while let Some((_, row)) = row_named(self.turn.db(), self.transaction.xid, name) {
             let entries = self.claim(text_at(&row, 2), true)?;
             if entries.iter().any(|(_, row)| text_at(row, 1) == name) {
@@ -413,14 +427,10 @@ impl Work<'_> {
     }
 
     /// Puts a new definition in the place of the old one, with its rows.
-    fn put(&mut self, old: &Table, entries: Entries, mut draft: Draft) -> Result<(), Error> {
-        for fill in &mut draft.fills {
+    pub fn put(&mut self, old: &Table, entries: Entries, mut draft: Draft) -> Result<(), Error> {
+        for fill in draft.fills.iter_mut().filter(|fill| fill.is_fixed()) {
             // What is the same for all rows is worked out once, also if there are none.
-            if let Fill::Value(exp) = fill
-                && exp.is_fixed()
-            {
-                *exp = Exp::value(exp.eval(&[], self)?);
-            }
+            *fill = Exp::value(fill.eval(&[], self)?);
         }
         let shapes = |table: &Table| -> Vec<(Vec<usize>, bool)> {
             table.indexes.iter().map(|index| (index.columns.clone(), index.unique)).collect()
@@ -464,15 +474,14 @@ impl Work<'_> {
     /// Makes a new table of the engine, with the rows as the definition wants them.
     fn put_rows(&mut self, old: &Table, entries: Entries, mut draft: Draft) -> Result<(), Error> {
         self.make(&mut draft.table)?;
+        self.move_counters(old, &draft);
         let Draft { table, fills, .. } = &draft;
-        self.move_counters(old, table, fills);
-        let fills: Vec<(usize, &Fill)> = fills.iter().enumerate().collect();
         let rules = self.rules(old, &draft)?;
         let keys_first = draft.keeps_rows(old);
         let mut rows = Vec::new();
         for row in self.rows(old) {
             self.limits.check()?;
-            let new = self.filled_row(table, &fills, &row)?;
+            let new = fills.iter().map(|fill| fill.eval(&row, self)).collect::<Result<Row, _>>()?;
             if !keys_first {
                 rules.check(&new, self)?;
             }
@@ -508,7 +517,7 @@ impl Work<'_> {
     fn rules<'d>(&mut self, old: &Table, draft: &'d Draft) -> Result<Rules<'d>, Error> {
         let table = &draft.table;
         let is_new = |at: &usize| match &draft.fills[*at] {
-            Fill::Value(Exp::Column(from)) => table.columns[*at].not_null && !old.columns[*from].not_null,
+            Exp::Column(from) => table.columns[*at].not_null && !old.columns[*from].not_null,
             _ => table.columns[*at].not_null,
         };
         let not_null = (0..table.columns.len()).filter(is_new).collect();
@@ -520,16 +529,18 @@ impl Work<'_> {
 
     /// Lets the columns that count go on in a new table. Their old counters move along from now on, since a ROLLBACK
     /// goes back to those, and no number is given twice.
-    fn move_counters(&mut self, old: &Table, new: &Table, fills: &[Fill]) {
-        for (at, column) in new.columns.iter().enumerate().filter(|(_, column)| column.identity.is_some()) {
-            let Some(from) = old.column(&column.name.text).filter(|_| matches!(fills[at], Fill::Value(_))) else {
-                continue;
-            };
+    fn move_counters(&mut self, old: &Table, Draft { table, fills, .. }: &Draft) {
+        for sequence in (0..table.columns.len()).filter_map(|at| table.counting(at)) {
+            self.goes_on(&sequence);
+            let (new, at) = (sequence.counter, sequence.counter.1);
+            let from = old.column(&table.columns[at].name.text);
+            // A new column gets its numbers from its own counter, and has none to go on with.
+            let Some(from) = from.filter(|_| !matches!(fills[at], Exp::Call(Op::Count(_), _))) else { continue };
             let mut kept = self.kept();
-            if let Some(next) = kept.next(self.turn.db(), (old.number, from)) {
-                kept.count((new.number, at), next);
+            if let Some(state) = kept.state(self.turn.view(), self.transaction.xid, (old.number, from)) {
+                kept.count(new, state);
             }
-            self.transaction.moved.push(((new.number, at), (old.number, from)));
+            self.transaction.moved.push((new, (old.number, from)));
         }
     }
 }
@@ -541,7 +552,7 @@ fn skipping(error: Error) -> Error {
 
 /// CREATE SCHEMA public, which is always there, and DROP SCHEMA with names that no schema has. The rest is refused.
 pub fn schema(statement: &Statement) -> Result<Answer, Error> {
-    let Statement::DropSchema(drop) = statement else {
+    let Statement::Drop(drop) = statement else {
         let there = Error::new("42P06", "schema \"public\" already exists");
         let is_lenient = *statement == Statement::CreateSchema(true);
         return if is_lenient { Ok(tagged("CREATE SCHEMA", Some(skipping(there)))) } else { Err(there) };
@@ -563,7 +574,7 @@ pub fn schema(statement: &Statement) -> Result<Answer, Error> {
 /// CREATE and DROP
 impl Work<'_> {
     /// Whether a relation has this name already, which is an error without IF NOT EXISTS
-    fn is_there(&mut self, name: &Name, if_not_exists: bool) -> Result<bool, Error> {
+    pub fn is_there(&mut self, name: &Name, if_not_exists: bool) -> Result<bool, Error> {
         match self.context.settings.borrow().path().first() {
             _ if name.schema.is_some() => {}
             Some(&"public") => {}
@@ -571,7 +582,7 @@ impl Work<'_> {
             None => return Err(Error::new("3F000", "no schema has been selected to create in").at(name.at)),
         }
         let name = &name.text[..];
-        if name != SCHEMA_NAME && row_named(self.turn.db(), self.transaction.xid, name).is_none() {
+        if !self.is_taken(&Table::default(), name) {
             return Ok(false);
         }
         if !if_not_exists {
@@ -599,7 +610,7 @@ impl Work<'_> {
         let columns = query.columns.iter().enumerate().map(|(at, column)| {
             let own = || Name::new(column.name.clone(), 0);
             let name = create.columns.get(at).cloned().unwrap_or_else(own);
-            ColumnDef { name, kind: column.kind, not_null: false, default: None, identity: None }
+            ColumnDef::new(name, column.kind)
         });
         let (name, columns) = (create.name.clone(), columns.collect());
         let table = CreateTable { name, if_not_exists: false, columns, keys: Vec::new(), checks: Vec::new() };
@@ -628,7 +639,8 @@ impl Work<'_> {
             return Err(Error::new("0A000", "cannot use an existing index in CREATE TABLE").at(key.name.at));
         }
         check_width(create.columns.len())?;
-        let mut table = Table { name: create.name.text.clone(), columns: create.columns.clone(), ..Table::default() };
+        let (name, columns) = (create.name.text.clone(), create.columns.clone());
+        let mut table = Table { name, columns, ..Table::default() };
         let keys = settled(&create.keys);
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
@@ -638,7 +650,9 @@ impl Work<'_> {
             }
         }
         table.columns.iter().try_for_each(|column| check_not_system(&column.name))?;
-        (0..table.columns.len()).try_for_each(|at| self.new_default(&mut table, at))?;
+        table.columns.clear();
+        create.columns.iter().try_for_each(|column| self.push_column(&mut table, column))?;
+        (0..table.columns.len()).try_for_each(|at| self.settle_default(&mut table, at))?;
         for check in &create.checks {
             let twice = || Error::new("42710", format!("check constraint \"{}\" already exists", check.name.text));
             add_check(&mut table, check).map_err(|_| twice())?;
@@ -649,7 +663,7 @@ impl Work<'_> {
     }
 
     /// Settles what the default of a column says, if that is new.
-    fn new_default(&mut self, table: &mut Table, column: usize) -> Result<(), Error> {
+    pub fn new_default(&mut self, table: &mut Table, column: usize) -> Result<(), Error> {
         let rewritten = self.rewritten(|work| work.default(table, column).map(|_| ()))?;
         table.columns[column].default.iter_mut().for_each(|default| rewrite(default, &rewritten));
         Ok(())
@@ -670,6 +684,32 @@ impl Work<'_> {
         result.map(|()| rewritten)
     }
 
+    /// Adds a column to a definition. The sequence of one that counts gets its name, and with options it also gets an
+    /// entry in the catalog.
+    fn push_column(&mut self, table: &mut Table, column: &ColumnDef) -> Result<(), Error> {
+        let (options, mut column) = (&column.options, ColumnDef { options: Vec::new(), label: None, ..column.clone() });
+        let named =
+            |option: &Counting| if let Counting::Called(name) = option { Some(name.text.clone()) } else { None };
+        if column.identity.is_some() {
+            let name = match options.iter().find_map(named) {
+                Some(name) if self.is_taken(table, &name) => return Err(exists(&name)),
+                Some(name) => name,
+                None => free_name(&table.name, &column.name.text, "seq", |name| self.is_taken(table, name)),
+            };
+            if options.is_empty() {
+                self.known.given.get_mut().forget(&name);
+                let usual = free_name(&table.name, &column.name.text, "seq", |_| false);
+                column.label = Some(Name::new(name, 0)).filter(|name| name.text != usual);
+            } else {
+                let owner = Some((Name::new(&table.name, 0), column.name.clone()));
+                self.new_sequence(&name, owner, &[options, &[Counting::As(column.kind)][..]].concat())?;
+                column.options.push(Counting::Called(Name::new(name, 0)));
+            }
+        }
+        table.columns.push(column);
+        Ok(())
+    }
+
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
         let name = self.sought(&create.table);
         if name == SCHEMA_NAME {
@@ -677,6 +717,10 @@ impl Work<'_> {
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
+        if old.sequence.is_some() {
+            let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
+            return Err(error.detail(not_for("sequences")));
+        }
         check_keys(create.columns.len())?;
         let mut columns = Vec::new();
         for name in &create.columns {
@@ -711,7 +755,7 @@ impl Work<'_> {
         let is_open = self.context.settings.borrow().is_open();
         for (own, name) in self.once(&drop.names) {
             let found = self.close(name)?;
-            let one = Drop { names: vec![own.clone()], if_exists: drop.if_exists };
+            let one = Drop { names: vec![own.clone()], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
             let mut draft = Draft::of(&old);
@@ -721,20 +765,33 @@ impl Work<'_> {
         self.tagged("DROP INDEX")
     }
 
-    /// DROP TABLE. It closes each table first, since what others are writing to it would be gone without a word.
-    pub fn drop_table(&mut self, drop: &Drop) -> Result<Answer, Error> {
+    /// DROP TABLE and DROP SEQUENCE. This closes each of them first, since what others are writing to it would be gone
+    /// without a word.
+    pub fn drop_relations(&mut self, drop: &Drop) -> Result<Answer, Error> {
+        let mut sequences = Vec::new();
         for (own, name) in self.once(&drop.names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog());
             }
+            self.unfold_named(name, "")?;
             let rows = self.claim(name, true)?;
-            if rows.is_empty() {
-                self.no_table(own, drop.if_exists)?;
+            if rows.first().is_none_or(|(_, row)| sort_of(row) != drop.what) {
+                self.no_such(own, drop.what, drop.if_exists)?;
+            } else if drop.what == "sequence" {
+                self.check_unlinked(name)?;
+                sequences.push(name.to_string());
+            } else {
+                rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
+                sequences.extend(self.owned(name, None));
             }
-            rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
         }
-        self.tagged("DROP TABLE")
+        let what = match &drop.names[..] {
+            [name] => format!("{} {} because other objects depend on it", drop.what, self.described(&name.text)),
+            _ => "desired object(s) because other objects depend on them".to_string(),
+        };
+        self.drop_sequences(&what, &sequences, drop.cascades, &mut Table::default())?;
+        self.tagged(&format!("DROP {}", drop.what.to_uppercase()))
     }
 
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
@@ -745,34 +802,42 @@ impl Work<'_> {
                 return Err(is_catalog());
             }
             let entries = self.claim(name, true)?;
-            if entries.is_empty() {
-                let is_there = row_named(self.turn.db(), self.transaction.xid, name).is_some();
+            if entries.first().is_none_or(|(_, row)| sort_of(row) != "table") {
                 let other = Error::new("42809", format!("\"{name}\" is not a table"));
-                return Err(if is_there { other } else { no_relation(&own.shown()) });
+                return Err(if self.sort(name).is_some() { other } else { no_relation(&own.shown()) });
             }
             let old = self.kept().read(&entries)?;
             let mut draft = Draft::of(&old);
             self.make(&mut draft.table)?;
-            if !restarts {
-                self.move_counters(&old, &draft.table, &draft.fills);
+            if restarts {
+                let sequences = self.owned(name, None);
+                sequences.iter().try_for_each(|sequence| self.tell(sequence, &[Counting::Restart(None)]))?;
+            } else {
+                self.move_counters(&old, &draft);
             }
             self.write_definition(entries, &draft.table)?;
         }
         self.tagged("TRUNCATE TABLE")
     }
 
-    fn no_table(&mut self, name: &Name, if_exists: bool) -> Result<(), Error> {
-        let sought = self.sought(name);
-        let named = row_named(self.turn.db(), self.transaction.xid, sought);
+    /// Whether the relation with this name is a table, an index or a sequence, if there is one
+    fn sort(&mut self, name: &str) -> Option<&'static str> {
+        let named = row_named(self.turn.view(), self.transaction.xid, name);
+        named.map(|(_, row)| sort_of(&row)).or_else(|| self.implied(name).map(|_| "sequence"))
+    }
+
+    /// What DROP says about a name that no relation of its sort has
+    fn no_such(&mut self, name: &Name, what: &str, if_exists: bool) -> Result<(), Error> {
+        let sort = self.sort(self.sought(name));
         let name = &name.text;
-        if named.is_some_and(|(_, row)| text_at(&row, 0) == "index") {
-            let error = Error::new("42809", format!("\"{name}\" is not a table"));
-            return Err(error.hint("Use DROP INDEX to remove an index."));
+        if let Some(sort) = sort.filter(|sort| *sort != what) {
+            return Err(is_not(name, what, sort));
         }
+        let none = |code| Error::new(code, format!("{what} \"{name}\" does not exist"));
         if !if_exists {
-            return Err(Error::new("42P01", format!("table \"{name}\" does not exist")));
+            return Err(none("42P01"));
         }
-        self.skipped(Error::new("00000", format!("table \"{name}\" does not exist")));
+        self.skipped(none("00000"));
         Ok(())
     }
 
@@ -845,33 +910,48 @@ impl Work<'_> {
     }
 }
 
-/// ALTER TABLE and ALTER INDEX
+/// ALTER TABLE, ALTER INDEX and ALTER SEQUENCE
 impl Work<'_> {
-    pub fn alter_table(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
-        let tag = if alter.is_index { "ALTER INDEX" } else { "ALTER TABLE" };
-        let name = self.sought(&alter.name);
+    pub fn alter(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
+        let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));
         if name == SCHEMA_NAME {
             return Err(is_catalog());
         }
+        self.unfold_named(name, "")?;
         let Some((old, entries)) = self.close(name)? else {
             if !alter.if_exists {
                 return Err(no_relation(&alter.name.shown()));
             }
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
-            return self.tagged(tag);
+            return self.tagged(&tag);
         };
         let mut draft = Draft::of(&old);
-        match &alter.actions[..] {
-            [Action::Rename(new)] => self.rename(&mut draft.table, name, new)?,
-            _ if old.name != *name => {
-                return Err(Error::unsupported("ALTER TABLE for an index, other than RENAME TO,").at(alter.name.at));
+        let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME TO,"));
+        match (&old.sequence, &alter.actions[..]) {
+            (Some(_), [Action::Rename(new)]) => {
+                self.rename_sequence(&old, entries, &new.text)?;
+                return self.tagged(&tag);
             }
-            [Action::RenameColumn(from, to)] => rename_column(&mut draft.table, from, to)?,
-            [Action::RenameConstraint(from, to)] => self.rename_constraint(&mut draft.table, from, to)?,
-            actions => self.redefine(&old, &mut draft, actions)?,
+            (Some(sequence), [Action::Count(options)]) => {
+                self.alter_sequence(sequence, entries, options)?;
+                return self.tagged(&tag);
+            }
+            (Some(_), _) => return Err(refused("a sequence").at(alter.name.at)),
+            (None, [Action::Count(_)]) => {
+                return Err(cannot_open(name, if old.name == *name { "tables" } else { "indexes" }));
+            }
+            _ if alter.what == "sequence" => return Err(Error { hint: None, ..is_not(name, "sequence", "") }),
+            (None, [Action::Rename(new)]) => self.rename(&mut draft.table, name, new)?,
+            _ if old.name != *name => return Err(refused("an index").at(alter.name.at)),
+            (None, [Action::RenameColumn(from, to)]) => rename_column(&mut draft.table, from, to)?,
+            (None, [Action::RenameConstraint(from, to)]) => self.rename_constraint(&mut draft.table, from, to)?,
+            (None, actions) => self.redefine(&old, &mut draft, actions)?,
+        }
+        if let [Action::Rename(_) | Action::RenameColumn(..)] = &alter.actions[..] {
+            self.follow(&old, &mut draft.table)?;
         }
         self.put(&old, entries, draft)?;
-        self.tagged(tag)
+        self.tagged(&tag)
     }
 
     /// Gives another name to a table or to one of its indexes, whichever has this one.
@@ -951,9 +1031,9 @@ impl Work<'_> {
         for action in actions {
             if let Action::Default(name, Some(value)) = action {
                 let at = column_to("alter", &draft.table, name)?;
-                check_counts(&draft.table.columns[at], "a default")?;
+                self.unlink(&mut draft.table, at)?;
                 draft.table.columns[at].default = Some(value.clone());
-                self.new_default(&mut draft.table, at).map_err(unplaced)?;
+                self.settle_default(&mut draft.table, at).map_err(unplaced)?;
             }
         }
         Ok(())
@@ -963,22 +1043,35 @@ impl Work<'_> {
     fn take_away(&mut self, draft: &mut Draft, action: &Action) -> Result<(), Error> {
         let table = &mut draft.table;
         let (result, if_exists) = match action {
-            Action::DropColumn(name, if_exists) => {
-                (column_to("drop", table, name).map(|at| draft.drop_column(at)), *if_exists)
+            Action::DropColumn(name, if_exists, cascades) => {
+                let found = column_to("drop", table, name);
+                if let Ok(at) = found {
+                    draft.drop_column(at);
+                    let owned = self.owned(&draft.table.name, Some(&name.text));
+                    let of = format!("{} of table {}", name.text, self.described(&draft.table.name));
+                    let what = format!("column {of} because other objects depend on it");
+                    self.drop_sequences(&what, &owned, *cascades, &mut draft.table)?;
+                }
+                (found.map(|_| ()), *if_exists)
             }
             Action::DropConstraint(name, if_exists) => (draft.drop_constraint(&name.text), *if_exists),
             Action::Default(name, None) => {
                 let at = column_to("alter", table, name)?;
+                self.unlink(table, at).map_err(|error| match error.code {
+                    "42601" => error.hint("Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead."),
+                    _ => error,
+                })?;
                 table.columns[at].default = None;
-                (check_counts(&table.columns[at], "no number of its own"), false)
+                return Ok(());
             }
             Action::NotNull(name, false) => {
                 let at = column_to("alter", table, name)?;
+                self.unlink(table, at)?;
                 if table.key().contains(&at) {
                     return Err(Error::new("42P16", format!("column \"{}\" is in a primary key", name.text)));
                 }
                 table.columns[at].not_null = false;
-                (check_counts(&table.columns[at], "NULL"), false)
+                return Ok(());
             }
             _ => return Ok(()),
         };
@@ -998,12 +1091,25 @@ impl Work<'_> {
             self.skipped(error);
             return Ok(false);
         }
-        draft.table.columns.push(column.clone());
+        self.push_column(&mut draft.table, column)?;
         check_width(draft.table.columns.len())?;
         let at = draft.fills.len();
-        self.new_default(&mut draft.table, at).map_err(unplaced)?;
+        self.settle_default(&mut draft.table, at).map_err(unplaced)?;
         draft.fills.push(self.default(&draft.table, at)?);
         Ok(true)
+    }
+
+    /// Makes a `serial` column one with a default, which can change. An identity can't.
+    fn unlink(&mut self, table: &mut Table, at: usize) -> Result<(), Error> {
+        let column = &table.columns[at];
+        match column.identity {
+            Some(Identity::Serial) => self.unfold(table, at),
+            Some(_) => {
+                let what = format!("column \"{}\" of relation \"{}\"", column.name.text, table.name);
+                Err(Error::new("42601", format!("{what} is an identity column")))
+            }
+            None => Ok(()),
+        }
     }
 
     /// The value for a column with another type, from a row of the old table
@@ -1032,10 +1138,10 @@ impl Work<'_> {
     /// Gives a column another type, and says which one it is.
     fn change_type(&mut self, draft: &mut Draft, name: &Name, kind: Type, value: Exp) -> Result<usize, Error> {
         let at = column_to("alter", &draft.table, name)?;
-        if !matches!(draft.fills[at], Fill::Value(Exp::Column(_))) {
+        if !matches!(draft.fills[at], Exp::Column(_)) {
             return Err(Error::new("0A000", format!("cannot alter type of column \"{}\" twice", name.text)));
         }
-        draft.fills[at] = Fill::Value(value);
+        draft.fills[at] = value;
         let was = draft.table.columns[at].kind;
         let mut checks = draft.table.checks.clone();
         for check in checks.iter_mut().filter_map(|check| uses(&mut check.expr, &name.text).then_some(&*check)) {
@@ -1048,10 +1154,14 @@ impl Work<'_> {
             }
             draft.fresh.insert(check.name.text.clone());
         }
-        draft.table.columns[at].kind = kind;
         if !matches!(kind, Type::Int2 | Type::Int4 | Type::Int8) {
-            check_counts(&draft.table.columns[at], "another type than an integer")?;
+            let of_identity = |_| Error::new("22023", "identity column type must be smallint, integer, or bigint");
+            self.unlink(&mut draft.table, at).map_err(of_identity)?;
         }
+        if let [Counting::Called(sequence)] = &draft.table.columns[at].options[..] {
+            self.tell(&sequence.text, &[Counting::As(kind)])?;
+        }
+        draft.table.columns[at].kind = kind;
         if let Some(default) = &mut draft.table.columns[at].default {
             // It gives what it says, even if the old type had no room for that. Only a quoted literal has got its type
             // from the column.
@@ -1070,15 +1180,6 @@ impl Work<'_> {
         draft.table.indexes.iter().filter(is_there).try_for_each(|index| check_scales(&draft.table, &index.columns))?;
         Ok(at)
     }
-}
-
-/// Refuses something for a column that counts its rows. For PostgreSQL a `serial` is one with a default, and an identity
-/// is one with its own rules, and the definition doesn't say which of the two it was.
-fn check_counts(column: &ColumnDef, what: &str) -> Result<(), Error> {
-    if column.identity.is_none() {
-        return Ok(());
-    }
-    Err(Error::unsupported(format!("{what} for column \"{}\", which counts its rows,", column.name.text)))
 }
 
 fn rename_column(table: &mut Table, name: &Name, new: &Name) -> Result<(), Error> {

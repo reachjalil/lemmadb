@@ -1077,10 +1077,10 @@
       "id": "sql-definitions",
       "area": "sql",
       "label": "tested",
-      "says": "What makes, changes or drops a table or an index is undone with the transaction that did it.",
-      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE and for CREATE and DROP INDEX, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
+      "says": "What makes, changes or drops a table, an index or a sequence is undone with the transaction that did it.",
+      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE, for CREATE and DROP INDEX and for CREATE, ALTER and DROP SEQUENCE, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "crates/lemmadb/tests/sql.rs",
+      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "crates/lemmadb/tests/sql.rs",
                 "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
     },
     {

@@ -287,17 +287,30 @@ fn a_write_waits_only_for_what_it_changes() {
 #[test]
 fn a_number_waits_for_the_end_of_its_transaction() {
     let insert = "INSERT INTO numbered (v) VALUES (1) RETURNING id";
+    let next = "SELECT nextval('numbered_id_seq')";
     at_once((CHANGE, "BEGIN", insert), "1");
+    at_once((CHANGE, "BEGIN", next), "1");
+    at_once((CHANGE, next, "SELECT currval('numbered_id_seq'), lastval()"), "1,1");
+    later((CHANGE, "", next), "1");
+    later((CHANGE, "", "SELECT setval('numbered_id_seq', 5)"), "5");
+    // These tell of the sequence itself, and so of what another session has done with it.
+    let twice = "SELECT nextval('numbered_id_seq') FROM generate_series(1, 2)";
+    let to_the_end = "SELECT setval('numbered_id_seq', 2147483647) FROM generate_series(1, 2)";
+    for before in ["", "BEGIN"] {
+        later((twice, before, "SELECT last_value, is_called FROM numbered_id_seq"), "2,t");
+        later((to_the_end, before, next), "2200H");
+    }
     later((CHANGE, "BEGIN", "INSERT INTO numbered (v) SELECT v FROM t WHERE id = 1 RETURNING v"), "11");
-    for (end, expected) in [("COMMIT", "COMMIT"), ("ROLLBACK", "ROLLBACK"), ("SELECT 1 / 0", "22012")] {
+    let ends = [("COMMIT", "COMMIT"), ("ROLLBACK", "ROLLBACK"), ("SELECT 1 / 0", "22012")];
+    for ((end, expected), take) in ends.iter().flat_map(|end| [(*end, insert), (*end, next)]) {
         let disk = Disk::default();
         let db = Database::on(disk.clone()).unwrap();
         db.connect().run(START).unwrap();
         disk.hold(true);
         let mut me = Session::new(&db);
-        assert_eq!((me.now("BEGIN"), me.now(insert), me.now(insert)), ("BEGIN".into(), "1".into(), "2".into()));
+        assert_eq!((me.now("BEGIN"), me.now(take), me.now(take)), ("BEGIN".into(), "1".into(), "2".into()));
         // Its own rows are no reason to wait either.
-        assert_eq!(me.now("SELECT count(*) FROM numbered"), "2");
+        assert_eq!(me.now("SELECT count(*) FROM numbered"), if take == next { "0" } else { "2" });
         let mut asked = me.ask(end);
         assert!(asked.waits(), "{end}");
         disk.hold(false);
@@ -305,6 +318,31 @@ fn a_number_waits_for_the_end_of_its_transaction() {
         let mut later = Database::on(Memory(disk.state().durable.clone())).unwrap().connect();
         assert_eq!(said(&mut later, insert), "3", "after {end}");
     }
+}
+
+/// Some take back the transaction in which they got one, and some give the sequence a new definition.
+#[test]
+fn nobody_gets_the_number_of_another() {
+    const EACH: i64 = 120;
+    let db = Database::memory();
+    db.connect().run("CREATE SEQUENCE s; CREATE TABLE t (id int)").unwrap();
+    let work = |mut me: Connection| {
+        let mut taken = Vec::new();
+        while (taken.len() as i64) < EACH {
+            let ends = [("", ""), ("BEGIN", "ROLLBACK"), ("BEGIN", "COMMIT"), ("ALTER SEQUENCE s OWNED BY t.id", "")];
+            let (before, after) = ends[taken.len() % ends.len()];
+            me.run(before).unwrap();
+            taken.push(said(&mut me, "SELECT nextval('s')").parse::<i64>().unwrap());
+            me.run(after).unwrap();
+        }
+        taken
+    };
+    let mut all = thread::scope(|scope| {
+        let threads = Vec::from_iter((0..4).map(|_| scope.spawn(|| work(db.connect()))));
+        Vec::from_iter(threads.into_iter().flat_map(|thread| thread.join().unwrap()))
+    });
+    all.sort_unstable();
+    assert_eq!(all, Vec::from_iter(1..=4 * EACH));
 }
 
 /// While it waits for a key, another session writes down the number that it has taken. It still waits for that one.

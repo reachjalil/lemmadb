@@ -23,6 +23,10 @@ COUNTED = "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE, n s
 CHANGES = ["ALTER TABLE t ADD COLUMN w int DEFAULT 7", "ALTER TABLE t DROP COLUMN w", "ALTER TABLE t ALTER v TYPE bigint",
            "ALTER TABLE t ADD CONSTRAINT much CHECK (v < 45)", "ALTER TABLE t DROP CONSTRAINT IF EXISTS much",
            "ALTER TABLE t RENAME TO s", "ALTER TABLE s RENAME TO t", "TRUNCATE t", "TRUNCATE t RESTART IDENTITY"]
+# Whoever takes a number keeps others from changing the sequence until the transaction ends.
+NUMBERS = ["SELECT nextval('q')", "SELECT nextval('q'), nextval('q')", "SELECT setval('q', 50)",
+           "INSERT INTO t VALUES (100 + nextval('q'), 1, NULL) RETURNING id", "ALTER SEQUENCE q INCREMENT BY 3",
+           "ALTER SEQUENCE q RESTART", "ALTER SEQUENCE q OWNED BY t.id", "ALTER SEQUENCE q OWNED BY NONE"]
 # Rows are then changed in the order of their ids, as in LemmaDB. Else one of the two could lock them in another.
 BY_ID = "SET enable_seqscan = off; SET enable_indexscan = on"
 
@@ -98,17 +102,20 @@ class Schedule:
         hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
         crossing = rng.random() < 0.3  # Each takes one row after the other, so that a deadlock is likely
         moving = rng.random() < 0.3  # The table comes and goes. Only READ COMMITTED always finds a new one
-        self.start = [COUNTED if moving else START[0], START[1]]
+        counting = not moving and rng.random() < 0.3
+        self.start = [COUNTED if moving else START[0], START[1], "CREATE SEQUENCE q"]
         self.steps, is_open = [], [False] * self.count
         for _ in range(rng.randint(8, 32)):
             session = rng.randrange(self.count)
             if rng.random() < (0.15 if is_open[session] else 0.85):
-                level = "" if moving else rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
+                level = "" if moving or counting else rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
                 word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
                 self.steps.append(Turn(session, word))
                 is_open[session] = not is_open[session]
             elif moving and rng.random() < 0.3:
                 self.steps.append(Turn(session, defining(rng, is_open[session])))
+            elif counting and rng.random() < 0.7:
+                self.steps.append(Turn(session, rng.choice(NUMBERS)))
             elif crossing:
                 self.steps.append(Turn(session, taking(rng, rng.randint(1, 3))))
             else:
@@ -123,7 +130,7 @@ class Schedule:
 
     def shown(self):
         lines = self.start + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
-        lines[2:2] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
+        lines[3:3] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
         return "\n".join(f"    {line}" + (";" if line[:2] != "--" else "") for line in lines)
 
     def run(self, theirs, ours, counts=None):
@@ -135,7 +142,7 @@ class Schedule:
     # ---- PostgreSQL
 
     def ask_postgres(self, side, turns):
-        side.client.rows("DROP TABLE IF EXISTS t, s")
+        side.client.rows("DROP TABLE IF EXISTS t, s; DROP SEQUENCE IF EXISTS q")
         for sql in self.start:
             side.client.rows(sql)
         while len(side.sessions) < self.count:

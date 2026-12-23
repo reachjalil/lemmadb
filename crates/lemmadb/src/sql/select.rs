@@ -9,6 +9,7 @@ use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::from::{Tables, add, name_of, use_all};
 use super::run::{Row, Work};
+use super::sequence::Phase;
 use super::subquery::{Args, Stack};
 use super::types::array::Array;
 use super::types::{NUMERIC, Type, numeric, to_float};
@@ -320,7 +321,11 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let Tables { sources, inputs, conditions: mut all, .. } = Tables::of(work, &select.from)?;
     let place = if inputs.iter().any(|it| matches!(it.from, Reads::With(_, true))) { RECURSION } else { "" };
     let mut binder = Binder::new(&sources, work, place);
+    // PostgreSQL works out the list once the rows have their order, unless that depends on the list.
+    let is_last = select.counts && !select.distinct && select.order.is_empty();
+    binder.phase = if is_last { Phase::List } else { Phase::Before };
     let mut outputs = outputs(&mut binder, &select.items)?;
+    binder.phase = Phase::Before;
     if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
         // PostgreSQL points at the first query for a column of the whole.
         outputs.iter_mut().zip(&parts[0].places).for_each(|((_, it), at)| it.at = *at);

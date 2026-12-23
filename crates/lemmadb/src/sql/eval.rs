@@ -7,6 +7,7 @@ use super::arrays::Act;
 use super::ast::Binary;
 use super::print::quoted_name;
 use super::run::Work;
+use super::sequence::Ask;
 use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
@@ -203,6 +204,8 @@ pub enum Op {
     Configure,
     /// `current_schema`
     Schema,
+    /// A function on a sequence. `sequence` puts the place of that among those of the statement before the arguments.
+    Count(Ask),
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
@@ -233,7 +236,7 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Configure, _))
+    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Configure | Op::Count(_), _))
         || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
@@ -388,6 +391,9 @@ impl Op {
             if let Value::Text(text) = value {
                 room = room.beside(text.len())?;
             }
+        }
+        if let Op::Count(ask) = self {
+            return room.work.count(ask, values);
         }
         let value = self.apply(values, &room.work.limits, room.work.context.style.get())?;
         // A bytea is twice as long when it is a text.

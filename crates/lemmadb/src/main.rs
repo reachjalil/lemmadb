@@ -256,7 +256,7 @@ fn inspect(folder: &str) -> io::Result<bool> {
 }
 
 /// What the log says about names. The engine's table 0 is the catalog, where each table and each index has a
-/// row with its kind, its name, its table, its number and its SQL. Table 1 counts for identity columns.
+/// row with its kind, its name, its table, its number and its SQL. Table 1 counts for the sequences.
 #[derive(Default)]
 struct Catalog {
     tables: BTreeMap<usize, String>,

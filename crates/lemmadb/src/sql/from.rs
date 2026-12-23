@@ -160,7 +160,11 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             None => {
                 let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
                 let columns = columns_of(&table);
-                (&name.text, Reads::Table(table), columns)
+                let from = match &table.sequence {
+                    Some(sequence) => Reads::Values(vec![work.row_of(sequence)]),
+                    None => Reads::Table(table),
+                };
+                (&name.text, from, columns)
             }
         },
         From::Call(call, is_counted) => {

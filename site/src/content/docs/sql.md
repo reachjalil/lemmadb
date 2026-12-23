@@ -47,7 +47,7 @@ DROP INDEX city_name;
 | `NOT NULL` | As in PostgreSQL |
 | `CHECK` | On a column or on the table. The condition can use each column of the row |
 | `DEFAULT` | Any expression without columns |
-| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
+| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. An identity can have the options of a [sequence](#sequences), as in `GENERATED ALWAYS AS IDENTITY (START WITH 100)` |
 
 A server can have [several databases](/docs/connect#several-databases), each with tables of its own.
 
@@ -72,7 +72,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. Of PostgreSQL's own catalog, `pg_catalog`, there is only `pg_database`, the list of [all databases](/docs/connect#several-databases).
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Of PostgreSQL's own catalog, `pg_catalog`, there is only `pg_database`, the list of [all databases](/docs/connect#several-databases).
 
 ## Changing tables
 
@@ -102,6 +102,41 @@ Dropping a column, a key or, in a transaction with other statements, an index wr
 
 A new name, default, check or `NOT NULL`, a type with more room, such as `bigint` for an `int`, and an index or a key that is made by itself leave the rows where they are. So they work for a table of any size.
 
+## Sequences
+
+A sequence gives one number after the other to whoever asks. LemmaDB makes one for each `serial` and each identity column, and you can make others:
+
+```sql run
+CREATE SEQUENCE ticket AS integer START WITH 1000 INCREMENT BY 10;
+CREATE TABLE visitor (
+  number int DEFAULT nextval('ticket') PRIMARY KEY,
+  name text
+);
+INSERT INTO visitor (name) VALUES ('Ann'), ('Ben') RETURNING number;
+SELECT currval('ticket'), lastval();
+SELECT nextval('ticket') AS number, name FROM city;
+SELECT setval('city_id_seq', coalesce(max(id), 1)) FROM city;
+ALTER SEQUENCE ticket OWNED BY visitor.number;
+ALTER SEQUENCE ticket RESTART WITH 2000;
+SELECT last_value, is_called FROM ticket;
+DROP TABLE visitor;
+```
+
+| Statement or function | What it does |
+|---|---|
+| `CREATE SEQUENCE`, `ALTER SEQUENCE` | They take `AS` with a type of whole numbers, `INCREMENT BY`, `MINVALUE`, `MAXVALUE`, `START WITH`, `CYCLE` and `OWNED BY`. `ALTER SEQUENCE` has `RESTART` and `RENAME TO` too |
+| `DROP SEQUENCE` | If the default of a column uses the sequence, it only goes with `CASCADE`, which takes that default away |
+| `nextval('ticket')` | Gives the next number |
+| `currval('ticket')`, `lastval()` | Give the last number that this session got from `nextval`, for one sequence or for any |
+| `setval('ticket', 50)` | Makes 50 the last number, so that the next one comes after it. With `false` behind the 50, it is the next one itself |
+| `pg_get_serial_sequence('city', 'id')` | Gives the name of the sequence behind a column, which is `public.city_id_seq` here |
+
+The sequence of a `serial` or an identity column has the names of its table and its column in its own, as in `city_id_seq`, and all of this works for it too. It goes together with the column. So does one that you have given to a column with `OWNED BY`.
+
+A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again. What `ALTER SEQUENCE` has done is undone by a `ROLLBACK`, and what `setval` has done isn't.
+
+`nextval` and `setval` can stand in `VALUES`, behind `SET` and `DEFAULT`, and in the list of a query without `ORDER BY` and `DISTINCT`. Elsewhere they are refused, since it would depend on LemmaDB's way through the rows who gets which number. The name of the sequence can be a text or a parameter, but can't come from a row.
+
 ## Changing rows
 
 ```sql run
@@ -120,7 +155,7 @@ DELETE FROM city WHERE name LIKE 'Town%';
 
 `ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
-`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or begin at 1 again if `RESTART IDENTITY` stands behind the names.
+`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or start over if `RESTART IDENTITY` stands behind the names.
 
 ## Queries
 
@@ -483,6 +518,8 @@ For a client, `current_user` and `current_database()` are the names that it [con
 
 `pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
 
+`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences).
+
 These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside of each, as in `string_agg(name, ', ' ORDER BY people DESC)`. `FILTER` behind one leaves rows out of it, as in `count(*) FILTER (WHERE people > 1000000)`:
 
 | Function | What it gives |
@@ -571,6 +608,7 @@ Each of these is refused by name:
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
+| `SELECT nextval('ticket'), name FROM city ORDER BY name` | `SELECT nextval('ticket'), name FROM (SELECT name FROM city ORDER BY name) AS c`. A query in `FROM` puts the rows in order before they get their numbers |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
@@ -601,7 +639,7 @@ Each of these is refused by name:
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
 
-There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`), and so is one with a name of your own, such as `shop.customer`.
 
@@ -625,6 +663,7 @@ These run, and do something else than in PostgreSQL:
 | An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
+| `CACHE 20` for a sequence, and `log_cnt` in `SELECT * FROM ticket` | A session takes 20 numbers at once, so those of two sessions don't come in order. `log_cnt` says how many are in the log before their use | Each number is taken alone, and written to the log by itself. So `CACHE` changes nothing, and `log_cnt` is `0` |
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two `CREATE INDEX` for one table at the same time, with the same name or both without one | The second fails with `23505` too | The second runs once the first is done. So it fails with `42P07`, does nothing with `IF NOT EXISTS`, or chooses another name |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |

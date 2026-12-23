@@ -51,7 +51,19 @@ ALTER TABLE u_pkey ADD COLUMN b int
 ALTER TABLE t OWNER TO u
 ALTER TABLE t ENABLE ROW LEVEL SECURITY
 ALTER INDEX u_pkey SET (fillfactor = 70)
-ALTER SEQUENCE s RESTART
+ALTER SEQUENCE s SET SCHEMA u
+CREATE TEMP SEQUENCE n
+SELECT DISTINCT nextval('s')
+SELECT nextval('s') FROM t ORDER BY a
+SELECT 1 FROM t WHERE a < nextval('s')
+SELECT max(nextval('s')) FROM t
+SELECT nextval('s') UNION SELECT 1
+SELECT * FROM (SELECT nextval('s')) AS x
+VALUES (nextval('s'))
+UPDATE t SET a = 1 WHERE a = setval('s', 1)
+UPDATE t SET a = nextval('s') WHERE a = currval('s')
+INSERT INTO t VALUES (1) RETURNING nextval('s')
+SELECT nextval(n) FROM (SELECT 's' AS n) AS x
 CREATE VIEW v AS SELECT 1
 CREATE DATABASE d
 ALTER DATABASE d OWNER TO me
@@ -63,7 +75,6 @@ CREATE SCHEMA public AUTHORIZATION u
 CREATE SCHEMA public CREATE TABLE n (a int)
 DROP SCHEMA public CASCADE
 DROP SCHEMA IF EXISTS n, information_schema
-CREATE SEQUENCE s
 CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'
 CREATE TRIGGER g BEFORE INSERT ON t EXECUTE FUNCTION f()
 CREATE USER u
@@ -117,6 +128,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
+    me.run("CREATE SEQUENCE s").unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");

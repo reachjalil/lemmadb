@@ -7,8 +7,9 @@
 
 use super::ast::{Drop, Name};
 use super::bind::Login;
-use super::catalog::{COUNTERS, Kept, SCHEMA, Table, first, number_at, row_named, rows_of, text_at};
+use super::catalog::{COUNTERS, Kept, SCHEMA, first, number_at, row_named, rows_of, sort_of, text_at};
 use super::check::check;
+use super::define::is_not;
 use super::eval::internal;
 use super::run::{Row, size_in_log};
 use crate::store::{Limits, Store, Turn};
@@ -174,28 +175,18 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
             copy.put(number, row)?;
             ids.push(id);
         }
-        for (column, next) in counters(old, xid, kept, &table) {
-            copy.put(COUNTERS, vec![Value::Int(number as i64), Value::Int(column), Value::Int(next)])?;
+        for column in table.counters() {
+            let Some((next, is_fresh)) = kept.state(old, xid, (table.number, column)) else { continue };
+            let flag = is_fresh.then_some((!column, 1));
+            for (column, says) in [(column, next)].into_iter().chain(flag) {
+                let key = [number, column].map(|part| Value::Int(part as i64));
+                copy.put(COUNTERS, key.into_iter().chain([Value::Int(says)]).collect())?;
+            }
         }
         tables.push(Copied { from: table.number, to: number, ids });
     }
     copy.commit()?;
     Ok((copy.db.hand_over(), copy.rows, tables))
-}
-
-/// The identity columns of a table that have given a value, and the next one of each
-fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
-    let mut all = Vec::new();
-    for (column, definition) in table.columns.iter().enumerate() {
-        if definition.identity.is_some() {
-            let key = [Value::Int(table.number as i64), Value::Int(column as i64)];
-            let row = old.index_scan(xid, COUNTERS, 0, &key).and_then(|mut rows| rows.pop());
-            let cached = kept.counters.get(&(table.number, column)).copied();
-            let next = cached.or(row.map(|(_, row)| number_at(&row, 2) as i64));
-            all.extend(next.map(|next| (column as i64, next)));
-        }
-    }
-    all
 }
 
 /// DROP INDEX, with its notices, if that is all that a transaction does. The engine can't drop one, so this writes the
@@ -257,8 +248,7 @@ pub fn named(db: &Db, xid: u64, drop: &Drop, is_open: bool) -> Result<(Vec<u64>,
             continue;
         };
         if text_at(&row, 0) == "table" {
-            let error = Error::new("42809", format!("\"{name}\" is not an index"));
-            return Err(error.hint("Use DROP TABLE to remove a table."));
+            return Err(is_not(name, "index", sort_of(&row)));
         }
         // The index of a key has no text of its own.
         if text_at(&row, 4).is_empty() {

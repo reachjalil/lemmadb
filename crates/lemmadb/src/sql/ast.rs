@@ -26,6 +26,11 @@ impl Name {
         Name::new(text, at).of(Name::new("pg_catalog", at))
     }
 
+    /// One from the catalog, which finds its table whatever the search_path says
+    pub fn known(text: &str) -> Name {
+        Name { schema: Some("public".to_string()), ..Name::new(text, 0) }
+    }
+
     /// The same with the name of its schema in front of it
     pub fn of(self, schema: Name) -> Name {
         Name { at: schema.at, schema: Some(schema.text), ..self }
@@ -60,12 +65,11 @@ pub enum Statement {
     CreateTable(CreateTable),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
+    CreateSequence(CreateSequence),
     AlterTable(AlterTable),
-    DropTable(Drop),
-    DropIndex(Drop),
+    Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
     CreateSchema(bool),
-    DropSchema(Drop),
     /// With `RESTART IDENTITY` if the flag is set
     Truncate(Vec<Name>, bool),
     Insert(Insert),
@@ -173,15 +177,60 @@ pub struct ColumnDef {
     /// NOT NULL, also as part of a primary key or an identity
     pub not_null: bool,
     pub default: Option<Expr>,
-    /// `serial` types are an identity by default too
     pub identity: Option<Identity>,
+    /// What stands in the parentheses of an identity. The catalog only has the name of the sequence there.
+    pub options: Vec<Counting>,
+    /// The name in front of NOT NULL. In the catalog it is the one of the sequence behind the column, if that has kept it
+    /// from when the table or the column had another name. LemmaDB 0.2.0 reads such a text too, and doesn't mind the name.
+    pub label: Option<Name>,
 }
 
+impl ColumnDef {
+    pub fn new(name: Name, kind: Type) -> ColumnDef {
+        ColumnDef { name, kind, not_null: false, default: None, identity: None, options: Vec::new(), label: None }
+    }
+}
+
+/// What a column is that counts
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Identity {
+    /// `serial` and its kind. For PostgreSQL such a column has a default.
+    Serial,
     /// Only the database gives values.
     Always,
     ByDefault,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateSequence {
+    pub name: Name,
+    pub if_not_exists: bool,
+    pub options: Vec<Counting>,
+}
+
+/// Something that a sequence is told
+#[derive(Clone, Debug, PartialEq)]
+pub enum Counting {
+    /// `AS integer`, whose limits it has if nothing else is said
+    As(Type),
+    /// `INCREMENT BY`
+    By(i64),
+    /// `MINVALUE`, or `NO MINVALUE`
+    Least(Option<i64>),
+    /// `MAXVALUE`, or `NO MAXVALUE`
+    Most(Option<i64>),
+    /// `START WITH`
+    Start(i64),
+    /// `CYCLE`, or `NO CYCLE`
+    Cycles(bool),
+    /// How many numbers a session takes at once. Here it always takes one.
+    Cache(i64),
+    /// `RESTART WITH`, or without a number from where it started
+    Restart(Option<i64>),
+    /// `OWNED BY` a column, with which it is dropped, or `OWNED BY NONE`
+    Owner(Option<(Name, Name)>),
+    /// `SEQUENCE NAME`, which only an identity has
+    Called(Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,20 +262,20 @@ pub struct CreateIndex {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlterTable {
-    /// ALTER INDEX, which only gives another name
-    pub is_index: bool,
+    /// `table`, `index` or `sequence`
+    pub what: &'static str,
     pub if_exists: bool,
     pub name: Name,
     /// If one gives another name, it is the only one.
     pub actions: Vec<Action>,
 }
 
-/// What ALTER TABLE does. A flag behind a name is `IF EXISTS`.
+/// What ALTER TABLE does. A flag behind a name is `IF EXISTS`, and one behind that is CASCADE.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// What CREATE TABLE has between two commas: a column with its keys and checks, or only one of those
     Add(CreateTable),
-    DropColumn(Name, bool),
+    DropColumn(Name, bool, bool),
     DropConstraint(Name, bool),
     /// `None` is DROP DEFAULT.
     Default(Name, Option<Expr>),
@@ -234,16 +283,21 @@ pub enum Action {
     NotNull(Name, bool),
     /// With the value behind USING
     Type(Name, Type, Option<Expr>),
-    /// Another name for the table, or for an index
+    /// Another name for the table, the index or the sequence
     Rename(Name),
+    /// ALTER SEQUENCE
+    Count(Vec<Counting>),
     RenameColumn(Name, Name),
     RenameConstraint(Name, Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drop {
+    /// `table`, `index` or `sequence`
+    pub what: &'static str,
     pub names: Vec<Name>,
     pub if_exists: bool,
+    pub cascades: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +387,8 @@ pub struct Select {
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
+    /// Whether a sequence counts for it, so that it can't only read. This is known of a whole statement.
+    pub counts: bool,
 }
 
 impl Select {

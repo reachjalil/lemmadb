@@ -25,6 +25,10 @@ of those before it, from 0.1.0 on.
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were
   described as `text`, and with another column in the list they could have the type of that one.
+- **Sequences**: `CREATE`, `ALTER` and `DROP SEQUENCE`, `nextval`, `currval`, `lastval` and `setval`, and defaults such as
+  `nextval('ticket')`. The sequence behind a `serial` or an identity column has PostgreSQL's name for it, such as
+  `city_id_seq`, and works like any other. `pg_get_serial_sequence` gives that name. An identity can have options, as in
+  `GENERATED ALWAYS AS IDENTITY (START WITH 100)`.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,

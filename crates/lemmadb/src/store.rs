@@ -26,9 +26,9 @@
 //!   could have written, ON CONFLICT, CREATE and DROP, and an error of anyone who saw the newest state, since "duplicate
 //!   key" tells of a row. So does EXPLAIN: a plan rests on the indexes and on how many rows there are, and no snapshot
 //!   has those.
-//! - A number of a `serial` column waits for the end of its transaction, whether that is a COMMIT, a ROLLBACK or an error.
-//!   A row that has it comes behind it in the log, and so does every higher number. So the whole log is all but the
-//!   numbers at its end. Only the error that a column has none left waits for those too.
+//! - A number of a sequence waits for the end of its transaction, whether that is a COMMIT, a ROLLBACK or an error. A row
+//!   that has it comes behind it in the log, and so does every higher number. So the whole log is all but the numbers at
+//!   its end. Only what tells of a sequence itself waits for those too, such as the error that it has none left.
 //! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
 //!
 //! The engine is behind a lock that readers share. If others wait to have it alone, a read that begins later first lets
@@ -115,7 +115,7 @@ struct Engine {
     start: u64,
     /// The position of the first byte that the engine still has. It hands its log over to whoever writes it.
     base: u64,
-    /// The last numbers of `serial` columns that were written, one behind the other, if nothing came after them
+    /// The last numbers of sequences that were written, one behind the other, if nothing came after them
     numbers: Range<u64>,
     /// How many transactions are open
     open: usize,
@@ -714,7 +714,7 @@ impl Turn<'_> {
     }
 
     /// Makes it wait for the log up to this position.
-    pub fn rest_on(&mut self, position: u64) {
+    pub fn rest_on(&self, position: u64) {
         self.rests.set(self.rests.get().max(position));
     }
 
@@ -773,7 +773,7 @@ impl Turn<'_> {
         outcome
     }
 
-    /// Commits the number of a `serial` column that was used, before its transaction ends. If the program stops before
+    /// Commits a number of a sequence that was used, before its transaction ends. If the program stops before
     /// that, it can be given again, as in PostgreSQL.
     pub fn commit_number(&mut self, xid: u64) -> Outcome {
         let engine = self.engine_mut();

@@ -7,10 +7,11 @@
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{
-    Index, Kept, Known, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters,
+    Counter, Index, Kept, Known, SCHEMA_HINT, SCHEMA_NAME, Table, number_at, rows_of, write_counters,
 };
-use super::eval::{Exp, internal, is_null, is_true};
+use super::eval::{Exp, Op, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
+use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
 use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
@@ -20,7 +21,7 @@ use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use lemmadb_core::lemma_wal::MAX_PAYLOAD;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -32,22 +33,22 @@ pub type Row = Vec<Value>;
 pub struct Transaction {
     pub xid: u64,
     pub repeatable: bool,
-    /// How many rows it has written, also only to try them, and numbers of `serial` columns, so that the store knows
-    /// when to clean up
+    /// How many rows it has written, also only to try them, and numbers of sequences, so that the store knows when to
+    /// clean up
     pub written: usize,
     /// How many bytes they need in the log
     size: usize,
     /// The engine's numbers of the tables whose definition it has written. Nobody else can change that before it ends.
     pub made: Vec<usize>,
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
-    pub moved: Vec<((usize, usize), (usize, usize))>,
+    pub moved: Vec<(Counter, Counter)>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
     claims: bool,
     /// Where the log ended when it took the snapshot that it keeps, or `u64::MAX` if it keeps none
     pub sees: u64,
     /// Whether it has changed a definition
     pub defines: bool,
-    /// Where the log ended after its last number of a `serial` column. They are stored with its end, whatever that is.
+    /// Where the log ended after its last number of a sequence. They are stored with its end, whatever that is.
     pub numbers: u64,
 }
 
@@ -124,6 +125,8 @@ pub struct Work<'a> {
     /// Whether it has waited, so that rows may have changed since it read them
     waited: bool,
     pub notices: Vec<Error>,
+    /// The sequences that it uses
+    pub asked: Vec<Asked>,
     /// What EXPLAIN shows, if this is for one
     pub plan: RefCell<Option<Vec<String>>>,
     /// Its subqueries, with PostgreSQL's word for each
@@ -148,16 +151,8 @@ struct Rules {
     checks: Vec<Exp>,
 }
 
-/// Where the value of a column comes from
-#[derive(Clone)]
-pub enum Fill {
-    Value(Exp),
-    /// The counter of the column
-    Next,
-}
-
-/// Columns that a statement gives a value to, and what they get
-type Set = Vec<(usize, Fill)>;
+/// Columns that a statement gives a value to, and what they get, in the order in which PostgreSQL works that out
+type Set = Vec<(usize, Exp)>;
 
 /// The columns of the answer, and what they show of each row
 type Returning = Option<(Vec<Column>, Vec<Exp>)>;
@@ -165,8 +160,8 @@ type Returning = Option<(Vec<Column>, Vec<Exp>)>;
 pub struct Insert {
     rules: Rules,
     rows: Supply,
-    /// What each column of the table gets where a row has nothing of its own for it
-    fills: Vec<Fill>,
+    /// What the columns get for which a row has nothing of its own
+    fills: Set,
     conflict: Option<Conflict>,
     returning: Returning,
     /// Whether it has subqueries that depend on its rows
@@ -197,7 +192,7 @@ impl Conflict {
 }
 
 /// What a new row has of its own, the row that the rest comes from, and what they give, if that is known by now
-type New<'i> = (&'i [(usize, Fill)], Row, Option<Result<Row, Error>>);
+type New<'i> = (&'i [(usize, Exp)], Row, Option<Result<Row, Error>>);
 
 /// The number of a row that is there, the row, and what becomes of it, if that is known by now
 type Found = (u64, Row, Option<Result<Row, Error>>);
@@ -341,6 +336,7 @@ impl<'a> Work<'a> {
             is_alone,
             waited: false,
             notices: Vec::new(),
+            asked: Vec::new(),
             plan: RefCell::default(),
             subplans: RefCell::default(),
             queries: Queries::default(),
@@ -359,6 +355,12 @@ impl<'a> Work<'a> {
         if name.schema.is_some() || name.text == SCHEMA_NAME || is_open() { &name.text } else { "" }
     }
 
+    /// How a message shows the name of a relation that something depends on
+    pub fn described(&self, name: &str) -> String {
+        let is_open = self.context.settings.borrow().is_open();
+        if is_open { Name::new(name, 0).to_string() } else { Name::known(name).to_string() }
+    }
+
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         let sought = self.sought(name);
@@ -368,7 +370,11 @@ impl<'a> Work<'a> {
             return Ok(table.clone());
         }
         let found = self.kept().table(self.turn.view(), self.transaction.xid, sought)?;
-        let table = found.ok_or_else(|| no_relation(name))?;
+        let implied = |work: &mut Self| {
+            let table = work.implied(sought)?;
+            table.counting(table.counts_with(sought)?).map(|sequence| Arc::new(Table::of(sequence)))
+        };
+        let table = found.or_else(|| implied(self)).ok_or_else(|| no_relation(name))?;
         if name.text != SCHEMA_NAME {
             self.settle(false)?;
         }
@@ -500,10 +506,13 @@ impl<'a> Work<'a> {
             return Err(is_catalog());
         }
         let rows = self.claim(self.sought(name), false)?;
+        let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
+        if table.sequence.is_some() {
+            return Err(Error::new("42809", format!("cannot change sequence \"{}\"", name.text)));
+        }
         if rows.is_empty() {
             return Err(no_relation(name));
         }
-        let table = self.kept().read(&rows)?;
         let checks = self.bind_checks(&table, &table.checks)?;
         Ok(Rules { table, checks })
     }
@@ -519,15 +528,15 @@ impl<'a> Work<'a> {
     }
 
     /// What a column gets if nobody gives it a value
-    pub fn default(&mut self, table: &Table, column: usize) -> Result<Fill, Error> {
+    pub fn default(&mut self, table: &Table, column: usize) -> Result<Exp, Error> {
         let definition = &table.columns[column];
         if definition.identity.is_some() {
-            return Ok(Fill::Next);
+            return self.next_number(table, column);
         }
-        let Some(default) = &definition.default else { return Ok(Fill::Value(Exp::value(Value::Null))) };
+        let Some(default) = &definition.default else { return Ok(Exp::value(Value::Null)) };
         let mut binder = Binder::new(&[], self, DEFAULTS);
         let it = binder.expr(default)?;
-        Ok(Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "default expression")?))
+        binder.assign(it, &definition.name.text, definition.kind, "default expression")
     }
 
     /// The values that EXECUTE gives to parameters of these types. All types are settled before any of them is worked out.
@@ -550,15 +559,14 @@ impl<'a> Work<'a> {
             }
             targets.push(column);
         }
-        if insert.columns.is_empty() {
+        if insert.columns.is_empty() && insert.rows != Rows::Defaults {
             targets.extend(0..table.columns.len());
         }
-        let fills = (0..table.columns.len()).map(|column| self.default(table, column));
-        let mut fills: Vec<Fill> = fills.collect::<Result<_, _>>()?;
-        let rows = match &insert.rows {
+        let mut fills = Set::new();
+        let mut rows = match &insert.rows {
             Rows::Defaults => Supply::Values(vec![Set::new()]),
             Rows::Values(rows) => {
-                let mut sets = Vec::new();
+                let (mut sets, mut defaults) = (Vec::new(), HashMap::new());
                 for row in rows {
                     if row.len() != rows[0].len() {
                         let place = row.iter().flatten().next().map_or(insert.table.at, |expr| expr.at);
@@ -566,8 +574,9 @@ impl<'a> Work<'a> {
                     }
                     let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
                     check_count(insert, targets.len(), &places)?;
-                    sets.push(self.bind_row(table, &targets, row)?);
+                    sets.push(self.bind_row(table, &targets, row, &mut defaults)?);
                 }
+                targets.truncate(rows[0].len());
                 Supply::Values(sets)
             }
             Rows::Select(select) => {
@@ -576,17 +585,27 @@ impl<'a> Work<'a> {
                 let place = |at: usize| (!select.is_values()).then_some(at);
                 let places: Vec<Option<usize>> = values.iter().map(|it| place(it.at)).collect();
                 check_count(insert, targets.len(), &places)?;
+                targets.truncate(values.len());
                 let mut binder = Binder::new(&[], self, "");
                 for (column, it) in targets.iter().zip(values) {
                     check_identity(table, *column)?;
                     let definition = &table.columns[*column];
                     let value = binder.assign(it, &definition.name.text, definition.kind, "expression");
-                    let value = value.map_err(|error| Error { at: error.at.and_then(place), ..error })?;
-                    fills[*column] = Fill::Value(value);
+                    fills.push((*column, value.map_err(|error| Error { at: error.at.and_then(place), ..error })?));
                 }
                 Supply::Query(Box::new(query))
             }
         };
+        for column in (0..table.columns.len()).filter(|column| !targets.contains(column)) {
+            fills.push((column, self.default(table, column)?));
+        }
+        if let Supply::Values(sets) = &mut rows
+            && let [only] = &mut sets[..]
+        {
+            // Of several rows PostgreSQL makes a list first, which has the order of the text.
+            only.append(&mut fills);
+            only.sort_by_key(|(column, _)| *column);
+        }
         let conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
         let returning = self.bind_returning(table, alias, &insert.returning)?;
@@ -596,16 +615,30 @@ impl<'a> Work<'a> {
         Ok(Insert { rows, fills, conflict, returning, asks, rules })
     }
 
-    /// One row of VALUES. A column with DEFAULT is left out.
-    fn bind_row(&mut self, table: &Table, targets: &[usize], row: &[Option<Expr>]) -> Result<Set, Error> {
+    /// One row of VALUES. `defaults` has those that a row before has asked for.
+    fn bind_row(
+        &mut self,
+        table: &Table,
+        targets: &[usize],
+        row: &[Option<Expr>],
+        defaults: &mut HashMap<usize, Exp>,
+    ) -> Result<Set, Error> {
         let mut binder = Binder::new(&[], self, "VALUES");
+        binder.phase = Phase::Writes;
+        let values = binder.all(row.iter().map(Option::as_ref))?;
         let mut set = Set::new();
-        for (column, it) in targets.iter().zip(binder.all(row.iter().map(Option::as_ref))?) {
-            let Some(it) = it else { continue };
+        for (column, it) in targets.iter().zip(values) {
+            let Some(it) = it else {
+                if !defaults.contains_key(column) {
+                    defaults.insert(*column, self.default(table, *column)?);
+                }
+                set.push((*column, defaults[column].clone()));
+                continue;
+            };
             check_identity(table, *column)?;
             let definition = &table.columns[*column];
-            let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
-            set.push((*column, Fill::Value(value)));
+            let mut binder = Binder::new(&[], self, "VALUES");
+            set.push((*column, binder.assign(it, &definition.name.text, definition.kind, "expression")?));
         }
         Ok(set)
     }
@@ -639,7 +672,9 @@ impl<'a> Work<'a> {
     }
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
-        let values = Binder::new(sources, self, "UPDATE").all(set.iter().map(|it| it.value.as_ref()))?;
+        let mut binder = Binder::new(sources, self, "UPDATE");
+        binder.phase = Phase::Writes;
+        let values = binder.all(set.iter().map(|it| it.value.as_ref()))?;
         let mut all = Set::new();
         for (Assign { column: name, field, .. }, value) in set.iter().zip(values) {
             let is_table = field.is_some() && sources[0].name == name.text;
@@ -663,11 +698,12 @@ impl<'a> Work<'a> {
                 }
                 Some(it) => {
                     let mut binder = Binder::new(sources, self, "UPDATE");
-                    Fill::Value(binder.assign(it, &name.text, definition.kind, "expression")?)
+                    binder.assign(it, &name.text, definition.kind, "expression")?
                 }
             };
             all.push((column, fill));
         }
+        all.sort_by_key(|(column, _)| *column);
         Ok(all)
     }
 
@@ -716,7 +752,8 @@ impl<'a> Work<'a> {
         }
         let answer = self.answer_to(ready);
         // After an error too, since the numbers that it has used are gone.
-        if !matches!(ready, Ready::Query(_) | Ready::Explain(..)) {
+        let only_reads = matches!(ready, Ready::Query(_)) && !self.takes_numbers();
+        if !only_reads && !matches!(ready, Ready::Explain(..)) {
             self.write_counters()?;
         }
         answer
@@ -742,7 +779,7 @@ impl<'a> Work<'a> {
             Ready::Change(change) => self.change(change),
             Ready::CreateTableAs(create, query) => self.create_table_as(create, query),
             Ready::Explain(inner, columns) => {
-                self.explain(inner)?;
+                self.undone(|work| work.explain(inner))?;
                 let mut lines = self.plan.take().unwrap_or_default();
                 let with = self.queries.with.take();
                 let with: Vec<_> = with.iter().flatten().map(|it| it.lines()).filter(|it| !it.is_empty()).collect();
@@ -759,9 +796,10 @@ impl<'a> Work<'a> {
             }
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
-            Ready::Other(Statement::AlterTable(alter)) => self.alter_table(alter),
-            Ready::Other(Statement::DropTable(drop)) => self.drop_table(drop),
-            Ready::Other(Statement::DropIndex(drop)) => self.drop_index(drop),
+            Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
+            Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
+            Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
+            Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),
             Ready::Other(Statement::Truncate(names, restarts)) => self.truncate(names, *restarts),
             Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
@@ -798,28 +836,10 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// The value that a column gets, from a row with what the expression needs
-    fn filled(&mut self, table: &Table, column: usize, fill: &Fill, row: &[Value]) -> Result<Value, Error> {
-        match fill {
-            Fill::Value(exp) => exp.eval(row, self),
-            Fill::Next => {
-                let mut kept = self.kept();
-                let next = next_value(self.turn.db(), &mut kept, table, column).inspect_err(|_| {
-                    // That none is left tells of the last one, and whoever has taken that may not have stored it yet.
-                    self.turn.rest_on(self.turn.end());
-                })?;
-                let mut counter = (table.number, column);
-                while let Some((_, old)) = self.transaction.moved.iter().find(|(new, _)| *new == counter) {
-                    kept.count(*old, next + 1);
-                    counter = *old;
-                }
-                Ok(Value::Int(next))
-            }
-        }
-    }
-
-    pub fn filled_row(&mut self, table: &Table, fills: &[(usize, &Fill)], source: &Row) -> Result<Row, Error> {
-        fills.iter().map(|(column, fill)| self.filled(table, *column, fill, source)).collect()
+    /// A new row. `source` has what its expressions need.
+    fn filled(&self, insert: &Insert, own: &[(usize, Exp)], source: &Row) -> Result<Row, Error> {
+        let row = insert.rules.table.columns.iter().map(|_| Value::Null).collect();
+        set_all(own.iter().chain(&insert.fills), row, source, self)
     }
 
     /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
@@ -836,7 +856,7 @@ impl<'a> Work<'a> {
             self.prepare(|work| {
                 for (own, source, ready) in &mut rows {
                     work.limits.check()?;
-                    let row = work.filled_row(&insert.rules.table, &insert.fills(own), source);
+                    let row = work.filled(insert, own, source);
                     // Another error waits until the turn of its row comes.
                     _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
                     *ready = Some(row);
@@ -848,13 +868,12 @@ impl<'a> Work<'a> {
     }
 
     fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
-        let table = &insert.rules.table;
         let (mut touched, mut done) = (HashSet::new(), Vec::new());
         for (own, source, ready) in self.new_rows(insert)? {
             self.limits.check()?;
             let row = match ready {
-                Some(row) => self.numbered(table, &insert.fills(own), row?)?,
-                None => self.filled_row(table, &insert.fills(own), &source)?,
+                Some(row) => self.numbered(own.iter().chain(&insert.fills), row?, &source)?,
+                None => self.filled(insert, own, &source)?,
             };
             done.extend(self.insert_row(insert, row, &mut touched)?);
         }
@@ -862,25 +881,23 @@ impl<'a> Work<'a> {
     }
 
     /// Does what a statement that writes has to do before, so that its subqueries see nothing of what it writes. The
-    /// numbers that identity columns got here are given back, since PostgreSQL takes one when a row is written.
+    /// numbers that it took here are given back, since PostgreSQL takes one when a row is written.
     fn prepare<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         self.queries.stage.set(Stage::Prepares);
-        let kept = self.kept();
-        let before = (kept.counters.clone(), kept.counted.clone());
-        drop(kept);
-        let done = work(self);
-        let mut kept = self.kept();
-        (kept.counters, kept.counted) = before;
+        let done = self.undone(work);
         self.queries.stage.set(Stage::Writes);
         done
     }
 
     /// A row that was prepared, now with numbers that are used up
-    fn numbered(&mut self, table: &Table, fills: &[(usize, &Fill)], mut row: Row) -> Result<Row, Error> {
-        for (column, fill) in fills.iter().filter(|(_, fill)| matches!(fill, Fill::Next)) {
-            row[*column] = self.filled(table, *column, fill, &[])?;
-        }
-        Ok(row)
+    fn numbered<'e>(
+        &self,
+        fills: impl Iterator<Item = &'e (usize, Exp)>,
+        row: Row,
+        source: &Row,
+    ) -> Result<Row, Error> {
+        let counts = |exp: &Exp| exp.has(&|part| matches!(part, Exp::Call(Op::Count(_), _)));
+        set_all(fills.filter(|(_, fill)| counts(fill)), row, source, self)
     }
 
     /// Asks the subqueries what they will be asked again once this row is written.
@@ -891,7 +908,7 @@ impl<'a> Work<'a> {
             let (db, xid) = (self.turn.view(), self.transaction.xid);
             let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
             if let Some((_, old)) = indexes.find_map(|index| holder(db, xid, table, index, row, None)) {
-                new = self.merged(table, update, &old, row)?;
+                new = self.merged(update, &old, row)?;
             }
         }
         let items = insert.returning.as_ref().map_or(&[][..], |(_, items)| items);
@@ -1028,7 +1045,7 @@ impl<'a> Work<'a> {
         if !self.lock_row(table, id, &old)? {
             return Ok(None);
         }
-        let Some(new) = self.merged(table, update, &old, row)? else { return Ok(Some(None)) };
+        let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
         insert.rules.check(&new, self)?;
         let before = self.turn.db().mark(self.transaction.xid);
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
@@ -1044,33 +1061,18 @@ impl<'a> Work<'a> {
     }
 
     /// What DO UPDATE makes of a row that is there and a new one. `None` if its condition isn't true.
-    fn merged(
-        &mut self,
-        table: &Table,
-        (set, filter): &(Set, Option<Exp>),
-        old: &Row,
-        row: &Row,
-    ) -> Result<Option<Row>, Error> {
+    fn merged(&mut self, (set, filter): &(Set, Option<Exp>), old: &Row, row: &Row) -> Result<Option<Row>, Error> {
         let mut both = copy_row(old);
         both.extend(copy_row(row));
         match filter {
             Some(filter) if !is_true(&filter.eval(&both, self)?) => Ok(None),
-            _ => self.changed(table, set, old, &both).map(Some),
+            _ => set_all(set, copy_row(old), &both, self).map(Some),
         }
     }
 
     /// What becomes of a row, which is itself if it is deleted
     fn new_row(&mut self, change: &Change, row: &Row) -> Result<Row, Error> {
-        change.set.as_ref().map_or(Ok(copy_row(row)), |set| self.changed(&change.rules.table, set, row, row))
-    }
-
-    /// The row with new values. They are worked out from `from`, which has the row and perhaps more.
-    fn changed(&mut self, table: &Table, set: &[(usize, Fill)], row: &Row, from: &Row) -> Result<Row, Error> {
-        let mut new = copy_row(row);
-        for (column, fill) in set {
-            new[*column] = self.filled(table, *column, fill, from)?;
-        }
-        Ok(new)
+        set_all(change.set.iter().flatten(), copy_row(row), row, self)
     }
 
     /// The rows that an UPDATE or a DELETE is about. If it has subqueries that depend on them, these are asked now, and
@@ -1122,10 +1124,7 @@ impl<'a> Work<'a> {
                 (row, ready) = (now, None);
             }
             let new = match ready.take() {
-                Some(new) => {
-                    let fills: Vec<_> = change.set.iter().flatten().map(|(column, fill)| (*column, fill)).collect();
-                    self.numbered(table, &fills, new?)?
-                }
+                Some(new) => self.numbered(change.set.iter().flatten(), new?, &row)?,
                 None => self.new_row(change, &row)?,
             };
             let before = self.turn.db().mark(xid);
@@ -1252,13 +1251,6 @@ impl<'a> Work<'a> {
 }
 
 impl Insert {
-    /// What each column gets for a row that has these of its own
-    fn fills<'f>(&'f self, own: &'f [(usize, Fill)]) -> Vec<(usize, &'f Fill)> {
-        let mut all: Vec<&Fill> = self.fills.iter().collect();
-        own.iter().for_each(|(column, fill)| all[*column] = fill);
-        all.into_iter().enumerate().collect()
-    }
-
     /// What EXPLAIN shows for the step that writes
     fn lines(&self) -> Vec<String> {
         let table = &self.rules.table;
@@ -1275,7 +1267,20 @@ impl Insert {
 
 /// The expressions in a SET
 fn values(set: &Set) -> impl Iterator<Item = &Exp> {
-    set.iter().filter_map(|(_, fill)| if let Fill::Value(exp) = fill { Some(exp) } else { None })
+    set.iter().map(|(_, exp)| exp)
+}
+
+/// The row with new values, which are worked out from `source`
+fn set_all<'e>(
+    set: impl IntoIterator<Item = &'e (usize, Exp)>,
+    mut row: Row,
+    source: &Row,
+    work: &Work,
+) -> Result<Row, Error> {
+    for (column, exp) in set {
+        row[*column] = exp.eval(source, work)?;
+    }
+    Ok(row)
 }
 
 /// Whether a statement that writes has subqueries that depend on its rows. They have to give the same answer again once

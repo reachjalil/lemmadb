@@ -10,6 +10,7 @@ use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
+use super::sequence::{Ask, Phase};
 use super::subquery::{Args, Asks, Scope, from_outside};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float};
@@ -254,6 +255,7 @@ const FUNCTIONS: &[Function] = &[
     ("current_setting", &[Text, Bool], Text, Op::Setting),
     ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
+    ("currval", &[Text], Int8, Op::Count(Ask::Current)),
     ("date_part", &[Text, Date], Float8, Op::Part(Date)),
     ("date_part", &[Text, TIMESTAMP], Float8, Op::Part(TIMESTAMP)),
     ("date_part", &[Text, TIMESTAMPTZ], Float8, Op::Part(TIMESTAMPTZ)),
@@ -280,6 +282,7 @@ const FUNCTIONS: &[Function] = &[
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
     ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
     ("initcap", &[Text], Text, Op::Capitals),
+    ("lastval", &[], Int8, Op::Count(Ask::Last)),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size(1)),
@@ -295,6 +298,7 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(true, false))),
     ("md5", &[Text], Text, Op::Md5),
     ("md5", &[Bytea], Text, Op::Md5),
+    ("nextval", &[Text], Int8, Op::Count(Ask::Next)),
     ("now", &[], TIMESTAMPTZ, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size(1)),
     ("octet_length", &[Char(None)], Int4, Op::Size(1)),
@@ -304,6 +308,7 @@ const FUNCTIONS: &[Function] = &[
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("pg_get_serial_sequence", &[Text, Text], Text, Op::Count(Ask::Behind)),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
@@ -328,6 +333,8 @@ const FUNCTIONS: &[Function] = &[
     ("set_bit", &[Bytea, Int8, Int4], Bytea, Op::Place(1)),
     ("set_byte", &[Bytea, Int4, Int4], Bytea, Op::Place(8)),
     ("set_config", &[Text, Text, Bool], Text, Op::Configure),
+    ("setval", &[Text, Int8], Int8, Op::Count(Ask::Set)),
+    ("setval", &[Text, Int8, Bool], Int8, Op::Count(Ask::Set)),
     ("sha224", &[Bytea], Bytea, Op::Sha(224)),
     ("sha256", &[Bytea], Bytea, Op::Sha(256)),
     ("sha384", &[Bytea], Bytea, Op::Sha(384)),
@@ -664,6 +671,8 @@ pub struct Binder<'a, 'w> {
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
     pub place: &'static str,
+    /// When this is worked out, which decides whether a sequence can count there
+    pub phase: Phase,
     /// The name of the column of each subquery that is a value, by its place in the text
     names: Vec<(usize, String)>,
 }
@@ -685,7 +694,9 @@ pub const RECURSION: &str = "a recursive query's recursive term";
 
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
-        Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
+        let (aggregates, places, names) = (Vec::new(), Vec::new(), Vec::new());
+        let phase = if place == DEFAULTS { Phase::Writes } else { Phase::Before };
+        Binder { sources, hidden: 0, work, aggregates, places, place, phase, names }
     }
 
     /// A condition as EXPLAIN shows it, which nobody needs otherwise
@@ -1542,6 +1553,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             kinds.iter().map(|kind| (vec![*kind; *count], *kind, Op::Math(*math, *kind)))
         };
         let numbers = MATH.iter().filter(|function| function.0 == name).flat_map(on);
+        let first = args.first().map_or(at, |first| first.at);
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
         let (args, (_, kind, op)) = self.choose(own.chain(numbers).collect(), shown, args, at)?;
@@ -1549,6 +1561,13 @@ impl<'a, 'w> Binder<'a, 'w> {
             // The day is that of the session's zone.
             Op::Known if kind.is_time() => Typed::new(Exp::value(self.known(name)), TIMESTAMPTZ, at).cast(kind, false),
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
+            Op::Count(_) if self.place == ARGUMENTS => {
+                return Err(Error::unsupported("a number of a sequence in the arguments of EXECUTE,").at(at));
+            }
+            Op::Count(ask) => {
+                let exp = self.work.ask_sequence(ask, args, self.phase, first);
+                Typed::new(exp.map_err(|error| if error.code == "0A000" { error.at(at) } else { error })?, kind, at)
+            }
             _ => Typed::call(op, args, kind, at),
         })
     }
@@ -1641,10 +1660,10 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
-        let outside = (mem::replace(&mut self.place, INSIDE), self.places.len());
+        let outside = (mem::replace(&mut self.place, INSIDE), mem::take(&mut self.phase), self.places.len());
         let inside = self.inside(call, at);
-        self.place = outside.0;
-        self.places.truncate(outside.1);
+        (self.place, self.phase) = (outside.0, outside.1);
+        self.places.truncate(outside.2);
         let (aggregate, kind) = inside?;
         let args = &aggregate.args;
         let is_own = |part: &Exp| matches!(part, Exp::Column(_));

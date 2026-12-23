@@ -18,6 +18,7 @@
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
+//! | `sequence` | What counts for `nextval`, `serial` and identities |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |
@@ -36,6 +37,7 @@ pub mod parse;
 mod print;
 mod run;
 mod select;
+mod sequence;
 mod settings;
 mod subquery;
 mod sums;
@@ -498,8 +500,13 @@ impl Connection {
                 self.take_snapshot()?;
                 self.deallocate(name.as_ref())?
             }
-            Statement::Nothing(_, tag) => tagged(tag, None),
-            Statement::CreateSchema(_) | Statement::DropSchema(_) => {
+            Statement::Nothing(_, tag) => {
+                if *tag == "DISCARD SEQUENCES" {
+                    self.known.given.take();
+                }
+                tagged(tag, None)
+            }
+            Statement::CreateSchema(_) | Statement::Drop(ast::Drop { what: "schema", .. }) => {
                 self.take_snapshot()?;
                 define::schema(statement)?
             }
@@ -509,6 +516,7 @@ impl Connection {
             }
             Statement::DiscardAll => {
                 Arc::make_mut(&mut self.settings).reset(true);
+                self.known.given.take();
                 self.deallocate(None)?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
@@ -520,7 +528,7 @@ impl Connection {
                 self.tell(looked.notices);
                 vacuum(&self.store, &self.limits)?
             }
-            Statement::DropIndex(drop) if is_alone && is_last => {
+            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last => {
                 let is_open = self.settings.is_open();
                 let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
                 Answer { notices, ..tagged("DROP INDEX", None) }
@@ -842,7 +850,7 @@ pub(crate) fn no_statement(name: &str) -> Error {
 /// Whether a statement can share the engine with others. EXPLAIN of a write waits for its table as the write does.
 fn only_reads(statement: &Statement) -> bool {
     match statement {
-        Statement::Select(_) => true,
+        Statement::Select(select) => !select.counts,
         Statement::Explain(explained) => only_reads(explained),
         _ => false,
     }
