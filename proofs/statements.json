@@ -740,7 +740,7 @@
     {
       "name": "flushed_kept",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 114,
+      "line": 115,
       "statement": "pub flushed_kept : (db : Db) → Reach db → (rest : List ℕ) → Begins db.log (recover (db.log ++ rest)).0.log",
       "comment": "What a flush has confirmed is there after a start, whatever bytes stand behind it. They can even be a whole frame with the right checksum.",
       "under": []
@@ -748,7 +748,7 @@
     {
       "name": "acknowledged",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 185,
+      "line": 197,
       "statement": "pub acknowledged : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Begins was.log later.db.log",
       "comment": "An answer goes out when the disk has the whole log that it rests on. At every later moment that log is still there, after any number of crashes, and what else is in the log stands behind it.",
       "under": []
@@ -756,7 +756,7 @@
     {
       "name": "acknowledged_rows",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 215,
+      "line": 227,
       "statement": "pub acknowledged_rows : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Has was later.db",
       "comment": "No commit that somebody heard of is missing at any later moment, and none is there in part.",
       "under": []
@@ -764,15 +764,15 @@
     {
       "name": "killed_known",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 228,
-      "statement": "pub killed_known : (now : Moment) → Later new now → Known now now.late",
-      "comment": "If the program was only killed, and the power stayed on, that is always so: the start finds a beginning of the log.",
+      "line": 240,
+      "statement": "pub killed_known : (n : ℕ) (now : Moment) → Later new now → Known now (take n now.late)",
+      "comment": "It is always so if the start finds what was written, as after a kill, or only the first `n` bytes of that.",
       "under": []
     },
     {
       "name": "was_there",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 265,
+      "line": 279,
       "statement": "pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) (found : List ℕ) → Known now found\n    → Once (recover (now.sure ++ found)).0 (only_calls before all)",
       "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went through before.",
       "under": []
@@ -780,7 +780,7 @@
     {
       "name": "in_order_keeps",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 27,
+      "line": 44,
       "statement": "pub in_order_keeps : Keeps in_order",
       "comment": "In this order an answer is safe: no crash takes back what it said.",
       "under": []
@@ -788,15 +788,23 @@
     {
       "name": "in_order_answers",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 107,
+      "line": 153,
       "statement": "pub in_order_answers : in_order one_table (flushed (length unsure.late) unsure)",
       "comment": "In LemmaDB's order the same answer can go out too, after one flush more. So that order isn't safe only because it never answers.",
       "under": []
     },
     {
+      "name": "start_answers",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 162,
+      "statement": "pub start_answers : in_order one_table (flushed (length again.late) again)",
+      "comment": "Then the same answer can go out in LemmaDB's order too, after one flush more.",
+      "under": []
+    },
+    {
       "name": "unflushed_loses",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 82,
+      "line": 113,
       "statement": "pub unflushed_loses : Loses unflushed",
       "comment": "Nobody has flushed the bytes, so a power cut can take them.",
       "under": []
@@ -804,7 +812,7 @@
     {
       "name": "flushed_early_loses",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 87,
+      "line": 118,
       "statement": "pub flushed_early_loses : Loses flushed_early",
       "comment": "The flush began before the write, and says nothing about these bytes.",
       "under": []
@@ -812,17 +820,25 @@
     {
       "name": "flushed_again_loses",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 92,
+      "line": 125,
       "statement": "pub flushed_again_loses : Loses flushed_again",
-      "comment": "The first flush failed, and the system has forgotten the bytes. The second one says yes, and has stored nothing.",
+      "comment": "The first flush failed, and the system has forgotten that the disk lacks these bytes. The second one says yes, and has stored nothing.",
       "under": []
     },
     {
       "name": "only_read_loses",
       "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
-      "line": 100,
+      "line": 134,
       "statement": "pub only_read_loses : Loses only_read",
-      "comment": "What the new start has read was still in the memory of the system, and the disk never got it.",
+      "comment": "What the next program has read was still in the memory of the system, and the disk never got it.",
+      "under": []
+    },
+    {
+      "name": "flushed_by_next_loses",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 141,
+      "statement": "pub flushed_by_next_loses : Loses flushed_by_next",
+      "comment": "What the system has forgotten stays forgotten, and nothing tells the next program that a flush had failed. So its own flush says yes, and stores nothing. That's why LemmaDB writes the end of the log again at each start.",
       "under": []
     }
   ]

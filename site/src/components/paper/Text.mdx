@@ -346,7 +346,8 @@ paper can prevent a loss there.
 
 What is proved is that it's enough to wait for the flush, in a small model of the program and of one file. The first bytes of the
 file were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave any bytes whatever
-behind them.
+behind them. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the
+power was gone.
 
 <Theorem id="heard">
 
@@ -360,8 +361,9 @@ then, with what these commits have changed since.
 
 </Theorem>
 
-Four other orders look nearly the same. The answer goes out before the flush, after a flush that began before the write, after one
-that followed a failed flush, or when a new start has read the log of a killed program and not flushed it. The checker has accepted, for
+Five other orders look nearly the same. The answer goes out before the flush, after a flush that began before the write, or after one
+that followed a failed flush. Or the program was killed, and the next one answers from the log that it has read: before its own flush, or
+after it, although an earlier one had failed and nobody has written the bytes again. The checker has accepted, for
 each of them, <a href={link('engine/lemma_core/specs/Lemmas/DiskOrders.antt')}>a history that loses what the answer said</a>. The idea
 for all this is from Stele <Cite id="stele" />, and the model is ours. No proof ties the Rust to it. The head of the file, the end mark
 and the shorter log aren't in it.

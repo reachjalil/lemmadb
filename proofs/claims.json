@@ -712,7 +712,7 @@
       "area": "storage",
       "label": "proved-design",
       "says": "No crash takes back what an answer said, if the answer waited until the disk had all that it rests on.",
-      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, any bytes whatever can stand behind that after a crash, and after a flush that failed none counts before a new start. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. The head and the end mark of the real file aren't in the model, and neither is the shorter log that takes the place of the old one from time to time.",
+      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, and any bytes whatever can stand behind that after a crash. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the power was gone. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. The head and the end mark of the real file aren't in the model, and neither is the shorter log that takes the place of the old one from time to time.",
       "theorems": [
         {"name": "flushed_kept", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "acknowledged", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
@@ -726,15 +726,17 @@
       "id": "storage-order",
       "area": "storage",
       "label": "proved-design",
-      "says": "Four other orders look nearly like LemmaDB's, and each of them can lose what somebody had an answer about.",
-      "means": "In the same model the answer goes out before the flush, after a flush that began before the write, after one that followed a failed flush, or when a new start has read the log of a killed program and not flushed it yet. For each of these there is a history in which the power then goes and takes back what the answer said. In LemmaDB's order the same answer goes out after one flush more, and nothing takes it back.",
+      "says": "Five other orders look nearly like LemmaDB's, and each of them can lose what somebody had an answer about.",
+      "means": "In the same model the answer goes out before the flush, after a flush that began before the write, or after one that followed a failed flush. Or a program was killed, and the next one answers from the log that it has read: before its own flush, or after that flush, although an earlier one had failed and nobody has written the bytes again. For each of these there is a history in which the power then goes and takes back what the answer said. In LemmaDB's order the same answer goes out after one flush more, also at a start after a failed flush, and nothing takes it back.",
       "theorems": [
         {"name": "in_order_keeps", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
         {"name": "in_order_answers", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "start_answers", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
         {"name": "unflushed_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
         {"name": "flushed_early_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
         {"name": "flushed_again_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
-        {"name": "only_read_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"}
+        {"name": "only_read_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "flushed_by_next_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"}
       ],
       "tests": []
     },

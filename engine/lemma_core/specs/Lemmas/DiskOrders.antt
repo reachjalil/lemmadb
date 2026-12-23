@@ -1,34 +1,51 @@
--- Which flush an answer has to wait for. LemmaDB's order keeps what somebody heard of. Four others look nearly the
+-- Which flush an answer has to wait for. LemmaDB's order keeps what somebody heard of. Five others look nearly the
 -- same, and for each of them there is a history that loses it.
 
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_core.specs.Disk use
-    Begins, Calls, Fails, Flushes, Keeps, Later, Loses, Moment, Rule, Starts, Writes, and_step, failed, file, flushed, new,
-    no_step, started, written
+    Begins, Calls, Fails, Flushes, Killed, Later, Moment, PowerCut, Writes, WritesAgain, and_step, failed, file, flushed,
+    new, no_step, started, written, written_again
 from Rattle.lemma_core.specs.Engine use create_table, empty, recover
 from Rattle.lemma_core.specs.Lemmas.DiskKeeps use acknowledged
 from Rattle.lemma_core.specs.Lemmas.Recovery use same_log
 from Rattle.lemma_core.specs.Sound use CreateTable, Reach, called, start
 from Rattle.lemma_core.types use Db
 from native.List use length, take_of_length-le
-from std.Bool use true
+from std.Bool use false, true
 from std.List use [], append-nil, ◌++◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
+-- ---- What is asked of an order
+
+-- An answer rests on the engine as it was when somebody looked, which is `was`. A rule says when it may go out.
+abbrev pub Rule : Type 1
+Rule = (was : Db) → Moment → Type 0
+
+-- It has to ensure that the log begins with that of `was` at every later moment, whatever has happened since.
+abbrev pub Keeps : Rule → Type 0
+Keeps rule = (now later : Moment) → Later new now → Later now later
+    → (was : Db) → Reach was → rule was now → Begins was.log later.db.log
+
+-- And this shows that it doesn't: a history in which an answer goes out by the rule, and later the log has lost
+-- something that the answer rests on.
+abbrev pub Loses : Rule → Type 0
+Loses rule = (now later : Moment) × Later new now × Later now later
+    × (was : Db) × Reach was × rule was now × (Begins was.log later.db.log → ⊥)
+
 -- ---- LemmaDB's order
 
--- The file has the log that the answer rests on. Then all of the file is flushed. No flush has failed before, and this
--- one succeeds too. Then the answer goes out.
+-- The file has the log that the answer rests on. Then all of the file is flushed, and that succeeds. If a flush had
+-- failed before, the bytes were written again since. Then the answer goes out.
 abbrev pub in_order : Rule
-in_order was now = (before : Moment) × (before.works ≡ true) × (now ≡ flushed (length before.late) before)
-    × Begins was.log (file before)
+in_order was now = (before : Moment) × Later new before × Begins was.log (file before)
+    × (before.works ≡ true) × (now ≡ flushed (length before.late) before)
 
 -- In this order an answer is safe: no crash takes back what it said.
 pub in_order_keeps : Keeps in_order
-in_order_keeps now later before after was reach (then, works, is, in_file) =
+in_order_keeps now later before after was reach (then, _, in_file, works, is) =
     acknowledged now later before after was reach (rw (is, works, take_of_length-le then.late omega) in_file)
 
--- ---- Four others
+-- ---- Five others
 
 -- The answer goes out as soon as the file has the log, without a flush.
 abbrev pub unflushed : Rule
@@ -36,19 +53,28 @@ unflushed was now = Begins was.log (file now)
 
 -- It waits for a flush that succeeds. But this one may have begun before the log was in the file.
 abbrev pub flushed_early : Rule
-flushed_early was now = (before : Moment) × (n : ℕ) × (before.works ≡ true) × (now ≡ flushed n before) × Begins was.log (file before)
+flushed_early was now = (before : Moment) × Later new before × Begins was.log (file before)
+    × (before.works ≡ true) × (n : ℕ) × (now ≡ flushed n before)
 
 -- LemmaDB's order, but an earlier flush may have failed, and the program goes on as if nothing had happened.
 abbrev pub flushed_again : Rule
-flushed_again was now = (before : Moment) × (now ≡ flushed (length before.late) before) × Begins was.log (file before)
+flushed_again was now = (before : Moment) × Later new before × Begins was.log (file before)
+    × (now ≡ flushed (length before.late) before)
 
--- The program was killed. A new start has read the log in the file, and answers before its first flush.
+-- The program was killed. The next one has read the log in the file, and answers before its first flush.
 abbrev pub only_read : Rule
-only_read was now = (before : Moment) × (now ≡ started before.late before) × Begins was.log (file now)
+only_read was now = (before : Moment) × Later new before × (now ≡ started before.late before.works before)
+    × Begins was.log (file now)
+
+-- The next one waits for its first flush, and that succeeds. But a flush may have failed before the program ended, and
+-- nobody has written the bytes again.
+abbrev pub flushed_by_next : Rule
+flushed_by_next was now = (before next : Moment) × Later new before × (next ≡ started before.late before.works before)
+    × Begins was.log (file next) × (now ≡ flushed (length next.late) next)
 
 -- ---- What they lose
 
--- All four histories begin like this: somebody makes a table, and the commit is written to the file.
+-- All five histories begin like this: somebody makes a table, and the commit is written to the file.
 pub one_table : Db
 one_table = (create_table 1 empty).0
 
@@ -71,12 +97,17 @@ in_file : Begins one_table.log (file unsure)
 unfolding unsure
 in_file = ([], late_is ∙ sym (append-nil one_table.log))
 
+-- The next program finds the table, since the system shows what was written.
+found : Begins one_table.log (recover ([] ++ unsure.late)).0.log
+found = ([], ap (λ log. (recover log).0.log) late_is ∙ same_log one_table table_reach ∙ sym (append-nil one_table.log))
+
 -- And they end like this: the answer about the table goes out, and then the power goes. The disk has kept nothing, so
--- the next start finds an empty file, and no table.
+-- the next program finds an empty file, and no table.
 lost : (rule : Rule) (now : Moment) → Later new now → now.sure ≡ [] → rule one_table now → Loses rule
 unfolding one_table
-lost rule now before nothing may = (now, started [] now, before, and_step no_step (Starts []), one_table, table_reach, may,
-    λ (more, is). absurd (omega only (ap (λ l. length l) (sym (ap (λ sure. (recover (sure ++ [])).0.log) nothing) ∙ is))))
+lost rule now before nothing may =
+    (now, started [] true now, before, and_step no_step (PowerCut []), one_table, table_reach, may,
+      λ (more, is). absurd (omega only (ap (λ l. length l) (sym (ap (λ sure. (recover (sure ++ [])).0.log) nothing) ∙ is))))
 
 -- Nobody has flushed the bytes, so a power cut can take them.
 pub unflushed_loses : Loses unflushed
@@ -86,24 +117,49 @@ unflushed_loses = lost unflushed unsure so_far refl in_file
 -- The flush began before the write, and says nothing about these bytes.
 pub flushed_early_loses : Loses flushed_early
 unfolding unsure
-flushed_early_loses = lost flushed_early (flushed 0 unsure) (and_step so_far (Flushes 0)) refl (unsure, 0, refl, refl, in_file)
+flushed_early_loses =
+    lost flushed_early (flushed 0 unsure) (and_step so_far (Flushes 0)) refl (unsure, so_far, in_file, refl, 0, refl)
 
--- The first flush failed, and the system has forgotten the bytes. The second one says yes, and has stored nothing.
+-- The first flush failed, and the system has forgotten that the disk lacks these bytes. The second one says yes, and
+-- has stored nothing.
 pub flushed_again_loses : Loses flushed_again
 unfolding unsure
 flushed_again_loses =
     let then = failed unsure in
-    let n = length then.late in
-    lost flushed_again (flushed n then) (and_step (and_step so_far Fails) (Flushes n)) refl (then, refl, in_file)
+    let all = length then.late in
+    let before = and_step so_far Fails in
+    lost flushed_again (flushed all then) (and_step before (Flushes all)) refl (then, before, in_file, refl)
 
--- What the new start has read was still in the memory of the system, and the disk never got it.
+-- What the next program has read was still in the memory of the system, and the disk never got it.
 pub only_read_loses : Loses only_read
 unfolding unsure
-only_read_loses = lost only_read (started unsure.late unsure) (and_step so_far (Starts unsure.late)) refl
-    (unsure, refl, ([], ap (λ log. (recover log).0.log) late_is ∙ same_log one_table table_reach ∙ sym (append-nil one_table.log)))
+only_read_loses =
+    lost only_read (started unsure.late true unsure) (and_step so_far (Killed unsure.late)) refl (unsure, so_far, refl, found)
+
+-- What the system has forgotten stays forgotten, and nothing tells the next program that a flush had failed. So its own
+-- flush says yes, and stores nothing. That's why LemmaDB writes the end of the log again at each start.
+pub flushed_by_next_loses : Loses flushed_by_next
+unfolding unsure
+flushed_by_next_loses =
+    let then = failed unsure in
+    let next = started then.late false then in
+    let all = length next.late in
+    let before = and_step so_far Fails in
+    lost flushed_by_next (flushed all next) (and_step (and_step before (Killed then.late)) (Flushes all)) refl
+      (then, next, before, refl, found, refl)
 
 -- In LemmaDB's order the same answer can go out too, after one flush more. So that order isn't safe only because it
 -- never answers.
 pub in_order_answers : in_order one_table (flushed (length unsure.late) unsure)
 unfolding unsure
-in_order_answers = (unsure, refl, refl, in_file)
+in_order_answers = (unsure, so_far, in_file, refl, refl)
+
+-- A flush failed, and the program was killed. The next one has read the log, and has written it again.
+pub again : Moment
+again = written_again (started unsure.late false (failed unsure))
+
+-- Then the same answer can go out in LemmaDB's order too, after one flush more.
+pub start_answers : in_order one_table (flushed (length again.late) again)
+unfolding again unsure
+start_answers =
+    (again, and_step (and_step (and_step so_far Fails) (Killed unsure.late)) WritesAgain, found, refl, refl)

@@ -141,12 +141,21 @@ applying one record after another, which is what the theorems about recovery are
 The engine opens no file. So the program around it has to get the log onto the disk before it answers, and that is
 Rust with tests. `specs/Disk.antt` is a small model of such a program and of one file. The first bytes of the file
 were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave anything
-whatever behind them.
+whatever behind them. And a flush can fail. Then the system may forget that the disk lacks some bytes, and go on
+showing them to everybody, also to the next program. No flush counts for these bytes after that, until they were
+written again or the power was gone.
 
 `Lemmas/DiskKeeps.antt` proves that an answer is safe if it waits until the disk has the whole log that it rests on:
 after any number of crashes that log is still there, with whole commits only behind it. `Lemmas/DiskOrders.antt` has
-four other orders that look nearly the same, such as an answer after a flush that began before the write, and for each
+five other orders that look nearly the same, such as an answer after a flush that began before the write, and for each
 of them a history that loses what somebody heard of.
+
+In the last of the five a flush fails, the program is killed, and the next one believes its own flush. So LemmaDB
+writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. `start_answers` has the
+same history with this step in it, and then the answer goes out in LemmaDB's order. The model writes what the engine
+has recovered from. But `log.rs` reads the end of the file once more for that. If a flush had failed, and the system
+has dropped these bytes between the two reads, it gets what the disk has. Then the file lacks a commit that the engine
+goes on with, and nobody notices before the next start.
 
 The idea is from [Stele](https://github.com/larsgart/stele), and the model is ours. That `store.rs` and `log.rs` keep
 to it is tested and not proved. It doesn't have the head and the end mark of the real file, nor the shorter log that

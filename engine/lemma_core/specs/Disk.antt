@@ -2,15 +2,18 @@
 --
 -- The model is ours. The Rust that writes the file and flushes it, in crates/lemmadb/src/store.rs and log.rs, is
 -- tested, and nothing here proves that it does what the model does. Taken as given is what a flush is for: the disk
--- keeps what a flush has confirmed, also if the power goes in the middle of a later write.
+-- keeps what a flush has confirmed, also if the power goes in the middle of a later write, beside these bytes or of the
+-- same bytes in the same place.
 --
--- Two things aren't in the model. The file here is the log and nothing else. The real one also has a head before the
--- log, and behind it a mark and zeros as room, which a start takes away before the engine reads the log. And from
--- time to time the program puts a shorter log in the place of the old one, with the same rows and other bytes.
+-- The file here is the log and nothing else, and nobody but this program writes to it. The real one also has a head
+-- before the log, and behind it a mark and zeros as room. A start takes these zeros and the mark away before the engine
+-- reads the log. The byte behind the log is that mark or the first one of a commit, and neither is zero, so no byte of
+-- the log goes with them. And from time to time the program puts a shorter log in the place of the old one, with the
+-- same rows and other bytes. That isn't in the model either.
 
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_core.specs.Engine use empty, recover
-from Rattle.lemma_core.specs.Sound use Call, Reach
+from Rattle.lemma_core.specs.Sound use Call
 from Rattle.lemma_core.types use Db
 from native.List use drop, length, take
 from std.Bool use Bool, cond, false, true
@@ -26,10 +29,11 @@ pub record Moment : Type 0 where
   pub sure : List ℕ
   -- The bytes behind those. They were written, and the disk may not have them yet.
   pub late : List ℕ
-  -- No flush has failed since the program started.
+  -- A flush can still store `late`. After one that failed it may not: the system can have forgotten that the disk
+  -- lacks these bytes, and go on showing them to everybody who reads the file.
   pub works : Bool
 
--- What anybody who reads the file gets, as long as the power is on
+-- The file as the program has written it
 abbrev pub file : Moment → List ℕ
 file now = now.sure ++ now.late
 
@@ -44,38 +48,46 @@ abbrev pub written : (n : ℕ) → Moment → Moment
 written n now = record now { late = now.late ++ take n (drop (length (file now)) now.db.log) }
 
 -- A flush comes back and says that all is stored. That is about the file as it was when the flush began, with the
--- first `n` bytes of `late`, and not about what was written meanwhile. And once a flush has failed, a later one says
--- nothing about any byte: the system may have dropped those that it couldn't store, and forgotten them.
+-- first `n` bytes of `late`, and not about what was written meanwhile. After one that failed it says nothing about any
+-- byte.
 abbrev pub flushed : (n : ℕ) → Moment → Moment
 flushed n now =
     let stored = cond now.works n 0 in
     record now { sure = now.sure ++ take stored now.late; late = drop stored now.late }
 
--- A flush fails. LemmaDB stops then. Here the program may go on, and nothing more gets sure before a new start.
+-- A flush fails. LemmaDB does no more work then. Here the program may go on, but no flush stores `late` any more.
 abbrev pub failed : Moment → Moment
 failed now = record now { works = false }
 
--- The program is killed, or the power goes, and it starts again. Behind `sure` it can find any bytes whatever: all of
--- `late` if it was killed, and after a power cut a part of that, or zeros, or what nobody wrote. It recovers from
--- them and cuts off what the engine can't use, so that the file is the log of the new engine (`cut_is_log`). If it
--- leaves out more, such as half of a CREATE INDEX, that's as if it had found less. No byte is safer for having been
--- read. The program can also refuse to start, for one if a newer version may have written what it finds. Then nobody
--- gets an answer and the file stays as it is, so that isn't a step here.
---
--- A new start believes its flushes again. That is why the program takes out of the file what a failed flush has left
--- there: the system could go on showing these bytes, although the disk never got them.
-abbrev pub started : (found : List ℕ) → Moment → Moment
-started found now =
+-- The program writes the bytes of `late` again, as they are. That makes them new to the system, so a flush can store
+-- them. LemmaDB does this at each start. It can't see which bytes are `late`, and writes up to 64 MiB at the end of the
+-- log again. That is enough, since one write of it never has more, and the next one waits until that is flushed.
+abbrev pub written_again : Moment → Moment
+written_again now = record now { works = true }
+
+-- The program starts again, and finds these bytes behind `sure`. They can be any bytes whatever: all of `late` if it
+-- was killed, and after a power cut a part of that, or zeros, or what nobody wrote. It recovers from them and cuts off
+-- what the engine can't use, so that the file is the log of the new engine (`cut_is_log`). If it leaves out more, such
+-- as half of a CREATE INDEX, that's as if it had found less. No byte is safer for having been read. The program can
+-- also refuse to start, for one if a newer version may have written what it finds. Then nobody gets an answer and the
+-- file stays as it is, so that isn't a step here.
+abbrev pub started : (found : List ℕ) (works : Bool) → Moment → Moment
+started found works now =
     let db = (recover (now.sure ++ found)).0 in
-    record { db = db; sure = take (length now.sure) db.log; late = drop (length now.sure) db.log; works = true }
+    record { db = db; sure = take (length now.sure) db.log; late = drop (length now.sure) db.log; works = works }
 
 pub data Step (now : Moment) : Moment → Type 0 where
   -- A call of the engine touches no file.
   Calls : {db : Db} → Call now.db db → Step now (record now { db = db })
   Writes : (n : ℕ) → Step now (written n now)
+  WritesAgain : Step now (written_again now)
   Flushes : (n : ℕ) → Step now (flushed n now)
   Fails : Step now (failed now)
-  Starts : (found : List ℕ) → Step now (started found now)
+  -- The program is killed or ends, and the next one reads the file. The system runs on, so what it forgot when a flush
+  -- failed stays forgotten.
+  Killed : (found : List ℕ) → Step now (started found now.works now)
+  -- The power goes. What the next program reads comes from the disk itself, so a flush can be believed again.
+  PowerCut : (found : List ℕ) → Step now (started found true now)
 
 -- Any number of steps, one after another, with any number of crashes among them
 pub data Later (first : Moment) : Moment → Type 0 where
@@ -88,22 +100,7 @@ pub data Later (first : Moment) : Moment → Type 0 where
 abbrev pub Begins : (short long : List ℕ) → Type 0
 Begins short long = (more : List ℕ) × (long ≡ short ++ more)
 
--- An answer rests on the engine as it was when somebody looked, which is `was`. A rule says when it may go out.
-abbrev pub Rule : Type 1
-Rule = (was : Db) → Moment → Type 0
-
--- LemmaDB's rule: the disk keeps the whole log of `was`. Commits that came in after somebody looked aren't in that
--- log, so nobody waits for them.
-abbrev pub on_disk : Rule
+-- An answer rests on the engine as it was when somebody looked, which is `was`. It may go out once the disk keeps the
+-- whole log of `was`. Commits that came in after somebody looked aren't in that log, so nobody waits for them.
+abbrev pub on_disk : (was : Db) → Moment → Type 0
 on_disk was now = Begins was.log now.sure
-
--- What a rule has to ensure: at every later moment, whatever has happened since, the log begins with that of `was`.
-abbrev pub Keeps : Rule → Type 0
-Keeps rule = (now later : Moment) → Later new now → Later now later
-    → (was : Db) → Reach was → rule was now → Begins was.log later.db.log
-
--- And what shows that it doesn't: a history in which an answer goes out by the rule, and later the log has lost
--- something that the answer rests on.
-abbrev pub Loses : Rule → Type 0
-Loses rule = (now later : Moment) × Later new now × Later now later
-    × (was : Db) × Reach was × rule was now × (Begins was.log later.db.log → ⊥)

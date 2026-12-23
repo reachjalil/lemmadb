@@ -8,7 +8,8 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use frame, frames, recover as recovered_frames, recover_from
 from Rattle.lemma_wal.specs.Lemmas.Recovering use canonical, frames-append, round_trip, with_tail
 from Rattle.lemma_core.specs.Disk use
-    Begins, Calls, Fails, Flushes, Later, Moment, Starts, Step, Writes, and_step, file, flushed, new, no_step, on_disk
+    Begins, Calls, Fails, Flushes, Killed, Later, Moment, PowerCut, Step, Writes, WritesAgain, and_step, file, flushed, new,
+    no_step, on_disk, started
 from Rattle.lemma_core.specs.Engine use fresh, recover, replay
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_copy, same_log
 from Rattle.lemma_core.specs.Lemmas.RecoveryPast use Once, cut_was_there, restart_keeps
@@ -16,11 +17,11 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
 from Rattle.lemma_core.specs.Lemmas.Replay use Replayed, append_or_not, append_room, kept, recover_again, replay_after, with_frame
 from Rattle.lemma_core.specs.Lemmas.Unique use Ran, created, goes_on, restarted
 from Rattle.lemma_core.specs.Ops use ops_of
-from Rattle.lemma_core.specs.Sound use Reach, called, committed, recovers, start
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers, start
 from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
 from Rattle.lemma_core.types use Db, ops-Op as Op
 from native.List use drop, drop_left, length, length-append, take, take-append, take-append-drop, take_left, take_of_length-le
-from std.Bool use cond
+from std.Bool use Bool, cond, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
@@ -125,15 +126,24 @@ record Fine (now : Moment) : Type 0 where
   reach : Reach now.db
   in_log : Begins (file now) now.db.log
 
+call_adds : (db after : Db) → Reach db → Call db after → Begins db.log after.log
+call_adds db after reach call = go (does db after reach call).1
+  where
+    go : Grew db after → Begins db.log after.log
+    go (still same) = ([], same ∙ sym (append-nil db.log))
+    go (by_one payload _ same) = (frame (suc db.frames) payload, same)
+
+start_fine : (found : List ℕ) (works : Bool) (now : Moment) → Fine (started found works now)
+start_fine found _ now = record {
+  reach = recovers (now.sure ++ found);
+  in_log = ([], sym (append-nil _ ∙ take-append-drop (length now.sure) (recover (now.sure ++ found)).0.log));
+}
+
 step_fine : (now next : Moment) → Step now next → Fine now → Fine next
 step_fine now _ (Calls {db} call) fine = record {
   reach = called fine.reach call;
-  in_log = go (does now.db db fine.reach call).1;
+  in_log = begins_on fine.in_log (call_adds now.db db fine.reach call);
 }
-  where
-    go : Grew now.db db → Begins (file now) db.log
-    go (still same) = subst (Begins (file now)) (sym same) fine.in_log
-    go (by_one payload _ same) = begins_on fine.in_log (frame (suc now.db.frames) payload, same)
 step_fine now _ (Writes n) fine =
     let (missing, is) = fine.in_log in
     let next : drop (length (file now)) now.db.log ≡ missing = ap (drop (length (file now))) is ∙ drop_left (file now) missing in
@@ -150,26 +160,28 @@ step_fine now _ (Flushes n) fine =
       append_assoc now.sure (take stored now.late) (drop stored now.late)
       ∙ ap (λ l. now.sure ++ l) (take-append-drop stored now.late) in
     record { reach = fine.reach; in_log = subst (λ l. Begins l now.db.log) (sym same_file) fine.in_log }
+step_fine now _ WritesAgain fine = record { reach = fine.reach; in_log = fine.in_log }
 step_fine now _ Fails fine = record { reach = fine.reach; in_log = fine.in_log }
-step_fine now _ (Starts found) _ = record {
-  reach = recovers (now.sure ++ found);
-  in_log = ([], sym (append-nil _ ∙ take-append-drop (length now.sure) (recover (now.sure ++ found)).0.log));
-}
+step_fine now _ (Killed found) _ = start_fine found now.works now
+step_fine now _ (PowerCut found) _ = start_fine found true now
 
 always_fine : {now : Moment} → Later new now → Fine now
 always_fine no_step = record { reach = start; in_log = begins_itself [] }
 always_fine (and_step {now} {next} before step) = step_fine now next step (always_fine before)
 
--- No step takes away what the disk has of the log of `was`.
-step_keeps : (was : Db) → Reach was → (now next : Moment) → Step now next → on_disk was now → on_disk was next
-step_keeps _ _ now _ (Calls _) sure = sure
-step_keeps _ _ now _ (Writes _) sure = sure
-step_keeps _ _ now _ (Flushes n) sure = begins_on sure (take (cond now.works n 0) now.late, refl)
-step_keeps _ _ now _ Fails sure = sure
-step_keeps was reach now _ (Starts found) (more, is) = begins_first (length now.sure)
+start_keeps : (was : Db) → Reach was → (now : Moment) → on_disk was now → (found : List ℕ) (works : Bool)
+    → on_disk was (started found works now)
+start_keeps was reach now (more, is) found _ = begins_first (length now.sure)
     (omega only (ap (λ l. length l) is, length-append was.log more))
     (subst (λ l. Begins was.log (recover l).0.log) (sym (ap (λ l. l ++ found) is ∙ append_assoc was.log more found))
       (flushed_kept was reach (more ++ found)))
+
+-- No step takes away what the disk has of the log of `was`.
+step_keeps : (was : Db) → Reach was → (now next : Moment) → Step now next → on_disk was now → on_disk was next
+step_keeps _ _ now _ (Flushes n) sure = begins_on sure (take (cond now.works n 0) now.late, refl)
+step_keeps was reach now _ (Killed found) sure = start_keeps was reach now sure found now.works
+step_keeps was reach now _ (PowerCut found) sure = start_keeps was reach now sure found true
+step_keeps _ _ now _ _ sure = sure
 
 keeps_on : (was : Db) → Reach was → {now later : Moment} → on_disk was now → Later now later → on_disk was later
 keeps_on _ _ sure no_step = sure
@@ -224,22 +236,22 @@ acknowledged_rows now later before after was reach sure =
 abbrev pub Known : Moment → (found : List ℕ) → Type 0
 Known now found = Begins (recover (now.sure ++ found)).0.log now.db.log
 
--- If the program was only killed, and the power stayed on, that is always so: the start finds a beginning of the log.
-pub killed_known : (now : Moment) → Later new now → Known now now.late
-killed_known now before =
+-- It is always so if the start finds what was written, as after a kill, or only the first `n` bytes of that.
+pub killed_known : (n : ℕ) (now : Moment) → Later new now → Known now (take n now.late)
+killed_known n now before =
     let fine = always_fine before in
-    let (missing, is) = fine.in_log in
-    let (lost, whole) = restart_keeps (length (file now)) now.db fine.reach in
-    (lost, whole ∙ ap (λ log. (recover log).0.log ++ lost) (ap (take (length (file now))) is ∙ take_left (file now) missing))
+    let left = now.sure ++ take n now.late in
+    let (missing, is) = begins_on (drop n now.late, ap (λ l. now.sure ++ l) (sym (take-append-drop n now.late))
+          ∙ sym (append_assoc now.sure (take n now.late) (drop n now.late))) fine.in_log in
+    let (lost, whole) = restart_keeps (length left) now.db fine.reach in
+    (lost, whole ∙ ap (λ log. (recover log).0.log ++ lost) (ap (take (length left)) is ∙ take_left left missing))
 
 -- And it was so at every start until now.
 abbrev pub AllKnown : {now : Moment} → Later new now → Type 0
 AllKnown no_step = Unit {0}
-AllKnown (and_step before (Calls _)) = AllKnown before
-AllKnown (and_step before (Writes _)) = AllKnown before
-AllKnown (and_step before (Flushes _)) = AllKnown before
-AllKnown (and_step before Fails) = AllKnown before
-AllKnown (and_step {now} before (Starts found)) = AllKnown before × Known now found
+AllKnown (and_step {now} before (Killed found)) = AllKnown before × Known now found
+AllKnown (and_step {now} before (PowerCut found)) = AllKnown before × Known now found
+AllKnown (and_step before _) = AllKnown before
 
 -- Such a start gives the same as one from the first bytes of the log.
 pub from_first : (db : Db) (bytes : List ℕ) → Begins (recover bytes).0.log db.log
@@ -249,16 +261,18 @@ from_first db bytes (lost, is) =
     (length log, ap (λ (it : Db × ℕ). it.0) (sym (recover_again bytes))
       ∙ ap (λ log. (recover log).0) (sym (ap (take (length log)) is ∙ take_left log lost)))
 
+abbrev start_ran : (now : Moment) → Ran now.db → (found : List ℕ) → Known now found → Ran (recover (now.sure ++ found)).0
+start_ran now ran found it =
+    let (n, same) = from_first now.db (now.sure ++ found) it in
+    subst Ran (sym same) (restarted n ran)
+
 -- What the engine went through in these steps: the calls and the starts
 abbrev pub only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran now.db
 only_calls no_step _ = created
 only_calls (and_step before (Calls call)) all = goes_on (only_calls before all) call
-only_calls (and_step before (Writes _)) all = only_calls before all
-only_calls (and_step before (Flushes _)) all = only_calls before all
-only_calls (and_step before Fails) all = only_calls before all
-only_calls (and_step {now} before (Starts found)) (all, it) =
-    let (n, same) = from_first now.db (now.sure ++ found) it in
-    subst Ran (sym same) (restarted n (only_calls before all))
+only_calls (and_step {now} before (Killed found)) (all, it) = start_ran now (only_calls before all) found it
+only_calls (and_step {now} before (PowerCut found)) (all, it) = start_ran now (only_calls before all) found it
+only_calls (and_step before _) all = only_calls before all
 
 -- If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went
 -- through before.
