@@ -123,6 +123,11 @@ SELECT json_object('a': 1)
 SELECT json('1')
 SELECT json_value(j, '$.a') FROM docs
 SELECT json_arrayagg(a) FROM t
+SELECT json_object_agg(DISTINCT a, a) FROM t
+SELECT json_agg(DISTINCT t) FROM t
+SELECT to_json(t.*) FROM t
+SELECT array_to_json('{1}'::int[], true)
+SELECT to_json(e) FROM t LEFT JOIN exact e ON e.b = t.a
 INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING
 INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
 UPDATE t SET a = 1 RETURNING old.a, new.a

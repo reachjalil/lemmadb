@@ -204,6 +204,7 @@ impl Tables {
             let (side, at) = (self.sources.len(), self.inputs.len());
             let reason = is_filled.then_some("within an outer join");
             work.within(reason, |work| self.source(work, &join.source))?;
+            self.sources[side..].iter_mut().for_each(|source| source.is_filled |= is_filled);
             check_names(&self.sources[..side], &self.sources[side..])?;
             if matches!(join.kind, JoinKind::Right | JoinKind::Full) {
                 self.check_lateral(start, at)?;
@@ -423,7 +424,8 @@ impl Tables {
         };
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
-        let source = Source { name: name.to_string(), hidden, schema, key, columns: fields(columns, first) };
+        let columns = fields(columns, first);
+        let source = Source { name: name.to_string(), hidden, schema, is_filled: false, key, columns };
         let label = match from {
             Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
             _ => source.shown().to_string(),

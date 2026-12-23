@@ -32,6 +32,8 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 use std::{iter, mem};
 
+mod on_json;
+
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
 /// The name of the database and of its user for whoever doesn't give another one
@@ -149,6 +151,8 @@ pub struct Source {
     pub hidden: Option<String>,
     /// The schema that can stand in front of its name, which is none if it has an alias
     pub schema: &'static str,
+    /// Whether an outer join can have no row of it, and then has NULLs
+    pub is_filled: bool,
     /// The columns of its primary key
     pub key: Vec<usize>,
     pub columns: Vec<Field>,
@@ -235,6 +239,8 @@ pub enum Total {
     Join,
     /// `array_agg`. With FILTER each entry stands in an array of its own, and NULL is one that is left out.
     Entries(bool),
+    /// `json_agg(DISTINCT ..)`, which compares the values and joins the texts behind them
+    Json,
 }
 
 type Function = (&'static str, &'static [Type], Type, Op);
@@ -520,7 +526,7 @@ fn is_on_arrays(name: &str) -> bool {
 }
 
 fn is_aggregate(name: &str) -> bool {
-    AGGREGATES.contains(&name) || SUMS.iter().any(|(own, _)| *own == name)
+    AGGREGATES.contains(&name) || on_json::TOTALS.contains(&name) || SUMS.iter().any(|(own, _)| *own == name)
 }
 
 /// Whether PostgreSQL has a function of this name and LemmaDB has none. tests/functions.py makes the list.
@@ -529,6 +535,7 @@ fn is_missing(name: &str) -> bool {
     !is_here
         && cast_by(name).is_none()
         && !OTHERS.contains(&name)
+        && !on_json::is_maker(name)
         && !is_on_arrays(name)
         && !is_aggregate(name)
         && is_function(name)
@@ -1708,14 +1715,18 @@ impl<'a, 'w> Binder<'a, 'w> {
         if is_there && is_aggregate(name) {
             return self.aggregate(call, at);
         }
-        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
-        if !is_there {
-            return Err(no_function(&call.name.shown(), &args, at));
-        }
-        let it = self.function(&call.name, args, at).map_err(|error| match is_missing(name) {
-            true => Error::unsupported(format!("the function {name}")).at(at),
-            false => error,
-        })?;
+        let it = if is_there && on_json::is_maker(name) {
+            self.json_maker(call, at)?
+        } else {
+            let args = self.arguments(call)?;
+            if !is_there {
+                return Err(no_function(&call.name.shown(), &args, at));
+            }
+            self.function(&call.name, args, at).map_err(|error| match is_missing(name) {
+                true => Error::unsupported(format!("the function {name}")).at(at),
+                false => error,
+            })?
+        };
         let clauses = [
             (call.star, &format!("{name}(*)")[..]),
             (call.distinct, "DISTINCT"),
@@ -1949,12 +1960,14 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::unsupported(what).at(at));
         }
         // The least value of a numeric(p, s) is one of them, but its type has no digits any more.
-        Ok(Typed::new(Exp::Aggregate(place), kind, at).cast(kind.plain(), false))
+        let it = Typed::new(Exp::Aggregate(place), kind, at).cast(kind.plain(), false);
+        let name = &call.name.text[..];
+        Ok(if on_json::TOTALS.contains(&name) { on_json::enclosed(name, it) } else { it })
     }
 
     /// An aggregate with all that stands in its parentheses and in those of FILTER, and the type of its result
     fn inside(&mut self, call: &Call, at: usize) -> Result<(Aggregate, Type), Error> {
-        let given = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
+        let given = self.arguments(call)?;
         self.place = "FILTER";
         let filter = call.filter.as_ref().map(|filter| self.condition(filter, "FILTER")).transpose()?;
         self.place = INSIDE;
@@ -2005,6 +2018,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// What to work out of which values, their type, and the type of the result
     fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type, Type), Error> {
         let (name, shown) = (&call.name.text[..], &call.name.shown()[..]);
+        if on_json::TOTALS.contains(&name) {
+            return self.json_total(call, args, at);
+        }
         if call.star && name == "count" {
             return Ok((Total::Rows, Vec::new(), Unknown, Int8));
         }

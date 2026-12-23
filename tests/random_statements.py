@@ -333,12 +333,16 @@ class Writer:
                       lambda: f"({some()})[{rng.choice([0, -1, 1])}]", lambda: f"({some()})['{rng.choice('abc')}']",
                       lambda: f"('[]' || {some()}) - {self.safe(rng.choice(['text', 'text[]', 'smallint']), depth - 1)}",
                       lambda: f"('[]' || {some()}) - {rng.randint(-2, 3)}", lambda: f"{some()}::json::jsonb",
-                      lambda: f"('[0]' || {some()}) #- '{{{rng.randint(-3, 3)}}}'"],
+                      lambda: f"('[0]' || {some()}) #- '{{{rng.randint(-3, 3)}}}'", lambda: f"to_jsonb({any_kind()}::{other})",
+                      lambda: f"jsonb_build_array({any_kind()}, {any_kind()})",
+                      lambda: f"jsonb_build_object('a', {any_kind()}, coalesce({self.safe('text', depth - 1)}, ''), {some()})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"({self.safe('jsonb', depth - 1)}{rng.choice(['', '::json'])} {self.step('>')})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
+                     lambda: f"to_json({any_kind()}::{other})::text",
+                     lambda: f"json_build_object(coalesce({some()}, ''), {any_kind()}, 1, json_build_array({any_kind()}))::text",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
                      lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
                      lambda: f"{rng.choice(['left', 'right', 'lpad', 'rpad', 'repeat'])}({some()}, {rng.randint(-2, 3)})",
@@ -1083,7 +1087,9 @@ class Writer:
                     f" ORDER BY {', '.join(words)}{limit}", keys=tuple(range(len(columns))))
 
     def everything(self, table):
-        return Step(f"SELECT * FROM {table.name}")
+        """All rows, now and then as JSON"""
+        maker = self.rng.choice(["to_json", "to_jsonb", "row_to_json"])
+        return Step(f"SELECT {f'{maker}({table.name})' if self.some(0.15) else '*'} FROM {table.name}")
 
     def aggregate(self):
         rng = self.rng
@@ -1092,6 +1098,8 @@ class Writer:
         some = f" FILTER (WHERE {self.condition(1)})" if self.some(0.3) else ""
         if self.some(0.25):
             return self.texts(f"{name}::text") + some
+        if self.some(0.2):
+            return self.document(self.even(kind, name)) + some
         ways = [f"count(*){some}", f"count({name}){some}", f"count(DISTINCT {name}){some}"]
         if kind not in UNORDERED:
             ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
@@ -1132,6 +1140,16 @@ class Writer:
         kinds = [kind for _, kind in rng.choices(self.scope, k=rng.randint(1, 2))]
         keys = [f"{self.safe(kind, rng.choice([0, 0, 1]))}{self.end()}" for kind in kinds]
         return f"string_agg({text}, {between} ORDER BY {', '.join([*keys, text + self.end(), between])})"
+
+    def document(self, value):
+        """All values of a group in one JSON, in an order in which only equal ones can tie"""
+        rng = self.rng
+        order = f" ORDER BY {value}{self.end()}"
+        if self.some(0.3):
+            return f"json{rng.choice(['', 'b'])}_object_agg(coalesce({value}::text, ''), {value}{order})"
+        entry = rng.choice([value, value, f"json_build_array({value}, {value})", f"json_build_object('a', {value})"])
+        distinct = [f"DISTINCT {value}", f"DISTINCT {value}{order}"]
+        return f"json{rng.choice(['', 'b'])}_agg({rng.choice([entry + order, entry + order, *distinct])})"
 
     def select_groups(self):
         rng = self.rng

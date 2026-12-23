@@ -3,7 +3,7 @@
 use super::eval::internal;
 use super::types::array::Array;
 use super::types::json::{Entries, Kept, Node, Part, made, place_in};
-use super::types::{BLANKS, Type};
+use super::types::{BLANKS, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
 use std::borrow::Cow;
@@ -31,6 +31,54 @@ pub enum Act {
     RemoveSome,
     /// `#-`
     RemoveAt,
+}
+
+/// What is put together from the texts of some values, where NULL is one too
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// `[1, null]`
+    Array,
+    /// `{"a" : 1}`, from a key and a value in turns
+    Object,
+    /// `"a" : 1`, which is one entry of an object
+    Pair,
+    /// `{"a":1}`, the row of a table, or NULL if the first argument is false. With the flag it has a line for each
+    /// column.
+    Row(bool),
+}
+
+impl Shape {
+    /// The text of it. The type matters only for the errors.
+    pub fn call(self, kind: Type, args: &[Value]) -> Result<Value, Error> {
+        let (args, [open, between, colon, close]) = match (self, args) {
+            (Shape::Row(_), [Value::Flag(false), ..]) => return Ok(Value::Null),
+            (Shape::Row(has_lines), args) => (&args[1..], ["{", if has_lines { ",\n " } else { "," }, ":", "}"]),
+            (Shape::Array, args) => (args, ["[", ", ", "", "]"]),
+            (Shape::Object, args) => (args, ["{", ", ", " : ", "}"]),
+            (Shape::Pair, args) => (args, ["", "", " : ", ""]),
+        };
+        let mut text = open.to_string();
+        for (place, entry) in args.chunks(if self == Shape::Array { 1 } else { 2 }).enumerate() {
+            text += if place > 0 { between } else { "" };
+            if let [key, _] = entry {
+                let Value::Text(key) = key else { return Err(self.no_key(kind, 2 * place + 1)) };
+                let key = check_text(key)?;
+                // A key is written like a value, but always as a string.
+                let mark = if key.starts_with('"') { "" } else { "\"" };
+                text.extend([mark, key, mark, colon]);
+            }
+            text += if let Some(Value::Text(value)) = entry.last() { check_text(value)? } else { "null" };
+        }
+        Ok(Value::Text((text + close).into()))
+    }
+
+    fn no_key(self, kind: Type, place: usize) -> Error {
+        match (kind, self) {
+            (Type::Json, _) => Error::new("22004", "null value not allowed for object key"),
+            (_, Shape::Pair) => wrong("field name must not be null"),
+            _ => wrong(&format!("argument {place}: key must not be null")),
+        }
+    }
 }
 
 fn wrong(message: &str) -> Error {

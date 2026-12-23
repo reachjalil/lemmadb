@@ -24,7 +24,9 @@ of those before it, from 0.1.0 on.
   `array_agg` makes an array of the values in a group, also with `DISTINCT`, `ORDER BY` and `FILTER`.
 - **JSON**: the types `jsonb` and `json`, as columns, as parameters in the text and the binary format, and in casts. `->`,
   `->>`, `#>` and `#>>` take a value out of both. A `jsonb` can be compared and sorted too, and has `@>`, `<@`, `?`, `?|`,
-  `?&`, `||`, `-`, `#-` and subscripts such as `data['tags'][0]`.
+  `?&`, `||`, `-`, `#-` and subscripts such as `data['tags'][0]`. `to_jsonb`, `jsonb_build_object` and
+  `jsonb_build_array` make a value out of others, also out of a whole row by the name of its table, and `jsonb_agg` and
+  `jsonb_object_agg` out of many rows. All of these are there for `json` too.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were

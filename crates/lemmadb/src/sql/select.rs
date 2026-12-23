@@ -1569,13 +1569,15 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
     }
     if aggregate.distinct {
         let args = rows.iter().map(|row| &row[own.clone()]);
+        // Here a NULL is a value like others, and only the text behind it says that FILTER leaves the row out.
+        let args = args.filter(|args| aggregate.what != Total::Json || !is_null(&args[1]));
         // Only the first one can be a numeric.
         let kinds = [aggregate.kind, Type::Text];
         let count = if aggregate.what == Total::Join { 2 } else { 1 };
         let mut rows: Vec<Row> = distinct(args, &kinds[..count], limits)?.into_iter().map(copy_row).collect();
         // PostgreSQL finds equal values by sorting them. It shows in the order of texts and of entries, and in how a sum
         // is rounded.
-        if matches!(aggregate.what, Total::Join | Total::Entries(_)) || aggregate.kind.is_float() {
+        if matches!(aggregate.what, Total::Join | Total::Json | Total::Entries(_)) || aggregate.kind.is_float() {
             let compare = |at: usize, one: &Row, other: &Row| kinds[at].compare(&one[at], &other[at]).cmp(&1);
             rows.sort_by(|one, other| compare(0, one, other).then_with(|| compare(count - 1, one, other)));
         }
@@ -1622,24 +1624,28 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
                 (_, kind) => return sum_of_integers(rows, first, kind, what),
             }
         }
-        Total::Join => {
-            let mut text: Option<Vec<u8>> = None;
-            for row in known() {
-                limits.check()?;
-                if let (Value::Text(next), between) = (&row[first], &row[first + 1]) {
-                    match (&mut text, between) {
-                        (None, _) => text = Some(next.clone()),
-                        (Some(text), Value::Text(between)) => text.extend([between, &next[..]].concat()),
-                        (Some(text), _) => text.extend(next),
-                    }
-                    check_size(text.as_ref().map_or(0, Vec::len))?;
-                }
-            }
-            text.map_or(Value::Null, Value::Text)
-        }
+        Total::Join => joined(rows, first, limits)?,
+        Total::Json => joined(rows, first + 1, limits)?,
         Total::Entries(_) if rows.is_empty() => Value::Null,
         Total::Entries(_) => gather(rows.iter().map(|row| &row[first]), aggregate.kind)?,
     })
+}
+
+/// The texts in one column, with that of the next column in front of each but the first
+fn joined(rows: &[Row], column: usize, limits: &Limits) -> Result<Value, Error> {
+    let mut text: Option<Vec<u8>> = None;
+    for row in rows {
+        limits.check()?;
+        if let (Value::Text(next), between) = (&row[column], &row[column + 1]) {
+            match (&mut text, between) {
+                (None, _) => text = Some(next.clone()),
+                (Some(text), Value::Text(between)) => text.extend([between, &next[..]].concat()),
+                (Some(text), _) => text.extend(next),
+            }
+            check_size(text.as_ref().map_or(0, Vec::len))?;
+        }
+    }
+    Ok(text.map_or(Value::Null, Value::Text))
 }
 
 pub fn kinds_of(columns: &[Column]) -> Vec<Type> {

@@ -8,7 +8,8 @@
 //! 1.0 and 1.00 are equal and still print differently. What tells them apart stands behind all this: how many digits
 //! each number has behind the point, if any has some, and how many bytes that takes. [`array::bare`] takes it away.
 
-use super::{BLANKS, Type, array, check_text, numeric};
+use super::array::Array;
+use super::{BLANKS, Style, Type, array, check_text, numeric};
 use crate::{Error, Value};
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -800,4 +801,31 @@ pub fn quote(text: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// A value of any type as JSON has it
+pub(crate) fn write(kind: Type, value: &Value, style: Style) -> String {
+    if let (Type::Array(_), Value::Text(_)) = (kind, value) {
+        return Array::of(value).nested(["[", "]"], |entry| write(kind.each(), entry, style));
+    }
+    let Some(text) = kind.print_in(value, style) else { return "null".to_string() };
+    let is_plain = |text: &str| text.trim_start_matches('-').starts_with(|first: char| first.is_ascii_digit());
+    let mut quoted = String::with_capacity(text.len() + 2);
+    match kind {
+        Type::Bool => return if text == "t" { "true" } else { "false" }.to_string(),
+        Type::Json | Type::Jsonb => return text,
+        // NaN and Infinity are strings.
+        _ if kind.is_number() && is_plain(&text) => return text,
+        Type::Timestamp(_) | Type::Timestamptz(_) => quote(&with_letter(text), &mut quoted),
+        _ => quote(&text, &mut quoted),
+    }
+    quoted
+}
+
+/// A time as JSON has it, with a `T` between the day and the hour, and with the minutes of its zone
+fn with_letter(text: String) -> String {
+    let Some((day, time)) = text.split_once(' ') else { return text };
+    let (time, era) = time.split_at(time.find(' ').unwrap_or(time.len()));
+    let is_short = time.len() > 3 && time[time.len() - 3..].starts_with(['+', '-']);
+    format!("{day}T{time}{}{era}", if is_short { ":00" } else { "" })
 }

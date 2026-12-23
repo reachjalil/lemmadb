@@ -191,20 +191,26 @@ impl Array {
     }
 
     pub(super) fn print(&self, kind: Type, style: Style) -> String {
-        if self.entries.is_empty() {
-            return "{}".to_string();
-        }
         let is_plain = self.bounds.iter().all(|(_, first)| *first == 1);
-        let mut text = if is_plain { String::new() } else { self.dims() + "=" };
-        // How many entries stand between two braces of each dimension
+        let dims = if is_plain { String::new() } else { self.dims() + "=" };
+        dims + &self.nested(["{", "}"], |entry| kind.print_in(entry, style).map_or("NULL".to_string(), quoted))
+    }
+
+    /// The entries with a comma between them, and these brackets around each dimension
+    pub(super) fn nested(&self, [open, close]: [&str; 2], show: impl Fn(&Value) -> String) -> String {
+        if self.entries.is_empty() {
+            return [open, close].concat();
+        }
+        let mut text = String::new();
+        // How many entries stand between two brackets of each dimension
         let sizes = |place: usize| self.bounds[place..].iter().map(|(size, _)| *size as usize).product();
         let steps: Vec<usize> = (0..self.bounds.len()).map(sizes).collect();
-        let braces = |place: usize| steps.iter().filter(|step| place.is_multiple_of(**step)).count();
+        let count = |place: usize| steps.iter().filter(|step| place.is_multiple_of(**step)).count();
         for (place, entry) in self.entries.iter().enumerate() {
             text += if place > 0 { "," } else { "" };
-            text += &"{".repeat(braces(place));
-            text += &kind.print_in(entry, style).map_or("NULL".to_string(), quoted);
-            text += &"}".repeat(braces(place + 1));
+            text += &open.repeat(count(place));
+            text += &show(entry);
+            text += &close.repeat(count(place + 1));
         }
         text
     }

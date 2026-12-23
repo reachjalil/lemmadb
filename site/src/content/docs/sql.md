@@ -460,10 +460,24 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `'{"tags": ["a", "b"]}'::jsonb #- '{tags,0}'` | `{"tags": ["b"]}` |
 | `('{"id": 7}'::jsonb -> 'id')::integer + 1` | `8` |
 | `'[1, 2]'::jsonb = '[1.0, 2]'` | `t` |
+| `jsonb_build_object('id', 1, 'tags', ARRAY['a', 'b'])` | `{"id": 1, "tags": ["a", "b"]}` |
+| `jsonb_build_array(1, 'a', NULL)` | `[1, "a", null]` |
+| `to_jsonb(ARRAY[1, 2])` | `[1, 2]` |
 
 `->` gives what is at a key or at a place, and `->>` gives it as a text. `#>` and `#>>` do the same for a path. The first place is 0 and the last one -1, and what isn't there is `NULL`. All four work with both types.
 
 The rest is for `jsonb`. `@>` asks whether a value has all that is in another, and `<@` the same the other way round. `?` asks for one key, `?|` for one of several and `?&` for all of them. `||` puts two values together, `-` takes out a key, several keys or a place, and `#-` what is at a path. A `jsonb` can also be compared and sorted, and `1.0` and `1` are equal in it.
+
+`to_jsonb` makes a value out of any other one, `jsonb_build_object` out of keys and values in turns, and `jsonb_build_array` out of a list. `jsonb_agg` makes an array out of many rows, and `jsonb_object_agg` an object. All five are there for `json` too, with names such as `json_agg`. For these functions, and for `row_to_json`, the name of a table or a subquery is its whole row, an object with a value for each column:
+
+```sql run
+SELECT to_jsonb(c) FROM country c WHERE code = 'NO';
+SELECT name, (SELECT json_agg(x ORDER BY x.people)
+    FROM (SELECT name, people FROM city WHERE country = c.code) x) AS cities
+  FROM country c;
+```
+
+A row that an outer join lacks is `NULL`. LemmaDB knows it by the primary key, so on that side of the join it refuses the whole row of something that has none.
 
 A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
 
@@ -590,6 +604,8 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
 | `array_agg(x)` | An array of the values, in the same way. It has each `NULL` too. Arrays become the rows of one with a dimension more |
+| `json_agg(x)`, `jsonb_agg(x)` | A [JSON](#json) array of the values, also with each `NULL` |
+| `json_object_agg(key, x)`, `jsonb_object_agg(key, x)` | A JSON object with a value for each key |
 
 These give many rows, and only stand in `FROM`:
 
