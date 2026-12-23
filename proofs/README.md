@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. This is about the engine's source, as a library. Rattle's authors say to rely on a contract only from a program that is verified as a whole, and nobody has built one around the engine yet. | 11 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says something about the design, and not that the code follows it. | 43 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 24 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 25 |
 | trusted | Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
@@ -31,7 +31,7 @@ The compiler ran on GitHub's machine, which shows [all that it printed](https://
 | [generated](results/generated.json) | Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines? | 11 files | passed at `33a6f32`, 2026-12-22 |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 67 tests, 5 left out as slow | passed at `33a6f32`, 2026-12-22 |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 65,548,332 histories, 6 moves | passed at `33a6f32`, 2026-12-22 |
-| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 214 planted, 214 caught, 0 caught by a crash, 0 caught by a test that never ends | passed at `00f107c`, 2026-12-22 |
+| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 237 planted, 237 caught, 0 caught by a crash, 0 caught by a test that never ends | passed at `33a6f32`, 2026-12-22 |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,286 calls, 23 functions | passed at `33a6f32`, 2026-12-22 |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | passed at `33a6f32`, 2026-12-22 |
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | passed at `33a6f32`, 2026-12-22 |
@@ -45,7 +45,7 @@ The compiler ran on GitHub's machine, which shows [all that it printed](https://
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | passed at `33a6f32`, 2026-12-22 |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. The checks ran on AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64 and AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64 and AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64 and Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64 and INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64 and Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64 and Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64. A declaration is a definition or a theorem.
+since then. The checks ran on AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64 and AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64 and AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64 and INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64 and Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64 and Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64 and Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 cores, 16 GiB, Linux x86_64. A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
@@ -195,6 +195,7 @@ characters and strings by itself, which no proof covers.
 | **Nobody gets an answer before everything that it rests on has been flushed.**<br>COMMIT waits for the flush of its own bytes, and whoever saw a commit waits for the flush of that one, also when the answer is an error; on a simulated disk that holds flushes back, so it is about what the program asks for, and not about what a disk does with it. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [crashes](results/crashes.json), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.**<br>On a simulated disk that is full after any number of bytes for one session, and after sixty random ones for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [crash.rs](../crates/lemmadb/tests/crash.rs) |
 | **A log with one wrong byte, or without its end, opens with the history up to there.**<br>For every byte of a small log, with each other value, with a cut before it, and with zeros from there on; every commit after that place is lost, which can be most of the rows after a VACUUM, and its bytes are kept in a file of their own for a person to look at. A file that doesn't even start like a log is refused and stays as it is. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |
+| **A log with a commit of a newer version is refused, and nothing is cut off.**<br>For a whole commit that makes an unknown change, or has an unknown version of a row or an unknown kind of value, with an ordinary commit behind it. A table that uses an unknown type of SQL gives an error, and the others go on. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [program.rs](../crates/lemmadb/tests/program.rs), [sql.rs](../crates/lemmadb/tests/sql.rs) |
 | **A shorter log takes the place of the old one as a whole or not at all, and has the same rows.**<br>On a simulated disk that is full after any number of bytes, where the work goes on with the old log if that is still in place; in a real folder it rests on the file system, which has to rename a file as a whole, also when the program is killed. | tested | Tests: [store.rs](../crates/lemmadb/src/store.rs), [log.rs](../crates/lemmadb/src/log.rs) |
 | **Only one program at a time can open the folder of a database.**<br>A second one gets an error and changes nothing. Only lemmadb inspect reads the log all the same, and it changes nothing either. This rests on the operating system's file locks, which some network file systems don't have. | tested | Tests: [log.rs](../crates/lemmadb/src/log.rs) |
 | **The operating system and the disk keep what they were told to flush.**<br>LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Two more things are taken as given: a write at the end of the log harms no flushed byte beside it, though the sector with the end of the last commit is written again, and a flush that fails says so. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power. | trusted |  |
@@ -233,7 +234,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-two and `corpus`, and `table.py` writes this page from the results. All checks above took 13 minutes in
+two and `corpus`, and `table.py` writes this page from the results. All checks above took 19 minutes in
 total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64
 Linux with AVX2 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands. `corpus`
 fetches a script that isn't ours and runs it, so it runs only if you name it.

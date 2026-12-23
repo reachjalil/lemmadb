@@ -111,7 +111,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
 | Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
-| Encoding | UTF-8 only |
+| Encoding | UTF-8. A client can also ask for `SQL_ASCII`, as `psql` does in a terminal with the locale `C`. Then nothing is converted, as in PostgreSQL: a text still goes both ways in UTF-8, and one that isn't UTF-8 is refused |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |

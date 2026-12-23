@@ -44,8 +44,8 @@ pub struct Kept {
     pub counters: HashMap<(usize, usize), i64>,
     /// Those that have moved since they were written to the log
     pub counted: Vec<(usize, usize)>,
-    /// The length of the log after the last compaction
-    pub compacted: usize,
+    /// How long the log may get before anybody looks again whether it could be shorter
+    pub look: usize,
 }
 
 #[derive(Debug)]

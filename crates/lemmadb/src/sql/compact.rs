@@ -2,7 +2,8 @@
 //!
 //! The log grows with every change. From time to time all that the catalog names is copied into a new engine
 //! through the engine's own calls, and its log takes the place of the old one. Dropped tables and indexes
-//! stay behind. Before that, the new log is read back as after a crash, and every row is compared.
+//! stay behind. Before that, the new log is read back as after a crash, and every row is compared. So for a
+//! while all rows are in memory twice.
 
 use super::ast::Drop;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, has_index, number_at, prepare, row_named, rows_of, text_at};
@@ -14,27 +15,44 @@ use lemmadb_core::lemma_core::ops::{Op, decode_ops};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::compare_rows;
 use lemmadb_core::lemma_wal;
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
-/// A log that is shorter than this can stay as it is.
-const LONG: usize = 64 << 20;
 /// The bytes that the log puts before each commit
 const HEAD: usize = 20;
-/// How much a transaction of the copy writes. A frame of the log holds 64 MiB. Tests have little to copy.
-const BATCH: usize = if cfg!(test) { 16 << 10 } else { 16 << 20 };
+/// A log that is shorter than this can stay as it is. Tests have short ones.
+const LONG: usize = if cfg!(test) { 16 << 10 } else { 64 << 20 };
+/// How much a transaction of the copy writes. A frame of the log holds 64 MiB.
+const BATCH: usize = LONG / 4;
 
-/// The length of the log, if it is long, much of it is probably old, and nobody is in the way
-pub fn is_due(store: &Store, turn: &Turn) -> Option<usize> {
-    let compacted = store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted;
-    Some(turn.log_len()).filter(|len| turn.others() == 0 && *len > LONG.max(4 * compacted))
+/// Whether it is time to see if the log could be shorter. Only one session is told so, and the next one when the log is
+/// twice as long. It is the same after an error, perhaps because the disk is full.
+pub fn is_due(store: &Store, turn: &Turn) -> bool {
+    let mut kept = store.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_due = turn.others() == 0 && turn.log_len() > LONG.max(kept.look);
+    if is_due {
+        kept.look = 2 * turn.log_len();
+    }
+    is_due
 }
 
-/// Shortens a log of this length after a commit. Each try copies the whole database while everybody waits. So if it
-/// fails, perhaps because the disk is full, the next one comes when the log is four times as long.
-pub fn compact_or_rest(store: &Store, len: usize) {
-    if compact(store).is_err() {
-        store.kept.lock().unwrap_or_else(PoisonError::into_inner).compacted = len;
-    }
+/// Writes a shorter log if at least half of this one is old. While a database only grows there is nothing to gain,
+/// and everybody would wait for the copy.
+pub fn compact_if_worth(store: &Store) -> Result<(), Error> {
+    let mut turn = store.enter()?;
+    let is_worth = needed(turn.db()) <= turn.log_len() / 2;
+    drop(turn);
+    if is_worth { compact(store).map(drop) } else { Ok(()) }
+}
+
+/// How many bytes the log would have with only what is still there, but for a few for each table and each commit
+fn needed(db: &mut Db) -> usize {
+    let xid = db.begin(false);
+    let size = |table| db.scan(xid, table).unwrap_or_default().iter().map(|(_, row)| size_in_log(row)).sum::<usize>();
+    let catalog = db.scan(xid, SCHEMA).unwrap_or_default();
+    let tables = catalog.iter().filter(|(_, row)| text_at(row, 0) == "table").map(|(_, row)| number_at(row, 3));
+    let all = [SCHEMA, COUNTERS].into_iter().chain(tables).map(size).sum();
+    db.abort(xid);
+    all
 }
 
 /// Writes the shorter log, if no transaction is open, and says whether it did.
@@ -48,42 +66,48 @@ pub fn compact(store: &Store) -> Result<bool, Error> {
 /// Another engine with all that the catalog names for this transaction, made from its own log. The transaction
 /// is undone, so the old engine is as it was. It goes on if there is no room for the new log.
 fn rebuild(old: &mut Db, xid: u64, kept: &mut Kept) -> Result<Db, Error> {
-    let new = copy(old, xid, kept).and_then(|(new, tables)| {
-        let (mut again, good) = Db::recover(new.log());
-        let other = again.begin(false);
-        let same = |(table, number): &Copied| is_same(old, xid, table.number, &again, other, *number);
-        if good != new.log().len() || !tables.iter().all(same) {
+    let new = copy(old, xid, kept).and_then(|(log, rows, tables)| {
+        let (mut new, good) = Db::recover(&log);
+        let is_whole = good == log.len() && new.stored() == rows;
+        drop(log);
+        let other = new.begin(true);
+        if !is_whole || !tables.iter().all(|table| is_same(old, xid, &new, other, table)) {
             return Err(internal("the shorter log doesn't have the same rows, so the old one stays"));
         }
-        again.abort(other);
-        Ok(again)
+        new.abort(other);
+        Ok(new)
     });
     old.abort(xid);
     if let Ok(new) = &new {
         // The new catalog has the numbers of the new engine, and the counters where they stand.
-        *kept = Kept { compacted: new.log().len(), ..Kept::default() };
+        *kept = Kept { look: 2 * new.log().len(), ..Kept::default() };
     }
     new
 }
 
-/// Whether two tables have the same rows in the same order
-fn is_same(old: &Db, xid: u64, table: usize, new: &Db, other: u64, number: usize) -> bool {
-    match (old.scan(xid, table), new.scan(other, number)) {
-        (Some(old), Some(new)) => {
-            old.len() == new.len() && old.iter().zip(&new).all(|(old, new)| compare_rows(&old.1, &new.1) == 1)
-        }
-        _ => false,
-    }
+/// A table that was copied
+struct Copied {
+    /// Its numbers in the old engine and in the new one
+    from: usize,
+    to: usize,
+    /// The numbers of its rows in the old engine. The new one counts them from 1.
+    ids: Vec<u64>,
 }
 
-/// A table, and its number in the new engine
-type Copied = (Arc<Table>, usize);
+/// Whether a table has the same rows in both. It takes them one by one, since a whole table needs much memory.
+fn is_same(old: &Db, xid: u64, new: &Db, other: u64, table: &Copied) -> bool {
+    table.ids.iter().zip(1..).all(|(id, at)| match (old.get(xid, table.from, *id), new.get(other, table.to, at)) {
+        (Some(old), Some(new)) => compare_rows(&old, &new) == 1,
+        _ => false,
+    })
+}
 
 /// The rows of a new engine, in transactions that are not too large for the log
 struct Copy {
     db: Db,
     xid: u64,
     size: usize,
+    rows: usize,
 }
 
 impl Copy {
@@ -97,6 +121,7 @@ impl Copy {
             return Err(internal("a row can't be copied"));
         }
         self.size += size;
+        self.rows += 1;
         Ok(())
     }
 
@@ -109,12 +134,13 @@ impl Copy {
     }
 }
 
-/// Copies every table that the catalog names, and gives each with its new number.
-fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Db, Vec<Copied>), Error> {
+/// Copies every table that the catalog names. It gives the log of the copy, how many rows are in it, and the tables.
+/// The copy itself is gone by then, since the log is read back into one more engine.
+fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copied>), Error> {
     let mut db = Db::new();
     prepare(&mut db)?;
     let xid_of_copy = db.begin(false);
-    let mut copy = Copy { db, xid: xid_of_copy, size: 0 };
+    let mut copy = Copy { db, xid: xid_of_copy, size: 0, rows: 0 };
     let mut tables = Vec::new();
     for (_, row) in old.scan(xid, SCHEMA).unwrap_or_default().iter().filter(|(_, row)| text_at(row, 0) == "table") {
         let name = text_at(row, 1);
@@ -131,21 +157,18 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Db, Vec<Copied>), Error>
             let number = if at == 0 { number } else { at - 1 };
             copy.put(SCHEMA, vec![kind, name, parent, Value::Int(number as i64), sql])?;
         }
-        for (_, row) in old.scan(xid, table.number).unwrap_or_default() {
+        let mut ids = Vec::new();
+        for (id, row) in old.scan(xid, table.number).unwrap_or_default() {
             copy.put(number, row)?;
+            ids.push(id);
         }
         for (column, next) in counters(old, xid, kept, &table) {
             copy.put(COUNTERS, vec![Value::Int(number as i64), Value::Int(column), Value::Int(next)])?;
         }
-        tables.push((table, number));
+        tables.push(Copied { from: table.number, to: number, ids });
     }
-    // The catalog has no counters of its own, so the row for it can say how long this log is.
-    let length = copy.db.log().len() + copy.size;
-    copy.put(COUNTERS, vec![Value::Int(SCHEMA as i64), Value::Int(0), Value::Int(length as i64)])?;
     copy.commit()?;
-    let last = copy.xid;
-    copy.db.abort(last);
-    Ok((copy.db, tables))
+    Ok((copy.db.log().to_vec(), copy.rows, tables))
 }
 
 /// The identity columns of a table that have given a value, and the next one of each
@@ -288,5 +311,64 @@ mod tests {
         assert_eq!(large.len(), 1);
         assert_eq!(decode_ops(large[0]).unwrap().len(), 1, "others share a commit with a row that fills one");
         assert_eq!(me.run("SELECT count(*) FROM vote").unwrap()[0].text(0, 0).unwrap(), "3000");
+    }
+
+    #[test]
+    fn a_log_gets_shorter_by_itself_when_much_of_it_is_old() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (n int)").unwrap();
+        let mut log = db.log_bytes().unwrap();
+        for _ in 0..20 {
+            me.run("INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
+            let longer = db.log_bytes().unwrap();
+            assert!(longer.starts_with(&log), "it was written anew though all of it is needed");
+            log = longer;
+            // If it was time to look, this commit has done that.
+            assert!(!is_due(&db.store, &db.store.enter().unwrap()));
+        }
+        assert!(log.len() > 4 * LONG);
+        for _ in 0..20 {
+            me.run("UPDATE t SET n = n + 1").unwrap();
+            // Nobody looks before it is twice as long, and then it is two updates longer at most.
+            assert!(db.log_bytes().unwrap().len() < 4 * log.len());
+        }
+        assert_eq!(me.run("SELECT sum(n) FROM t").unwrap()[0].text(0, 0).unwrap(), "40000");
+    }
+
+    #[test]
+    fn a_copy_with_one_wrong_row_is_noticed() {
+        let db = Database::memory();
+        let insert = "CREATE TABLE t (n int); INSERT INTO t VALUES (1), (2), (3); DELETE FROM t WHERE n = 2";
+        db.connect().run(insert).unwrap();
+        let mut turn = db.store.enter().unwrap();
+        let xid = turn.db().begin(true);
+        let (log, _, tables) = copy(turn.db(), xid, &mut Kept::default()).unwrap();
+        for (row, is_right) in [(3, true), (4, false)] {
+            let (mut new, _) = Db::recover(&log);
+            let other = new.begin(false);
+            assert_eq!(new.update(other, tables[0].to, 2, vec![Value::Int(row)]), Outcome::Done);
+            assert_eq!(is_same(turn.db(), xid, &new, other, &tables[0]), is_right);
+        }
+    }
+
+    #[test]
+    fn whoever_only_reads_writes_no_shorter_log() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
+        let look = |len| db.store.kept.lock().unwrap().look = len;
+        look(usize::MAX);
+        for _ in 0..20 {
+            me.run("UPDATE t SET n = n + 1").unwrap();
+        }
+        look(0);
+        let log = db.log_bytes().unwrap();
+        for sql in ["SELECT n FROM t", "BEGIN; SELECT n FROM t; COMMIT", "DELETE FROM t WHERE n = 0"] {
+            me.run(sql).unwrap();
+            assert!(db.log_bytes().unwrap() == log, "{sql}");
+        }
+        me.run("INSERT INTO t VALUES (0)").unwrap();
+        assert!(db.log_bytes().unwrap().len() < log.len() / 4);
     }
 }

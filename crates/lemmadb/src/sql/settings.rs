@@ -10,12 +10,12 @@ use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, and `!`
-/// is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
+/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
+/// is an encoding, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
 const SETTINGS: [(&str, &str, &str); 24] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
-    ("client_encoding", "UTF8", "utf-8=UTF8|unicode=UTF8"),
+    ("client_encoding", "UTF8", "encoding"),
     ("client_min_messages", "notice", "debug5|debug4|debug3|debug2|debug1|log|warning|error"),
     ("DateStyle", "ISO, MDY", "iso=ISO, MDY|ISO, DMY|ISO, YMD"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
@@ -74,6 +74,9 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "ms" {
         return time(name, value);
     }
+    if *others == "encoding" {
+        return encoding(value);
+    }
     if let Some(found) = [*first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
         return Ok(shown(found));
     }
@@ -89,6 +92,21 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         all.dedup();
         format!("LemmaDB only takes: {}.", all.join("; "))
     }))
+}
+
+/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
+///
+/// `psql` asks for SQL_ASCII in a terminal with the locale C. It means that nobody converts anything, so a text is
+/// in UTF-8 on its way in and out with that too.
+fn encoding(value: &str) -> Result<String, Error> {
+    let letters: String = value.chars().filter(char::is_ascii_alphanumeric).collect();
+    match &letters.to_ascii_lowercase()[..] {
+        // PostgreSQL gives this old name back to whoever uses it.
+        "unicode" if value == "UNICODE" => Ok(value.to_string()),
+        "utf8" | "unicode" => Ok("UTF8".to_string()),
+        "sqlascii" => Ok("SQL_ASCII".to_string()),
+        _ => Err(Error::unsupported(format!("client_encoding \"{value}\"")).hint("Use UTF8.")),
+    }
 }
 
 /// The units of a time, and how many microseconds each has

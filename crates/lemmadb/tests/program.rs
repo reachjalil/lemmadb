@@ -1,6 +1,7 @@
 //! Runs the `lemmadb` program as a person would.
 
 use lemmadb::Database;
+use lemmadb_core::lemma_wal;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -117,6 +118,25 @@ fn a_damaged_log_is_reported() {
     assert_eq!(fs::read(path.join("log.cut-1")).unwrap(), b"half a commit");
 }
 
+/// Somebody who goes back to an older version still has what the newer one has written.
+#[test]
+fn a_log_of_a_newer_version_stays_as_it_is() {
+    let path = folder("newer");
+    let folder = path.to_str().unwrap();
+    run(&[folder, "-c", "CREATE TABLE t (id int); INSERT INTO t VALUES (1)"], "");
+    let mut log = fs::read(path.join("log")).unwrap();
+    let (commits, end) = lemma_wal::recover(&log);
+    log.truncate(end);
+    // No version so far has a commit that does what 9 stands for.
+    assert!(lemma_wal::append_frame(&mut log, commits.len() as u64 + 1, &[9]));
+    fs::write(path.join("log"), log).unwrap();
+    let before = files(&path);
+    let (out, complaint, status) = run(&[folder, "-c", "SELECT id FROM t"], "");
+    assert_eq!((out.as_str(), status), ("", 1));
+    assert!(complaint.contains("this version of LemmaDB can't use") && complaint.contains("wasn't changed"));
+    assert_eq!(files(&path), before);
+}
+
 /// What `inspect` says that each commit did.
 #[test]
 fn the_log_can_be_read() {
@@ -158,6 +178,36 @@ fn wrong_arguments_are_refused() {
     let nowhere = folder("nowhere");
     let (_, complaint, status) = run(&["inspect", nowhere.to_str().unwrap()], "");
     assert!(status == 1 && complaint.contains("No such file or directory"), "{complaint}");
+}
+
+/// A new database is made without a question, so a mistake must not count as the name of its folder.
+#[test]
+fn an_option_or_a_command_is_no_folder() {
+    let path = folder("mistakes");
+    fs::create_dir(&path).unwrap();
+    for args in [
+        &["serve", "--anyone"][..],
+        &["serve", "--listen"],
+        &["serve", "-p"],
+        &["serve", "help"],
+        &["serve", "", "--listen", "127.0.0.1:0"],
+        &["inspect"],
+        &["inspect", "--help"],
+        &["help"],
+        &["version"],
+        &["help", "-c", "SELECT 1"],
+        &["--data", "-c", "SELECT 1"],
+        &[""],
+    ] {
+        let mut child = program(args).current_dir(&path).stdin(Stdio::null()).spawn().unwrap();
+        let status = end_of(&mut child);
+        let complaint = String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap();
+        assert_eq!(status, Some(2), "{args:?}: {complaint}");
+        assert!(complaint.contains("lemmadb serve FOLDER"), "{args:?}: {complaint}");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0, "{args:?} left something behind");
+    }
+    let done = program(&["./help", "-c", "SELECT 1"]).current_dir(&path).stdin(Stdio::null()).output().unwrap();
+    assert!(done.status.success() && path.join("help/log").exists());
 }
 
 #[test]

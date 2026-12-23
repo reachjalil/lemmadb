@@ -5,6 +5,7 @@
 
 use lemmadb::log::Memory;
 use lemmadb::{Answer, Connection, Database, Error, Status, Type, Value};
+use lemmadb_core::lemma_core::{Db, Outcome};
 use std::ops::Deref;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -931,10 +932,33 @@ fn an_index_without_a_name_is_gone_after_the_next_start() {
     let mut me = db.connect();
     run(&mut me, "CREATE TABLE t (a int); INSERT INTO t VALUES (1)");
     let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name = 't'").parse().unwrap();
-    let (mut engine, _) = lemmadb_core::lemma_core::Db::recover(&db.log_bytes().unwrap());
+    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
     engine.create_index(number, vec![0], true);
     let again = Database::on(Memory(engine.log().to_vec())).unwrap();
     assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+}
+
+/// A newer version may know more types. The table that has one is of no use here, and all others are.
+#[test]
+fn a_table_with_an_unknown_type_leaves_the_others_alone() {
+    let db = fresh();
+    run(&mut db.connect(), "CREATE TABLE t (a int); INSERT INTO t VALUES (1)");
+    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+    let number = Value::Int(engine.create_table(1).unwrap() as i64);
+    let text = |it: &str| Value::Text(it.into());
+    let row = vec![text("table"), text("moon"), text("moon"), number, text("CREATE TABLE moon (phase lunar)")];
+    let xid = engine.begin(false);
+    assert!(matches!(engine.insert(xid, 0, row), Outcome::Row(_)));
+    assert_eq!(engine.commit(xid), Outcome::Done);
+    let again = Database::on(Memory(engine.log().to_vec())).unwrap();
+    let mut me = again.connect();
+    assert_eq!(rows(&mut me, "SELECT a FROM t"), "1");
+    assert_eq!(error(&mut me, "SELECT * FROM moon"), "42704 type \"lunar\" does not exist");
+    // A shorter log would lose the table, so the old one stays.
+    assert_eq!(error(&mut me, "VACUUM"), "42704 type \"lunar\" does not exist");
+    assert_eq!(again.log_bytes().unwrap(), engine.log());
+    run(&mut me, "INSERT INTO t VALUES (2)");
+    assert_eq!(rows(&mut reopened(&again).connect(), "SELECT a FROM t ORDER BY a"), "1\n2");
 }
 
 // ---- Prepared statements and settings

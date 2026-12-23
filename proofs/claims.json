@@ -727,6 +727,15 @@
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/src/log.rs"]
     },
     {
+      "id": "storage-newer",
+      "area": "storage",
+      "label": "tested",
+      "says": "A log with a commit of a newer version is refused, and nothing is cut off.",
+      "means": "For a whole commit that makes an unknown change, or has an unknown version of a row or an unknown kind of value, with an ordinary commit behind it. A table that uses an unknown type of SQL gives an error, and the others go on.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/program.rs", "crates/lemmadb/tests/sql.rs"]
+    },
+    {
       "id": "storage-shorter-log",
       "area": "storage",
       "label": "tested",

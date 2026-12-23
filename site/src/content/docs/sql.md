@@ -229,7 +229,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `search_path` | `public`, also with `pg_catalog` or `"$user"` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |
-| `client_encoding` | `UTF8` |
+| `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with |
@@ -318,7 +318,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 
 | What | How much |
 |---|---|
-| All data together | What fits in memory |
+| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 0.8 GB at a start and 1.3 GB at a `VACUUM` |
 | What one transaction writes | 64 MiB |
 | A text that an expression makes | 64 MiB |
 | Rows that a join or `generate_series` gives | 10 million |

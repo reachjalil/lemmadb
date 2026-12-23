@@ -91,7 +91,7 @@ impl Drop for Listed {
     }
 }
 
-/// Serves each connection on a thread of its own, until the listener fails.
+/// Serves each connection on a thread of its own, until the listener is gone.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     // Each thread holds a clone, so the clones count the clients.
     let seats = Arc::new(());
@@ -100,11 +100,11 @@ pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     loop {
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
-            Err(error) if can_go_on(&error) => {
+            Err(error) if is_gone(&error) => return Err(error),
+            Err(_) => {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            Err(error) => return Err(error),
         };
         number = number.wrapping_add(1);
         let seat = seats.clone();
@@ -125,10 +125,11 @@ pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     }
 }
 
-/// Whether the listener still works: a client gave up, or too many files are open right now.
-fn can_go_on(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::Interrupted)
-        || matches!(error.raw_os_error(), Some(23 | 24))
+/// Whether there is no listener any more. All other errors pass: a client gave up, or the system has no memory or
+/// no file to give right now. The clients that are here already have nothing to do with it.
+fn is_gone(error: &io::Error) -> bool {
+    // EBADF, EINVAL, and ENOTSOCK, which has another number on a Mac than on Linux
+    matches!(error.raw_os_error(), Some(9 | 22 | 38 | 88))
 }
 
 /// What a client finds as it comes in
@@ -413,22 +414,12 @@ impl Hello {
         for (name, value) in &self.settings {
             match name.as_str() {
                 "database" => {}
-                "client_encoding" => check_encoding(value)?,
                 "options" | "replication" => return Err(Error::unsupported(format!("the startup option \"{name}\""))),
                 _ => sql.configure(name, value)?,
             }
         }
         Ok(sql)
     }
-}
-
-/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
-fn check_encoding(name: &str) -> Result<(), Error> {
-    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-    if ["utf8", "unicode"].contains(&plain.to_ascii_lowercase().as_str()) {
-        return Ok(());
-    }
-    Err(Error::unsupported(format!("client_encoding \"{name}\"")).hint("Use UTF8."))
 }
 
 struct Statement {
