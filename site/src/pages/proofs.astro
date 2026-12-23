@@ -11,7 +11,7 @@ const said: Record<Label, string> = {
   'proved-code':
     `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short} This is about the engine’s source, as a library.`,
   'proved-design':
-    'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name, or about a design that no code uses yet, and then the claim says so. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
+    'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name, or about a design that no code uses yet or a small model of a file, and then the claim says so. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
   tested:
     'The code gave the right answers for the inputs that were tried. We compare it with PostgreSQL, run random histories, plant bugs and cause crashes. An input that nobody tried can still go wrong.',
   trusted:

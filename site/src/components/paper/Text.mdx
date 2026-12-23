@@ -52,7 +52,7 @@ theorems about them, and it either accepts a proof or names the step that fails.
 Four words have an exact meaning here, and each has a mark.
 
 <ul class="marks">
-<li><span class="box"></span><b>Proved design.</b> The checker accepted a theorem about definitions. That holds for each theorem in this paper. The definitions are the ones that the contracts in the code name.</li>
+<li><span class="box"></span><b>Proved design.</b> The checker accepted a theorem about definitions. That holds for each theorem in this paper. The definitions are the ones that the contracts in the code name. <See theorem="heard" /> also needs a small model of a file.</li>
 <li><span class="box full"></span><b>Proved code.</b> The Rattle compiler accepted a function against its contract, with nothing left open. {nothing ? 'So far that is nothing.' : code.short}</li>
 <li><span class="box test"></span><b>Tested.</b> Compared with PostgreSQL, random tests, planted bugs, crash tests. This is what we know about the program that people run.</li>
 <li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler and its library, the Rust around the engine, the operating system, the processor and the disk.</li>
@@ -119,7 +119,8 @@ types of the code see to that.
 - **SQL.** The theorems are about calls of the engine. What a SELECT means, and which calls it becomes, is up to the
   ordinary Rust around it.
 - **The disk.** The theorems are about the bytes of the log. That the disk keeps them is taken as given
-  (<See section="recovery" />).
+  (<See section="recovery" />). <See theorem="heard" /> says what the program around the engine has to wait for, and only tests say
+  that it does.
 - **SERIALIZABLE.** The isolation levels are READ COMMITTED and REPEATABLE READ. The second is snapshot isolation, so
   write skew is possible (<See section="snapshots" />).
 - **Time.** No theorem says how long a call takes, or that a transaction that waits will get its turn.
@@ -322,7 +323,7 @@ as a whole looks like a shorter log. Only the disk can prevent that.
 
 ### What a flush has to do
 
-The theorems end where the bytes leave the engine. A write that the operating system has accepted can still sit in a buffer
+The theorems so far end where the bytes leave the engine. A write that the operating system has accepted can still sit in a buffer
 when the power goes. So the program around the engine asks for a flush after each write, and it lets no answer out before the
 flush has come back. That goes for reads too. A SELECT can see a commit that is still on its way to the disk, and then its
 answer waits for the same flush. Commits that arrive during one flush share the next.
@@ -342,6 +343,28 @@ too early, a power cut can lose a commit that a client has already heard of. It 
 often begins in the sector in which the one before it ended, so that sector is written again. And each start writes the end of the log
 again, up to 64 MiB of it, since after a flush that failed the system can go on showing bytes that the drive never got. Nothing in this
 paper can prevent a loss there.
+
+What is proved is that it's enough to wait for the flush, in a small model of the program and of one file. The first bytes of the
+file were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave any bytes whatever
+behind them.
+
+<Theorem id="heard">
+
+Let each answer wait until the disk has the whole log that it rests on. Then no crash takes back what it said, however many follow.
+The log still begins with the same bytes, and behind them there are only whole commits. A new transaction sees the rows as they were
+then, with what these commits have changed since.
+
+<M slot="math" block t="\begin{gathered} \mathrm{log}(E) = \mathrm{log}(D) \mathbin{⧺} f_{k+1} \mathbin{⧺} \cdots \mathbin{⧺} f_m \\ \mathrm{committed}(E) = \mathrm{committed}(\mathrm{apply}(f_{k+1}, \ldots, f_m, R)) \\ \mathrm{committed}(R) = \mathrm{committed}(D) \end{gathered}" />
+
+<span slot="where"><M t="D" /> is the database as it was when somebody looked, and can be any reachable one. The answer went out when a flush had confirmed all of <M t="\mathrm{log}(D)" />, which has <M t="k" /> frames. <M t="E" /> is the database at any later moment, after any calls, writes, flushes and crashes. <M t="R" /> is <M t="\mathrm{recover}(\mathrm{log}(D))" />, and <M t="\mathrm{apply}" /> does to it what the commits in the frames <M t="f_{k+1}" /> to <M t="f_m" /> did, one after another.</span>
+
+</Theorem>
+
+Four other orders look nearly the same. The answer goes out before the flush, after a flush that began before the write, after one
+that followed a failed flush, or when a new start has read the log of a killed program and not flushed it. The checker has accepted, for
+each of them, <a href={link('engine/lemma_core/specs/Lemmas/DiskOrders.antt')}>a history that loses what the answer said</a>. The idea
+for all this is from Stele <Cite id="stele" />, and the model is ours. No proof ties the Rust to it. The head of the file, the end mark
+and the shorter log aren't in it.
 
 </Section>
 

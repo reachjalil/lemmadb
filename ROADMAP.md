@@ -20,7 +20,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   contracts only from a program that is verified itself. It shall say in one contract what the theorems and the code say
   together: whatever calls were made, recovery from the log gives back every committed row.
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
-  stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are.
+  stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
+  model of both is there already, with a proof that it's enough to wait for the flush.
 - **Locks on rows**, for `SELECT .. FOR UPDATE`, with the theorem that a lock changes nothing that anyone sees.
 - **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.

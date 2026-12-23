@@ -136,6 +136,22 @@ costs a million small steps, and never a pass over its table.
 `specs/Replaying.antt` describes that code, and `Lemmas/Replaying.antt` proves that it gives the same database as
 applying one record after another, which is what the theorems about recovery are about. No theorem is about time.
 
+## What a crash leaves
+
+The engine opens no file. So the program around it has to get the log onto the disk before it answers, and that is
+Rust with tests. `specs/Disk.antt` is a small model of such a program and of one file. The first bytes of the file
+were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave anything
+whatever behind them.
+
+`Lemmas/DiskKeeps.antt` proves that an answer is safe if it waits until the disk has the whole log that it rests on:
+after any number of crashes that log is still there, with whole commits only behind it. `Lemmas/DiskOrders.antt` has
+four other orders that look nearly the same, such as an answer after a flush that began before the write, and for each
+of them a history that loses what somebody heard of.
+
+The idea is from [Stele](https://github.com/larsgart/stele), and the model is ours. That `store.rs` and `log.rs` keep
+to it is tested and not proved. It doesn't have the head and the end mark of the real file, nor the shorter log that
+takes the place of the old one from time to time.
+
 ## How a claim is checked
 
 1. **The mathematics, with AnTT.** `engine/tools/lemmas.sh` checks `specs/` and the theorems in

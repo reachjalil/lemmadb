@@ -46,6 +46,8 @@ Nobody had to think of the right byte to try, since a theorem holds for all of t
 
 They are about the design of the engine. {{proved code}} What writes the file and flushes it is plain Rust with tests. Among them are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
 
+One more theorem, `acknowledged`, is about the order of these steps. It has a small model of a file, in which a crash can leave any bytes behind those that a flush has confirmed. If an answer waits until all that it rests on is confirmed, no crash takes back what it said. That LemmaDB's Rust waits like this is tested, and not proved.
+
 `crash` and `cut_was_there` need no checksum, since they speak of a log that ends too early. A killed program leaves just that. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
 
 A power cut can do worse. It can leave later bytes of the last write on the disk, with zeros in the place of earlier ones. Then it is the checksum that has to notice.

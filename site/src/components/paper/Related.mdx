@@ -6,7 +6,7 @@ import See from './See.astro';
 <Cite id="fscq" />. Perennial brings such proofs to programs that also do several things at once <Cite id="perennial" />, and GoJournal
 is a journal proved with it <Cite id="gojournal" />. VeriBetrKV proves a key-value store by treating the disk as one more machine,
 which can answer late and, in a crash, lose what it was sent <Cite id="veribetrkv" />. IronFleet proves distributed systems down to their
-code <Cite id="ironfleet" />. {code.covers === 'Nothing yet' ? 'All of these have what LemmaDB lacks, a proof about the code.' : 'The first four have what LemmaDB still lacks: a disk inside the proof, and a crash that can come between any two of its steps. Our theorems stop at the bytes of the log.'}
+code <Cite id="ironfleet" />. {code.covers === 'Nothing yet' ? 'All of these have what LemmaDB lacks, a proof about the code.' : <>The first four have what LemmaDB still lacks: a proof about the code that writes to the disk, in which a crash can come between any two of its steps. Our <See theorem="heard" /> has a disk in it too, but it is about a small model, and no proof ties our code to that.</>}
 
 **Verified databases.** Malecha and others wrote a small relational database in Coq, with its algebra, its B+ trees and its query
 optimizations, and proved that the implementation meets the specification <Cite id="malecha" />. LemmaDB's proofs {code.covers === 'Nothing yet' && 'stop at the design so far, and '}are about other
