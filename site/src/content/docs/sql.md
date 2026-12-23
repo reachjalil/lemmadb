@@ -72,7 +72,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. PostgreSQL's own catalog, `pg_catalog`, isn't there.
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. Of PostgreSQL's own catalog, `pg_catalog`, there is only `pg_database`, the list of [all databases](/docs/connect#several-databases).
 
 ## Changing tables
 
@@ -611,7 +611,7 @@ These run, and do something else than in PostgreSQL:
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
 | `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
-| A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
+| A `SELECT` from `information_schema`, or from `pg_catalog` apart from `pg_database`, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
 | An error inside of a query in `FROM` or in a `WITH`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |

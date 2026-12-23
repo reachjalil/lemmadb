@@ -191,6 +191,24 @@ def play_rename(stage):
     stage.ask("two", "SELECT '2026-01-01 00:00:00+00'::timestamptz")
 
 
+def play_list(stage):
+    """`pg_database` has each of them for as long as it is there, by the name that it has now."""
+    every = "SELECT datname, datistemplate FROM pg_database WHERE datname <> 'the first' ORDER BY datname"
+    one = "SELECT count(*) FROM pg_catalog.pg_database WHERE datname = $1"
+    stage.connect("boss", "postgres")
+    stage.connect("shop", "shop")
+    stage.ask("shop", "BEGIN", every)
+    stage.ask("boss", "PREPARE new AS SELECT count(*) FROM pg_database WHERE datname = 'it''s a/b'", "EXECUTE new",
+              """CREATE DATABASE "it's a/b" """, "EXECUTE new", 'CREATE DATABASE "É"', "CREATE DATABASE gone")
+    stage.ask("shop", every, "COMMIT")
+    stage.leave("shop")
+    stage.ask("boss", "ALTER DATABASE shop RENAME TO \"SHOP\"", "DROP DATABASE gone", every)
+    for name in ("shop", "SHOP", "gone", "it's a/b"):
+        stage.ask("boss", one, params=(name,))
+    stage.connect("in", "SHOP")
+    stage.ask("in", "SELECT datname, encoding, datcollate FROM pg_database WHERE datname = current_database()")
+
+
 def compare(part, postgres, program):
     """Plays a part on both, shows each difference, and gives whether there was one."""
     stage = Stage(postgres)

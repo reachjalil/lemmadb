@@ -47,9 +47,10 @@ of those before it, from 0.1.0 on.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`
-  is always there. A database of 0.1.0 or 0.2.0 gets its name from the first client that reads or writes a table there.
-  So after the update, let your program connect before its tests. If another name came first, whoever is alone in that
-  database can rename it. Both versions still open the folder.
+  is always there. `pg_database` lists them, for tools that look for a name before they make it. A database of 0.1.0 or
+  0.2.0 gets its name from the first client that reads or writes a table there. So after the update, let your program
+  connect before its tests. If another name came first, whoever is alone in that database can rename it. Both versions
+  still open the folder.
 - **A parameter for two types**, as in `SET price = $1, priority = $1` with a double precision and an integer, is an
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
 - **Drivers**: in a transaction that has failed, only the statement that ends it can be bound. So a driver hears the error

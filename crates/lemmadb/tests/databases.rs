@@ -214,6 +214,7 @@ fn the_first_use_of_a_table_gives_a_database_its_name() {
     for (database, sql) in [
         ("postgres", "SELECT 1"),
         ("health", ""),
+        ("monitor", "SELECT datname FROM pg_database"),
         ("test", "SELECT * FROM nothing"),
         ("other", "BEGIN; SELECT now(); ROLLBACK; SELECT * FROM lemma_schema; DROP TABLE IF EXISTS nothing; VACUUM"),
     ] {
@@ -442,7 +443,6 @@ fn one_that_cannot_be_opened_harms_no_other() {
     assert_eq!(boss.ask("SELECT 1"), "1\nSELECT 1");
 }
 
-/// Rails, Laravel and Ecto drop the database that they have made first. Then all is as at the beginning.
 /// What it can't write could be lost, so it ends, whichever of its databases that is. Whoever watches it starts it again.
 #[test]
 fn a_server_ends_if_it_has_lost_a_log() {
@@ -456,6 +456,7 @@ fn a_server_ends_if_it_has_lost_a_log() {
     wait_for(&mut server.program);
 }
 
+/// Rails, Laravel and Ecto drop the database that they have made first. Then all is as at the beginning.
 #[test]
 fn the_first_database_can_be_dropped() {
     let folder = place("dropped");
@@ -530,7 +531,8 @@ const TOOLS: [(&str, &str); 6] = [
     ),
     (
         "Ecto",
-        "postgres> CREATE DATABASE shop_test ENCODING 'UTF8'
+        "postgres> SELECT 1 FROM pg_database WHERE datname = 'shop_test'
+        postgres> CREATE DATABASE shop_test ENCODING 'UTF8'
         postgres> ALTER DATABASE shop_test SET timezone TO 'Etc/UTC'
         shop_test> CREATE TABLE item (id int, name text)
         shop_test> DELETE FROM item
@@ -636,16 +638,18 @@ fn a_first_name_can_be_changed() {
     }
 }
 
-/// Whoever has a wrong name hears of the right ones, whatever their folders are called.
+/// Whoever has a wrong name hears of the right ones, whatever their folders are called, and so does whoever asks.
 #[test]
 fn a_wrong_name_hears_which_databases_there_are() {
     let folder = place("list");
     let server = Server::start(&folder);
+    let every = "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname";
     let make = "To make this one, connect to \"postgres\" and use CREATE DATABASE.";
     let (mut shop, mut me) = (server.connect("shop"), server.connect("me"));
     me.send("ALTER DATABASE nothing RENAME TO other");
     // The first database has no name yet, and these two are in there by theirs.
     assert_eq!(me.hint(), format!("This server has \"me\", \"postgres\", \"shop\". {make}"));
+    assert_eq!(shop.ask(every), "me\npostgres\nshop\nSELECT 3");
     drop(me);
     assert_eq!(shop.ask(TABLE), "CREATE TABLE");
     let mut boss = server.connect("postgres");
@@ -664,6 +668,7 @@ fn a_wrong_name_hears_which_databases_there_are() {
     let rename = "If \"shop\" got its name by mistake, ALTER DATABASE shop RENAME TO \"SHOP\" sets that right.";
     let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
     assert_eq!(hint, format!("This server has {all}. {make} {rename}"));
+    assert_eq!(boss.ask(every), "..\n50%\nShop\nc/d\npostgres\nshop\né\nSELECT 7");
 }
 
 /// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.

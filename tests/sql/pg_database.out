@@ -1,0 +1,155 @@
+-- Of PostgreSQL's catalog there is only the list of databases, where tools look for a name before they make it.
+SELECT 1 FROM pg_database WHERE datname = 'postgres';
+ ?column? 
+----------
+        1
+(1 row)
+
+SELECT 1 FROM pg_database WHERE datname = 'shop';
+ ?column? 
+----------
+(0 rows)
+
+SELECT FROM pg_database WHERE datname = 'postgres';
+--
+(1 row)
+
+SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = 'shop') AS shop;
+ shop 
+------
+ f
+(1 row)
+
+SELECT datname FROM pg_database ORDER BY datname;
+  datname  
+-----------
+ postgres
+ template0
+ template1
+(3 rows)
+
+SELECT datname FROM "pg_catalog"."pg_database" WHERE datname LIKE 'post%' LIMIT 1;
+ datname  
+----------
+ postgres
+(1 row)
+
+SELECT datname FROM PG_CATALOG.PG_DATABASE WHERE datallowconn AND NOT datistemplate;
+ datname  
+----------
+ postgres
+(1 row)
+
+-- What it says of each
+SELECT datname, encoding, datistemplate, dathasloginevt, datconnlimit, datcollate, datctype, datlocale, daticurules,
+  datcollversion FROM pg_database ORDER BY 1;
+  datname  | encoding | datistemplate | dathasloginevt | datconnlimit | datcollate | datctype | datlocale | daticurules | datcollversion 
+-----------+----------+---------------+----------------+--------------+------------+----------+-----------+-------------+----------------
+ postgres  |        6 | f             | f              |           -1 | C          | C        |           |             | 
+ template0 |        6 | t             | f              |           -1 | C          | C        |           |             | 
+ template1 |        6 | t             | f              |           -1 | C          | C        |           |             | 
+(3 rows)
+
+SELECT pg_typeof(datname)::text, pg_typeof(encoding)::text, pg_typeof(datistemplate)::text, pg_typeof(datcollate)::text,
+  pg_typeof(datlocale)::text FROM pg_database WHERE datname = current_database();
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------
+ name      | integer   | boolean   | text      | text
+(1 row)
+
+SELECT nothing FROM pg_database;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT nothing FROM pg_database;
+               ^
+SELECT d.nothing FROM pg_database AS d;
+ERROR:  42703: column d.nothing does not exist
+LINE 1: SELECT d.nothing FROM pg_database AS d;
+               ^
+SELECT d.oid FROM pg_database;
+ERROR:  42P01: missing FROM-clause entry for table "d"
+LINE 1: SELECT d.oid FROM pg_database;
+               ^
+-- It is a source like any other.
+SELECT pg_database.datname FROM pg_database WHERE pg_database.datname = 'postgres';
+ datname  
+----------
+ postgres
+(1 row)
+
+SELECT a.datname, b.encoding FROM pg_database a JOIN pg_database b ON a.datname = b.datname ORDER BY 1;
+  datname  | encoding 
+-----------+----------
+ postgres  |        6
+ template0 |        6
+ template1 |        6
+(3 rows)
+
+SELECT name, encoding FROM (VALUES ('postgres'), ('shop')) AS v (name) LEFT JOIN pg_database ON datname = name ORDER BY 1;
+   name   | encoding 
+----------+----------
+ postgres |        6
+ shop     |         
+(2 rows)
+
+SELECT datname FROM pg_database, pg_database;
+ERROR:  42712: table name "pg_database" specified more than once
+SELECT count(*) FROM (SELECT datname FROM pg_database UNION ALL SELECT 'shop') AS both_of_them;
+ count 
+-------
+     4
+(1 row)
+
+CREATE TABLE seen AS SELECT datname, encoding FROM pg_database;
+SELECT * FROM seen ORDER BY datname;
+  datname  | encoding 
+-----------+----------
+ postgres  |        6
+ template0 |        6
+ template1 |        6
+(3 rows)
+
+UPDATE seen SET encoding = 0 WHERE datname NOT IN (SELECT datname FROM pg_database WHERE datistemplate) RETURNING *;
+ datname  | encoding 
+----------+----------
+ postgres |        0
+(1 row)
+
+-- A WITH comes before it, and a table in public behind it.
+WITH pg_database AS (SELECT 1 AS one) SELECT * FROM pg_database;
+ one 
+-----
+   1
+(1 row)
+
+WITH pg_database AS (SELECT 1 AS one) SELECT count(*) FROM pg_catalog.pg_database;
+ count 
+-------
+     3
+(1 row)
+
+SELECT * FROM public.pg_database;
+ERROR:  42P01: relation "public.pg_database" does not exist
+LINE 1: SELECT * FROM public.pg_database;
+                      ^
+CREATE TABLE pg_database (id int);
+INSERT INTO public.pg_database VALUES (1);
+SELECT count(*) FROM pg_database;
+ count 
+-------
+     3
+(1 row)
+
+SELECT pg_database.* FROM public.pg_database;
+ id 
+----
+  1
+(1 row)
+
+SET search_path = '';
+SELECT count(*) FROM pg_database;
+ count 
+-------
+     3
+(1 row)
+
+DROP TABLE public.pg_database;

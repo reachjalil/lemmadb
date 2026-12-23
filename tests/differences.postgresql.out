@@ -132,6 +132,27 @@ EXPLAIN SELECT * FROM much WHERE small = 1;
          Index Cond: (small = 1)
 (4 rows)
 
+-- Nobody can connect to a template here, and pg_database says so. Its columns with the types oid, xid, "char" and
+-- aclitem are missing.
+SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datname;
+  datname  | datallowconn 
+-----------+--------------
+ template0 | f
+ template1 | t
+(2 rows)
+
+SELECT oid FROM pg_database WHERE datname = 'postgres';
+ oid 
+-----
+   5
+(1 row)
+
+SELECT d.datdba FROM pg_database AS d WHERE datname = 'postgres';
+ datdba 
+--------
+     10
+(1 row)
+
 -- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
 -- if that was the wrong one, that client is in there. Its connection ends with the next statement.
 ALTER DATABASE postgres RENAME TO shop;

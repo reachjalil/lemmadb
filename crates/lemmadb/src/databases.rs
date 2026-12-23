@@ -346,6 +346,11 @@ impl Seat {
         self.over.get().map_or(Ok(()), |error| Err(error.clone()))
     }
 
+    /// The names of all databases of the server
+    pub fn databases(&self) -> Result<BTreeSet<String>, Error> {
+        self.all.list(&self.all.names())
+    }
+
     /// Ends the session, whatever it is at. Its client can still read why.
     fn end(&self) {
         let _ = self.over.set(terminated());

@@ -61,6 +61,12 @@ SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;
 
+-- Nobody can connect to a template here, and pg_database says so. Its columns with the types oid, xid, "char" and
+-- aclitem are missing.
+SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datname;
+SELECT oid FROM pg_database WHERE datname = 'postgres';
+SELECT d.datdba FROM pg_database AS d WHERE datname = 'postgres';
+
 -- Whoever is alone in a database can rename it. The first client that reads a table of an older one gives it a name, and
 -- if that was the wrong one, that client is in there. Its connection ends with the next statement.
 ALTER DATABASE postgres RENAME TO shop;

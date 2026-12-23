@@ -1421,7 +1421,10 @@ impl Parser<'_> {
         } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
             From::Call(self.called()?, self.eat("with ordinality"))
         } else {
-            let table = self.table()?;
+            // The only one of the catalog that is there
+            let is_catalog = [self.word(0), self.word(2)].map(|word| &word.text[..]) == ["pg_catalog", "pg_database"];
+            let schema = if is_catalog { "pg_catalog" } else { "public" };
+            let table = self.name_in(schema, Class::Name)?;
             // With the tables that inherit from it, of which there are none here
             self.eat("*");
             From::Table(table)

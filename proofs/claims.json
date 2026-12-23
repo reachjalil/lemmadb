@@ -1012,7 +1012,7 @@
       "id": "sql-catalog",
       "area": "sql",
       "label": "missing",
-      "says": "There is no pg_catalog and no information_schema, so tools that read them don't work.",
+      "says": "Of pg_catalog there is only pg_database, and there is no information_schema, so tools that read them don't work.",
       "means": "That includes \\d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

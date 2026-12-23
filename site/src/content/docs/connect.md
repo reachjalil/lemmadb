@@ -80,7 +80,17 @@ LINE 1: SELECT * FROM item
                       ^
 ```
 
-`postgres` is always there, since tools connect to it before they make another one.
+`postgres` is always there, since tools connect to it before they make another one. `pg_database` lists all of them, and some tools look for a name there first:
+
+```console run terminal=2
+$ psql -h 127.0.0.1 postgres -c "SELECT datname FROM pg_database WHERE datallowconn"
+  datname
+-----------
+ postgres
+ shop
+ shop_test
+(3 rows)
+```
 
 `DROP DATABASE` deletes a database with all that is in it. If somebody else is still connected to it after five seconds, that is an error (`55006`). `WITH (FORCE)` ends such connections. You can drop the first one too. Then the folder has an empty database without a name, as at the beginning:
 
@@ -107,7 +117,8 @@ What differs from PostgreSQL:
 - `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
 - `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, with which every session begins anyway.
 - PostgreSQL never renames the database that you are in. LemmaDB does if you are alone there, and your connection ends with the next statement (`57P01`).
-- Nobody can connect to `template1`.
+- Nobody can connect to `template1`, and `pg_database` says so.
+- `pg_database` lacks the columns `oid`, `datdba`, `datlocprovider`, `datfrozenxid`, `datminmxid`, `dattablespace` and `datacl`, since LemmaDB doesn't have their types. `*` gives the others.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
 - As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.
 - The shell and the library have one database in each folder, so they refuse `CREATE DATABASE` and `DROP DATABASE`.
@@ -181,7 +192,7 @@ Our tests run the first four. We tried each of the others by hand, with one smal
 
 Three things are missing that many programs ask for:
 
-- `pg_catalog`, PostgreSQL's own tables about tables. Graphical clients read them, and so do most tools that make a schema for you.
+- `pg_catalog`, PostgreSQL's own tables about tables, apart from `pg_database`. Graphical clients read them, and so do most tools that make a schema for you.
 - `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
 - `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
 
