@@ -79,9 +79,10 @@ export const statements: Statement[] = here('proofs/statements.json') ? read('pr
 /** Short names of the checks, in an order for reading. One that isn't listed goes by its own name and comes last. */
 export const names: Record<string, string> = {
   rattle: 'the Rattle compiler',
+  'rattle-again': 'the second kernel and the compiler’s proofs',
   'rattle-faults': 'the Rattle compiler and planted bugs',
   theorems: 'the proof checker',
-  'theorems-again': 'the proof checker’s second kernel',
+  'theorems-again': 'the second kernel and the theorems',
   sources: 'a search for shortcuts',
   generated: 'the generated Rust',
   host: 'the engine’s own tests',

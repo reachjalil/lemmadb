@@ -24,6 +24,7 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 |---|---|---|---|
 | [rattle](results/rattle.json) | Does the Rattle compiler accept each crate of the engine against its contracts, and a whole program that links them? | 8 crates accepted, 0 open goals, 1 whole program with a verdict | [passed at `ecfa06d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51221655136) |
 | [rattle-faults](results/rattle-faults.json) | Does the Rattle compiler refuse each bug that is planted in the engine or in that program? | 274 planted, 214 refused by its contract, 58 refused by the proof of its contract, 2 refused by another goal | [passed at `ecfa06d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51221655136) |
+| rattle-again | Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up? | | **no result** |
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 137 files, 3,690 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | [passed at `33a6f32`, 2026-12-22](https://github.com/reachjalil/lemmadb/actions/runs/51201648390) |
 | theorems-again | Does AnTT's second kernel accept all of that too, with the libraries that it uses? | | **no result** |
 | [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 178 files | [passed at `33a6f32`, 2026-12-22](https://github.com/reachjalil/lemmadb/actions/runs/51201648390) |
@@ -233,7 +234,7 @@ characters and strings by itself, which no proof covers.
 - REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.
 - Everything lives in memory. A database has to fit there, and a restart reads the whole log.
 - No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.
-- The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a result that matters they advise to have the finished proofs checked again by AnTT's second kernel, and `theorems-again` does that. They say that they have verified this kernel in Lean, and they haven't published that proof. It was made from the first one, so both could have the same mistake.
+- The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a result that matters they advise to have the finished proofs checked again by AnTT's second kernel, and `theorems-again` and `rattle-again` do that. They say that they have verified this kernel in Lean, and they haven't published that proof. It was made from the first one, so both could have the same mistake.
 
 ## Check it all
 
@@ -242,10 +243,11 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-two and `corpus`, and `table.py` writes this page from the results. All checks above took 46 minutes in
-total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64
-Linux with AVX2 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands. `corpus`
-fetches a script that isn't ours and runs it, so it runs only if you name it.
+three and `corpus`, and `table.py` writes this page from the results. All checks above took 46 minutes in
+total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
+`record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
+[docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it, so
+it runs only if you name it.
 `record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same as
 `record.py` in less time, without the Rattle compiler too, and writes nothing here.
 

@@ -1061,6 +1061,6 @@
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
     "No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.",
-    "The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a result that matters they advise to have the finished proofs checked again by AnTT's second kernel, and `theorems-again` does that. They say that they have verified this kernel in Lean, and they haven't published that proof. It was made from the first one, so both could have the same mistake."
+    "The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a result that matters they advise to have the finished proofs checked again by AnTT's second kernel, and `theorems-again` and `rattle-again` do that. They say that they have verified this kernel in Lean, and they haven't published that proof. It was made from the first one, so both could have the same mistake."
   ]
 }
