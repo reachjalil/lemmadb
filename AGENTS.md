@@ -55,7 +55,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | generated Rust | Make the change in `engine/`, then run `python3 engine/tools/generate.py`. |
 | documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
-| the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so. It needs Linux and `strace`. |
+| the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so, and `tests/power_databases.py` does it for whole databases and their names. Both need Linux and `strace`. |
 | jepsen, on GitHub and only by hand | Clients got answers that their isolation level rules out. The log names the transactions. `tests/jepsen/README.md` says what has to hold. |
 | corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 18. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the change is right, say why in `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |

@@ -1165,6 +1165,15 @@
       "tests": ["tests/drivers/psycopg/test.py", "tests/drivers/node-postgres/test.js", "tests/drivers/pgx/main.go", "tests/drivers/tokio-postgres/src/main.rs"]
     },
     {
+      "id": "protocol-databases",
+      "area": "protocol",
+      "label": "tested",
+      "says": "As soon as the first database of a server has its name, two names never reach the same tables.",
+      "means": "For names of any bytes, with ten clients that make, drop and use three databases for a minute, with one that also renames them while the server is killed a hundred times, and on the disks that a power cut could leave after each step of a dozen such statements. What six tools do before and after the tests of a program is played without the tools, and each row of its other database stays. A database from before it had a name gets that from the first client that reads or writes a table there, also if that has come with a wrong one. ALTER DATABASE gives it another.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/tests/databases.rs", "tests/databases.py", "tests/power_databases.py"]
+    },
+    {
       "id": "sql-answers",
       "area": "sql",
       "label": "tested",

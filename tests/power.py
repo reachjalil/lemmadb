@@ -106,12 +106,13 @@ class Program:
             if it and self.forgets != ("fsync of a folder" if isinstance(it, Folder) else call):
                 it.flush()
         else:
-            self.do_by_name(call, [Path(text.decode()) for text in texts], flags, result)
+            self.do_by_name(call, it, [Path(text.decode()) for text in texts], flags, result)
 
-    def do_by_name(self, call, paths, flags, result):
-        """The calls that name a file. Many of the opened ones aren't on the simulated disk."""
+    def do_by_name(self, call, it, paths, flags, result):
+        """The calls that name a file, from the root on or from an open folder. Many of the opened ones aren't on the
+        simulated disk."""
         path = paths[0]
-        folder = self.folders.get(path.parent)
+        folder = self.folders.get(path.parent) if path.is_absolute() else it
         if call == "open":
             if folder and "O_CREAT" in flags and not folder.now.get(path.name):
                 folder.change({path.name: File()})
@@ -124,14 +125,23 @@ class Program:
             folder.change({path.name: None})
         elif call == "rename" and paths[1].parent == path.parent:
             folder.change({path.name: None, paths[1].name: folder.now[path.name]})
+            if path in self.folders:
+                self.folders[paths[1]] = self.folders.pop(path)
         else:
             sys.exit(f"The simulation doesn't know what {call} does with {paths}.")
 
 
 def calls(trace):
     """Each call that worked: its name without the "at" of a newer one, its numbers, texts and flags, and its result"""
+    unfinished = {}
     for line in trace.read_text().splitlines():
-        if found := re.match(r"\d+ +(\w+?)(?:at2?)?\((.*)\) += (\d+)", line):
+        # If another thread comes in between, the rest of a call is on a later line. It has happened by then.
+        thread, line = line.split(maxsplit=1)
+        if line.endswith("<unfinished ...>"):
+            unfinished[thread] = line.removesuffix("<unfinished ...>")
+        if rest := re.match(r"<\.\.\. \w+ resumed>", line):
+            line = unfinished.pop(thread) + line[rest.end():]
+        if found := re.match(r"(\w+?)(?:at2?)?\((.*)\) += (\d+)", line):
             texts = [bytes.fromhex(text.replace("\\x", "")) for text in re.findall(r'"([^"]*)"', found[2])]
             others = re.sub(r'"[^"]*"', "", found[2])
             numbers = [int(number) for number in re.findall(r"\b\d+\b", others)]

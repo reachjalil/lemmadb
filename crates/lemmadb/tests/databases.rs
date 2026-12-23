@@ -4,12 +4,15 @@
 //! What PostgreSQL has too is in `tests/databases.py`, which asks both.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
-use std::{fs, thread};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
 /// A folder for one test, which isn't there yet
 fn place(test: &str) -> PathBuf {
@@ -53,18 +56,9 @@ impl Server {
         Server { address: address.trim_end_matches('.').to_string(), program }
     }
 
-    /// Somebody who has asked for the database of this name, and hasn't read the answer yet
-    fn hello(&self, database: &str) -> Client {
-        let mut client = Client(TcpStream::connect(&self.address).unwrap());
-        client.0.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        let hello = [b"\0\x03\0\0user\0me\0database\0", database.as_bytes(), b"\0\0"].concat();
-        client.0.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat()).unwrap();
-        client
-    }
-
     /// A session in the database of this name, or what the server says against it
     fn try_connect(&self, database: &str) -> Result<Client, String> {
-        let mut client = self.hello(database);
+        let mut client = Client::hello(&self.address, database).unwrap();
         let said = client.answers();
         if said.is_empty() { Ok(client) } else { Err(said) }
     }
@@ -84,10 +78,24 @@ impl Server {
 struct Client(TcpStream);
 
 impl Client {
+    /// Somebody who has asked for the database of this name, and hasn't read the answer yet
+    fn hello(address: &str, database: &str) -> io::Result<Client> {
+        let mut client = Client(TcpStream::connect(address)?);
+        client.0.set_read_timeout(Some(Duration::from_secs(60)))?;
+        let hello = [b"\0\x03\0\0user\0me\0database\0", database.as_bytes(), b"\0\0"].concat();
+        client.0.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat())?;
+        Ok(client)
+    }
+
     /// The rows and the tag of each statement, a line for each, and notices and errors with their codes
     fn ask(&mut self, sql: &str) -> String {
         self.send(sql);
         self.answers()
+    }
+
+    fn whole_answers_to(&mut self, sql: &str) -> Result<String, String> {
+        self.send(sql);
+        self.whole_answers()
     }
 
     fn send(&mut self, sql: &str) {
@@ -96,6 +104,11 @@ impl Client {
     }
 
     fn answers(&mut self) -> String {
+        self.whole_answers().unwrap_or_else(|said| said)
+    }
+
+    /// An error has what was said before the connection broke.
+    fn whole_answers(&mut self) -> Result<String, String> {
         let mut lines = Vec::new();
         while let Some((kind, body)) = self.message() {
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string();
@@ -104,14 +117,14 @@ impl Client {
                 fields.find(|it| it.first() == Some(&letter)).map_or(String::new(), |it| text(&it[1..]))
             };
             match kind {
-                b'Z' => break,
+                b'Z' => return Ok(lines.join("\n")),
                 b'D' => lines.push(row(&body)),
                 b'C' => lines.push(text(&body)),
                 b'E' | b'N' => lines.push(format!("{} {} {}", field(b'S'), field(b'C'), field(b'M'))),
                 _ => {}
             }
         }
-        lines.join("\n")
+        Err(lines.join("\n"))
     }
 
     fn message(&mut self) -> Option<(u8, Vec<u8>)> {
@@ -317,23 +330,28 @@ fn a_name_that_somebody_is_in_with_is_taken() {
 #[test]
 fn a_folder_without_a_log_is_no_database() {
     let folder = place("left");
-    fs::create_dir_all(folder.join("databases/shop")).unwrap();
-    fs::write(folder.join("databases/shop/log.new"), "half a log").unwrap();
+    for name in ["shop", "early"] {
+        fs::create_dir_all(folder.join("databases").join(name)).unwrap();
+        fs::write(folder.join("databases").join(name).join("log.new"), "half a log").unwrap();
+    }
     let server = Server::start(&folder);
-    assert_eq!(server.refusal("shop"), no("shop"));
-    let mut boss = server.connect("postgres");
-    assert_eq!(boss.ask("CREATE DATABASE shop"), "CREATE DATABASE");
+    // This is as if nobody had begun to make them, so these names still reach the database without a name.
+    assert_eq!(server.connect("early").ask("SELECT 1"), "1\nSELECT 1");
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE shop"), "CREATE DATABASE");
     assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
-    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
-    assert_eq!(server.connect("postgres").ask(TABLE), "CREATE TABLE");
     drop(server);
     // One that has had a log doesn't come back empty, whoever asks for it.
     let lost = "the database has had a name, so its log is lost";
     fs::remove_file(folder.join("databases/shop/log")).unwrap();
-    fs::remove_file(folder.join("databases/postgres/log")).unwrap();
     let server = Server::start(&folder);
     assert_eq!(server.refusal("shop"), no("shop"));
+    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
+    assert_eq!([server.refusal("shop"), server.refusal("early")], [no("shop"), no("early")]);
+    assert_eq!(server.connect("postgres").ask(TABLE), "CREATE TABLE");
     assert!(server.connect("first").ask("CREATE DATABASE shop").contains(lost));
+    drop(server);
+    fs::remove_file(folder.join("databases/postgres/log")).unwrap();
+    let server = Server::start(&folder);
     assert!(server.refusal("postgres").contains(lost), "{}", server.refusal("postgres"));
     drop(server);
     fs::remove_file(folder.join("log")).unwrap();
@@ -598,7 +616,7 @@ fn a_damaged_database_can_be_dropped() {
     let log = folder.join("databases/slow/log");
     fs::remove_file(&log).unwrap();
     assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
-    let slow = server.hello("slow");
+    let slow = Client::hello(&server.address, "slow").unwrap();
     thread::sleep(Duration::from_millis(300));
     let mut boss = server.connect("postgres");
     let error = "ERROR 55006 database \"slow\" is being accessed by other users";
@@ -616,7 +634,7 @@ fn nobody_waits_for_another_database() {
     let log = folder.join("databases/slow/log");
     fs::remove_file(&log).unwrap();
     assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
-    let mut slow = Vec::from_iter((0..3).map(|_| server.hello("slow")));
+    let mut slow = Vec::from_iter((0..3).map(|_| Client::hello(&server.address, "slow").unwrap()));
     thread::sleep(Duration::from_millis(300));
     assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
     assert_eq!(server.connect("postgres").ask("CREATE DATABASE other"), "CREATE DATABASE");
@@ -653,4 +671,206 @@ fn many_can_come_at_once() {
     let (won, lost): (Vec<_>, Vec<_>) = done.into_iter().partition(|(said, _)| said == "CREATE TABLE");
     assert_eq!((won.len(), name(&folder)), (1, Some(format!("{}\n", won[0].1))));
     assert!(lost.iter().all(|(said, _)| said == GONE), "{lost:?}");
+}
+
+/// How often a server is killed, and how many times 0.6 seconds many clients are at work
+fn rounds() -> u32 {
+    env::var("LEMMADB_ROUNDS").map_or(5, |rounds| rounds.parse().expect("LEMMADB_ROUNDS is a number"))
+}
+
+/// Numbers that look random and are the same in each run
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % limit
+    }
+}
+
+const NAMES: [&str; 3] = ["a", "b", "c"];
+
+/// What there is: the name of the first database, and the rows of each one that has a name
+#[derive(Clone, Debug, Default, PartialEq)]
+struct World {
+    first: Option<String>,
+    rows: BTreeMap<String, Vec<u32>>,
+}
+
+impl World {
+    /// What clients and the names of the files say. Nobody gives a name by asking for a table that isn't there.
+    fn seen(folder: &Path, server: &Server) -> World {
+        let mut world = World { first: name(folder).map(|name| name.trim_end().to_string()), rows: BTreeMap::new() };
+        for name in NAMES {
+            let is_there =
+                world.first.as_deref() == Some(name) || folder.join("databases").join(name).join("log").exists();
+            let rows = server.try_connect(name).map(|mut client| {
+                let said = client.ask("SELECT id FROM item");
+                said.lines().filter_map(|line| line.parse().ok()).collect::<Vec<u32>>()
+            });
+            match rows {
+                Ok(rows) if is_there => drop(world.rows.insert(name.to_string(), rows)),
+                Ok(rows) => assert!(world.first.is_none() && rows.is_empty(), "{name} reaches {rows:?} of {world:?}"),
+                Err(said) => {
+                    assert!(!is_there && world.first.is_some() && said == no(name), "{name} of {world:?}: {said}")
+                }
+            }
+        }
+        world
+    }
+
+    /// Who says what next, and how that changes the world. If the server is killed at it, that has happened as a whole or
+    /// not at all, or half of it as the third world says.
+    fn next(&self, random: &mut Random, row: u32) -> (&'static str, String, World, World) {
+        let [one, other] = [0; 2].map(|_| NAMES[random.below(3) as usize]);
+        let (mut after, mut half) = (self.clone(), self.clone());
+        let is_first = self.first.as_deref() == Some(one);
+        match (random.below(6), self.rows.get(one), self.rows.contains_key(other)) {
+            (0, None, _) => {
+                after.rows.insert(one.to_string(), Vec::new());
+                ("postgres", format!("CREATE DATABASE {one}"), after, half)
+            }
+            (1, Some(_), _) => {
+                after.rows.remove(one);
+                if is_first {
+                    after.first = None;
+                    half.rows.insert(one.to_string(), Vec::new());
+                }
+                ("postgres", format!("DROP DATABASE {one}"), after, half)
+            }
+            (2, Some(rows), false) => {
+                after.rows.remove(one);
+                after.rows.insert(other.to_string(), rows.clone());
+                after.first = if is_first { Some(other.to_string()) } else { after.first };
+                ("postgres", format!("ALTER DATABASE {one} RENAME TO {other}"), after, half)
+            }
+            (3.., rows, _) if rows.is_some() || self.first.is_none() => {
+                if rows.is_none() {
+                    after.first = Some(one.to_string());
+                    (half.first, _) = (after.first.clone(), half.rows.insert(one.to_string(), Vec::new()));
+                }
+                after.rows.entry(one.to_string()).or_default().push(row);
+                let sql = format!("CREATE TABLE IF NOT EXISTS item (id int); INSERT INTO item VALUES ({row})");
+                (one, sql, after, half)
+            }
+            _ => self.next(random, row),
+        }
+    }
+}
+
+/// A server is killed again and again while somebody makes, uses, renames and drops databases. All that it has answered
+/// is so when it starts again.
+#[test]
+fn a_crash_takes_back_no_answer() {
+    let folder = place("killed");
+    let (mut random, mut row, mut worlds) = (Random(1), 0, vec![World::default()]);
+    for _ in 0..rounds() {
+        let mut server = Server::start(&folder);
+        let seen = World::seen(&folder, &server);
+        assert!(worlds.contains(&seen), "{seen:?} is none of {worlds:?}");
+        let (mut world, address, delay) = (seen, server.address.clone(), random.below(150));
+        worlds = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(delay));
+                server.program.kill().unwrap();
+            });
+            loop {
+                row += 1;
+                let (database, sql, after, half) = world.next(&mut random, row);
+                let mut client = match Client::hello(&address, database) {
+                    Ok(client) => client,
+                    Err(_) => return vec![world],
+                };
+                match client.whole_answers().and_then(|_| client.whole_answers_to(&sql)) {
+                    Ok(said) => assert!(!said.contains("ERROR"), "{sql}: {said}"),
+                    Err(said) => {
+                        assert_eq!(said, "", "{sql}");
+                        return vec![world, after, half];
+                    }
+                }
+                world = after;
+            }
+        });
+    }
+}
+
+/// Clients that make, drop and use the same databases as fast as they can
+struct Crowd {
+    server: Server,
+    /// For each name, how many are dropping it at the moment, and how many have begun to
+    drops: [Mutex<(u32, u32)>; 3],
+    /// How often somebody has found a row by the name of its database
+    found: AtomicUsize,
+}
+
+impl Crowd {
+    fn make(&self, name: &str) {
+        let said = self.server.connect("postgres").ask(&format!("CREATE DATABASE {name}"));
+        assert!(said == "CREATE DATABASE" || said.contains("42P04"), "{said}");
+    }
+
+    fn drop(&self, at: usize, force: &str) {
+        let mut boss = self.server.connect("postgres");
+        boss.ask("SET statement_timeout = 300");
+        let count = |change: fn(&mut (u32, u32))| change(&mut self.drops[at].lock().unwrap());
+        count(|(now, begun)| (*now, *begun) = (*now + 1, *begun + 1));
+        let said = boss.ask(&format!("DROP DATABASE {}{force}", NAMES[at]));
+        count(|(now, _)| *now -= 1);
+        // It isn't there, somebody is in it, or to wait for them takes too long.
+        assert!(["DROP DATABASE", "3D000", "55006", "57014"].iter().any(|it| said.contains(it)), "{said}");
+    }
+
+    /// Puts a row into a database, and looks for it in another session. Each row says where it belongs.
+    fn work(&self, at: usize, session: &mut Client, row: u64) -> bool {
+        let (name, before) = (NAMES[at], *self.drops[at].lock().unwrap());
+        let said = session.ask(&format!(
+            "CREATE TABLE IF NOT EXISTS item (name text, id int); INSERT INTO item VALUES ('{name}', {row})"
+        ));
+        if !said.ends_with("INSERT 0 1") {
+            // Two can make the table at once. The system can lose what the server has said at last.
+            let is_there = said == "ERROR 42P07 relation \"item\" already exists";
+            assert!(is_there || said.is_empty() || said.ends_with(GONE), "{said}");
+            return is_there;
+        }
+        let Ok(mut other) = self.server.try_connect(name) else { return true };
+        let names = other.ask("SELECT DISTINCT name FROM item");
+        let rows = other.ask(&format!("SELECT id FROM item WHERE id = {row}"));
+        assert!(NAMES.iter().all(|it| *it == name || !names.lines().any(|line| line == *it)), "{name} has {names}");
+        if before.0 == 0 && *self.drops[at].lock().unwrap() == before {
+            assert_eq!(rows, format!("{row}\nSELECT 1"), "a session was left on a database that is gone");
+            self.found.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
+#[test]
+fn a_crowd_never_meets_in_the_wrong_database() {
+    let server = Server::start(&place("crowd"));
+    // From here on nobody comes to the database without a name by the name `postgres`.
+    assert_eq!(server.connect("a").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("postgres").ask("DROP DATABASE a"), "DROP DATABASE");
+    let crowd = &Crowd { server, drops: Default::default(), found: AtomicUsize::new(0) };
+    let until = Instant::now() + Duration::from_millis(600) * rounds();
+    let play = |number: u64| {
+        let (mut random, mut row) = (Random(number), number);
+        let mut sessions: [Option<Client>; 3] = Default::default();
+        while Instant::now() < until {
+            let (at, start) = (random.below(3) as usize, Instant::now());
+            row += 10;
+            match random.below(20) {
+                0 => crowd.drop(at, ""),
+                1 => crowd.drop(at, " WITH (FORCE)"),
+                2..5 => crowd.make(NAMES[at]),
+                _ => {
+                    // A session goes on until somebody drops its database.
+                    let session = sessions[at].take().or_else(|| crowd.server.try_connect(NAMES[at]).ok());
+                    sessions[at] = session.and_then(|mut session| crowd.work(at, &mut session, row).then_some(session));
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "somebody hangs");
+        }
+    };
+    thread::scope(|scope| (0..10).for_each(|number| drop(scope.spawn(move || play(number)))));
+    assert!(crowd.found.load(Ordering::Relaxed) > 0, "nobody could look at a quiet moment");
 }

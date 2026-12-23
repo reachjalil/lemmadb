@@ -164,8 +164,8 @@ impl Databases {
         let mut names = self.names();
         let folder = match self.find(&names, name)? {
             Some(folder) => folder,
-            // If somebody has deleted the log of a database, nobody should take the first one for it.
-            None if names.first.is_none() && !self.folder_of(name).try_exists()? => self.folder.clone(),
+            // If the log of a database is lost, nobody should take the first one for it.
+            None if names.first.is_none() && !self.folder_of(name).join("name").try_exists()? => self.folder.clone(),
             None if name == ALWAYS => self.make(name)?,
             None => return Err(names.unknown(name)),
         };

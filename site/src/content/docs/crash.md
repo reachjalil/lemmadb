@@ -56,7 +56,7 @@ A power cut can do worse. It can leave later bytes of the last write on the disk
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help.
 
-Nobody has tested LemmaDB by cutting the power of a real machine yet. A test does it on a simulated disk. It notes each write and each flush that the program asks Linux for. After each of them, it makes disks that have all that was flushed, and any part of the rest. The program has to open each of these, and find every row that it had confirmed.
+Nobody has tested LemmaDB by cutting the power of a real machine yet. A test does it on a simulated disk. It notes each write and each flush that the program asks Linux for. After each of them, it makes disks that have all that was flushed, and any part of the rest. The program has to open each of these, and find every row that it had confirmed. The same is tried while a client makes, renames and drops [databases](/docs/connect#several-databases).
 
 ## A full disk
 
