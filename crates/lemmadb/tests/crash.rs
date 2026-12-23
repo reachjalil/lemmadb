@@ -11,6 +11,7 @@
 
 use lemmadb::log::{Folder, Log, Memory, inside};
 use lemmadb::{Connection, Database, Error, Value};
+use lemmadb_core::lemma_core::{Db, Outcome};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -355,6 +356,25 @@ impl Log for Watched {
         states.now = bytes.to_vec();
         states.seen.push(bytes.to_vec());
         Ok(())
+    }
+}
+
+/// A version from before 0.1 could leave an index without a name in the middle of the log. A start leaves it out with a
+/// shorter log, and without room for one the database opens all the same.
+#[test]
+fn a_start_goes_on_without_room_to_tidy_up() {
+    let db = Database::memory();
+    db.connect().run("CREATE TABLE t (n int); INSERT INTO t VALUES (1)").unwrap();
+    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+    // Tables 0 and 1 are the catalog.
+    assert_eq!(engine.create_index(2, vec![0], true), Outcome::Done);
+    assert_eq!(engine.create_table(1), Some(3));
+    let log = Watched::default();
+    for full in [true, false] {
+        *log.states() = States { now: engine.log().to_vec(), full, ..States::default() };
+        let db = Database::on(log.clone()).unwrap();
+        assert_eq!(numbers(&db, "SELECT n FROM t"), [[1]]);
+        assert_eq!(db.connect().run("INSERT INTO t VALUES (1)").is_err(), full);
     }
 }
 
