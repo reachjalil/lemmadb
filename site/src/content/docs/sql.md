@@ -133,6 +133,7 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, and with `Infinity` of both signs |
 | `text` | | Characters in UTF-8 |
 | `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
+| `name` | | Characters of at most 63 bytes together. The rest is cut off. `current_user` and the like give it |
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
@@ -299,6 +300,7 @@ These run, and do something else than in PostgreSQL:
 | `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
+| A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `DROP INDEX` while other transactions are open | Waits for those that use the table | Waits for a moment at which no other transaction is open |
@@ -310,6 +312,7 @@ These run, and do something else than in PostgreSQL:
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
+| `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ.

@@ -10,7 +10,7 @@
 //! | `boolean` | a flag | false is before true |
 //! | `smallint`, `integer`, `bigint` | an integer | the same order |
 //! | `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
-//! | `text`, `varchar(n)`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
+//! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
@@ -36,6 +36,8 @@ pub enum Type {
     Text,
     /// With the most characters it may have, if it says
     Varchar(Option<u32>),
+    /// The name of a user, a table and the like, which has at most 63 bytes
+    Name,
     Bytea,
     Uuid,
     Date,
@@ -47,9 +49,10 @@ pub enum Type {
 }
 
 /// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
-const TYPES: [(Type, u32, i16, &[&str]); 13] = [
+const TYPES: [(Type, u32, i16, &[&str]); 14] = [
     (Type::Bool, 16, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, -1, &["bytea"]),
+    (Type::Name, 19, 64, &["name"]),
     (Type::Int8, 20, 8, &["bigint", "int8"]),
     (Type::Int2, 21, 2, &["smallint", "int2"]),
     (Type::Int4, 23, 4, &["integer", "int", "int4"]),
@@ -97,6 +100,11 @@ impl Type {
         self.entry().2
     }
 
+    /// Whether the values are characters
+    pub fn is_text(self) -> bool {
+        matches!(self, Type::Text | Type::Varchar(_) | Type::Name)
+    }
+
     /// Reads a value from text as PostgreSQL does, or gives its error.
     pub fn parse(self, text: &str) -> Result<Value, Error> {
         check_text(text.as_bytes())?;
@@ -105,7 +113,7 @@ impl Type {
             Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
             Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
             Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
-            Type::Text | Type::Varchar(_) | Type::Unknown => self.fits(Value::Text(text.into()))?,
+            Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text)?),
@@ -207,7 +215,11 @@ impl Type {
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Bytea => Value::Text(bytes.to_vec()),
-            Type::Text | Type::Varchar(_) | Type::Unknown => Value::Text(check_text(bytes)?.into()),
+            Type::Name if bytes.len() > 63 => {
+                let detail = "Identifier must be less than 64 characters.";
+                return Err(Error::new("42622", "identifier too long").detail(detail));
+            }
+            Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => Value::Text(check_text(bytes)?.into()),
         })
     }
 
@@ -225,7 +237,8 @@ impl Type {
     }
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
-    /// it as it is kept. Spaces past the end of a `varchar(n)` are cut and anything else there is refused.
+    /// it as it is kept. Spaces past the end of a `varchar(n)` are cut and anything else there is refused, while a
+    /// `name` is always cut.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
         match (self, &value) {
             (_, Value::Int(number)) if !self.range().contains(number) && !self.is_infinite(*number) => {
@@ -237,6 +250,7 @@ impl Type {
                 }
                 Ok(self.cut(value))
             }
+            (Type::Name, _) => Ok(self.cut(value)),
             _ => Ok(value),
         }
     }
@@ -247,6 +261,12 @@ impl Type {
         match (self, value) {
             (Type::Varchar(Some(most)), Value::Text(mut bytes)) => {
                 bytes.truncate(end_of(&bytes, most));
+                Value::Text(bytes)
+            }
+            (Type::Name, Value::Text(mut bytes)) => {
+                // The longest one of at most 63 bytes that ends where a character does
+                let end = (0..64).rev().find(|end| bytes.get(*end).is_none_or(|byte| byte & 0xc0 != 0x80));
+                bytes.truncate(end.unwrap_or(0));
                 Value::Text(bytes)
             }
             (_, value) => value,

@@ -10,6 +10,9 @@ SELECT 1.5::float8, 1.5 * 2::float8;
 -- -0 is stored as 0. The two are equal, and LemmaDB stores equal numbers alike, so that an index finds both.
 SELECT '-0'::float8, '-0'::float8 = 0 AS same;
 
+-- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
+SELECT '0x1.8p1'::float8;
+
 -- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it is a bigint, which
 -- can be too small for it.
 CREATE TABLE much (small int, large bigint);
@@ -45,6 +48,9 @@ SELECT count(*) FROM much;
 
 -- There is one database and one user, and both have the same name whatever a client calls them.
 SELECT current_database(), current_user, session_user;
+
+-- PostgreSQL has a type for the names of types. Here they are texts.
+SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 EXPLAIN SELECT * FROM much WHERE small = 1;

@@ -496,6 +496,9 @@ fn functions_work_on_texts() {
     assert_eq!(rows(&mut me, "SELECT length('\u{e4}'), octet_length('\u{e4}'), strpos('abc', 'c')"), "1|2|3");
     assert_eq!(rows(&mut me, "SELECT replace('banana', 'an', 'o'), 'a%c' LIKE 'a\\%c', 'abc' LIKE '_b%'"), "booa|t|t");
     assert_eq!(rows(&mut me, "SELECT current_user, current_schema, current_database()"), "lemmadb|public|lemmadb");
+    // They are of the type name, which a table can keep.
+    run(&mut me, "CREATE TABLE t (who name PRIMARY KEY); INSERT INTO t VALUES (current_user)");
+    assert_eq!(rows(&mut me, "SELECT who FROM t WHERE who = current_user"), "lemmadb");
     // PostgreSQL takes the 2 for a regular expression here.
     assert_eq!(
         error(&mut me, "SELECT substring('abc', '2')"),

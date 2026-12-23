@@ -437,14 +437,14 @@ fn in_range(result: f64, finite: bool, not_zero: bool) -> Result<Value, Error> {
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
-    use Type::{Bool, Date, Float8, Timestamp, Timestamptz, Varchar};
+    use Type::{Bool, Date, Float8, Timestamp, Timestamptz};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
     match (value, from, to) {
-        (Value::Flag(it), _, Type::Text | Varchar(_)) => text(it.to_string().into()),
-        (Value::Text(it), Type::Text | Varchar(_), Type::Text | Varchar(_)) => text(it.clone()),
-        (_, _, Type::Text | Varchar(_)) => text(from.print(value).unwrap_or_default().into()),
-        (Value::Text(it), Type::Text | Varchar(_), _) => to.parse(check_text(it)?),
+        (Value::Flag(it), ..) if to.is_text() => text(it.to_string().into()),
+        (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
+        _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
+        (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
         (Value::Flag(it), ..) => Ok(Value::Int((*it).into())),
         (Value::Int(it), _, Bool) => Ok(Value::Flag(*it != 0)),
         (Value::Int(it), Float8, _) => to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?)),

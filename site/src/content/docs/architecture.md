@@ -191,7 +191,7 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `boolean` | True or false |
 | `smallint`, `integer`, `bigint` | A whole number |
 | `double precision` | A whole number, made of its bits so that the order is right |
-| `text`, `varchar`, `bytea` | Its bytes |
+| `text`, `varchar`, `name`, `bytea` | Its bytes |
 | `uuid` | Its 16 bytes |
 | `date` | Days since the beginning of 2000 |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |

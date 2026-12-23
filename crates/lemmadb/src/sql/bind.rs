@@ -161,10 +161,6 @@ fn is_number(kind: Type) -> bool {
     matches!(kind, Int2 | Int4 | Int8 | Float8)
 }
 
-fn is_text(kind: Type) -> bool {
-    matches!(kind, Text | Varchar(_))
-}
-
 fn is_time(kind: Type) -> bool {
     matches!(kind, Date | Timestamp | Timestamptz)
 }
@@ -175,18 +171,18 @@ fn widens(from: Type, to: Type) -> bool {
         let place = |kind| order.iter().position(|it| *it == kind);
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
-    let is_same = from == to || is_text(from) && is_text(to);
+    let is_same = from == to || from.is_text() && to.is_text();
     is_same || goes(&[Int2, Int4, Int8, Float8]) || goes(&[Date, Timestamp, Timestamptz])
 }
 
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
-    widens(from, to) || is_text(to) || is_number(from) && is_number(to) || is_time(from) && is_time(to)
+    widens(from, to) || to.is_text() || is_number(from) && is_number(to) || is_time(from) && is_time(to)
 }
 
 /// Whether an explicit cast is possible
 fn can_cast(from: Type, to: Type) -> bool {
-    can_store(from, to) || is_text(from) || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+    can_store(from, to) || from.is_text() || matches!((from, to), (Int4, Bool) | (Bool, Int4))
 }
 
 /// How many parts all copies of a statement can have together. An operand that is compared with more than one value
@@ -231,7 +227,7 @@ impl Typed {
 /// Whether a value stays as it is when it becomes one of another type
 fn keeps(from: Type, to: Type) -> bool {
     let is_wider_integer = is_number(from) && to != Float8 && widens(from, to);
-    from == to || is_wider_integer || is_text(from) && matches!(to, Text | Varchar(None))
+    from == to || is_wider_integer || from.is_text() && matches!(to, Text | Varchar(None))
 }
 
 /// The same for a condition, without casts that change nothing, so that an index still fits
@@ -520,7 +516,7 @@ impl<'a> Binder<'a> {
             Node::Like(inner, pattern, not, any_case) => {
                 let args = [self.expr(inner)?, self.expr(pattern)?];
                 let operator = [["~~", "~~*"], ["!~~", "!~~*"]][*not as usize][*any_case as usize];
-                if args.iter().any(|arg| arg.is_decimal || arg.kind != Unknown && !is_text(arg.kind)) {
+                if args.iter().any(|arg| arg.is_decimal || arg.kind != Unknown && !arg.kind.is_text()) {
                     return Err(no_operator(Some(&args[0]), operator, &args[1], at));
                 }
                 let [text, pattern] = args;
@@ -623,7 +619,7 @@ impl<'a> Binder<'a> {
             kind = match (kind, arg.kind) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
-                (one, other) if is_text(one) && is_text(other) => Text,
+                (one, other) if one != other && one.is_text() && other.is_text() => Text,
                 (one, other) if widens(one, other) => other,
                 (one, other) if widens(other, one) => one,
                 _ => {
@@ -633,7 +629,7 @@ impl<'a> Binder<'a> {
             };
         }
         settle_decimals(&mut args)?;
-        let kind = if kind == Unknown || is_text(kind) { Text } else { kind };
+        let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
         let exps = args.into_iter().map(|arg| match (arg.kind, kind) {
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
             (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![arg.exp])),
@@ -658,7 +654,7 @@ impl<'a> Binder<'a> {
 
     /// `||` takes any type on one side if there is a text on the other.
     fn join(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
-        let is_open = |it: &Typed| it.kind == Unknown || is_text(it.kind);
+        let is_open = |it: &Typed| it.kind == Unknown || it.kind.is_text();
         let kind = match (left.kind, right.kind) {
             (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
             _ if is_open(&left) || is_open(&right) => Text,
@@ -718,6 +714,7 @@ impl<'a> Binder<'a> {
             kind = match (kind, arg.kind) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
+                (Varchar(_), Type::Name) => Type::Name,
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
                 (one, _) => {
@@ -839,16 +836,18 @@ impl<'a> Binder<'a> {
 
     /// What is the same for the whole statement
     fn known(&self, name: &str, args: &[Typed]) -> Option<(Value, Type)> {
-        let text = |text: &str| Some((Value::Text(text.into()), Text));
+        let text = |text: &str, kind| Some((Value::Text(text.into()), kind));
         match (name, args) {
             ("now" | "transaction_timestamp" | "current_timestamp", []) => {
                 Some((Value::Int(self.context.now), Timestamptz))
             }
             ("current_date", []) => Some((Value::Int(day_of(self.context.now)), Date)),
-            ("version", []) => text(&format!("PostgreSQL {SERVER_VERSION}")),
-            ("current_database" | "current_catalog" | "current_user" | "session_user", []) => text(OWN_NAME),
-            ("current_schema", []) => text("public"),
-            ("pg_typeof", [it]) => text(it.kind.name()),
+            ("version", []) => text(&format!("PostgreSQL {SERVER_VERSION}"), Text),
+            ("current_database" | "current_catalog" | "current_user" | "session_user", []) => {
+                text(OWN_NAME, Type::Name)
+            }
+            ("current_schema", []) => text("public", Type::Name),
+            ("pg_typeof", [it]) => text(it.kind.name(), Text),
             _ => None,
         }
     }
@@ -920,7 +919,7 @@ impl<'a> Binder<'a> {
             return Ok((Total::Count, vec![self.any(args.remove(0))?.exp], Int8));
         }
         settle_decimals(&mut args)?;
-        let kinds: Vec<Type> = args.iter().map(|arg| if is_text(arg.kind) { Text } else { arg.kind }).collect();
+        let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         let (what, wanted, kind) = match (name, &kinds[..]) {
             ("sum", [Int2 | Int4 | Int8]) => (Total::Sum(Int8), Int8, Int8),
             ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),

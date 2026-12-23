@@ -507,9 +507,9 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         let is_right = match value {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
-            Value::Text(bytes) if matches!(kind, Type::Text | Type::Varchar(_)) => types::check_text(bytes).is_ok(),
+            Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,
-            Value::Int(_) => !matches!(kind, Type::Bool | Type::Text | Type::Varchar(_) | Type::Bytea | Type::Uuid),
+            Value::Int(_) => !kind.is_text() && !matches!(kind, Type::Bool | Type::Bytea | Type::Uuid),
         };
         if !is_right {
             return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, kind.name())));

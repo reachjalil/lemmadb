@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{env, thread};
 
+const NAME: u32 = 19;
 const INT4: u32 = 23;
 const TEXT: u32 = 25;
 
@@ -684,6 +685,22 @@ fn a_statement_runs_with_parameters() {
             "Z I"
         ]
     );
+}
+
+/// A name that is too long is cut if it comes as a text, and refused in binary.
+#[test]
+fn a_name_has_at_most_63_bytes() {
+    let mut client = Client::connect(server());
+    assert_eq!(client.query("SELECT current_schema"), ["T current_schema:19", "D public", "C SELECT 1", "Z I"]);
+    let mut ask = |bytes: usize, format: u16| {
+        let name = "n".repeat(bytes);
+        let bind = bind("", "", &[format], &[Some(name.as_bytes())], &[]);
+        client.ask(&[parse("", "SELECT length($1)", &[NAME]), bind, execute("", 0), sync()])
+    };
+    for (bytes, format) in [(63, 0), (64, 0), (63, 1)] {
+        assert_eq!(ask(bytes, format), ["1", "2", "D 63", "C SELECT 1", "Z I"], "{bytes} bytes");
+    }
+    assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long", "Z I"]);
 }
 
 /// A log that only counts how often it is flushed

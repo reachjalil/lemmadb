@@ -182,6 +182,18 @@ fn casts_to_varchar_cut() {
     assert_eq!(cut(Type::Text, "abcd"), "abcd");
 }
 
+#[test]
+fn a_name_has_at_most_63_bytes() {
+    for (before, letters, kept) in
+        [(0, "a", 63), (0, "é", 62), (1, "é", 63), (0, "\u{1f980}", 60), (61, "\u{1f980}", 61)]
+    {
+        let text = "x".repeat(before) + &letters.repeat(70);
+        let Ok(Value::Text(name)) = Type::Name.parse(&text) else { panic!("{text}") };
+        assert_eq!((name.len(), text.as_bytes().starts_with(&name)), (kept, true), "{text}");
+    }
+    assert_eq!((show(Type::Name, ""), show(Type::Name, " a ")), (" | \\x".into(), " a  | \\x206120".into()));
+}
+
 /// Goes through 800 years day by day, by the rule that everyone learns.
 #[test]
 fn calendar() {
@@ -278,6 +290,8 @@ fn ranges() {
 fn any_bytes() {
     let mut dice = Dice(6);
     for (kind, .., size, _) in TYPES {
+        // PostgreSQL gives the size of a name as 64, and sends only as much as it has.
+        let size = if kind == Type::Name { -1 } else { size };
         for turn in 0..4000 {
             let length = if turn % 2 == 0 && size > 0 { size as i64 } else { dice.between(0, 20) };
             let bytes: Vec<u8> = (0..length).map(|_| (dice.next() >> (dice.next() % 64)) as u8).collect();

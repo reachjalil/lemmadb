@@ -83,7 +83,7 @@ pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|cu
 
 const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|dec|decimal|\
     float4|inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
-    macaddr|macaddr8|money|name|national|nchar|nummultirange|numeric|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
+    macaddr|macaddr8|money|national|nchar|nummultirange|numeric|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
     point|polygon|real|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
     regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";

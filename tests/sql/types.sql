@@ -47,6 +47,24 @@ INSERT INTO short VALUES (4, 'abcd');
 INSERT INTO short VALUES (4, 'abcd'::varchar(3));
 SELECT id, name || '|' FROM short ORDER BY id;
 
+-- A name is a text that ends with the last character within 63 bytes. Users, databases and schemas have one.
+CREATE TABLE named (who name PRIMARY KEY, what text);
+INSERT INTO named VALUES ('0123456789012345678901234567890123456789012345678901234567890123456789', 'digits'),
+  ('01234567890123456789012345678901234567890123456789012345678901é', 'é would be the bytes 63 and 64');
+SELECT * FROM named ORDER BY who;
+INSERT INTO named VALUES ('012345678901234567890123456789012345678901234567890123456789012 and more', '');
+SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999';
+SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999'::text;
+SELECT 'lower Case'::name, name 'x' || 'y', length('é'::name), 'b'::name > 'a'::name, 'a'::name = 'a'::varchar;
+SELECT pg_typeof(current_schema), pg_typeof(current_database()), pg_typeof(current_user), pg_typeof(session_user);
+SELECT pg_typeof(current_schema || 'x'), pg_typeof(upper(current_schema)), pg_typeof(max(current_schema));
+SELECT pg_typeof(coalesce(who, what)), pg_typeof(coalesce(what, who)), pg_typeof(coalesce(what::varchar, who)),
+  pg_typeof(nullif(who, what)), pg_typeof(nullif('x', who)), pg_typeof(CASE WHEN true THEN what ELSE who END) FROM named;
+SELECT current_schema + 1;
+SELECT NOT current_schema;
+SELECT coalesce(current_schema, 1);
+INSERT INTO whole (small) VALUES (current_schema);
+
 -- Bytes go in as hexadecimal digits or as text with octal escapes, and come out as digits.
 SELECT '\xDEADbeef'::bytea, 'abc'::bytea, 'a\000b\\'::bytea, ''::bytea;
 SELECT '\xabc'::bytea;

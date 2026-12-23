@@ -141,6 +141,78 @@ SELECT id, name || '|' FROM short ORDER BY id;
   4 | abc|
 (4 rows)
 
+-- A name is a text that ends with the last character within 63 bytes. Users, databases and schemas have one.
+CREATE TABLE named (who name PRIMARY KEY, what text);
+INSERT INTO named VALUES ('0123456789012345678901234567890123456789012345678901234567890123456789', 'digits'),
+  ('01234567890123456789012345678901234567890123456789012345678901é', 'é would be the bytes 63 and 64');
+SELECT * FROM named ORDER BY who;
+                               who                               |              what              
+-----------------------------------------------------------------+--------------------------------
+ 01234567890123456789012345678901234567890123456789012345678901  | é would be the bytes 63 and 64
+ 012345678901234567890123456789012345678901234567890123456789012 | digits
+(2 rows)
+
+INSERT INTO named VALUES ('012345678901234567890123456789012345678901234567890123456789012 and more', '');
+ERROR:  23505: duplicate key value violates unique constraint "named_pkey"
+DETAIL:  Key (who)=(012345678901234567890123456789012345678901234567890123456789012) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  named
+CONSTRAINT NAME:  named_pkey
+SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999';
+  what  
+--------
+ digits
+(1 row)
+
+SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999'::text;
+ what 
+------
+(0 rows)
+
+SELECT 'lower Case'::name, name 'x' || 'y', length('é'::name), 'b'::name > 'a'::name, 'a'::name = 'a'::varchar;
+    name    | ?column? | length | ?column? | ?column? 
+------------+----------+--------+----------+----------
+ lower Case | xy       |      1 | t        | t
+(1 row)
+
+SELECT pg_typeof(current_schema), pg_typeof(current_database()), pg_typeof(current_user), pg_typeof(session_user);
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------
+ name      | name      | name      | name
+(1 row)
+
+SELECT pg_typeof(current_schema || 'x'), pg_typeof(upper(current_schema)), pg_typeof(max(current_schema));
+ pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------
+ text      | text      | text
+(1 row)
+
+SELECT pg_typeof(coalesce(who, what)), pg_typeof(coalesce(what, who)), pg_typeof(coalesce(what::varchar, who)),
+  pg_typeof(nullif(who, what)), pg_typeof(nullif('x', who)), pg_typeof(CASE WHEN true THEN what ELSE who END) FROM named;
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------+-----------
+ name      | text      | name      | name      | name      | name
+ name      | text      | name      | name      | name      | name
+(2 rows)
+
+SELECT current_schema + 1;
+ERROR:  42883: operator does not exist: name + integer
+LINE 1: SELECT current_schema + 1;
+                              ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT NOT current_schema;
+ERROR:  42804: argument of NOT must be type boolean, not type name
+LINE 1: SELECT NOT current_schema;
+                   ^
+SELECT coalesce(current_schema, 1);
+ERROR:  42804: COALESCE types name and integer cannot be matched
+LINE 1: SELECT coalesce(current_schema, 1);
+                                        ^
+INSERT INTO whole (small) VALUES (current_schema);
+ERROR:  42804: column "small" is of type smallint but expression is of type name
+LINE 1: INSERT INTO whole (small) VALUES (current_schema);
+                                          ^
+HINT:  You will need to rewrite or cast the expression.
 -- Bytes go in as hexadecimal digits or as text with octal escapes, and come out as digits.
 SELECT '\xDEADbeef'::bytea, 'abc'::bytea, 'a\000b\\'::bytea, ''::bytea;
    bytea    |  bytea   |   bytea    | bytea 

@@ -24,6 +24,11 @@ SELECT '-0'::float8, '-0'::float8 = 0 AS same;
       0 | t
 (1 row)
 
+-- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
+SELECT '0x1.8p1'::float8;
+ERROR:  22P02: invalid input syntax for type double precision: "0x1.8p1"
+LINE 1: SELECT '0x1.8p1'::float8;
+               ^
 -- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it is a bigint, which
 -- can be too small for it.
 CREATE TABLE much (small int, large bigint);
@@ -99,6 +104,13 @@ SELECT current_database(), current_user, session_user;
  current_database | current_user | session_user 
 ------------------+--------------+--------------
  lemmadb          | lemmadb      | lemmadb
+(1 row)
+
+-- PostgreSQL has a type for the names of types. Here they are texts.
+SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
+ pg_typeof | pg_typeof 
+-----------+-----------
+ integer   | text
 (1 row)
 
 -- EXPLAIN says how a query is done, without guesses of what it costs.
