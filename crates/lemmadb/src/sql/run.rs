@@ -4,7 +4,7 @@
 //! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
-use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
+use super::ast::{self, Assign, Check, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
@@ -34,15 +34,17 @@ pub struct Transaction {
     pub written: usize,
     /// How many bytes they need in the log
     size: usize,
-    /// The engine's numbers of the tables that it has made
+    /// The engine's numbers of the tables whose definition it has written. Nobody else can change that before it ends.
     pub made: Vec<usize>,
+    /// The counters that it has moved to a new table, each with the one before. That one moves along.
+    pub moved: Vec<((usize, usize), (usize, usize))>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
     claims: bool,
 }
 
 impl Transaction {
     pub fn new(xid: u64, repeatable: bool) -> Transaction {
-        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new(), claims: false }
+        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new(), moved: Vec::new(), claims: false }
     }
 
     /// Whether the next statement of the session needs this one. READ COMMITTED looks at everything anew for each
@@ -84,7 +86,7 @@ pub struct Work<'a> {
     pub limits: Limits,
     /// Since when it has been waiting to write one row
     since: Option<Instant>,
-    /// Whether this is the only statement of its transaction
+    /// Whether this is the only statement of its transaction, which ends with it
     pub is_alone: bool,
     /// Whether it has waited, so that rows may have changed since it read them
     waited: bool,
@@ -114,7 +116,7 @@ struct Rules {
 
 /// Where the value of a column comes from
 #[derive(Clone)]
-enum Fill {
+pub enum Fill {
     Value(Exp),
     /// The counter of the column
     Next,
@@ -323,7 +325,7 @@ impl<'a> Work<'a> {
     /// `closes` the table, once nobody else does. That holds until it ends. There are none without such a table.
     pub fn claim(&mut self, name: &str, closes: bool) -> Result<Vec<(u64, Row)>, Error> {
         loop {
-            let rows = self.defined(name);
+            let rows = self.defined(name)?;
             let Some((_, first)) = rows.first() else { return Ok(rows) };
             let (xid, number) = (self.transaction.xid, number_at(first, 3));
             self.transaction.claims = true;
@@ -337,16 +339,17 @@ impl<'a> Work<'a> {
     }
 
     /// The rows of the catalog for a table as it is now. A REPEATABLE READ transaction may still see one that was
-    /// dropped since its snapshot, or not see an index that was made since.
-    pub fn defined(&mut self, name: &str) -> Vec<(u64, Row)> {
+    /// dropped since its snapshot, or not see an index that was made since. If all rows have moved to a new table, it
+    /// can't write to that, since it doesn't see them there.
+    fn defined(&mut self, name: &str) -> Result<Vec<(u64, Row)>, Error> {
         let number_of = |rows: &[(u64, Row)]| rows.first().map(|(_, row)| number_at(row, 3));
         let rows = rows_of(self.turn.db(), self.transaction.xid, name);
         let number = number_of(&rows);
         if !self.transaction.repeatable || number.is_none_or(|number| self.transaction.made.contains(&number)) {
-            return rows;
+            return Ok(rows);
         }
         let now = self.look(|db, xid| rows_of(db, xid, name));
-        if number_of(&now) == number { now } else { Vec::new() }
+        if now.is_empty() || number_of(&now) == number { Ok(now) } else { Err(failure(Outcome::Conflict)) }
     }
 
     /// Puts a step on top of what EXPLAIN shows so far. The lines are only made if this is for one.
@@ -421,18 +424,22 @@ impl<'a> Work<'a> {
             return Err(no_relation(name));
         }
         let table = self.kept().read(&rows)?;
-        let checks = self.bind_checks(&table)?;
+        let checks = self.bind_checks(&table, &table.checks)?;
         Ok(Rules { table, checks })
     }
 
-    pub fn bind_checks(&mut self, table: &Table) -> Result<Vec<Exp>, Error> {
+    pub fn bind_checks<'c>(
+        &mut self,
+        table: &Table,
+        checks: impl IntoIterator<Item = &'c Check>,
+    ) -> Result<Vec<Exp>, Error> {
         let sources = [source(table, None, 0)];
         let mut binder = Binder::new(&sources, self, CHECKS);
-        table.checks.iter().map(|check| binder.condition(&check.expr, "CHECK")).collect()
+        checks.into_iter().map(|check| binder.condition(&check.expr, "CHECK")).collect()
     }
 
     /// What a column gets if nobody gives it a value
-    fn default(&mut self, table: &Table, column: usize) -> Result<Fill, Error> {
+    pub fn default(&mut self, table: &Table, column: usize) -> Result<Fill, Error> {
         let definition = &table.columns[column];
         if definition.identity.is_some() {
             return Ok(Fill::Next);
@@ -441,10 +448,6 @@ impl<'a> Work<'a> {
         let mut binder = Binder::new(&[], self, DEFAULTS);
         let it = binder.expr(default)?;
         Ok(Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "default expression")?))
-    }
-
-    pub fn bind_defaults(&mut self, table: &Table) -> Result<(), Error> {
-        (0..table.columns.len()).try_for_each(|column| self.default(table, column).map(|_| ()))
     }
 
     /// The values that EXECUTE gives to parameters of these types. All types are settled before any of them is worked out.
@@ -661,7 +664,9 @@ impl<'a> Work<'a> {
             }
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
+            Ready::Other(Statement::AlterTable(alter)) => self.alter_table(alter),
             Ready::Other(Statement::DropTable(drop)) => self.drop_table(drop),
+            Ready::Other(Statement::DropIndex(drop)) => self.drop_index(drop),
             Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
         }
@@ -704,12 +709,18 @@ impl<'a> Work<'a> {
             Fill::Value(exp) => exp.eval(row, self),
             Fill::Next => {
                 let mut kept = self.kept();
-                Ok(Value::Int(next_value(self.turn.db(), &mut kept, table, column)?))
+                let next = next_value(self.turn.db(), &mut kept, table, column)?;
+                let mut counter = (table.number, column);
+                while let Some((_, old)) = self.transaction.moved.iter().find(|(new, _)| *new == counter) {
+                    kept.count(*old, next + 1);
+                    counter = *old;
+                }
+                Ok(Value::Int(next))
             }
         }
     }
 
-    fn filled_row(&mut self, table: &Table, fills: &[(usize, &Fill)], source: &Row) -> Result<Row, Error> {
+    pub fn filled_row(&mut self, table: &Table, fills: &[(usize, &Fill)], source: &Row) -> Result<Row, Error> {
         fills.iter().map(|(column, fill)| self.filled(table, *column, fill, source)).collect()
     }
 
@@ -1104,7 +1115,7 @@ impl<'a> Work<'a> {
     }
 
     /// Looks at what is there now. A transaction with a snapshot from before may not see what is in its way.
-    fn look<T>(&mut self, at: impl Fn(&Db, u64) -> T) -> T {
+    pub fn look<T>(&mut self, at: impl Fn(&Db, u64) -> T) -> T {
         let db = self.turn.db();
         let xid = db.begin(false);
         let found = at(db, xid);
@@ -1154,13 +1165,13 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
     Ok(asks)
 }
 
-fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
+pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
     Source { name, hidden: alias.map(|_| table.name.clone()), columns: columns_of(table), first }
 }
 
 /// The place of a column that a statement writes to
-fn column_of(table: &Table, name: &Name) -> Result<usize, Error> {
+pub fn column_of(table: &Table, name: &Name) -> Result<usize, Error> {
     table.column(&name.text).ok_or_else(|| {
         let message = format!("column \"{}\" of relation \"{}\" does not exist", name.text, table.name);
         Error::new("42703", message).at(name.at)

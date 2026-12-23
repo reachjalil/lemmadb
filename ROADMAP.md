@@ -23,8 +23,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   model of both is there already, with a proof that it's enough to wait for the flush.
 - **`SELECT .. FOR UPDATE` and foreign keys.** The engine has the locks on rows that both need, with theorems about them.
   No SELECT asks for one yet.
-- **More of PostgreSQL's SQL,** such as `ALTER TABLE`, `UPDATE .. FROM`, `interval`, `COPY` and
-  savepoints. [A record](proofs/results/corpus.json) names many more.
+- **More of PostgreSQL's SQL,** such as `UPDATE .. FROM`, `interval`, `COPY` and savepoints.
+  [A record](proofs/results/corpus.json) names many more.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
 
 [PROMPTS.md](PROMPTS.md) has several of these as tasks for a coding agent.

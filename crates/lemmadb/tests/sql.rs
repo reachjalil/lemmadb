@@ -214,22 +214,251 @@ fn an_index_is_built_from_the_rows_that_are_there() {
     assert_eq!(error(&mut me, "DROP INDEX i"), "42704 index \"i\" does not exist");
 }
 
-/// The engine makes an index at once and for everybody. So in a block that is only possible for a table
-/// that nobody else can see.
+/// The engine makes an index at once and for everybody. So in a block the rows go into a new table, which nobody else
+/// can see before the end.
 #[test]
-fn a_block_can_only_index_its_own_tables() {
+fn a_block_can_make_an_index() {
     let db = fresh();
-    let mut me = db.connect();
-    run(&mut me, "CREATE TABLE old (a int)");
-    let refused = "25001 CREATE INDEX cannot run inside a transaction block";
-    assert_eq!(error(&mut me, "BEGIN; CREATE INDEX ON old (a)"), refused);
-    run(&mut me, "ROLLBACK; BEGIN; CREATE TABLE new (id bigserial, a int); INSERT INTO new (a) VALUES (5), (6)");
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE old (id bigserial, a int); INSERT INTO old (a) VALUES (1), (1)");
+    let unique = "CREATE UNIQUE INDEX ON old (a)";
+    let twice = "23505 could not create unique index \"old_a_idx\" Key (a)=(1) is duplicated.";
+    assert_eq!(error(&mut me, &format!("BEGIN; {unique}")), twice);
+    run(&mut me, &format!("ROLLBACK; BEGIN; UPDATE old SET a = id; {unique}; INSERT INTO old (a) VALUES (3)"));
+    assert!(error(&mut me, "INSERT INTO old (a) VALUES (3)").starts_with("23505"));
+    // Without the index two rows can still be the same.
+    run(&mut me, "ROLLBACK; INSERT INTO old (a) VALUES (1)");
+    assert_eq!(rows(&mut other, "SELECT * FROM old ORDER BY id"), "1|1\n2|1\n5|1");
+    run(&mut me, "BEGIN; CREATE TABLE new (id bigserial, a int); INSERT INTO new (a) VALUES (5), (6)");
     run(&mut me, "CREATE UNIQUE INDEX ON new (a); INSERT INTO new (a) VALUES (7)");
     assert_eq!(rows(&mut me, "SELECT * FROM new WHERE a > 5"), "2|6\n3|7");
     run(&mut me, "COMMIT");
     assert_eq!(rows(&mut me, "INSERT INTO new (a) VALUES (8) RETURNING id"), "4");
     assert!(error(&mut me, "INSERT INTO new (a) VALUES (6)").starts_with("23505"));
-    assert_eq!(error(&mut me, "BEGIN; DROP INDEX new_a_idx"), "25001 DROP INDEX cannot run inside a transaction block");
+    // Nor can anybody else see that an index is gone.
+    run(&mut me, "BEGIN; DROP INDEX new_a_idx; INSERT INTO new (a) VALUES (6)");
+    assert_eq!(rows(&mut other, "SELECT count(*) FROM new WHERE a = 6"), "1");
+    assert!(rows(&mut other, "EXPLAIN SELECT * FROM new WHERE a = 6").starts_with("Index Scan using new_a_idx"));
+    run(&mut me, "ROLLBACK");
+    assert!(error(&mut me, "INSERT INTO new (a) VALUES (6)").starts_with("23505"));
+    run(&mut me, "BEGIN; DROP INDEX new_a_idx; INSERT INTO new (a) VALUES (6); COMMIT");
+    assert_eq!(rows(&mut other, "SELECT count(*) FROM new WHERE a = 6"), "2");
+}
+
+// ---- ALTER TABLE
+
+/// What changes no value leaves the rows where they are, and so it works for a table of any size.
+#[test]
+fn rows_move_only_if_the_columns_change() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id serial, a int, b varchar(5)); INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y')");
+    let mut before = String::new();
+    for (sql, moves) in [
+        ("SELECT 1", true),
+        ("ALTER TABLE t ADD CONSTRAINT much CHECK (a > 0), ALTER a SET NOT NULL, ALTER b SET DEFAULT 'z'", false),
+        ("ALTER TABLE t ADD PRIMARY KEY (id)", false),
+        ("CREATE UNIQUE INDEX i ON t (a)", false),
+        ("ALTER TABLE t ADD CONSTRAINT one UNIQUE USING INDEX i", false),
+        ("ALTER TABLE t ALTER a TYPE bigint, ALTER a DROP NOT NULL, DROP CONSTRAINT much", false),
+        ("ALTER TABLE t RENAME a TO c", false),
+        ("ALTER TABLE t RENAME CONSTRAINT one TO two", false),
+        ("ALTER INDEX two RENAME TO three", false),
+        ("ALTER TABLE t RENAME TO u", false),
+        ("ALTER TABLE u DROP CONSTRAINT three", true),
+        ("ALTER TABLE u ADD d int", true),
+        ("ALTER TABLE u ALTER c TYPE text", true),
+        ("ALTER TABLE u DROP d", true),
+        ("BEGIN; ALTER TABLE u ADD UNIQUE (c); COMMIT", true),
+    ] {
+        run(&mut me, sql);
+        let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE kind = 'table'");
+        assert_eq!(number != before, moves, "{sql}");
+        before = number;
+    }
+    assert_eq!(rows(&mut me, "INSERT INTO u (c) VALUES (3); SELECT * FROM u ORDER BY id"), "1|1|x\n2|2|y\n3|3|z");
+}
+
+/// Everything about a table changes with its transaction, and others go on with the old one until then.
+#[test]
+fn an_altered_table_is_there_with_the_commit() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut snapshot = db.connect();
+    let all = "SELECT * FROM account ORDER BY id";
+    for (sql, end, wanted) in [
+        ("ALTER TABLE account ADD COLUMN owner text DEFAULT 'me'", "ROLLBACK", "1|100\n2|100"),
+        ("ALTER TABLE account ADD CHECK (balance < 101)", "ROLLBACK", "1|100\n2|100"),
+        ("ALTER TABLE account ADD COLUMN owner text DEFAULT 'me'", "COMMIT", "1|100|me\n2|100|me"),
+        ("ALTER TABLE account RENAME owner TO holder", "COMMIT", "1|100|me\n2|100|me"),
+        ("ALTER TABLE account DROP COLUMN holder, ADD CHECK (balance < 101)", "COMMIT", "1|100\n2|100"),
+    ] {
+        run(&mut snapshot, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+        let before = rows(&mut snapshot, all);
+        run(&mut me, &format!("BEGIN; {sql}"));
+        assert_eq!(rows(&mut other, all), before);
+        // Whoever writes waits, and then finds the table that is there. This one keeps all balances as they are.
+        let write = "UPDATE account SET balance = balance + 0; SELECT 1";
+        assert_eq!(waits(&mut other, write, || drop(run(&mut me, end))), Ok("SELECT 1".to_string()), "{sql}");
+        assert_eq!(rows(&mut other, all), wanted, "{sql}");
+        assert_eq!(rows(&mut snapshot, all), before, "{sql}");
+        run(&mut snapshot, "COMMIT");
+    }
+    let too_much = "23514 new row for relation \"account\" violates check constraint \"account_balance_check\" \
+                    Failing row contains (1, 101).";
+    assert_eq!(error(&mut other, "UPDATE account SET balance = 101 WHERE id = 1"), too_much);
+}
+
+#[test]
+fn a_table_is_altered_after_those_who_write() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "BEGIN; UPDATE account SET balance = 5 WHERE id = 1");
+    let done = waits(&mut other, "ALTER TABLE account ADD CHECK (balance > 9)", || {
+        assert_eq!(rows(&mut third, BALANCES), "100\n100");
+        run(&mut me, "COMMIT");
+    });
+    let broken = "23514 check constraint \"account_balance_check\" of relation \"account\" is violated by some row";
+    assert_eq!(done, Err(broken.to_string()));
+    // Of two who have both written to the table one is turned away.
+    for writer in [&mut me, &mut other] {
+        run(writer, "BEGIN; INSERT INTO account SELECT max(id) + 1, 1 FROM account WHERE balance = 100");
+        if writer.status() == Status::Open {
+            run(writer, "ROLLBACK");
+        }
+    }
+    run(&mut me, "BEGIN; UPDATE account SET balance = 6 WHERE id = 1");
+    run(&mut other, "BEGIN; UPDATE account SET balance = 7 WHERE id = 2");
+    let add = "ALTER TABLE account ADD COLUMN n int";
+    let done = waits(&mut other, add, || assert_eq!(error(&mut me, add), "40P01 deadlock detected"));
+    assert_eq!(done, Ok("ALTER TABLE".to_string()));
+    run(&mut other, "COMMIT");
+    assert_eq!(rows(&mut third, "SELECT * FROM account ORDER BY id"), "1|5|\n2|7|");
+}
+
+/// A new table would be made of what the snapshot has, and lose what came since.
+#[test]
+fn a_snapshot_cannot_alter_a_table_that_has_changed() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let refused = "0A000 another definition for a table that has changed since this REPEATABLE READ transaction began \
+                   is not supported by LemmaDB yet";
+    let late = "40001 could not serialize access due to concurrent update";
+    for (since, sql, wanted) in [
+        ("INSERT INTO account VALUES (3, 1)", "ALTER TABLE account ADD n int", refused),
+        ("DELETE FROM account WHERE id = 3", "ALTER TABLE account ADD CHECK (balance > 1)", refused),
+        ("UPDATE account SET balance = 9 WHERE id = 1", "CREATE INDEX ON account (balance)", refused),
+        ("ALTER TABLE account ADD n int", "INSERT INTO account VALUES (4, 1)", late),
+        ("ALTER TABLE account DROP n", "ALTER TABLE account ADD m int", late),
+        ("ALTER TABLE account RENAME balance TO money", "ALTER TABLE account RENAME money TO balance", refused),
+        // Its own changes count too.
+        ("SELECT 1", "UPDATE account SET money = 3 WHERE id = 1; ALTER TABLE account ADD n int", refused),
+    ] {
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+        run(&mut other, since);
+        assert_eq!(error(&mut me, sql), wanted, "{sql} after {since}");
+        run(&mut me, "ROLLBACK");
+    }
+    // What others did before it is fine, and then the table is its own.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; ALTER TABLE account ADD n int DEFAULT 1");
+    run(&mut me, "UPDATE account SET n = 2 WHERE id = 1; ALTER TABLE account DROP money, ADD k int DEFAULT 5; COMMIT");
+    assert_eq!(rows(&mut other, "SELECT * FROM account ORDER BY id"), "1|2|5\n2|1|5");
+}
+
+/// A ROLLBACK goes back to the old table, but doesn't give back the numbers that the new one has used.
+#[test]
+fn no_number_comes_twice_after_alter_table() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id serial PRIMARY KEY, n int); INSERT INTO t (n) VALUES (0), (0)");
+    let next = "INSERT INTO t (n) VALUES (0) RETURNING id";
+    for (sql, end, first, then) in [
+        ("ALTER TABLE t ADD a int", "ROLLBACK", 3, 4),
+        ("ALTER TABLE t ADD a int; ALTER TABLE t DROP n, ADD n int", "ROLLBACK", 5, 6),
+        ("ALTER TABLE t ADD a int; ALTER TABLE t DROP n, ADD n int", "COMMIT", 7, 8),
+        // The new column has given 1 to 6 to the rows, and has numbers of its own.
+        ("ALTER TABLE t DROP id, ADD id serial PRIMARY KEY", "ROLLBACK", 7, 9),
+        ("ALTER TABLE t ADD more serial", "COMMIT", 10, 11),
+        ("ALTER TABLE t RENAME id TO nr; ALTER TABLE t RENAME nr TO id", "COMMIT", 12, 13),
+    ] {
+        run(&mut me, &format!("BEGIN; {sql}"));
+        assert_eq!(rows(&mut me, next), first.to_string(), "{sql}");
+        run(&mut me, end);
+        assert_eq!(rows(&mut other, next), then.to_string(), "{sql}; {end}");
+        assert_eq!(rows(&mut reopened(&db).connect(), next), (then + 1).to_string(), "a start after {sql}; {end}");
+    }
+}
+
+/// A prepared statement goes on if its answer still has the same columns, as with PostgreSQL.
+#[test]
+fn a_prepared_statement_lives_through_alter_table() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x')");
+    let texts = ["SELECT * FROM t", "SELECT a FROM t", "INSERT INTO t VALUES ($1)", "DELETE FROM t RETURNING b"];
+    let prepared = texts.map(|text| me.prepare(text, &[]).unwrap());
+    let changed = "0A000 cached plan must not change result type";
+    for (sql, wanted) in [
+        ("SELECT 1", ["1|x", "1", "", "x"]),
+        ("ALTER TABLE t ADD COLUMN c int DEFAULT 7", [changed, "1", "", "x"]),
+        ("ALTER TABLE t DROP COLUMN c", ["1|x", "1", "", "x"]),
+        ("ALTER TABLE t RENAME COLUMN b TO d", [changed, "1", "", "42703 column \"b\" does not exist"]),
+        ("ALTER TABLE t RENAME COLUMN d TO b", ["1|x", "1", "", "x"]),
+        ("ALTER TABLE t ALTER COLUMN a TYPE bigint", [changed, changed, "", "x"]),
+        ("ALTER TABLE t RENAME TO u", ["42P01 relation \"t\" does not exist"; 4]),
+    ] {
+        run(&mut me, sql);
+        for (at, (prepared, wanted)) in prepared.iter().zip(wanted).enumerate() {
+            run(&mut me, "BEGIN");
+            let values = [Value::Int(5)];
+            let answer = me.execute(prepared, &values[..prepared.params.len()]);
+            assert_eq!(answer.map_or_else(|error| shown(&error), |answer| table(&answer)), wanted, "{at} after {sql}");
+            run(&mut me, "ROLLBACK");
+        }
+    }
+}
+
+/// The old table of the engine has no name any more. It is gone with the next shorter log, which is then as short as if
+/// the table had always been like this.
+#[test]
+fn nothing_is_left_of_a_table_from_before() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "CREATE TABLE t (id int PRIMARY KEY, a text); INSERT INTO t SELECT n, repeat('x', 99) FROM generate_series(1, 99) AS n",
+    );
+    run(&mut me, "ALTER TABLE t DROP a; ALTER TABLE t ADD b int; ALTER TABLE t ADD UNIQUE (b); ALTER TABLE t DROP b");
+    run(&mut me, "BEGIN; ALTER TABLE t ADD c int; ROLLBACK");
+    assert_eq!(reopened(&db).recovered().cut, 0);
+    let other = fresh();
+    let same = "CREATE TABLE t (id int PRIMARY KEY); INSERT INTO t SELECT * FROM generate_series(1, 99)";
+    run(&mut other.connect(), same);
+    let short = |db: &Database| {
+        run(&mut db.connect(), "VACUUM");
+        db.log_bytes().unwrap().len()
+    };
+    assert_eq!(short(&db), short(&other));
+}
+
+/// PostgreSQL has them, and so has everybody who drops the last column before adding another one.
+#[test]
+fn a_table_can_have_no_columns() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE none (); INSERT INTO none DEFAULT VALUES; CREATE TABLE t (a int PRIMARY KEY)");
+    run(&mut me, "INSERT INTO t VALUES (1), (2); ALTER TABLE t DROP a");
+    let mut again = reopened(&db).connect();
+    for me in [&mut me, &mut again] {
+        let count = "SELECT (SELECT count(*) FROM none), count(*) FROM t";
+        assert_eq!(rows(me, count), "1|2");
+        run(me, "VACUUM");
+        assert_eq!(rows(me, count), "1|2");
+        run(me, "ALTER TABLE t ADD a serial; DELETE FROM t WHERE a = 1");
+        assert_eq!(rows(me, "SELECT * FROM t"), "2");
+        run(me, "INSERT INTO t DEFAULT VALUES; ALTER TABLE t DROP a");
+    }
 }
 
 // ---- Rows

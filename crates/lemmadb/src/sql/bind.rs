@@ -52,13 +52,15 @@ pub struct Context {
     pub untyped: Vec<(usize, usize)>,
     /// How many parts the copies of expressions have so far
     copied: usize,
+    /// Whether a value has got a type that it doesn't have by itself, other than a wider integer
+    pub converts: bool,
     /// The queries around a subquery, the outermost one first
     around: Vec<Scope>,
 }
 
 impl Context {
     pub fn new(login: Arc<Login>, now: i64, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
-        Context { login, now, params, values, untyped: Vec::new(), copied: 0, around: Vec::new() }
+        Context { login, now, params, values, untyped: Vec::new(), copied: 0, converts: false, around: Vec::new() }
     }
 
     /// Every parameter needs a type, and PostgreSQL doesn't let a later place settle one for an earlier place.
@@ -492,6 +494,9 @@ pub const CHECKS: &str = "check constraints";
 
 pub const ARGUMENTS: &str = "EXECUTE parameters";
 
+/// The place of a value for a column that gets another type
+pub const CASTS: &str = "transform expressions";
+
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
@@ -583,6 +588,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     pub fn convert(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
+        self.work.context.converts |= it.kind != kind && !matches!((it.kind, kind), (Int2 | Int4, Int4 | Int8));
         Ok(self.settle(it, kind)?.cast(kind, false))
     }
 
@@ -728,7 +734,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// Settles the names of a subquery, and says what it gets from the rows here.
     fn subquery(&mut self, select: &Select, at: usize) -> Result<(Query, Vec<(Exp, usize)>), Error> {
-        if let ARGUMENTS | CHECKS | DEFAULTS = self.place {
+        if let ARGUMENTS | CHECKS | DEFAULTS | CASTS = self.place {
             let place = self.place.trim_end_matches('s');
             return Err(Error::new("0A000", format!("cannot use subquery in {place}")).at(at));
         }

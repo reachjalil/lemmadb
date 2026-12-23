@@ -13,7 +13,7 @@ is judged, and an issue first saves two people from doing the same.
 | [1](#1-json) | The type `json` | SQL |
 | [2](#2-interval) | The type `interval` | SQL |
 | [3](#3-an-index-on-any-numeric) | An index on a `numeric` without a scale | SQL |
-| [4](#4-add-column) | `ALTER TABLE .. ADD COLUMN` | SQL and storage |
+| [4](#4-generated-columns) | `GENERATED ALWAYS AS (..) STORED` | SQL |
 | [5](#5-update-from) | `UPDATE .. FROM` and `DELETE .. USING` | SQL |
 | [6](#6-copy) | `COPY` | SQL and protocol |
 | [7](#7-passwords) | Passwords | Protocol |
@@ -62,7 +62,7 @@ negative parts, months of different lengths and the refusals. ./check and ./chec
 
 ```text
 Read AGENTS.md and skills/add-a-type/SKILL.md. Let a column of LemmaDB that is a numeric without a scale have an
-index, a UNIQUE and a PRIMARY KEY. Today `check_scales` in crates/lemmadb/src/sql/catalog.rs refuses them, and a
+index, a UNIQUE and a PRIMARY KEY. Today `check_scales` in crates/lemmadb/src/sql/define.rs refuses them, and a
 numeric(20, 6) can have all three.
 
 What is hard: 1.0 and 1.00 are equal and print differently. So both are kept as the same bytes with two more behind
@@ -77,21 +77,22 @@ ORDER BY with a LIMIT and a join use the index, a log from before is still read,
 moved from tests/differences.sql to tests/sql/numeric.sql. ./check and ./check postgres pass.
 ```
 
-## 4. ADD COLUMN
+## 4. Generated columns
 
 ```text
-Read AGENTS.md and skills/add-a-statement/SKILL.md. Add ALTER TABLE t ADD COLUMN [IF NOT EXISTS] to LemmaDB,
-with DEFAULT, NOT NULL and CHECK. Refuse every other ALTER by its name, as now.
+Read AGENTS.md and skills/add-a-statement/SKILL.md. Let a column of LemmaDB be made from the others of its row, as in
+total numeric(12, 2) GENERATED ALWAYS AS (price * count) STORED, in CREATE TABLE and in ALTER TABLE .. ADD COLUMN.
+Leave those that are not STORED refused.
 
-What is hard: a table of the engine has a fixed number of columns, and creating one commits at once. So the
-rows go into a new table of the engine that is one column wider, with their indexes, and the catalog changes
-over to it. A crash at any moment has to leave the old table or the new one, and nothing half done. Look at
-how CREATE TABLE and VACUUM solve the same problem before you invent something. Other sessions may be in the
-middle of a transaction that uses the table. Don't change the engine.
+What is hard: the value is worked out from the new row, after its defaults and before NOT NULL and CHECK, and again with
+each UPDATE. An index can be on it, so ON CONFLICT and a duplicate go by the new value. INSERT and UPDATE take nothing but
+DEFAULT for it. Its expression can use neither another such column nor what changes by itself, such as now(). A column
+that it uses can't get another type, and takes it along only with DROP COLUMN .. CASCADE, while a new name has to reach
+the expression.
 
-Done means: PostgreSQL's errors for a name that is taken (42701) and for NOT NULL without a DEFAULT on a
-table with rows (23502), a crash test that kills the program during the statement and finds one of the two
-tables, and tests/sql/alter_table.sql with PostgreSQL's own answers. ./check and ./check postgres pass.
+Done means: PostgreSQL's errors 428C9, 42P17, 2BP01 and 0A000 with their DETAIL and HINT, a log from before is still
+read, tests/sql/generated.sql has PostgreSQL's own answers, and tests/random_statements.py makes such columns. ./check
+and ./check postgres pass.
 ```
 
 ## 5. UPDATE FROM

@@ -5,7 +5,7 @@
 use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::parse;
 use lemmadb::sql::types::Math;
-use lemmadb::{Error, Type};
+use lemmadb::{Database, Error, Type};
 use std::time::{Duration, Instant};
 
 #[track_caller]
@@ -205,7 +205,8 @@ fn names() {
     assert_eq!(name(&format!("\"{}\"", "ä".repeat(40))), "ä".repeat(31));
 }
 
-/// What PostgreSQL calls a key or a check without a name, and which columns can't be NULL
+/// What PostgreSQL calls a key or a check without a name, and which columns can't be NULL. The parser leaves that to
+/// whoever knows which names there are.
 #[test]
 fn keys_and_checks_get_names() {
     let long = "x".repeat(60);
@@ -220,7 +221,7 @@ fn keys_and_checks_get_names() {
         ("t (a serial CONSTRAINT n NOT NULL, b int CONSTRAINT c CHECK (b > 0))", "a! b", "", "c"),
     ];
     for (table, columns, keys, checks) in tables {
-        let Statement::CreateTable(create) = one(&format!("CREATE TABLE {table}")) else { panic!("{table}") };
+        let create = made(table);
         let join = |parts: Vec<String>| parts.join(" ");
         let flag = |column: &ColumnDef| if column.not_null { "!" } else { "" };
         let list = |key: &Key| key.columns.iter().map(|name| &name.text[..]).collect::<Vec<_>>().join(",");
@@ -232,8 +233,14 @@ fn keys_and_checks_get_names() {
         );
         assert_eq!(join(create.checks.iter().map(|c| c.name.text.clone()).collect()), checks, "{table}");
     }
-    let Statement::CreateTable(create) = one(&format!("CREATE TABLE {long} (ab int UNIQUE)")) else { panic!() };
-    assert_eq!(create.keys[0].name.text, format!("{}_ab_key", "x".repeat(56)));
+    assert_eq!(made(&format!("{long} (ab int UNIQUE)")).keys[0].name.text, format!("{}_ab_key", "x".repeat(56)));
+}
+
+/// The table that a new database has after CREATE TABLE
+fn made(table: &str) -> CreateTable {
+    let mut me = Database::memory().connect();
+    me.run(&format!("CREATE TABLE {table}")).unwrap();
+    me.tables().unwrap().remove(0).0
 }
 
 /// These print as they are written here.
@@ -383,12 +390,6 @@ fn some_errors_have_a_code_of_their_own() {
             Some(41),
             "multiple primary keys for table \"t\" are not allowed",
         ),
-        (
-            "CREATE TABLE t (CONSTRAINT c CHECK (true), CONSTRAINT c CHECK (true))",
-            "42710",
-            None,
-            "check constraint \"c\" already exists",
-        ),
     ];
     for (sql, code, at, message) in errors {
         let error = error(sql);
@@ -399,7 +400,11 @@ fn some_errors_have_a_code_of_their_own() {
 #[test]
 fn what_is_missing_is_refused_by_its_name() {
     let missing = [
-        ("ALTER TABLE t ADD COLUMN b int", 0, "ALTER TABLE"),
+        ("ALTER TABLE t DISABLE TRIGGER ALL", 14, "DISABLE"),
+        ("ALTER TABLE t ALTER a ADD GENERATED ALWAYS AS IDENTITY", 22, "ADD GENERATED"),
+        ("ALTER TABLE t ADD CHECK (a > 0) NOT VALID", 32, "NOT VALID"),
+        ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
+        ("ALTER SEQUENCE s RESTART", 0, "ALTER"),
         ("WITH x AS (SELECT 1) SELECT 1", 0, "WITH"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
         ("CREATE VIEW v AS SELECT 1", 7, "VIEW"),
@@ -640,13 +645,69 @@ impl Random {
         let mut keys = Vec::new();
         if self.flag() {
             columns[0].not_null = true;
-            keys.push(Key { name: self.name(), columns: vec![columns[0].name.clone()], primary: true });
+            keys.push(self.key(true, vec![columns[0].name.clone()]));
         }
         if let [_, second, ..] = &columns[..] {
-            keys.push(Key { name: self.name(), columns: vec![second.name.clone()], primary: false });
+            keys.push(self.key(false, vec![second.name.clone()]));
         }
         let checks = self.names().into_iter().map(|name| Check { name, expr: self.expr(3) }).collect();
         CreateTable { name: self.name(), if_not_exists: self.flag(), columns, keys, checks }
+    }
+
+    fn key(&mut self, primary: bool, columns: Vec<Name>) -> Key {
+        Key { name: self.name(), columns, primary, index: None }
+    }
+
+    /// One column of a random table with what stands behind it, or one key or check
+    fn part(&mut self) -> CreateTable {
+        let mut part = self.table();
+        part.name = Name { text: "t".to_string(), at: 0 };
+        let nameless = |name: &mut Name, is: bool| name.text.truncate(if is { 0 } else { name.text.len() });
+        part.keys.iter_mut().for_each(|key| nameless(&mut key.name, self.flag()));
+        part.checks.iter_mut().for_each(|check| nameless(&mut check.name, self.flag()));
+        part.columns.truncate(1);
+        part.keys.retain(|key| key.columns[0] == part.columns[0].name);
+        if self.flag() {
+            return part;
+        }
+        // Without its column a key names its own, or an index.
+        (part.if_not_exists, part.columns) = (false, Vec::new());
+        match part.keys.first_mut() {
+            Some(key) => {
+                part.checks.clear();
+                key.columns = self.some(1, Random::name);
+                key.index = self.maybe(Random::name);
+                key.columns.truncate(if key.index.is_some() { 0 } else { 9 });
+            }
+            None => part.checks.truncate(1),
+        }
+        part
+    }
+
+    fn action(&mut self) -> Action {
+        match self.below(9) {
+            0 => Action::DropColumn(self.name(), self.flag()),
+            1 => Action::DropConstraint(self.name(), self.flag()),
+            2 => Action::Default(self.name(), self.maybe(|random| random.expr(3))),
+            3 => Action::NotNull(self.name(), self.flag()),
+            4 => Action::Type(self.name(), self.kind(), self.maybe(|random| random.expr(3))),
+            _ => Action::Add(self.part()),
+        }
+    }
+
+    fn alter(&mut self) -> AlterTable {
+        let renames = [
+            Action::Rename(self.name()),
+            Action::RenameColumn(self.name(), self.name()),
+            Action::RenameConstraint(self.name(), self.name()),
+        ];
+        let is_index = self.below(4) == 0;
+        let actions = match self.flag() {
+            _ if is_index => vec![renames[0].clone()],
+            true => vec![self.one_of(&renames)],
+            false => self.some(1, Random::action),
+        };
+        AlterTable { is_index, if_exists: self.flag(), name: Name { text: "t".to_string(), at: 0 }, actions }
     }
 
     fn select(&mut self) -> Select {
@@ -752,11 +813,12 @@ impl Random {
             table: self.name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(27) {
+        match self.below(30) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
             25 => Statement::Prepare(self.name(), self.some(0, Random::kind), Box::new(self.change())),
             26 => Statement::Execute(self.name(), self.some(0, |random| random.expr(2))),
+            27.. => Statement::AlterTable(self.alter()),
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };

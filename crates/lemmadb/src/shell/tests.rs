@@ -1,7 +1,6 @@
 //! What is expected here is what `psql` 18 printed for the same rows and errors.
 
 use super::*;
-use lemmadb::sql::ast::Statement;
 use lemmadb::{Column, Database, Value};
 use std::time::Duration;
 
@@ -306,15 +305,10 @@ fn the_prompt_shows_what_is_open() {
 
 /// What `\d` shows for a table that these statements make.
 fn described(sql: &str) -> String {
-    let (mut table, mut indexes) = (None, Vec::new());
-    for (_, statement) in parse(sql).unwrap() {
-        match statement {
-            Statement::CreateTable(create) => table = Some(create),
-            Statement::CreateIndex(create) => indexes.push(create),
-            _ => panic!("{sql}"),
-        }
-    }
-    describe(&table.unwrap(), &indexes)
+    let mut me = Database::memory().connect();
+    me.run(sql).unwrap();
+    let (table, indexes) = me.tables().unwrap().remove(0);
+    describe(&table, &indexes)
 }
 
 /// As in `psql`, but without the schema and the collation, which LemmaDB doesn't have

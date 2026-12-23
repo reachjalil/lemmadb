@@ -5,7 +5,7 @@ the same, and no guess about time decides: a slow machine can hide a difference,
 
 Two things are not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
 first. So while a statement waits for a key, PostgreSQL makes others wait for its row too, and LemmaDB doesn't. And in
-LemmaDB nobody who only reads waits for a DROP TABLE, or it for them. So nobody reads where tables come and go.
+LemmaDB nobody who only reads waits for a DROP or ALTER TABLE, or it for them. So nobody reads where tables change.
 """
 import random
 import time
@@ -18,6 +18,11 @@ START = [
     "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE)",
     "INSERT INTO t VALUES (1, 10, 1), (2, 20, 2), (3, 30, 3), (4, 40, NULL)",
 ]
+# What a table that comes and goes begins with. Its rows have numbers, which nobody may get twice.
+COUNTED = "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE, n serial)"
+CHANGES = ["ALTER TABLE t ADD COLUMN w int DEFAULT 7", "ALTER TABLE t DROP COLUMN w", "ALTER TABLE t ALTER v TYPE bigint",
+           "ALTER TABLE t ADD CONSTRAINT much CHECK (v < 45)", "ALTER TABLE t DROP CONSTRAINT IF EXISTS much",
+           "ALTER TABLE t RENAME TO s", "ALTER TABLE s RENAME TO t"]
 # Rows are then changed in the order of their ids, as in LemmaDB. Else one of the two could lock them in another.
 BY_ID = "SET enable_seqscan = off; SET enable_indexscan = on"
 
@@ -74,9 +79,10 @@ def taking(rng, k):
 
 
 def defining(rng, is_open):
-    """Takes the table away, makes it anew, or gives it an index, which LemmaDB doesn't do in a transaction block."""
+    """Takes the table away, makes it anew, changes it, or gives it an index. Of two that make one in a transaction block,
+    the second waits in LemmaDB, and fails in PostgreSQL."""
     index = [] if is_open else ["CREATE INDEX ON t (u)"]
-    return rng.choice(["DROP TABLE t", "DROP TABLE IF EXISTS t", START[0], START[0], *index])
+    return rng.choice(["DROP TABLE t", "DROP TABLE IF EXISTS t", COUNTED, COUNTED, *index, *CHANGES])
 
 
 def takes_early(sql):
@@ -91,6 +97,7 @@ class Schedule:
         hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
         crossing = rng.random() < 0.3  # Each takes one row after the other, so that a deadlock is likely
         moving = rng.random() < 0.3  # The table comes and goes. Only READ COMMITTED always finds a new one
+        self.start = [COUNTED if moving else START[0], START[1]]
         self.steps, is_open = [], [False] * self.count
         for _ in range(rng.randint(8, 32)):
             session = rng.randrange(self.count)
@@ -114,7 +121,7 @@ class Schedule:
         (client.send_bound if self.bound[turn.session] else client.send)(turn.sql)
 
     def shown(self):
-        lines = START + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
+        lines = self.start + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
         lines[2:2] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
         return "\n".join(f"    {line}" + (";" if line[:2] != "--" else "") for line in lines)
 
@@ -127,8 +134,8 @@ class Schedule:
     # ---- PostgreSQL
 
     def ask_postgres(self, side, turns):
-        side.client.rows("DROP TABLE IF EXISTS t")
-        for sql in START:
+        side.client.rows("DROP TABLE IF EXISTS t, s")
+        for sql in self.start:
             side.client.rows(sql)
         while len(side.sessions) < self.count:
             side.sessions.append(side.server.connect())
@@ -188,7 +195,7 @@ class Schedule:
 
     def ask_lemmadb(self, side, turns, events, counts=None):
         side.clear()
-        for sql in START:
+        for sql in self.start:
             side.client.rows(sql)
         sessions = [side.server.connect() for _ in range(self.count)]
         asked = [[] for _ in sessions]  # What each one has sent, from its last BEGIN on
@@ -215,6 +222,9 @@ class Schedule:
     def check(self, sessions, asked, number, turn, events):
         """What LemmaDB does otherwise after this turn, or None."""
         event, where = events[number], f"at {'ABC'[turn.session]}: {turn.sql}\n"
+        # A session that still waited has left out its COMMIT. So an index can come in a transaction block after all.
+        if turn.sql.startswith("CREATE INDEX") and len(asked[turn.session]) > 1:
+            raise Undetermined
         # On a busy machine PostgreSQL can look for a deadlock too late, and turns away one that has waited for longer.
         if any(found[-1].outcome == "40P01" for session, found in event.answers.items() if session != turn.session):
             raise Undetermined
@@ -229,11 +239,8 @@ class Schedule:
                 # If a session has put a row where it still sees an old one, only PostgreSQL knows which is its own.
                 if "REPEATABLE" in sent[0] and "DO UPDATE" in sent[-1] and ours[-1].outcome == "40001":
                     raise Undetermined
-                # A session that still waited has left out its COMMIT. So an index can come in a transaction block after all.
-                if ours[-1].outcome == "25001":
-                    raise Undetermined
                 # When two make the same table, PostgreSQL's catalog has a duplicate key.
-                if sent[-1] == START[0] and (wanted, ours[-1].outcome) == ("23505", "42P07"):
+                if sent[-1] == COUNTED and (wanted, ours[-1].outcome) == ("23505", "42P07"):
                     raise Undetermined
                 said = f"PostgreSQL says to {name}\n{text(theirs)}\nLemmaDB says to {name}\n{text(ours)}"
                 return Difference(number, wanted, ours[-1].outcome, where + said)

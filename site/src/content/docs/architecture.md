@@ -90,7 +90,7 @@ The file `log` begins with a head of 20 bytes. Numbers have their highest byte f
 | 8 | 8 | How many bytes of frames were written in one piece when the file was made. It is 0 in a new database |
 | 16 | 4 | A checksum, CRC-32C, of the 16 bytes before |
 
-Behind that stands a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back:
+Behind that stands a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back. A table can't get more or fewer columns. So `ALTER TABLE` makes a new one with all the rows, and the catalog gives it the name of the old one in the same commit:
 
 | Offset | Bytes | What |
 |---:|---:|---|
@@ -182,7 +182,7 @@ Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Ta
 
 Each change makes the log longer, also when it takes something away. So from time to time LemmaDB writes a new log with only what is still there. It reads that log back as a start would, and compares each row of your tables with the database. Only then does it put the new log in the place of the old one. Everybody waits until that is done.
 
-LemmaDB does this by itself after a commit, if the log is longer than 64 MiB and at least half of it is old. If more is still needed, it looks again when the log is twice as long. `VACUUM` always writes a new log, and `DROP INDEX` writes one without the index.
+LemmaDB does this by itself after a commit, if the log is longer than 64 MiB and at least half of it is old. If more is still needed, it looks again when the log is twice as long. `VACUUM` always writes a new log, and a `DROP INDEX` by itself writes one without the index. Tables and indexes that have no name any more are left out too.
 
 This needs a moment at which no transaction is open. Those under `READ COMMITTED` that have only read so far don't count, since they hold nothing between two statements. So new ones wait at a gate, and those that are open go on to their end. If that takes longer than a second, somebody may be idle in one of them. Then the gate opens again, and the log stays as it is. The next try comes when the log is half as long again, and `DROP INDEX` waits for at least ten seconds before it shuts the gate again.
 

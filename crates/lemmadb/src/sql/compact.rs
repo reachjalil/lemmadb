@@ -198,8 +198,8 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
     all
 }
 
-/// DROP INDEX, with its notices. The engine can't drop one, so this writes the log anew without it. That has to
-/// wait until no transaction is open.
+/// DROP INDEX, with its notices, if that is all that a transaction does. The engine can't drop one, so this writes the
+/// log anew without it. That has to wait until no transaction is open.
 pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Error>, Error> {
     let look = |db: &mut Db| {
         let xid = db.begin(false);
@@ -234,7 +234,7 @@ pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Err
 }
 
 /// The rows of the catalog for the indexes that DROP INDEX names, and a notice for each that isn't there
-fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error> {
+pub fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error> {
     let (mut rows, mut notices) = (Vec::new(), Vec::new());
     for name in &drop.names {
         let name = &name.text;

@@ -876,8 +876,8 @@
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "There are no foreign keys, views, triggers, functions of your own, schemas besides public, users or permissions, and no ALTER TABLE.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone; a table keeps the columns that it was made with until it is dropped.",
+      "says": "There are no foreign keys, views, triggers, functions of your own, schemas besides public, users or permissions.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -959,10 +959,11 @@
       "id": "sql-definitions",
       "area": "sql",
       "label": "tested",
-      "says": "CREATE TABLE and DROP TABLE are undone with the transaction that did them.",
-      "means": "For one session, step by step as in PostgreSQL. CREATE INDEX is refused inside a transaction unless that has made the table too, and DROP INDEX and VACUUM always are.",
+      "says": "What makes, changes or drops a table or an index is undone with the transaction that did it.",
+      "means": "For CREATE, ALTER and DROP TABLE and for CREATE and DROP INDEX, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql", "sql-scripts"]
+      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "crates/lemmadb/tests/sql.rs",
+                "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
     },
     {
       "id": "protocol-messages",
@@ -1085,8 +1086,8 @@
       "id": "definitions-wait",
       "area": "waiting",
       "label": "tested",
-      "says": "DROP TABLE and CREATE INDEX wait until nobody else is writing to the table, and whoever wants to begin waits for them.",
-      "means": "From a transaction's first statement that writes to the table until its end, as in PostgreSQL 18, also with a rollback, a deadlock, a cancel or a time limit in between. A transaction that only reads the table waits for no DROP TABLE and holds none up, which PostgreSQL does otherwise.",
+      "says": "DROP TABLE, ALTER TABLE and CREATE INDEX wait until nobody else is writing to the table, and whoever wants to begin waits for them.",
+      "means": "From a transaction's first statement that writes to the table until its end, as in PostgreSQL 18, also with a rollback, a deadlock, a cancel or a time limit in between. A transaction that only reads the table waits for none of them and holds none up, which PostgreSQL does otherwise.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/tables.rs", "crates/lemmadb/tests/sql.rs", "sql-random"]
     }
