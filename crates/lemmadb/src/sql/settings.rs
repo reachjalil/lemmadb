@@ -43,7 +43,8 @@ const SETTINGS: [(&str, &str, &str); 24] = [
     ("transaction_read_only", "off", "false=off"),
 ];
 
-const ISOLATION: &str = "transaction_isolation";
+/// This one belongs to the transaction, and not to the session as those above do.
+const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
 
 /// The settings of a session that aren't what they are for everybody at first
@@ -61,11 +62,22 @@ fn entry(name: &str) -> Result<Entry, Error> {
     found.ok_or_else(|| Error::new("42704", format!("unrecognized configuration parameter \"{name}\"")))
 }
 
+/// The new value of a setting, if it takes that. `None` takes it back to what it was at the start.
+fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
+    let (name, _, others) = entry;
+    match value {
+        _ if *others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
+        Some(value) => accepted(entry, value).map(Some),
+        // A transaction doesn't go back to how another one began.
+        None if name.starts_with("transaction_") => {
+            Err(Error::new("0A000", format!("parameter \"{name}\" cannot be reset")))
+        }
+        None => Ok(None),
+    }
+}
+
 /// The value as PostgreSQL shows it, if the setting takes it
 fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> {
-    if *others == "!" {
-        return Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed")));
-    }
     let same = |one: &&str| one.split('=').next().is_some_and(|one| one.eq_ignore_ascii_case(value.trim()));
     let shown = |one: &str| one.rsplit('=').next().unwrap_or(one).to_string();
     if *others == "*" {
@@ -80,11 +92,12 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if let Some(found) = [*first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
         return Ok(shown(found));
     }
-    if *name == DEFAULT_ISOLATION && value.eq_ignore_ascii_case("serializable") {
+    let is_level = name.ends_with(ISOLATION.0);
+    if is_level && value.eq_ignore_ascii_case("serializable") {
         return Err(Error::unsupported("the isolation level SERIALIZABLE"));
     }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
-    Err(error.hint(if *name == DEFAULT_ISOLATION {
+    Err(error.hint(if is_level {
         "Available values: serializable, repeatable read, read committed, read uncommitted.".to_string()
     } else {
         let mut all: Vec<String> = [*first].into_iter().chain(others.split('|')).map(shown).collect();
@@ -140,15 +153,18 @@ fn time(name: &str, value: &str) -> Result<String, Error> {
 
 /// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
 pub fn isolation(name: &str, value: Option<&str>) -> Result<Option<Isolation>, Error> {
-    if !name.eq_ignore_ascii_case(ISOLATION) {
+    if !name.eq_ignore_ascii_case(ISOLATION.0) {
         return Ok(None);
     }
-    let value = accepted(entry(DEFAULT_ISOLATION)?, value.unwrap_or("read committed"))?;
-    Ok(Some(level(&value)))
+    Ok(changed(ISOLATION, value)?.map(|value| level(&value)))
 }
 
 fn level(value: &str) -> Isolation {
-    if value == "repeatable read" { Isolation::RepeatableRead } else { Isolation::ReadCommitted }
+    match value {
+        "repeatable read" => Isolation::RepeatableRead,
+        "read uncommitted" => Isolation::ReadUncommitted,
+        _ => Isolation::ReadCommitted,
+    }
 }
 
 /// The columns of the answer to a SHOW, and `None` for any other statement
@@ -156,7 +172,7 @@ pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
     let Statement::Show(name) = statement else { return None };
     let names = match &name.text[..] {
         "all" => vec!["name", "setting", "description"],
-        ISOLATION => vec![ISOLATION],
+        name if name == ISOLATION.0 => vec![name],
         name => match entry(name) {
             Ok((name, ..)) => vec![*name],
             Err(error) => return Some(Err(error)),
@@ -170,15 +186,15 @@ impl Settings {
         self.now.get(name).map_or(first, |value| value)
     }
 
-    /// Changes a setting, or takes it back to what it was at the start. RESET ALL does so with each.
+    /// Takes each setting back to what it was at the start.
+    pub fn reset(&mut self) {
+        self.now = self.start.clone();
+    }
+
+    /// Changes a setting, or takes it back to what it was at the start.
     pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
-        if (name, value) == ("all", None) {
-            self.now = self.start.clone();
-            return Ok(());
-        }
         let entry = entry(name)?;
-        let value = value.map(|value| accepted(entry, value)).transpose()?;
-        match value.or_else(|| self.start.get(entry.0).cloned()) {
+        match changed(entry, value)?.or_else(|| self.start.get(entry.0).cloned()) {
             Some(value) => self.now.insert(entry.0, value),
             None => self.now.remove(entry.0),
         };
@@ -209,7 +225,7 @@ impl Settings {
         let columns = columns(&Statement::Show(super::ast::Name { text: name.to_string(), at: 0 })).transpose()?;
         let rows = match name {
             "all" => SETTINGS.iter().map(|it| vec![text(it.0), text(self.get(it)), text("")]).collect(),
-            ISOLATION => vec![vec![text(&isolation.to_string())]],
+            _ if name == ISOLATION.0 => vec![vec![text(&isolation.to_string())]],
             _ => vec![vec![text(self.get(entry(name)?))]],
         };
         Ok(Answer { tag: "SHOW".to_string(), columns, rows, notices: Vec::new() })

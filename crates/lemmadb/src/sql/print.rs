@@ -46,6 +46,7 @@ impl Display for Name {
 impl Display for Isolation {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         out.write_str(match self {
+            Isolation::ReadUncommitted => "read uncommitted",
             Isolation::ReadCommitted => "read committed",
             Isolation::RepeatableRead => "repeatable read",
         })
@@ -55,8 +56,8 @@ impl Display for Isolation {
 impl Display for Statement {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match self {
-            Statement::Begin(None) => out.write_str("BEGIN"),
-            Statement::Begin(Some(isolation)) => write!(out, "BEGIN ISOLATION LEVEL {isolation}"),
+            Statement::Begin(words, None) => out.write_str(words),
+            Statement::Begin(words, Some(isolation)) => write!(out, "{words} ISOLATION LEVEL {isolation}"),
             Statement::SetIsolation(isolation) => write!(out, "SET TRANSACTION ISOLATION LEVEL {isolation}"),
             Statement::Commit => out.write_str("COMMIT"),
             Statement::Rollback => out.write_str("ROLLBACK"),
@@ -72,7 +73,9 @@ impl Display for Statement {
             Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
             Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),
             Statement::Set(name, Some(value)) => write!(out, "SET {name} = {}", literal(value)),
-            Statement::Set(name, None) => write!(out, "RESET {name}"),
+            Statement::Set(name, None) => write!(out, "SET {name} TO DEFAULT"),
+            Statement::Reset(None) => out.write_str("RESET ALL"),
+            Statement::Reset(Some(name)) => write!(out, "RESET {name}"),
             Statement::Show(name) => write!(out, "SHOW {name}"),
         }
     }

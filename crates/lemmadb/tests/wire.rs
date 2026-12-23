@@ -448,6 +448,38 @@ fn an_error_about_a_row_has_the_names_in_fields_of_their_own() {
 }
 
 #[test]
+fn each_statement_has_its_tag() {
+    let mut client = Client::connect(server());
+    for (sql, tag) in [
+        ("CREATE TABLE tags (a int)", "CREATE TABLE"),
+        ("CREATE UNIQUE INDEX tags_a ON tags (a)", "CREATE INDEX"),
+        ("INSERT INTO tags VALUES (1), (2)", "INSERT 0 2"),
+        ("UPDATE tags SET a = 3 WHERE a = 1", "UPDATE 1"),
+        ("DELETE FROM tags", "DELETE 2"),
+        ("DROP INDEX tags_a", "DROP INDEX"),
+        ("VACUUM tags", "VACUUM"),
+        ("DROP TABLE tags", "DROP TABLE"),
+        ("SET lock_timeout = '1s'", "SET"),
+        ("SET lock_timeout TO DEFAULT", "SET"),
+        ("SET TIME ZONE DEFAULT", "SET"),
+        ("RESET lock_timeout", "RESET"),
+        ("RESET ALL", "RESET"),
+    ] {
+        assert_eq!(client.query(sql), [format!("C {tag}"), "Z I".to_string()], "{sql}");
+    }
+    for (begin, tag, end, ended) in [
+        ("BEGIN WORK", "BEGIN", "END", "COMMIT"),
+        ("BEGIN TRANSACTION", "BEGIN", "ABORT", "ROLLBACK"),
+        ("START TRANSACTION", "START TRANSACTION", "COMMIT WORK", "COMMIT"),
+        ("START TRANSACTION READ WRITE", "START TRANSACTION", "ROLLBACK", "ROLLBACK"),
+    ] {
+        assert_eq!(client.query(begin), [format!("C {tag}"), "Z T".to_string()], "{begin}");
+        assert_eq!(client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), ["C SET", "Z T"]);
+        assert_eq!(client.query(end), [format!("C {ended}"), "Z I".to_string()], "{end}");
+    }
+}
+
+#[test]
 fn ready_for_query_says_how_the_transaction_is() {
     let mut client = Client::connect(server());
     assert_eq!(client.query("BEGIN"), ["C BEGIN", "Z T"]);

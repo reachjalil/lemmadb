@@ -375,12 +375,14 @@ impl Parser<'_> {
     }
 
     fn begin(&mut self) -> Parsed<Statement> {
-        if self.eat("begin") {
+        let words = if self.eat("begin") {
             self.eat("work|transaction");
+            "BEGIN"
         } else {
             self.expect("start transaction")?;
-        }
-        self.modes().map(Statement::Begin)
+            "START TRANSACTION"
+        };
+        Ok(Statement::Begin(words, self.modes()?))
     }
 
     fn finish(&mut self) -> Parsed<Statement> {
@@ -419,8 +421,10 @@ impl Parser<'_> {
         if self.begins("repeatable read")? {
             return Ok(Isolation::RepeatableRead);
         }
-        // PostgreSQL makes no difference between these two either.
-        self.expect("read committed|uncommitted")?;
+        if self.eat("read uncommitted") {
+            return Ok(Isolation::ReadUncommitted);
+        }
+        self.expect("read committed")?;
         Ok(Isolation::ReadCommitted)
     }
 
@@ -444,7 +448,7 @@ impl Parser<'_> {
         }
         // These two have no sign between the name and the value.
         let special = self.is("names|time zone");
-        let name = self.setting_name()?;
+        let name = self.setting_name(&[("names", "client_encoding"), ("time zone", "timezone")])?;
         if !special {
             self.expect("=|to")?;
         }
@@ -454,15 +458,9 @@ impl Parser<'_> {
         Ok(Statement::Set(name, Some(self.list(Self::setting)?.join(", "))))
     }
 
-    /// The name of a setting, such as `work_mem` or `app.user`. PostgreSQL has a few words for some of them.
-    fn setting_name(&mut self) -> Parsed<Name> {
+    /// The name of a setting, such as `work_mem` or `app.user`. Some have other words here, which `renamed` lists.
+    fn setting_name(&mut self, renamed: &[(&str, &str)]) -> Parsed<Name> {
         let at = self.at();
-        let renamed = [
-            ("all", "all"),
-            ("names", "client_encoding"),
-            ("time zone", "timezone"),
-            ("transaction isolation level", "transaction_isolation"),
-        ];
         if let Some((_, name)) = renamed.iter().find(|(phrase, _)| self.eat(phrase)) {
             return Ok(Name { text: name.to_string(), at });
         }
@@ -492,8 +490,12 @@ impl Parser<'_> {
             self.expect("reset")?;
         }
         self.without("session authorization")?;
-        let name = self.setting_name()?;
-        Ok(if show { Statement::Show(name) } else { Statement::Set(name, None) })
+        if !show && self.eat("all") {
+            return Ok(Statement::Reset(None));
+        }
+        let level = ("transaction isolation level", "transaction_isolation");
+        let name = self.setting_name(&[("all", "all"), ("time zone", "timezone"), level])?;
+        Ok(if show { Statement::Show(name) } else { Statement::Reset(Some(name)) })
     }
 
     fn vacuum(&mut self) -> Parsed<Statement> {

@@ -21,8 +21,9 @@ impl PartialEq for Name {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
-    /// `BEGIN` or `START TRANSACTION`. `None` takes the session's default.
-    Begin(Option<Isolation>),
+    /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. Without a level
+    /// it takes the session's default.
+    Begin(&'static str, Option<Isolation>),
     /// `SET TRANSACTION ISOLATION LEVEL`
     SetIsolation(Isolation),
     Commit,
@@ -39,15 +40,19 @@ pub enum Statement {
     /// Frees dead rows and writes a shorter log. That is always done for all tables, and those that the text names
     /// only have to be there.
     Vacuum(Vec<Name>),
-    /// `SET name = value`, with the value as text. `None` is `DEFAULT`, which `RESET` gives too.
+    /// `SET name = value`, with the value as text. `None` is `DEFAULT`.
     Set(Name, Option<String>),
-    /// `SHOW ALL` has the name `all`, as `RESET ALL` does.
+    /// `None` is `RESET ALL`.
+    Reset(Option<Name>),
+    /// `SHOW ALL` has the name `all`.
     Show(Name),
 }
 
 /// SERIALIZABLE is refused, since the engine allows write skew.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Isolation {
+    /// The same as the next one, as in PostgreSQL. Only SHOW makes a difference.
+    ReadUncommitted,
     ReadCommitted,
     RepeatableRead,
 }

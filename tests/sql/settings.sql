@@ -24,6 +24,25 @@ COMMIT;
 RESET default_transaction_isolation;
 SHOW default_transaction_isolation;
 SET default_transaction_isolation = 'high';
+SET transaction_isolation = 'high';
+
+-- RESET ALL is for all settings, and none has that name.
+SET application_name = 'mine';
+SET ALL TO DEFAULT;
+SET "all" TO DEFAULT;
+RESET "all";
+SHOW application_name;
+RESET ALL;
+SHOW application_name;
+RESET NAMES;
+SHOW NAMES;
+
+-- What can't change can't go back either.
+RESET server_version;
+RESET transaction_read_only;
+RESET transaction_isolation;
+RESET TRANSACTION ISOLATION LEVEL;
+SET transaction_isolation TO DEFAULT;
 
 -- What a transaction set is taken back with it.
 BEGIN;

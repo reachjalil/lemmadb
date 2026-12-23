@@ -113,7 +113,7 @@ VACUUM;
 |---|---|---|
 | `READ COMMITTED`, if you don't say | What was committed when the statement began, and the transaction's own changes | Two reads in one transaction can differ |
 | `REPEATABLE READ` | What was committed when the transaction's first statement began, and its own changes | Write skew: two transactions each read what the other one changes, and both commit |
-| `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL, but here `SHOW` says `read committed` | |
+| `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL | |
 | `SERIALIZABLE` | It is refused, since the engine can't keep its promise | |
 
 `REPEATABLE READ` is what the literature calls snapshot isolation. If such a transaction wants to change a row that another one has changed since its snapshot, it fails with `40001` and has to start over. When two transactions wait for each other, one of them fails with `40P01`.

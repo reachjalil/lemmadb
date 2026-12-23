@@ -315,23 +315,24 @@ impl Connection {
             self.start();
         }
         let mut answer = match statement {
-            Statement::Begin(isolation) => self.begin(*isolation)?,
+            Statement::Begin(words, isolation) => self.begin(words, *isolation)?,
             Statement::Commit | Statement::Rollback => self.end(*statement == Statement::Commit)?,
             Statement::SetIsolation(isolation) => {
                 let notice = Error::new("25P01", "SET TRANSACTION can only be used in transaction blocks");
                 self.set_isolation(*isolation)?;
                 tagged("SET", is_alone.then_some(notice))
             }
-            Statement::Set(name, value) => match settings::isolation(&name.text, value.as_deref())? {
-                Some(isolation) => {
-                    self.set_isolation(isolation)?;
-                    tagged("SET", None)
+            Statement::Set(name, value) => {
+                self.set(&name.text, value.as_deref())?;
+                tagged("SET", None)
+            }
+            Statement::Reset(name) => {
+                match name {
+                    Some(name) => self.set(&name.text, None)?,
+                    None => self.settings.reset(),
                 }
-                None => {
-                    self.settings.set(&name.text, value.as_deref())?;
-                    tagged(if value.is_some() { "SET" } else { "RESET" }, None)
-                }
-            },
+                tagged("RESET", None)
+            }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Vacuum(_) | Statement::DropIndex(_) if !is_alone => {
                 let what = if matches!(statement, Statement::Vacuum(_)) { "VACUUM" } else { "DROP INDEX" };
@@ -365,14 +366,21 @@ impl Connection {
         self.before = self.settings.clone();
     }
 
-    fn begin(&mut self, isolation: Option<Isolation>) -> Result<Answer, Error> {
+    fn begin(&mut self, words: &str, isolation: Option<Isolation>) -> Result<Answer, Error> {
         let twice = Error::new("25001", "there is already a transaction in progress");
         let notice = (self.state == State::Open).then_some(twice);
         self.state = State::Open;
         if let Some(isolation) = isolation {
             self.set_isolation(isolation)?;
         }
-        Ok(tagged("BEGIN", notice))
+        Ok(tagged(words, notice))
+    }
+
+    fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
+        match settings::isolation(name, value)? {
+            Some(isolation) => self.set_isolation(isolation),
+            None => self.settings.set(name, value),
+        }
     }
 
     fn set_isolation(&mut self, isolation: Isolation) -> Result<(), Error> {

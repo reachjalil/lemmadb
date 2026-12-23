@@ -65,6 +65,47 @@ SHOW default_transaction_isolation;
 SET default_transaction_isolation = 'high';
 ERROR:  22023: invalid value for parameter "default_transaction_isolation": "high"
 HINT:  Available values: serializable, repeatable read, read committed, read uncommitted.
+SET transaction_isolation = 'high';
+ERROR:  22023: invalid value for parameter "transaction_isolation": "high"
+HINT:  Available values: serializable, repeatable read, read committed, read uncommitted.
+-- RESET ALL is for all settings, and none has that name.
+SET application_name = 'mine';
+SET ALL TO DEFAULT;
+ERROR:  42601: syntax error at or near "ALL"
+LINE 1: SET ALL TO DEFAULT;
+            ^
+SET "all" TO DEFAULT;
+ERROR:  42704: unrecognized configuration parameter "all"
+RESET "all";
+ERROR:  42704: unrecognized configuration parameter "all"
+SHOW application_name;
+ application_name 
+------------------
+ mine
+(1 row)
+
+RESET ALL;
+SHOW application_name;
+ application_name 
+------------------
+ psql
+(1 row)
+
+RESET NAMES;
+ERROR:  42704: unrecognized configuration parameter "names"
+SHOW NAMES;
+ERROR:  42704: unrecognized configuration parameter "names"
+-- What can't change can't go back either.
+RESET server_version;
+ERROR:  55P02: parameter "server_version" cannot be changed
+RESET transaction_read_only;
+ERROR:  0A000: parameter "transaction_read_only" cannot be reset
+RESET transaction_isolation;
+ERROR:  0A000: parameter "transaction_isolation" cannot be reset
+RESET TRANSACTION ISOLATION LEVEL;
+ERROR:  0A000: parameter "transaction_isolation" cannot be reset
+SET transaction_isolation TO DEFAULT;
+ERROR:  0A000: parameter "transaction_isolation" cannot be reset
 -- What a transaction set is taken back with it.
 BEGIN;
 SET application_name = 'inside';

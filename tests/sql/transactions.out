@@ -169,6 +169,22 @@ SHOW transaction_isolation;
  read committed
 (1 row)
 
+BEGIN ISOLATION LEVEL READ UNCOMMITTED;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read uncommitted
+(1 row)
+
+SELECT count(*) FROM account;
+ count 
+-------
+     4
+(1 row)
+
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+ERROR:  25001: SET TRANSACTION ISOLATION LEVEL must be called before any query
+ROLLBACK;
 -- VACUUM needs to be alone.
 BEGIN;
 VACUUM;

@@ -31,13 +31,13 @@ fn error(sql: &str) -> Error {
 fn one_statement_has_many_spellings() {
     let same = [
         ("BEGIN WORK", "begin"),
-        ("START TRANSACTION READ WRITE", "BEGIN TRANSACTION"),
-        ("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "BEGIN ISOLATION LEVEL READ COMMITTED"),
+        ("START TRANSACTION READ WRITE", "START TRANSACTION"),
+        ("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "BEGIN ISOLATION LEVEL READ UNCOMMITTED"),
         ("END TRANSACTION AND NO CHAIN", "COMMIT"),
         ("ABORT WORK", "ROLLBACK"),
         ("SET TIME ZONE 'UTC'", "SET timezone TO 'UTC'"),
         ("SET SESSION a.b = 1, x, 'Y', -2.5", "SET \"a.b\" = '1, x, Y, -2.5'"),
-        ("SET SESSION work_mem TO DEFAULT", "RESET work_mem"),
+        ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
         (
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
@@ -205,11 +205,14 @@ fn statements_print_as_sql() {
 BEGIN
 BEGIN ISOLATION LEVEL REPEATABLE READ
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED
+START TRANSACTION
 COMMIT
 ROLLBACK
 VACUUM
 SET search_path = 'it''s, b'
+SET work_mem TO DEFAULT
 RESET work_mem
+RESET ALL
 SHOW \"all\"
 DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
@@ -633,7 +636,8 @@ impl Random {
     }
 
     fn statement(&mut self) -> Statement {
-        let isolation = self.one_of(&[Isolation::ReadCommitted, Isolation::RepeatableRead]);
+        let levels = [Isolation::ReadUncommitted, Isolation::ReadCommitted, Isolation::RepeatableRead];
+        let isolation = self.one_of(&levels);
         let drop = Drop { names: self.some(1, Random::name), if_exists: self.flag() };
         let name = self.maybe(Random::name);
         let index = CreateIndex {
@@ -644,7 +648,7 @@ impl Random {
             columns: self.some(1, Random::name),
         };
         match self.below(24) {
-            0 => Statement::Begin(self.maybe(|_| isolation)),
+            0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };
@@ -654,8 +658,9 @@ impl Random {
             4 => Statement::CreateIndex(index),
             5 => Statement::Set(self.name(), self.maybe(|random| random.name().text)),
             6 => Statement::Show(self.name()),
-            7 => Statement::Explain(Box::new(self.change())),
-            8..14 => Statement::CreateTable(self.table()),
+            7 => Statement::Reset(self.maybe(Random::name)),
+            8 => Statement::Explain(Box::new(self.change())),
+            9..14 => Statement::CreateTable(self.table()),
             _ => self.change(),
         }
     }
