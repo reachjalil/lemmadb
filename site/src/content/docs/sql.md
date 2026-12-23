@@ -460,7 +460,7 @@ These run, and do something else than in PostgreSQL:
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `-0` in a `real` or a `double precision`, or a `NaN` that a driver sends with bits of its own | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
+| `-0` in a `real` or a `double precision`, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, a numeric offset or a fixed abbreviation such as UTC, PST or PDT. Geographic zones and `today` are unsupported |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
