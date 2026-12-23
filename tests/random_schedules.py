@@ -225,6 +225,9 @@ class Schedule:
                 # If a session has put a row where it still sees an old one, only PostgreSQL knows which is its own.
                 if "REPEATABLE" in sent[0] and "DO UPDATE" in sent[-1] and ours[-1].outcome == "40001":
                     raise Undetermined
+                # A session that still waited has left out its COMMIT. So an index can come in a transaction block after all.
+                if ours[-1].outcome == "25001":
+                    raise Undetermined
                 # When two make the same table, PostgreSQL's catalog has a duplicate key.
                 if sent[-1] == START[0] and (wanted, ours[-1].outcome) == ("23505", "42P07"):
                     raise Undetermined
