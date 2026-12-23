@@ -74,7 +74,9 @@ That makes a mistake loud. It doesn't make it safe. Another program can still wr
 
 When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was.
 
-After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So if the message at the start names more bytes than your last commits could have, take it as damage and go to a backup.
+After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So LemmaDB also looks for whole commits behind the damage. If there are any, the message at the start says how many. Then go back to a backup.
+
+It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them.
 
 In three cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
 

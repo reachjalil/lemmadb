@@ -112,12 +112,18 @@ fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
     } else if is_watched {
         complain(&format!("Recovered {} bytes of commits.", found.good));
     }
-    if found.cut > 0 {
-        complain(&format!(
-            "WARNING:  {} bytes at the end of the log were no whole commit, after a crash or because of damage. \
-             They were cut off, and {folder}/log.cut-N keeps them.",
-            found.cut
-        ));
+    let cut = found.cut;
+    match found.behind {
+        _ if cut == 0 => {}
+        0 => complain(&format!(
+            "WARNING:  {cut} bytes at the end of the log were no whole commit, after a crash or because of damage. \
+             They were cut off, and {folder}/log.cut-N keeps them."
+        )),
+        behind => complain(&format!(
+            "WARNING:  {cut} bytes at the end of the log were cut off, since they begin with damage. {behind} whole \
+             commit{} behind it, so this doesn't look like a crash. {folder}/log.cut-N keeps them. Go back to a backup.",
+            if behind == 1 { " stands" } else { "s stand" }
+        )),
     }
     Ok(db)
 }

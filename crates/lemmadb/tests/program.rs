@@ -121,8 +121,15 @@ fn a_damaged_log_is_reported() {
     // Opening it cuts the rest off, says so and keeps it.
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
-    assert!(complaint.starts_with("WARNING:  13 bytes at the end of the log"), "{complaint}");
+    assert!(complaint.starts_with("WARNING:  13 bytes at the end of the log were no whole commit"), "{complaint}");
     assert_eq!(fs::read(path.join("log.cut-1")).unwrap(), b"half a commit");
+    // No crash leaves whole commits behind a hole.
+    run(&[folder, "-c", "INSERT INTO t VALUES (2); INSERT INTO t VALUES (3); INSERT INTO t VALUES (4)"], "");
+    log.seek(SeekFrom::Start(end)).unwrap();
+    log.write_all(b"?").unwrap();
+    let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
+    assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
+    assert!(complaint.contains("begin with damage. 2 whole commits stand behind it"), "{complaint}");
 }
 
 /// Somebody who goes back to an older version still has what the newer one has written.

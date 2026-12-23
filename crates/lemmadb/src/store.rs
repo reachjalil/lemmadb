@@ -11,7 +11,7 @@
 //! A second one has what `sql` remembers, and whoever wants both takes the engine first.
 
 use crate::Error;
-use crate::log::Log;
+use crate::log::{BEFORE_COMMIT, Log};
 use crate::sql::{Kept, half_an_index};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
@@ -30,6 +30,9 @@ pub struct Recovered {
     pub good: u64,
     /// Bytes after them that no whole commit has: a write that a crash interrupted, or damage
     pub cut: u64,
+    /// How many whole commits there are behind the first of these bytes. A crash seldom leaves any, so they speak for
+    /// damage.
+    pub behind: usize,
 }
 
 pub struct Store {
@@ -108,6 +111,40 @@ fn newer(good: usize) -> Error {
     Error::new("0A000", message)
 }
 
+/// How many whole commits there are in what recovery couldn't use, if `last` is the number of the last good one.
+fn commits_in(rest: &[u8], mut last: u64) -> usize {
+    let (mut found, mut at, mut from) = (0, 0, 0);
+    // Somebody's data can look like the beginning of a commit as often as it likes, so this ends after some work.
+    let mut work = 4 * rest.len();
+    while let Some(next) = rest[at..].windows(4).position(|bytes| bytes == b"LMW1") {
+        at += next;
+        // Those between the last one and this one had to have room for their heads at least.
+        let most = last + 1 + ((at - from) / BEFORE_COMMIT) as u64;
+        let Some((number, size)) = numbers(&rest[at..]).filter(|it| (last + 1..=most).contains(&it.0)) else {
+            at += 1;
+            continue;
+        };
+        let Some(left) = work.checked_sub(size) else { break };
+        work = left;
+        let commit = &rest[at..at + BEFORE_COMMIT + size];
+        let mut same = Vec::new();
+        if lemma_wal::append_frame(&mut same, number, &commit[BEFORE_COMMIT..]) && same == commit {
+            (found, last, at) = (found + 1, number, at + commit.len());
+            from = at;
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+/// The number of the commit that begins here, and how many bytes it has behind its head, if they are all there
+fn numbers(commit: &[u8]) -> Option<(u64, usize)> {
+    let size = u32::from_be_bytes(commit.get(4..8)?.try_into().ok()?) as usize;
+    let number = u64::from_be_bytes(commit.get(8..16)?.try_into().ok()?);
+    (size <= commit.len().checked_sub(BEFORE_COMMIT)?).then_some((number, size))
+}
+
 /// VACUUM reads every row, so it waits until this many were written and as many as half of all.
 const FEW: usize = 1000;
 /// VACUUM can take this many steps over old versions in the time that it needs to read a row.
@@ -117,8 +154,13 @@ impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
         let bytes = log.read()?;
         let (mut db, mut good) = Db::recover(&bytes);
-        if good < bytes.len() && lemma_wal::recover(&bytes).1 > good {
-            return Err(newer(good));
+        let mut behind = 0;
+        if good < bytes.len() {
+            let (commits, end) = lemma_wal::recover(&bytes);
+            if end > good {
+                return Err(newer(good));
+            }
+            behind = commits_in(&bytes[good..], commits.len() as u64);
         }
         // CREATE INDEX happened as a whole or not at all, like any other statement.
         if let Some(before) = half_an_index(&mut db, &bytes[..good]) {
@@ -144,7 +186,7 @@ impl Store {
         };
         let (engine, kept) = (Mutex::new(engine), Mutex::default());
         let store = Store { engine, ended: Condvar::new(), flushed: Condvar::new(), failed: Condvar::new(), kept };
-        Ok((store, Recovered { good, cut: rest.len() as u64 }))
+        Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 
     /// Takes the engine, for one statement or a part of one.
@@ -928,10 +970,14 @@ mod tests {
         // The bytes before `sound` are as they were, and the one there isn't.
         let check = |damaged: &[u8], sound: usize| {
             let (end, rows) = history.iter().rfind(|(end, _)| *end <= sound).unwrap();
+            // If only one byte is wrong, those behind its commit are all whole.
+            let is_one = damaged.len() == bytes.len() && damaged[sound..].iter().any(|byte| *byte != 0);
+            let behind = history.iter().skip_while(|(end, _)| *end <= sound).skip(1).count();
             let disk = Shared::default();
             disk.disk().bytes = damaged.to_vec();
             let (store, found) = Store::open(Box::new(disk.clone())).unwrap();
             assert_eq!((found.good, found.cut), (*end as u64, (damaged.len() - end) as u64));
+            assert_eq!(found.behind, if is_one { behind } else { 0 });
             assert_eq!(read(&store).unwrap(), *rows, "the log is good up to byte {sound}");
             assert_eq!(disk.disk().bytes, bytes[..*end]);
         };
@@ -947,6 +993,39 @@ mod tests {
             }
         }
         check(&bytes, bytes.len());
+    }
+
+    /// The commits behind the damage are counted, however many bytes of them look like the beginning of another.
+    #[test]
+    fn a_search_for_commits_behind_the_damage_ends() {
+        let log = |all: &[(u64, &[u8])]| {
+            let mut log = Vec::new();
+            all.iter().for_each(|(number, commit)| assert!(lemma_wal::append_frame(&mut log, *number, commit)));
+            log
+        };
+        let damage = [b'?'; 45];
+        for (rest, behind) in [
+            (log(&[]), 0),
+            // Two are lost in the damage at most, since each has a head of 20 bytes.
+            (log(&[(8, b"one")]), 1),
+            (log(&[(9, b"one")]), 0),
+            (log(&[(5, b"an old one")]), 0),
+            (log(&[(7, b"one"), (8, b""), (9, b"LMW1")]), 3),
+            // One in the text of another doesn't count.
+            (log(&[(6, &log(&[(7, b"one")]))]), 1),
+            // Each of these beginnings promises a commit up to the end, and only the first few are looked at.
+            (log(&[(6, &[&beginnings(3)[..], b"text"].concat()), (7, b"")]), 2),
+            ([beginnings(3), log(&[(6, b"")])].concat(), 1),
+            ([beginnings(100), log(&[(6, b"")])].concat(), 0),
+        ] {
+            assert_eq!(commits_in(&[&damage[..], &rest].concat(), 5), behind, "{}", rest.escape_ascii());
+        }
+    }
+
+    /// So many heads of commits with a wrong checksum, each of which has the rest behind it as its own
+    fn beginnings(many: u32) -> Vec<u8> {
+        let head = |left: u32| [b"LMW1", &(20 * left).to_be_bytes()[..], &6u64.to_be_bytes(), &[0; 4]].concat();
+        (0..many).rev().flat_map(head).collect()
     }
 
     /// Whoever goes back to an older version must not lose what a newer one has written.
