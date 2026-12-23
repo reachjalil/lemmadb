@@ -244,7 +244,9 @@ impl Connection {
             let mut turn = store.enter()?;
             let transaction = self.take(&mut turn)?;
             let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
-            let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
+            // As before it runs: it may have waited for its turn, and for longer than it has.
+            let ready = work.limits.check().and_then(|()| work.bind(&statement));
+            let columns = ready.map(|ready| ready.columns().map(<[Column]>::to_vec));
             let Work { mut turn, context: settled, transaction, .. } = work;
             context = settled;
             self.keep(&mut turn, transaction, columns.is_ok());
@@ -611,4 +613,33 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         kind.fits(copy_value(value))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Database;
+    use std::thread;
+    use std::time::Duration;
+
+    /// A driver prepares a statement and runs it in one go. So while somebody else is at work, it is the preparing
+    /// that waits for its turn, and what is canceled then must not run after all.
+    #[test]
+    fn a_statement_can_be_canceled_before_it_is_prepared() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        let stop = me.cancel_token();
+        let mut is_canceled = || {
+            let turn = db.store.enter().unwrap();
+            thread::scope(|scope| {
+                let late = scope.spawn(|| me.prepare("SELECT 1", &[]).is_err_and(|error| error.code == "57014"));
+                thread::sleep(Duration::from_millis(50));
+                scope.spawn(|| stop.cancel());
+                thread::sleep(Duration::from_millis(50));
+                turn.finish().unwrap();
+                late.join().unwrap()
+            })
+        };
+        // On a busy machine the request can come before the statement, and then it is for nobody.
+        assert!((0..10).any(|_| is_canceled()));
+    }
 }
