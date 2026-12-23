@@ -27,7 +27,7 @@ from Rattle.lemma_wal.specs use Fits, frame, frames
 from native.Decide use dec_lt
 from native.List use
     drop, get_or, get_or-append, length, length-append, length-take, replicate, take, take_of_length-le
-from std.Bool use false, true
+from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
 from std.Option use Option, none, some
@@ -191,6 +191,20 @@ commits_lose_nothing {whole} {first} {log} {bytes} r some_ few (Lose {outcome} {
     none_of {P = λ it. Gives it found} (if_done outcome [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ]) never
       (found_again (Append r some_ few runs) found finds)
 
+-- A program that never makes a call and always says `Failed` loses nothing either.
+pub idle_loses_nothing : {folder : Folder} {may then_ : List Kept} {is_open : Bool} → Reached folder may is_open
+    → Loses folder (End Failed) then_ may → ⊥
+idle_loses_nothing {may} r (Lose {found} Ends finds never) =
+    none_of {P = λ it. Gives it found} may never (found_again r found finds)
+
+-- So that isn't all to ask of one. If every call works, a commit and a shorter log say `Done`, and a start does unless
+-- it refuses the file (`start_says`).
+pub commit_says : (len room : ℕ) (bytes : List ℕ) → says (appends len room bytes) ≡ Done
+commit_says len room bytes = refl
+
+pub replace_says : (log : List ℕ) → says (replaces log) ≡ Done
+replace_says log = refl
+
 -- What a start can find after a plan, if the system still has all that was written,
 as_written : {folder : Folder} {file : File} → folder.log ≡ some file → Finds folder (some (now file))
 as_written {folder} {file} is = AfterKill (subst (λ f. Left Shown f (some (now file))) (sym is)
@@ -296,13 +310,20 @@ unfolding replicate
 too_little_again_loses = Lose (all_work (opens true (written_again 1 0 [ 5, 6 ] [])) (unsure [ 5, 6 ])) (as_stored refl)
     ((λ (_, (_, is)). another is (λ (same : 1 ≡ 5). absurd (omega only same))), tt)
 
--- ---- A shorter log
-
 abbrev pub one_byte : Folder
 one_byte = goes_well (appends 0 ROOM [ 5 ]) first_start
 
 pub can_have_one : Reached one_byte [ (0, [ 5 ]) ] true
 can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
+
+-- A log was confirmed, and the engine takes less of it for good. The start cuts the rest off and says `Done`, and only
+-- the file `log.cut-1` has it then, which no start reads.
+pub takes_less_loses : Loses one_byte (starts (some (head 0 ++ [ 5, MARK ])) 0) [ (0, [ 5 ]) ] [ (0, [ 5 ]) ]
+unfolding replicate Rattle.lemma_file.specs.Form.head_crc
+takes_less_loses = Lose (all_work (starts (some (head 0 ++ [ 5, MARK ])) 0) one_byte) (as_written refl)
+    ((λ (_, (_, is)). too_short is omega), tt)
+
+-- ---- A shorter log
 
 -- The new file gets the name before it is flushed. A power cut can leave the name and none of its bytes.
 abbrev pub renamed_early : (log : List ℕ) → Plan
@@ -370,7 +391,8 @@ pub no_name_loses : Gives (0, [ 5 ]) none → ⊥
 no_name_loses is = absurd (omega only (ap (λ l. length l) is))
 
 -- Two programs have the log open. Both have read it when it was empty, and one has written the 5 since. The other one
--- writes its own commit to the same place, and no crash is needed to lose the first. That is what 7. rules out.
+-- writes its own commit to the same place, and no crash is needed to lose the first. That is what 7. rules out. A
+-- program that doesn't count its own last commit would do the same to itself.
 pub second_writer_loses : Loses one_byte (appends 0 ROOM [ 7 ]) [ (0, [ 5 ]) ] [ (0, [ 5 ]) ]
 unfolding replicate
 second_writer_loses = Lose (all_work (appends 0 ROOM [ 7 ]) one_byte) (as_written refl)
