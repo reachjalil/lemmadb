@@ -1536,8 +1536,10 @@ impl Parser<'_> {
             return Ok(entry.2);
         }
         self.without("at local|at time zone|collate|operator (|overlaps|similar to|not similar to")?;
-        Ok(match self.phrase("::|is|isnull|notnull|between|in|like|ilike|not between|not in|not like|not ilike") {
+        let others = "::|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|not between|not in|not like|not ilike";
+        Ok(match self.phrase(others) {
             Some("::") => CAST,
+            Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
             Some(_) => MATCH,
             None => 0,
@@ -1551,6 +1553,7 @@ impl Parser<'_> {
             IS => self.test(left),
             MATCH => self.matching(left),
             CAST => self.cast_behind(left),
+            OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
     }
@@ -1672,6 +1675,14 @@ impl Parser<'_> {
             pattern = self.function(Name::special("like_escape", at), args)?;
         }
         Ok(Node::Like(left, Box::new(pattern), not, any_case))
+    }
+
+    /// `a ~~ b`, which is `a LIKE b` as a dump has it. With a `!` it is NOT LIKE, and with a `*` it is ILIKE.
+    fn like_sign(&mut self, left: Expr) -> Parsed<Expr> {
+        let (at, not, any_case) = (self.at(), self.is("!~~|!~~*"), self.is("~~*|!~~*"));
+        self.next += 1;
+        let pattern = Box::new(self.operators(OTHER + 1)?);
+        self.node(at, Node::Like(Box::new(left), pattern, not, any_case))
     }
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.

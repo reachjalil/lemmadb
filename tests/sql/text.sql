@@ -67,6 +67,16 @@ SELECT id FROM word WHERE w ILIKE '%AN%' ORDER BY id;
 SELECT NULL LIKE 'a', 'a' LIKE NULL;
 SELECT 5 LIKE '5';
 
+-- pg_dump writes signs in place of these words. They bind as || does, and so not quite like the words.
+SELECT 'abc' ~~ 'a%', 'abc' !~~ 'a%', 'ABC' ~~* 'a%', 'ABC' !~~* 'a%', 'a%' ~~ like_escape('a!%', '!'), 'abc'::bytea ~~ 'a%'::bytea;
+SELECT 'a' || 'b' ~~ 'ab%', 'a' ~~ 'a' || '%', 'a' ~~ 'a' = true, NOT 'a' ~~ 'a', 'b' IN ('b') AND 'a' !~~ 'b';
+CREATE TABLE dumped (w text, CONSTRAINT dumped_w_check CHECK (((w ~~ 'a%'::text) AND (w !~~* '%B'::text))));
+INSERT INTO dumped VALUES ('abc');
+INSERT INTO dumped VALUES ('ab');
+SELECT 5 ~~ 'a';
+SELECT 'a' ~~ 'a' ~~ 'a';
+SELECT 'a' ~~ 'a' ESCAPE '!';
+
 -- Text isn't a number until a cast says so.
 SELECT '5'::text + 1;
 SELECT '5'::text::int + 1;

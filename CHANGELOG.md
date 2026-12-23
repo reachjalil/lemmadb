@@ -17,7 +17,8 @@ of those before it, from 0.1.0 on.
   `to_hex`, `bit_length`, `encode`, `decode`, `md5`, `sha224`, `sha256`, `sha384` and `sha512`. For bytes alone
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,
   `reverse`, `trim`, `string_agg` and `LIKE` take a `bytea` too.
-- **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none.
+- **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
+  written as `~~` and `~~*`, which is what `pg_dump` does.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. A time zone can be no
   distance from UTC, as in `SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE`.

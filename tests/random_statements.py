@@ -337,6 +337,7 @@ class Writer:
             signs = [sign for sign in signs if sign not in re.sub(re.escape(sign) + ".", "", pattern)]
             escape = rng.choice(["", "", " ESCAPE ''"] + [f" ESCAPE '{sign}'" for sign in signs])
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(like)} '{pattern}'{typed}{escape}")
+            ways.append(lambda: f"{left} {rng.choice(['', '!'])}{rng.choice(['~~', '~~*'][:len(like)])} '{pattern}'")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if self.can_ask and self.some(0.1):

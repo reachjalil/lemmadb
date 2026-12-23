@@ -305,7 +305,7 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `1 IS DISTINCT FROM NULL` | `t` |
 | `CASE WHEN 1 > 2 THEN 'more' ELSE 'less' END` | `less` |
 
-`NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression.
+`NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression. `LIKE` and `ILIKE` can also be written as `~~` and `~~*`, and as `!~~` and `!~~*` with `NOT`, which is what `pg_dump` does.
 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 

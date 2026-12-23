@@ -267,6 +267,41 @@ ERROR:  42883: operator does not exist: integer ~~ unknown
 LINE 1: SELECT 5 LIKE '5';
                  ^
 HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+-- pg_dump writes signs in place of these words. They bind as || does, and so not quite like the words.
+SELECT 'abc' ~~ 'a%', 'abc' !~~ 'a%', 'ABC' ~~* 'a%', 'ABC' !~~* 'a%', 'a%' ~~ like_escape('a!%', '!'), 'abc'::bytea ~~ 'a%'::bytea;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | f        | t        | t
+(1 row)
+
+SELECT 'a' || 'b' ~~ 'ab%', 'a' ~~ 'a' || '%', 'a' ~~ 'a' = true, NOT 'a' ~~ 'a', 'b' IN ('b') AND 'a' !~~ 'b';
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | true%    | t        | f        | t
+(1 row)
+
+CREATE TABLE dumped (w text, CONSTRAINT dumped_w_check CHECK (((w ~~ 'a%'::text) AND (w !~~* '%B'::text))));
+INSERT INTO dumped VALUES ('abc');
+INSERT INTO dumped VALUES ('ab');
+ERROR:  23514: new row for relation "dumped" violates check constraint "dumped_w_check"
+DETAIL:  Failing row contains (ab).
+SCHEMA NAME:  public
+TABLE NAME:  dumped
+CONSTRAINT NAME:  dumped_w_check
+SELECT 5 ~~ 'a';
+ERROR:  42883: operator does not exist: integer ~~ unknown
+LINE 1: SELECT 5 ~~ 'a';
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'a' ~~ 'a' ~~ 'a';
+ERROR:  42883: operator does not exist: boolean ~~ unknown
+LINE 1: SELECT 'a' ~~ 'a' ~~ 'a';
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'a' ~~ 'a' ESCAPE '!';
+ERROR:  42601: syntax error at or near "'!'"
+LINE 1: SELECT 'a' ~~ 'a' ESCAPE '!';
+                                 ^
 -- Text isn't a number until a cast says so.
 SELECT '5'::text + 1;
 ERROR:  42883: operator does not exist: text + integer
