@@ -126,6 +126,25 @@ pub fn parse(sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
     Parser::new(sql).statements().map_err(|error| *error)
 }
 
+/// Like `parse`, and also gives PostgreSQL's notice for each name that is too long, since it loses its end.
+pub(super) fn parse_with_notices(sql: &str, notices: &mut Vec<Error>) -> Result<Vec<(usize, Statement)>, Error> {
+    let mut parser = Parser::new(sql);
+    let statements = parser.statements().map_err(|error| *error);
+    for word in parser.words.iter().filter(|word| word.end - word.at > LONGEST) {
+        let name = match word.kind {
+            Kind::Word => sql[word.at..word.end].to_ascii_lowercase(),
+            Kind::Quoted => sql[word.at + 1..word.end - 1].replace("\"\"", "\""),
+            _ => continue,
+        };
+        let short = clip(&name, LONGEST);
+        if short != name {
+            let message = format!("identifier \"{name}\" will be truncated to \"{short}\"");
+            notices.push(Error::new("42622", message));
+        }
+    }
+    statements
+}
+
 /// Whether this error refused one SELECT from PostgreSQL's catalog and nothing else
 pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
     let (words, bad) = words(sql);

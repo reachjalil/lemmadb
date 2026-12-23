@@ -808,6 +808,27 @@ fn a_name_has_at_most_63_bytes() {
     assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long", "Z I"]);
 }
 
+/// Two long names can become the same one, so whoever writes them hears of it.
+#[test]
+fn a_name_that_loses_its_end_gets_a_notice() {
+    let mut client = Client::connect(server());
+    let (short, long) = ("\u{e9}".repeat(31), "\u{e9}".repeat(32));
+    let notice = |name: &str, cut: &str| format!("N NOTICE 42622 identifier \"{name}\" will be truncated to \"{cut}\"");
+    let upper = "N".repeat(64);
+    let cuts = [notice(&upper.to_lowercase(), &upper[1..].to_lowercase()), notice(&long, &short)];
+    let sql = format!("CREATE TABLE {upper} (\"{long}\" int)");
+    assert_eq!(client.query(&sql), [&cuts[0], &cuts[1], "C CREATE TABLE", "Z I"]);
+    let twice = format!("E ERROR 42P07 relation \"{}\" already exists", &upper[1..].to_lowercase());
+    assert_eq!(client.query(&sql), [&cuts[0], &cuts[1], &twice, "Z I"]);
+    // The protocol says it once for each text and not for each run.
+    let select = format!("SELECT 1 AS \"a\"\"{long}\"");
+    let cut = notice(&format!("a\"{long}"), &format!("a\"{}", "\u{e9}".repeat(30)));
+    assert_eq!(client.ask(&[parse("s", &select, &[]), sync()]), [&cut, "1", "Z I"]);
+    assert_eq!(client.ask(&[bind("", "s", &[], &[], &[]), execute("", 0), sync()]), ["2", "D 1", "C SELECT 1", "Z I"]);
+    client.query("SET client_min_messages = warning");
+    assert_eq!(client.query(&select)[1..], ["D 1", "C SELECT 1", "Z I"]);
+}
+
 /// A log that only counts how often it is flushed
 struct Counting(Arc<AtomicUsize>);
 

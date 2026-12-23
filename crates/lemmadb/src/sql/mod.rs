@@ -40,6 +40,7 @@ use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,6 +88,8 @@ pub struct Connection {
     /// The prepared statements that the client has given a name, and the one without. The protocol uses them, and
     /// SQL can drop them.
     pub(crate) statements: HashMap<String, Arc<PreparedText>>,
+    /// What to say about the text that was read last, before anything else is said about it
+    pub(crate) notices: Vec<Error>,
 }
 
 /// A text that the protocol keeps as a prepared statement
@@ -136,6 +139,7 @@ impl Connection {
             before: Settings::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -174,7 +178,9 @@ impl Connection {
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
             let call = Call { params: &[], values: &[], columns: None, is_alone, is_last };
-            each(self.step(statement, call).inspect_err(|_| self.fail())?);
+            let mut answer = self.step(statement, call).inspect_err(|_| self.fail())?;
+            answer.notices.splice(..0, mem::take(&mut self.notices));
+            each(answer);
         }
         Ok(())
     }
@@ -183,7 +189,10 @@ impl Connection {
     /// a query of PostgreSQL's catalog. `psql` sends one for each Tab and shows nothing of it, so nobody would know why
     /// the transaction is lost. It changes nothing, so the transaction lacks nothing without it.
     fn read(&mut self, sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
-        parse::parse(sql).inspect_err(|error| {
+        self.notices.clear();
+        let statements = parse::parse_with_notices(sql, &mut self.notices);
+        self.settings.filter(&mut self.notices);
+        statements.inspect_err(|error| {
             if self.state != State::Open || !parse::is_catalog_query(sql, error) {
                 self.fail();
             }

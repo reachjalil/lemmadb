@@ -339,6 +339,6 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of a table | 1600, as in PostgreSQL |
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
-| Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |
+| Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |
 | Statements at work at the same time | One. The others wait for their turn |

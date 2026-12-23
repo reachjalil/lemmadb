@@ -825,6 +825,14 @@ fn a_misplaced_begin_or_commit_only_warns() {
     assert_eq!(warning("BEGIN"), ("BEGIN".to_string(), Some(("WARNING", twice))));
 }
 
+/// What there is to say about a text as a whole comes with its first answer.
+#[test]
+fn a_name_that_loses_its_end_gets_a_notice() {
+    let mut me = Database::memory().connect();
+    let answers = me.run(&format!("SELECT 1; SELECT 2 AS {}", "n".repeat(64))).unwrap();
+    assert_eq!((answers[0].notices[0].code, answers[1].notices.len()), ("42622", 0));
+}
+
 // ---- Several transactions
 
 /// Two accounts with 100 each

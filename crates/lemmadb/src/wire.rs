@@ -582,6 +582,8 @@ impl<'a> Session<'a> {
         // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
+        // The first answer has these, unless there is only an error.
+        put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         if answers.is_empty() && done.is_ok() {
             message(&mut self.client.out, b'I', |_| {});
         }
@@ -621,7 +623,9 @@ impl<'a> Session<'a> {
             return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")).into());
         }
         check_room(self.sql.statements.len(), "prepared statements")?;
-        let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
+        let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error));
+        put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
+        let prepared = prepared?;
         self.sql.statements.insert(name.to_string(), Arc::new(PreparedText { text: text.to_string(), prepared }));
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
