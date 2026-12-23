@@ -271,6 +271,28 @@ fn a_log_from_before_version_0_1_has_all_its_rows() {
     assert_eq!(ask(&folder, "SELECT n FROM t ORDER BY n"), [[1], [2], [3]]);
 }
 
+/// A tool can copy the file while the program writes to it. Whatever it reads first, and however late the rest, the
+/// copy has every commit from before, and of the later ones the first few or none.
+#[test]
+fn a_copy_of_a_log_in_use_has_every_commit_from_before() {
+    let (folder, _one) = place("copy");
+    let db = Database::open(&folder).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE TABLE t (n int, s text)").unwrap();
+    let files = Vec::from_iter((1..=40).map(|n| {
+        me.run(&format!("INSERT INTO t VALUES ({n}, '{}')", "x".repeat(300))).unwrap();
+        fs::read(folder.join("log")).unwrap()
+    }));
+    let mut random = Random(3);
+    for before in (0..files.len()).cycle().take(200) {
+        let mut later = || &files[before + random.below((files.len() - before) as u64) as usize];
+        let copy = Vec::from_iter((0..files[0].len()).step_by(512).map(|at| &later()[at..at + 512])).concat();
+        let log = inside(&copy).unwrap().1.to_vec();
+        let rows = numbers(&Database::on(Memory(log)).unwrap(), "SELECT n FROM t ORDER BY n").concat();
+        assert!(rows.len() > before && rows.iter().copied().eq(1..=rows.len() as i64), "{rows:?} after {before}");
+    }
+}
+
 /// VACUUM writes one state of the database in several commits. With some of them there would be one that never was.
 #[test]
 fn a_shortened_log_without_its_end_is_refused() {

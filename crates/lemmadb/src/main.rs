@@ -126,7 +126,9 @@ fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
         )),
         behind => complain(&format!(
             "WARNING:  {cut} bytes at the end of the log were cut off, since they begin with damage. {behind} whole \
-             commit{} behind it, so this doesn't look like a crash. {folder}/log.cut-N keeps them. Go back to a backup.",
+             commit{} behind it, so this doesn't look like a crash. {folder}/log.cut-N keeps them. Go back to a \
+             backup. If this is one that was copied while the database was in use, it can look like this and still be \
+             good. https://lemmadb.com/docs/crash#backups says why.",
             if behind == 1 { " stands" } else { "s stand" }
         )),
     }

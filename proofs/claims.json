@@ -909,6 +909,17 @@
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
     {
+      "id": "storage-copied",
+      "area": "storage",
+      "label": "tested",
+      "says": "A copy of the log that was made while the program wrote has every commit from before the copying began.",
+      "means": "For two hundred copies in which each sector is from some moment after that. Of the commits that came meanwhile a copy has the first few or none, and each of them whole, and opening it can report damage. A tool that opens the file again for each part can get parts of two logs.",
+      "theorems": [],
+      "tests": [
+        "crates/lemmadb/tests/crash.rs"
+      ]
+    },
+    {
       "id": "storage-copies",
       "area": "storage",
       "label": "missing",

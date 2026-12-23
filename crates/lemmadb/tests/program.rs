@@ -130,6 +130,8 @@ fn a_damaged_log_is_reported() {
     let (out, complaint, _) = run(&[folder, "-c", "SELECT id FROM t"], "");
     assert_eq!(out, " id \n----\n  1\n(1 row)\n\n");
     assert!(complaint.contains("begin with damage. 2 whole commits stand behind it"), "{complaint}");
+    // Nobody shall take a good backup for a bad one.
+    assert!(complaint.contains("copied while the database was in use, it can look like this and still be good"));
 }
 
 /// Somebody who goes back to an older version still has what the newer one has written.

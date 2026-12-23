@@ -80,9 +80,9 @@ When a database is opened, LemmaDB reads the log from the start, up to the first
 
 After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So LemmaDB also looks for whole commits behind the damage. If there are any, the message at the start says how many. Then go back to a backup.
 
-It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them.
+It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them. A [backup](#backups) that was copied while the program ran can look the same too.
 
-In four cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
+In four cases LemmaDB doesn't open the database at all. It says why, and takes no commit from the log:
 
 - **The file doesn't begin like a log**, or its first 20 bytes are damaged.
 - **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in one commit after the other. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
@@ -109,6 +109,10 @@ A type or another piece of SQL that only the newer version knows is a smaller ma
 
 ## Backups
 
-The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, and with any tool that copies a file. The copy may have only a part of the last commit, and then it has all the commits before that one. To use it, put it into an empty folder under the name `log`, and open that folder.
+The log is the database, so a copy of the file `log` is a backup. You can make it while the program runs, with `cp` or any other tool that opens the file only once. The copy has every commit that was confirmed before the copying began, and of those that came meanwhile the first few or none. To use it, put it into an empty folder under the name `log`, and open that folder.
+
+That start can report damage with whole commits behind it. For such a copy this is normal: the tool has read one part of the file before a commit and the next part after it.
+
+Some tools that upload a file open it again for each part. They can get parts of two logs, since a [shorter log](/docs/architecture#the-log-gets-shorter) takes the place of the old one from time to time. So make a copy with `cp` first, and upload that.
 
 Keep the folder on a disk of the machine itself. On a network drive the lock and the flush may not do what they promise.

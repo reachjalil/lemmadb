@@ -136,7 +136,7 @@ Two of them mean that nothing is wrong and that the transaction should run again
 | `40001` | Another transaction changed the same row first, under `REPEATABLE READ` |
 | `40P01` | Two transactions waited for each other, and this one gave way |
 
-`53100` says that the disk is full, and `58030` that something else is wrong with the folder or the disk, such as that another program has the folder open. `XX001` says that the log is damaged, and `0A000` that a newer version has written it. If a commit fails with one of them, the database takes no more work until you open it again, and [What survives a crash](/docs/crash#a-full-disk) says why. If a `VACUUM` or a `DROP INDEX` does, the old log is still in place and the work goes on.
+`53100` says that the disk is full, and `58030` that something else is wrong with the folder or the disk, such as that another program has the folder open. `XX001` says that the log is damaged, and `0A000` that a newer version has written it. If a commit fails with one of them, the database takes no more work until you open it again, and [What survives a crash](/docs/crash#a-full-disk) says why. If a `VACUUM` or a `DROP INDEX` does, the work goes on as long as the old log is still in place.
 
 ## A log of your own
 
