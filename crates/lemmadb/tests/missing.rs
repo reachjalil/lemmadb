@@ -10,6 +10,8 @@ SELECT 1::numeric
 SELECT 0.1
 SELECT 5.5 % 2
 SELECT numeric(10, 2) '1.5'
+SELECT 1e400
+SELECT -1e400::text
 SELECT round(7, 2)
 SELECT avg(a) FROM t
 SELECT 1::real

@@ -8,7 +8,7 @@ use super::eval::{Const, Exp, Op, Set};
 use super::lex::{LONGEST, clip};
 use super::run::{Row, Work};
 use super::select::{self, Query};
-use super::types::{Type, check_text, day_of, from_float, to_float};
+use super::types::{Type, beyond_float, check_text, day_of, from_float, to_float};
 use crate::{Column, Error, Value};
 use Type::{
     Bool, Bytea, Date, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
@@ -343,6 +343,12 @@ fn settle_decimals(args: &mut [Typed]) -> Result<(), Error> {
     Ok(())
 }
 
+/// A number with a point. If it is too large for a double precision, that matters only where it has to be one.
+fn decimal(text: &str, at: usize) -> Typed {
+    let exp = Float8.parse(text).map_or_else(|_| Exp::Failed(Box::new(beyond_float(text, at))), Exp::value);
+    Typed { is_decimal: true, ..Typed::new(exp, Float8, at) }
+}
+
 fn no_numeric(at: usize) -> Error {
     let hint = "A number with a point or of more than 64 bits is a numeric. Write 1.5::float8 for a double precision.";
     Error::unsupported("the type numeric").hint(hint).at(at)
@@ -553,10 +559,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let kind = if i32::try_from(*number).is_ok() { Int4 } else { Int8 };
                 Ok(Typed::new(Exp::value(Value::Int(*number)), kind, at))
             }
-            Node::Decimal(text) => {
-                let value = Float8.parse(text).map_err(|error| error.at(at))?;
-                Ok(Typed { is_decimal: true, ..Typed::new(Exp::value(value), Float8, at) })
-            }
+            Node::Decimal(text) => Ok(decimal(text, at)),
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_ref(), name),
@@ -764,6 +767,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn minus(&mut self, inner: &Expr, at: usize) -> Result<Typed, Error> {
+        if let Node::Decimal(text) = &inner.node {
+            return Ok(decimal(&format!("-{text}"), at));
+        }
         let inner = self.expr(inner)?;
         if inner.kind == Unknown {
             return Err(unclear_operator("", "-", "unknown", at));

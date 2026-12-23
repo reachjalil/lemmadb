@@ -33,6 +33,10 @@ SELECT id FROM measure WHERE x = 'NaN';
 SELECT id FROM measure WHERE x > 1e300 ORDER BY id;
 SELECT 0.1::double precision + 0.2::double precision, 1::double precision / 3;
 SELECT '1e309'::double precision;
+-- Without quotes, such a number is a numeric first.
+SELECT 1.5e309::double precision;
+SELECT id FROM measure WHERE x > -.25e-330;
+SELECT 1::double precision < 1e131072;
 SELECT 'one'::double precision;
 
 -- A half goes to the even neighbour.
