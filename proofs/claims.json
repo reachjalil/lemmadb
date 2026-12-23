@@ -1035,6 +1035,15 @@
       "tests": ["corpus"]
     },
     {
+      "id": "sql-corpus-beside",
+      "area": "sql",
+      "label": "tested",
+      "says": "Of these statements, all but a few that LemmaDB doesn't refuse get PostgreSQL 18's answer, and the documentation has the reason for each of the few.",
+      "means": "PostgreSQL 18 got the same statements side by side with LemmaDB, without those that LemmaDB refused, so that both had the same tables. Columns with their types, rows, notices, tags and errors were compared, with the details of errors and without hints. The record lists the few as differences: what version() says, settings that LemmaDB doesn't have or can't change, the sign of a zero, and numbers, dates and times in a text that it doesn't read. That each has its reason in the documentation was checked by hand.",
+      "theorems": [],
+      "tests": ["corpus"]
+    },
+    {
       "id": "sql-sessions",
       "area": "waiting",
       "label": "tested",

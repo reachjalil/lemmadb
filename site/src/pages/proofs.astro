@@ -76,7 +76,7 @@ const sentences: Record<string, string> = {
   'sql-scripts': 'All {scripts} scripts showed the same. One more has what LemmaDB does otherwise on purpose, and isn’t counted.',
   'sql-random': 'All {answers} answers were the same, and {errors} of them were errors. Where several rows could fail, the error of any of them was right. {waits} statements had to wait in both, and LemmaDB was killed {crashes} times in between.',
   corpus:
-    'It was {passed} of {statements}. LemmaDB refused {unsupported} as not supported. {with another SQLSTATE} gave another error, or an error in only one of the two, and {with another output} gave something else.',
+    'It was {passed} of {statements}. LemmaDB refused {unsupported} as not supported. {with another SQLSTATE} gave another error, or an error in only one of the two, and {with another output} gave something else. Nearly all of these only follow from a refusal. {real differences} still differed beside a PostgreSQL 18 that wasn’t asked what LemmaDB refuses.',
   protocol: 'It passed {tests} tests. Those that only LemmaDB has to pass were left out.',
 };
 const counted = ({ check, counts }: Result) => {

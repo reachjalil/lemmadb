@@ -30,6 +30,7 @@ const facts: Record<string, string> = {
   'scripts compared': String(readdirSync('../tests/sql').filter((name) => name.endsWith('.sql')).length),
   'statements asked': count(corpus.counts.statements),
   'statements passed': count(corpus.counts.passed),
+  'real differences': count(corpus.counts['real differences']),
   ...Object.fromEntries(engine.map((it) => [`lines of ${it.name}`, count(it.rattle)])),
 };
 
