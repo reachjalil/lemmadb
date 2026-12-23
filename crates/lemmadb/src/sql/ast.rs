@@ -55,6 +55,15 @@ pub enum Statement {
     Nothing(&'static str, &'static str),
 }
 
+impl Statement {
+    /// Whether it looks at tables as soon as it is prepared. The others have no parameters to settle, and after a SET,
+    /// for example, the transaction can still change its isolation.
+    pub fn is_query(&self) -> bool {
+        use Statement::{Delete, Explain, Insert, Select, Update};
+        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_))
+    }
+}
+
 /// SERIALIZABLE is refused, since the engine allows write skew.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Isolation {

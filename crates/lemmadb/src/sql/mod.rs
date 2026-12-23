@@ -238,19 +238,21 @@ impl Connection {
         self.check_state(&statement)?;
         self.start_clock();
         let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
-        if let Some(columns) = settings::columns(&statement) {
-            return Ok(Some(Prepared { statement, params, columns: Some(columns?) }));
-        }
-        let store = self.store.clone();
-        let mut turn = store.enter()?;
-        let transaction = self.take(&mut turn)?;
-        let context = Context::new(self.login.clone(), self.now, params, None);
-        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
-        let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
-        let Work { mut turn, context, transaction, .. } = work;
-        self.keep(&mut turn, transaction, columns.is_ok());
-        turn.finish()?;
-        let columns = columns?;
+        let mut context = Context::new(self.login.clone(), self.now, params, None);
+        let columns = if statement.is_query() {
+            let store = self.store.clone();
+            let mut turn = store.enter()?;
+            let transaction = self.take(&mut turn)?;
+            let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
+            let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
+            let Work { mut turn, context: settled, transaction, .. } = work;
+            context = settled;
+            self.keep(&mut turn, transaction, columns.is_ok());
+            turn.finish()?;
+            columns?
+        } else {
+            settings::columns(&statement).transpose()?
+        };
         context.check_params()?;
         Ok(Some(Prepared { statement, params: context.params, columns }))
     }

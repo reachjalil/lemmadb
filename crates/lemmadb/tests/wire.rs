@@ -598,6 +598,30 @@ fn ready_for_query_says_how_the_transaction_is() {
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
 }
 
+/// Many drivers prepare every statement, also those that only say how the transaction should be.
+#[test]
+fn a_prepared_statement_can_set_the_isolation_level() {
+    let mut client = Client::connect(server());
+    let level = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
+    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout"] {
+        client.query("BEGIN");
+        client.ask(&[run(before, &[]), sync()]);
+        assert_eq!(client.ask(&[run(level, &[]), sync()]), ["1", "2", "C SET", "Z T"], "{before}");
+        assert_eq!(client.query("SHOW transaction_isolation")[1], "D repeatable read");
+        client.query("ROLLBACK");
+    }
+    // Only a query takes its snapshot as soon as it is prepared.
+    for (sql, is_query) in
+        [("SELECT 1", true), ("EXPLAIN SELECT 1", true), ("CREATE TABLE levels (a int)", false), ("VACUUM", false)]
+    {
+        client.query("BEGIN");
+        assert_eq!(client.ask(&[parse("", sql, &[]), sync()]), ["1", "Z T"]);
+        let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+        assert_eq!(client.query(level)[0], if is_query { late } else { "C SET" }, "{sql}");
+        client.query("ROLLBACK");
+    }
+}
+
 #[test]
 fn a_client_that_leaves_gives_up_its_transaction() {
     let address = server();
