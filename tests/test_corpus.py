@@ -121,6 +121,12 @@ class Corpus(unittest.TestCase):
                 self.assertEqual(corpus.compare(before, now, accepted), count)
             self.assertEqual("- DIFFERS: types/int4 2 5 ok 22003 SELECT 1;" in said.getvalue(), count == 1)
 
+    def test_an_error_that_becomes_a_wrong_answer(self):
+        old, new = (corpus.summed_up([row(1)], [row(1, "fail", state)]) for state in ("22007", None))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(corpus.compare(old, new, ""), 1)
+        self.assertIn("- DIFFERS: types/int4 1 4 ok ok SELECT 1;", said.getvalue())
+
     def test_a_record_about_other_statements(self):
         old, new = corpus.summed_up([row(1)], []), corpus.summed_up([row(1)], [])
         old["corpus"]["commit"] = "another one"

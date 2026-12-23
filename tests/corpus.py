@@ -219,10 +219,9 @@ def compare(old, new, accepted):
     reasons = {" ".join(line[:2]): line[2].strip() for line in lines if len(line) == 3}
     gone = lost(old, new)
     print(f"\n{len(lost(new, old))} statements pass that didn't in the record, and {len(gone)} no longer do.\n")
-    # An older record may have none in it.
-    lists = [it.get("differences", new["differences"]) for it in (old, new)]
-    before, now = ({" ".join(line.split()[:2]): line for line in lines} for lines in lists)
-    worse = {place: f"DIFFERS: {line}" for place, line in now.items() if place not in before}
+    before, now = ({" ".join(line.split()[:2]): line for line in it["differences"]} for it in (old, new))
+    # Each line has the error codes too, so an error that becomes a wrong answer is another line.
+    worse = {place: f"DIFFERS: {line}" for place, line in now.items() if line != before.get(place)}
     worse |= {place: f"LOST: {line}" for place, line in gone.items()}
     for place, line in worse.items():
         print(f"- {place}: {reasons[place]}" if place in reasons else f"- {line}")
