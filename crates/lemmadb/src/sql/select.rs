@@ -323,7 +323,8 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let place = if inputs.iter().any(|it| matches!(it.from, Reads::With(_, true))) { RECURSION } else { "" };
     let mut binder = Binder::new(&sources, work, place);
     // PostgreSQL works out the list once the rows have their order, unless that depends on the list.
-    let is_last = select.counts && !select.distinct && select.order.is_empty();
+    let has_order = select.distinct || !select.distinct_on.is_empty() || !select.order.is_empty();
+    let is_last = select.counts && !has_order;
     binder.phase = if is_last { Phase::List } else { Phase::Before };
     let mut outputs = outputs(&mut binder, &select.items)?;
     binder.phase = Phase::Before;

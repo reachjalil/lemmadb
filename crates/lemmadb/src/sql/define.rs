@@ -17,7 +17,7 @@ use super::lex::{LONGEST, clip};
 use super::parse::CATALOGS;
 use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
-use super::sequence::{cannot_open, not_for};
+use super::sequence::{cannot_open, check_counts, not_for};
 use super::tagged;
 use super::types::{Style, Type};
 use crate::{Answer, Error, Value};
@@ -690,26 +690,32 @@ impl Work<'_> {
     /// Adds a column to a definition. The sequence of one that counts gets its name, and with options it also gets an
     /// entry in the catalog.
     fn push_column(&mut self, table: &mut Table, column: &ColumnDef) -> Result<(), Error> {
-        let (options, mut column) = (&column.options, ColumnDef { options: Vec::new(), label: None, ..column.clone() });
+        let mut new = ColumnDef { options: Vec::new(), label: None, ..column.clone() };
+        if column.identity.is_some() {
+            let kind = (!column.options.is_empty()).then_some(Counting::As(column.kind));
+            self.count_in(table, &mut new, &[&column.options[..], kind.as_slice()].concat())?;
+        }
+        table.columns.push(new);
+        Ok(())
+    }
+
+    fn count_in(&mut self, table: &Table, column: &mut ColumnDef, options: &[Counting]) -> Result<(), Error> {
         let named =
             |option: &Counting| if let Counting::Called(name) = option { Some(name.text.clone()) } else { None };
-        if column.identity.is_some() {
-            let name = match options.iter().find_map(named) {
-                Some(name) if self.is_taken(table, &name) => return Err(exists(&name)),
-                Some(name) => name,
-                None => free_name(&table.name, &column.name.text, "seq", |name| self.is_taken(table, name)),
-            };
-            if options.is_empty() {
-                self.known.given.get_mut().forget(&name);
-                let usual = free_name(&table.name, &column.name.text, "seq", |_| false);
-                column.label = Some(Name::new(name, 0)).filter(|name| name.text != usual);
-            } else {
-                let owner = Some((Name::new(&table.name, 0), column.name.clone()));
-                self.new_sequence(&name, owner, &[options, &[Counting::As(column.kind)][..]].concat())?;
-                column.options.push(Counting::Called(Name::new(name, 0)));
-            }
+        let name = match options.iter().find_map(named) {
+            Some(name) if self.is_taken(table, &name) => return Err(exists(&name)),
+            Some(name) => name,
+            None => free_name(&table.name, &column.name.text, "seq", |name| self.is_taken(table, name)),
+        };
+        if options.is_empty() {
+            self.known.given.get_mut().forget(&name);
+            let usual = free_name(&table.name, &column.name.text, "seq", |_| false);
+            column.label = Some(Name::new(name, 0)).filter(|name| name.text != usual);
+        } else {
+            let owner = Some((Name::new(&table.name, 0), column.name.clone()));
+            self.new_sequence(&name, owner, options)?;
+            column.options.push(Counting::Called(Name::new(name, 0)));
         }
-        table.columns.push(column);
         Ok(())
     }
 
@@ -939,6 +945,10 @@ impl Work<'_> {
                 self.alter_sequence(sequence, entries, options)?;
                 return self.tagged(&tag);
             }
+            (Some(_), [Action::Owner(role)]) => {
+                self.check_owner(role.as_ref())?;
+                return self.tagged(&tag);
+            }
             (Some(_), _) => return Err(refused("a sequence").at(alter.name.at)),
             (None, [Action::Count(_)]) => {
                 return Err(cannot_open(name, if old.name == *name { "tables" } else { "indexes" }));
@@ -1032,20 +1042,109 @@ impl Work<'_> {
             draft.fresh.extend(draft.table.checks.last().map(|check| check.name.text.clone()));
         }
         for action in actions {
-            if let Action::Default(name, Some(value)) = action {
-                let at = column_to("alter", &draft.table, name)?;
-                self.unlink(&mut draft.table, at)?;
-                draft.table.columns[at].default = Some(value.clone());
-                self.settle_default(&mut draft.table, at).map_err(unplaced)?;
+            match action {
+                Action::Default(name, Some(value)) => {
+                    let at = column_to("alter", &draft.table, name)?;
+                    self.unlink(&mut draft.table, at)?;
+                    draft.table.columns[at].default = Some(value.clone());
+                    self.settle_default(&mut draft.table, at).map_err(unplaced)?;
+                }
+                Action::Identify(name, identity, options) => {
+                    self.identify(&mut draft.table, name, *identity, options)?
+                }
+                _ => {}
+            }
+        }
+        for action in actions {
+            match action {
+                Action::Tell(name, identity, options) => {
+                    self.change_identity(&mut draft.table, name, *identity, options)?;
+                }
+                Action::Owner(role) => self.check_owner(role.as_ref())?,
+                _ => {}
             }
         }
         Ok(())
     }
 
+    /// The user of the session is the only role that there is, and owns everything.
+    fn check_owner(&self, role: Option<&Name>) -> Result<(), Error> {
+        match role.filter(|role| role.text != self.context.login.user) {
+            Some(role) => Err(Error::new("42704", format!("role \"{}\" does not exist", role.text))),
+            None => Ok(()),
+        }
+    }
+
+    /// ADD GENERATED .. AS IDENTITY
+    fn identify(
+        &mut self,
+        table: &mut Table,
+        name: &Name,
+        identity: Identity,
+        options: &[Counting],
+    ) -> Result<(), Error> {
+        let at = column_to("alter", table, name)?;
+        let mut column = table.columns[at].clone();
+        check_counts(column.kind)?;
+        let wrong = if !column.not_null {
+            "must be declared NOT NULL before identity can be added"
+        } else if column.is_identity() {
+            "is already an identity column"
+        } else if column.identity.is_some() || column.default.is_some() {
+            "already has a default value"
+        } else {
+            column.identity = Some(identity);
+            let options = [options, &[Counting::As(column.kind)][..]].concat();
+            self.count_in(table, &mut column, &options)?;
+            table.columns[at] = column;
+            return Ok(());
+        };
+        Err(Error::new("55000", format!("column \"{}\" of relation \"{}\" {wrong}", name.text, table.name)))
+    }
+
+    /// The place of an identity among the columns
+    fn identity_at(&self, table: &Table, name: &Name) -> Result<usize, Error> {
+        let at = column_to("alter", table, name)?;
+        if table.columns[at].is_identity() {
+            return Ok(at);
+        }
+        let what = format!("column \"{}\" of relation \"{}\"", name.text, table.name);
+        Err(Error::new("55000", format!("{what} is not an identity column")))
+    }
+
+    /// SET GENERATED, RESTART, and SET with an option of the sequence behind an identity
+    fn change_identity(
+        &mut self,
+        table: &mut Table,
+        name: &Name,
+        identity: Option<Identity>,
+        options: &[Counting],
+    ) -> Result<(), Error> {
+        let at = self.identity_at(table, name)?;
+        table.columns[at].identity = identity.or(table.columns[at].identity);
+        if options.is_empty() {
+            return Ok(());
+        }
+        self.unfold(table, at)?;
+        table.columns[at].called().map_or(Ok(()), |sequence| self.tell(sequence, options))
+    }
+
+    /// DROP IDENTITY
+    fn drop_identity(&mut self, table: &mut Table, name: &Name) -> Result<(), Error> {
+        let at = self.identity_at(table, name)?;
+        let sequence = table.columns[at].called().map(str::to_string);
+        let column = &mut table.columns[at];
+        (column.identity, column.label, column.options) = (None, None, Vec::new());
+        let Some(sequence) = sequence else { return Ok(()) };
+        let what = format!("sequence {} because other objects depend on it", self.described(&sequence));
+        self.drop_sequences(&what, &[sequence], false, table)
+    }
+
     /// The actions that take something away
     fn take_away(&mut self, draft: &mut Draft, action: &Action) -> Result<(), Error> {
         let table = &mut draft.table;
-        let (result, if_exists) = match action {
+        // The error that IF EXISTS turns into a notice
+        let (result, excused) = match action {
             Action::DropColumn(name, if_exists, cascades) => {
                 let found = column_to("drop", table, name);
                 if let Ok(at) = found {
@@ -1055,9 +1154,12 @@ impl Work<'_> {
                     let what = format!("column {of} because other objects depend on it");
                     self.drop_sequences(&what, &owned, *cascades, &mut draft.table)?;
                 }
-                (found.map(|_| ()), *if_exists)
+                (found.map(|_| ()), if_exists.then_some("42703"))
             }
-            Action::DropConstraint(name, if_exists) => (draft.drop_constraint(&name.text), *if_exists),
+            Action::DropConstraint(name, if_exists) => {
+                (draft.drop_constraint(&name.text), if_exists.then_some("42704"))
+            }
+            Action::DropIdentity(name, if_exists) => (self.drop_identity(table, name), if_exists.then_some("55000")),
             Action::Default(name, None) => {
                 let at = column_to("alter", table, name)?;
                 self.unlink(table, at).map_err(|error| match error.code {
@@ -1079,7 +1181,7 @@ impl Work<'_> {
             _ => return Ok(()),
         };
         match result {
-            Err(error) if if_exists && error.code != "0A000" => self.skipped(Error { code: "00000", ..error }),
+            Err(error) if excused == Some(error.code) => self.skipped(Error { code: "00000", ..error }),
             other => other?,
         }
         Ok(())
@@ -1121,7 +1223,10 @@ impl Work<'_> {
         let mut binder = Binder::new(&sources, self, CASTS);
         // PostgreSQL reads what stands behind USING before it looks for the column.
         let value = using.map(|using| binder.expr(using)).transpose()?;
-        column_to("alter", old, name).map_err(|error| if is_system(&name.text) { error.at(name.at) } else { error })?;
+        let place = |error: Error| if is_system(&name.text) { error.at(name.at) } else { error };
+        if old.columns[column_to("alter", old, name).map_err(place)?].is_identity() {
+            check_counts(kind)?;
+        }
         let own = Expr { node: Node::Column(None, name.clone()), at: name.at };
         let it = value.map_or_else(|| binder.expr(&own), Ok)?;
         binder.assign(it, "", kind, "").map_err(|error| {
@@ -1157,12 +1262,11 @@ impl Work<'_> {
             }
             draft.fresh.insert(check.name.text.clone());
         }
-        if !matches!(kind, Type::Int2 | Type::Int4 | Type::Int8) {
-            let of_identity = |_| Error::new("22023", "identity column type must be smallint, integer, or bigint");
-            self.unlink(&mut draft.table, at).map_err(of_identity)?;
+        if check_counts(kind).is_err() {
+            self.unlink(&mut draft.table, at)?;
         }
-        if let [Counting::Called(sequence)] = &draft.table.columns[at].options[..] {
-            self.tell(&sequence.text, &[Counting::As(kind)])?;
+        if let Some(sequence) = draft.table.columns[at].called() {
+            self.tell(sequence, &[Counting::As(kind)])?;
         }
         draft.table.columns[at].kind = kind;
         if let Some(default) = &mut draft.table.columns[at].default {

@@ -469,7 +469,7 @@ fn some_errors_have_a_code_of_their_own() {
 fn what_is_missing_is_refused_by_its_name() {
     let missing = [
         ("ALTER TABLE t DISABLE TRIGGER ALL", 14, "DISABLE"),
-        ("ALTER TABLE t ALTER a ADD GENERATED ALWAYS AS IDENTITY", 22, "ADD GENERATED"),
+        ("ALTER TABLE t ALTER a SET STORAGE plain", 22, "SET STORAGE"),
         ("ALTER TABLE t ADD CHECK (a > 0) NOT VALID", 32, "NOT VALID"),
         ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
         ("ALTER SEQUENCE s SET LOGGED", 17, "SET"),
@@ -840,14 +840,31 @@ impl Random {
     }
 
     fn action(&mut self) -> Action {
-        match self.below(9) {
+        match self.below(13) {
             0 => Action::DropColumn(self.name(), self.flag(), self.flag()),
             1 => Action::DropConstraint(self.name(), self.flag()),
             2 => Action::Default(self.name(), self.maybe(|random| random.expr(3))),
             3 => Action::NotNull(self.name(), self.flag()),
             4 => Action::Type(self.name(), self.kind(), self.maybe(|random| random.expr(3))),
+            5 => Action::Identify(self.name(), self.identity(), self.maybe(|it| it.counting(true)).unwrap_or_default()),
+            6 => Action::DropIdentity(self.name(), self.flag()),
+            7 => {
+                let mut options = self.counting(true);
+                options.retain(|option| !matches!(option, Counting::Called(_)));
+                let identity = (options.is_empty() || self.flag()).then(|| self.identity());
+                Action::Tell(self.name(), identity, options)
+            }
+            8 => self.new_owner(),
             _ => Action::Add(self.part()),
         }
+    }
+
+    fn identity(&mut self) -> Identity {
+        self.one_of(&[Identity::Always, Identity::ByDefault])
+    }
+
+    fn new_owner(&mut self) -> Action {
+        Action::Owner(self.maybe(Random::name))
     }
 
     fn alter(&mut self) -> AlterTable {
@@ -858,6 +875,7 @@ impl Random {
         ];
         let what = self.one_of(&["table", "table", "index", "sequence"]);
         let actions = match (what, self.flag()) {
+            ("sequence", true) if self.below(4) == 0 => vec![self.new_owner()],
             ("sequence", true) => vec![Action::Count(self.counting(false))],
             ("index" | "sequence", _) => vec![renames[0].clone()],
             (_, true) => vec![self.one_of(&renames)],
@@ -970,6 +988,8 @@ impl Random {
             },
             _ => Rows::Values(self.some(1, |random| random.some(1, |random| random.assign().value))),
         };
+        // Nothing can stand between the columns and DEFAULT VALUES.
+        let overriding = self.maybe(Random::flag).filter(|_| rows != Rows::Defaults);
         let conflict = self.maybe(|random| {
             let update = random.maybe(|random| (random.some(1, Random::assign), random.maybe(|random| random.expr(2))));
             Conflict { columns: random.some(usize::from(update.is_some()), Random::name), update }
@@ -978,6 +998,7 @@ impl Random {
             table: self.table_name(),
             alias: self.maybe(Random::name),
             columns: self.some(0, Random::name),
+            overriding,
             rows,
             conflict,
             returning: self.some(0, Random::item),

@@ -1104,8 +1104,17 @@
       "says": "What makes, changes or drops a table, an index or a sequence is undone with the transaction that did it.",
       "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE, for CREATE and DROP INDEX and for CREATE, ALTER and DROP SEQUENCE, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "crates/lemmadb/tests/sql.rs",
+      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "tests/sql/identity.sql", "crates/lemmadb/tests/sql.rs",
                 "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
+    },
+    {
+      "id": "sql-dumps",
+      "area": "sql",
+      "label": "tested",
+      "says": "psql loads what pg_dump --inserts writes about tables that have only what LemmaDB has.",
+      "means": "For five tables of a PostgreSQL 18 with each type that LemmaDB has, keys, indexes, checks, defaults, serial and identity columns, renamed ones and sequences of their own, by three ways to call pg_dump, all of a file in one transaction. Afterwards both databases give the same rows, errors and next numbers. Not about foreign keys, views, types or functions that LemmaDB refuses.",
+      "theorems": [],
+      "tests": ["tests/dumps.py"]
     },
     {
       "id": "protocol-messages",

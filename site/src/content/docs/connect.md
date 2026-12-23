@@ -58,6 +58,19 @@ Any user name will do. Nobody looks at it, and `current_user` gives it back. The
 
 `\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
+## Tables from PostgreSQL
+
+`psql` loads what PostgreSQL's `pg_dump` writes, if it writes `INSERT` statements:
+
+```console
+$ pg_dump --rows-per-insert=1000 --no-owner --no-privileges -d old_shop > shop.sql
+$ psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -1 -f shop.sql shop
+```
+
+The tables come with their rows, keys, indexes, checks and defaults, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key, a view or a `jsonb`, stops it with an error that says what that is.
+
+`-1` makes one transaction of the file, so either all of it is loaded or nothing. A transaction can write [64 MiB](/docs/sql#limits), and in this one each key and each index writes its table again. For more leave out the `-1`. Then what came before an error is there already, so drop those tables before you try again.
+
 The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
 
 ## Several databases

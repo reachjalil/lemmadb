@@ -84,6 +84,14 @@ pub struct Asked {
     takes: bool,
 }
 
+/// Refuses an identity of any other type.
+pub fn check_counts(kind: Type) -> Result<(), Error> {
+    match kind {
+        Type::Int2 | Type::Int4 | Type::Int8 => Ok(()),
+        _ => Err(Error::new("22023", "identity column type must be smallint, integer, or bigint")),
+    }
+}
+
 /// The least and the greatest number of a type
 fn limits(kind: Type) -> (i64, i64) {
     match kind {
@@ -279,7 +287,8 @@ impl Table {
     fn users(&self, sequence: &str) -> Vec<usize> {
         let (all, name) = (0..self.columns.len(), Name::known(sequence).to_string());
         let uses = |at: &usize| {
-            let (mut found, column) = (self.columns[*at].is_with(sequence), &self.columns[*at]);
+            let column = &self.columns[*at];
+            let mut found = column.called() == Some(sequence);
             column.default.clone().iter_mut().for_each(|it| each_name(it, &mut |text| found |= *text == name));
             found
         };
@@ -295,9 +304,9 @@ impl ColumnDef {
         is_so.then(|| self.label.clone().unwrap_or_else(usual))
     }
 
-    /// Whether this is an identity with the sequence of this name, which has an entry of its own
-    fn is_with(&self, sequence: &str) -> bool {
-        matches!(&self.options[..], [Counting::Called(name)] if name.text == sequence)
+    /// The sequence of an identity, if that has an entry of its own
+    pub fn called(&self) -> Option<&str> {
+        if let [Counting::Called(name)] = &self.options[..] { Some(&name.text) } else { None }
     }
 }
 
@@ -399,9 +408,9 @@ impl Work<'_> {
 
     /// The next number for a column that counts
     pub fn next_number(&mut self, table: &Table, at: usize) -> Result<Exp, Error> {
-        let sequence = match (table.counting(at), &table.columns[at].options[..]) {
+        let sequence = match (table.counting(at), table.columns[at].called()) {
             (Some(sequence), _) => sequence,
-            (None, [Counting::Called(name)]) => self.sequence(&Name::known(&name.text), true)?,
+            (None, Some(name)) => self.sequence(&Name::known(name), true)?,
             _ => return Err(internal("a column counts without a sequence")),
         };
         let (is_same, column) = (sequence.range.kind == table.columns[at].kind, &table.columns[at]);
@@ -465,11 +474,8 @@ impl Work<'_> {
     fn behind(&mut self, table: &Name, column: &str) -> Result<Exp, Error> {
         let table = self.table(table)?;
         let at = column_of(&table, &Name::new(column, 0))?;
-        let name = match (table.counting(at), &table.columns[at].options[..]) {
-            (Some(sequence), _) => Some(sequence.name),
-            (None, [Counting::Called(name)]) => Some(name.text.clone()),
-            _ => self.owned(&table.name, Some(column)).into_iter().next(),
-        };
+        let own = table.counting(at).map(|sequence| sequence.name);
+        let name = own.or_else(|| self.owned(&table.name, Some(column)).into_iter().next());
         let shown = name.map(|name| Value::Text(Name::known(&name).to_string().into()));
         Ok(Exp::value(shown.unwrap_or(Value::Null)))
     }
@@ -607,7 +613,7 @@ impl Work<'_> {
         let (table, column) = sequence.owner.as_ref()?;
         let table = self.table(&Name::known(&table.text)).ok()?;
         let at = table.column(&column.text)?;
-        table.columns[at].is_with(&sequence.name).then(|| (table.name.clone(), column.text.clone()))
+        (table.columns[at].called()? == sequence.name).then(|| (table.name.clone(), column.text.clone()))
     }
 
     /// Refuses to drop a sequence that an identity can't be without.

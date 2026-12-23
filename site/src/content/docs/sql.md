@@ -95,8 +95,10 @@ ALTER INDEX city_country_people_idx RENAME TO city_people;
 | `ADD COLUMN` | With all that `CREATE TABLE` takes for a column |
 | `DROP COLUMN` | Each index, key and check that has the column in it goes too |
 | `ALTER COLUMN` | `SET` and `DROP` of `DEFAULT` and `NOT NULL`, and `TYPE` with or without `USING` |
+| `ALTER COLUMN` for an identity | `ADD GENERATED ALWAYS AS IDENTITY` or `BY DEFAULT`, `DROP IDENTITY`, `SET GENERATED`, `RESTART WITH 100`, and `SET` with an option of its [sequence](#sequences), such as `SET INCREMENT BY 10` |
 | `ADD CONSTRAINT`, `DROP CONSTRAINT` | For `CHECK`, `UNIQUE` and `PRIMARY KEY`, also `USING INDEX` |
 | `RENAME` | For the table, a column or a constraint, and in `ALTER INDEX` for an index |
+| `OWNER TO` | Changes nothing. It takes the name of the user who is connected, since there is no other one |
 
 Dropping a column, a key or, in a transaction with other statements, an index writes all rows of the table again. So does a new column, a type that is kept in another way, another type for a column in one of several unique indexes, and an index or a key that is made in such a transaction. All of them have to fit into the [64 MiB](#limits) of one transaction. For a larger table there is an error, and it stays as it was. Then make a new table, copy the rows in several transactions, drop the old one, and rename the new one.
 
@@ -154,6 +156,8 @@ DELETE FROM city WHERE name LIKE 'Town%';
 ```
 
 `ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
+
+A column with `GENERATED ALWAYS AS IDENTITY` takes no number of yours, unless `OVERRIDING SYSTEM VALUE` stands in front of `VALUES`. With `OVERRIDING USER VALUE`, each identity gets its next number instead of the one that you give.
 
 `TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or start over if `RESTART IDENTITY` stands behind the names.
 
@@ -650,7 +654,6 @@ Each of these is refused by name:
 | Refused | What to do instead |
 |---|---|
 | `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
-| `ALTER TABLE city ALTER id DROP IDENTITY`, and what else is about the numbers of a column, or its default | A new column with what you want, and an `UPDATE` that fills it |
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |

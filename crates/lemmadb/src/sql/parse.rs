@@ -7,6 +7,7 @@ use super::bind::short_name;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
+use super::sequence::check_counts;
 use super::types::interval::Interval;
 use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
 use crate::Error;
@@ -95,7 +96,11 @@ const NOTHING: [(&str, &str); 6] = [
 
 /// What ALTER TABLE could do
 const ACTIONS: &str = "attach partition|cluster on|detach partition|disable|enable|force|inherit|no force|no inherit|not of|\
-    of|options (|owner to|replica identity|reset (|set|validate constraint";
+    of|options (|replica identity|reset (|set|validate constraint";
+
+/// Behind ALTER COLUMN and its name
+const OF_COLUMNS: &str = "set default|drop default|set not null|drop not null|set data type|type|add generated|\
+    drop identity";
 
 /// Behind CREATE and DROP
 const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
@@ -108,10 +113,12 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
 const COUNTING: &str = "as|cache|cycle|increment by|increment|maxvalue|minvalue|no cycle|no maxvalue|no minvalue|\
     owned by none|owned by|restart with|restart|sequence name|start with|start";
 
+const REDUNDANT: &str = "conflicting or redundant options";
+
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     for no key update|for share|for update|foreign key|include (|inherits (|initially|\
-    no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
+    no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|\
     partition|references|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ties|within group|without oids";
 
@@ -841,35 +848,63 @@ impl Parser<'_> {
     /// What a sequence is told besides these, none of which can stand there again
     fn counting(&mut self, mut all: Vec<Counting>) -> Parsed<Vec<Counting>> {
         let is_identity = !all.is_empty();
-        loop {
-            let at = self.at();
-            let Some(phrase) = self.phrase(COUNTING) else { return Ok(all) };
-            self.eat(phrase);
-            let option = match phrase {
-                "as" => Counting::As(self.kind()?),
-                "cache" => Counting::Cache(self.long()?),
-                "cycle" | "no cycle" => Counting::Cycles(phrase == "cycle"),
-                "increment by" | "increment" => Counting::By(self.long()?),
-                "minvalue" => Counting::Least(Some(self.long()?)),
-                "maxvalue" => Counting::Most(Some(self.long()?)),
-                "no minvalue" => Counting::Least(None),
-                "no maxvalue" => Counting::Most(None),
-                "owned by none" | "owned by" if is_identity => {
-                    return stop(Error::unsupported("another owner of an identity").at(at));
-                }
-                "owned by none" => Counting::Owner(None),
-                "owned by" => Counting::Owner(Some(self.column_of()?)),
-                "restart" if self.word(0).kind != Kind::Number && !self.is("+|-") => Counting::Restart(None),
-                "restart" | "restart with" => Counting::Restart(Some(self.long()?)),
-                "sequence name" if is_identity => Counting::Called(self.table()?),
-                "start" | "start with" => Counting::Start(self.long()?),
-                _ => return stop(Error::new("42601", "invalid sequence option SEQUENCE NAME").at(at)),
-            };
-            if all.iter().any(|other| mem::discriminant(other) == mem::discriminant(&option)) {
-                return stop(Error::new("42601", "conflicting or redundant options").at(at));
+        while self.told(&mut all, is_identity)? {}
+        Ok(all)
+    }
+
+    /// Takes one more thing that a sequence is told, if one comes next.
+    fn told(&mut self, all: &mut Vec<Counting>, is_identity: bool) -> Parsed<bool> {
+        let at = self.at();
+        let Some(phrase) = self.phrase(COUNTING) else { return Ok(false) };
+        self.eat(phrase);
+        let option = match phrase {
+            "as" => Counting::As(self.kind()?),
+            "cache" => Counting::Cache(self.long()?),
+            "cycle" | "no cycle" => Counting::Cycles(phrase == "cycle"),
+            "increment by" | "increment" => Counting::By(self.long()?),
+            "minvalue" => Counting::Least(Some(self.long()?)),
+            "maxvalue" => Counting::Most(Some(self.long()?)),
+            "no minvalue" => Counting::Least(None),
+            "no maxvalue" => Counting::Most(None),
+            "owned by none" | "owned by" if is_identity => {
+                return stop(Error::unsupported("another owner of an identity").at(at));
             }
-            all.push(option);
+            "owned by none" => Counting::Owner(None),
+            "owned by" => Counting::Owner(Some(self.column_of()?)),
+            "restart" if self.word(0).kind != Kind::Number && !self.is("+|-") => Counting::Restart(None),
+            "restart" | "restart with" => Counting::Restart(Some(self.long()?)),
+            "sequence name" if is_identity => Counting::Called(self.table()?),
+            "start" | "start with" => Counting::Start(self.long()?),
+            _ => return stop(Error::new("42601", "invalid sequence option SEQUENCE NAME").at(at)),
+        };
+        if all.iter().any(|other| mem::discriminant(other) == mem::discriminant(&option)) {
+            return stop(Error::new("42601", REDUNDANT).at(at));
         }
+        all.push(option);
+        Ok(true)
+    }
+
+    /// What an identity is told: RESTART, and anything else behind a SET of its own
+    fn identity_changes(&mut self, name: Name) -> Parsed<Action> {
+        let (mut kind, mut options) = (None, Vec::new());
+        while self.is("restart|set") {
+            if self.eat("set generated") {
+                if kind.replace(self.always()?).is_some() {
+                    return stop(Error::new("42601", REDUNDANT));
+                }
+                continue;
+            }
+            if self.eat("set")
+                && let Some(option) = self.phrase("as|owned by|restart")
+            {
+                let message = format!("sequence option \"{}\" not supported here", option.replace(' ', "_"));
+                return stop(Error::new("42601", message).at(self.at()));
+            }
+            if !self.told(&mut options, false)? {
+                return Err(self.unexpected());
+            }
+        }
+        Ok(Action::Tell(name, kind, options))
     }
 
     /// An integer with its sign
@@ -984,6 +1019,7 @@ impl Parser<'_> {
             "table" if self.eat("rename") => vec![self.rename()?],
             _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
             "index" => return self.refuse("ALTER INDEX with anything but RENAME TO"),
+            "sequence" if self.is("owner") => vec![self.new_owner()?],
             "sequence" => match self.counting(Vec::new())? {
                 options if options.is_empty() => return self.without(ACTIONS).and(Err(self.unexpected())),
                 options => vec![Action::Count(options)],
@@ -991,6 +1027,12 @@ impl Parser<'_> {
             _ => self.list(|parser| parser.action(&name))?,
         };
         Ok(AlterTable { what, if_exists, name, actions })
+    }
+
+    fn new_owner(&mut self) -> Parsed<Action> {
+        self.expect("owner to")?;
+        let is_own = self.eat("current_role|current_user|session_user");
+        Ok(Action::Owner(if is_own { None } else { Some(self.name()?) }))
     }
 
     /// The name of a table without those that inherit from it. No table has such ones, so ONLY and the star do nothing.
@@ -1053,28 +1095,33 @@ impl Parser<'_> {
                 false => Action::DropColumn(name, if_exists, cascades),
             });
         }
+        if self.is("owner") {
+            return self.new_owner();
+        }
         self.without("alter constraint")?;
         if !self.eat("alter") {
             return self.without(ACTIONS).and(Err(self.unexpected()));
         }
         self.eat("column");
         let name = self.name()?;
-        Ok(match self.phrase("set default|drop default|set not null|drop not null|set data type|type") {
-            Some(phrase) => {
-                self.eat(phrase);
-                match phrase {
-                    "set default" => Action::Default(name, Some(self.expr()?)),
-                    "drop default" => Action::Default(name, None),
-                    "set not null" => Action::NotNull(name, true),
-                    "drop not null" => Action::NotNull(name, false),
-                    _ => Action::Type(name, self.kind()?, self.optional("using")?),
-                }
+        let Some(phrase) = self.phrase(OF_COLUMNS) else {
+            self.without(
+                "drop expression|options (|reset (|set (|set compression|set expression|set statistics|set storage",
+            )?;
+            return if self.is("restart|set") { self.identity_changes(name) } else { Err(self.unexpected()) };
+        };
+        self.eat(phrase);
+        Ok(match phrase {
+            "set default" => Action::Default(name, Some(self.expr()?)),
+            "drop default" => Action::Default(name, None),
+            "set not null" => Action::NotNull(name, true),
+            "drop not null" => Action::NotNull(name, false),
+            "drop identity" => Action::DropIdentity(name, self.eat("if exists")),
+            "add generated" => {
+                let (kind, options) = self.identity()?;
+                Action::Identify(name, kind, options)
             }
-            None => {
-                return self
-                    .without("add generated|drop expression|drop identity|options (|reset (|restart|set")
-                    .and(Err(self.unexpected()));
-            }
+            _ => Action::Type(name, self.kind()?, self.optional("using")?),
         })
     }
 
@@ -1144,15 +1191,15 @@ impl Parser<'_> {
                 let twice = column.default.replace(self.default()?).is_some() || is_serial;
                 wrong = twice.then_some("multiple default values specified");
             } else if self.eat("generated") {
-                let twice = column.identity.replace(self.identity(kind)?).is_some();
-                wrong = twice.then_some("multiple identity specifications");
-                column.options = self.identity_options(kind)?;
-                column.not_null = true;
+                let (identity, options) = self.identity()?;
+                check_counts(kind)?;
+                wrong = column.identity.replace(identity).is_some().then_some("multiple identity specifications");
+                (column.options, column.not_null) = (options, true);
             } else if !self.constraint(table, name, Some(&mut column))? {
                 table.columns.push(column);
                 return Ok(());
             }
-            if (is_serial || column.default.is_some()) && !matches!(column.identity, None | Some(Identity::Serial)) {
+            if (is_serial || column.default.is_some()) && column.is_identity() {
                 wrong = Some("both default and identity specified");
             }
             // For PostgreSQL the default of a serial column has no place.
@@ -1179,29 +1226,28 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn identity(&mut self, kind: Type) -> Parsed<Identity> {
-        let always = self.eat("always");
-        if !always {
-            self.expect("by default")?;
-        }
+    /// What stands behind GENERATED, with the options in parentheses
+    fn identity(&mut self) -> Parsed<(Identity, Vec<Counting>)> {
+        let kind = self.always()?;
         self.expect("as")?;
         if self.is("(") {
             return self.refuse("a generated column");
         }
         self.expect("identity")?;
-        if !matches!(kind, Type::Int2 | Type::Int4 | Type::Int8) {
-            return stop(Error::new("22023", "identity column type must be smallint, integer, or bigint"));
+        if !self.eat("(") {
+            return Ok((kind, Vec::new()));
         }
-        Ok(if always { Identity::Always } else { Identity::ByDefault })
+        // Its type is the one of its column, so it can't be told another.
+        let options = self.counting(vec![Counting::As(Type::Int8)])?.split_off(1);
+        if options.is_empty() { Err(self.unexpected()) } else { self.expect(")").map(|_| (kind, options)) }
     }
 
-    /// What stands in parentheses behind an identity. Its column says of which type it is, and whose.
-    fn identity_options(&mut self, kind: Type) -> Parsed<Vec<Counting>> {
-        if !self.eat("(") {
-            return Ok(Vec::new());
+    fn always(&mut self) -> Parsed<Identity> {
+        if self.eat("always") {
+            return Ok(Identity::Always);
         }
-        let options = self.counting(vec![Counting::As(kind)])?.split_off(1);
-        if options.is_empty() { Err(self.unexpected()) } else { self.expect(")").map(|_| options) }
+        self.expect("by default")?;
+        Ok(Identity::ByDefault)
     }
 
     /// A type, or an array of one, as in `int[]`, `int[3][3]` and `int ARRAY[3]`. No size changes anything, as in PostgreSQL.
@@ -1697,7 +1743,13 @@ impl Parser<'_> {
         let alias = if self.eat("as") { Some(self.name()?) } else { None };
         let is_list = self.is("(") && !self.opens_query();
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
-        let rows = if self.begins("default values")? {
+        let mut overriding = None;
+        if self.eat("overriding") {
+            let is_system = self.eat("system") || self.expect("user").map(|_| false)?;
+            self.expect("value")?;
+            overriding = Some(is_system);
+        }
+        let rows = if overriding.is_none() && self.begins("default values")? {
             Rows::Defaults
         } else if let Some(rows) = self.rows()? {
             Rows::Values(rows)
@@ -1705,7 +1757,7 @@ impl Parser<'_> {
             Rows::Select(self.whole_query()?)
         };
         let conflict = if self.is("on") { Some(self.conflict()?) } else { None };
-        Ok(Insert { table, alias, columns, rows, conflict, returning: self.returning()? })
+        Ok(Insert { table, alias, columns, overriding, rows, conflict, returning: self.returning()? })
     }
 
     fn insert_column(&mut self) -> Parsed<Name> {

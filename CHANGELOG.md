@@ -28,7 +28,11 @@ of those before it, from 0.1.0 on.
 - **Sequences**: `CREATE`, `ALTER` and `DROP SEQUENCE`, `nextval`, `currval`, `lastval` and `setval`, and defaults such as
   `nextval('ticket')`. The sequence behind a `serial` or an identity column has PostgreSQL's name for it, such as
   `city_id_seq`, and works like any other. `pg_get_serial_sequence` gives that name. An identity can have options, as in
-  `GENERATED ALWAYS AS IDENTITY (START WITH 100)`.
+  `GENERATED ALWAYS AS IDENTITY (START WITH 100)`. `ALTER TABLE` can make a column an identity and a plain one again, and
+  change how it counts. `INSERT` takes `OVERRIDING SYSTEM VALUE` and `OVERRIDING USER VALUE`.
+- **Files of `pg_dump`**: `psql` loads what `pg_dump --inserts` writes, with its keys, checks, defaults and next numbers.
+  [Connect](https://lemmadb.com/docs/connect#tables-from-postgresql) shows how. `ALTER TABLE … OWNER TO` is there for that,
+  and changes nothing.
 - **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
   after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
   `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.

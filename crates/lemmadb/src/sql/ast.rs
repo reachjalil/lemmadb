@@ -193,6 +193,11 @@ impl ColumnDef {
     pub fn new(name: Name, kind: Type) -> ColumnDef {
         ColumnDef { name, kind, not_null: false, default: None, identity: None, options: Vec::new(), label: None }
     }
+
+    /// Whether it is GENERATED .. AS IDENTITY
+    pub fn is_identity(&self) -> bool {
+        matches!(self.identity, Some(Identity::Always | Identity::ByDefault))
+    }
 }
 
 /// What a column is that counts
@@ -287,10 +292,17 @@ pub enum Action {
     NotNull(Name, bool),
     /// With the value behind USING
     Type(Name, Type, Option<Expr>),
+    /// ADD GENERATED .. AS IDENTITY, with the options of its sequence
+    Identify(Name, Identity, Vec<Counting>),
+    DropIdentity(Name, bool),
+    /// SET GENERATED, and what the sequence of an identity is told
+    Tell(Name, Option<Identity>, Vec<Counting>),
     /// Another name for the table, the index or the sequence
     Rename(Name),
     /// ALTER SEQUENCE
     Count(Vec<Counting>),
+    /// OWNER TO, with `None` for `CURRENT_USER` and the like
+    Owner(Option<Name>),
     RenameColumn(Name, Name),
     RenameConstraint(Name, Name),
 }
@@ -310,6 +322,8 @@ pub struct Insert {
     pub alias: Option<Name>,
     /// All of them if none is named
     pub columns: Vec<Name>,
+    /// OVERRIDING SYSTEM VALUE, or USER VALUE if the flag isn't set
+    pub overriding: Option<bool>,
     pub rows: Rows,
     pub conflict: Option<Conflict>,
     pub returning: Vec<Item>,
