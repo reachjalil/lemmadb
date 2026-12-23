@@ -1042,6 +1042,12 @@ fn a_portal_lasts_as_long_as_its_transaction() {
     );
     client.query("ROLLBACK");
     assert_eq!(client.ask(&[execute("p", 0), sync()]), ["E ERROR 34000 portal \"p\" does not exist", "Z I"]);
+    // A simple query ends the one without a name.
+    client.query("BEGIN");
+    let open = [parse("", "SELECT 1", &[]), bind("", "", &[], &[], &[]), sync()];
+    assert_eq!(client.ask(&open), ["1", "2", "Z T"]);
+    client.query("SELECT 2");
+    assert_eq!(client.ask(&[execute("", 0), sync()]), ["E ERROR 34000 portal \"\" does not exist", "Z E"]);
 }
 
 #[test]

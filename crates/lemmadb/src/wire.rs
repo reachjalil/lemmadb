@@ -579,6 +579,7 @@ impl<'a> Session<'a> {
         let text = body.string()?;
         body.end()?;
         self.sql.statements.remove("");
+        self.portals.remove("");
         // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
