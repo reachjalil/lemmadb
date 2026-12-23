@@ -24,8 +24,8 @@ use Type::{
 use lemmadb_core::lemma_row::copy_value;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
-use std::mem;
 use std::sync::Arc;
+use std::{iter, mem};
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
@@ -1148,13 +1148,14 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
-    /// its own. That only makes a difference if one is a float, or a char(n) beside another text.
+    /// its own. That only makes a difference if one is a parameter or a float, or a char(n) beside another text.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
         let has = |is: fn(Type) -> bool| args.iter().any(|arg| is(arg.kind));
         let are = |is: fn(Type) -> bool| args.iter().all(|arg| arg.kind == Unknown || is(arg.kind));
         let has_char =
             has(|kind| matches!(kind, Char(_))) && has(|kind| matches!(kind, Text | Varchar(_) | Type::Name));
-        if !(has(Type::is_float) && are(Type::is_number) || has_char && are(Type::is_text)) {
+        let has_param = args.iter().any(|arg| arg.kind == Unknown && matches!(arg.exp, Exp::Param(_)));
+        if !(has(Type::is_float) && are(Type::is_number) || has_char && are(Type::is_text) || has_param) {
             return Ok(one_of(self.alike(args, operator, at)?.0));
         }
         let first = args.remove(0);
@@ -1163,21 +1164,22 @@ impl<'a, 'w> Binder<'a, 'w> {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
         };
-        let (columns, mut values): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg.exp.has(&has_column));
-        if values.len() > 1 {
-            values.insert(0, self.copy(&first)?);
-            let (exps, kind) = self.same_type(values, "IN")?;
-            values = exps.into_iter().skip(1).map(|exp| Typed::new(exp, kind, at)).collect();
-        }
+        let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg.exp.has(&has_column));
         let mut groups: Vec<_> = columns.into_iter().map(|column| vec![column]).collect();
-        if !values.is_empty() {
-            groups.insert(0, values);
+        match same_kind(iter::once(&first).chain(&values), "IN") {
+            // PostgreSQL would make an array of the values, and it has none of arrays.
+            Ok(kind) if values.len() > 1 && kind.element().is_none() => {
+                let values = values.into_iter().map(|value| self.convert(value, kind));
+                groups.insert(0, values.collect::<Result<_, _>>()?);
+            }
+            _ => groups.extend(values.into_iter().map(|value| vec![value])),
         }
         let tests = groups.into_iter().map(|mut group| {
             group.insert(0, self.copy(&first)?);
             Ok(one_of(self.alike(group, operator, at)?.0))
         });
-        Ok(Exp::Call(Op::Or, tests.collect::<Result<_, Error>>()?))
+        let mut tests = tests.collect::<Result<Vec<_>, Error>>()?;
+        Ok(if tests.len() == 1 { tests.remove(0) } else { Exp::Call(Op::Or, tests) })
     }
 
     fn convert_all(&mut self, args: impl IntoIterator<Item = Typed>, kind: Type) -> Result<Vec<Exp>, Error> {
@@ -1286,32 +1288,12 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(Typed::call(op, exps, kind, at))
     }
 
-    /// Values of which one is the answer, all as one type. PostgreSQL stays with the first type if it can.
+    /// Values of which one is the answer, all as one type
     pub fn same_type(&mut self, args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
-        let mut kind = Unknown;
-        for arg in &args {
-            kind = match (kind, arg.kind.plain()) {
-                (_, Unknown) => kind,
-                (Unknown, other) => other,
-                (Varchar(_) | Char(_), Type::Name) => Type::Name,
-                (one, other) if widens(other, one) => one,
-                (one, other) if widens(one, other) => other,
-                (one, _) => {
-                    if one.element().is_some() && arg.kind.element().is_some() {
-                        let types = format!("{} to {}", arg.kind.name(), one.name());
-                        return Err(Error::new("42846", format!("{what} could not convert type {types}")).at(arg.at));
-                    }
-                    let first = args.iter().find(|arg| arg.kind.plain() == one).unwrap_or(arg);
-                    let types = format!("{} and {}", first.kind.name(), arg.kind.name());
-                    return Err(Error::new("42804", format!("{what} types {types} cannot be matched")).at(arg.at));
-                }
-            };
-        }
-        let kind = match kind {
-            Unknown => Text,
+        let kind = match (same_kind(args.iter(), what)?, args.first()) {
             // A length and the digits of a numeric only stay if all of them have the same.
-            _ if args.iter().all(|arg| arg.kind == args[0].kind) => args[0].kind,
-            _ => kind,
+            (_, Some(first)) if first.kind != Unknown && args.iter().all(|arg| arg.kind == first.kind) => first.kind,
+            (kind, _) => kind,
         };
         Ok((self.convert_all(args, kind)?, kind))
     }
@@ -1770,6 +1752,32 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
 /// The operation that compares with each value of a set
 fn any(how: Binary) -> Op {
     if how == Binary::Equal { Op::In } else { Op::Any(how) }
+}
+
+/// The one type that all of these values can have. PostgreSQL stays with the first type if it can.
+fn same_kind<'t>(args: impl Iterator<Item = &'t Typed>, what: &str) -> Result<Type, Error> {
+    let mut kind = Unknown;
+    for arg in args {
+        kind = match (kind, arg.kind.plain()) {
+            (_, Unknown) => kind,
+            (Unknown, other) => other,
+            (Varchar(_) | Char(_), Type::Name) => Type::Name,
+            (one, other) if widens(other, one) => one,
+            (one, other) if widens(one, other) => other,
+            (one, other) => return Err(no_common_type(one, other, what).at(arg.at)),
+        };
+    }
+    Ok(if kind == Unknown { Text } else { kind })
+}
+
+/// PostgreSQL sorts its types into groups, and names the missing cast if both are in the same one.
+fn no_common_type(one: Type, other: Type, what: &str) -> Error {
+    let is_array = |kind: Type| kind.element().is_some();
+    if is_array(one) && is_array(other) || matches!((one, other), (Bytea, Uuid) | (Uuid, Bytea)) {
+        let what = if what == "CASE" { "CASE/WHEN" } else { what };
+        return Error::new("42846", format!("{what} could not convert type {} to {}", other.name(), one.name()));
+    }
+    Error::new("42804", format!("{what} types {} and {} cannot be matched", one.name(), other.name()))
 }
 
 /// What the engine sorts by for an entry of ORDER BY, the first one first, and whether each is descending

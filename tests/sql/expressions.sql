@@ -59,6 +59,9 @@ SELECT id FROM ratio WHERE up IN (10, -9) ORDER BY id;
 SELECT coalesce(NULL, 1::smallint, 2::bigint), CASE WHEN true THEN 1 ELSE 2.5::double precision END;
 SELECT CASE WHEN true THEN 1 ELSE 'x' END;
 SELECT coalesce(1, true);
+-- PostgreSQL has these two in one group of types, and names the cast that is missing.
+SELECT coalesce(NULL::uuid, '\x00'::bytea);
+SELECT CASE WHEN true THEN NULL::uuid ELSE '\x00'::bytea END;
 
 -- Functions of numbers.
 SELECT abs(-5), abs(-2.5::double precision), greatest(1, 3, NULL, 2), least(1, 3, NULL, 2), greatest(NULL, NULL);

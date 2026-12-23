@@ -408,6 +408,9 @@ class Writer:
             escape = rng.choice(["", "", " ESCAPE ''"] + [f" ESCAPE '{sign}'" for sign in signs])
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(like)} '{pattern}'{typed}{escape}")
             ways.append(lambda: f"{left} {rng.choice(['', '!'])}{rng.choice(['~~', '~~*'][:len(like)])} '{pattern}'")
+        if left == name:  # The type of a parameter only shows where one is sent.
+            lists = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({self.bare(kind, family)})"]
+            ways += lists if self.params is None else 4 * lists
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if kind in ARRAYS:
@@ -423,6 +426,13 @@ class Writer:
                     lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} {self.subquery(family)}",
                     lambda: f"EXISTS {self.subquery(list(VALUES))}"]
         return rng.choice([ways[0], *ways])()
+
+    def bare(self, kind, family):
+        """Values for a list behind a column of this kind. Another column in the list doesn't change their type."""
+        values = [self.literal(kind, settled=True) for _ in range(self.rng.randint(1, 3))]
+        other = self.column([other for other in family if other != kind]) if self.some(0.7) else None
+        values.insert(self.rng.randint(0, len(values)), other or values[0])
+        return ", ".join(values)
 
     def condition(self, depth=2):
         """Some of these have no parentheses, so that both have to agree on what binds more tightly."""

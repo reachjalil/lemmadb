@@ -245,6 +245,69 @@ ERROR:  42725: function trunc(unknown) is not unique
 LINE 1: SELECT trunc($1) 
                ^
 HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+-- In a list, values that name no column have one type together with the left side. A column is compared by itself.
+CREATE TABLE tag (id int PRIMARY KEY, big bigint, name varchar(5), note text);
+INSERT INTO tag VALUES (1, 1, 'a', 'x'), (2, 5000000000, 'b', 'b'), (3, 4, NULL, 'c');
+SELECT id FROM tag WHERE name IN ($1, $2) ORDER BY id \bind a b \g
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM tag WHERE name NOT IN ($1, 'c') \bind a \g
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM tag WHERE name IN ($1, note) ORDER BY id \bind a \g
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM tag WHERE name IN ($1, $2) \bind abcdefg 'b ' \g
+ id 
+----
+(0 rows)
+
+SELECT id FROM tag WHERE id IN ($1, big) ORDER BY id \bind 3 \g
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT id FROM tag WHERE id IN ($1, big) \bind 5000000000 \g
+ERROR:  22003: value "5000000000" is out of range for type integer
+SELECT id FROM tag WHERE id IN ($1, 5000000000) \bind 5000000000 \g
+ id 
+----
+(0 rows)
+
+-- Each array of a list is compared by itself.
+SELECT '{a,b}'::varchar[] IN ($1, $2) \bind '{b}' '{a,b}' \g
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT $1 IN (ARRAY[1, 2], $2) \bind '{1,2}' '{3}' \g
+ERROR:  42P08: inconsistent types deduced for parameter $1
+LINE 1: SELECT $1 IN (ARRAY[1, 2], $2) 
+               ^
+DETAIL:  integer[] versus text
+PREPARE beside AS SELECT id FROM tag WHERE id NOT IN ($1, big);
+EXECUTE beside(3);
+ id 
+----
+  2
+(1 row)
+
+EXECUTE beside(5000000000);
+ERROR:  22003: integer out of range
 -- What takes any type settles none, and then no later place can. A cast does it right there.
 SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g
 ERROR:  42P08: could not determine data type of parameter $1

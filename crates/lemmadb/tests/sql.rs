@@ -2345,6 +2345,33 @@ fn a_parameter_gets_its_type_from_where_it_stands() {
     assert!(me.prepare("SELECT 1; SELECT 2", &[]).is_err_and(|error| error.code == "42601"));
 }
 
+/// Two or more values of a list that name no column get one type together with what is on the left. A lone one is
+/// compared by `=`, and for that a varchar is a text.
+#[test]
+fn parameters_in_a_list_have_the_type_of_the_column() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id int, big bigint, name varchar(5), note text, code char(3), day date)");
+    let (int, big, varchar, text) = (Type::Int4, Type::Int8, Type::Varchar(None), Type::Text);
+    for (test, wanted) in [
+        ("name IN ($1, $2)", vec![varchar, varchar]),
+        ("name NOT IN ($1, 'a', $2)", vec![varchar, varchar]),
+        ("name IN ($1, $2, note)", vec![varchar, varchar]),
+        ("name IN ($1, NULL)", vec![varchar]),
+        ("name IN ($1)", vec![text]),
+        ("name IN ($1, note)", vec![text]),
+        ("note IN ($1, 'a'::varchar)", vec![text]),
+        ("code IN ($1, $2)", vec![Type::Char(None), Type::Char(None)]),
+        ("id IN ($1, big)", vec![int]),
+        ("id IN ($1, 5000000000)", vec![big]),
+        ("day IN ($1, $2)", vec![Type::Date, Type::Date]),
+        ("$1 IN ($2, 'a'::varchar)", vec![text, varchar]),
+    ] {
+        let find = me.prepare(&format!("SELECT id FROM t WHERE {test}"), &[]).unwrap();
+        assert_eq!(find.params, wanted, "{test}");
+    }
+}
+
 /// Drivers send statements one by one and then a Sync, which commits them together.
 #[test]
 fn prepared_statements_are_one_transaction_until_the_next_sync() {
