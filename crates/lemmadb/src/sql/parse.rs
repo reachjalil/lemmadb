@@ -1958,44 +1958,58 @@ impl Parser<'_> {
     }
 
     fn column_or_call(&mut self) -> Parsed<Expr> {
-        let at = self.at();
         if self.is_literal() {
-            let has_length = self.is_sign(1, "(");
-            let kind = self.kind()?;
-            // In front of a literal, a `char` that says no length has any.
-            let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
-            let literal = Box::new(self.value_or_name()?);
-            return self.node(at, Node::Cast(literal, kind));
+            return self.literal();
         }
         self.without(VALUES)?;
-        match self.phrase("extract (|position (|trim (") {
+        match self.phrase("extract (|position (|trim (|exists (") {
             Some("extract (") => return self.extract(),
             Some("position (") => return self.position(),
-            Some(_) => return self.trim(),
+            Some("trim (") => return self.trim(),
+            Some(_) => return self.exists(),
             None => {}
         }
-        if self.is("exists (") {
-            self.next += 1;
-            let select = self.query(false)?;
-            return self.node(at, Node::Exists(select));
-        }
         if self.is(BARE) && !self.is("current_schema (") {
-            let name = self.take_name(Class::Reserved)?;
-            let kind = match &name.text[..] {
-                "current_timestamp" if self.is("(") => TIMESTAMPTZ,
-                "localtimestamp" if self.is("(") => TIMESTAMP,
-                _ => return self.function(name, Vec::new()),
-            };
-            // A time with fewer digits is the same as a cast to a type that keeps so many.
-            let time = self.function(name, Vec::new())?;
-            let kind = kind.keeping(self.places()?);
-            return self.node(at, Node::Cast(Box::new(time), kind));
+            return self.bare_call();
         }
         if !self.opens_call() {
             return self.column_of_table();
         }
         let name = self.name_in(OWN, Class::Function)?;
         self.call(name)
+    }
+
+    /// `date '2026-12-23'`
+    fn literal(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        let has_length = self.is_sign(1, "(");
+        let kind = self.kind()?;
+        // In front of a literal, a `char` that says no length has any.
+        let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
+        let literal = Box::new(self.value_or_name()?);
+        self.node(at, Node::Cast(literal, kind))
+    }
+
+    fn exists(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("exists")?;
+        let select = self.query(false)?;
+        self.node(at, Node::Exists(select))
+    }
+
+    /// `current_user`, and others that are called without parentheses
+    fn bare_call(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        let name = self.take_name(Class::Reserved)?;
+        let kind = match &name.text[..] {
+            "current_timestamp" if self.is("(") => TIMESTAMPTZ,
+            "localtimestamp" if self.is("(") => TIMESTAMP,
+            _ => return self.function(name, Vec::new()),
+        };
+        // A time with fewer digits is the same as a cast to a type that keeps so many.
+        let time = self.function(name, Vec::new())?;
+        let kind = kind.keeping(self.places()?);
+        self.node(at, Node::Cast(Box::new(time), kind))
     }
 
     /// `name`, `table.name` or `schema.table.name`
