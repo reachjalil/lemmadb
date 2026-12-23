@@ -124,7 +124,7 @@ cd ../lemmadb && RATTLE_COMPILER=../rattle/rattle/build/rattle engine/tools/setu
 ```
 
 To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
-to refuse every one. This takes about an hour:
+to refuse every one. After the check above, this takes twenty minutes on four cores:
 
 ```sh
 RATTLE=.local/rattle python3 proofs/record.py rattle-faults

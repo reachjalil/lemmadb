@@ -62,8 +62,13 @@ export interface Result {
   counts: Record<string, number | Record<string, number>>;
   seconds: number;
   outcome: string;
+  /** Where GitHub shows all that it printed, if it ran there */
+  run?: string;
   reads: { files: number; sha256: string };
 }
+
+/** Where a check ran, for people. GitHub gives each job another machine, so there the kind of processor says little. */
+export const ranOn = ({ run, machine }: Result) => (run ? 'GitHub’s machines, 4 cores, 16 GiB, Linux x86_64' : machine);
 
 const said: { claims: Claim[]; gaps: string[] } = here('proofs/claims.json') ? read('proofs/claims.json') : { claims: [], gaps: [] };
 export const { claims, gaps } = said;
@@ -72,6 +77,7 @@ export const statements: Statement[] = here('proofs/statements.json') ? read('pr
 /** Short names of the checks, in an order for reading. One that isn't listed goes by its own name and comes last. */
 export const names: Record<string, string> = {
   rattle: 'the Rattle compiler',
+  'rattle-faults': 'the Rattle compiler and planted bugs',
   theorems: 'the proof checker',
   sources: 'a search for shortcuts',
   generated: 'the generated Rust',

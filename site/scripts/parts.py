@@ -54,6 +54,7 @@ readme = (ROOT / "README.md").read_text()
 passed = json.loads((ROOT / "proofs/results/corpus.json").read_text())["counts"]["passed"]
 # The size of the Rust around the engine changes with nearly every commit, so there the nearest thousand is enough.
 for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of definitions and proofs", f"Another {answers:,} lines",
+               f"refused all {bugs}",
                f"about {round(around, -3):,} lines", f"LemmaDB to {passed:,} by ours"):
     if number not in readme:
         sys.exit(f"README.md should say: {number}")

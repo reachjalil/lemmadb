@@ -2,7 +2,7 @@
 // The checks of the code whose results are in the repository. One that hasn't run, or hasn't passed, isn't in the table.
 import { count } from '../../lib/facts';
 import { isOpen } from '../../lib/repository';
-import { day, old } from '../../lib/results';
+import { day, old, ranOn } from '../../lib/results';
 import Figure from './Figure.astro';
 import { type Counts, link, result } from './paper';
 
@@ -31,7 +31,7 @@ const found = lines.flatMap(([name, says]) => {
 });
 const all = new Intl.ListFormat('en-GB');
 const days = all.format(new Set(found.map((it) => day(it.date))));
-const machines = [...new Set(found.map((it) => it.machine))];
+const machines = [...new Set(found.map(ranOn))];
 const on = all.format(machines.map((it) => it.replace(/^(.*?), (.*)$/, '$1 ($2)')));
 ---
 {found.length > 0 && (
@@ -49,7 +49,7 @@ const on = all.format(machines.map((it) => it.replace(/^(.*?), (.*)$/, '$1 ($2)'
       </tbody>
     </table>
     <Fragment slot="says">
-      Run on {days}, on {machines.length > 1 ? `${machines.length} machines: ${on}. Seconds from different machines don’t compare.` : `${on}.`}{' '}
+      Run on {days}, on {on}. {machines.length > 1 && 'Seconds from different machines don’t compare.'}{' '}
       {isOpen ? 'Each line leads to its record, with the command that repeats it.' : 'Their records, with the commands that repeat them, are in the repository.'}{' '}
       {found.some((it) => old.has(it.name)) && <span class="noprint">Some of the files that they read have changed since, and <a href="/proofs#checks">the list of all checks</a> says for which.</span>}
       <span class="paperonly"><a href="/proofs#checks">The list of all checks</a> says whether the files that they read have changed since.</span>

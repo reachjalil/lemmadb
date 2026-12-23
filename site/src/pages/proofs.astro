@@ -5,7 +5,7 @@ import Standing from '../components/charts/Standing.astro';
 import Page from '../layouts/Page.astro';
 import { code, count } from '../lib/facts';
 import { isOpen, repository } from '../lib/repository';
-import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, results, sample, source, statements, typeset, web } from '../lib/results';
+import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps, labels, names, old, ranOn, results, sample, source, statements, typeset, web } from '../lib/results';
 
 const said: Record<Label, string> = {
   'proved-code':
@@ -54,6 +54,8 @@ const tests = (claim: Claim) =>
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
   rattle: 'It accepted {crates accepted} of the engine’s eight crates, and of all goals {open goals} stayed open.',
+  'rattle-faults':
+    'It refused all {planted}: {refused by its contract} for the contract of the changed function, {refused by the proof of its contract} because the proof of that contract no longer fits, and {refused by another goal} for something else that it asks.',
   theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
   sources: 'None of {files} files has one. The tests weren’t searched, and neither was the small program that some of them run the engine in.',
   generated: 'All {files} files are.',
@@ -83,7 +85,7 @@ const counted = ({ check, counts }: Result) => {
 };
 
 /** The machines, by the names of their processors if that tells them apart */
-const machines = [...new Set(results.map((it) => it.machine))].map((all) => {
+const machines = [...new Set(results.map(ranOn))].map((all) => {
   const [name, ...more] = all.split(', ');
   return { all, name, more: more.join(', ') };
 });
@@ -93,11 +95,11 @@ const time = (seconds: number) => {
   const [n, unit] = seconds < 120 ? [Math.max(Math.round(seconds), 1), 'second'] : [Math.round(seconds / 60), 'minute'];
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
 };
-const used = ({ versions: { rustc, postgresql, rattle, compiler }, machine }: Result) => [
+const used = (it: Result, { rustc, postgresql, rattle, compiler } = it.versions) => [
   rustc && `rustc ${rustc}`,
   postgresql && `PostgreSQL ${postgresql}`,
   rattle && `the ${compiler ? 'compiler' : 'checker'} of Rattle ${rattle.replace(/^(\w{7})\w+/, '$1')}`,
-  machines.length > 1 && on(machine),
+  machines.length > 1 && on(ranOn(it)),
 ].filter(Boolean).map((it) => `, ${it}`).join('');
 const proof = results.find((it) => it.check === 'theorems');
 const title = 'What is proved, and what is only tested';
@@ -207,7 +209,7 @@ const title = 'What is proved, and what is only tested';
         earlier run. It works out numbers, characters and strings by itself, which no proof covers.
         {results.some((it) => it.versions.rattle?.includes('artifact.rs')) && 'The change in artifact.rs is for Macs. It only names the cache in another way.'}
       </p>
-      {results.some((it) => it.check === 'rattle') && (
+      {results.some((it) => it.check === 'rattle' && !it.run) && (
         <p>
           Bazel runs the Rattle compiler, and keeps what it has proved for as long as the sources stay the same. So its time below
           can be that of a second run.{isOpen && <> <a href={web('docs/run.md')}>How to repeat it</a> is in the repository.</>}
@@ -223,6 +225,7 @@ const title = 'What is proved, and what is only tested';
           <p class="command"><code>{it.command.split(' ').map((word, i) => <>{i > 0 && ' '}<span>{word}</span></>)}</code></p>
           <p class="small soft">
             {day(it.date)}, {time(it.seconds)}, commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{used(it)}.
+            {it.run && <a href={it.run}>All that it printed</a>}
             {old.has(it.check) && <span class="lost">What it reads has changed since.</span>}
           </p>
         </li>

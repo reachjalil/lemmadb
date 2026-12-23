@@ -7,7 +7,7 @@
       "says": "The code that compares, copies, writes and reads rows gives what its contracts say, for every row and for any bytes.",
       "means": "So what the next two claims say of the definitions is true of this code. The contract for reading takes any bytes, and gives nothing for those that aren't a row.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_row"]
     },
     {
@@ -44,7 +44,7 @@
       "says": "The code that turns a row into an index key makes exactly the bytes that the next two claims are about.",
       "means": "For every row, and for any mix of ascending and descending columns.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_key"]
     },
     {
@@ -77,7 +77,7 @@
       "says": "The code that decides whether a snapshot sees a row follows the definition that the next claim is about.",
       "means": "For every snapshot and every list of outcomes, also for those that no engine would make.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_mvcc"]
     },
     {
@@ -100,7 +100,7 @@
       "says": "The code that grants a table lock, releases a transaction's locks or looks for a deadlock does what its contracts say.",
       "means": "For every list of locks and waits. It always comes to an end, whatever circles the waits make.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_lock"]
     },
     {
@@ -142,7 +142,7 @@
       "says": "The code of an index does with its pages what its contracts say of one sorted list.",
       "means": "For adding and removing any entry, and for reading any range from either end.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_index"]
     },
     {
@@ -220,7 +220,7 @@
       "says": "The code that writes a record to the log, computes its checksum and reads a log back does what its contracts say, for any bytes.",
       "means": "It is about bytes in memory. The Rust around the engine writes them to a file and flushes it, and that is tested.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_wal"]
     },
     {
@@ -301,7 +301,7 @@
       "says": "The code of WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max gives the rows and numbers that its contracts say.",
       "means": "For any rows and any condition of the engine. That a SELECT becomes the right calls is up to the Rust around it, which is tested.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_exec"]
     },
     {
@@ -370,7 +370,7 @@
       "says": "The code of a query gives the answer that its contract says, whichever plan it picks.",
       "means": "The contract speaks of a condition, an order and a limit, and of no index. It is about the engine's own query, on one table.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_core"]
     },
     {
@@ -416,7 +416,7 @@
       "says": "Each call of the engine, such as BEGIN, an UPDATE or COMMIT, changes the database and answers exactly as its contract says.",
       "means": "From any state of the engine and with any arguments, if the calls come one at a time. The contracts name the definitions that the claims about isolation, indexes and recovery are about.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_core"]
     },
     {
@@ -552,7 +552,7 @@
       "says": "The code of recovery makes from any bytes exactly the database that the next claims are about.",
       "means": "Damaged and forged bytes are among them. It always comes to an end.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_core"]
     },
     {
@@ -642,7 +642,7 @@
       "says": "The code of VACUUM removes exactly the versions that its contract names.",
       "means": "The next two claims say why nobody can miss them.",
       "theorems": [],
-      "tests": [],
+      "tests": ["rattle-faults"],
       "crates": ["lemma_core", "lemma_mvcc"]
     },
     {

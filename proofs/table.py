@@ -159,7 +159,10 @@ def checks(results):
     for name, check in CHECKS.items():
         if it := results.get(name):
             counted = ", ".join(f"{n:,} {what}" for what, n in it["counts"].items() if isinstance(n, int))
-            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {it['outcome']} at `{it['commit'][:7]}`, {it['date'][:10]} |"
+            outcome = f"{it['outcome']} at `{it['commit'][:7]}`, {it['date'][:10]}"
+            if "run" in it:
+                outcome = f"[{outcome}]({it['run']})"
+            yield f"| [{name}](results/{name}.json) | {check.asks} | {counted} | {outcome} |"
         else:
             yield f"| {name} | {check.asks} | | **no result** |"
 
@@ -199,7 +202,7 @@ def compiler(results):
 def page(said, lines, results):
     claims = said["claims"]
     count = {label: sum(it["label"] == label for it in claims) for label in LABELS}
-    machines = " and ".join(sorted({it["machine"] for it in results.values()})) or "not there"
+    elsewhere = " and ".join(sorted({it["machine"] for it in results.values() if "run" not in it}))
     minutes = sum(it["seconds"] for it in results.values()) / 60
     text = [
         "<!-- Written by proofs/table.py from claims.json and results/. Change those, and run it again. -->",
@@ -211,7 +214,10 @@ def page(said, lines, results):
         "", compiler(results),
         "", "## What was run", "", *checks(results),
         "", "Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed",
-        f"since then. The checks ran on {machines}. A declaration is a definition or a theorem.",
+        "since then. An outcome with a link comes from GitHub's machines, and leads to all that was printed there. GitHub",
+        "keeps that for 90 days.",
+        *([f"The others come from {elsewhere}."] if elsewhere else []),
+        "A declaration is a definition or a theorem.",
     ]
     if proof := results.get("theorems"):
         text += [
