@@ -62,8 +62,10 @@ const speeds = (kind: string) => ({
 const found = (value: (one: Once) => number, text: (n: number) => string) =>
   both((side) => it.once.filter((one) => one.through === side).map((one) => ({ system: one.database, value: value(one), text: text(value(one)) })));
 const seconds = (n: number) => time(n * 1e6);
+const later = it.once.every((one) => one.open_after_work_seconds) ? (one: Once) => median(one.open_after_work_seconds!) : undefined;
 const once = [
-  { title: 'Open after a kill', says: 'and count the rows', bars: found((one) => median(one.open_seconds), seconds) },
+  { title: 'Open after a kill', says: later ? 'when no row had changed yet' : 'and count the rows', bars: found((one) => median(one.open_seconds), seconds) },
+  ...(later ? [{ title: 'And after the work', says: 'when many had', bars: found(later, seconds) }] : []),
   { title: 'Start with nothing', says: 'store a row and read it', bars: found((one) => median(one.new_seconds), seconds) },
 ];
 const memory = [
@@ -120,6 +122,7 @@ const more = (of: [System, number][], word: string) => {
 const moreOnce = (value: (one: Once) => number, word: string) =>
   sides.flatMap((side) => more(it.once.filter((one) => one.through === side).map((one): [System, number] => [one.database, value(one)]), word));
 const opens = moreOnce((one) => median(one.open_seconds), 'long');
+const opensLater = later ? moreOnce(later, 'long') : [];
 const fills = moreOnce((one) => one.memory_filled_bytes, 'much');
 // It did as much in a second or more, and yet a single piece of work took longer.
 const longer = pairs.filter(({ mine, other }) => mine.median_us > near * other.median_us || mine.p99_us > near * other.p99_us)
@@ -134,7 +137,7 @@ const unexplained = [
   ...moreOnce((one) => one.memory_new_bytes, 'much').map((it) => `the memory when new (${it})`),
   ...[it.sizes.server_bytes, it.sizes.library_bytes].flatMap((of) => more(systems(of), 'large')).map((it) => `the size of the program (${it})`),
 ];
-const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexplained].some((it) => it.length > 0);
+const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fills, unexplained].some((it) => it.length > 0);
 ---
 <Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
   <div class="wrap">
@@ -208,11 +211,14 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
                 commits have a pause in them, and those take long.
               </li>
             )}
-            {opens.length > 0 && (
+            {opens.length + opensLater.length > 0 && (
               <li>
-                <b>Opening a database.</b> It took {opens.join(', and ')}. LemmaDB reads its whole log and builds every index
-                again, which takes longer with every row. The others have their tables and indexes in files, and read only the
-                last part of a log.
+                <b>Opening a database.</b> {[
+                  opens.length > 0 && `It took ${opens.join(', and ')}.`,
+                  opensLater.length > 0 && `After all the work that is measured here, it took ${opensLater.join(', and ')}.`,
+                ].filter(Boolean).join(' ')} LemmaDB reads its whole log and builds every index again, which takes longer with every
+                row{later && ', and with every change that is still in the log'}. The others have their tables and indexes in
+                files, and read only the last part of a log.
               </li>
             )}
             {fills.length > 0 && (
@@ -281,6 +287,9 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
       <p>
         Each database was filled and then killed, so that it had no chance to clean up. The time goes from the start of the
         server, or from the call that opens the database, until it has counted the {count(it.arguments.rows)} accounts.
+        {later
+          ? 'That was measured twice: when the rows had just been stored, and again after all the work. A faster database had done more by then, and so had more to go through.'
+          : 'No row had been changed yet, which is the best case for a log that is read from its beginning.'}
       </p>
     </div>
     <div class="figure">

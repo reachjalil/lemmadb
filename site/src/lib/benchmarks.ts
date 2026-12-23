@@ -29,6 +29,8 @@ export interface Speed extends Which {
 export interface Once extends Which {
   new_seconds: number[];
   open_seconds: number[];
+  /** The same after all rounds, when many rows have changed. The first result doesn't have it. */
+  open_after_work_seconds?: number[];
   memory_new_bytes: number;
   memory_filled_bytes: number;
 }
