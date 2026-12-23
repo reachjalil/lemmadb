@@ -34,10 +34,26 @@ impl Drop for Server {
     }
 }
 
-/// The program with these arguments, and all that it says
+/// The program with these arguments, and all that it says until it ends
 fn run(args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_lemmadb")).args(args).stdin(Stdio::null()).output().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lemmadb"));
+    let command = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut program = command.spawn().unwrap();
+    wait_for(&mut program);
+    let output = program.wait_with_output().unwrap();
     String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+}
+
+/// Waits until the program ends by itself. A server that should have ended would go on for ever.
+fn wait_for(program: &mut Child) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while program.try_wait().unwrap().is_none() {
+        if Instant::now() > until {
+            program.kill().unwrap();
+            panic!("the program doesn't end");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Runs SQL in the shell, which gives a database no name.
@@ -327,6 +343,20 @@ fn a_name_that_somebody_is_in_with_is_taken() {
     assert_eq!(server.connect("shop_test").ask("SELECT * FROM lemma_schema"), "SELECT 0");
 }
 
+/// PostgreSQL can make each of these. Here it would be a promise that isn't kept.
+#[test]
+fn options_that_are_not_true_are_refused() {
+    let server = Server::start(&place("options"));
+    let mut boss = server.connect("postgres");
+    let options = "TEMPLATE shop|ENCODING 'LATIN1'|LOCALE 'de_DE.UTF-8'|LC_COLLATE 'en_US'|LC_CTYPE 'en_US'|OWNER you|\
+        LOCALE_PROVIDER icu|ICU_LOCALE 'de'|TABLESPACE fast|CONNECTION LIMIT 5|ALLOW_CONNECTIONS false|IS_TEMPLATE true";
+    for option in options.split('|') {
+        let said = boss.ask(&format!("CREATE DATABASE other {option}"));
+        assert!(said.starts_with("ERROR 0A000 CREATE DATABASE with "), "{option}: {said}");
+    }
+    assert_eq!(boss.ask("CREATE DATABASE other OWNER me ENCODING 'UTF8'"), "CREATE DATABASE");
+}
+
 /// A crash can leave a folder without a log, and somebody can delete one. Neither is a database, and nobody gets into
 /// another one by its name.
 #[test]
@@ -403,11 +433,7 @@ fn a_server_ends_if_it_has_lost_a_log() {
     fs::rename(folder.join("databases/postgres"), folder.join("databases/elsewhere")).unwrap();
     let said = client.ask(TABLE);
     assert!(said.contains("this file or its folder was moved or deleted"), "{said}");
-    let until = Instant::now() + Duration::from_secs(60);
-    while server.program.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < until, "the server goes on");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for(&mut server.program);
 }
 
 #[test]
