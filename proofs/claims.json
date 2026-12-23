@@ -927,10 +927,10 @@
       "id": "protocol-drivers",
       "area": "protocol",
       "label": "tested",
-      "says": "The drivers pgx, node-postgres and tokio-postgres each work in a small program, as with PostgreSQL 18.",
+      "says": "The drivers psycopg 3, node-postgres, pgx and tokio-postgres each work in a small program, as with PostgreSQL 18.",
       "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements and meet an error inside a transaction. A driver can do much more than that, and the rest isn't tested.",
       "theorems": [],
-      "tests": ["tests/drivers/pgx/main.go", "tests/drivers/node-postgres/test.js", "tests/drivers/tokio-postgres/src/main.rs"]
+      "tests": ["tests/drivers/psycopg/test.py", "tests/drivers/node-postgres/test.js", "tests/drivers/pgx/main.go", "tests/drivers/tokio-postgres/src/main.rs"]
     },
     {
       "id": "sql-answers",
