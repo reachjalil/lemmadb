@@ -1,7 +1,8 @@
 //! Intervals: how they are read, printed, and counted with.
 
+use super::date_reader::clock;
 use super::numeric::{self, Numeric};
-use super::time::{DAY, FIELD, SECOND, SYNTAX, Style, clock, no_unit, print_clock, print_seconds};
+use super::time::{DAY, FIELD, SECOND, SYNTAX, Style, no_unit, print_clock, print_seconds};
 use super::trim;
 use crate::{Error, Value};
 

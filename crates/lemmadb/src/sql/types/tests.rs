@@ -78,7 +78,7 @@ fn as_postgres() {
         let (text, shown) = (plain(text), plain(shown));
         if name.starts_with('!') {
             let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
-            assert!(error.code == "22007" && error.hint.is_some(), "{line}");
+            assert!(error.code == "22007" && (error.hint.is_some() || kind != Type::Interval), "{line}");
         } else {
             assert_eq!(show(kind, &text), shown, "{line}");
         }

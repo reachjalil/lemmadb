@@ -17,9 +17,9 @@ CREATE INDEX much_exact ON much (exact);
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 ROLLBACK;
 
--- Date errors can give different hints.
-SELECT '2024-13-01'::date;
-SELECT 'someday'::date;
+-- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
+SELECT '2024-02-29 12::45'::timestamp;
+SELECT 'P1-2'::interval;
 
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);

@@ -65,6 +65,9 @@ of those before it, from 0.1.0 on.
   `now() - interval '1 day'`, the difference of two timestamps, an interval times a number, `sum` and `avg`, `age`,
   `justify_days`, `justify_hours` and `justify_interval`. A month after 31 January is the last day of February, and a day
   later is the same time on the next day in the session's zone, also if the clocks are changed in between.
+- **Dates and times in texts**: `20261223`, `20261223T101500Z`, `23 Dec 2026`, `2026-12-23Z`, `23.12.2026`,
+  `Wed, 23 Dec 2026 10:15:00 GMT`, `+0100` for a zone, and the words `now`, `today`, `yesterday` and `tomorrow`. They are
+  read as PostgreSQL reads them, also in arrays, parameters and defaults.
 - **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
   `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was

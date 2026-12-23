@@ -1,16 +1,15 @@
-//! Dates and timestamps: the calendar, and how they are read and printed.
-//!
-//! ISO dates and dates with a month name are unambiguous.
+//! Dates and timestamps: the calendar, the parts of a moment, and what is a month or a day later.
 
+use super::date_reader::{Said, read};
 use super::interval::{Interval, Look, unit_name};
 use super::numeric::{self, Numeric};
 use super::zone::Zone;
-use super::{Math, Type, to_float, trim};
+use super::{Math, TIMESTAMPTZ, Type, to_float, trim};
 use crate::{Error, Value};
 use std::ops::RangeInclusive;
 
 /// How DateStyle orders the fields of a short date.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum DateOrder {
     #[default]
     Mdy,
@@ -43,7 +42,9 @@ pub const MOMENTS: RangeInclusive<i64> = -2_451_545 * DAY..=106_751_983 * DAY - 
 /// The errors of a text that isn't a date, of a field that is out of range, and of a time zone that is
 pub(super) const SYNTAX: &str = "22007";
 pub(super) const FIELD: &str = "22008";
-const ZONE: &str = "22009";
+pub(super) const ZONE: &str = "22009";
+/// The error of a field, too, when a month or a day never exists, as in `23/12/2026` read with the month first
+pub(super) const ORDER: &str = "DateStyle";
 
 impl Type {
     /// A date in days, or a timestamp in microseconds
@@ -52,8 +53,9 @@ impl Type {
         let (days, micros, zone) = match word.to_ascii_lowercase().as_str() {
             "infinity" | "+infinity" => return Ok(self.infinity()),
             "-infinity" => return Ok(!self.infinity()),
-            "epoch" => (EPOCH, 0, "Z"),
-            _ => read_moment(word, style.order).map_err(|code| self.wrong_time(code, text))?,
+            "now" | "now()" if style.now != 0 => return TIMESTAMPTZ.turn(self, style.now, style.zone),
+            "epoch" => (EPOCH, 0, Some(Said::Ahead(0))),
+            _ => read(word, style).map_err(|code| self.wrong_time(code, text))?,
         };
         // No zone is far enough from UTC to bring a time back that is more than a day outside.
         let is_near = |local: &i64| (MOMENTS.start() - DAY..=MOMENTS.end() + DAY).contains(local);
@@ -70,20 +72,16 @@ impl Type {
     }
 
     /// The moment when the clocks show a time, in the zone that stands behind it in a text or in that of the session
-    fn moment_of(self, local: i64, zone: &str, session: Zone, text: &str) -> Result<i64, Error> {
-        let wrong = |code| self.wrong_time(code, text);
-        match zone.bytes().next() {
+    fn moment_of(self, local: i64, zone: Option<Said>, session: Zone, text: &str) -> Result<i64, Error> {
+        match zone {
             None => Ok(session.moment(local)),
-            Some(b'+' | b'-') => Ok(local - read_distance(zone).map_err(wrong)?),
-            Some(first) if first.is_ascii_alphabetic() => {
-                let (name, rest) = zone.split_once(' ').unwrap_or((zone, ""));
+            Some(Said::Ahead(ahead)) => Ok(local - ahead),
+            Some(Said::Name(name)) => {
                 let found = session.named(&name.to_ascii_lowercase(), session.moment(local));
                 // To PostgreSQL, letters alone are no name of a zone unless there is one.
                 let is_word = name.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_');
-                let zone = found.map_err(|error| if is_word { wrong(SYNTAX) } else { error })?;
-                if rest.is_empty() { Ok(zone.moment(local)) } else { Err(wrong(SYNTAX)) }
+                Ok(found.map_err(|error| if is_word { self.wrong_time(SYNTAX, text) } else { error })?.moment(local))
             }
-            Some(_) => Err(wrong(SYNTAX)),
         }
     }
 
@@ -110,9 +108,9 @@ impl Type {
     fn wrong_time(self, code: &'static str, text: &str) -> Error {
         let name = if let Type::Timestamp(_) = self { "timestamp" } else { self.name() };
         match code {
-            SYNTAX => Error::new(code, format!("invalid input syntax for type {name}: \"{text}\""))
-                .hint("LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01."),
+            SYNTAX => Error::new(code, format!("invalid input syntax for type {name}: \"{text}\"")),
             ZONE => Error::new(code, format!("time zone displacement out of range: \"{text}\"")),
+            ORDER => self.wrong_time(FIELD, text).hint("Perhaps you need a different \"DateStyle\" setting."),
             _ => Error::new(code, format!("date/time field value out of range: \"{text}\"")),
         }
     }
@@ -424,160 +422,6 @@ impl Type {
 /// How many days a month has
 fn days_in(year: i64, month: i64) -> i64 {
     days_of(year + month / 12, month % 12 + 1, 1) - days_of(year, month, 1)
-}
-
-/// The day, the microseconds since it began, and the time zone in a text such as `0044-03-15 12:30:00.5+01 BC`. An error
-/// is only its code.
-fn read_moment(text: &str, order: DateOrder) -> Result<(i64, i64, &str), &'static str> {
-    let (text, is_bc) = match text.strip_suffix(" BC").or(text.strip_suffix(" bc")) {
-        Some(rest) => (rest.trim_end(), true),
-        None => (text, false),
-    };
-    let (year, month, day, time) = read_date(text, order)?;
-    let (micros, zone) = read_time(time.trim_start())?;
-
-    // A day that its month doesn't have comes out as another one. There is no year 0 either.
-    let date = (if is_bc { 1 - year } else { year }, month, day);
-    let days = days_of(date.0, month, day);
-    if year == 0 || date_of(days) != date { Err(FIELD) } else { Ok((days, micros, zone)) }
-}
-
-fn read_date(text: &str, order: DateOrder) -> Result<(i64, i64, i64, &str), &'static str> {
-    if text.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        let (name, rest) = text.split_once(' ').ok_or(SYNTAX)?;
-        let months = [
-            "january",
-            "february",
-            "march",
-            "april",
-            "may",
-            "june",
-            "july",
-            "august",
-            "september",
-            "october",
-            "november",
-            "december",
-        ];
-        let month = months.iter().position(|m| name.eq_ignore_ascii_case(m) || name.eq_ignore_ascii_case(&m[..3]));
-        let (day, rest) = rest.trim_start().split_once(' ').ok_or(SYNTAX)?;
-        let day = day.strip_suffix(',').unwrap_or(day);
-        let rest = rest.trim_start();
-        let (year, time) = rest.split_once(' ').unwrap_or((rest, ""));
-        return Ok((read_year(year)?, month.ok_or(SYNTAX)? as i64 + 1, field(day, 2)?, time));
-    }
-    let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, ""));
-    // Behind a blank a time zone can stand alone, but not behind a T.
-    if text[date.len()..].starts_with(['T', 't']) && !time.starts_with(|it: char| it.is_ascii_digit()) {
-        return Err(SYNTAX);
-    }
-    if date.contains('/') {
-        let (year, month, day) = slash_date(date, order)?;
-        return Ok((year, month, day, time));
-    }
-    let (year, rest) = date.split_once('-').ok_or(SYNTAX)?;
-    let [month, day] = numbers(rest, '-', 2)?[..] else { return Err(SYNTAX) };
-    Ok((read_year(year)?, month, day, time))
-}
-
-fn slash_date(date: &str, order: DateOrder) -> Result<(i64, i64, i64), &'static str> {
-    let (a, rest) = date.split_once('/').ok_or(SYNTAX)?;
-    let (b, c) = rest.split_once('/').ok_or(SYNTAX)?;
-    let (year, month, day) = match order {
-        _ if a.len() >= 4 => (a, b, c),
-        DateOrder::Mdy => (c, a, b),
-        DateOrder::Dmy => (c, b, a),
-        DateOrder::Ymd => (a, b, c),
-    };
-    let year = if year.len() == 2 {
-        let short = field(year, 2)?;
-        short + if short < 70 { 2000 } else { 1900 }
-    } else {
-        read_year(year)?
-    };
-    Ok((year, field(month, 2)?, field(day, 2)?))
-}
-
-fn read_year(text: &str) -> Result<i64, &'static str> {
-    if text.len() < 4 {
-        return Err(SYNTAX);
-    }
-    field(text, 9)
-}
-
-fn field(text: &str, most: usize) -> Result<i64, &'static str> {
-    if text.len() > most || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(SYNTAX);
-    }
-    text.parse().map_err(|_| SYNTAX)
-}
-
-fn read_time(text: &str) -> Result<(i64, &str), &'static str> {
-    let is_clock = |it: char| matches!(it, '0'..='9' | ':' | '.');
-    // A date can have a time zone and no time.
-    let (clock, rest) = match text.split_at(text.find(|it| !is_clock(it)).unwrap_or(text.len())) {
-        ("", rest) => ("0:0", rest),
-        both => both,
-    };
-    let rest = rest.trim_start();
-    let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
-    let pm = word.eq_ignore_ascii_case("pm");
-    let meridian = pm || word.eq_ignore_ascii_case("am");
-    let zone = if meridian { after.trim_start() } else { rest };
-    Ok((read_clock(clock, meridian.then_some(pm))?, zone))
-}
-
-/// The numbers between the separators, each with at most this many digits
-fn numbers(text: &str, separator: char, most: usize) -> Result<Vec<i64>, &'static str> {
-    text.split(separator).map(|part| field(part, most)).collect()
-}
-
-/// The hours of a clock such as `12:30:45.5`, and the microseconds of the rest. PostgreSQL takes `12:30.5` for minutes
-/// and seconds.
-pub(super) fn clock(text: &str) -> Result<(i64, i64), &'static str> {
-    let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let (hour, minute, second) = match numbers(clock, ':', 18)?[..] {
-        [hour, minute, second] => (hour, minute, second),
-        [minute, second] if clock != text => (0, minute, second),
-        [hour, minute] => (hour, minute, 0),
-        _ => return Err(SYNTAX),
-    };
-    if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(SYNTAX);
-    }
-    // PostgreSQL rounds the fraction as a float, so this does too.
-    let fraction: f64 = format!("0.{fraction}").parse().map_err(|_| SYNTAX)?;
-    if minute > 59 || second > 60 {
-        return Err(FIELD);
-    }
-    Ok((hour, (minute * 60 + second) * SECOND + (fraction * 1e6).round_ties_even() as i64))
-}
-
-fn read_clock(text: &str, pm: Option<bool>) -> Result<i64, &'static str> {
-    let (hour, rest) = clock(text)?;
-    let hour = match pm {
-        Some(_) if hour > 12 => return Err(FIELD),
-        Some(true) if hour < 12 => hour + 12,
-        Some(false) if hour == 12 => 0,
-        _ => hour,
-    };
-    // 24:00 is the end of the day, and a second 60 is the next minute.
-    let micros = hour.min(25) * 3600 * SECOND + rest;
-    if micros > DAY { Err(FIELD) } else { Ok(micros) }
-}
-
-/// How far ahead of UTC a time zone such as `+05:30` is
-fn read_distance(text: &str) -> Result<i64, &'static str> {
-    let (sign, digits) = text.split_at(1);
-    let mut parts = numbers(digits, ':', 2)?;
-    if parts.len() > 3 {
-        return Err(SYNTAX);
-    }
-    parts.resize(3, 0);
-    if parts[0] > 15 || parts[1] > 59 || parts[2] > 59 {
-        return Err(ZONE);
-    }
-    Ok(if sign == "-" { -1 } else { 1 } * ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * SECOND)
 }
 
 /// Hours of at least so many digits, minutes and seconds

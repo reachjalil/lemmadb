@@ -22,6 +22,7 @@
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
 pub mod array;
+mod date_reader;
 pub mod float;
 pub mod interval;
 pub mod numeric;

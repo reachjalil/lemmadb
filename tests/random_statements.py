@@ -180,6 +180,7 @@ class Writer:
             # Without a point it would be an integer.
             value = value if kind == "integer" or "." in value else f"{value}."
             return value if value[0] != "-" else f"({value})"
+        value = said(self.rng, value) if kind in TIMES and self.some(0.3) else value
         quoted = "'" + value.replace("'", "''") + "'"
         return quoted if settled and self.some(0.6) else f"{quoted}::{kind}"
 
@@ -1529,6 +1530,15 @@ def saving(rng, names):
         return f"ROLLBACK TO {name}"
     names.pop()
     return f"RELEASE {name}"
+
+
+def said(rng, value):
+    """The same date in another form, which no DateStyle reads otherwise"""
+    year, month, day, clock = value[:4], value[5:7], value[8:10], value[10:]
+    name = "January February March April May June July August September October November December".split()[int(month) - 1]
+    compact = f"{year}{month}{day}{clock.replace(' ', rng.choice(['T', ' ']))}"
+    named = [f"{day} {name[:3]} {year}{clock}", f"{name} {day}, {year}{clock}", f"{year}-{name[:3]}-{day}{clock}"]
+    return rng.choice([compact, *named])
 
 
 def binary(kind, value):

@@ -636,6 +636,26 @@ RESET ALL;
 
 `current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` behind the name, `current_setting` gives `NULL` for a setting that isn't there.
 
+## Dates and times
+
+A date can be written in the forms that people and programs use. These four are the same day:
+
+```sql run
+SELECT date '2026-12-23' AS iso, date '20261223T101500Z' AS compact, date '23 Dec 2026' AS named, date 'Wed, 23 Dec 2026 10:15:00 GMT' AS http;
+```
+
+| Text | What it means |
+|---|---|
+| `2026-12-23 10:15:30.5`, `2026-12-23T10:15Z` | A date, and then a time behind a blank or a `T`. A [time zone](#time-zones) can follow, as `Z`, `+01`, `+0100`, `+01:00` or a name |
+| `20261223`, `20261223T101530` | The same with nothing between the numbers |
+| `23 Dec 2026`, `December 23, 2026`, `23-Dec-2026` | The month has its English name, or three letters of it. The name of a weekday can stand in front, and isn't checked |
+| `'12/23/2026'`, `'12.23.2026'` | The month comes first, unless `DateStyle` says otherwise. After `SET datestyle = 'ISO, DMY'` it is `'23/12/2026'`. A year with two digits is one from 1970 to 2069 |
+| `10:15 PM`, `10:15:30 pm` | The time on a clock with twelve hours |
+| `now`, `today`, `yesterday`, `tomorrow` | When the transaction began, and the beginning of a day in the session's zone. As a default they mean the moment when the table was made, so write `DEFAULT now()` for the time of each row |
+| `epoch`, `infinity`, `-infinity` | 1970-01-01 in UTC, and what is later or earlier than every other date |
+
+A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. LemmaDB shows dates and times only in the ISO form, whatever `DateStyle` says.
+
 ## Time zones
 
 A session begins in UTC, unless its client asks for another zone as it connects. Drivers for Java do, and `psql` does if `PGTZ` is set. `SET TIME ZONE` changes it. A `timestamptz` is a moment. Each session sees it as the clocks in its zone show it, and reads a text without a zone in the same way:
@@ -735,7 +755,6 @@ These run, and do something else than in PostgreSQL:
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a `real` or a `double precision`, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
-| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, and a [time zone](#time-zones). `today` is unsupported |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |

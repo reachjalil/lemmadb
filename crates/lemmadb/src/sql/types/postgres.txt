@@ -463,7 +463,7 @@ date | x | 22007 invalid input syntax for type date: "x"
 date | 2024 | 22007 invalid input syntax for type date: "2024"
 date | 2024-01 | 22007 invalid input syntax for type date: "2024-01"
 date | 2024-01- | 22007 invalid input syntax for type date: "2024-01-"
-!date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x"
+date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x"
 date | 2024-01-05x | 22007 invalid input syntax for type date: "2024-01-05x"
 date | 2024-01-05T | 22007 invalid input syntax for type date: "2024-01-05T"
 date | 2024-01-05-06 | 22007 invalid input syntax for type date: "2024-01-05-06"
@@ -473,20 +473,70 @@ date | 2024-01-05 12 | 22007 invalid input syntax for type date: "2024-01-05 12"
 date | 2024-01-05 BC BC | 22007 invalid input syntax for type date: "2024-01-05 BC BC"
 date | 2024-001-05 | 22007 invalid input syntax for type date: "2024-001-05"
 date | 24:00:00 | 22007 invalid input syntax for type date: "24:00:00"
-!date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
-!date | 999-01-08 | 0999-01-08 | \xfffa6be0
+date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
+date | 999-01-08 | 0999-01-08 | \xfffa6be0
 date | 01/02/2024 | 2024-01-02 | \x0000223f
 date | 2024/01/05 | 2024-01-05 | \x00002242
-!date | 2024.01.05 | 2024-01-05 | \x00002242
-!date | 20240105 | 2024-01-05 | \x00002242
-!date | 2024-005 | 2024-01-05 | \x00002242
+date | 2024.01.05 | 2024-01-05 | \x00002242
+date | 20240105 | 2024-01-05 | \x00002242
+date | 2024-005 | 2024-01-05 | \x00002242
 date | Jan 5 2024 | 2024-01-05 | \x00002242
-!date | 5 January 2024 | 2024-01-05 | \x00002242
-!date | 2024-Jan-05 | 2024-01-05 | \x00002242
-!date | J2451545 | 2000-01-01 | \x00000000
-!date | 2024-01-05 AD | 2024-01-05 | \x00002242
-!date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
+date | 5 January 2024 | 2024-01-05 | \x00002242
+date | 2024-Jan-05 | 2024-01-05 | \x00002242
+date | J2451545 | 2000-01-01 | \x00000000
+date | 2024-01-05 AD | 2024-01-05 | \x00002242
+date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
 !date | - infinity | -infinity | \x80000000
+date | January 8, 1999 | 1999-01-08 | \xfffffe9a
+date | 1/18/1999 | 1999-01-18 | \xfffffea4
+date | 01/02/03 | 2003-01-02 | \x00000449
+date | 1999-Jan-08 | 1999-01-08 | \xfffffe9a
+date | Jan-08-1999 | 1999-01-08 | \xfffffe9a
+date | 08-Jan-1999 | 1999-01-08 | \xfffffe9a
+date | 99-Jan-08 | 22008 date/time field value out of range: "99-Jan-08"
+date | 08-Jan-99 | 1999-01-08 | \xfffffe9a
+date | Jan-08-99 | 1999-01-08 | \xfffffe9a
+date | 990108 | 1999-01-08 | \xfffffe9a
+date | 700101 | 1970-01-01 | \xffffd533
+date | 691231 | 2069-12-31 | \x000063df
+date | 100000101 | 10000-01-01 | \x002c95d4
+date | 1999.008 | 1999-01-08 | \xfffffe9a
+date | 1999-366 | 2000-01-01 | \x00000000
+date | 2000 366 | 2000-12-31 | \x0000016d
+date | 1999-367 | 22007 invalid input syntax for type date: "1999-367"
+date | January 8, 99 BC | 0099-01-08 BC | \xfff44ec0
+date | 8 Jan 0099 BC | 0099-01-08 BC | \xfff44ec0
+date | J2451187 | 1999-01-08 | \xfffffe9a
+date | j 2451187 | 1999-01-08 | \xfffffe9a
+date | 23 Dec 26 | 2026-12-23 | \x0000267d
+date | 26 DECEMBER 23 | 2023-12-26 | \x00002238
+date | 2026 23 dec | 2026-12-23 | \x0000267d
+date | Dec 2026 23 | 2026-12-23 | \x0000267d
+date | 23Dec2026 | 2026-12-23 | \x0000267d
+date | 12.23.2026 | 2026-12-23 | \x0000267d
+date | 23.12.2026 | 22008 date/time field value out of range: "23.12.2026"
+date | 12-23-2026 | 2026-12-23 | \x0000267d
+date | 1 2 2026 | 2026-01-02 | \x0000251a
+date | 20261301 | 22008 date/time field value out of range: "20261301"
+date | 20260229 | 22008 date/time field value out of range: "20260229"
+date | 2026-12-23Z | 2026-12-23 | \x0000267d
+date | 2026-12-23+0200 | 2026-12-23 | \x0000267d
+date | 2026-12-23-02 | 22007 invalid input syntax for type date: "2026-12-23-02"
+date | 2026-12-23 -02 | 2026-12-23 | \x0000267d
+date | 20261223-02 | 22007 invalid input syntax for type date: "20261223-02"
+date | 2026 | 22007 invalid input syntax for type date: "2026"
+date | 2026-12 | 22007 invalid input syntax for type date: "2026-12"
+date | Dec 2026 | 22007 invalid input syntax for type date: "Dec 2026"
+date | Jan Feb 2024 | 22007 invalid input syntax for type date: "Jan Feb 2024"
+date | Sept 5 2026 | 2026-09-05 | \x00002610
+date | Thurs, 24 December 2026 | 2026-12-24 | \x0000267e
+date | (2026-12-23) | 2026-12-23 | \x0000267d
+date | +010000-01-01 | 22009 time zone displacement out of range: "+010000-01-01"
+date | 99999999999-01-01 | 22008 date/time field value out of range: "99999999999-01-01"
+date | 2026-12-23 23 Dec | 22007 invalid input syntax for type date: "2026-12-23 23 Dec"
+date | now 12:30 | 22007 invalid input syntax for type date: "now 12:30"
+date | epoch 12:30 | 22007 invalid input syntax for type date: "epoch 12:30"
+date | infinity 2026 | 22007 invalid input syntax for type date: "infinity 2026"
 timestamp | 2000-01-01 00:00:00 | 2000-01-01 00:00:00 | \x0000000000000000
 timestamp | 1999-12-31 23:59:59.999999 | 1999-12-31 23:59:59.999999 | \xffffffffffffffff
 timestamp | 2024-02-29 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
@@ -555,13 +605,42 @@ timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | \x0002b578e24818a0
 timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
 timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12"
-!timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
-!timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29"
-!timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamp | 20260110T120000 | 2026-01-10 12:00:00 | \x0002eb0626667000
+timestamp | 20260110T120000.5Z | 2026-01-10 12:00:00.5 | \x0002eb06266e1120
+timestamp | 20260110 1200 | 2026-01-10 12:00:00 | \x0002eb0626667000
+timestamp | 20260110T12 | 22007 invalid input syntax for type timestamp: "20260110T12"
+timestamp | 20260110120000 | 22008 date/time field value out of range: "20260110120000"
+timestamp | 2026-12-23T1000 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23T10 | 22007 invalid input syntax for type timestamp: "2026-12-23T10"
+timestamp | 2026-12-23 t10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 T 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 at 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23, 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 100000.25 | 2026-12-23 10:00:00.25 | \x00030648ec321890
+timestamp | 2026-12-23 10000 | 22007 invalid input syntax for type timestamp: "2026-12-23 10000"
+timestamp | Wed, 23 Dec 2026 10:00:00 GMT | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | Wed Dec 23 12:30:45 EST 2026 | 2026-12-23 12:30:45 | \x0003064b074e0740
+timestamp | Dec 23 12:30:45.123 2026 | 2026-12-23 12:30:45.123 | \x0003064b074fe7b8
+timestamp | 5 January 2024 10:00 pm | 2024-01-05 22:00:00 | \x0002b138bcf6d800
+timestamp | 10:00 23 Dec 2026 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 10:00 20261223 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 10:00 2026-12-23 | 22007 invalid input syntax for type timestamp: "10:00 2026-12-23"
+timestamp | 12/23/2026, 10:00:00 AM | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 12/23/2026 13:00 PM | 22008 date/time field value out of range: "12/23/2026 13:00 PM"
+timestamp | 2026-12-23 12:00am | 2026-12-23 00:00:00 | \x000306408a69e000
+timestamp | 2026-12-23 am pm | 22007 invalid input syntax for type timestamp: "2026-12-23 am pm"
+timestamp | 2026-12-23 10 PM | 22007 invalid input syntax for type timestamp: "2026-12-23 10 PM"
+timestamp | 2026-12-23 10:00 10:00 | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00 10:00"
+timestamp | 2026-12-23 10:00:00,5 | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00:00,5"
+timestamp | 2026-12-23 0010 BC | 2026-12-23 00:10:00 BC | \xfe3cdaef79a9e600
+timestamp | 2026-12-23 10:00 é | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00 é"
 timestamptz | 2000-01-01 00:00:00+00 | 2000-01-01 00:00:00+00 | \x0000000000000000
 timestamptz | 2024-02-29 12:30:45 | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29T12:30:45Z | 2024-02-29 12:30:45+00 | \x0002b58332708740
@@ -607,20 +686,32 @@ timestamptz |  | 22007 invalid input syntax for type timestamp with time zone: "
 timestamptz | x | 22007 invalid input syntax for type timestamp with time zone: "x"
 timestamptz | 2024-02-29 12:30:45+ | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+"
 timestamptz | 2024-02-29 12:30:45+x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+x"
-!timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
 timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01:00:00:00"
 timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x"
 timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux"
 timestamptz | 2024-02-29 Europe/Paris day | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 Europe/Paris day"
-timestamptz | 2024-02-29 Mars/Base day | 22023 time zone "mars/base" not recognized
+timestamptz | 2024-02-29 Mars/Base | 22023 time zone "mars/base" not recognized
 timestamp | 2024-02-29 not time | 22007 invalid input syntax for type timestamp: "2024-02-29 not time"
-!timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
+timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
 timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
 timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
-!timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
-!timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
-!timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
+timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
+timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 20260110T120000Z | 2026-01-10 12:00:00+00 | \x0002eb0626667000
+timestamptz | 2026-12-23 10:00-0800 | 2026-12-23 18:00:00+00 | \x0003064fa0cb6800
+timestamptz | 2026-12-23 10:00+530 | 2026-12-23 04:30:00+00 | \x0003064450024200
+timestamptz | 2026-12-23 10:00+05:30:15 | 2026-12-23 04:29:45+00 | \x000306444f1d6040
+timestamptz | 2026-12-23 10:00+0560 | 22009 time zone displacement out of range: "2026-12-23 10:00+0560"
+timestamptz | 2026-12-23 10:00+053015 | 22009 time zone displacement out of range: "2026-12-23 10:00+053015"
+timestamptz | 2026-12-23 +02 10:00 | 2026-12-23 08:00:00+00 | \x000306473f070000
+timestamptz | 2026-12-23 10:00+02 Z | 22007 invalid input syntax for type timestamp with time zone: "2026-12-23 10:00+02 Z"
+timestamptz | Wed, 23 Dec 2026 10:00:00 +0100 | 2026-12-23 09:00:00+00 | \x00030648159aa400
+timestamptz | Dec 23 12:30:45 2026 PST | 2026-12-23 20:30:45+00 | \x00030651bbeb2740
+timestamptz | 2026-12-23 10:00 PM -05 | 2026-12-24 03:00:00+00 | \x000306572bfc2c00
+timestamptz | Wed Dec 23 2026 10:00:00 GMT+0100 (CET) | 22007 invalid input syntax for type timestamp with time zone: "Wed Dec 23 2026 10:00:00 GMT+0100 (CET)"
 
 interval | 1 day 02:03:04 | 1 day 02:03:04 | \x00000001b81ee6000000000100000000
 interval | 1 year 2 mons -3 days +04:05:06.789 | 1 year 2 mons -3 days +04:05:06.789 | \x000000036c97ca88fffffffd0000000e

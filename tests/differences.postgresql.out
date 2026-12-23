@@ -22,16 +22,19 @@ CREATE INDEX much_exact ON much (exact);
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 ROLLBACK;
--- Date errors can give different hints.
-SELECT '2024-13-01'::date;
-ERROR:  22008: date/time field value out of range: "2024-13-01"
-LINE 1: SELECT '2024-13-01'::date;
-               ^
-HINT:  Perhaps you need a different "DateStyle" setting.
-SELECT 'someday'::date;
-ERROR:  22007: invalid input syntax for type date: "someday"
-LINE 1: SELECT 'someday'::date;
-               ^
+-- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
+SELECT '2024-02-29 12::45'::timestamp;
+      timestamp      
+---------------------
+ 2024-02-29 12:00:45
+(1 row)
+
+SELECT 'P1-2'::interval;
+   interval    
+---------------
+ 1 year 2 mons
+(1 row)
+
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
        timestamp       
