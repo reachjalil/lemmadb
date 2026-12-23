@@ -1556,11 +1556,11 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
         return total(&Aggregate { what: Total::Entries(false), ..aggregate.clone() }, &mut rows, 0, limits);
     }
     if aggregate.distinct {
-        let args = rows.iter().map(|row| copy_row(&row[own.clone()])).collect();
+        let args = rows.iter().map(|row| &row[own.clone()]);
         // Only the first one can be a numeric.
         let kinds = [aggregate.kind, Type::Text];
         let count = if aggregate.what == Total::Join { 2 } else { 1 };
-        let mut rows = distinct(args, &kinds[..count], limits)?;
+        let mut rows: Vec<Row> = distinct(args, &kinds[..count], limits)?.into_iter().map(copy_row).collect();
         // PostgreSQL finds equal values by sorting them. It shows in the order of texts and of entries, and in how a sum
         // is rounded.
         if matches!(aggregate.what, Total::Join | Total::Entries(_)) || aggregate.kind.is_float() {
@@ -1635,11 +1635,15 @@ pub fn kinds_of(columns: &[Column]) -> Vec<Type> {
 }
 
 /// The first row of all that have equal values in their first columns, which have these types
-fn distinct(rows: Vec<Row>, kinds: &[Type], limits: &Limits) -> Result<Vec<Row>, Error> {
+fn distinct<R: AsRef<[Value]>>(
+    rows: impl IntoIterator<Item = R>,
+    kinds: &[Type],
+    limits: &Limits,
+) -> Result<Vec<R>, Error> {
     let (mut seen, mut first) = (HashSet::new(), Vec::new());
     for row in rows {
         limits.check()?;
-        if same(&row[..kinds.len()], kinds).is_none_or(|key| seen.insert(key)) {
+        if same(&row.as_ref()[..kinds.len()], kinds).is_none_or(|key| seen.insert(key)) {
             first.push(row);
         }
     }

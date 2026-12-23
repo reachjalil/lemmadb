@@ -180,6 +180,11 @@ type Set = Vec<(usize, Exp)>;
 /// The columns of the answer, and what they show of each row
 type Returning = Option<(Vec<Column>, Vec<Exp>)>;
 
+/// A row that is written, if RETURNING asks for it. Otherwise it only counts, and there can be a million of them.
+fn shown(returning: &Returning, row: Row) -> Row {
+    if returning.is_some() { row } else { Row::new() }
+}
+
 pub struct Insert {
     rules: Rules,
     rows: Supply,
@@ -866,13 +871,13 @@ impl<'a> Work<'a> {
         match ready {
             Ready::Query(query) => self.query(query).map(|_| ()),
             Ready::Change(change) => {
-                self.found(change)?;
+                _ = self.found(change)?;
                 let what = if change.set.is_some() { "Update" } else { "Delete" };
                 self.step(|| vec![format!("{what} on {}", change.label)]);
                 Ok(())
             }
             Ready::Insert(insert) => {
-                self.new_rows(insert)?;
+                _ = self.new_rows(insert)?;
                 match &insert.rows {
                     Supply::Values(rows) if rows.len() > 1 => {
                         self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
@@ -894,28 +899,29 @@ impl<'a> Work<'a> {
     }
 
     /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
-    fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Vec<New<'i>>, Error> {
+    fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Box<dyn Iterator<Item = New<'i>> + 'i>, Error> {
         if insert.conflict.as_ref().is_some_and(|conflict| conflict.is_lost) {
             let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
             return Err(Error::new("42P10", message));
         }
-        let mut rows: Vec<New> = match &insert.rows {
-            Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new(), None)).collect(),
-            Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row, None)).collect(),
+        let rows: Box<dyn Iterator<Item = New>> = match &insert.rows {
+            Supply::Values(rows) => Box::new(rows.iter().map(|own| (&own[..], Vec::new(), None))),
+            Supply::Query(query) => Box::new(self.query(query)?.into_iter().map(|row| (&[][..], row, None))),
         };
-        if insert.asks {
-            self.prepare(|work| {
-                for (own, source, ready) in &mut rows {
-                    work.limits.check()?;
-                    let row = work.filled(insert, own, source);
-                    // Another error waits until the turn of its row comes.
-                    _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
-                    *ready = Some(row);
-                }
-                Ok::<_, Error>(())
-            })?;
+        if !insert.asks {
+            return Ok(rows);
         }
-        Ok(rows)
+        let mut rows: Vec<New> = rows.collect();
+        self.prepare(|work| {
+            for (own, source, ready) in &mut rows {
+                work.limits.check()?;
+                let row = work.filled(insert, own, source);
+                // Another error waits until the turn of its row comes.
+                _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
+                *ready = Some(row);
+            }
+            Ok(Box::new(rows.into_iter()) as _)
+        })
     }
 
     fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
@@ -926,7 +932,7 @@ impl<'a> Work<'a> {
                 Some(row) => self.numbered(own.iter().chain(&insert.fills), row?, &source)?,
                 None => self.filled(insert, own, &source)?,
             };
-            done.extend(self.insert_row(insert, row, &mut touched)?);
+            done.extend(self.insert_row(insert, row, &mut touched)?.map(|row| shown(&insert.returning, row)));
         }
         self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
     }
@@ -998,7 +1004,9 @@ impl<'a> Work<'a> {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
                     self.check_keys(table, &row, None);
-                    touched.insert(id);
+                    if insert.conflict.is_some() {
+                        touched.insert(id);
+                    }
                     return Ok(Some(row));
                 }
                 // The key that ON CONFLICT names comes before all others. The engine may have met another one first, while
@@ -1128,11 +1136,11 @@ impl<'a> Work<'a> {
 
     /// The rows that an UPDATE or a DELETE is about. If it has subqueries that depend on them, these are asked now, and
     /// each row has the new one beside it that they have seen.
-    fn found(&mut self, change: &Change) -> Result<Vec<Found>, Error> {
+    fn found(&mut self, change: &Change) -> Result<Box<dyn Iterator<Item = Found>>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
         let fetch = |work: &Self| work.fetch(&change.rules.table, &change.label, &conditions, 0, usize::MAX);
         if !change.asks {
-            return Ok(fetch(self)?.into_iter().map(|(id, row)| (id, row, None)).collect());
+            return Ok(Box::new(fetch(self)?.into_iter().map(|(id, row)| (id, row, None))));
         }
         let items = change.returning.as_ref().map_or(&[][..], |(_, items)| items);
         self.prepare(|work| {
@@ -1144,7 +1152,7 @@ impl<'a> Work<'a> {
                 _ = new.as_ref().map(|new| work.project(vec![copy_row(new)], items));
                 found.push((id, row, Some(new)));
             }
-            Ok(found)
+            Ok(Box::new(found.into_iter()) as _)
         })
     }
 
@@ -1152,7 +1160,7 @@ impl<'a> Work<'a> {
         let mut done = Vec::new();
         for found in self.found(change)? {
             self.limits.check()?;
-            done.extend(self.change_row(change, found)?);
+            done.extend(self.change_row(change, found)?.map(|row| shown(&change.returning, row)));
         }
         let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
         self.done(format!("{what} {}", done.len()), &change.returning, done)

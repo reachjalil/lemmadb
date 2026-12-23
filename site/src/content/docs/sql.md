@@ -817,7 +817,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 
 | What | How much |
 |---|---|
-| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a number, a short text and another number, whose log had 63 MB, took 590 MB at a start and 1.1 GB at a `VACUUM` |
+| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a number, a short text and another number, whose log had 63 MB, took 430 MB at a start and 620 MB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB, also for what [writes all rows of a table again](#changing-tables) |
 | A text that an expression makes | 64 MiB |
@@ -825,6 +825,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
 | Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION`, in an `IN` or in a `WITH` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |
+| Memory for what a statement reads and writes | No limit of its own. With the million rows from above, a `SELECT` of all took 90 MB beside them, `count(DISTINCT ..)` 150 MB, a `DELETE` of all 180 MB, a `GROUP BY` with a group for each row 300 MB, an `UPDATE` of all 510 MB, and a join of the table with itself 610 MB |
 | Pairs of rows that the equations in the joins and subqueries of a statement leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
