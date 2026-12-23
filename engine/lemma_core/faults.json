@@ -943,5 +943,12 @@
     "old": "let before = self.active[at].ops.len();",
     "new": "let before = 0;",
     "breaks": "take_row"
+  },
+  {
+    "name": "a new version goes in front of the others",
+    "file": "src/lib.rt",
+    "old": "    versions.push(version);\n",
+    "new": "    versions.insert(0, version);\n",
+    "breaks": "add_version: returns"
   }
 ]

@@ -42,7 +42,7 @@ impl-Db-insert-invariant_of-into known =
     let is : after ≡ with_rows its (its.next_id + 1)
               (its.records ++ [ record { id = its.next_id; versions = [ made xid row ] } ])
               (index_row its.next_id row its.indexes) =
-          grind only (known.push-3.ensures.value, known.push-2.ensures.value, known.new-versions.ensures.value,
+          grind only (known.push-3.ensures.value, known.push-2.ensures.value, known.with_capacity-versions.ensures.value,
             known.index_row.ensures.value, known.deref-6.ensures.value) in
     keeping after (keeps_insert its after (subst Keeps same (kept known.invariant_of-value)) xid row
       (subst AreValues known.deref-5.ensures.value known.check_row.ensures.value) (is ∙ new_row_is xid row its))
@@ -262,7 +262,7 @@ impl-Db-update-invariant_of-into known =
     let twice : known.borrow-deref_mut-5.new ≡ set (set its.records place once) place
               (with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ])) =
           grind only (known.deref_mut-4.ensures.before, known.deref_mut-4.ensures.after, known.end-value-5, records,
-            known.push-2.ensures.value, next) in
+            known.add_version.ensures.value, next) in
     let after : Table = record its { records = known.borrow-deref_mut-5.new; indexes = known.borrow-index_row.new } in
     let indexes : known.borrow-index_row.new ≡ index_row id row its.indexes =
           grind only (known.index_row.ensures.value, known.deref-12.ensures.value) in
@@ -336,7 +336,7 @@ impl-Db-update-returns known =
     let twice : known.borrow-deref_mut-5.new ≡ set (set its.records place once) place
               (with_versions it (set it.versions seen (ended xid v) ++ [ made xid row ])) =
           grind only (known.deref_mut-4.ensures.before, known.deref_mut-4.ensures.after, known.end-value-5, records,
-            known.push-2.ensures.value, next) in
+            known.add_version.ensures.value, next) in
     let after : Table = record its { records = known.borrow-deref_mut-5.new; indexes = known.borrow-index_row.new } in
     let indexes : known.borrow-index_row.new ≡ index_row id row its.indexes =
           grind only (known.index_row.ensures.value, known.deref-12.ensures.value) in

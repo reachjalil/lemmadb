@@ -35,7 +35,7 @@ pub fn copy_value(v: &Value) -> Value {
 }
 
 pub fn copy_row(row: &[Value]) -> Vec<Value> {
-    let mut copy = Vec::new();
+    let mut copy = Vec::with_capacity(row.len());
     for v in row {
         copy.push(copy_value(v));
     }
@@ -254,7 +254,7 @@ pub fn decode_row(bytes: &[u8]) -> Option<Vec<Value>> {
 }
 
 fn take_values(columns: usize, mask: &[u8], bytes: &[u8]) -> Option<Vec<Value>> {
-    let mut row = Vec::new();
+    let mut row = Vec::with_capacity(columns);
     let mut input = bytes;
     for i in 0..columns {
         if is_null(mask, i) {

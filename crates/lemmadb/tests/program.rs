@@ -378,6 +378,29 @@ fn a_killed_server_has_kept_what_it_answered() {
     assert_eq!((out.as_str(), complaint.as_str()), (" count \n-------\n     3\n(1 row)\n\n", ""));
 }
 
+/// Lists that keep room for what may come can take more memory than the rows themselves. Here a row has an id, a text of
+/// eight letters and a number, with two indexes, and its commit is in the log.
+#[cfg(unix)]
+#[test]
+fn a_row_takes_little_memory() {
+    const ROWS: usize = 100_000;
+    let path = folder("memory");
+    let (server, address) = serve(path.to_str().unwrap());
+    let kilobytes = || {
+        let said = Command::new("ps").args(["-o", "rss=", "-p", &server.0.id().to_string()]).output().unwrap().stdout;
+        String::from_utf8(said).unwrap().trim().parse::<usize>().unwrap()
+    };
+    query(&address, "CREATE TABLE account (id int PRIMARY KEY, owner text NOT NULL, balance int NOT NULL)");
+    query(&address, "CREATE INDEX account_owner ON account (owner)");
+    let before = kilobytes();
+    for first in (0..ROWS).step_by(1000) {
+        let rows = (first..first + 1000).map(|n| format!("({n}, '{:08x}', 1000)", n as u64 * 2654435761 % (1 << 32)));
+        query(&address, &format!("INSERT INTO account VALUES {}", rows.collect::<Vec<_>>().join(", ")));
+    }
+    let bytes = (kilobytes() - before) * 1024 / ROWS;
+    assert!(bytes < 530, "a row takes {bytes} bytes");
+}
+
 /// Each client takes one of the files that a program may have open. Once all are taken nobody new comes in, and those
 /// who are there go on.
 #[cfg(unix)]
