@@ -87,7 +87,7 @@ that got lost after the last read of its list. The first three also differ in ho
 | Set | Limits | Runs without an answer |
 |---|---|---|
 | [First](https://github.com/reachjalil/lemmadb/actions/runs/51278750612) | 1 second | PostgreSQL, one at `READ COMMITTED` |
-| [Second](https://github.com/reachjalil/lemmadb/actions/runs/51282749227) | 2 minutes, 2 GB | One with a planted bug. PostgreSQL was [valid in 4 of 4](results/postgresql-two-minutes.json) |
+| [Second](https://github.com/reachjalil/lemmadb/actions/runs/51282749227) | 2 minutes, 2 GB | One with a planted bug, and all four with another, since GitHub stopped them after an hour. PostgreSQL was [valid in 4 of 4](results/postgresql-two-minutes.json) |
 | [Third](https://github.com/reachjalil/lemmadb/actions/runs/51287114469) | 2 minutes, 8 GB | PostgreSQL, both at `READ COMMITTED`, and one with a planted bug |
 | [Fourth](https://github.com/reachjalil/lemmadb/actions/runs/51292647852) | As in the runs above | PostgreSQL, both at `READ COMMITTED` |
 

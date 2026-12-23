@@ -55,7 +55,8 @@ row. The others were stopped to end a deadlock. PostgreSQL refuses transactions 
 try again. PostgreSQL {postgres.server.match(/\d+\.\d+/)[0]} got
 the same four runs on the same kind of machine. Nothing was found there in three of them. The fourth, a plain `INSERT` at
 `READ COMMITTED`, has no answer, because Elle ran out of its 20 seconds. With two minutes, in
-<a href={slower.run}>an earlier set</a>, it found nothing in any of the four. In another set it ran out of two minutes as well.
+<a href={slower.run}>an earlier set</a>, it found nothing in any of the four. In another set,
+two of the four needed more than 8 GB of memory within that time, and have no answer either.
 
 **A correction.** The runs that this page showed first lacked the last read of every list. That was a mistake in our test.
 They would have missed an append that got lost after its list was last read. We corrected the test and ran everything again,
