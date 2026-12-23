@@ -276,7 +276,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `VACUUM` and a `COMMIT` go on until they are done |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';
@@ -364,7 +364,7 @@ These run, and do something else than in PostgreSQL:
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
-Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ.
+Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.
 
 ## Limits
 
@@ -373,6 +373,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB. `CREATE INDEX` on a table that the same transaction has made writes its rows once more |
+| Changes of one row in one transaction | As many as you like, but each one has to pass those before it. On a laptop 10,000 of them took 2 seconds, and 13 with an index on the changed column. 11 of these were the `COMMIT`, and everybody waits for that |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
