@@ -43,7 +43,7 @@ fn main() -> u8
 | [generated](results/generated.json) | Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines? | 12 files | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [host](results/host.json) | Does the engine's code pass its tests, with overflow checks on? | 8 crates, 87 tests, 5 left out as slow | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [histories](results/histories.json) | Does a unique index hold in every short history of two transactions? | 71,885,722 histories, 6 moves | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
-| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 315 planted, 315 caught, 0 caught by a crash, 0 caught by a test that never ends | [passed at `8512195`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51304200312) |
+| [faults](results/faults.json) | Do the tests notice each bug that was planted in the code? | 315 planted, 315 caught, 0 caught by a crash, 1 caught by a test that never ends | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [agree](results/agree.json) | Do the contracts say what the engine does, on random histories? | 2,349 calls, 35 functions | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [agree-parts](results/agree-parts.json) | Do the contracts of the smaller crates say what their code does, on random calls? | 3,000 calls, 26 functions | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | [passed at `d4170e1`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51415831933) |
@@ -269,7 +269,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-three and `corpus`, and `table.py` writes this page from the results. All checks above took 61 minutes in
+three and `corpus`, and `table.py` writes this page from the results. All checks above took 67 minutes in
 total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
 [docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it, so
