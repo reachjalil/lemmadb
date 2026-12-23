@@ -18,7 +18,7 @@ sentence, the exact condition for it, and what it rests on.
 The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_row, lemma_key, lemma_mvcc, lemma_lock, lemma_index, lemma_wal, lemma_exec, lemma_core.
 [Its record](results/rattle.json) has the command, the compiler's checksum and our script's summary. It is about the source in
 `engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover.
-The compiler ran on [GitHub's machine](https://github.com/reachjalil/lemmadb/actions/runs/51257078859), which keeps all that it printed for 90 days.
+The compiler ran on [GitHub's machine](https://github.com/reachjalil/lemmadb/actions/runs/51262940962), which keeps all that it printed for 90 days.
 
 It has also given its verdict on a whole program with all of them in it, [lemma_restart](../engine/lemma_restart/src/main.rt).
 This is the contract of its `main`, and [one of the claims](#recovery) says what that means:
@@ -34,9 +34,9 @@ fn main() -> u8
 
 | Check | Question | Counted | Outcome |
 |---|---|---|---|
-| [rattle](results/rattle.json) | Does the Rattle compiler accept each crate of the engine against its contracts, and a whole program that links them? | 8 crates accepted, 0 open goals, 1 whole program with a verdict | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257078859) |
-| [rattle-faults](results/rattle-faults.json) | Does the Rattle compiler refuse each bug that is planted in the engine or in that program? | 279 planted, 219 refused by its contract, 58 refused by the proof of its contract, 2 refused by another goal | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257078859) |
-| [rattle-again](results/rattle-again.json) | Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up? | 7,636 files, 1,427,448 items, 121,134 items that the verdict rests on | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257078859) |
+| [rattle](results/rattle.json) | Does the Rattle compiler accept each crate of the engine against its contracts, and a whole program that links them? | 8 crates accepted, 0 open goals, 1 whole program with a verdict | [passed at `fb4edd9`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51262940962) |
+| [rattle-faults](results/rattle-faults.json) | Does the Rattle compiler refuse each bug that is planted in the engine or in that program? | 284 planted, 224 refused by its contract, 58 refused by the proof of its contract, 2 refused by another goal | [passed at `fb4edd9`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51262940962) |
+| [rattle-again](results/rattle-again.json) | Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up? | 7,642 files, 1,427,880 items, 121,642 items that the verdict rests on | [passed at `fb4edd9`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51262940962) |
 | [theorems](results/theorems.json) | Does the proof checker accept every definition and theorem, from nothing and with no gap? | 145 files, 3,863 declarations, 260 library files, 4,660 library declarations, 0 axioms, 0 holes, 0 taken from a cache, 0 files left out | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257698743) |
 | [theorems-again](results/theorems-again.json) | Does AnTT's second kernel accept all of that too, with the libraries that it uses? | 415 files, 24,738 items | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257698743) |
 | [sources](results/sources.json) | Is every source of the proofs and of the engine free of the words that let a proof leave something out? | 192 files | [passed at `ac58c4d`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51257698743) |
@@ -64,7 +64,6 @@ A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
-AnTT has a second kernel, in a program of its own. That has read each finished proof again, and accepted it.
 
 ## Rows
 
@@ -259,7 +258,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-three and `corpus`, and `table.py` writes this page from the results. All checks above took 51 minutes in
+three and `corpus`, and `table.py` writes this page from the results. All checks above took 57 minutes in
 total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
 [docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it, so
