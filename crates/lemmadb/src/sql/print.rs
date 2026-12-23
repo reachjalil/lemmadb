@@ -220,6 +220,7 @@ impl Display for Source {
         match &self.from {
             From::Table(name) => write!(out, "{name}{}", clause("AS", &self.alias)),
             From::Call(name, args) => write!(out, "{name}({}){}", list(args), clause("AS", &self.alias)),
+            From::Query(name, select) => write!(out, "({select}) AS {name}"),
         }
     }
 }
@@ -246,7 +247,7 @@ fn level(expr: &Expr) -> u8 {
         Node::Binary(operator, ..) => written(*operator).1,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
-        Node::In(..) | Node::Between(..) | Node::Like(..) => MATCH,
+        Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
         Node::Minus(_) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
         Node::Cast(..) => CAST,
@@ -300,6 +301,8 @@ impl Display for Expr {
                 write!(out, "{} END", clause("ELSE", otherwise))
             }
             Node::Call(call) => call.fmt(out),
+            Node::Query(select) => write!(out, "({select})"),
+            Node::Exists(select) => write!(out, "EXISTS ({select})"),
             _ => self.test(out),
         }
     }
@@ -319,6 +322,7 @@ impl Expr {
                 write!(out, "{} IS {}DISTINCT FROM {}", part(left), or_not(not), part(right))
             }
             Node::In(inner, all, not) => write!(out, "{} {}IN ({})", part(inner), or_not(not), list(all)),
+            Node::InQuery(inner, select, not) => write!(out, "{} {}IN ({select})", part(inner), or_not(not)),
             Node::Between(inner, low, high, not) => {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }

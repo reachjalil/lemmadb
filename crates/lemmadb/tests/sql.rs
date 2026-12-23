@@ -757,6 +757,52 @@ fn conditions_are_met_through_an_index() {
     }
 }
 
+/// A subquery is run before the rows around it are read, so what it finds can lead to them through an index.
+#[test]
+fn a_subquery_is_run_once_and_first() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int)");
+    run(&mut me, "INSERT INTO event SELECT n, n % 10 FROM generate_series(1, 5000) AS n");
+    for (sql, plan, found) in [
+        (
+            "SELECT * FROM event WHERE id = (SELECT max(id) - 1 FROM event)",
+            "Index Scan using event_pkey on event\n  Index Cond: (id = (SELECT max(id) - 1 FROM event))\n  \
+             InitPlan 1\n    ->  Aggregate\n          ->  Index Scan Backward using event_pkey on event",
+            "4999|9",
+        ),
+        (
+            "DELETE FROM event WHERE id IN (SELECT id FROM event WHERE tenant = 3 ORDER BY id LIMIT 2) RETURNING id",
+            "Delete on event\n  ->  Index Scan using event_pkey on event\n        \
+             Index Cond: (id IN (SELECT id FROM event WHERE tenant = 3 ORDER BY id LIMIT 2))\n  InitPlan 1\n    \
+             ->  Limit\n          ->  Index Scan using event_pkey on event\n                Filter: (tenant = 3)",
+            "3\n13",
+        ),
+        (
+            "SELECT count(*) FROM event WHERE id NOT IN (SELECT id FROM event WHERE tenant < 9)",
+            "Aggregate\n  ->  Seq Scan on event\n        \
+             Filter: (id NOT IN (SELECT id FROM event WHERE tenant < 9))\n  InitPlan 1\n    ->  Seq Scan on event\n          \
+             Filter: (tenant < 9)",
+            "500",
+        ),
+        (
+            "SELECT id FROM event WHERE id IN (SELECT tenant FROM event WHERE id = 0)",
+            "Result\n  One-Time Filter: false\n  InitPlan 1\n    ->  Index Scan using event_pkey on event\n          \
+             Index Cond: (id = 0)",
+            "",
+        ),
+        (
+            "SELECT EXISTS (SELECT 1 FROM event WHERE id = 7), (SELECT (SELECT 1))",
+            "Result\n  InitPlan 1\n    ->  Index Scan using event_pkey on event\n          Index Cond: (id = 7)\n  \
+             InitPlan 2\n    ->  Result\n  InitPlan 3\n    ->  Result",
+            "t|1",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
+        assert_eq!(rows(&mut me, sql), found, "{sql}");
+    }
+}
+
 /// It helps a join if it begins with columns that have equations, and if these leave few rows for each on the left.
 #[test]
 fn a_join_uses_an_index_that_begins_with_its_columns() {
@@ -1471,6 +1517,13 @@ fn a_parameter_gets_its_type_from_where_it_stands() {
         assert_eq!(table(&answer), wanted);
     }
     assert!(me.execute(&find, &[Value::Text(b"1".to_vec()), Value::Null]).is_err_and(|error| error.code == "42804"));
+    // While it is prepared, no subquery runs. This one would divide by zero then.
+    let part =
+        "SELECT id, (SELECT 100 / $1) FROM person WHERE id IN (SELECT owner FROM pet WHERE name = $2) ORDER BY id";
+    let part = me.prepare(part, &[]).unwrap();
+    assert_eq!(part.params, [Type::Int4, Type::Text]);
+    let answer = me.execute(&part, &[Value::Int(4), Value::Text(b"Rex".to_vec())]).unwrap();
+    assert_eq!(table(&answer), "1|25");
     let uuid = me.prepare("SELECT $1::uuid", &[]).unwrap();
     assert!(me.execute(&uuid, &[Value::Text(vec![1, 2, 3])]).is_err_and(|error| error.code == "42804"));
     assert!(me.prepare("SELECT $1 IS NULL", &[]).is_err_and(|error| error.code == "42P18"));

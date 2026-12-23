@@ -8,9 +8,11 @@ use super::types::{Type, check_text, day_of, from_float, midnight, moment, to_fl
 use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
+use std::sync::Arc;
 
 /// An expression over the columns of a row.
 #[derive(Clone, PartialEq)]
@@ -21,7 +23,40 @@ pub enum Exp {
     Param(usize),
     /// What an aggregate gave, by its place among those of the query
     Aggregate(usize),
+    /// Many values for `Op::In`, instead of a long list of arguments
+    Set(Arc<Set>),
+    /// The error of a subquery. PostgreSQL runs one when a row asks for it, so without such a row there is no error.
+    Failed(Box<Error>),
     Call(Op, Vec<Exp>),
+}
+
+/// The values behind an IN, in order and each of them once, so that one is found soon
+#[derive(PartialEq)]
+pub struct Set {
+    pub values: Vec<Const>,
+    pub has_null: bool,
+}
+
+impl Set {
+    pub fn new(values: Vec<Value>) -> Set {
+        let has_null = values.iter().any(is_null);
+        let mut values: Vec<Const> = values.into_iter().filter(|value| !is_null(value)).map(Const).collect();
+        values.sort_unstable_by(|one, other| order(&one.0, &other.0));
+        values.dedup();
+        Set { values, has_null }
+    }
+
+    /// Whether the value is one of them. A NULL could be any value, so with one on either side only a value that is
+    /// there gives an answer, or that there are none at all.
+    fn has(&self, value: &Value) -> Value {
+        let is_found = self.values.binary_search_by(|it| order(&it.0, value)).is_ok();
+        let is_unclear = !is_found && (self.has_null || is_null(value) && !self.values.is_empty());
+        if is_unclear { Value::Null } else { Value::Flag(is_found) }
+    }
+}
+
+fn order(one: &Value, other: &Value) -> Ordering {
+    compare(one, other).cmp(&1)
 }
 
 /// A value that can be copied and compared, which the engine's own type leaves to functions.
@@ -45,7 +80,7 @@ impl PartialEq for Const {
 pub enum Op {
     And,
     Or,
-    /// Whether the first argument equals one of the others
+    /// Whether the first argument equals one of the others, or one of a set
     In,
     /// A condition and its value, as often as there are some, and then the value of ELSE
     Case,
@@ -132,8 +167,9 @@ impl Exp {
 
     /// Whether it gives the same for each row of a statement
     pub fn is_fixed(&self) -> bool {
-        !self
-            .has(&|part| !matches!(part, Exp::Const(_) | Exp::Call(..)) || matches!(part, Exp::Call(Op::RandomUuid, _)))
+        !self.has(&|part| {
+            matches!(part, Exp::Column(_) | Exp::Param(_) | Exp::Aggregate(_) | Exp::Call(Op::RandomUuid, _))
+        })
     }
 
     /// The same with other parts in it. `change` is asked about a part before those inside of it.
@@ -154,7 +190,8 @@ impl Exp {
         match self {
             Exp::Const(value) => Ok(copy_value(&value.0)),
             Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
-            Exp::Param(_) | Exp::Aggregate(_) => Err(internal("an expression isn't ready to run")),
+            Exp::Failed(error) => Err(*error.clone()),
+            Exp::Param(_) | Exp::Aggregate(_) | Exp::Set(_) => Err(internal("an expression isn't ready to run")),
             Exp::Call(op, args) => op.call(args, row, room),
         }
     }
@@ -195,6 +232,9 @@ impl Op {
             }
             Op::In => {
                 let wanted = args[0].within(row, room)?;
+                if let [_, Exp::Set(set)] = args {
+                    return Ok(set.has(&wanted));
+                }
                 room = room.beside(size(&wanted))?;
                 let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
                 for arg in &args[1..] {

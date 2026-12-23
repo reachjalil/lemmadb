@@ -53,7 +53,7 @@ DROP INDEX city_name;
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
-- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. `LIKE` doesn't use an index.
+- To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery. `LIKE` doesn't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
 - To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
 
@@ -97,6 +97,19 @@ EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 ```
 
 Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
+
+A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, and with an alias in `FROM`:
+
+```sql run
+SELECT name FROM city WHERE people = (SELECT max(people) FROM city);
+SELECT name FROM city
+  WHERE country IN (SELECT code FROM country WHERE name LIKE 'I%');
+SELECT EXISTS (SELECT 1 FROM city WHERE name = 'Rome');
+SELECT avg(c.cities::float8)
+  FROM (SELECT country, count(*) AS cities FROM city GROUP BY country) AS c;
+```
+
+LemmaDB runs such a query once, before it reads the tables of the statement around it. So it can't use a column of that statement, which PostgreSQL calls a correlated subquery. Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
 ## Transactions
 
@@ -258,9 +271,10 @@ Each of these is refused by name:
 | Refused | What to do instead |
 |---|---|
 | `ALTER TABLE city ADD COLUMN mayor text` | Make a new table, copy the rows with `INSERT … SELECT`, and drop the old one |
-| `SELECT * FROM (SELECT 1) AS one` | Use a join, or two statements in one `REPEATABLE READ` transaction |
-| `SELECT * FROM city WHERE id IN (SELECT 1)` | A join, with `DISTINCT` if a city can match several rows |
-| `WITH big AS (SELECT 1) SELECT * FROM big` | The same |
+| `SELECT * FROM country c WHERE EXISTS (SELECT 1 FROM city WHERE country = c.code)` | `WHERE code IN (SELECT country FROM city)` |
+| `SELECT code, (SELECT count(*) FROM city WHERE country = c.code) FROM country c` | `SELECT c.code, count(city.id) FROM country c LEFT JOIN city ON city.country = c.code GROUP BY c.code` |
+| `SELECT * FROM city WHERE id = ANY (SELECT 1)` | `IN` |
+| `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
 | `SELECT 1 UNION SELECT 2` | Two statements |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
@@ -319,6 +333,7 @@ These run, and do something else than in PostgreSQL:
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE … WHERE`, if the condition isn't true for the row that is there | Changes nothing, but nobody else can change that row until the transaction ends | Changes nothing, and others can change the row |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
+| An error inside a subquery in `FROM`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
@@ -341,5 +356,5 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
-| Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |
+| Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10 |
 | Statements at work at the same time | One. The others wait for their turn, and these come in no certain order |

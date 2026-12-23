@@ -46,6 +46,10 @@ SELECT relname FROM pg_catalog.pg_class WHERE relname = 'much';
 COMMIT;
 SELECT count(*) FROM much;
 
+-- A subquery in FROM runs whole here. PostgreSQL often makes one query of the two, and then it never works out what
+-- the outer one doesn't use, so it doesn't meet the errors there.
+SELECT small FROM (SELECT small, 1 / (small - 1) AS part FROM much) AS m ORDER BY small;
+
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 

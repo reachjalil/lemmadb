@@ -64,6 +64,7 @@ class Writer:
         self.indexes = 0
         self.scope = []  # Columns that an expression may name, with their types
         self.params = None
+        self.can_ask = False  # Whether an expression may have a subquery, which no definition can
 
     def some(self, share):
         return self.rng.random() < share
@@ -93,7 +94,22 @@ class Writer:
 
     def atom(self, kind):
         name = self.column([kind])
+        if self.can_ask and self.some(0.04):
+            return self.subquery([kind], one=True)
         return name if name and self.some(0.8) else self.literal(kind)
+
+    def subquery(self, kinds, one=False):
+        """The values of a column with one of these types, or the first of them. No column around it is in it."""
+        found = [(table, name) for table in self.tables for name, kind in table.columns if kind in kinds]
+        if not found:
+            return f"(SELECT {self.literal(self.rng.choice(kinds))})"
+        outer = self.scope
+        table, name = self.rng.choice(found)
+        self.scope = table.columns
+        limit = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
+        text = f"(SELECT {name} FROM {table.name}{self.filter(table)}{limit})"
+        self.scope = outer
+        return text
 
     # ---- Expressions that can't fail
 
@@ -157,6 +173,10 @@ class Writer:
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
+        if self.can_ask and self.some(0.1):
+            same = WHOLE if kind in WHOLE else [kind]
+            ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(same)}",
+                    lambda: f"EXISTS {self.subquery(list(VALUES))}"]
         return rng.choice([ways[0], *ways])()
 
     def condition(self, depth=2):
@@ -477,7 +497,7 @@ class Writer:
             before = [] if way in ("", ",") else self.scope
             self.scope = before + here
             everything += here
-            text += f"{way} {table.name} {name}"
+            text += f"{way} {self.source(table)} {name}"
             if way in (" JOIN", " LEFT JOIN"):
                 text += f" ON {self.pair(before, here)}"
         self.scope = everything
@@ -486,6 +506,15 @@ class Writer:
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
         return Step(f"SELECT {', '.join(items)} FROM{text}{where}{order}{limit}", keys=keys)
+
+    def source(self, table):
+        """A table, or a subquery that gives some of its rows."""
+        if self.some(0.8):
+            return table.name
+        outer, self.scope = self.scope, table.columns
+        text = f"(SELECT * FROM {table.name}{self.filter(table)})"
+        self.scope = outer
+        return text
 
     def pair(self, before, here):
         """A condition between two sides of a join, most often that two columns are equal."""
@@ -517,7 +546,9 @@ class Writer:
         ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3
         extended = self.some(0.35)
         self.params = [] if extended else None
+        self.can_ask = True
         step = self.rng.choice(ways)()
+        self.can_ask = False
         if extended:
             self.number(step)
             step.binary = self.some(0.5)

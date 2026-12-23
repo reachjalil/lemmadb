@@ -876,8 +876,8 @@
       "id": "sql-queries",
       "area": "sql",
       "label": "missing",
-      "says": "There are no subqueries, WITH, UNION, window functions, or RIGHT and FULL joins.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000; inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
+      "says": "There are no correlated subqueries, and there is no WITH, UNION, window function, or RIGHT and FULL join.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries that don't use the query around them, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1003,7 +1003,7 @@
       "area": "sql",
       "label": "tested",
       "says": "A deeply nested expression is answered or refused soon, and doesn't end the server.",
-      "means": "For the kinds of nesting in the tests, where more than 199 levels are refused, or more than 401 of parentheses alone, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting.",
+      "means": "For the kinds of nesting in the tests, where more than 199 levels are refused, or more than 401 of parentheses alone, or about 20 of subqueries, and so is an expression that would grow too large when parts of it are copied; a long query still keeps the other sessions waiting.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/deep.rs", "crates/lemmadb/tests/parse.rs", "crates/lemmadb/tests/wire.rs"]
     },

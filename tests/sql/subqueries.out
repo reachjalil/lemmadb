@@ -1,0 +1,439 @@
+-- Queries inside of an expression: one value, IN and EXISTS.
+CREATE TABLE country (id int PRIMARY KEY, name text, code bigint);
+CREATE TABLE city (id int PRIMARY KEY, name text, country int, founded date);
+CREATE INDEX ON city (country);
+INSERT INTO country VALUES (1, 'Italy', 39), (2, 'France', 33), (3, 'Spain', NULL);
+INSERT INTO city VALUES (1, 'Rome', 1, '0753-04-21 BC'), (2, 'Milan', 1, NULL), (3, 'Paris', 2, '0250-01-01 BC'),
+    (4, 'Atlantis', NULL, NULL);
+-- One value. Its column gives the name and the type, and without a row it is NULL.
+SELECT (SELECT max(id) FROM city), (SELECT name FROM country WHERE id = 2) AS country, (SELECT 1 WHERE false) IS NULL;
+ max | country | ?column? 
+-----+---------+----------
+   4 | France  | t
+(1 row)
+
+SELECT (SELECT max(id) AS last FROM city), (SELECT max(id) FROM city)::text, (SELECT 'x') || 'y', -(SELECT 1);
+ last | max | ?column? | ?column? 
+------+-----+----------+----------
+    4 | 4   | xy       |       -1
+(1 row)
+
+SELECT pg_typeof((SELECT 'x')), pg_typeof((SELECT code FROM country WHERE id = 1)), pg_typeof((SELECT NULL));
+ pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------
+ text      | bigint    | text
+(1 row)
+
+SELECT name FROM city WHERE id = (SELECT max(id) FROM city);
+   name   
+----------
+ Atlantis
+(1 row)
+
+SELECT name FROM city WHERE id BETWEEN (SELECT 2) AND (SELECT max(id) - 1 FROM city) ORDER BY id;
+ name  
+-------
+ Milan
+ Paris
+(2 rows)
+
+SELECT id, id * 100 / (SELECT count(*) FROM city) AS part FROM city ORDER BY id;
+ id | part 
+----+------
+  1 |   25
+  2 |   50
+  3 |   75
+  4 |  100
+(4 rows)
+
+SELECT ((SELECT 1)), ((SELECT 1) + 1), (SELECT (SELECT (SELECT 3)));
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+        1 |        2 |        3
+(1 row)
+
+SELECT coalesce((SELECT name FROM city WHERE id = 100), 'none');
+ coalesce 
+----------
+ none
+(1 row)
+
+-- In the other clauses
+SELECT country, count(*), (SELECT count(*) FROM city) AS cities FROM city GROUP BY country
+    HAVING count(*) >= (SELECT min(id) FROM city) ORDER BY country;
+ country | count | cities 
+---------+-------+--------
+       1 |     2 |      4
+       2 |     1 |      4
+         |     1 |      4
+(3 rows)
+
+SELECT id FROM city ORDER BY id LIMIT (SELECT 2) OFFSET (SELECT 1);
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT n FROM generate_series((SELECT min(id) FROM city), (SELECT max(id) FROM city)) AS n;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT c.name, k.name FROM city c LEFT JOIN country k ON c.country = k.id AND k.id IN (SELECT country FROM city WHERE id = 3)
+    ORDER BY c.id;
+   name   |  name  
+----------+--------
+ Rome     | 
+ Milan    | 
+ Paris    | France
+ Atlantis | 
+(4 rows)
+
+SELECT sum((SELECT 2)), count(*) FROM city;
+ sum | count 
+-----+-------
+   8 |     4
+(1 row)
+
+SELECT DISTINCT (SELECT 1) AS one FROM city ORDER BY (SELECT 1);
+ one 
+-----
+   1
+(1 row)
+
+-- IN
+SELECT name FROM city WHERE country IN (SELECT id FROM country WHERE name LIKE '%a%') ORDER BY id;
+ name  
+-------
+ Rome
+ Milan
+ Paris
+(3 rows)
+
+SELECT name FROM city WHERE country NOT IN (SELECT id FROM country WHERE name = 'Italy') ORDER BY id;
+ name  
+-------
+ Paris
+(1 row)
+
+SELECT name FROM city WHERE country IN (SELECT id FROM country WHERE name = 'Peru');
+ name 
+------
+(0 rows)
+
+SELECT name FROM city WHERE country IN (SELECT id FROM country WHERE name = 'Italy') AND id > 1;
+ name  
+-------
+ Milan
+(1 row)
+
+SELECT name FROM city WHERE id = 3 OR country IN (SELECT id FROM country WHERE name = 'Italy') ORDER BY id;
+ name  
+-------
+ Rome
+ Milan
+ Paris
+(3 rows)
+
+SELECT id IN (SELECT code - 38 FROM country) AS there, id NOT IN (SELECT code - 38 FROM country) AS away FROM city ORDER BY id;
+ there | away 
+-------+------
+ t     | f
+       | 
+       | 
+       | 
+(4 rows)
+
+-- With no rows IN is false for NULL too, and with a NULL among them NOT IN is never true.
+SELECT NULL IN (SELECT 1), NULL IN (SELECT 1 WHERE false), NULL NOT IN (SELECT 1 WHERE false);
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+          | f        | t
+(1 row)
+
+SELECT 1 IN (SELECT NULL::int), 1 NOT IN (SELECT NULL::int), 1 IN (SELECT 1 WHERE false);
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+          |          | f
+(1 row)
+
+SELECT name FROM city WHERE id NOT IN (SELECT country FROM city) ORDER BY id;
+ name 
+------
+(0 rows)
+
+SELECT name FROM city WHERE country NOT IN (SELECT id FROM country WHERE false) ORDER BY id;
+   name   
+----------
+ Rome
+ Milan
+ Paris
+ Atlantis
+(4 rows)
+
+-- Two pairs of parentheses change nothing, and in a list it is one value.
+SELECT 3 IN ((SELECT id FROM city)), 3 IN ((SELECT 2), 3), 3 IN ((SELECT 2) + 1);
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | t        | t
+(1 row)
+
+SELECT 3 IN ((SELECT id FROM city), 4);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+-- Types are settled as for an equation.
+SELECT '1' IN (SELECT id FROM city), 1 IN (SELECT 1.0::float8), 'Rome' IN (SELECT name FROM city);
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | t        | t
+(1 row)
+
+SELECT '2024-01-01 00:00+00'::timestamptz IN (SELECT '2024-01-01'::date);
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT 1 IN (SELECT name FROM city);
+ERROR:  42883: operator does not exist: integer = text
+LINE 1: SELECT 1 IN (SELECT name FROM city);
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'x' IN (SELECT id FROM city);
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT 'x' IN (SELECT id FROM city);
+               ^
+SELECT id FROM city WHERE id IN (SELECT id FROM country WHERE name = $1) AND name = $2 \bind Italy Rome \g
+ id 
+----
+  1
+(1 row)
+
+SELECT name FROM city WHERE $1 IN (SELECT id FROM country) ORDER BY id LIMIT (SELECT $2::int) \bind 3 2 \g
+ name  
+-------
+ Rome
+ Milan
+(2 rows)
+
+SELECT (SELECT $1), (SELECT name FROM city WHERE id = $2) \bind x 3 \g
+ ?column? | name  
+----------+-------
+ x        | Paris
+(1 row)
+
+-- EXISTS asks for a row, and not for what is in it.
+SELECT EXISTS (SELECT 1 FROM city WHERE id = 3), EXISTS (SELECT * FROM city WHERE id = 30) AS thirty;
+ exists | thirty 
+--------+--------
+ t      | f
+(1 row)
+
+SELECT EXISTS (SELECT), NOT EXISTS (SELECT id, name FROM city), EXISTS (SELECT count(*) FROM city WHERE false);
+ exists | ?column? | exists 
+--------+----------+--------
+ t      | f        | t
+(1 row)
+
+SELECT EXISTS (SELECT 1 / 0), EXISTS (SELECT id FROM city ORDER BY id OFFSET 4), EXISTS (SELECT id FROM city LIMIT 0);
+ exists | exists | exists 
+--------+--------+--------
+ t      | f      | f
+(1 row)
+
+SELECT EXISTS ((SELECT 1)), EXISTS (SELECT country FROM city GROUP BY country HAVING count(*) > 2);
+ exists | exists 
+--------+--------
+ t      | f
+(1 row)
+
+-- In FROM
+SELECT * FROM (SELECT id, upper(name) AS name, 'x' FROM city) AS c WHERE c.id > 2 ORDER BY c.id;
+ id |   name   | ?column? 
+----+----------+----------
+  3 | PARIS    | x
+  4 | ATLANTIS | x
+(2 rows)
+
+SELECT count(*), max(n) FROM (SELECT country, count(*) AS n FROM city GROUP BY country) AS c;
+ count | max 
+-------+-----
+     3 |   2
+(1 row)
+
+SELECT k.name, c.cities FROM country k LEFT JOIN (SELECT country, count(*) AS cities FROM city GROUP BY country) c
+    ON c.country = k.id ORDER BY k.id;
+  name  | cities 
+--------+--------
+ Italy  |      2
+ France |      1
+ Spain  |       
+(3 rows)
+
+SELECT x.name FROM (SELECT id, name FROM city ORDER BY id DESC LIMIT 2) x WHERE x.id < 4;
+ name  
+-------
+ Paris
+(1 row)
+
+SELECT a FROM (SELECT a + 1 AS a FROM (SELECT a + 1 AS a FROM (SELECT 1 AS a) x) x) x;
+ a 
+---
+ 3
+(1 row)
+
+SELECT x.id, y.id FROM (SELECT id FROM city) x, (SELECT id FROM country WHERE id <> 2) y WHERE x.id = y.id + 1 ORDER BY 1;
+ id | id 
+----+----
+  2 |  1
+  4 |  3
+(2 rows)
+
+SELECT count(*) FROM (SELECT) AS nothing, (SELECT 1 WHERE false) AS never;
+ count 
+-------
+     0
+(1 row)
+
+SELECT pg_typeof(x."?column?") FROM (SELECT 'x') AS x;
+ pg_typeof 
+-----------
+ text
+(1 row)
+
+SELECT a FROM (SELECT 1 AS a, 2 AS a) x;
+ERROR:  42702: column reference "a" is ambiguous
+LINE 1: SELECT a FROM (SELECT 1 AS a, 2 AS a) x;
+               ^
+SELECT * FROM (SELECT 1 AS a) x, (SELECT 2 AS b) x;
+ERROR:  42712: table name "x" specified more than once
+SELECT x.name, count(*) FROM (SELECT id, name FROM city) x GROUP BY x.id;
+ERROR:  42803: column "x.name" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT x.name, count(*) FROM (SELECT id, name FROM city) x G...
+               ^
+SELECT * FROM (SELECT nothing) x;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT * FROM (SELECT nothing) x;
+                              ^
+-- A statement reads all that it needs before it writes, so it never sees its own changes.
+INSERT INTO city (id, name, country)
+    VALUES ((SELECT max(id) + 1 FROM city), 'Lyon', (SELECT id FROM country WHERE name = 'France')),
+           ((SELECT max(id) + 2 FROM city), 'Nice', 2)
+    RETURNING *, (SELECT count(*) FROM city) AS cities;
+ id | name | country | founded | cities 
+----+------+---------+---------+--------
+  5 | Lyon |       2 |         |      4
+  6 | Nice |       2 |         |      4
+(2 rows)
+
+INSERT INTO city (id, name) SELECT 7, 'Turin' WHERE NOT EXISTS (SELECT 1 FROM city WHERE name = 'Turin');
+INSERT INTO city (id, name) SELECT 8, 'Turin' WHERE NOT EXISTS (SELECT 1 FROM city WHERE name = 'Turin');
+INSERT INTO city (id, name) VALUES (7, 'Torino')
+    ON CONFLICT (id) DO UPDATE SET country = (SELECT id FROM country WHERE name = 'Italy'), name = excluded.name
+    WHERE EXISTS (SELECT 1 FROM country) RETURNING *;
+ id |  name  | country | founded 
+----+--------+---------+---------
+  7 | Torino |       1 | 
+(1 row)
+
+UPDATE city SET country = (SELECT max(id) FROM country), id = id + (SELECT max(id) FROM city)
+    WHERE country IN (SELECT id FROM country WHERE name = 'Italy')
+    RETURNING id, name, country, (SELECT max(id) FROM city) AS before;
+ id |  name  | country | before 
+----+--------+---------+--------
+  8 | Rome   |       3 |      7
+  9 | Milan  |       3 |      7
+ 14 | Torino |       3 |      7
+(3 rows)
+
+DELETE FROM city WHERE id IN (SELECT id FROM city ORDER BY id DESC LIMIT 2) RETURNING id;
+ id 
+----
+  9
+ 14
+(2 rows)
+
+SELECT id, name, country FROM city ORDER BY id;
+ id |   name   | country 
+----+----------+---------
+  3 | Paris    |       2
+  4 | Atlantis |        
+  5 | Lyon     |       2
+  6 | Nice     |       2
+  8 | Rome     |       3
+(5 rows)
+
+-- An error in a subquery only counts if a row asks for the value.
+SELECT (SELECT id FROM city);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+SELECT CASE WHEN (SELECT count(*) FROM city) = 1 THEN (SELECT id FROM city) ELSE 0 END AS only;
+ only 
+------
+    0
+(1 row)
+
+SELECT id FROM city WHERE founded > '2024-01-01' AND country + 1 = (SELECT id FROM city);
+ id 
+----
+(0 rows)
+
+SELECT id FROM city WHERE country + 1 = (SELECT id FROM city);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+-- What can't be
+SELECT (SELECT 1, 2);
+ERROR:  42601: subquery must return only one column
+LINE 1: SELECT (SELECT 1, 2);
+               ^
+SELECT (SELECT);
+ERROR:  42601: subquery must return only one column
+LINE 1: SELECT (SELECT);
+               ^
+SELECT 1 IN (SELECT 1, 2);
+ERROR:  42601: subquery has too many columns
+LINE 1: SELECT 1 IN (SELECT 1, 2);
+                 ^
+SELECT 1 IN (SELECT);
+ERROR:  42601: subquery has too few columns
+LINE 1: SELECT 1 IN (SELECT);
+                 ^
+SELECT id FROM city WHERE (SELECT 1);
+ERROR:  42804: argument of WHERE must be type boolean, not type integer
+LINE 1: SELECT id FROM city WHERE (SELECT 1);
+                                  ^
+SELECT id FROM city WHERE id = (SELECT id FROM nowhere);
+ERROR:  42P01: relation "nowhere" does not exist
+LINE 1: SELECT id FROM city WHERE id = (SELECT id FROM nowhere);
+                                                       ^
+SELECT id FROM city WHERE id IN (SELECT nothing);
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT id FROM city WHERE id IN (SELECT nothing);
+                                                ^
+SELECT id FROM city LIMIT (SELECT name FROM city);
+ERROR:  42804: argument of LIMIT must be type bigint, not type text
+LINE 1: SELECT id FROM city LIMIT (SELECT name FROM city);
+                                  ^
+SELECT exists(1);
+ERROR:  42601: syntax error at or near "1"
+LINE 1: SELECT exists(1);
+                      ^
+CREATE TABLE bad (a int CHECK (a > (SELECT 1)));
+ERROR:  0A000: cannot use subquery in check constraint
+LINE 1: CREATE TABLE bad (a int CHECK (a > (SELECT 1)));
+                                           ^
+CREATE TABLE bad (a int, CHECK (EXISTS (SELECT 1)));
+ERROR:  0A000: cannot use subquery in check constraint
+LINE 1: CREATE TABLE bad (a int, CHECK (EXISTS (SELECT 1)));
+                                        ^
+CREATE TABLE bad (a int DEFAULT (SELECT 1));
+ERROR:  0A000: cannot use subquery in DEFAULT expression
+LINE 1: CREATE TABLE bad (a int DEFAULT (SELECT 1));
+                                        ^
+UPDATE city SET id = (SELECT name FROM city);
+ERROR:  42804: column "id" is of type integer but expression is of type text
+LINE 1: UPDATE city SET id = (SELECT name FROM city);
+                             ^
+HINT:  You will need to rewrite or cast the expression.

@@ -22,7 +22,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   model of both is there already, with a proof that it's enough to wait for the flush.
 - **`SELECT .. FOR UPDATE` and foreign keys.** The engine has the locks on rows that both need, with theorems about them.
   No SQL asks for one yet.
-- **The SQL that is missed most:** `ALTER TABLE`, subqueries, `numeric`, `interval`, `COPY` and savepoints.
+- **The SQL that is missed most:** `ALTER TABLE`, correlated subqueries, `numeric`, `interval`, `COPY` and savepoints.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
 - **A log format that lasts.** A later release has to read every log of an earlier one. What is missing is this promise,
   and old logs that every release is tested with. The other way round, a release refuses a log that it can't read whole,

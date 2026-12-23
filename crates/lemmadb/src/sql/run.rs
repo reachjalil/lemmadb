@@ -5,7 +5,7 @@
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
 use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
-use super::bind::{Binder, Context, DEFAULTS, Source};
+use super::bind::{Binder, CHECKS, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
@@ -86,6 +86,8 @@ pub struct Work<'a> {
     pub notices: Vec<Error>,
     /// What EXPLAIN shows, if this is for one
     pub plan: Option<Vec<String>>,
+    /// What it shows for each subquery
+    pub subplans: Vec<Vec<String>>,
     /// How many bytes the rows take that its queries have made
     pub made: usize,
 }
@@ -285,8 +287,20 @@ impl<'a> Work<'a> {
         limits: Limits,
         is_alone: bool,
     ) -> Work<'a> {
-        let (since, notices, plan) = (None, Vec::new(), None);
-        Work { turn, store, transaction, context, limits, since, is_alone, waited: false, notices, plan, made: 0 }
+        Work {
+            turn,
+            store,
+            transaction,
+            context,
+            limits,
+            since: None,
+            is_alone,
+            waited: false,
+            notices: Vec::new(),
+            plan: None,
+            subplans: Vec::new(),
+            made: 0,
+        }
     }
 
     /// What the sessions share. Nobody may keep this while it waits, since the others need it too.
@@ -374,6 +388,8 @@ impl<'a> Work<'a> {
                 &delete.returning,
             )?),
             Statement::Explain(inner) => {
+                // The subqueries run while their names are settled, and it shows their steps too.
+                self.plan = Some(Vec::new());
                 let columns = vec![Column { name: "QUERY PLAN".to_string(), kind: Type::Text }];
                 Ready::Explain(Box::new(self.bind(inner)?), columns)
             }
@@ -403,7 +419,7 @@ impl<'a> Work<'a> {
 
     pub fn bind_checks(&mut self, table: &Table) -> Result<Vec<Exp>, Error> {
         let sources = [source(table, None, 0)];
-        let mut binder = Binder::new(&sources, &mut self.context, "check constraints");
+        let mut binder = Binder::new(&sources, self, CHECKS);
         table.checks.iter().map(|check| binder.condition(&check.expr, "CHECK")).collect()
     }
 
@@ -414,7 +430,7 @@ impl<'a> Work<'a> {
             return Ok(Fill::Next);
         }
         let Some(default) = &definition.default else { return Ok(Fill::Value(Exp::value(Value::Null))) };
-        let mut binder = Binder::new(&[], &mut self.context, DEFAULTS);
+        let mut binder = Binder::new(&[], self, DEFAULTS);
         let it = binder.expr(default)?;
         Ok(Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "default expression")?))
     }
@@ -459,7 +475,7 @@ impl<'a> Work<'a> {
                 let (query, values) = select::bind(self, select, true)?;
                 let places: Vec<Option<usize>> = values.iter().map(|it| Some(it.at)).collect();
                 check_count(insert, targets.len(), &places)?;
-                let mut binder = Binder::new(&[], &mut self.context, "");
+                let mut binder = Binder::new(&[], self, "");
                 for (column, it) in targets.iter().zip(values) {
                     check_identity(table, *column)?;
                     let definition = &table.columns[*column];
@@ -481,7 +497,7 @@ impl<'a> Work<'a> {
             let Some(expr) = expr else { continue };
             check_identity(table, *column)?;
             let definition = &table.columns[*column];
-            let mut binder = Binder::new(&[], &mut self.context, "VALUES");
+            let mut binder = Binder::new(&[], self, "VALUES");
             let it = binder.expr(expr)?;
             let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
             set.push((*column, Fill::Value(value)));
@@ -509,7 +525,7 @@ impl<'a> Work<'a> {
         let excluded = Source { name: "excluded".to_string(), ..source(table, None, table.columns.len()) };
         let sources = [source(table, None, 0), excluded];
         let set = self.bind_set(table, &sources, set)?;
-        let mut binder = Binder::new(&sources, &mut self.context, "WHERE");
+        let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
         Ok(Conflict { index, update: Some((set, filter)) })
     }
@@ -537,7 +553,7 @@ impl<'a> Work<'a> {
                     return Err(Error::new("428C9", message).detail(is_always(&name.text)));
                 }
                 Some(value) => {
-                    let mut binder = Binder::new(sources, &mut self.context, "UPDATE");
+                    let mut binder = Binder::new(sources, self, "UPDATE");
                     let it = binder.expr(value)?;
                     Fill::Value(binder.assign(it, &name.text, definition.kind, "expression")?)
                 }
@@ -558,7 +574,7 @@ impl<'a> Work<'a> {
         let rules = self.target(name)?;
         let table = &rules.table;
         let sources = [source(table, alias.as_ref(), 0)];
-        let mut binder = Binder::new(&sources, &mut self.context, "WHERE");
+        let mut binder = Binder::new(&sources, self, "WHERE");
         let conditions = match filter {
             Some(filter) => select::conditions(&mut binder, filter, "WHERE")?,
             None => Vec::new(),
@@ -575,7 +591,7 @@ impl<'a> Work<'a> {
             return Ok(None);
         }
         let sources = [source(table, alias, 0)];
-        let mut binder = Binder::new(&sources, &mut self.context, "RETURNING");
+        let mut binder = Binder::new(&sources, self, "RETURNING");
         let outputs = outputs(&mut binder, items, false)?;
         Ok(Some(outputs.into_iter().map(|(name, it)| (Column { name, kind: it.kind }, it.exp)).unzip()))
     }
@@ -603,9 +619,12 @@ impl<'a> Work<'a> {
             Ready::Insert(insert) => self.insert(insert),
             Ready::Change(change) => self.change(change),
             Ready::Explain(inner, columns) => {
-                self.plan = Some(Vec::new());
                 self.explain(inner)?;
-                let lines = self.plan.take().unwrap_or_default();
+                let mut lines = self.plan.take().unwrap_or_default();
+                for (at, steps) in std::mem::take(&mut self.subplans).into_iter().enumerate() {
+                    lines.push(format!("  InitPlan {}", at + 1));
+                    lines.extend(under(steps).map(|line| format!("  {line}")));
+                }
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }

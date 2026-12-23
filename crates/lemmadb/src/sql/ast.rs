@@ -230,6 +230,8 @@ pub enum From {
     Table(Name),
     /// `generate_series(1, 10)`
     Call(Name, Vec<Expr>),
+    /// `(SELECT ...) AS name`. The name is here and no alias.
+    Query(Name, Box<Select>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +289,11 @@ pub enum Node {
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
     Call(Call),
+    /// `(SELECT ...)` as a value
+    Query(Box<Select>),
+    Exists(Box<Select>),
+    /// `IN (SELECT ...)`, or `NOT IN` if the flag is set
+    InQuery(Box<Expr>, Box<Select>, bool),
 }
 
 /// `WHEN test THEN value`

@@ -47,19 +47,39 @@ fn run(depth: usize) -> Vec<(String, String)> {
 }
 
 /// On a thread with the stack that a client gets, and not for longer than this takes on a busy machine
-fn within_a_minute(depth: usize) -> Vec<(String, String)> {
+fn within_a_minute<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (tell, told) = channel();
-    thread::Builder::new().stack_size(16 << 20).spawn(move || tell.send(run(depth))).unwrap();
+    thread::Builder::new().stack_size(16 << 20).spawn(move || tell.send(work())).unwrap();
     told.recv_timeout(Duration::from_secs(60)).expect("a deep statement never ends, or it broke its thread")
 }
 
 #[test]
 fn deep_expressions_are_answered_or_refused_soon() {
-    assert_eq!(within_a_minute(8), []);
-    let refused = within_a_minute(197);
+    assert_eq!(within_a_minute(|| run(8)), []);
+    let refused = within_a_minute(|| run(197));
     for (nest, error) in &refused {
         assert_eq!(error, "54001 expression is too complex", "{nest}");
     }
     let nests: Vec<&str> = refused.iter().map(|(nest, _)| &nest[..]).collect();
     assert_eq!(nests.len(), 9, "only what copies its operand, once in each of three statements: {nests:?}");
+}
+
+/// The parser takes fewer of these, since each is a query with a stack of its own.
+#[test]
+fn deep_subqueries_are_answered() {
+    let answers = within_a_minute(|| {
+        let mut session = Database::memory().connect();
+        session.run("CREATE TABLE t (a int PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)").unwrap();
+        let nests = [
+            (8, "(SELECT a FROM t WHERE a = 1 + (SELECT count(*) FROM t WHERE a < ", "))"),
+            (6, "(SELECT max(a) FROM t WHERE a IN (SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t WHERE a = ", ")))"),
+            (8, "(SELECT max(a) FROM (SELECT a FROM t WHERE a = ", ") AS x)"),
+        ];
+        nests.map(|(count, before, behind)| {
+            let deep = before.repeat(count) + "1" + &behind.repeat(count);
+            session.run(&format!("EXPLAIN SELECT {deep}")).unwrap();
+            session.run(&format!("SELECT {deep}")).unwrap()[0].text(0, 0)
+        })
+    });
+    assert_eq!(answers, ["1", "3", "1"].map(|answer| Some(answer.to_string())));
 }

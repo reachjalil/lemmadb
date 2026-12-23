@@ -68,6 +68,8 @@ fn one_statement_has_many_spellings() {
         ("SELECT 1 OFFSET 5 ROWS FETCH NEXT 2 ROWS ONLY", "SELECT 1 LIMIT 2 OFFSET 5"),
         ("SELECT 1 LIMIT ALL", "SELECT 1"),
         ("((SELECT 1))", "SELECT 1"),
+        ("SELECT ((SELECT 1)), EXISTS ((SELECT 1))", "SELECT (SELECT 1), EXISTS (SELECT 1)"),
+        ("SELECT a IN ((SELECT 1))", "SELECT a IN (SELECT 1)"),
         ("SELECT/* a /* comment */ in */1--and one more", "SELECT 1"),
     ];
     for (spelling, plain) in same {
@@ -248,7 +250,9 @@ SELECT a AND b AND c AND d, a AND (b AND c), (a OR b) AND NOT c, (a AND b) IS TR
 SELECT a - b - c, a - (b - c), (a + b) * c, -a, -(-a), a - -5, (-5)::smallint, -5::smallint, (a || b)::text, 1.50, 5.
 SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS NOT DISTINCT FROM (b = c), a IS NOT FALSE
 SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c) AND d, a LIKE 'x%', a NOT ILIKE b || '%'
-SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"(a), \"select\"(a)";
+SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
+SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
+SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"(a), \"select\"(a), \"exists\"(a)";
     for sql in statements.lines() {
         // Only the words of the program are written in capitals here, and `TRUE` in the tree is a flag.
         let printed = one(sql).to_string();
@@ -371,10 +375,12 @@ fn what_is_missing_is_refused_by_its_name() {
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT 1 UNION SELECT 2", 9, "UNION"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
-        ("SELECT (SELECT 1)", 7, "a subquery"),
-        ("SELECT * FROM (SELECT 1) AS x", 14, "a subquery"),
-        ("SELECT a IN (SELECT 1)", 12, "a subquery"),
-        ("SELECT EXISTS (SELECT 1)", 7, "EXISTS"),
+        ("SELECT * FROM (SELECT 1)", 14, "a subquery in FROM without an alias"),
+        ("SELECT * FROM (SELECT 1) x (a)", 27, "a list of columns behind an alias"),
+        ("SELECT a IN (VALUES (1))", 13, "VALUES"),
+        ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
+        ("SELECT ((SELECT 1) LIMIT 1)", 19, "a clause behind a query in parentheses"),
+        ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
         ("SELECT EXTRACT(year FROM a)", 7, "EXTRACT"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("SELECT ARRAY[1]", 7, "ARRAY"),
@@ -405,7 +411,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 12] = [
+    let nests: [(usize, Nest); 15] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -418,6 +424,9 @@ fn nothing_is_too_deep_for_the_stack() {
         (199, |n| "CASE WHEN a THEN ".repeat(n) + "a" + &" END".repeat(n)),
         (199, |n| "CAST(".repeat(n) + "a" + &" AS int)".repeat(n)),
         (199, |n| "f(".repeat(n) + "a" + &")".repeat(n)),
+        (19, |n| "(SELECT ".repeat(n) + "a" + &")".repeat(n)),
+        (19, |n| "a IN (SELECT ".repeat(n) + "a" + &")".repeat(n)),
+        (22, |n| "(SELECT * FROM ".repeat(n) + "t" + &") AS x".repeat(n - 1) + ")"),
     ];
     for (deepest, nest) in nests {
         // What is taken once is taken again after it was printed, since the catalog does that.

@@ -88,7 +88,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key s
     with (|with ordinality|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extract (|grouping (|json_array (|\
+const VALUES: &str = "all (|any (|array|current_role|current_time|extract (|grouping (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
     json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|overlay (|position (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
@@ -110,7 +110,10 @@ const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|f
     union|varying|where|window|with|within|without|year";
 
 /// How a subquery begins
-const QUERY: &str = "( select|( with|( values|( table|( ( select";
+const QUERY: &str = "( select|( with|( values (|( table|( ( select";
+
+/// What can stand behind a whole query. Behind one in parentheses, it isn't taken yet.
+const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 
 /// The schemas with PostgreSQL's catalog
 const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
@@ -163,7 +166,7 @@ pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
 
 /// Whether a call of a function with this name needs quotes, because the word has a grammar of its own
 pub(super) fn is_special(name: &str) -> bool {
-    name == "trim" || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
+    matches!(name, "exists" | "trim") || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
 }
 
 /// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
@@ -857,7 +860,7 @@ impl Parser<'_> {
         for _ in 0..open {
             self.expect(")")?;
         }
-        if open > 0 && self.is("except|fetch|for|intersect|limit|offset|order|union") {
+        if open > 0 && self.is(BEHIND) {
             return self.refuse("a clause behind a query in parentheses");
         }
         Ok(Select { distinct, items, from, filter, group, having, order, limit, offset })
@@ -907,8 +910,11 @@ impl Parser<'_> {
     }
 
     fn source(&mut self) -> Parsed<Source> {
+        if self.is_query() {
+            return self.query_source();
+        }
         if self.is("(") {
-            return self.refuse(if self.is(QUERY) { "a subquery" } else { "a join in parentheses" });
+            return self.refuse("a join in parentheses");
         }
         self.without("json_table (|lateral|rows from|xmltable (")?;
         let from = if self.is_sign(1, "(") {
@@ -929,6 +935,16 @@ impl Parser<'_> {
             return self.refuse("a list of columns behind an alias");
         }
         Ok(Source { from, alias })
+    }
+
+    fn query_source(&mut self) -> Parsed<Source> {
+        let at = self.at();
+        let select = self.query()?;
+        match self.alias()? {
+            Some(_) if self.is("(") => self.refuse("a list of columns behind an alias"),
+            Some(name) => Ok(Source { from: From::Query(name, select), alias: None }),
+            None => stop(Error::unsupported("a subquery in FROM without an alias").at(at)),
+        }
     }
 
     fn group(&mut self) -> Parsed<Expr> {
@@ -1217,8 +1233,15 @@ impl Parser<'_> {
 
     fn one_of(&mut self, left: Box<Expr>, not: bool) -> Parsed<Node> {
         self.expect("in")?;
-        self.without_query()?;
-        Ok(Node::In(left, self.tuple(Self::expr)?, not))
+        if self.is_query() {
+            return Ok(Node::InQuery(left, self.query()?, not));
+        }
+        let mut all = self.tuple(Self::expr)?;
+        // `IN ((SELECT ...))` is about all rows of the query too, and only a longer list is about one value of it.
+        match all.pop() {
+            Some(Expr { node: Node::Query(select), .. }) if all.is_empty() => Ok(Node::InQuery(left, select, not)),
+            last => Ok(Node::In(left, all.into_iter().chain(last).collect(), not)),
+        }
     }
 
     fn between(&mut self, left: Box<Expr>, not: bool) -> Parsed<Node> {
@@ -1235,10 +1258,6 @@ impl Parser<'_> {
         let pattern = Box::new(self.operators(MATCH + 1)?);
         self.without("escape")?;
         Ok(Node::Like(left, pattern, not, any_case))
-    }
-
-    fn without_query(&self) -> Parsed<()> {
-        if self.is(QUERY) { self.refuse("a subquery") } else { Ok(()) }
     }
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
@@ -1284,12 +1303,38 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether a subquery comes next. Behind two parentheses, it can also be the first part of something else.
+    fn is_query(&self) -> bool {
+        self.is(QUERY) && !self.is("( (")
+    }
+
+    /// `(SELECT ...)` inside of a statement. The way through it takes about as much of the stack as ten operators do.
+    fn query(&mut self) -> Parsed<Box<Select>> {
+        let outer = mem::take(&mut self.height);
+        self.depth += 9;
+        self.check_depth()?;
+        self.expect("(")?;
+        let select = Box::new(self.select()?);
+        self.expect(")")?;
+        self.depth -= 9;
+        self.height = outer.max(self.height + 9);
+        self.check_depth()?;
+        Ok(select)
+    }
+
     fn parentheses(&mut self) -> Parsed<Expr> {
-        self.without_query()?;
+        let at = self.at();
+        if self.is_query() {
+            let select = self.query()?;
+            return self.node(at, Node::Query(select));
+        }
         self.expect("(")?;
         let inner = self.expr()?;
         if self.is(",") {
             return self.refuse("a row as a value");
+        }
+        if matches!(inner.node, Node::Query(_)) && self.is(BEHIND) {
+            return self.refuse("a clause behind a query in parentheses");
         }
         self.expect(")")?;
         if self.is(".") { self.refuse("a field of a value") } else { Ok(inner) }
@@ -1349,6 +1394,11 @@ impl Parser<'_> {
         self.without(VALUES)?;
         if self.is("trim (") {
             return self.trim();
+        }
+        if self.is("exists (") {
+            self.next += 1;
+            let select = self.query()?;
+            return self.node(at, Node::Exists(select));
         }
         if self.is(BARE) && !self.is("current_schema (") {
             let name = self.take_name(Class::Reserved)?;
