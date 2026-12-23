@@ -394,7 +394,7 @@ Each of these is refused by name:
 | `ALTER TABLE city ALTER id DROP IDENTITY`, and what else is about the numbers of a column, or its default | A new column with what you want, and an `UPDATE` that fills it |
 | `SELECT * FROM city WHERE id = ANY ('{1,2}')` | `id IN (1, 2)` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
-| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and `gen_random_uuid()` |
+| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
@@ -435,7 +435,7 @@ These run, and do something else than in PostgreSQL:
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `-0` in a `real` or a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
+| `-0` in a `real` or a `double precision`, or a `NaN` that a driver sends with bits of its own | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
