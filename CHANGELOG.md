@@ -49,6 +49,9 @@ database at all, until this version has dropped one of the two.
   names when it runs, also one that was made after it. `DEALLOCATE` as the first statement of a `REPEATABLE READ`
   transaction takes its snapshot, as in PostgreSQL. Such a transaction can see two rows with one primary key, one that
   somebody else has deleted since its snapshot and one of its own. `GROUP BY` that key makes one group of them now.
+- **The Rust library**: `Type` also has `Float4` and `Char`, and `Numeric` has in it how many digits there may be. So a
+  program that names `Type::Numeric`, or goes through all types, has to be changed. A `sum` of bigints and what `extract`
+  gives are a `Value::Text` now, and no longer a `Value::Int`. `Answer::text` still gives what PostgreSQL prints.
 - **Tests**: [Jepsen's test for transactions](https://lemmadb.com/notes/jepsen) runs against LemmaDB, and its results are in
   the repository.
 
