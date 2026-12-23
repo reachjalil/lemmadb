@@ -2,24 +2,24 @@
   "check": "corpus",
   "asks": "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
   "command": "python3 tests/corpus.py --out /tmp/corpus.json",
-  "commit": "a72a1626fd39e506d172eafe35ce2adfa5928eaa",
-  "date": "2026-12-23T09:34:17Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "85121953457820654e9f6d6a7b24ae0bd1d4c4a9",
+  "date": "2026-12-23T10:03:37Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "18.7",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51298903142",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51304200312",
   "counts": {
     "statements": 3919,
-    "passed": 2508,
-    "unsupported": 1152,
+    "passed": 2557,
+    "unsupported": 1103,
     "with another SQLSTATE": 175,
     "with another output": 84,
     "real differences": 35
   },
-  "seconds": 36.6,
+  "seconds": 36.4,
   "outcome": "counted",
   "corpus": {
     "commit": "https://github.com/Dampish0/rattledb/tree/29d4534f16ab879559067fb2c8a058ff01ed16e8/tests/regress/sql",
@@ -545,11 +545,11 @@
     },
     "queries/aggregates": {
       "statements": 100,
-      "passed": 84,
-      "unsupported": 16,
+      "passed": 88,
+      "unsupported": 12,
       "with another SQLSTATE": 0,
       "with another output": 0,
-      "which passed": "1-77 88-93 100",
+      "which passed": "1-77 84-93 100",
       "missed": [
         "78 85 0A000 ok SELECT string_agg(s,',' ORDER BY id) FROM rg_aggregates;",
         "79 86 0A000 ok SELECT g,string_agg(s,',' ORDER BY id) FROM rg_aggregates G…",
@@ -557,10 +557,6 @@
         "81 88 0A000 ok SELECT g,array_agg(n ORDER BY id) FROM rg_aggregates GROUP …",
         "82 89 0A000 ok SELECT json_agg(s ORDER BY id) FROM rg_aggregates;",
         "83 90 0A000 ok SELECT g,json_agg(s ORDER BY id) FROM rg_aggregates GROUP B…",
-        "84 91 0A000 ok SELECT bit_and(n) FROM rg_aggregates;",
-        "85 92 0A000 ok SELECT g,bit_and(n) FROM rg_aggregates GROUP BY g ORDER BY …",
-        "86 93 0A000 ok SELECT bit_or(n) FROM rg_aggregates;",
-        "87 94 0A000 ok SELECT g,bit_or(n) FROM rg_aggregates GROUP BY g ORDER BY g;",
         "94 101 0A000 ok SELECT count(*) FILTER (WHERE n=2) FROM rg_aggregates;",
         "95 102 0A000 ok SELECT g,count(*) FILTER (WHERE n=2) FROM rg_aggregates GRO…",
         "96 103 0A000 ok SELECT sum(n) FILTER (WHERE s IS NULL) FROM rg_aggregates;",
@@ -1575,78 +1571,30 @@
     },
     "types/int2": {
       "statements": 82,
-      "passed": 67,
-      "unsupported": 15,
+      "passed": 82,
+      "unsupported": 0,
       "with another SQLSTATE": 0,
       "with another output": 0,
-      "which passed": "1-51 53-62 69-74",
-      "missed": [
-        "52 55 0A000 ok SELECT ~1::int2;",
-        "63 66 0A000 ok SELECT (-17)::int2 & (5)::int2;",
-        "64 67 0A000 ok SELECT (12)::int2 & (-4)::int2;",
-        "65 68 0A000 ok SELECT (-17)::int2 | (5)::int2;",
-        "66 69 0A000 ok SELECT (12)::int2 | (-4)::int2;",
-        "67 70 0A000 ok SELECT (-17)::int2 # (5)::int2;",
-        "68 71 0A000 ok SELECT (12)::int2 # (-4)::int2;",
-        "75 78 0A000 ok SELECT (-17)::int2 ^ (5)::int2;",
-        "76 79 0A000 ok SELECT (12)::int2 ^ (-4)::int2;",
-        "77 80 0A000 ok SELECT (-3)::int2 << 0;",
-        "78 81 0A000 ok SELECT (-3)::int2 << 15;",
-        "79 82 0A000 ok SELECT (-3)::int2 << 16;",
-        "80 83 0A000 ok SELECT (-3)::int2 >> 0;",
-        "81 84 0A000 ok SELECT (-3)::int2 >> 15;",
-        "82 85 0A000 ok SELECT (-3)::int2 >> 16;"
-      ]
+      "which passed": "1-82",
+      "missed": []
     },
     "types/int4": {
       "statements": 82,
-      "passed": 67,
-      "unsupported": 15,
+      "passed": 82,
+      "unsupported": 0,
       "with another SQLSTATE": 0,
       "with another output": 0,
-      "which passed": "1-51 53-62 69-74",
-      "missed": [
-        "52 55 0A000 ok SELECT ~1::int4;",
-        "63 66 0A000 ok SELECT (-17)::int4 & (5)::int4;",
-        "64 67 0A000 ok SELECT (12)::int4 & (-4)::int4;",
-        "65 68 0A000 ok SELECT (-17)::int4 | (5)::int4;",
-        "66 69 0A000 ok SELECT (12)::int4 | (-4)::int4;",
-        "67 70 0A000 ok SELECT (-17)::int4 # (5)::int4;",
-        "68 71 0A000 ok SELECT (12)::int4 # (-4)::int4;",
-        "75 78 0A000 ok SELECT (-17)::int4 ^ (5)::int4;",
-        "76 79 0A000 ok SELECT (12)::int4 ^ (-4)::int4;",
-        "77 80 0A000 ok SELECT (-3)::int4 << 0;",
-        "78 81 0A000 ok SELECT (-3)::int4 << 31;",
-        "79 82 0A000 ok SELECT (-3)::int4 << 32;",
-        "80 83 0A000 ok SELECT (-3)::int4 >> 0;",
-        "81 84 0A000 ok SELECT (-3)::int4 >> 31;",
-        "82 85 0A000 ok SELECT (-3)::int4 >> 32;"
-      ]
+      "which passed": "1-82",
+      "missed": []
     },
     "types/int8": {
       "statements": 82,
-      "passed": 67,
-      "unsupported": 15,
+      "passed": 82,
+      "unsupported": 0,
       "with another SQLSTATE": 0,
       "with another output": 0,
-      "which passed": "1-51 53-62 69-74",
-      "missed": [
-        "52 55 0A000 ok SELECT ~1::int8;",
-        "63 66 0A000 ok SELECT (-17)::int8 & (5)::int8;",
-        "64 67 0A000 ok SELECT (12)::int8 & (-4)::int8;",
-        "65 68 0A000 ok SELECT (-17)::int8 | (5)::int8;",
-        "66 69 0A000 ok SELECT (12)::int8 | (-4)::int8;",
-        "67 70 0A000 ok SELECT (-17)::int8 # (5)::int8;",
-        "68 71 0A000 ok SELECT (12)::int8 # (-4)::int8;",
-        "75 78 0A000 ok SELECT (-17)::int8 ^ (5)::int8;",
-        "76 79 0A000 ok SELECT (12)::int8 ^ (-4)::int8;",
-        "77 80 0A000 ok SELECT (-3)::int8 << 0;",
-        "78 81 0A000 ok SELECT (-3)::int8 << 63;",
-        "79 82 0A000 ok SELECT (-3)::int8 << 64;",
-        "80 83 0A000 ok SELECT (-3)::int8 >> 0;",
-        "81 84 0A000 ok SELECT (-3)::int8 >> 63;",
-        "82 85 0A000 ok SELECT (-3)::int8 >> 64;"
-      ]
+      "which passed": "1-82",
+      "missed": []
     },
     "types/interval": {
       "statements": 64,
@@ -2145,6 +2093,6 @@
   },
   "reads": {
     "files": 51,
-    "sha256": "3fb8595e5bf50ee1f262efdae9dbae7a2d1d9e89b4a2656f0ebace82693e313f"
+    "sha256": "dbee2a54627ad080bda6a53e9c832afa62aab77a6f0ae7f346f8b7e7416e8657"
   }
 }

@@ -2,22 +2,22 @@
   "check": "sql-scripts",
   "asks": "Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL?",
   "command": "cp -R tests/sql tests/differences.sql tests/compare.py tests/servers.py tests/client.py /tmp && python3 /tmp/compare.py --postgres && diff -r tests/sql /tmp/sql && diff tests/differences.postgresql.out /tmp/differences.postgresql.out && python3 tests/compare.py",
-  "commit": "b60fd9901f7074512fc304e471cc9f6223bfbf39",
-  "date": "2026-12-23T08:08:08Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "85121953457820654e9f6d6a7b24ae0bd1d4c4a9",
+  "date": "2026-12-23T10:02:33Z",
+  "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "18.7",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51282997971",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51304200312",
   "counts": {
-    "scripts": 25
+    "scripts": 30
   },
-  "seconds": 28.2,
+  "seconds": 29.6,
   "outcome": "passed",
   "reads": {
-    "files": 101,
-    "sha256": "cbdde6d7e9e782e67995a2ea982702277abb1f10823f03a754900bd601c1c4a5"
+    "files": 112,
+    "sha256": "917baa11dff893ec718e7ae018808ffc9142a41b0cb2339e0bd609c70767293b"
   }
 }

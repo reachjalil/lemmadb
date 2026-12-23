@@ -2,25 +2,25 @@
   "check": "postgres",
   "asks": "Does the engine answer as PostgreSQL does, with several transactions at once and after crashes?",
   "command": "engine/tools/shell.sh /tmp/shell && python3 engine/lemma_core/tests/postgres.py /tmp/shell --rounds 20 --steps 500",
-  "commit": "7ccb1a0186d49c231b9f2e300579246c620007c7",
-  "date": "2026-12-23T07:20:14Z",
-  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
+  "commit": "85121953457820654e9f6d6a7b24ae0bd1d4c4a9",
+  "date": "2026-12-23T10:02:52Z",
+  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "18.7",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51274580205",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51304200312",
   "counts": {
     "answers": 20515,
     "after a crash": 5196,
     "through an index after a crash": 1255,
     "blocked or refused": 783
   },
-  "seconds": 40.0,
+  "seconds": 43.2,
   "outcome": "passed",
   "reads": {
     "files": 15,
-    "sha256": "f9d7d020fe7d13f9c8698744ac962716e6eb933980fb27319263ded233eb8e40"
+    "sha256": "10c31431cdf8f5c7032ac44a9b1a97d45afef2d55969f97e30739447959cded5"
   }
 }
