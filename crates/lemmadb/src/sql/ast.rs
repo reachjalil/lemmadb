@@ -74,8 +74,8 @@ pub enum Statement {
     /// Frees dead rows and writes a shorter log. That is always done for all tables, and those that the text names
     /// only have to be there.
     Vacuum(Vec<Name>),
-    /// `SET name = value`, with the value as text. `None` is `DEFAULT`.
-    Set(Name, Option<String>),
+    /// `SET name = value`, with the value as text. Some settings take a list. `None` is `DEFAULT`.
+    Set(Name, Option<Vec<String>>),
     /// `None` is `RESET ALL`.
     Reset(Option<Name>),
     /// `SHOW ALL` has the name `all`.

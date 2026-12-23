@@ -3,16 +3,18 @@
 //! LemmaDB has one time zone, one encoding and so on. So a setting takes only the values that it really
 //! follows, and anything else is an error instead of a surprise later.
 
-use super::ast::{Isolation, Statement};
-use super::bind::{Login, OWN_NAME, SERVER_VERSION};
+use super::ast::{Isolation, Name, Statement};
+use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
 use super::types::{DateOrder, Type};
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
-/// is an encoding, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 27] = [
+/// is an encoding, `path` is a list of schemas, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows
+/// a value.
+const SETTINGS: [(&str, &str, &str); 28] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("client_encoding", "UTF8", "encoding"),
@@ -26,13 +28,10 @@ const SETTINGS: [(&str, &str, &str); 27] = [
     ("integer_datetimes", "on", "!"),
     ("IntervalStyle", "postgres", "postgres_verbose|sql_standard|iso_8601"),
     ("is_superuser", "off", "!"),
+    ("lc_monetary", "C", ""),
     ("lock_timeout", "0", "ms"),
     ("max_identifier_length", "63", "!"),
-    (
-        "search_path",
-        "\"$user\", public",
-        "$user, public=\"$user\", public|public|public, pg_catalog|pg_catalog, public",
-    ),
+    (PATH, "\"$user\", public", "path"),
     ("server_encoding", "UTF8", "!"),
     ("server_version", SERVER_VERSION, "!"),
     ("server_version_num", "180000", "!"),
@@ -40,7 +39,7 @@ const SETTINGS: [(&str, &str, &str); 27] = [
     ("standard_conforming_strings", "on", "true=on"),
     ("statement_timeout", "0", "ms"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
-    ("TimeZone", "UTC", "GMT|Etc/UTC"),
+    ("TimeZone", "UTC", UTC),
     ("work_mem", "4MB", "kB"),
     *ISOLATION,
     ("transaction_read_only", "off", "false=off"),
@@ -66,6 +65,11 @@ const REPORTED: [&str; 14] = [
 ];
 
 const USER: &str = "session_authorization";
+const PATH: &str = "search_path";
+
+/// What else means UTC. A number or an interval says how far the zone is from it.
+const UTC: &str = "GMT|UCT|Zulu|Universal|Greenwich|Etc/UTC|Etc/GMT|Etc/UCT|Etc/Zulu|Etc/Universal|Etc/Greenwich|\
+    0=<+00>-00|+00=<+00>-00|+00:00|-00:00|00:00";
 
 /// This one belongs to the transaction, and not to the session as the others do.
 const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
@@ -120,6 +124,10 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "encoding" {
         return encoding(value);
     }
+    if *others == "path" {
+        let other = || Error::unsupported("a schema other than public in search_path");
+        return schemas(value).map(|_| value.to_string()).ok_or_else(other);
+    }
     if let Some(found) = [*first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
         return Ok(shown(found));
     }
@@ -130,6 +138,8 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
     Err(error.hint(if *name == "IntervalStyle" {
         "Available values: postgres, postgres_verbose, sql_standard, iso_8601.".to_string()
+    } else if *name == "TimeZone" {
+        "LemmaDB has no other zone than UTC.".to_string()
     } else if is_level {
         "Available values: serializable, repeatable read, read committed, read uncommitted.".to_string()
     } else {
@@ -138,6 +148,22 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         all.dedup();
         format!("LemmaDB only takes: {}.", all.join("; "))
     }))
+}
+
+/// The schemas that are there, in the order of a search_path, which has names as SQL does. `None` if it has another one.
+fn schemas(path: &str) -> Option<Vec<&'static str>> {
+    let mut found = Vec::new();
+    for name in path.split(',').map(str::trim) {
+        let quoted = name.strip_prefix('"').and_then(|name| name.strip_suffix('"'));
+        let is = |own: &str| quoted.map_or(name.eq_ignore_ascii_case(own), |quoted| quoted == own);
+        match ["public", "pg_catalog"].into_iter().find(|own| is(own)) {
+            Some(own) => found.push(own),
+            // A user has no schema of his own, and nobody has one without a name.
+            None if is("$user") || quoted == Some("") || path.trim().is_empty() => {}
+            None => return None,
+        }
+    }
+    Some(found)
 }
 
 /// A byte of the program's name as PostgreSQL keeps it, since the name goes to terminals and to clients with any
@@ -229,6 +255,13 @@ fn time(name: &str, value: &str) -> Result<String, Error> {
     Ok(if ms == 0.0 { "0".to_string() } else { format!("{}{unit}", ms * 1e3 / size) })
 }
 
+/// The values of a SET as one text. In a search_path each of them is a name.
+pub fn joined(name: &str, values: &[String]) -> String {
+    let is_path = name.eq_ignore_ascii_case(PATH);
+    let shown = |value: &String| if is_path { Name::new(value, 0).to_string() } else { value.clone() };
+    values.iter().map(shown).collect::<Vec<_>>().join(", ")
+}
+
 /// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
 pub fn isolation(name: &str, value: Option<&str>) -> Result<Option<Isolation>, Error> {
     if !name.eq_ignore_ascii_case(ISOLATION.0) {
@@ -308,6 +341,16 @@ impl Settings {
         }
     }
 
+    /// The schemas where a name without one is looked for. The first of them gets new tables.
+    pub fn path(&self) -> Vec<&'static str> {
+        self.now.get(PATH).map_or(vec!["public"], |path| schemas(path).unwrap_or_default())
+    }
+
+    /// Whether a name without a schema can be that of a table
+    pub fn is_open(&self) -> bool {
+        !self.now.contains_key(PATH) || self.path().contains(&"public")
+    }
+
     /// Space for optional subquery answers, in bytes.
     pub fn work_mem(&self) -> usize {
         let kb = self.now.get("work_mem").map_or(4096, |s| memory(s).expect("a checked memory size"));
@@ -327,10 +370,15 @@ impl Settings {
         self.now.get(DEFAULT_ISOLATION).map_or(Isolation::ReadCommitted, |value| level(value))
     }
 
+    /// What a setting is in a transaction of this level
+    fn value(&self, it: Entry, isolation: Isolation) -> String {
+        if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() }
+    }
+
     /// SHOW, in a transaction of this level
     pub fn show(&self, name: &str, isolation: Isolation) -> Result<Answer, Error> {
         let text = |text: &str| Value::Text(text.into());
-        let value = |it: Entry| text(&if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() });
+        let value = |it: Entry| text(&self.value(it, isolation));
         let columns = columns(&Statement::Show(super::ast::Name::new(name, 0))).transpose()?;
         let rows = if name == "all" {
             // As in PostgreSQL, without what is about the user
@@ -350,4 +398,37 @@ impl Settings {
             _ => {}
         }
     }
+}
+
+/// The functions that read and change settings
+impl Context {
+    /// `current_setting`, which can give nothing for a name that nobody knows
+    pub fn setting(&self, name: &str, may_miss: bool) -> Result<Option<String>, Error> {
+        match entry(name) {
+            Err(_) if may_miss => Ok(None),
+            it => Ok(Some(self.settings.borrow().value(it?, self.isolation))),
+        }
+    }
+
+    /// `set_config`, where no value means the one from the start
+    pub fn set_config(&self, name: &str, value: Option<&str>, is_local: bool) -> Result<Option<String>, Error> {
+        let old = self.setting(name, false)?;
+        match isolation(name, value)? {
+            Some(level) if level != self.isolation => return Err(too_late()),
+            Some(_) => {}
+            None => Arc::make_mut(&mut self.settings.borrow_mut()).set(name, value)?,
+        }
+        let new = self.setting(name, false)?;
+        // Without a change, there is nothing to take back when the transaction ends.
+        if is_local && new != old {
+            return Err(Error::unsupported("set_config for one transaction only"));
+        }
+        self.date_order.set(self.settings.borrow().date_order());
+        Ok(new)
+    }
+}
+
+/// The error for a level that comes when the transaction has seen something
+pub fn too_late() -> Error {
+    Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query")
 }

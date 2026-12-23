@@ -5,7 +5,7 @@
 //! stay behind. Before that, the new log is read back as after a crash, and every row is compared. So for a
 //! while all rows are in memory twice.
 
-use super::ast::Drop;
+use super::ast::{Drop, Name};
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, first, number_at, row_named, rows_of, text_at};
 use super::check::check;
 use super::eval::internal;
@@ -199,10 +199,10 @@ fn counters(old: &Db, xid: u64, kept: &Kept, table: &Table) -> Vec<(i64, i64)> {
 
 /// DROP INDEX, with its notices, if that is all that a transaction does. The engine can't drop one, so this writes the
 /// log anew without it. That has to wait until no transaction is open.
-pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Error>, Error> {
+pub fn drop_index(store: &Store, drop: &Drop, is_open: bool, limits: &Limits) -> Result<Vec<Error>, Error> {
     let look = |db: &mut Db| {
         let xid = db.begin(false);
-        let found = named(db, xid, drop);
+        let found = named(db, xid, drop, is_open);
         db.abort(xid);
         found
     };
@@ -236,12 +236,12 @@ pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Err
     }
 }
 
-/// The rows of the catalog for the indexes that DROP INDEX names, and a notice for each that isn't there
-pub fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error> {
+/// The rows of the catalog for the indexes that DROP INDEX names, and a notice for each that isn't there. Unless the
+/// search_path `is_open`, a name without a schema finds none.
+pub fn named(db: &Db, xid: u64, drop: &Drop, is_open: bool) -> Result<(Vec<u64>, Vec<Error>), Error> {
     let (mut rows, mut notices) = (Vec::new(), Vec::new());
-    for name in &drop.names {
-        let name = &name.text;
-        let Some((id, row)) = row_named(db, xid, name) else {
+    for Name { text: name, schema, .. } in &drop.names {
+        let Some((id, row)) = row_named(db, xid, name).filter(|_| is_open || schema.is_some()) else {
             if !drop.if_exists {
                 return Err(Error::new("42704", format!("index \"{name}\" does not exist")));
             }

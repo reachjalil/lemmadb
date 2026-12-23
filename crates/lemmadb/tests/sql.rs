@@ -1301,7 +1301,7 @@ fn only_a_query_of_the_catalog_can_fail_and_leave_the_transaction_open() {
         "SELECT 'x FROM pg_catalog.pg_class', * FROM other.t",
         "SELECT relname, FROM pg_catalog.pg_class",
         "SELECT relname INTO names FROM pg_catalog.pg_class",
-        "SELECT pg_catalog.set_config('search_path', '', false)",
+        "SELECT pg_catalog.pg_get_userbyid(10)",
         "SELECT relname FROM pg_catalog.pg_class; INSERT INTO t VALUES (2)",
         "INSERT INTO t VALUES (2); SELECT relname FROM pg_catalog.pg_class",
         "INSERT INTO t SELECT oid FROM pg_catalog.pg_class",
@@ -2287,7 +2287,7 @@ fn a_setting_belongs_to_its_session() {
     run(&mut me, "RESET ALL");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
     // A setting that LemmaDB couldn't follow is refused, since tables only have one schema and one time zone.
-    assert!(error(&mut me, "SET search_path = tenant").starts_with("22023 invalid value for parameter"));
+    assert!(error(&mut me, "SET search_path = tenant").starts_with("0A000 a schema other than public"));
     assert_eq!(
         error(&mut me, "SET timezone = 'Mars/Base'"),
         "22023 invalid value for parameter \"TimeZone\": \"Mars/Base\""

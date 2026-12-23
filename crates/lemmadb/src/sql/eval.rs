@@ -162,6 +162,12 @@ pub enum Op {
     Bucket(Type),
     Random,
     RandomUuid,
+    /// `current_setting`
+    Setting,
+    /// `set_config`
+    Configure,
+    /// `current_schema`
+    Schema,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
@@ -188,9 +194,16 @@ pub fn is_outer(part: &Exp) -> bool {
     matches!(part, Exp::Outer(_))
 }
 
-/// Whether it gives another value each time
+/// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid, _)) || matches!(part, Exp::Sub(sub, _) if sub.is_random)
+    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Configure, _))
+        || matches!(part, Exp::Sub(sub, _) if sub.is_random)
+}
+
+/// Whether it reads or changes a setting. What it gives depends on what has run before it.
+pub fn is_setting(part: &Exp) -> bool {
+    matches!(part, Exp::Call(Op::Setting | Op::Configure | Op::Schema, _))
+        || matches!(part, Exp::Sub(sub, _) if sub.has_settings)
 }
 
 impl Exp {
@@ -312,6 +325,11 @@ impl Op {
             Op::Concat | Op::Join => return joined(self == Op::Join, args, row, room),
             Op::Most(greatest, kind) => return most(greatest, kind, args, row, room),
             Op::Bucket(kind) => return bucket(kind, args, row, room),
+            Op::Setting | Op::Configure => return setting(self == Op::Configure, args, row, room),
+            Op::Schema => {
+                let path = room.work.context.settings.borrow().path();
+                return Ok(path.first().map_or(Value::Null, |first| Value::Text((*first).into())));
+            }
             _ => {}
         }
         // None of the others has more arguments, and a list on the heap would take longer than most of them.
@@ -322,7 +340,7 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(&values[..args.len()], &room.work.limits, room.work.context.date_order)?;
+        let value = self.apply(&values[..args.len()], &room.work.limits, room.work.context.date_order.get())?;
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
@@ -488,6 +506,22 @@ fn either(decides: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Valu
         }
     }
     Ok(result)
+}
+
+/// What `current_setting(name, may be missing)` or `set_config(name, value, only for the transaction)` gives
+fn setting(changes: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let args = args.iter().map(|arg| arg.within(row, room)).collect::<Result<Vec<_>, _>>()?;
+    let text = |at: usize| if let Value::Text(text) = &args[at] { check_text(text).map(Some) } else { Ok(None) };
+    let (name, is_set, context) = (text(0)?, args.last().is_some_and(is_true), &room.work.context);
+    let found = if changes {
+        let name = name.ok_or_else(|| Error::new("22004", "SET requires parameter name"))?;
+        context.set_config(name, text(1)?, is_set)?
+    } else if args.iter().any(is_null) {
+        None
+    } else {
+        context.setting(name.unwrap_or_default(), is_set)?
+    };
+    Ok(found.map_or(Value::Null, |found| Value::Text(found.into())))
 }
 
 /// Whether the first argument equals one of the others, or whether another comparison is true of it and one of a set

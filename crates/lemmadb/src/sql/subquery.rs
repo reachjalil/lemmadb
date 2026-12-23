@@ -1,12 +1,12 @@
 //! Subqueries: what they get from the queries around them, and when they run.
 //!
 //! What a subquery gives depends on nothing but the columns that it uses of the queries around it. One that uses none
-//! runs once, while the names of its statement are settled, so that an index can find what it gives. Any other one runs
-//! when a row asks for it, and remembers what it gave for the same values.
+//! runs once, while the names of its statement are settled, so that an index can find what it gives. Any other one, and
+//! one that is about settings, runs when a row asks for it, and remembers what it gave for the same values.
 
 use super::ast::Select;
 use super::bind::Source;
-use super::eval::{Exp, Set, internal, is_random, size};
+use super::eval::{Exp, Set, internal, is_random, is_setting, size};
 use super::run::{Row, Work, failure};
 use super::select::Query;
 use crate::{Error, Value};
@@ -64,6 +64,7 @@ pub struct Sub {
     pub places: Vec<usize>,
     /// Whether it can give something else each time
     pub is_random: bool,
+    pub has_settings: bool,
     /// What it gave so far, by the values that it got
     answers: RefCell<HashMap<Vec<u8>, Exp>>,
     /// The steps of its last run, for EXPLAIN
@@ -122,14 +123,16 @@ impl Work<'_> {
     /// What a subquery is in an expression: its answer, or itself if that depends on the row
     pub fn subquery(&self, query: Query, args: Vec<(Exp, usize)>, asks: Asks, select: &Select) -> Exp {
         let (args, places): (Vec<Exp>, _) = args.into_iter().unzip();
-        let (is_random, select) = (query.has(&is_random), select.clone());
+        // One that gets nothing from outside runs only once.
+        let is_random = !args.is_empty() && query.has(&is_random);
+        let (has_settings, select) = (query.has(&is_setting), select.clone());
         let (answers, steps) = (RefCell::default(), RefCell::default());
-        let sub = Rc::new(Sub { query, asks, select, places, is_random, answers, steps });
+        let sub = Rc::new(Sub { query, asks, select, places, is_random, has_settings, answers, steps });
         if self.plan.borrow().is_some() {
             let kind = if args.is_empty() { "InitPlan" } else { "SubPlan" };
             self.subplans.borrow_mut().push((kind, sub.clone()));
         }
-        if !args.is_empty() {
+        if !args.is_empty() || has_settings {
             return Exp::Sub(sub, args);
         }
         let answer = self.ask(&sub);

@@ -125,3 +125,101 @@ SHOW IntervalStyle;
 SET IntervalStyle TO 'other';
 RESET IntervalStyle;
 SHOW IntervalStyle;
+
+-- What else means UTC. How far a zone is from it can be said as well, and for nothing that has a name of its own.
+SET TIME ZONE 'GMT';
+SHOW TimeZone;
+SET TIME ZONE 'etc/utc';
+SHOW TIME ZONE;
+SET TIME ZONE gmt;
+SHOW TIME ZONE;
+SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE;
+SHOW TIME ZONE;
+SET TIME ZONE LOCAL;
+SHOW TIME ZONE;
+SET TIME ZONE INTERVAL '0' HOUR;
+SET TIME ZONE INTERVAL '00:00';
+SHOW TIME ZONE;
+SET TIME ZONE DEFAULT;
+SET TIME ZONE 0;
+SHOW TIME ZONE;
+SELECT timestamptz '2024-01-01 00:00+01';
+SET TimeZone = '+00:00';
+SHOW TimeZone;
+SELECT timestamptz '2024-01-01 00:00+01';
+SET TIME ZONE 'UTC', 'GMT';
+SET TIME ZONE INTERVAL;
+SET TimeZone = INTERVAL '0';
+RESET TIME ZONE;
+
+-- Functions read and change the same settings.
+SELECT current_setting('work_mem'), pg_catalog.current_setting('WORK_MEM', true);
+SELECT current_setting('nothing');
+SELECT current_setting('nothing', false);
+SELECT current_setting('nothing', true) IS NULL, current_setting('', true) IS NULL;
+SELECT current_setting(NULL) IS NULL, current_setting('work_mem', NULL) IS NULL;
+SELECT current_setting(1);
+SELECT current_setting();
+SELECT set_config('work_mem', '8192', false);
+SHOW work_mem;
+SELECT set_config('work_mem', NULL, NULL);
+SHOW work_mem;
+SELECT set_config(NULL, '1', false);
+SELECT set_config('nothing', '1', false);
+SELECT set_config('work_mem', 'much', false);
+SELECT set_config('work_mem', 8192, false);
+SELECT set_config('work_mem', '8MB');
+SELECT set_config('server_version', '1', false);
+SELECT set_config('transaction_isolation', 'read committed', false);
+SELECT set_config('transaction_isolation', 'repeatable read', false);
+SELECT set_config('transaction_isolation', NULL, false);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT current_setting('transaction_isolation'), current_setting('default_transaction_isolation');
+COMMIT;
+
+-- What one of them changes, the next one sees.
+SELECT current_setting('application_name'), set_config('application_name', 'new', false), current_setting('application_name');
+SELECT set_config('DateStyle', 'DMY', false), '01/02/2024'::text::date;
+RESET DateStyle;
+SELECT set_config('application_name', 'row ' || n, false) FROM generate_series(1, 3) AS n;
+SHOW application_name;
+SELECT n FROM generate_series(1, 3) AS n WHERE set_config('application_name', 'row ' || n, false) = 'row 2';
+SHOW application_name;
+SELECT set_config('application_name', 'outside', false), (SELECT current_setting('application_name'));
+SELECT CASE WHEN false THEN (SELECT set_config('application_name', 'never', false)) END;
+SHOW application_name;
+SELECT (SELECT set_config('application_name', current_setting('application_name') || '.', false)) FROM generate_series(1, 3);
+EXPLAIN (COSTS OFF) SELECT set_config('application_name', 'explained', false);
+SHOW application_name;
+VALUES (set_config('application_name', 'one', false), current_setting('application_name'));
+SELECT * FROM set_config('application_name', 'two', false) AS name;
+SELECT count(set_config('application_name', 'number ' || n, false)) FROM generate_series(1, 3) AS n;
+SHOW application_name;
+PREPARE configure AS SELECT set_config('application_name', $1, false);
+SHOW application_name;
+EXECUTE configure ('prepared');
+EXECUTE configure (current_setting('application_name') || ' twice');
+SHOW application_name;
+CREATE TABLE who (name text DEFAULT current_setting('application_name'), size int);
+INSERT INTO who VALUES (DEFAULT, 1), ((SELECT current_setting('work_mem')), 2) RETURNING *, (SELECT current_setting('work_mem'));
+UPDATE who SET name = set_config('application_name', 'changed', false) WHERE size = 1 RETURNING *;
+SHOW application_name;
+DROP TABLE who;
+
+-- A transaction that fails takes back what they have changed.
+BEGIN;
+SELECT set_config('application_name', 'inside', false);
+SHOW application_name;
+ROLLBACK;
+SHOW application_name;
+BEGIN;
+SELECT set_config('application_name', 'inside', false);
+SELECT nothing;
+COMMIT;
+SHOW application_name;
+SELECT set_config('application_name', 'half', false), set_config('work_mem', 'much', false);
+SHOW application_name;
+RESET application_name;
+
+-- One that is for the transaction alone may say again what holds already.
+SELECT set_config('TimeZone', 'UTC', true), set_config('DateStyle', 'ISO, MDY', true), set_config('lc_monetary', 'C', true);

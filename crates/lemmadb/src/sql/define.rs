@@ -548,7 +548,14 @@ pub fn schema(statement: &Statement) -> Result<Answer, Error> {
 /// CREATE and DROP
 impl Work<'_> {
     /// Whether a relation has this name already, which is an error without IF NOT EXISTS
-    fn is_there(&mut self, name: &str, if_not_exists: bool) -> Result<bool, Error> {
+    fn is_there(&mut self, name: &Name, if_not_exists: bool) -> Result<bool, Error> {
+        match self.context.settings.borrow().path().first() {
+            _ if name.schema.is_some() => {}
+            Some(&"public") => {}
+            Some(other) => return Err(Error::unsupported(format!("a table in {other}")).at(name.at)),
+            None => return Err(Error::new("3F000", "no schema has been selected to create in").at(name.at)),
+        }
+        let name = &name.text[..];
         if name != SCHEMA_NAME && row_named(self.turn.db(), self.transaction.xid, name).is_none() {
             return Ok(false);
         }
@@ -560,7 +567,7 @@ impl Work<'_> {
     }
 
     pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
-        if !self.is_there(&create.name.text, create.if_not_exists)? {
+        if !self.is_there(&create.name, create.if_not_exists)? {
             let table = self.checked(create)?;
             self.put_new(table, Vec::new())?;
         }
@@ -568,7 +575,7 @@ impl Work<'_> {
     }
 
     pub fn create_table_as(&mut self, create: &CreateTableAs, query: &Query) -> Result<Answer, Error> {
-        if self.is_there(&create.name.text, create.if_not_exists)? {
+        if self.is_there(&create.name, create.if_not_exists)? {
             return self.tagged("CREATE TABLE AS");
         }
         if create.columns.len() > query.columns.len() {
@@ -626,7 +633,7 @@ impl Work<'_> {
     }
 
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
-        let name = &create.table.text;
+        let name = self.sought(&create.table);
         if name == SCHEMA_NAME {
             return Err(is_catalog());
         }
@@ -654,16 +661,23 @@ impl Work<'_> {
         self.tagged("CREATE INDEX")
     }
 
+    /// Each of these names once, with what to look for
+    fn once<'n>(&self, names: &'n [Name]) -> Vec<(&'n Name, &'n str)> {
+        let mut seen = HashSet::new();
+        let all = names.iter().map(|name| (name, self.sought(name)));
+        all.filter(|(name, sought)| seen.insert((&name.text, *sought))).collect()
+    }
+
     /// DROP INDEX in a transaction that does more. The rows go into a table without it.
     pub fn drop_index(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        let mut seen = HashSet::new();
-        for name in drop.names.iter().filter(|name| seen.insert(&name.text)) {
-            let found = self.close(&name.text)?;
-            let one = Drop { names: vec![name.clone()], if_exists: drop.if_exists };
-            self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one)?.1);
+        let is_open = self.context.settings.borrow().is_open();
+        for (own, name) in self.once(&drop.names) {
+            let found = self.close(name)?;
+            let one = Drop { names: vec![own.clone()], if_exists: drop.if_exists };
+            self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
             let mut draft = Draft::of(&old);
-            draft.table.indexes.retain(|index| index.name != name.text);
+            draft.table.indexes.retain(|index| index.name != name);
             self.put(&old, entries, draft)?;
         }
         self.tagged("DROP INDEX")
@@ -671,15 +685,14 @@ impl Work<'_> {
 
     /// DROP TABLE. It closes each table first, since what others are writing to it would be gone without a word.
     pub fn drop_table(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        let mut seen = HashSet::new();
-        for Name { text: name, .. } in drop.names.iter().filter(|name| seen.insert(&name.text)) {
+        for (own, name) in self.once(&drop.names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog());
             }
             let rows = self.claim(name, true)?;
             if rows.is_empty() {
-                self.no_table(name, drop.if_exists)?;
+                self.no_table(own, drop.if_exists)?;
             }
             rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
         }
@@ -688,9 +701,7 @@ impl Work<'_> {
 
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
     pub fn truncate(&mut self, names: &[Name], restarts: bool) -> Result<Answer, Error> {
-        let mut seen = HashSet::new();
-        for own in names.iter().filter(|name| seen.insert(&name.text)) {
-            let name = &own.text;
+        for (own, name) in self.once(names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog());
@@ -712,8 +723,10 @@ impl Work<'_> {
         self.tagged("TRUNCATE TABLE")
     }
 
-    fn no_table(&mut self, name: &str, if_exists: bool) -> Result<(), Error> {
-        let named = row_named(self.turn.db(), self.transaction.xid, name);
+    fn no_table(&mut self, name: &Name, if_exists: bool) -> Result<(), Error> {
+        let sought = self.sought(name);
+        let named = row_named(self.turn.db(), self.transaction.xid, sought);
+        let name = &name.text;
         if named.is_some_and(|(_, row)| text_at(&row, 0) == "index") {
             let error = Error::new("42809", format!("\"{name}\" is not a table"));
             return Err(error.hint("Use DROP INDEX to remove an index."));
@@ -798,7 +811,7 @@ impl Work<'_> {
 impl Work<'_> {
     pub fn alter_table(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
         let tag = if alter.is_index { "ALTER INDEX" } else { "ALTER TABLE" };
-        let name = &alter.name.text;
+        let name = self.sought(&alter.name);
         if name == SCHEMA_NAME {
             return Err(is_catalog());
         }
@@ -806,7 +819,7 @@ impl Work<'_> {
             if !alter.if_exists {
                 return Err(no_relation(&alter.name.shown()));
             }
-            self.skipped(Error { code: "00000", ..no_relation(name) });
+            self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(tag);
         };
         let mut draft = Draft::of(&old);

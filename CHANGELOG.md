@@ -13,6 +13,9 @@ of those before it, from 0.1.0 on.
   `WITH ORDINALITY` numbers its rows.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
+- **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
+  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. A time zone can be no
+  distance from UTC, as in `SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE`.
 
 ## 0.2.0
 

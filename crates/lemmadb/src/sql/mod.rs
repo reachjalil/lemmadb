@@ -94,9 +94,9 @@ pub struct Connection {
     transaction: Option<Transaction>,
     /// The tables that it has looked up
     known: Known,
-    settings: Settings,
+    settings: Arc<Settings>,
     /// The settings before the transaction, which come back if it fails
-    before: Settings,
+    before: Arc<Settings>,
     limits: Limits,
     /// The prepared statements that the client has given a name, and the one without. The protocol and SQL share them.
     pub(crate) statements: HashMap<String, Arc<PreparedText>>,
@@ -166,14 +166,14 @@ impl Connection {
         Connection {
             store,
             known: Known::default(),
-            settings: Settings::of(&login),
+            settings: Arc::new(Settings::of(&login)),
             login: Arc::new(login),
             state: State::Idle,
             isolation: Isolation::ReadCommitted,
             now: 0,
             has_begun: false,
             transaction: None,
-            before: Settings::default(),
+            before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
             notices: Vec::new(),
@@ -266,7 +266,7 @@ impl Connection {
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
         let params = params.iter().map(|kind| kind.map_or(Type::Unknown, Type::plain)).collect();
-        let mut context = Context::new(self.login.clone(), &self.settings, self.now, params, None);
+        let mut context = self.context(params, None);
         let columns = if statement.is_query() {
             let store = self.store.clone();
             // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
@@ -383,7 +383,7 @@ impl Connection {
     /// has, so they learn that it is UTC, and there is no reason to turn them away.
     pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
         let result = self.set(name, Some(value));
-        self.settings.keep();
+        Arc::make_mut(&mut self.settings).keep();
         if name.eq_ignore_ascii_case("timezone") { Ok(()) } else { result }
     }
 
@@ -397,6 +397,11 @@ impl Connection {
         }
         let message = "current transaction is aborted, commands ignored until end of transaction block";
         Err(Error::new("25P02", message))
+    }
+
+    /// What the expressions of a statement can ask for
+    fn context(&self, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
+        Context::new(self.login.clone(), self.settings.clone(), self.isolation, self.now, params, values)
     }
 
     /// Gives the next statement the time that the settings allow.
@@ -420,14 +425,15 @@ impl Connection {
                 self.set_isolation(*isolation)?;
                 tagged("SET", is_alone.then_some(notice))
             }
-            Statement::Set(name, value) => {
+            Statement::Set(name, values) => {
+                let value = values.as_ref().map(|values| settings::joined(&name.text, values));
                 self.set(&name.text, value.as_deref())?;
                 tagged("SET", None)
             }
             Statement::Reset(name) => {
                 match name {
                     Some(name) => self.set(&name.text, None)?,
-                    None => self.settings.reset(),
+                    None => Arc::make_mut(&mut self.settings).reset(),
                 }
                 tagged("RESET", None)
             }
@@ -453,7 +459,7 @@ impl Connection {
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
             }
             Statement::DiscardAll => {
-                self.settings.reset();
+                Arc::make_mut(&mut self.settings).reset();
                 self.deallocate(None)?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
@@ -465,7 +471,8 @@ impl Connection {
                 vacuum(&self.store, &self.limits)?
             }
             Statement::DropIndex(drop) if is_alone && is_last => {
-                Answer { notices: compact::drop_index(&self.store, drop, &self.limits)?, ..tagged("DROP INDEX", None) }
+                let notices = compact::drop_index(&self.store, drop, self.settings.is_open(), &self.limits)?;
+                Answer { notices, ..tagged("DROP INDEX", None) }
             }
             _ => self.work(statement, call)?,
         };
@@ -531,9 +538,11 @@ impl Connection {
         let turn = store.look()?;
         // No subquery can be in them, so they see no table, and the snapshot that all share will do.
         let transaction = Transaction::new(turn.reader(), false);
-        let context = Context::new(self.login.clone(), &self.settings, self.now, Vec::new(), Some(Vec::new()));
+        let context = self.context(Vec::new(), Some(Vec::new()));
         let mut work = Work::new(&store, turn, (transaction, Known::default()), context, self.limits.clone(), false);
-        work.limits.check().and_then(|()| work.arguments(args, kinds))
+        let values = work.limits.check().and_then(|()| work.arguments(args, kinds));
+        self.settings = work.context.settings.into_inner();
+        values
     }
 
     /// Forgets the prepared statement with this name, or all that have one. A rollback doesn't bring them back.
@@ -551,13 +560,13 @@ impl Connection {
     fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
         match settings::isolation(name, value)? {
             Some(isolation) => self.set_isolation(isolation),
-            None => self.settings.set(name, value),
+            None => Arc::make_mut(&mut self.settings).set(name, value),
         }
     }
 
     fn set_isolation(&mut self, isolation: Isolation) -> Result<(), Error> {
         if self.has_begun && isolation != self.isolation {
-            return Err(Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query"));
+            return Err(settings::too_late());
         }
         self.isolation = isolation;
         Ok(())
@@ -702,7 +711,7 @@ impl Connection {
             turn.rest_on_all();
         }
         let values = Some(call.values.iter().map(copy_value).collect());
-        let mut context = Context::new(self.login.clone(), &self.settings, self.now, call.params.to_vec(), values);
+        let mut context = self.context(call.params.to_vec(), values);
         context.literals = call.literals;
         let is_alone = call.is_alone && call.is_last;
         let known = mem::take(&mut self.known);
@@ -714,8 +723,12 @@ impl Connection {
             }
             work.run(&ready)
         });
-        let Work { mut turn, transaction, known, .. } = work;
+        let Work { mut turn, transaction, known, context, .. } = work;
         self.known = known;
+        // EXPLAIN runs a query too, but only to say how.
+        if !matches!(statement, Statement::Explain(_)) {
+            self.settings = context.settings.into_inner();
+        }
         if is_lent {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;

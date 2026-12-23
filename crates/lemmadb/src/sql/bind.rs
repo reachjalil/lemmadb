@@ -3,7 +3,8 @@
 //! The rules are PostgreSQL's. A quoted literal, a NULL and a parameter have no type by themselves and take
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
-use super::ast::{Arm, Binary, Call, Expr, Name, Node, Select};
+use super::Settings;
+use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Select};
 use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
@@ -16,6 +17,7 @@ use Type::{
     Varchar,
 };
 use lemmadb_core::lemma_row::copy_value;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::mem;
 use std::sync::Arc;
@@ -42,10 +44,14 @@ impl Login {
 /// What an expression can ask for besides the row.
 pub struct Context {
     pub login: Arc<Login>,
+    /// Those of the session, which `set_config` can change
+    pub settings: RefCell<Arc<Settings>>,
+    /// The level of the transaction
+    pub isolation: Isolation,
     pub work_mem: usize,
     /// Literals take their order at PREPARE, casts of text when the statement runs.
     pub literals: DateOrder,
-    pub date_order: DateOrder,
+    pub date_order: Cell<DateOrder>,
     /// When the transaction began, in microseconds since 2000
     pub now: i64,
     /// The types of the parameters. `Unknown` until a place settles one
@@ -65,16 +71,19 @@ pub struct Context {
 impl Context {
     pub fn new(
         login: Arc<Login>,
-        settings: &super::Settings,
+        settings: Arc<Settings>,
+        isolation: Isolation,
         now: i64,
         params: Vec<Type>,
         values: Option<Vec<Value>>,
     ) -> Context {
         Context {
             login,
+            isolation,
             work_mem: settings.work_mem(),
             literals: settings.date_order(),
-            date_order: settings.date_order(),
+            date_order: Cell::new(settings.date_order()),
+            settings: RefCell::new(settings),
             now,
             params,
             values,
@@ -181,7 +190,9 @@ const FUNCTIONS: &[Function] = &[
     ("current_catalog", &[], Type::Name, Op::Known),
     ("current_database", &[], Type::Name, Op::Known),
     ("current_date", &[], Date, Op::Known),
-    ("current_schema", &[], Type::Name, Op::Known),
+    ("current_schema", &[], Type::Name, Op::Schema),
+    ("current_setting", &[Text], Text, Op::Setting),
+    ("current_setting", &[Text, Bool], Text, Op::Setting),
     ("current_timestamp", &[], Timestamptz, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
     ("date_part", &[Text, Timestamp], Float8, Op::Part),
@@ -237,6 +248,7 @@ const FUNCTIONS: &[Function] = &[
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
+    ("set_config", &[Text, Text, Bool], Text, Op::Configure),
     ("split_part", &[Text, Text, Int4], Text, Op::Split),
     ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("strpos", &[Text, Text], Int4, Op::Find),
@@ -1218,7 +1230,6 @@ impl<'a, 'w> Binder<'a, 'w> {
         match name {
             "now" | "transaction_timestamp" | "current_timestamp" => Value::Int(self.work.context.now),
             "current_date" => Value::Int(day_of(self.work.context.now)),
-            "current_schema" => Value::Text("public".into()),
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             // There are no such locks. Pools call this for each connection that comes back to them.

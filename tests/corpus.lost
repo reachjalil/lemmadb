@@ -2,3 +2,6 @@
 # passed there and don't now, or PostgreSQL 18 gives another answer and didn't there. One line looks like this:
 # types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.
+clients/jdbc 13  LemmaDB says that it is 18.0, and the PostgreSQL that is asked is a later 18.
+clients/node_pg 13  LemmaDB says that it is 18.0, and the PostgreSQL that is asked is a later 18.
+clients/psycopg 15  LemmaDB says that it is 18.0, and the PostgreSQL that is asked is a later 18.

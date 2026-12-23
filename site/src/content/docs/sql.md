@@ -367,6 +367,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `current_database`, `current_catalog` | `current_database()` | `lemmadb` |
 | `current_user`, `session_user` | `current_user` | `lemmadb` |
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
+| `current_setting` | `current_setting('DateStyle')` | `ISO, MDY` |
+| `set_config` | `set_config('work_mem', '8MB', false)` | `8MB` |
 
 `date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
@@ -397,9 +399,9 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 |---|---|
 | `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
 | `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
-| `search_path` | `public`, also with `pg_catalog` or `"$user"` |
+| `search_path` | `public`, `pg_catalog`, `"$user"` and `''`, in any order. Without `public`, a table is only found if its schema is in front of its name, as in `public.city` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
-| `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |
+| `TimeZone` | `UTC`, also under another name such as `GMT`, or as no distance from it, as in `SET TIME ZONE 0`. A driver that asks for another one as it connects is told that it is `UTC` |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. Use `YYYY-MM-DD` in defaults and check constraints so every session reads the same date |
 | `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
@@ -418,6 +420,8 @@ SET statement_timeout TO '5s';
 SHOW ALL;
 RESET ALL;
 ```
+
+`current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` behind the name, `current_setting` gives `NULL` for a setting that isn't there.
 
 ## What is missing
 
@@ -457,11 +461,12 @@ Each of these is refused by name:
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
+| `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
+A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`), and so is one with a name of your own, such as `shop.customer`.
 
 ## Differences from PostgreSQL
 

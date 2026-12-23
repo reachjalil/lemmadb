@@ -52,6 +52,14 @@ FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 CURVES = ["sin", "cos", "tan", "cot", "atan", "cbrt", "degrees", "radians"]
+# Settings with some values, as SET takes them. With each of them, the other statements give what they gave before.
+SETTINGS = {
+    "application_name": ["a", "'it''s'", "é", "''"],
+    "work_mem": ["8192", "'8MB'", "much"],
+    "DateStyle": ["ISO, DMY", "ymd", "ISO"],
+    "TimeZone": ["utc", "'Etc/GMT'", "0", "'+00:00'"],
+    "search_path": ["public", '"$user", public', "PUBLIC, pg_catalog", "DEFAULT"],
+}
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
 
@@ -77,6 +85,10 @@ class Table:
         self.checked = set()  # Columns that are in a check
         # Whether PostgreSQL still has the rows in the order in which they were inserted.
         self.in_order = True
+
+    @property
+    def full(self):
+        return f"public.{self.name.removeprefix('public.')}"
 
 
 class Writer:
@@ -131,13 +143,15 @@ class Writer:
 
     def named(self, table):
         """The columns of a table without an alias, some with its name in front of theirs or its schema too"""
-        front = self.rng.choice(["", "", "", f"{table.name}.", f"public.{table.name}."])
+        front = self.rng.choice(["", "", "", f"{table.name}.", f"{table.full}."])
         return [(front + name, kind) for name, kind in table.columns]
 
     def atom(self, kind):
         name = self.column([kind])
         if self.can_ask and self.some(0.04):
             return self.subquery([kind], one=True)
+        if self.can_ask and kind == "text" and self.some(0.04):
+            return f"current_setting('{self.rng.choice(list(SETTINGS))}')"
         return name if name and self.some(0.8) else self.literal(kind)
 
     def subquery(self, kinds, one=False):
@@ -610,7 +624,7 @@ class Writer:
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
         if self.some(0.2):
-            outer, sides = self.scope, (table.name, f"public.{table.name}", "excluded")
+            outer, sides = self.scope, (table.name, table.full, "excluded")
             self.scope = [(f"{side}.{column}", kind) for side in sides for column, kind in table.columns]
             value, self.scope = self.safe(kind, 1), outer
         table.in_order = False
@@ -779,7 +793,7 @@ class Writer:
         text, everything = "", []
         for place, (name, table) in enumerate(zip("xyz", tables)):
             if table not in tables[:place] and self.some(0.15):
-                source, columns, name = f"public.{table.name}", table.columns, f"public.{table.name}"
+                source, columns, name = table.full, table.columns, table.full
             elif self.some(0.15):
                 outer, self.scope = self.scope, everything
                 source, columns = self.function(name)
@@ -891,6 +905,27 @@ class Writer:
 
     # ---- A script
 
+    def aside(self):
+        """Something about the session, or a statement that finds nothing to do"""
+        name = self.rng.choice(list(SETTINGS))
+        value = self.rng.choice(SETTINGS[name])
+        text = "NULL" if value == "DEFAULT" else value if value[0] == "'" else f"'{value}'"
+        ways = [f"SHOW {name}", f"RESET {name}", f"SET {name} TO {value}", "SELECT current_schema()",
+                f"SELECT current_setting('{name}'), set_config('{name}', {text}, false), current_setting('{name}')",
+                f"SELECT set_config('{name}', {text}, false), (SELECT current_setting('{name}', true))",
+                f"SELECT (SELECT set_config('{name}', {text}, NULL)) FROM generate_series(1, {self.rng.randint(0, 2)})",
+                "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other"]
+        return Step(self.rng.choice(ways))
+
+    def hidden(self):
+        """A statement while a table is only found if its schema is in front of its name"""
+        for table in self.tables:
+            table.name = table.full if self.some(0.8) else table.name
+        steps = [Step("SET search_path TO ''"), *self.statement(), Step("RESET search_path")]
+        for table in self.tables:
+            table.name = table.name.removeprefix("public.")
+        return steps
+
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
         ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
@@ -974,6 +1009,10 @@ class Writer:
                 is_open, self.prepared = False, []
             elif choice < 0.2 and self.prepared:
                 steps.append(self.execute_again())
+            elif choice < 0.22:
+                steps.append(self.aside())
+            elif choice < 0.23:
+                steps += self.hidden()
             else:
                 steps += self.statement()
         steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]

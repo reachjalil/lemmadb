@@ -504,7 +504,7 @@ impl Parser<'_> {
                 return self.refuse("SET TRANSACTION without ISOLATION LEVEL");
             };
             let name = Name::new("default_transaction_isolation", at);
-            let set = Statement::Set(name, Some(isolation.to_string()));
+            let set = Statement::Set(name, Some(vec![isolation.to_string()]));
             return Ok(if default { set } else { Statement::SetIsolation(isolation) });
         }
         // These two have no sign between the name and the value.
@@ -516,7 +516,22 @@ impl Parser<'_> {
         if self.eat("default") || special && self.eat("local") {
             return Ok(Statement::Set(name, None));
         }
-        Ok(Statement::Set(name, Some(self.list(Self::setting)?.join(", "))))
+        let values = match special {
+            true if self.eat("interval") => vec![self.distance()?],
+            true => vec![self.setting()?],
+            false => self.list(Self::setting)?,
+        };
+        Ok(Statement::Set(name, Some(values)))
+    }
+
+    /// How far a time zone is from UTC, as in `INTERVAL '+00:00' HOUR TO MINUTE`. Nothing at all is `0`.
+    fn distance(&mut self) -> Parsed<String> {
+        let text = self.setting()?;
+        if self.eat("hour") {
+            self.eat("to minute");
+        }
+        let is_none = text.contains('0') && text.chars().all(|sign| "+-0:".contains(sign));
+        Ok(if is_none { "0".to_string() } else { text })
     }
 
     /// The name of a setting, such as `work_mem` or `app.user`. Some have other words here, which `renamed` lists.
@@ -705,7 +720,7 @@ impl Parser<'_> {
 
     fn create_table(&mut self) -> Parsed<Statement> {
         let if_not_exists = self.eat("if not exists");
-        let name = Name { schema: None, ..self.table()? };
+        let name = self.table()?;
         // Names without types are those for the columns of a query.
         let has_names = self.is("(") && (self.is_sign(2, ",") || self.is_sign(2, ")"));
         if has_names || !self.is("(") {

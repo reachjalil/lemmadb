@@ -350,14 +350,22 @@ impl<'a> Work<'a> {
         self.store.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The name to look for in the catalog. Nothing has the empty one, which stands for a name without a schema if the
+    /// search_path leaves out `public`.
+    pub fn sought<'n>(&self, name: &'n Name) -> &'n str {
+        let is_open = || self.context.settings.borrow().is_open();
+        if name.schema.is_some() || name.text == SCHEMA_NAME || is_open() { &name.text } else { "" }
+    }
+
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+        let sought = self.sought(name);
         self.turn.read_definition(self.transaction.view());
         let last = self.turn.definitions(self.transaction.view()).filter(|_| !self.transaction.defines);
-        if let Some(table) = last.and_then(|last| self.known.since(last).get(&name.text)) {
+        if let Some(table) = last.and_then(|last| self.known.since(last).get(sought)) {
             return Ok(table.clone());
         }
-        let found = self.kept().table(self.turn.view(), self.transaction.xid, &name.text)?;
+        let found = self.kept().table(self.turn.view(), self.transaction.xid, sought)?;
         let table = found.ok_or_else(|| no_relation(name))?;
         if let Some(last) = last {
             self.known.since(last).insert(name.text.clone(), table.clone());
@@ -475,7 +483,7 @@ impl<'a> Work<'a> {
         if name.text == SCHEMA_NAME {
             return Err(is_catalog());
         }
-        let rows = self.claim(&name.text, false)?;
+        let rows = self.claim(self.sought(name), false)?;
         if rows.is_empty() {
             return Err(no_relation(name));
         }

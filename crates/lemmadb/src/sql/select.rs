@@ -1866,9 +1866,9 @@ impl Work<'_> {
 
 #[test]
 fn selecting_every_column_in_order_reuses_the_row() {
-    use super::{Context, Transaction};
+    use super::Transaction;
     let connection = crate::Database::memory().connect();
-    let context = Context::new(connection.login.clone(), &connection.settings, connection.now, vec![], None);
+    let context = connection.context(vec![], None);
     let store = &connection.store;
     let own = (Transaction::new(0, false), super::Known::default());
     let mut work = Work::new(store, store.enter().unwrap(), own, context, connection.limits.clone(), true);

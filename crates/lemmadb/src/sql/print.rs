@@ -49,7 +49,7 @@ impl Display for Name {
             write!(out, "{}.", Name::new(schema, 0))?;
         }
         let simple = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
-        let plain = self.text.bytes().all(simple) && !self.text.starts_with(|first: char| first.is_ascii_digit());
+        let plain = self.text.bytes().all(simple) && self.text.starts_with(|first: char| !first.is_ascii_digit());
         if plain && class(&self.text) == Class::Name {
             out.write_str(&self.text)
         } else {
@@ -101,7 +101,9 @@ impl Display for Statement {
             Statement::Execute(name, args) => write!(out, "EXECUTE {name}{}", tuple(args)),
             Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
             Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),
-            Statement::Set(name, Some(value)) => write!(out, "SET {name} = {}", literal(value)),
+            Statement::Set(name, Some(values)) => {
+                write!(out, "SET {name} = {}", list(&values.iter().map(|value| literal(value)).collect::<Vec<_>>()))
+            }
             Statement::Set(name, None) => write!(out, "SET {name} TO DEFAULT"),
             Statement::Reset(None) => out.write_str("RESET ALL"),
             Statement::Reset(Some(name)) => write!(out, "RESET {name}"),
