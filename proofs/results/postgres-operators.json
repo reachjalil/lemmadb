@@ -2,7 +2,7 @@
   "check": "postgres-operators",
   "asks": "Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows?",
   "command": "python3 engine/lemma_exec/tests/postgres_ops.py --rounds 3000",
-  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "commit": "19a4a1e865725ae76b3c37b3f9ba1e25936db674",
   "date": "2026-12-23T04:20:53Z",
   "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {

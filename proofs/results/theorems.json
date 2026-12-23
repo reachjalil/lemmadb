@@ -2,7 +2,7 @@
   "check": "theorems",
   "asks": "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json",
-  "commit": "6dbdc98cf07c8e3600eec1febc56b48b3d1dd3ac",
+  "commit": "ac58c4d95f5071d941819e1645465e375e5eee80",
   "date": "2026-12-23T05:36:24Z",
   "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

@@ -2,7 +2,7 @@
   "check": "host",
   "asks": "Does the engine's code pass its tests, with overflow checks on?",
   "command": "engine/tools/host.sh lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
-  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "commit": "19a4a1e865725ae76b3c37b3f9ba1e25936db674",
   "date": "2026-12-23T04:19:49Z",
   "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

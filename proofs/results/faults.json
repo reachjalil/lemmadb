@@ -2,7 +2,7 @@
   "check": "faults",
   "asks": "Do the tests notice each bug that was planted in the code?",
   "command": "python3 engine/tools/faults.py lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core",
-  "commit": "3c5914d722d6334697ff7c5e287f20848fb5ddac",
+  "commit": "19a4a1e865725ae76b3c37b3f9ba1e25936db674",
   "date": "2026-12-23T04:19:54Z",
   "machine": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

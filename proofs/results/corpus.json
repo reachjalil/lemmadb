@@ -2,7 +2,7 @@
   "check": "corpus",
   "asks": "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
   "command": "python3 tests/corpus.py --out /tmp/corpus.json",
-  "commit": "a26b78d8884e2e79ab44bad69e84a51ae5880bb2",
+  "commit": "891351dc065092a3e6af3782900e352d21ad7405",
   "date": "2026-12-23T05:22:24Z",
   "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

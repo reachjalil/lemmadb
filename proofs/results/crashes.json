@@ -2,7 +2,7 @@
   "check": "crashes",
   "asks": "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
   "command": "env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash",
-  "commit": "a26b78d8884e2e79ab44bad69e84a51ae5880bb2",
+  "commit": "891351dc065092a3e6af3782900e352d21ad7405",
   "date": "2026-12-23T05:22:23Z",
   "machine": "Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

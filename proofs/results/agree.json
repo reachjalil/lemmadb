@@ -2,7 +2,7 @@
   "check": "agree",
   "asks": "Do the contracts say what the engine does, on random histories?",
   "command": "python3 engine/tools/agree.py --rounds 16 --steps 120",
-  "commit": "6dbdc98cf07c8e3600eec1febc56b48b3d1dd3ac",
+  "commit": "ac58c4d95f5071d941819e1645465e375e5eee80",
   "date": "2026-12-23T05:36:20Z",
   "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {

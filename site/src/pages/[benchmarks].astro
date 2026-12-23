@@ -109,8 +109,8 @@ const furthest = apart[apart.length - 1];
 
 const isRead = ({ mine }: Pair) => mine.work === 'read' || mine.work === 'first-ten';
 const manyReads = slower.filter((one) => isRead(one) && one.mine.clients > 1);
-// Until 9569d55 each commit made the file of LemmaDB's log longer. This is the one result from before.
-const grew = it.commit.startsWith('349beb6');
+// Until 1b60fc2 each commit made the file of LemmaDB's log longer. This is the one result from before.
+const grew = it.commit.startsWith('9b5b3bd');
 const oneCommits = slower.filter((one) => grew && !isRead(one) && one.mine.clients === 1);
 const manyCommits = slower.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'PostgreSQL');
 const which = ({ mine }: Pair) => `${work[mine.work][0].toLowerCase()} with ${clients(mine.clients)}`;

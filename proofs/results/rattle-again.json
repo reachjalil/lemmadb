@@ -2,7 +2,7 @@
   "check": "rattle-again",
   "asks": "Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up?",
   "command": "python3 engine/tools/recheck.py --rattle $RATTLE --out /tmp/rattle",
-  "commit": "6dbdc98cf07c8e3600eec1febc56b48b3d1dd3ac",
+  "commit": "ac58c4d95f5071d941819e1645465e375e5eee80",
   "date": "2026-12-23T05:34:20Z",
   "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {

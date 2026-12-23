@@ -2,7 +2,7 @@
   "check": "rattle-faults",
   "asks": "Does the Rattle compiler refuse each bug that is planted in the engine or in that program?",
   "command": "python3 engine/tools/verify.py --rattle $RATTLE --out /tmp/rattle --only faults",
-  "commit": "6dbdc98cf07c8e3600eec1febc56b48b3d1dd3ac",
+  "commit": "ac58c4d95f5071d941819e1645465e375e5eee80",
   "date": "2026-12-23T05:34:08Z",
   "machine": "Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
