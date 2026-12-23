@@ -26,6 +26,7 @@ use std::time::Instant;
 pub type Row = Vec<Value>;
 
 /// A transaction of the engine, and what its session has to know about it.
+#[derive(Clone)]
 pub struct Transaction {
     pub xid: u64,
     pub repeatable: bool,

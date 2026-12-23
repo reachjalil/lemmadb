@@ -519,7 +519,7 @@ impl Connection {
             return Err(Error::new("42601", message).detail(counts));
         }
         let store = self.store.clone();
-        let turn = store.enter()?;
+        let turn = store.look()?;
         // No subquery can be in them, so they see no table, and the snapshot that all share will do.
         let transaction = Transaction::new(turn.reader(), false);
         let context = Context::new(self.login.clone(), &self.settings, self.now, Vec::new(), Some(Vec::new()));
@@ -577,6 +577,7 @@ impl Connection {
 
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
+        self.transaction = None;
         let outcome = turn.commit(transaction.xid, transaction.written);
         let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
         if transaction.defines {
@@ -625,11 +626,18 @@ impl Connection {
         is_whole: bool,
     ) -> Result<(Turn<'a>, Transaction, bool), Error> {
         self.has_begun = true;
-        let keeps_snapshot = self.isolation == Isolation::RepeatableRead && !is_whole;
-        let shares = only_reads(statement) && (self.transaction.is_some() || !keeps_snapshot);
+        let shares = only_reads(statement);
+        if shares && !is_whole {
+            // Only the snapshot needs the engine alone, and not the read behind it.
+            self.take_snapshot()?;
+        }
         let mut turn = if shares { store.look()? } else { store.enter()? };
         let is_lent = shares && self.transaction.is_none();
         let transaction = if is_lent { Transaction::new(turn.reader(), false) } else { self.take(&mut turn)? };
+        if shares && !is_lent {
+            // If a mistake in LemmaDB breaks off this read, the session still knows what it has to roll back.
+            self.transaction = Some(transaction.clone());
+        }
         Ok((turn, transaction, is_lent))
     }
 
@@ -658,6 +666,7 @@ impl Connection {
     /// Keeps a transaction for the next statement of the session, if there is one to come that needs it. Otherwise it
     /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone.
     fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) -> Result<(), Error> {
+        self.transaction = None;
         if goes_on && self.state != State::Idle && transaction.is_needed() {
             self.transaction = Some(transaction);
         } else {
@@ -791,7 +800,8 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use crate::Database;
+    use crate::sql::parse::parse;
+    use crate::{Connection, Database, Error};
     use std::thread;
     use std::time::Duration;
 
@@ -815,5 +825,64 @@ mod tests {
         };
         // On a busy machine the request can come before the statement, and then it is for nobody.
         assert!((0..10).any(|_| is_canceled()));
+    }
+
+    /// One that only reads shares the engine. It hears a cancel while others read beside it, and one that came while it
+    /// waited for somebody who writes, also with a transaction of its own.
+    #[test]
+    fn a_cancel_reaches_a_statement_that_shares_the_engine() {
+        let db = Database::memory();
+        db.connect().run("CREATE TABLE t (id int)").unwrap();
+        let mut me = db.connect();
+        let (stop, others) = (me.cancel_token(), db.store.look().unwrap());
+        thread::scope(|scope| {
+            let long = scope.spawn(|| me.run("SELECT count(*) FROM generate_series(1, 9000000)").err());
+            while !long.is_finished() {
+                stop.cancel();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(long.join().unwrap().unwrap().code, "57014");
+        });
+        drop(others);
+        let is_canceled = |ask: fn(&mut Connection) -> Option<Error>| {
+            let mut me = db.connect();
+            me.run("BEGIN; INSERT INTO t VALUES (1)").unwrap();
+            let (stop, writer) = (me.cancel_token(), db.store.enter().unwrap());
+            thread::scope(|scope| {
+                let late = scope.spawn(|| ask(&mut me));
+                thread::sleep(Duration::from_millis(50));
+                stop.cancel();
+                drop(writer);
+                late.join().unwrap().is_some_and(|error| error.code == "57014")
+            })
+        };
+        // On a busy machine the request can come before the statement, and then it is for nobody.
+        assert!((0..10).any(|_| is_canceled(|me| me.run("SELECT id FROM t").err())));
+        assert!((0..10).any(|_| is_canceled(|me| me.prepare("SELECT id FROM t", &[]).err())));
+    }
+
+    /// A mistake in LemmaDB can break off any statement. One that only reads can't have changed anything.
+    #[test]
+    fn a_panic_in_a_read_ends_only_its_own_session() {
+        let db = Database::memory();
+        db.connect().run("CREATE TABLE t (id int); INSERT INTO t VALUES (1)").unwrap();
+        let breaks_off = |before: &str, sql: &str| {
+            let (mut me, (_, statement)) = (db.connect(), parse(sql).unwrap().remove(0));
+            me.run(before).unwrap();
+            let panics = thread::spawn(move || {
+                let store = me.store.clone();
+                let _work = me.turn_for(&store, &statement, false).unwrap();
+                panic!("the test wants this panic");
+            });
+            assert!(panics.join().is_err());
+        };
+        let wrote = "BEGIN; UPDATE t SET id = 2";
+        let change = "SET statement_timeout = '10s'; UPDATE t SET id = id + 10; SELECT id FROM t";
+        for (before, id) in [(wrote, "11"), ("BEGIN", "21"), ("BEGIN ISOLATION LEVEL REPEATABLE READ", "31")] {
+            breaks_off(before, "SELECT id FROM t");
+            assert_eq!(db.connect().run(change).unwrap()[2].text(0, 0), Some(id.to_string()), "after {before}");
+        }
+        breaks_off(wrote, "DELETE FROM t");
+        assert_eq!(db.connect().run(change).err().unwrap().code, "XX000");
     }
 }

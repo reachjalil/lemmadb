@@ -56,7 +56,7 @@ Everything else is ordinary Rust in [`crates/lemmadb`](https://github.com/reachj
 Take `UPDATE account SET balance = balance - 30 WHERE id = 1`, sent by `psql`.
 
 1. **Read it.** `wire` takes the message from the socket. `sql` cuts the text into words, reads the statement, and looks up the table, the columns and their types. A mistake ends it here, with PostgreSQL's error code and the place in the text.
-2. **Take a turn.** The engine does one thing at a time, so a session takes its turn for each statement. It lets go while it waits for another transaction or for the disk.
+2. **Take a turn.** Statements that only read share the engine. One that writes has it alone, so a session takes its turn for each statement. It lets go while it waits for another transaction or for the disk.
 3. **Find the rows.** The transaction has a snapshot, which says whose changes it sees. Here the index of the primary key leads to the row. Where no index helps, the engine reads the whole table.
 4. **Write new versions.** The engine keeps the old version of the row for those who can still see it, and adds the new one behind it. If another open transaction has changed the row, this one waits.
 5. **Commit.** The engine appends one frame with all that the transaction did to its log, and from then on others who write see the new version. `store` writes the frame to the disk and waits until the disk says that it is there. Only then does the client hear `UPDATE 1`, and those who only read see the new version.

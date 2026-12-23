@@ -104,7 +104,7 @@ const theorems = [
         <div><dt>Works</dt><dd>Tables, indexes, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, subqueries, UNION, INTERSECT, EXCEPT, VALUES, GROUP BY, HAVING, RETURNING, ON CONFLICT, PREPARE</dd></div>
         <div><dt>Types</dt><dd>boolean, smallint, integer, bigint, numeric, real, double precision, text, varchar, char, bytea, uuid, date, timestamp, timestamptz</dd></div>
         <div><dt>Isolation</dt><dd>READ COMMITTED and REPEATABLE READ</dd></div>
-        <div><dt>Limits by design</dt><dd>All rows are in memory, a start reads the whole log, and one statement runs at a time</dd></div>
+        <div><dt>Limits by design</dt><dd>All rows are in memory, a start reads the whole log, and one statement at a time writes</dd></div>
         <div><dt>Not yet</dt><dd>Foreign keys, WITH, window functions, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS</dd></div>
       </dl>
       <p class="more"><a href="/docs/sql">Every statement, type and function, and where the answers differ</a></p>
