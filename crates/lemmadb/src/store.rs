@@ -1,17 +1,42 @@
 //! One engine that several sessions share, and the log that makes it durable.
 //!
-//! The engine does one thing at a time, so a session takes a [`Turn`] for each statement. It
-//! lets go while it waits for another transaction and while the log is flushed. Commits that
-//! come in during a flush share the next one.
+//! The engine does one thing at a time, so a session takes a [`Turn`] for each statement. It lets go
+//! while it waits for another transaction and while the log is flushed. Commits that come in during a flush share
+//! the next one.
 //!
-//! No answer leaves before all that it rests on is durable. A read can see a commit that is
-//! still on its way to the disk, so a read waits for that flush too.
+//! **No answer leaves before the disk has all that it rests on, and none waits for more than that.** An answer rests on
+//! the engine as it was when somebody looked. If the disk keeps the whole log of that moment, no crash can take the
+//! answer back (`acknowledged_rows` in `engine/lemma_core/specs/Lemmas/DiskKeeps.antt`). So the store decides which
+//! moment that is.
 //!
-//! There is one mutex. Nobody keeps it while they sleep or flush, except to put a shorter log in place.
-//! A second one has what `sql` remembers, and whoever wants both takes the engine first.
+//! The engine shows a commit before it is on the disk. So the store keeps two transactions that never end, the readers.
+//! When a flush begins, one of them takes a snapshot, and once the flush is over, that snapshot is exactly what the
+//! disk has. Then they change places, before anybody hears that a commit is stored. So a read that starts after the
+//! answer to a COMMIT sees that commit. An answer waits for this:
+//!
+//! - A read outside a transaction, or in a READ COMMITTED one that hasn't written, uses the reader and waits for nothing.
+//!   Whatever anybody has heard of is in there already.
+//! - A read in a transaction that has written sees the newest state. If the reader finds other rows, the answer waits
+//!   for the whole log. Under REPEATABLE READ it waits only for what was in the log when the snapshot was taken. During
+//!   a flush the other reader has to find the same rows too: one commit can take back what another one did, and the
+//!   flush may have only the first of them.
+//! - UPDATE, DELETE and INSERT wait like that for the rows that they find, and for whoever has just freed a key that
+//!   they take.
+//! - All else waits for the whole log: a statement that waited for another transaction, ON CONFLICT, CREATE and DROP, and
+//!   an error of anyone who saw the newest state, since "duplicate key" tells of a row. So does EXPLAIN: a plan rests on
+//!   the indexes and on how many rows there are, and no snapshot has those.
+//! - A number of a `serial` column waits for the end of its transaction, whether that is a COMMIT, a ROLLBACK or an error.
+//!   A row that has it comes behind it in the log, and so does every higher number. So the whole log is all but the
+//!   numbers at its end.
+//! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
+//!
+//! The engine is behind one mutex. How far the log is durable is behind another one, on which everybody sleeps.
+//! Whoever wants both takes the engine first, and nobody waits for the engine while they have the other. A third one has
+//! what `sql` remembers, and it comes after the engine too.
 //!
 //! A shorter log needs a moment without any open transaction, and under a steady load none would come. So there is
-//! a gate where new transactions wait, for a second at most, while those that are open come to their end.
+//! a gate where new transactions wait, for a second at most, while those that are open come to their end. The readers
+//! don't count, so nobody who only reads outside a transaction waits there.
 
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
@@ -20,12 +45,13 @@ use crate::tables::Tables;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What opening a log found.
@@ -42,6 +68,8 @@ pub struct Recovered {
 
 pub struct Store {
     engine: Mutex<Engine>,
+    /// Whoever wants both takes the engine first, and nobody waits for the engine while they have this.
+    progress: Mutex<Progress>,
     /// Told each time that a transaction ends or the gate opens, and when nobody can go on
     ended: Condvar,
     /// Told when somebody can go on who has waited for certain others, and when nobody can
@@ -56,14 +84,15 @@ pub struct Store {
 
 struct Engine {
     db: Db,
-    /// `None` while a session writes to it, which it does without the engine
-    log: Option<Box<dyn Log>>,
+    /// Two transactions that never end. One sees what is durable, and the other what the flush makes durable that
+    /// is under way.
+    readers: [u64; 2],
     /// The position of the log's first byte. A log that gets shorter moves it, so that positions only grow.
     base: u64,
-    /// The position up to which the log is durable
-    durable: u64,
-    /// The last numbers of `serial` columns that were written, one behind the other, if their transactions are open
+    /// The last numbers of `serial` columns that were written, one behind the other, if nothing came after them
     numbers: Range<u64>,
+    /// The position after the last commit that changed a definition
+    defined: u64,
     /// How many transactions are open
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
@@ -83,8 +112,38 @@ struct Engine {
     updated: HashMap<(usize, u64), usize>,
     /// How many old versions the next VACUUM has to step over, since it takes those of a row one by one
     steps: usize,
+}
+
+/// How far the others are, for those who wait without the engine
+struct Progress {
+    /// `None` while a session writes to it. Only who has the engine alone takes it.
+    log: Option<Box<dyn Log>>,
+    /// Whether a session is about to do that, and waits for the engine
+    is_next: bool,
+    /// The position up to which the log is durable
+    durable: u64,
+    /// Which of the two readers sees that
+    current: usize,
     /// Why nobody can go on. What is stored is then unknown until the log is read again.
     broken: Option<Error>,
+}
+
+impl Progress {
+    fn sound(&self) -> Result<(), Error> {
+        self.broken.clone().map_or(Ok(()), Err)
+    }
+
+    /// Whether somebody sees to the next flush, or is at one
+    fn is_busy(&self) -> bool {
+        self.is_next || self.log.is_none()
+    }
+}
+
+/// A transaction that sees all that this engine has now
+fn reader(db: &mut Db) -> u64 {
+    let xid = db.begin(false);
+    assert_eq!(db.hold(xid, true), Outcome::Done);
+    xid
 }
 
 impl Engine {
@@ -92,23 +151,14 @@ impl Engine {
         self.base + self.db.log().len() as u64
     }
 
-    /// The position up to which the log has to be durable before anybody gets an answer. Numbers at its end can wait for
+    /// The position up to which the log has to be durable for whoever has seen all of it. Numbers at its end can wait for
     /// the end of their transactions: a row that has one comes behind it, and so does every higher number.
     fn needed(&self) -> u64 {
         if self.numbers.end == self.end() { self.numbers.start } else { self.end() }
     }
 
-    fn sound(&self) -> Result<(), Error> {
-        self.broken.clone().map_or(Ok(()), Err)
-    }
-
-    /// Whether no transaction is open and nobody writes to the log.
-    fn is_quiet(&self) -> bool {
-        self.open == 0 && self.log.is_some()
-    }
-
     /// Whether new transactions have to wait. The gate opens by itself if an open one doesn't end in time. If none is
-    /// open, only a flush is on its way. Nobody gets an answer before that anyway, and a new commit would need one more.
+    /// open, only a flush is on its way. A new commit would have to wait for that one too, and then for one more.
     fn is_shut(&self) -> bool {
         self.shut.is_some_and(|end| self.open == 0 || Instant::now() < end)
     }
@@ -118,22 +168,18 @@ impl Engine {
         self.written > FEW.max(self.left / 2) || self.steps > STEPS * FEW.max(self.left)
     }
 
+    /// Puts a new reader in the place of this one. It sees what is there now.
+    fn renew(&mut self, at: usize) {
+        self.db.abort(self.readers[at]);
+        self.readers[at] = reader(&mut self.db);
+    }
+
     /// Counts from here on, since there was a VACUUM.
     fn count_anew(&mut self) {
         (self.written, self.left, self.steps) = (0, self.db.stored(), 0);
-        self.updated.clear();
+        // After an update of many rows, an empty map would keep its room.
+        self.updated = HashMap::new();
     }
-}
-
-/// A panic in the middle of a statement can leave a half-made change, so nobody may go on after one.
-fn checked(engine: LockResult<MutexGuard<'_, Engine>>) -> MutexGuard<'_, Engine> {
-    engine.unwrap_or_else(|poisoned| {
-        let mut engine = poisoned.into_inner();
-        engine.broken.get_or_insert_with(|| {
-            Error::new("XX000", "a statement stopped in the middle, so the database has to be opened again")
-        });
-        engine
-    })
 }
 
 /// For a commit that is whole and that the engine can't use. That is no damage, so it may not be cut off.
@@ -188,6 +234,16 @@ fn one_write(log: &[u8]) -> usize {
     end
 }
 
+/// Writes these commits, and returns once they are all durable.
+fn append(log: &mut dyn Log, mut late: &[u8]) -> io::Result<()> {
+    while !late.is_empty() {
+        let (now, rest) = late.split_at(one_write(late));
+        log.append(now)?;
+        late = rest;
+    }
+    Ok(())
+}
+
 /// New transactions wait at the gate for so long at most, since somebody can be idle in one that is open.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// If that wasn't enough, the gate stays open for this many times as long.
@@ -199,6 +255,8 @@ const HAS_THREADS: bool = !cfg!(all(target_family = "wasm", not(target_feature =
 const FEW: usize = 1000;
 /// VACUUM can take this many steps over old versions in the time that it needs to read a row.
 const STEPS: usize = 20;
+/// A list of more rows than this isn't looked up a second time.
+const MANY: usize = 100;
 
 impl Store {
     pub fn open(mut log: Box<dyn Log>) -> Result<(Store, Recovered), Error> {
@@ -223,11 +281,11 @@ impl Store {
         let good = good as u64;
         let left = db.stored();
         let engine = Engine {
+            readers: [reader(&mut db), reader(&mut db)],
             db,
-            log: Some(log),
             base: 0,
-            durable: good,
             numbers: 0..0,
+            defined: 0,
             open: 0,
             ends: 0,
             shut: None,
@@ -238,36 +296,73 @@ impl Store {
             left,
             updated: HashMap::new(),
             steps: 0,
-            broken: None,
         };
         // Nobody looks for a shorter log before this one has grown, so whoever only reads never waits for a copy.
         let kept = Kept { look: good as usize, ..Kept::default() };
-        let (engine, kept) = (Mutex::new(engine), Mutex::new(kept));
+        let progress = Progress { log: Some(log), is_next: false, durable: good, current: 0, broken: None };
+        let (engine, progress, kept) = (Mutex::new(engine), Mutex::new(progress), Mutex::new(kept));
         let (ended, freed, flushed, failed) = Default::default();
-        let store = Store { engine, ended, freed, flushed, failed, kept };
+        let store = Store { engine, progress, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
+    }
+
+    fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(|poisoned| {
+            self.stopped();
+            poisoned.into_inner()
+        })
+    }
+
+    /// A panic in the middle of a change can leave half of it, so nobody may go on after one.
+    fn stopped(&self) {
+        let error = Error::new("XX000", "a statement stopped in the middle, so the database has to be opened again");
+        self.progress().broken.get_or_insert(error);
+        self.wake_all();
+        self.flushed.notify_all();
     }
 
     /// Takes the engine, for one statement or a part of one.
     pub fn enter(&self) -> Result<Turn<'_>, Error> {
-        let turn = Turn { store: self, engine: Some(checked(self.engine.lock())) };
-        turn.engine().sound()?;
+        self.turn(false)
+    }
+
+    /// Takes the engine for whoever only reads.
+    pub fn look(&self) -> Result<Turn<'_>, Error> {
+        self.turn(true)
+    }
+
+    fn turn(&self, only_reads: bool) -> Result<Turn<'_>, Error> {
+        let held = Some(self.engine());
+        let mut turn =
+            Turn { store: self, held, only_reads, reader: 0, coming: None, durable: 0, rests: 0.into(), all: false };
+        turn.catch_up()?;
         Ok(turn)
     }
 
-    /// Wakes everybody who waits for a transaction, since there is something new besides its end.
+    /// Wakes those who wait for this. Whoever is about to do that sleeps by the time that this has the mutex.
+    fn tell(&self, who: &Condvar) {
+        drop(self.progress());
+        who.notify_all();
+    }
+
+    /// Wakes everybody who waits for something, except those who wait for a flush.
     fn wake_all(&self) {
         self.ended.notify_all();
         self.freed.notify_all();
+        self.failed.notify_all();
     }
 
     /// Waits until nobody can go on, and says why.
     pub fn failure(&self) -> Error {
-        let mut engine = checked(self.engine.lock());
+        let mut progress = self.progress();
         loop {
-            match &engine.broken {
+            match &progress.broken {
                 Some(error) => return error.clone(),
-                None => engine = checked(self.failed.wait(engine)),
+                None => progress = self.failed.wait(progress).unwrap_or_else(PoisonError::into_inner),
             }
         }
     }
@@ -277,6 +372,15 @@ impl Store {
         let bytes = turn.engine().db.log().to_vec();
         turn.finish()?;
         Ok(bytes)
+    }
+
+    /// After a write that failed nobody can know what is stored, so nobody goes on.
+    fn break_with(&self, progress: &mut Progress, error: io::Error) -> Error {
+        let error = Error::from(error);
+        let error = Error { message: format!("could not write the log: {}", error.message), ..error }
+            .hint("Open the database again to see what is stored.");
+        self.wake_all();
+        progress.broken.get_or_insert(error).clone()
     }
 }
 
@@ -292,9 +396,8 @@ impl CancelToken {
     /// transaction. A commit that is on its way isn't stopped. If the session does nothing, this does nothing.
     pub fn cancel(&self) {
         self.asked.store(true, Ordering::Relaxed);
-        // Whoever has the engine now either sees that, or sleeps by the time that this has the engine.
-        drop(self.store.engine.lock());
-        self.store.wake_all();
+        self.store.tell(&self.store.ended);
+        self.store.tell(&self.store.freed);
     }
 }
 
@@ -347,31 +450,142 @@ impl Limits {
     }
 }
 
-/// The engine, while one session has it.
+/// The engine, while a session has it.
 pub struct Turn<'a> {
     store: &'a Store,
     // `None` only while this session sleeps or flushes.
-    engine: Option<MutexGuard<'a, Engine>>,
+    held: Option<MutexGuard<'a, Engine>>,
+    only_reads: bool,
+    /// The transaction that sees what is durable, for everybody who only reads
+    reader: u64,
+    /// The one that sees what the flush makes durable that is under way
+    coming: Option<u64>,
+    /// How far the log was durable when this turn got the engine
+    durable: u64,
+    /// The position up to which the log has to be durable before the answer. An expression can read rows too, so this
+    /// changes while a statement only looks.
+    rests: Cell<u64>,
+    /// Whether the answer rests on everything that is in the log at the end
+    all: bool,
 }
 
 impl Turn<'_> {
     fn engine(&self) -> &Engine {
-        self.engine.as_ref().expect("a turn has the engine")
+        self.held.as_ref().expect("a turn has the engine")
     }
 
     fn engine_mut(&mut self) -> &mut Engine {
-        self.engine.as_mut().expect("a turn has the engine")
+        assert!(!self.only_reads, "whoever only reads changes nothing");
+        self.held.as_mut().expect("a turn has the engine")
     }
 
-    /// The engine, for whoever only reads
+    /// Whether this may change the engine.
+    pub fn is_alone(&self) -> bool {
+        !self.only_reads
+    }
+
+    /// Goes on after a read, and may change the engine now. The answer still waits for what the read has seen.
+    pub fn leave_others(&mut self) -> Result<(), Error> {
+        self.only_reads = false;
+        Ok(())
+    }
+
+    /// Learns how far the log is durable. The two readers can change places while a turn is without the engine.
+    fn catch_up(&mut self) -> Result<(), Error> {
+        let progress = self.store.progress();
+        progress.sound()?;
+        let readers = self.engine().readers;
+        (self.durable, self.reader) = (progress.durable, readers[progress.current]);
+        self.coming = progress.log.is_none().then_some(readers[1 - progress.current]);
+        Ok(())
+    }
+
+    /// Transactions begin and end through the turn, so that others hear of it, and it counts the updates. All else
+    /// that changes something goes through this.
+    pub fn db(&mut self) -> &mut Db {
+        &mut self.engine_mut().db
+    }
+
+    /// Puts an engine in the place of this one that has the same log and perhaps more. No transaction may be open.
+    pub fn go_on_with(&mut self, mut db: Db) -> Result<(), Error> {
+        let engine = self.engine_mut();
+        engine.readers = [reader(&mut db), reader(&mut db)];
+        engine.db = db;
+        self.catch_up()
+    }
+
+    /// The engine for whoever only reads
     pub fn view(&self) -> &Db {
         &self.engine().db
     }
 
-    /// Transactions begin and end through the turn, so that others hear of it, and it counts the updates. All else
-    /// goes through this.
-    pub fn db(&mut self) -> &mut Db {
-        &mut self.engine_mut().db
+    /// A transaction that sees all that is durable and nothing else. Nobody may end it or write with it.
+    pub fn reader(&self) -> u64 {
+        self.reader
+    }
+
+    /// The transactions for all that the disk can have before it has the whole log of now. While a flush is under way
+    /// there are two.
+    pub fn readers(&self) -> impl Iterator<Item = u64> + Clone + use<> {
+        [Some(self.reader), self.coming].into_iter().flatten()
+    }
+
+    /// How long the log is, as a position
+    pub fn end(&self) -> u64 {
+        self.engine().end()
+    }
+
+    /// What `look` finds for this transaction, which sees no commit behind the position `sees`. If the disk has
+    /// something else there now or after the flush that is under way, the answer has to wait for that position.
+    pub fn read<T>(
+        &self,
+        (xid, sees): (u64, u64),
+        is_same: impl Fn(&T, &T) -> bool,
+        look: impl Fn(&Db, u64) -> Option<Vec<T>>,
+    ) -> Option<Vec<T>> {
+        let found = look(self.view(), xid)?;
+        let sees = sees.min(self.engine().needed());
+        if xid == self.reader || self.all || sees <= self.durable.max(self.rests.get()) {
+            return Some(found);
+        }
+        let is_durable = found.len() <= MANY
+            && self.readers().all(|reader| {
+                look(self.view(), reader).is_some_and(|other| {
+                    found.len() == other.len() && found.iter().zip(&other).all(|(a, b)| is_same(a, b))
+                })
+            });
+        if !is_durable {
+            self.rests.set(sees);
+        }
+        Some(found)
+    }
+
+    /// Makes the answer wait for everything that is in the log.
+    pub fn rest_on_all(&mut self) {
+        self.all = true;
+    }
+
+    /// Makes it wait for the log up to this position.
+    pub fn rest_on(&mut self, position: u64) {
+        self.rests.set(self.rests.get().max(position));
+    }
+
+    /// Whether something in the log isn't durable yet that the answer doesn't wait for
+    pub fn is_ahead(&self) -> bool {
+        !self.all && self.engine().needed() > self.durable.max(self.rests.get())
+    }
+
+    /// Says that a definition was changed by the last commit.
+    pub fn define(&mut self) {
+        let end = self.end();
+        self.engine_mut().defined = end;
+    }
+
+    /// Whoever reads a definition may see one that isn't durable yet.
+    pub fn read_definition(&mut self, xid: u64) {
+        if xid != self.reader && self.engine().defined > self.durable {
+            self.rest_on(self.engine().defined);
+        }
     }
 
     /// Changes a row. The old version stays until the next VACUUM, and whoever looks for the row steps over it.
@@ -396,8 +610,12 @@ impl Turn<'_> {
 
     /// Commits, and `finish` then makes it durable. `written` is how many rows the transaction wrote.
     pub fn commit(&mut self, xid: u64, written: usize) -> Outcome {
+        let before = self.end();
         let outcome = self.engine_mut().db.commit(xid);
-        self.ended(xid, outcome, written);
+        if self.end() > before {
+            self.rests.set(self.end());
+        }
+        self.ended(xid, outcome, written, true);
         outcome
     }
 
@@ -415,10 +633,10 @@ impl Turn<'_> {
     /// wait for it, so it is better done at the error than at the ROLLBACK that follows.
     pub fn abort(&mut self, xid: u64, written: usize) {
         let outcome = self.engine_mut().db.abort(xid);
-        self.ended(xid, outcome, written);
+        self.ended(xid, outcome, written, false);
     }
 
-    fn ended(&mut self, xid: u64, outcome: Outcome, written: usize) {
+    fn ended(&mut self, xid: u64, outcome: Outcome, written: usize, is_commit: bool) {
         // It had ended before.
         if outcome == Outcome::NoTransaction {
             return;
@@ -427,15 +645,15 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
-        if written > 0 {
-            // It can have taken numbers, and those are stored with its end.
-            engine.numbers = 0..0;
+        let is_wanted = engine.tables.end(xid);
+        // What was undone can go now. After a commit, the readers still need the old versions until it is durable.
+        if outcome != Outcome::Done || !is_commit {
+            self.tidy();
         }
-        if engine.tables.end(xid) {
-            self.store.freed.notify_all();
+        self.store.tell(&self.store.ended);
+        if is_wanted {
+            self.store.tell(&self.store.freed);
         }
-        self.tidy();
-        self.store.ended.notify_all();
     }
 
     /// Runs a VACUUM if it is time for one.
@@ -447,9 +665,23 @@ impl Turn<'_> {
 
     /// Frees what nobody can see any more, and gives how many versions that were.
     pub fn vacuum(&mut self) -> usize {
+        let progress = self.store.progress();
+        let (current, is_flushing) = (progress.current, progress.log.is_none());
+        // No statement shows a number, so a reader may see those at the end of the log before they are durable.
+        let is_ahead = progress.durable < self.engine().needed();
+        drop(progress);
         let engine = self.engine_mut();
+        // Readers keep back what they can see. So those that nobody needs begin anew.
+        if !is_flushing {
+            engine.renew(1 - current);
+            if !is_ahead {
+                engine.renew(current);
+            }
+        }
         let gone = engine.db.vacuum();
         engine.count_anew();
+        self.reader = self.engine().readers[current];
+        self.coming = self.coming.filter(|_| is_flushing);
         gone
     }
 
@@ -491,10 +723,12 @@ impl Turn<'_> {
             if !self.engine_mut().tables.let_pass() {
                 return Err(Error::new("40P01", "deadlock detected"));
             }
-            self.store.freed.notify_all();
+            self.store.tell(&self.store.freed);
         }
         let store = self.store;
         while self.engine().tables.waits(xid) {
+            // Whatever comes next can rest on what the others do meanwhile.
+            self.all = true;
             self.doze(&store.freed, None, limits, since)?;
         }
         Ok(())
@@ -535,8 +769,8 @@ impl Turn<'_> {
     pub fn try_alone(&mut self, limits: &Limits, since: &mut Option<Instant>) -> Result<bool, Error> {
         // Another session may have shut it for a reason of its own.
         self.pass(limits, since)?;
-        if self.engine().is_quiet() || !HAS_THREADS {
-            return Ok(self.engine().is_quiet());
+        if self.is_quiet() || !HAS_THREADS {
+            return Ok(self.is_quiet());
         }
         let start = Instant::now();
         if self.engine().open > 0 && self.engine().rest.is_some_and(|rest| start < rest) {
@@ -549,14 +783,19 @@ impl Turn<'_> {
         if is_alone != Ok(true) {
             self.engine_mut().rest = Some(Instant::now() + REST * start.elapsed());
         }
-        self.store.ended.notify_all();
+        self.store.tell(&self.store.ended);
         is_alone
+    }
+
+    /// Whether no transaction is open and nobody writes to the log. It stays so while this turn has the engine alone.
+    fn is_quiet(&self) -> bool {
+        self.engine().open == 0 && self.store.progress().log.is_some()
     }
 
     /// Waits for the transactions that are open, but not beyond `end`, and then for the flush that is on its way.
     fn quiet(&mut self, end: Instant, limits: &Limits, since: &mut Option<Instant>) -> Result<bool, Error> {
         let store = self.store;
-        while !self.engine().is_quiet() {
+        while !self.is_quiet() {
             if self.engine().open == 0 {
                 // A flush comes to its end by itself.
                 self.doze(&store.flushed, None, limits, since)?;
@@ -581,22 +820,25 @@ impl Turn<'_> {
             return Err(Error::new("55P03", "canceling statement due to lock timeout")
                 .detail("There are no threads here, so the other transaction can't end while this one waits."));
         }
-        match [end, limits.wait(since)?].into_iter().flatten().min() {
-            Some(end) => self.sleep_until(until, end),
-            None => self.sleep(until),
+        let store = self.store;
+        // From here on nobody can wake this session before it sleeps.
+        let progress = store.progress();
+        progress.sound()?;
+        // Except that a flush ends without the engine.
+        if std::ptr::eq(until, &store.flushed) && progress.log.is_some() {
+            return Ok(());
         }
-        self.engine().sound()
-    }
-
-    fn sleep(&mut self, until: &Condvar) {
-        let engine = self.engine.take().expect("a turn has the engine");
-        self.engine = Some(checked(until.wait(engine)));
-    }
-
-    fn sleep_until(&mut self, until: &Condvar, end: Instant) {
-        let engine = self.engine.take().expect("a turn has the engine");
-        let woken = until.wait_timeout(engine, end.saturating_duration_since(Instant::now()));
-        self.engine = Some(checked(woken.map(|it| it.0).map_err(|it| PoisonError::new(it.into_inner().0))));
+        let end = [end, limits.wait(since)?].into_iter().flatten().min();
+        self.held = None;
+        drop(match end {
+            Some(end) => {
+                let time = end.saturating_duration_since(Instant::now());
+                until.wait_timeout(progress, time).unwrap_or_else(PoisonError::into_inner).0
+            }
+            None => until.wait(progress).unwrap_or_else(PoisonError::into_inner),
+        });
+        self.held = Some(store.engine());
+        self.catch_up()
     }
 
     /// How long the log is, for whoever decides whether it is time for a shorter one.
@@ -610,81 +852,132 @@ impl Turn<'_> {
     /// durable yet are part of that content, so they are durable once the new log is. After most errors the
     /// old log and the old engine go on.
     pub fn shorten(&mut self, build: impl FnOnce(&mut Db) -> Result<Db, Error>) -> Result<(), Error> {
+        assert!(self.is_quiet(), "the others would go on with the old engine");
+        self.catch_up()?;
+        let store = self.store;
+        let mut log = store.progress().log.take().expect("nobody writes to the log");
+        let done = self.replace(&mut log, build);
+        let mut progress = store.progress();
+        progress.log = Some(log);
+        if done.is_ok() {
+            (progress.durable, progress.current) = (self.end(), 0);
+        }
+        drop(progress);
+        store.flushed.notify_all();
+        done.and_then(|()| self.catch_up())
+    }
+
+    /// Lets go of the engine, and returns once everything in the log is durable.
+    pub fn finish(mut self) -> Result<(), Error> {
+        self.all = true;
+        self.answer()
+    }
+
+    /// Lets go of the engine, and returns once all that the answer rests on is durable. A VACUUM that is due runs then.
+    pub fn answer(mut self) -> Result<(), Error> {
+        let (store, end) = (self.store, self.rests.get().max(if self.all { self.engine().needed() } else { 0 }));
+        let is_due = self.is_alone() && self.engine().is_due();
+        if end > self.durable {
+            self.until(end)?;
+        }
+        drop(self);
+        // The answer stands, whatever is wrong with the others by now.
+        if is_due && let Ok(mut turn) = store.enter() {
+            turn.tidy();
+        }
+        Ok(())
+    }
+
+    /// Lets go of the engine until the log is durable up to this position.
+    fn until(&mut self, end: u64) -> Result<(), Error> {
+        let store = self.store;
+        loop {
+            let mut progress = store.progress();
+            if progress.is_busy() {
+                self.held = None;
+            }
+            while progress.durable < end && progress.broken.is_none() && progress.is_busy() {
+                progress = store.flushed.wait(progress).unwrap_or_else(PoisonError::into_inner);
+            }
+            if progress.durable >= end {
+                return Ok(());
+            }
+            if let Err(error) = progress.sound() {
+                // Nobody can say before the next start which of the commits that waited are stored.
+                return Err(error.detail("Whether this transaction was committed is unknown."));
+            }
+            progress.is_next = true;
+            drop(progress);
+            self.flush();
+            store.flushed.notify_all();
+        }
+    }
+
+    /// Writes all that isn't durable yet, for everybody who waits for it. The others work meanwhile.
+    fn flush(&mut self) {
+        if self.held.is_none() {
+            self.held = Some(self.store.engine());
+        }
+        self.only_reads = false;
+        let store = self.store;
+        let mut progress = store.progress();
+        progress.is_next = false;
+        // A shorter log can have made it durable since, and after a panic nobody goes on.
+        if progress.durable == self.end() || progress.broken.is_some() {
+            return;
+        }
+        let mut log = progress.log.take().expect("only who has the engine alone takes it");
+        let (durable, next) = (progress.durable, 1 - progress.current);
+        drop(progress);
         let engine = self.engine_mut();
-        assert!(engine.is_quiet(), "the others would go on with the old engine");
-        let db = build(&mut engine.db)?;
-        let log = engine.log.as_mut().expect("nobody writes to the log");
-        let old = &engine.db.log()[..(engine.durable - engine.base) as usize];
+        // From here on the other reader sees what this flush makes durable.
+        assert_eq!(engine.db.hold(engine.readers[next], true), Outcome::Done);
+        let late = engine.db.log()[(durable - engine.base) as usize..].to_vec();
+        let end = engine.end();
+        self.held = None;
+        // A log that panics has left nobody knows what, as one that fails.
+        let done = catch_unwind(AssertUnwindSafe(|| append(&mut *log, &late)))
+            .unwrap_or_else(|_| Err(io::Error::other("the program stopped in the middle of it")));
+        let mut progress = store.progress();
+        progress.log = Some(log);
+        match done {
+            Ok(()) => (progress.durable, progress.current) = (end, next),
+            Err(error) => drop(store.break_with(&mut progress, error)),
+        }
+    }
+
+    /// Does the work of `shorten` with the log that it has taken.
+    fn replace(
+        &mut self,
+        log: &mut Box<dyn Log>,
+        build: impl FnOnce(&mut Db) -> Result<Db, Error>,
+    ) -> Result<(), Error> {
+        let durable = self.durable;
+        let engine = self.engine_mut();
+        let mut db = build(&mut engine.db)?;
+        let old = &engine.db.log()[..(durable - engine.base) as usize];
         // The same bytes needn't be written again. So if the log reads as the old one below, it is that one.
         if db.log() != old
             && let Err(error) = log.replace(db.log())
         {
             // A disk without room for a second log is no reason to stop, if the old one is still in place.
             let is_old = log.read().is_ok_and(|now| now == old);
-            return Err(if is_old { error.into() } else { self.break_with(error) });
+            return Err(if is_old { error.into() } else { self.store.break_with(&mut self.store.progress(), error) });
         }
         engine.base = engine.end();
+        engine.readers = [reader(&mut db), reader(&mut db)];
         engine.db = db;
         engine.count_anew();
-        engine.durable = engine.end();
         Ok(())
-    }
-
-    /// Lets go of the engine, and returns once all that this turn has done or seen is durable. Call it
-    /// before any answer. An error is one too: "duplicate key" tells of a row.
-    pub fn finish(mut self) -> Result<(), Error> {
-        let store = self.store;
-        let end = self.engine().needed();
-        while self.engine().durable < end {
-            if let Err(error) = self.engine().sound() {
-                // Nobody can say before the next start which of the commits that waited are stored.
-                return Err(error.detail("Whether this transaction was committed is unknown."));
-            }
-            match self.engine_mut().log.take() {
-                Some(log) => self.flush(log),
-                None => self.sleep(&store.flushed),
-            }
-        }
-        Ok(())
-    }
-
-    /// Writes what isn't durable yet, for everybody who waits for it. The others work meanwhile.
-    fn flush(&mut self, mut log: Box<dyn Log>) {
-        let engine = self.engine.take().expect("a turn has the engine");
-        let late = &engine.db.log()[(engine.durable - engine.base) as usize..];
-        let bytes = late[..one_write(late)].to_vec();
-        let end = engine.durable + bytes.len() as u64;
-        drop(engine);
-        // A log that panics has left nobody knows what, as one that fails.
-        let done = catch_unwind(AssertUnwindSafe(|| log.append(&bytes)))
-            .unwrap_or_else(|_| Err(io::Error::other("the program stopped in the middle of it")));
-        self.engine = Some(checked(self.store.engine.lock()));
-        self.engine_mut().log = Some(log);
-        match done {
-            Ok(()) => self.engine_mut().durable = end,
-            Err(error) => drop(self.break_with(error)),
-        }
-        self.store.flushed.notify_all();
-    }
-
-    /// After a write that failed nobody can know what is stored, so nobody goes on.
-    fn break_with(&mut self, error: io::Error) -> Error {
-        let error = Error::from(error);
-        let error = Error { message: format!("could not write the log: {}", error.message), ..error }
-            .hint("Open the database again to see what is stored.");
-        self.store.wake_all();
-        self.store.failed.notify_all();
-        self.engine_mut().broken.get_or_insert(error).clone()
     }
 }
 
 impl Drop for Turn<'_> {
     /// After a panic, those who wait for a transaction have to hear that nobody can go on.
     fn drop(&mut self) {
-        self.engine = None;
+        self.held = None;
         if self.store.engine.is_poisoned() {
-            self.store.wake_all();
-            self.store.failed.notify_all();
+            self.store.stopped();
         }
     }
 }
@@ -705,6 +998,8 @@ mod tests {
         /// How many of them are left after a power cut
         durable: usize,
         flushes: usize,
+        /// How many writes have begun
+        begun: usize,
         /// It breaks once it has taken this many more bytes. If that was all of a write, only the flush fails.
         room: Option<usize>,
         /// It panics where it would give an error.
@@ -766,6 +1061,7 @@ mod tests {
         }
 
         fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.disk().begun += 1;
             let mut disk = self.0.1.wait_while(self.disk(), |disk| disk.held).unwrap();
             let (fits, works) = disk.take(bytes.len());
             disk.bytes.extend_from_slice(&bytes[..fits]);
@@ -866,6 +1162,25 @@ mod tests {
         answer.recv_timeout(Duration::from_millis(50)).is_err()
     }
 
+    /// How long each write was
+    struct Pieces(Vec<usize>);
+
+    impl Log for Pieces {
+        fn read(&mut self) -> io::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn cut(&mut self, _log: &[u8], _rest: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.0.push(bytes.len());
+            Ok(())
+        }
+        fn replace(&mut self, _bytes: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A start writes the last of these writes again, so none may have more than that.
     #[test]
     fn one_write_has_whole_commits_and_not_too_many() {
@@ -883,7 +1198,12 @@ mod tests {
                 log.extend([&b"LMW1"[..], &(*size as u32).to_be_bytes(), &[0; 12]].concat());
                 log.resize(log.len() + size, 0);
             }
-            assert_eq!(one_write(&log), sizes[..count].iter().map(|size| BEFORE_COMMIT + size).sum());
+            let first: usize = sizes[..count].iter().map(|size| BEFORE_COMMIT + size).sum();
+            assert_eq!(one_write(&log), first);
+            let mut disk = Pieces(Vec::new());
+            append(&mut disk, &log).unwrap();
+            assert_eq!((disk.0[0], disk.0.iter().sum::<usize>()), (first, log.len()));
+            assert!(disk.0.iter().all(|size| *size <= MOST));
         }
     }
 
@@ -1063,6 +1383,37 @@ mod tests {
         // This commit was whole before the panic, so its flush counts.
         disk.hold(false);
         soon(&flusher).unwrap();
+        assert_eq!(soon(&follower).unwrap_err().code, "XX000");
+        assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2]);
+    }
+
+    /// A flush can end after somebody has seen it and before they sleep, and then nobody would wake them.
+    #[test]
+    fn nobody_sleeps_until_the_end_of_a_flush_that_is_over() {
+        let store = open(&Shared::default());
+        let woken = session(move || {
+            let mut turn = store.enter()?;
+            turn.doze(&store.flushed, None, &Limits::default(), &mut None)
+        });
+        soon(&woken).unwrap();
+    }
+
+    /// Whoever writes to the log next can get the engine from a session that has stopped in the middle of a change.
+    #[test]
+    fn nobody_writes_what_a_panic_has_left() {
+        let disk = Shared::default();
+        let (store, [_, flusher, follower, ..]) = six_sessions(&disk);
+        let same = disk.clone();
+        let panics = session(move || {
+            let _turn = store.enter().unwrap();
+            same.hold(false);
+            while !store.progress().is_next {
+                thread::yield_now();
+            }
+            panic!("the test wants this panic");
+        });
+        soon(&flusher).unwrap();
+        assert!(panics.recv().is_err());
         assert_eq!(soon(&follower).unwrap_err().code, "XX000");
         assert_eq!(read(&reopen(&disk)).unwrap(), [1, 2]);
     }
@@ -1306,20 +1657,29 @@ mod tests {
         }
     }
 
-    /// The most versions that are there while one row changes 5,000 times, with this many others that stay as they are
-    fn most_versions(others: i64) -> usize {
+    /// A store with these numbers, from 0
+    fn with_rows(count: i64) -> Arc<Store> {
         let store = open(&Shared::default());
         let mut turn = store.enter().unwrap();
         let xid = turn.begin(false);
-        for n in 0..=others {
+        for n in 0..count {
             assert!(matches!(turn.db().insert(xid, 0, vec![Value::Int(n)]), Outcome::Row(_)));
         }
         assert_eq!(turn.commit(xid, 0), Outcome::Done);
+        turn.finish().unwrap();
+        store
+    }
+
+    /// The most versions that are there while one row changes 5,000 times, with this many others that stay as they are
+    fn most_versions(others: i64) -> usize {
+        let store = with_rows(others + 1);
         let most = (0..5000).map(|n| {
+            let mut turn = store.enter().unwrap();
             let xid = turn.begin(false);
             assert_eq!(turn.update(xid, 0, 1, vec![Value::Int(n)]), Outcome::Done);
             assert_eq!(turn.commit(xid, 1), Outcome::Done);
-            turn.db().stored()
+            turn.finish().unwrap();
+            store.enter().unwrap().view().stored()
         });
         most.max().unwrap()
     }
@@ -1330,6 +1690,80 @@ mod tests {
         assert!(most_versions(0) < 250);
         // With more rows a VACUUM takes longer, so it comes less often.
         assert!((300..400).contains(&(most_versions(3000) - 3000)));
+    }
+
+    #[test]
+    fn after_a_change_of_every_row_the_old_versions_go() {
+        let store = with_rows(3000);
+        let mut turn = store.enter().unwrap();
+        let xid = turn.begin(false);
+        for id in 1..=3000 {
+            assert_eq!(turn.update(xid, 0, id, vec![Value::Int(0)]), Outcome::Done);
+        }
+        assert_eq!(turn.commit(xid, 3000), Outcome::Done);
+        assert_eq!(turn.view().stored(), 6000, "the durable state still has them");
+        turn.finish().unwrap();
+        assert_eq!(store.enter().unwrap().view().stored(), 3000);
+    }
+
+    /// What somebody sees who only reads
+    fn durable(store: &Store) -> Vec<i64> {
+        let turn = store.look().unwrap();
+        let rows = turn.view().scan(turn.reader(), 0).expect("the reader never ends");
+        rows.iter().map(|(_, row)| number(row)).collect()
+    }
+
+    #[test]
+    fn a_vacuum_leaves_what_is_durable_until_the_flush_is_over() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        insert(&store, 1).unwrap();
+        for (n, is_flushing) in [(2, false), (3, true)] {
+            disk.hold(true);
+            let mut turn = store.enter().unwrap();
+            let id = turn.view().scan(turn.reader(), 0).unwrap()[0].0;
+            let xid = turn.begin(false);
+            assert_eq!(turn.update(xid, 0, id, vec![Value::Int(n)]), Outcome::Done);
+            assert_eq!(turn.commit(xid, 1), Outcome::Done);
+            let other = store.clone();
+            let begun = disk.disk().begun;
+            drop(turn);
+            let flusher = is_flushing.then(|| session(move || other.enter()?.finish()));
+            while is_flushing && disk.disk().begun == begun {
+                thread::yield_now();
+            }
+            assert_eq!(durable(&store), [n - 1]);
+            for _ in 0..2 {
+                store.enter().unwrap().vacuum();
+                assert_eq!(durable(&store), [n - 1]);
+            }
+            // The flush that is under way doesn't have this one, so nobody may hear of it afterwards.
+            let mut wanted = vec![n];
+            if is_flushing {
+                commit(&mut store.enter().unwrap(), 100);
+                store.enter().unwrap().vacuum();
+            }
+            disk.hold(false);
+            flusher.map_or_else(|| store.enter().unwrap().finish(), |it| soon(&it)).unwrap();
+            assert_eq!(durable(&store), wanted);
+            wanted.extend(is_flushing.then_some(100));
+            store.enter().unwrap().finish().unwrap();
+            assert_eq!(durable(&store), wanted);
+            store.enter().unwrap().vacuum();
+            assert_eq!(store.enter().unwrap().view().stored(), wanted.len());
+            assert_eq!(durable(&store), wanted);
+        }
+    }
+
+    #[test]
+    fn whoever_only_reads_goes_on_after_a_shorter_log() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        for n in 1..=3 {
+            insert(&store, n).unwrap();
+            assert_eq!(shorten(&store), Ok(true));
+            assert_eq!(durable(&store), Vec::from_iter(1..=n));
+        }
     }
 
     #[test]

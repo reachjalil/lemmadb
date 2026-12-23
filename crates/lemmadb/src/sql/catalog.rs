@@ -239,20 +239,24 @@ pub fn misfit(what: &str) -> Error {
     Error::new("XX001", format!("this log can't be used, since its catalog doesn't fit its tables: {what}"))
 }
 
-/// Makes the two tables of the catalog, or what a crash has left out of them. They are what every log begins with.
-pub fn prepare(db: &mut Db) -> Result<(), Error> {
+/// An engine with the two tables of the catalog, which are what every log begins with
+pub fn first() -> Result<Db, Error> {
     let mut new = Db::new();
     let is_made = new.create_table(5) == Some(SCHEMA)
         && new.create_index(SCHEMA, vec![1], true) == Outcome::Done
         && new.create_index(SCHEMA, vec![2], false) == Outcome::Done
         && new.create_table(3) == Some(COUNTERS)
         && new.create_index(COUNTERS, vec![0, 1], true) == Outcome::Done;
-    if !is_made {
-        return Err(internal("the catalog can't be made"));
-    }
-    if new.log().starts_with(db.log()) {
-        *db = new;
-    } else if !db.log().starts_with(new.log()) {
+    if is_made { Ok(new) } else { Err(internal("the catalog can't be made")) }
+}
+
+/// Makes the catalog, or what a crash has left out of it.
+pub fn prepare(turn: &mut Turn) -> Result<(), Error> {
+    let new = first()?;
+    let old = turn.db().log();
+    if new.log().starts_with(old) {
+        turn.go_on_with(new)?;
+    } else if !old.starts_with(new.log()) {
         return Err(misfit("the catalog's own aren't the first ones"));
     }
     Ok(())

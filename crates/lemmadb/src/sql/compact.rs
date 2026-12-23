@@ -6,7 +6,7 @@
 //! while all rows are in memory twice.
 
 use super::ast::Drop;
-use super::catalog::{COUNTERS, Kept, SCHEMA, Table, number_at, prepare, row_named, rows_of, text_at};
+use super::catalog::{COUNTERS, Kept, SCHEMA, Table, first, number_at, row_named, rows_of, text_at};
 use super::check::check;
 use super::eval::internal;
 use super::run::{Row, size_in_log};
@@ -149,8 +149,7 @@ impl Copy {
 /// Copies every table that the catalog names. It gives the log of the copy, how many rows are in it, and the tables.
 /// The copy itself is gone by then, since the log is read back into one more engine.
 fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copied>), Error> {
-    let mut db = Db::new();
-    prepare(&mut db)?;
+    let mut db = first()?;
     let xid_of_copy = db.begin(false);
     let mut copy = Copy { db, xid: xid_of_copy, size: 0, rows: 0 };
     let mut tables = Vec::new();
@@ -392,8 +391,12 @@ mod tests {
             me.run("SELECT 1").unwrap();
             assert!(db.log_bytes().unwrap().len() < 2 * LONG);
         }
+        for _ in 0..500 {
+            me.run("BEGIN; INSERT INTO t (k) VALUES (2); ROLLBACK; SELECT 1").unwrap();
+            assert!(db.log_bytes().unwrap().len() < 2 * LONG);
+        }
         let last = me.run("INSERT INTO t (k) VALUES (2) RETURNING id").unwrap();
-        assert_eq!(last[0].text(0, 0).unwrap(), "1002");
+        assert_eq!(last[0].text(0, 0).unwrap(), "1502");
     }
 
     #[test]

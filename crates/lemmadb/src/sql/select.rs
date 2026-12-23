@@ -11,9 +11,9 @@ use super::run::{Row, Work};
 use super::types::{NUMERIC, Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
-use lemmadb_core::lemma_core::plan;
+use lemmadb_core::lemma_core::{Db, plan};
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
-use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
+use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
@@ -885,6 +885,15 @@ fn list<T: Display>(all: &[T]) -> String {
     all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether two looks at a row have found the same
+pub fn same_row(one: &(u64, Row), other: &(u64, Row)) -> bool {
+    one.0 == other.0 && same_values(&one.1, &other.1)
+}
+
+fn same_values(one: &Row, other: &Row) -> bool {
+    compare_rows(one, other) == 1
+}
+
 fn too_many() -> Error {
     Error::new("54000", format!("a query can't make more than {MOST_ROWS} rows at once in LemmaDB"))
 }
@@ -962,7 +971,7 @@ impl Work<'_> {
             exps.remove(at);
             return self.kept_rows(found, |(_, row)| row, &exps, most);
         }
-        let xid = self.transaction.xid;
+        let who = self.transaction.view();
         let (mut known, mut others, mut count) = (Vec::new(), Vec::new(), 0);
         for exp in exps {
             match pred(&exp, self).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
@@ -974,10 +983,10 @@ impl Work<'_> {
             }
         }
         let known = all_preds(known, true);
-        let rows = match &known {
-            Some(pred) => plan::matching(self.turn.view(), xid, table.number, pred),
-            None => self.turn.view().scan(xid, table.number),
-        };
+        let rows = self.turn.read(who, same_row, |db, xid| match &known {
+            Some(pred) => plan::matching(db, xid, table.number, pred),
+            None => db.scan(xid, table.number),
+        });
         self.step(|| {
             let index = self.index(table, &known);
             scan_lines(table, name, index.as_slice(), in_bounds(index, conditions, first, self))
@@ -1049,7 +1058,8 @@ impl Work<'_> {
 
     /// The rows of a table that meet a condition, with their numbers
     fn matching(&self, table: &Table, pred: &Pred) -> Vec<(u64, Row)> {
-        plan::matching(self.turn.view(), self.transaction.xid, table.number, pred).unwrap_or_default()
+        let look = |db: &Db, xid| plan::matching(db, xid, table.number, pred);
+        self.turn.read(self.transaction.view(), same_row, look).unwrap_or_default()
     }
 
     /// The rows of a query, before anything is grouped. Nobody needs more of them than `most`.
@@ -1734,7 +1744,8 @@ impl Work<'_> {
         if has_choice && !is_early && self.by_choices(table, &conditions).is_some() {
             return None;
         }
-        let rows = plan::query(db, xid, number, &pred, column, down, end)?;
+        let look = |db: &Db, xid| plan::query(db, xid, number, &pred, column, down, end);
+        let rows = self.turn.read(self.transaction.view(), same_values, look)?;
         let pred = Some(pred);
         self.step(|| {
             let index = match &pred {
@@ -1777,7 +1788,8 @@ impl Work<'_> {
             if !query.has_order(index) || !plan::stops_early(db, xid, number, &pred, column, down, 1) {
                 return None;
             }
-            let rows = plan::query(db, xid, number, &pred, column, down, 1)?;
+            let look = |db: &Db, xid| plan::query(db, xid, number, &pred, column, down, 1);
+            let rows = self.turn.read(self.transaction.view(), same_values, look)?;
             row.push(rows.first().map_or(Value::Null, |row| copy_value(&row[column])));
             if self.plan.borrow().is_some() {
                 lines.extend(under(self.table_lines(query, table, index, down)));

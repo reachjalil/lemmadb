@@ -313,7 +313,7 @@ impl Work<'_> {
     fn add_entry(&mut self, row: Row) -> Result<(), Error> {
         loop {
             match self.turn.db().insert(self.transaction.xid, SCHEMA, copy_row(&row)) {
-                Outcome::Row(_) => return self.wrote(size_in_log(&row)),
+                Outcome::Row(_) => return self.wrote_definition(size_in_log(&row)),
                 Outcome::Blocked(holder) => self.wait(holder)?,
                 Outcome::Duplicate => return Err(exists(text_at(&row, 1))),
                 other => return Err(failure(other)),
@@ -323,7 +323,7 @@ impl Work<'_> {
 
     fn drop_entry(&mut self, id: u64) -> Result<(), Error> {
         match self.turn.db().delete(self.transaction.xid, SCHEMA, id) {
-            Outcome::Done => self.wrote(GONE),
+            Outcome::Done => self.wrote_definition(GONE),
             // An index that is newer than the snapshot of this transaction, which can't delete its row
             Outcome::Missing => Err(failure(Outcome::Conflict)),
             other => Err(failure(other)),
