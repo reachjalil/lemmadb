@@ -24,7 +24,7 @@ if [[ ${1:-} == --container ]] || { [[ -z ${LEMMA_INSIDE:-} ]] && ! native; }; t
   run=
   for it in docker podman; do if command -v $it >/dev/null && $it info >/dev/null 2>&1; then run=$it; break; fi; done
   if [[ -z $run ]]; then
-    echo "LemmaDB needs Rust 1.85 or later with Python 3, or a running container runtime such as Docker." >&2
+    echo "./lemma needs Rust 1.85 or later with Python 3, or a running container runtime such as Docker." >&2
     exit 1
   fi
   terminal=(-i); if [[ -t 0 && -t 1 ]]; then terminal=(-it); fi
