@@ -11,7 +11,7 @@
 -- most.
 
 from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, Old, Other, Zeros
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
 from Rattle.lemma_wal.specs use MAGIC, big_endian, crc32c, of_big_endian, recover
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
@@ -45,7 +45,7 @@ all_zero (byte ∷ rest) = eqb byte 0 && all_zero rest
 
 -- One letter could be the beginning of an old log or of a head, so it isn't taken for either.
 abbrev pub is_old : (file : List ℕ) → Bool
-is_old file = eqb (length file) 0 || (starts_with MAGIC file || (ltb 1 (length file) && starts_with file MAGIC))
+is_old file = starts_with MAGIC file || (ltb 1 (length file) && starts_with file MAGIC)
 
 abbrev pub said_whole : (file : List ℕ) → ℕ
 said_whole file = of_big_endian (take 8 (drop 8 file))
@@ -56,14 +56,16 @@ is_newer file =
     let digit = get_or file 7 0 in
     starts_with (take 7 FORM) file && (eqb digit 0x30 || (leb 0x32 digit && leb digit 0x39))
 
--- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer.
+-- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer. No crash leaves one with nothing in
+-- it, but a copy that failed does. Taken for a new database, it would hide the loss.
 abbrev pub kind : (file : List ℕ) → Kind
 kind file =
     cond (is_old file) Old
       (cond (starts_with (head (said_whole file)) file) (Headed (said_whole file))
         (cond (is_newer file) Newer
-          (cond (starts_with FORM file || starts_with file FORM) Damaged
-            (cond (all_zero (take HEAD file)) Zeros Other))))
+          (cond (eqb (length file) 0) NoBytes
+            (cond (starts_with FORM file || starts_with file FORM) Damaged
+              (cond (all_zero (take HEAD file)) Zeros Other)))))
 
 -- ---- The end
 

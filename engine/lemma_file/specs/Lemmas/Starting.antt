@@ -13,7 +13,7 @@ from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, HarmlessPlan, Holds, pla
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Outcome, Plan, Refused, Runs, Said, opens, saves, starts, starts_with, written_again
-from Rattle.lemma_file.types use Damaged, Headed, Newer, Other, Zeros
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
 from native.Bool use ltb
 from native.List use
     drop, get_or, get_or-append_right, get_or-take, length, length-append, length-take, take, take-append,
@@ -145,19 +145,30 @@ too_few {whole} {good} {seen} {before} {after} {outcome} is less runs =
           (written_again MOST whole (take good (log_in seen)) (drop good (log_in seen))))))
         (let yes_ : ltb (length (take good (log_in seen))) whole ≡ true = grind only less in yes_)
 
+-- The two kinds of files that this version can read
+abbrev pub Readable : Kind → Type 0
+Readable Old = Unit {0}
+Readable (Headed _) = Unit {0}
+Readable Newer = ⊥
+Readable NoBytes = ⊥
+Readable Damaged = ⊥
+Readable Zeros = ⊥
+Readable Other = ⊥
+
 -- What isn't a log that this version can read stays as it is, and the folder with it.
-pub not_ours : {good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome}
-    → (kind seen ≡ Newer) ⊎ ((kind seen ≡ Damaged) ⊎ ((kind seen ≡ Zeros) ⊎ (kind seen ≡ Other)))
+pub not_ours : {good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} → (Readable (kind seen) → ⊥)
     → Runs (starts (some seen) good) before outcome after → (outcome ≡ Said Refused) × (after ≡ before)
-not_ours {good} {seen} {before} {after} {outcome} which runs =
-    ends (subst (λ p. Runs p before outcome after) (plan which) runs)
+not_ours {good} {seen} {before} {after} {outcome} never runs =
+    ends (subst (λ p. Runs p before outcome after) (plan (kind seen) never) runs)
   where
-    plan : (kind seen ≡ Newer) ⊎ ((kind seen ≡ Damaged) ⊎ ((kind seen ≡ Zeros) ⊎ (kind seen ≡ Other)))
-        → starts (some seen) good ≡ End Refused
-    plan (inl is) = ap (λ k. starts_with k seen good) is
-    plan (inr (inl is)) = ap (λ k. starts_with k seen good) is
-    plan (inr (inr (inl is))) = ap (λ k. starts_with k seen good) is
-    plan (inr (inr (inr is))) = ap (λ k. starts_with k seen good) is
+    plan : (k : Kind) → (Readable k → ⊥) → starts_with k seen good ≡ End Refused
+    plan Old never = absurd (never tt)
+    plan (Headed _) never = absurd (never tt)
+    plan Newer _ = refl
+    plan NoBytes _ = refl
+    plan Damaged _ = refl
+    plan Zeros _ = refl
+    plan Other _ = refl
     ends : {outcome : Outcome} {after : Folder} → Runs (End Refused) before outcome after
         → (outcome ≡ Said Refused) × (after ≡ before)
     ends Ends = (refl, refl)

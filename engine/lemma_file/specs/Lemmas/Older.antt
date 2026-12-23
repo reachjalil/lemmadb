@@ -17,7 +17,7 @@ from Rattle.lemma_file.specs.Steps use
 from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frames, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, zeros_end
-from native.Bool use eqb, ltb
+from native.Bool use ltb
 from native.List use drop, drop_left, length, replicate, take, take_left
 from std.Bool use cond, false, true
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
@@ -170,5 +170,4 @@ old_commits ps n fits =
     ∙ ap (λ l. log ++ without_mark l) (only_zeros n) ∙ append-nil log
 
 pub old_kind : (p : List ℕ) (ps : List (List ℕ)) (rest : List ℕ) → kind (frames 1 (p ∷ ps) ++ rest) ≡ Old
-old_kind p ps rest =
-    let some_ : eqb (length (frames 1 (p ∷ ps) ++ rest)) 0 ≡ false = grind_qf in rw some_ refl
+old_kind p ps rest = refl

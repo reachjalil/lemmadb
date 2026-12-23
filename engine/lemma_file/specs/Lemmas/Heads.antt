@@ -3,7 +3,7 @@
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Form use
     FORM, HEAD, all_zero, head, head_crc, is_newer, is_old, kind, said_whole, starts_with
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, Old, Other, Zeros
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
 from Rattle.lemma_wal.specs use MAGIC, big_endian, crc32c, of_big_endian
 from Rattle.lemma_wal.specs.Lemmas.Checksum use changed_byte, crc_small
 from Rattle.lemma_wal.specs.Lemmas.Framing use eight_bytes, four_bytes, split
@@ -60,33 +60,36 @@ read_back whole rest small =
 -- ---- Only a head is taken for one
 
 -- What `kind` says once its tests are done
-abbrev answer : (old starts newer damaged zeros : Bool) (n : ℕ) → Kind
-answer old starts newer damaged zeros n =
-    cond old Old (cond starts (Headed n) (cond newer Newer (cond damaged Damaged (cond zeros Zeros Other))))
+abbrev answer : (old starts newer nothing damaged zeros : Bool) (n : ℕ) → Kind
+answer old starts newer nothing damaged zeros n =
+    cond old Old (cond starts (Headed n) (cond newer Newer
+      (cond nothing NoBytes (cond damaged Damaged (cond zeros Zeros Other)))))
 
 -- What the tests have found, if it says that there is a head,
-headed_only : (old starts newer damaged zeros : Bool) (n whole : ℕ)
-    → answer old starts newer damaged zeros n ≡ Headed whole → (starts ≡ true) × (n ≡ whole)
-headed_only false true _ _ _ n whole is = (refl, cc)
-headed_only true _ _ _ _ n whole is = absurd cc
-headed_only false false true _ _ n whole is = absurd cc
-headed_only false false false true _ n whole is = absurd cc
-headed_only false false false false true n whole is = absurd cc
-headed_only false false false false false n whole is = absurd cc
+headed_only : (old starts newer nothing damaged zeros : Bool) (n whole : ℕ)
+    → answer old starts newer nothing damaged zeros n ≡ Headed whole → (starts ≡ true) × (n ≡ whole)
+headed_only false true _ _ _ _ n whole is = (refl, cc)
+headed_only true _ _ _ _ _ n whole is = absurd cc
+headed_only false false true _ _ _ n whole is = absurd cc
+headed_only false false false true _ _ n whole is = absurd cc
+headed_only false false false false true _ n whole is = absurd cc
+headed_only false false false false false true n whole is = absurd cc
+headed_only false false false false false false n whole is = absurd cc
 
 -- and if it says that this is an old log
-old_only : (old starts newer damaged zeros : Bool) (n : ℕ)
-    → answer old starts newer damaged zeros n ≡ Old → old ≡ true
-old_only true _ _ _ _ n is = refl
-old_only false true _ _ _ n is = absurd cc
-old_only false false true _ _ n is = absurd cc
-old_only false false false true _ n is = absurd cc
-old_only false false false false true n is = absurd cc
-old_only false false false false false n is = absurd cc
+old_only : (old starts newer nothing damaged zeros : Bool) (n : ℕ)
+    → answer old starts newer nothing damaged zeros n ≡ Old → old ≡ true
+old_only true _ _ _ _ _ n is = refl
+old_only false true _ _ _ _ n is = absurd cc
+old_only false false true _ _ _ n is = absurd cc
+old_only false false false true _ _ n is = absurd cc
+old_only false false false false true _ n is = absurd cc
+old_only false false false false false true n is = absurd cc
+old_only false false false false false false n is = absurd cc
 
 says_old : (file : List ℕ) → kind file ≡ Old → is_old file ≡ true
 says_old file = old_only (is_old file) (starts_with (head (said_whole file)) file) (is_newer file)
-    (starts_with FORM file || starts_with file FORM) (all_zero (take HEAD file)) (said_whole file)
+    (eqb (length file) 0) (starts_with FORM file || starts_with file FORM) (all_zero (take HEAD file)) (said_whole file)
 
 eight_small : (n : ℕ) → of_big_endian (big_endian 8 n) < 2 ^ 64
 eight_small n = omega
@@ -95,7 +98,8 @@ pub headed_is : (file : List ℕ) (whole : ℕ) → kind file ≡ Headed whole
     → (rest : List ℕ) × (whole < 2 ^ 64) × (file ≡ head whole ++ rest)
 headed_is file whole is =
     let (starts, said) = headed_only (is_old file) (starts_with (head (said_whole file)) file) (is_newer file)
-          (starts_with FORM file || starts_with file FORM) (all_zero (take HEAD file)) (said_whole file) whole is in
+          (eqb (length file) 0) (starts_with FORM file || starts_with file FORM) (all_zero (take HEAD file))
+          (said_whole file) whole is in
     let (rest, same) = starts_with_gives (head (said_whole file)) file starts in
     let same : file ≡ head whole ++ rest = same ∙ ap (λ n. head n ++ rest) said in
     let back : of_big_endian (big_endian 8 whole) ≡ whole = sym (ap said_whole same) ∙ said in
@@ -219,7 +223,8 @@ one_byte_changed whole front back rest x y small other is =
 form_only : (rest : List ℕ) → let file = FORM ++ rest in
     starts_with (head (said_whole file)) file ≡ false → kind file ≡ Damaged
 form_only rest wrong =
-    rw (not_old 0x4C 0x65 0x6D (drop 3 FORM ++ rest) (inl (λ (is : 0x65 ≡ 0x4D). absurd (omega only is))), wrong) refl
+    let some_ : eqb (length (FORM ++ rest)) 0 ≡ false = grind_qf in
+    rw (not_old 0x4C 0x65 0x6D (drop 3 FORM ++ rest) (inl (λ (is : 0x65 ≡ 0x4D). absurd (omega only is))), wrong, some_) refl
 
 not_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
 not_true false _ = refl
@@ -283,11 +288,17 @@ unfolding replicate
 zero_all zero = refl
 zero_all (suc n) = zero_all n
 
+-- A file with nothing in it is neither an old log nor a new database.
+pub nothing_in_it : kind [] ≡ NoBytes
+nothing_in_it = refl
+
 -- Zeros and nothing else, which some systems leave of a file after a power cut
 pub zeros_are : (n : ℕ) → kind (replicate (suc n) 0) ≡ Zeros
 unfolding replicate
-zeros_are n = rw (old, all) refl
+zeros_are n = rw (old, some_, all) refl
   where
+    some_ : eqb (length {A = ℕ} (replicate (suc n) 0)) 0 ≡ false
+    some_ = grind_qf
     old : is_old (replicate (suc n) 0) ≡ false
     old = grind_qf
     all : all_zero (take HEAD (replicate (suc n) 0)) ≡ true
@@ -308,17 +319,17 @@ starts_file (a ∷ file) [] (suc n) fits = refl
 starts_file (a ∷ file) (b ∷ part) (suc n) fits = ap (λ t. eqb a b && t) (starts_file file part n (omega only fits))
 
 pub first_bytes : (file : List ℕ) → kind (take HEAD file) ≡ kind file
-first_bytes file = λ i. answer (old i) (starts i) (newer i) (damaged i) (zeros i) (said i)
+first_bytes file = λ i. answer (old i) (starts i) (newer i) (none i) (damaged i) (zeros i) (said i)
   where
     said : said_whole (take HEAD file) ≡ said_whole file
     said = ap (λ l. of_big_endian (take 8 l)) (drop-take 8 20 file) ∙ ap of_big_endian (take-take 8 12 (drop 8 file))
     size : length (take HEAD file) ≡ min 20 (length file)
     size = length-take 20 file
+    none : eqb (length (take HEAD file)) 0 ≡ eqb (length file) 0
+    none = grind only size
     old : is_old (take HEAD file) ≡ is_old file
-    old = λ i. none i || (starts_part MAGIC file 20 omega i || (more i && starts_file file MAGIC 20 omega i))
+    old = λ i. starts_part MAGIC file 20 omega i || (more i && starts_file file MAGIC 20 omega i)
       where
-        none : eqb (length (take HEAD file)) 0 ≡ eqb (length file) 0
-        none = grind only size
         more : ltb 1 (length (take HEAD file)) ≡ ltb 1 (length file)
         more = grind only size
     starts : starts_with (head (said_whole (take HEAD file))) (take HEAD file) ≡ starts_with (head (said_whole file)) file

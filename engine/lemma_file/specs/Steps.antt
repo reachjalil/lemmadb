@@ -10,7 +10,7 @@ from Rattle.lemma_file.specs.Disk use
     Broken, Call, Copy, Create, Do, Draft, Folder, Log, Name, New, Remove, Rename, SetLen, SyncAll, SyncData,
     SyncFolder, Write, worked
 from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, old_log_in, zeros_for
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, Old, Other, Zeros
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
 from native.Bool use eqb, ltb
 from native.List use drop, length, replicate, take
 from std.Bool use Bool, cond, false, true
@@ -121,6 +121,7 @@ abbrev pub starts_with : Kind → (file : List ℕ) (good : ℕ) → Plan
 starts_with Old file good = opens true (cuts 0 0 (take good (old_log_in file)) (drop good (old_log_in file)))
 starts_with (Headed whole) file good = opens true (cuts HEAD whole (take good (log_in file)) (drop good (log_in file)))
 starts_with Newer _ _ = End Refused
+starts_with NoBytes _ _ = End Refused
 starts_with Damaged _ _ = End Refused
 starts_with Zeros _ _ = End Refused
 starts_with Other _ _ = End Refused
