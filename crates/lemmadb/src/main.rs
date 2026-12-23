@@ -105,6 +105,11 @@ fn complain(line: &str) {
 
 /// Opens the database, and says what there is to know about it.
 fn open(folder: &str, is_watched: bool) -> io::Result<Database> {
+    let size = fs::metadata(Path::new(folder).join("log")).map_or(0, |log| log.len());
+    if is_watched && size > 64 << 20 {
+        // That can take seconds or longer.
+        complain(&format!("Reading a log of {size} bytes."));
+    }
     let db = Database::open(folder).map_err(|error| io::Error::other(error.message))?;
     let found = db.recovered();
     if found.good + found.cut == 0 {
@@ -152,8 +157,9 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
              yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container."
         )));
     }
-    let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
     let db = open(folder, true)?;
+    // Only now, so that nobody connects and waits in silence while the log is read.
+    let listener = TcpListener::bind(&addresses[..]).map_err(wrong)?;
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
     end_with(&db);
     lemmadb::wire::serve(&db, listener)?;

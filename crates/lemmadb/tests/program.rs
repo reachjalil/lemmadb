@@ -4,7 +4,7 @@ use lemmadb::Database;
 use lemmadb::log::inside;
 use lemmadb_core::lemma_wal;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -252,6 +252,22 @@ fn an_option_or_a_command_is_no_folder() {
     }
     let done = program(&["./help", "-c", "SELECT 1"]).current_dir(&path).stdin(Stdio::null()).output().unwrap();
     assert!(done.status.success() && path.join("help/log").exists());
+}
+
+/// A long log takes a while to read. So a server says what it is doing, and nobody can connect before it is done.
+#[test]
+fn a_server_reads_its_log_before_it_listens() {
+    let path = folder("order");
+    let folder = path.to_str().unwrap();
+    run(&[folder, "-c", "CREATE TABLE t (id int)"], "");
+    fs::OpenOptions::new().write(true).open(path.join("log")).unwrap().set_len(65 << 20).unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let (out, complaint, status) = run(&["serve", folder, "--listen", &address], "");
+    assert_eq!((out.as_str(), status), ("", 1));
+    let said = Vec::from_iter(complaint.lines());
+    assert_eq!(said[0], "Reading a log of 68157440 bytes.");
+    assert!(said[1].starts_with("Recovered ") && said[2].contains(&address), "{complaint}");
 }
 
 #[test]
