@@ -25,6 +25,7 @@ pub mod RecoveryReach
 pub mod RecoveryViews
 pub mod RecoveryIndexes
 pub mod Recovery
+pub mod HandingOver
 pub mod Loops
 pub mod Taking
 pub mod Undoing

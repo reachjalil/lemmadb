@@ -2,7 +2,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use
-    Rows, begin, index_scan, keep, matching, reader, recover, row_with, scan, scan_keyed, seen_rows, snapshot_of, table_at
+    Rows, begin, hand_over, index_scan, keep, matching, reader, recover, row_with, scan, scan_keyed, seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.HandingOver use same_scan
 from Rattle.lemma_core.specs.Lemmas.Isolation use begin_sees, rows_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use take_turn
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, recover_is_copy, same_log
@@ -103,14 +104,16 @@ same_answers mine its table ask one other alike rows =
 pub survives : (db : Db) (ask : Questions) → Reach db → Survives db ask
 survives db ask reach =
     let again = (recover db.log).0 in
+    let old = (hand_over (begin true db)).0 in
     (ap (λ it. it.1) (recover_is_copy db reach),
       ap crc32c (same_log db reach),
       λ table _.
-        let rows : scan (length db.status) table (begin true db) ≡ scan (length again.status) table (begin true again) =
-              begin_sees db reach true table
+        let rows : scan (length db.status) table old ≡ scan (length again.status) table (begin true again) =
+              same_scan [] (length db.status) table (begin true db)
+              ∙ begin_sees db reach true table
               ∙ ap (λ it. rows_of (get_elem? it table)) (sym (durable db reach))
               ∙ sym (begin_sees again (recovers db.log) true table) in
-        (rows, same_answers _ _ table ask (begin true db) (begin true again) (sym (same_indexes db reach)) rows))
+        (rows, same_answers _ _ table ask old (begin true again) (sym (same_indexes db reach)) rows))
 
 -- ---- Two lists, element by element
 

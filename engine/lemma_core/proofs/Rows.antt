@@ -180,7 +180,7 @@ vacuum_record-returns known =
     let args = known.args in
     let (same, so_far) = known.versions.invariant in
     let now : Record = record { id = args.chain.old.id; versions = known.versions.chain-versions } in
-    rw (known.end-chain, known.end-indexes)
+    rw (known.end-chain, known.end-indexes, known.shrink_to.ensures.value)
       (clean_row args.status.now args.horizon args.chain.old now args.indexes.old known.versions.indexes known.versions.i
         known.versions.gone same (omega only (known.versions-test.is, known.len.ensures.value)) so_far)
 

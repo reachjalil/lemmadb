@@ -215,5 +215,19 @@
     "old": "let p = find_page(&self.pages, high, 0);\n        let before = find_in_page(&self.pages[p], high, 0);",
     "new": "let p = find_page(&self.pages, low, 0);\n        let before = find_in_page(&self.pages[p], low, 0);",
     "breaks": "Index::last_in"
+  },
+  {
+    "name": "a page of keys that rise is cut in the middle",
+    "file": "src/lib.rt",
+    "old": "    if i == PAGE { PAGE } else { PAGE / 2 }",
+    "new": "    let _place = i;\n    PAGE / 2",
+    "breaks": "cut_after: returns"
+  },
+  {
+    "name": "every page is cut at its end",
+    "file": "src/lib.rt",
+    "old": "    if i == PAGE { PAGE } else { PAGE / 2 }",
+    "new": "    let _place = i;\n    PAGE",
+    "breaks": "cut_after: returns"
   }
 ]

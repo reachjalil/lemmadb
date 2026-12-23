@@ -257,8 +257,8 @@ fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, ask: &Questions) -> bo
     true
 }
 
-/// Starts again from the log, and gives whether nothing is lost by that: all of the log was read, the new database has
-/// a log with the same checksum, and it shows a new transaction what the old one shows it.
+/// Starts again from the log that the database hands over, and gives whether nothing is lost by that: all of the log was
+/// read, the new database has a log with the same checksum, and it shows a new transaction what the old one shows it.
 ///
 /// For a database that no calls could have made, it can be false.
 #[total]
@@ -266,11 +266,12 @@ fn restart(db: &mut Db, ask: &Questions) -> bool
     ensures same { result ≡ true ↔ specs.Survives db.old ask.now }
     ensures reach { specs.Reach db.new }
 {
-    let (mut again, read) = Db::recover(db.log());
     let mine = db.begin(true);
+    let log = db.hand_over();
+    let (mut again, read) = Db::recover(&log);
     let its = again.begin(true);
-    let same = read == db.log().len()
-        && crc32c(again.log()) == crc32c(db.log())
+    let same = read == log.len()
+        && crc32c(again.log()) == crc32c(&log)
         && same_tables(db, mine, &again, its, ask);
     again.abort(its);
     *db = again;

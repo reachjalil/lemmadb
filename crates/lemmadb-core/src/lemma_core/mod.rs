@@ -250,6 +250,14 @@ fn any_with_key(versions: &[Version], columns: &[usize], key: &[u8]) -> bool {
     false
 }
 
+/// Adds a version behind the others. A list with one version that grew by itself would get room for four.
+fn add_version(versions: &mut Vec<Version>, version: Version) {
+    if versions.len() == 1 {
+        versions.reserve_exact(1);
+    }
+    versions.push(version);
+}
+
 /// Removes what no transaction can see any more, and gives how many versions went.
 fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut Vec<Keyed>) -> usize {
     let mut gone = 0;
@@ -264,6 +272,8 @@ fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut 
             i += 1;
         }
     }
+    // Most rows have one version from here on, and there are many rows. One that changed keeps room for its next change.
+    chain.versions.shrink_to(2);
     gone
 }
 
@@ -399,6 +409,11 @@ impl Db {
 
     pub fn log(&self) -> &[u8] {
         &self.log
+    }
+
+    /// Gives the log since the last time to whoever writes it to the disk, and keeps none of it.
+    pub fn hand_over(&mut self) -> Vec<u8> {
+        mem::take(&mut self.log)
     }
 
     fn fresh_snapshot(&self, xid: u64) -> Snapshot {
@@ -676,7 +691,7 @@ impl Db {
         into.next_id = id + 1;
         index_row(&mut into.indexes, id, &row);
         self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
-        let mut versions = Vec::new();
+        let mut versions = Vec::with_capacity(1);
         versions.push(Version { xmin: xid, xmax: 0, row });
         into.records.push(Record { id, versions });
         Outcome::Row(id)
@@ -727,7 +742,7 @@ impl Db {
         index_row(&mut into.indexes, id, &row);
         self.active[at].ops.push(Op::Put(table, id, copy_row(&row)));
         into.records[place].versions[seen].xmax = xid;
-        into.records[place].versions.push(Version { xmin: xid, xmax: 0, row });
+        add_version(&mut into.records[place].versions, Version { xmin: xid, xmax: 0, row });
         Outcome::Done
     }
 
@@ -933,7 +948,7 @@ impl Db {
 
     // ---- Recovery
 
-    /// The database that a log describes, and how much of the log is good.
+    /// The database that a log describes, and how much of the log is good. `hand_over` gives that part again.
     ///
     /// It keeps one version of each row, made by transaction 1, which stands for everyone before.
     pub fn recover(log: &[u8]) -> (Db, usize) {
@@ -1099,7 +1114,7 @@ fn records_of(rows: BTreeMap<u64, Vec<Value>>) -> Vec<Record> {
     let mut records = Vec::with_capacity(rows.len());
     'each: for pair in rows {
         let (id, row) = pair;
-        let mut versions = Vec::new();
+        let mut versions = Vec::with_capacity(1);
         versions.push(Version { xmin: 1, xmax: 0, row });
         records.push(Record { id, versions });
     }

@@ -44,7 +44,7 @@
   {
     "name": "a log that was not read to its end passes",
     "file": "src/main.rt",
-    "old": "let same = read == db.log().len()\n        && crc32c",
+    "old": "let same = read == log.len()\n        && crc32c",
     "new": "let same = crc32c",
     "breaks": "restart"
   },

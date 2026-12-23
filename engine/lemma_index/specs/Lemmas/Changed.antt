@@ -1,6 +1,6 @@
 -- `put_at` and `cut_at`, from the page that each one reads again after its change.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.lemma_index.specs use Paged, contents, pair, spliced, split_at, view
+from Rattle.lemma_index.specs use Paged, contents, cut_after, pair, spliced, split_at, view
 from Rattle.lemma_index.specs.Lemmas.Code use cut_empty, cut_small, put_large, put_small
 from Rattle.lemma_index.types use Entry, PAGE
 from native.List use drop, get_elem?, length, set, take
@@ -21,12 +21,12 @@ mod _ (pages changed after : List (List Entry)) (p i : ℕ) (page row : List Ent
   same_row {new} is = grind only (is, read, at_set_same pages p new inside)
 
   pub put_done : (e : Entry) → changed ≡ set pages p (take i page ++ (e ∷ drop i page))
-      → ((PAGE < length row) × (view after ≡ split_at (view changed) p (PAGE / 2)))
+      → ((PAGE < length row) × (view after ≡ split_at (view changed) p (cut_after i)))
         ⊎ ((length row ≤ PAGE) × (after ≡ changed))
       → (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after
   put_done e is (inl (large, halves)) =
       put_large pages after p i e found inside paged (subst (λ row. PAGE < length row) (same_row is) large)
-        (subst (λ pages. view after ≡ split_at (view pages) p (PAGE / 2)) is halves)
+        (subst (λ pages. view after ≡ split_at (view pages) p (cut_after i)) is halves)
   put_done e is (inr (small, same)) =
       subst (λ after. (contents after ≡ spliced (view pages) p i (pair e ∷ []) i) × Paged after)
         (sym (same ∙ is))

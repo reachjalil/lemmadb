@@ -70,6 +70,13 @@ with_locks locks db = record db { locks = locks }
 abbrev pub with_row_locks : RowLocks → Db → Db
 with_row_locks row_locks db = record db { row_locks = row_locks }
 
+abbrev pub with_log : List ℕ → Db → Db
+with_log log db = record db { log = log }
+
+-- The log goes to whoever writes it to the disk. The number of its last frame stays, since the next one goes on.
+abbrev pub hand_over : Db → Db × List ℕ
+hand_over db = (with_log [] db, db.log)
+
 -- ---- Transactions
 
 abbrev pub active_at : ℕ → List Active → Option ℕ
