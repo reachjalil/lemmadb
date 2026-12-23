@@ -99,7 +99,7 @@ unique index has the key already, it's `Duplicate`. After any of these three the
 savepoint is still there, and can go back to that, but no SQL sets one yet.
 
 Around the engine is ordinary Rust. It turns SQL into calls, puts joins and groups together, keeps sessions and files, and
-speaks PostgreSQL's protocol, so `psql` can connect. For simple joins, sums and orders it uses the operators of the engine.
+speaks PostgreSQL's protocol, so `psql` can connect. For simple conditions, sums and orders it uses the operators of the engine.
 [A list](/#postgres) says which SQL it takes so far. This part matters as much as the engine: it decides when to flush, and it lets
 in one call at a time, which is what the theorems assume. No theorem is about it.
 

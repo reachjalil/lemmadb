@@ -495,7 +495,7 @@
       "area": "isolation",
       "label": "proved-design",
       "says": "Nobody else notices when a transaction goes back to a savepoint.",
-      "means": "In any state at all, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows, so whoever waited for one of the changed rows can go on. The engine has savepoints, and the SQL around it doesn't yet.",
+      "means": "In any state at all in which that transaction hasn't committed, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows only: whoever waited for one of the changed rows can go on. The engine has savepoints, and the SQL around it doesn't yet.",
       "theorems": [
         {"name": "others_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
         {"name": "gets_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
