@@ -315,6 +315,30 @@ EXECUTE few(1000);
   1 | nail |      1
 (1 row)
 
+-- ON CONFLICT names columns, and an index with them only has to be there once the statement runs.
+CREATE TABLE rack (place int, what text);
+PREPARE put (int, text) AS INSERT INTO rack VALUES ($1, $2) ON CONFLICT (place) DO UPDATE SET what = excluded.what RETURNING *;
+EXECUTE put(1, 'nail');
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+EXPLAIN INSERT INTO rack VALUES (1, 'nail') ON CONFLICT (place) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO rack VALUES (1, 'nail') ON CONFLICT (place) DO UPDATE SET what = excluded.which;
+ERROR:  42703: column excluded.which does not exist
+LINE 1: ... 'nail') ON CONFLICT (place) DO UPDATE SET what = excluded.w...
+                                                             ^
+CREATE UNIQUE INDEX ON rack (place);
+EXECUTE put(1, 'nail');
+ place | what 
+-------+------
+     1 | nail
+(1 row)
+
+EXECUTE put(1, 'bolt');
+ place | what 
+-------+------
+     1 | bolt
+(1 row)
+
 DEALLOCATE ALL;
 EXECUTE few(1);
 ERROR:  26000: prepared statement "few" does not exist

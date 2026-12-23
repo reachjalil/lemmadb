@@ -113,6 +113,16 @@ CREATE TABLE stock (pieces int, what text, id int);
 INSERT INTO stock VALUES (1, 'nail', 1);
 EXECUTE few(1000);
 
+-- ON CONFLICT names columns, and an index with them only has to be there once the statement runs.
+CREATE TABLE rack (place int, what text);
+PREPARE put (int, text) AS INSERT INTO rack VALUES ($1, $2) ON CONFLICT (place) DO UPDATE SET what = excluded.what RETURNING *;
+EXECUTE put(1, 'nail');
+EXPLAIN INSERT INTO rack VALUES (1, 'nail') ON CONFLICT (place) DO NOTHING;
+INSERT INTO rack VALUES (1, 'nail') ON CONFLICT (place) DO UPDATE SET what = excluded.which;
+CREATE UNIQUE INDEX ON rack (place);
+EXECUTE put(1, 'nail');
+EXECUTE put(1, 'bolt');
+
 DEALLOCATE ALL;
 EXECUTE few(1);
 PREPARE few AS SELECT 1;

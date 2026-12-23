@@ -147,6 +147,8 @@ enum Supply {
 struct Conflict {
     /// The engine's number of the index that decides, or `None` for all that are unique
     index: Option<usize>,
+    /// Whether no index has the columns that it names. That is only an error once the statement runs.
+    is_lost: bool,
     /// DO UPDATE with its condition, over the row that is there and the new one behind it
     update: Option<(Set, Option<Exp>)>,
 }
@@ -543,17 +545,14 @@ impl<'a> Work<'a> {
                 && columns.iter().all(|column| index.columns.contains(column))
         };
         let index = table.indexes.iter().find(same).map(|index| index.number);
-        if index.is_none() && !columns.is_empty() {
-            let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
-            return Err(Error::new("42P10", message));
-        }
-        let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, update: None }) };
+        let is_lost = index.is_none() && !columns.is_empty();
+        let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
         let excluded = Source { name: "excluded".to_string(), ..source(table, None, table.columns.len()) };
         let sources = [source(table, alias, 0), excluded];
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
-        Ok(Conflict { index, update: Some((set, filter)) })
+        Ok(Conflict { index, is_lost, update: Some((set, filter)) })
     }
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
@@ -716,6 +715,10 @@ impl<'a> Work<'a> {
 
     /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
     fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Vec<New<'i>>, Error> {
+        if insert.conflict.as_ref().is_some_and(|conflict| conflict.is_lost) {
+            let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
+            return Err(Error::new("42P10", message));
+        }
         let mut rows: Vec<New> = match &insert.rows {
             Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new(), None)).collect(),
             Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row, None)).collect(),
