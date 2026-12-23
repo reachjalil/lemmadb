@@ -40,6 +40,14 @@ BEGIN;
 DROP INDEX much_small;
 ROLLBACK;
 
+-- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
+-- sends such a query whenever somebody presses Tab, and shows nothing of it.
+BEGIN;
+INSERT INTO much VALUES (3, 3);
+SELECT relname FROM pg_catalog.pg_class WHERE relname = 'much';
+COMMIT;
+SELECT count(*) FROM much;
+
 -- There is one database and one user, and both have the same name whatever a client calls them.
 SELECT current_database(), current_user, session_user;
 

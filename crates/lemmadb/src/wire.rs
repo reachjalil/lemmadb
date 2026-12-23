@@ -18,7 +18,7 @@ use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use std::{thread, vec};
+use std::{mem, thread, vec};
 
 /// How many clients there can be at once
 const CLIENTS: usize = 100;
@@ -154,7 +154,7 @@ fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
     match end {
         Ok(()) => Ok(()),
         Err(Stop::Gone(error)) => Err(error),
-        Err(Stop::Fatal(error) | Stop::Error(error)) => {
+        Err(Stop::Fatal(error) | Stop::Error(error) | Stop::Sql(error)) => {
             put_problem(&mut client.out, b'E', "FATAL", &error);
             client.flush()
         }
@@ -165,8 +165,11 @@ fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
 enum Stop {
     /// The client went away, or it doesn't speak this protocol.
     Gone(io::Error),
-    /// An error, whose place in the SQL text counts characters from 1 here. The connection goes on.
+    /// An error in a message. The connection goes on.
     Error(Error),
+    /// An error of the session, which has seen to its transaction already. Its place in the SQL text counts characters
+    /// from 1 here.
+    Sql(Error),
     /// An error after which client and server can't understand each other any more
     Fatal(Error),
 }
@@ -176,7 +179,7 @@ impl Stop {
     fn within(text: &str, error: Error) -> Stop {
         let before = error.at.and_then(|at| text.get(..at));
         let at = before.map(|before| before.chars().count() + 1);
-        Stop::Error(Error { at, ..error })
+        Stop::Sql(Error { at, ..error })
     }
 }
 
@@ -456,11 +459,15 @@ struct Session<'a> {
     portals: HashMap<String, Portal>,
     /// After an error, whatever comes before the next Sync was sent in the hope that all goes well.
     skipping: bool,
+    /// What still belongs to the statement that failed: a Bind of the statement with this name, and then an Execute
+    /// of the portal with this name
+    expected: (u8, String),
 }
 
 impl<'a> Session<'a> {
     fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
-        Session { client, sql, statements: HashMap::new(), portals: HashMap::new(), skipping: false }
+        let (statements, portals) = (HashMap::new(), HashMap::new());
+        Session { client, sql, statements, portals, skipping: false, expected: (0, String::new()) }
     }
 
     fn run(mut self) -> Result<(), Stop> {
@@ -471,11 +478,13 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
             if self.skipping && kind != b'S' {
+                self.skip(kind, Body(&bytes));
                 continue;
             }
             if let Err(stop) = self.handle(kind, Body(&bytes)) {
                 self.fail(stop)?;
                 self.skipping = b"PBDECH".contains(&kind);
+                self.expected = (b'B', Body(&bytes).string().unwrap_or_default().to_string());
             }
             if b"QFS".contains(&kind) {
                 self.ready()?;
@@ -504,13 +513,34 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Leaves out a message behind an error. The transaction can still be open, after a query of the catalog. It fails
+    /// here if the message is about another statement, since that one is missing from it now.
+    fn skip(&mut self, kind: u8, mut body: Body) {
+        let mut name = || body.string().unwrap_or_default().to_string();
+        let (first, second) = (name(), name());
+        let is_same = match kind {
+            b'B' => (b'B', second) == mem::replace(&mut self.expected, (b'E', first)),
+            b'E' => (b'E', first) == mem::take(&mut self.expected),
+            _ => !b"PQF".contains(&kind),
+        };
+        if !is_same {
+            self.sql.fail();
+        }
+    }
+
     /// Tells the client at once, and ends the transaction as any error does.
     fn fail(&mut self, stop: Stop) -> Result<(), Stop> {
-        let Stop::Error(error) = stop else {
-            return Err(stop);
+        let error = match stop {
+            Stop::Sql(error) => error,
+            Stop::Error(error) => {
+                self.sql.fail();
+                error
+            }
+            _ => return Err(stop),
         };
-        self.sql.fail();
-        self.portals.clear();
+        if self.sql.status() != Status::Open {
+            self.portals.clear();
+        }
         put_problem(&mut self.client.out, b'E', "ERROR", &error);
         Ok(self.client.flush()?)
     }

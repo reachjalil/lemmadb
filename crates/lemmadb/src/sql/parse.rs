@@ -92,6 +92,9 @@ const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|f
 /// How a subquery begins
 const QUERY: &str = "( select|( with|( values|( table|( ( select";
 
+/// The schemas with PostgreSQL's catalog
+const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
+
 const LONG_TYPES: [&str; 4] =
     ["character varying", "double precision", "timestamp with time zone", "timestamp without time zone"];
 
@@ -101,6 +104,22 @@ const SERIALS: [(&str, Type); 3] =
 /// All statements in a text, each with the byte offset where it starts.
 pub fn parse(sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
     Parser::new(sql).statements().map_err(|error| *error)
+}
+
+/// Whether this error refused one SELECT from PostgreSQL's catalog and nothing else
+pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
+    let (words, bad) = words(sql);
+    let mut text = String::from(" ");
+    for word in &words {
+        // What is in quotes can look like a key word.
+        text += if matches!(word.kind, Kind::Word | Kind::Sign | Kind::End) { &word.text } else { "?" };
+        text += " ";
+    }
+    let text = text.trim_end_matches([' ', ';']);
+    let has = |phrase: &str| text.contains(&format!(" {phrase} "));
+    let asks = CATALOGS.iter().any(|name| has(&format!("from {name} .")) || has(&format!("join {name} .")));
+    // SELECT INTO makes a table.
+    error.code == "0A000" && bad.is_none() && text.starts_with(" select ") && asks && !has("into") && !has(";")
 }
 
 /// One expression, as the catalog keeps a default or a check.
@@ -293,7 +312,7 @@ impl<'a> Parser<'a> {
         if name.text != "public" {
             let error = Error::unsupported("a schema other than public").at(name.at);
             // Commands of psql such as \d ask PostgreSQL's catalog, and this is what their user then sees.
-            let is_catalog = ["pg_catalog", "information_schema"].contains(&&name.text[..]);
+            let is_catalog = CATALOGS.contains(&&name.text[..]);
             let hint = "SELECT * FROM lemma_schema shows the tables and indexes.";
             return stop(if is_catalog { error.hint(hint) } else { error });
         }

@@ -51,6 +51,8 @@ Any user name and any database name will do. They are taken and not looked at.
 
 `\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
+The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
+
 ## With a driver
 
 The address is the one that you would use for PostgreSQL:

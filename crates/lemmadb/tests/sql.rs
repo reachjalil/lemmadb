@@ -658,6 +658,47 @@ fn a_transaction_happens_as_a_whole_or_not_at_all() {
 }
 
 #[test]
+fn only_a_query_of_the_catalog_can_fail_and_leave_the_transaction_open() {
+    let mut me = Database::memory().connect();
+    run(&mut me, "CREATE TABLE t (a int)");
+    let mut status = |sql: &str| {
+        run(&mut me, "BEGIN; INSERT INTO t VALUES (1)");
+        assert!(me.run(sql).is_err(), "{sql}");
+        let status = me.status();
+        run(&mut me, "ROLLBACK");
+        status
+    };
+    for sql in [
+        "SELECT relname FROM pg_catalog.pg_class",
+        "/* names */ select 'into; ', c.relname FROM t JOIN PG_CATALOG.pg_class c ON true; ;",
+        "SELECT count(*) FROM information_schema.tables WHERE table_name = 'into'",
+        "SELECT 1 FROM (SELECT relname FROM pg_catalog.pg_class) AS c",
+    ] {
+        assert_eq!(status(sql), Status::Open, "{sql}");
+    }
+    for sql in [
+        "SELECT relname FROM pg_class",
+        "SELECT * FROM other.t",
+        "SELECT 'x FROM pg_catalog.pg_class', * FROM other.t",
+        "SELECT relname, FROM pg_catalog.pg_class",
+        "SELECT relname INTO names FROM pg_catalog.pg_class",
+        "SELECT pg_catalog.set_config('search_path', '', false)",
+        "SELECT relname FROM pg_catalog.pg_class; INSERT INTO t VALUES (2)",
+        "INSERT INTO t VALUES (2); SELECT relname FROM pg_catalog.pg_class",
+        "INSERT INTO t SELECT oid FROM pg_catalog.pg_class",
+        "WITH gone AS (DELETE FROM t) SELECT relname FROM pg_catalog.pg_class",
+    ] {
+        assert_eq!(status(sql), Status::Failed, "{sql}");
+    }
+    // Without a BEGIN there is nothing to keep, and one that has failed stays as it is.
+    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert_eq!(me.status(), Status::Idle);
+    assert!(me.run("BEGIN; SELECT 1 / 0").is_err());
+    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert_eq!(me.status(), Status::Failed);
+}
+
+#[test]
 fn a_misplaced_begin_or_commit_only_warns() {
     let mut me = Database::memory().connect();
     let mut warning = |sql: &str| {

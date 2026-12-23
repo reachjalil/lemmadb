@@ -717,6 +717,68 @@ fn an_error_in_a_message_fails_the_open_transaction() {
     assert_eq!(client.query("SELECT id FROM opened"), ["T id:23", "C SELECT 0", "Z I"]);
 }
 
+/// What `psql` 18 sends without a word if somebody presses Tab behind `SELECT * FROM sh`, `UPDATE shop SET ` and `SHOW `
+const TABS: [&str; 3] = [
+    "SELECT c.relname, NULL::pg_catalog.text FROM pg_catalog.pg_class c WHERE c.relkind IN ('r', 'S', 'v', 'm', 'f', \
+     'p') AND (c.relname) LIKE 'sh%' AND pg_catalog.pg_table_is_visible(c.oid) AND c.relnamespace <> (SELECT oid FROM \
+     pg_catalog.pg_namespace WHERE nspname = 'pg_catalog')\nUNION ALL\nSELECT NULL::pg_catalog.text, n.nspname FROM \
+     pg_catalog.pg_namespace n WHERE n.nspname LIKE 'sh%' AND n.nspname NOT LIKE E'pg\\\\_%'\nLIMIT 1000",
+    "SELECT a.attname, NULL::pg_catalog.text FROM pg_catalog.pg_attribute a, pg_catalog.pg_class c WHERE c.oid = \
+     a.attrelid and a.attnum > 0 and not a.attisdropped AND (a.attname) LIKE '%' AND c.relname = 'shop' AND \
+     pg_catalog.pg_table_is_visible(c.oid)\nLIMIT 1000",
+    "SELECT pg_catalog.lower(name) FROM pg_catalog.pg_settings  WHERE pg_catalog.lower(name) LIKE \
+     pg_catalog.lower('%')\nLIMIT 1000",
+];
+
+#[test]
+fn lemmadb_leaves_a_transaction_open_behind_a_query_of_the_catalog() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE shop (id int)");
+    for sql in TABS {
+        let bound = [bind("p", "s", &[], &[], &[]), describe(b'P', "p"), execute("p", 0), close(b'P', "p")].concat();
+        for asked in [
+            query(sql),
+            [run(sql, &[]), sync()].concat(),
+            [parse("s", sql, &[]), describe(b'S', "s"), sync()].concat(),
+            [parse("s", sql, &[]), bound, sync()].concat(),
+        ] {
+            client.query("BEGIN; INSERT INTO shop VALUES (1)");
+            let answers = client.ask(&[asked]);
+            let refused = "E ERROR 0A000 a schema other than public is not supported by LemmaDB yet @";
+            assert!(answers[0].starts_with(refused), "{answers:?}");
+            assert_eq!(answers[1..], ["Z T"], "{sql}");
+            assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
+        }
+    }
+    assert_eq!(client.query("SELECT count(*) FROM shop")[1], "D 12");
+}
+
+/// A client can send more behind such a query before it hears of the error, and none of that runs.
+#[test]
+fn lemmadb_fails_a_transaction_that_lacks_what_was_behind_a_query_of_the_catalog() {
+    let mut client = Client::connect(server());
+    let insert = "INSERT INTO lacking VALUES (1)";
+    client.query("CREATE TABLE lacking (id int)");
+    client.ask(&[parse("insert", insert, &[]), sync()]);
+    let (bind_it, execute_it) = (bind("", "", &[], &[], &[]), execute("", 0));
+    for rest in [
+        run(insert, &[]),
+        query(insert),
+        [bind("", "insert", &[], &[], &[]), execute_it.clone()].concat(),
+        execute("before", 0),
+        [bind_it.clone(), execute("before", 0)].concat(),
+        [bind_it.clone(), execute_it.clone(), execute("before", 0)].concat(),
+        [bind_it, execute_it, bind("", "insert", &[], &[], &[])].concat(),
+    ] {
+        client.query("BEGIN");
+        client.ask(&[bind("before", "insert", &[], &[], &[]), sync()]);
+        let answers = client.ask(&[parse("", TABS[0], &[]), rest, sync()]);
+        assert!(answers[0].starts_with("E ERROR 0A000"), "{answers:?}");
+        assert_eq!(answers[1..], ["Z E"]);
+        assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
+    }
+}
+
 #[test]
 fn a_portal_can_be_fetched_in_parts() {
     let mut client = Client::connect(server());

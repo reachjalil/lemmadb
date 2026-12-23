@@ -154,15 +154,25 @@ impl Connection {
     /// one comes after the commit is durable.
     pub fn run_each(&mut self, sql: &str, each: &mut dyn FnMut(Answer)) -> Result<(), Error> {
         self.limits.forget();
-        let result = parse::parse(sql).and_then(|statements| {
-            let count = statements.len();
-            for (at, (_, statement)) in statements.iter().enumerate() {
-                let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
-                each(self.step(statement, Call { params: &[], values: &[], columns: None, is_alone, is_last })?);
+        let statements = self.read(sql)?;
+        let count = statements.len();
+        for (at, (_, statement)) in statements.iter().enumerate() {
+            let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
+            let call = Call { params: &[], values: &[], columns: None, is_alone, is_last };
+            each(self.step(statement, call).inspect_err(|_| self.fail())?);
+        }
+        Ok(())
+    }
+
+    /// The statements of a text. If it can't be read, an open transaction fails as after any error, unless the text is
+    /// a query of PostgreSQL's catalog. `psql` sends one for each Tab and shows nothing of it, so nobody would know why
+    /// the transaction is lost. It changes nothing, so the transaction lacks nothing without it.
+    fn read(&mut self, sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
+        parse::parse(sql).inspect_err(|error| {
+            if self.state != State::Open || !parse::is_catalog_query(sql, error) {
+                self.fail();
             }
-            Ok(())
-        });
-        result.inspect_err(|_| self.fail())
+        })
     }
 
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
@@ -174,11 +184,15 @@ impl Connection {
     /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
     /// open transaction: drivers send such a text at any time, to see if the server is there.
     pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
-        self.describe(sql, params).inspect_err(|_| self.fail())
+        let statements = self.read(sql)?;
+        self.describe(statements, params).inspect_err(|_| self.fail())
     }
 
-    fn describe(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
-        let mut statements = parse::parse(sql)?;
+    fn describe(
+        &mut self,
+        mut statements: Vec<(usize, Statement)>,
+        params: &[Option<Type>],
+    ) -> Result<Option<Prepared>, Error> {
         if statements.len() > 1 {
             return Err(Error::new("42601", "cannot insert multiple commands into a prepared statement"));
         }

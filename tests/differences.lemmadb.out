@@ -92,6 +92,22 @@ BEGIN;
 DROP INDEX much_small;
 ERROR:  25001: DROP INDEX cannot run inside a transaction block
 ROLLBACK;
+-- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
+-- sends such a query whenever somebody presses Tab, and shows nothing of it.
+BEGIN;
+INSERT INTO much VALUES (3, 3);
+SELECT relname FROM pg_catalog.pg_class WHERE relname = 'much';
+ERROR:  0A000: a schema other than public is not supported by LemmaDB yet
+LINE 1: SELECT relname FROM pg_catalog.pg_class WHERE relname = 'muc...
+                            ^
+HINT:  SELECT * FROM lemma_schema shows the tables and indexes.
+COMMIT;
+SELECT count(*) FROM much;
+ count 
+-------
+     3
+(1 row)
+
 -- There is one database and one user, and both have the same name whatever a client calls them.
 SELECT current_database(), current_user, session_user;
  current_database | current_user | session_user 
