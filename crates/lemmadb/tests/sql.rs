@@ -1381,10 +1381,20 @@ fn an_index_without_a_name_is_gone_after_the_next_start() {
     let mut me = db.connect();
     run(&mut me, "CREATE TABLE t (a int); INSERT INTO t VALUES (1)");
     let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name = 't'").parse().unwrap();
-    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
-    engine.create_index(number, vec![0], true);
-    let again = Database::on(Memory(engine.log().to_vec())).unwrap();
-    assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+    for is_last in [true, false] {
+        let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+        engine.create_index(number, vec![0], true);
+        if !is_last {
+            let xid = engine.begin(false);
+            assert!(matches!(engine.insert(xid, number, vec![Value::Int(2)]), Outcome::Row(_)));
+            assert_eq!(engine.commit(xid), Outcome::Done);
+        }
+        let again = Database::on(Memory(engine.log().to_vec())).unwrap();
+        assert_eq!(run(&mut again.connect(), "INSERT INTO t VALUES (1)"), "INSERT 0 1");
+        run(&mut again.connect(), "CREATE INDEX ON t (a)");
+        let found = rows(&mut reopened(&again).connect(), "SELECT a FROM t WHERE a = 1");
+        assert_eq!(found, "1\n1");
+    }
 }
 
 /// A newer version may know more types. The table that has one is of no use here, and all others are.
@@ -1402,12 +1412,24 @@ fn a_table_with_an_unknown_type_leaves_the_others_alone() {
     let again = Database::on(Memory(engine.log().to_vec())).unwrap();
     let mut me = again.connect();
     assert_eq!(rows(&mut me, "SELECT a FROM t"), "1");
-    assert_eq!(error(&mut me, "SELECT * FROM moon"), "42704 type \"lunar\" does not exist");
+    let unread = "0A000 the definition of \"moon\" can't be read by this version of LemmaDB A newer version may have \
+                  written it. This one says: type \"lunar\" does not exist";
+    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)"] {
+        assert_eq!(error(&mut me, sql), unread);
+    }
+    run(&mut me, "CREATE UNIQUE INDEX t_a ON t (a)");
     // A shorter log would lose the table, so the old one stays.
-    assert_eq!(error(&mut me, "VACUUM"), "42704 type \"lunar\" does not exist");
-    assert_eq!(again.log_bytes().unwrap(), engine.log());
+    let before = again.log_bytes().unwrap();
+    for sql in ["VACUUM", "DROP INDEX t_a"] {
+        assert_eq!(error(&mut me, sql), unread);
+    }
+    assert_eq!(again.log_bytes().unwrap(), before);
+    assert!(error(&mut me, "INSERT INTO t VALUES (1)").starts_with("23505"));
     run(&mut me, "INSERT INTO t VALUES (2)");
     assert_eq!(rows(&mut reopened(&again).connect(), "SELECT a FROM t ORDER BY a"), "1\n2");
+    // Its name can be free again.
+    run(&mut me, "DROP TABLE moon; CREATE TABLE moon (phase int)");
+    assert_eq!(rows(&mut me, "SELECT * FROM moon"), "");
 }
 
 // ---- Prepared statements and settings

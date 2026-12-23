@@ -80,11 +80,12 @@ After a crash, those bytes are what was being written, which nobody had an answe
 
 It is a warning and no more, since a power cut can leave the same, though seldom. Commits that share a flush can reach the disk in any order, so a whole one can stand behind a hole. Nobody had an answer for either of them.
 
-In three cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
+In four cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
 
 - **The file doesn't begin like a log**, or its first 20 bytes are damaged.
 - **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in commits of up to 16 MiB. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
 - **A newer version has written it**, and this one doesn't know all that is in it.
+- **Its definitions don't fit its tables and indexes**, though all checksums are right. That is no accident. Somebody has changed the log, or another program has written it.
 
 In the first two cases, go to a backup. If you have none, you can still look at what is left. Copy the log without its first 20 bytes into a folder of its own, and open that. It has every commit up to the damage:
 
@@ -96,13 +97,13 @@ lemmadb left
 
 Take from it what you need, but don't go on with it as if nothing had happened. It can have half of a transaction.
 
-The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose.
+The checksum notices each change of a single byte in a commit's data. That is proved. Other damage goes unnoticed about once in 4 billion times. The checksum is no protection against a person who changes the log on purpose. LemmaDB refuses such a log if its definitions don't fit, but it can't know whether the rows are the ones that were once written.
 
 ## A log from a newer version
 
 A newer LemmaDB can write commits that this one can't use. Such a commit is whole, so it is no damage, and nothing is cut off. LemmaDB refuses to open the database, says why, and leaves the log as it is. The version that wrote it can still open the folder. So you can always go back to an older version and see whether it can read your data.
 
-A type or another piece of SQL that only the newer version knows is a smaller matter. The database opens, and only a table that uses it gives an error.
+A type or another piece of SQL that only the newer version knows is a smaller matter. The database opens, and only a table that uses it gives an error. `VACUUM` and `DROP INDEX` write all tables anew, so they give the error too, and the log can't get shorter while that table is there.
 
 ## Backups
 

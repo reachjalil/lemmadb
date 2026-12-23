@@ -12,12 +12,14 @@
 //! | `select` | Queries: joins, groups, order, and which index helps |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
+//! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |
 
 pub mod ast;
 mod bind;
 mod catalog;
+mod check;
 mod compact;
 mod eval;
 mod lex;
@@ -34,7 +36,7 @@ use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
-pub(crate) use compact::half_an_index;
+pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
 use run::{Transaction, Work};
@@ -111,7 +113,13 @@ pub struct Prepared {
 pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(turn.db())?;
-    turn.finish()
+    let has_nameless = check::check(turn.db())?;
+    turn.finish()?;
+    if has_nameless {
+        // It would go on refusing rows if it is unique. The engine can't drop it, but a shorter log leaves it out.
+        compact::compact(store, &Limits::default())?;
+    }
+    Ok(())
 }
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.

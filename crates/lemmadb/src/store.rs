@@ -204,7 +204,7 @@ impl Store {
             behind = commits_in(&bytes[good..], commits.len() as u64);
         }
         // CREATE INDEX happened as a whole or not at all, like any other statement.
-        if let Some(before) = half_an_index(&mut db, &bytes[..good]) {
+        if let Some(before) = half_an_index(&bytes[..good]) {
             // This one goes first, so that there are never two in memory.
             drop(db);
             (db, good) = Db::recover(&bytes[..before]);
