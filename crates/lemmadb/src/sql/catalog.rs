@@ -179,7 +179,7 @@ impl Table {
 
     /// The rows of the catalog that `read` takes, the table's own first
     pub fn entries(&self) -> Vec<Row> {
-        let named = |text: &str| Name { text: text.to_string(), at: 0 };
+        let named = |text: &str| Name::new(text, 0);
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
         for check in &mut checks {

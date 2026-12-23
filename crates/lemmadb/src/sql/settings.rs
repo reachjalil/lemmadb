@@ -266,7 +266,7 @@ impl Settings {
     pub fn show(&self, name: &str, isolation: Isolation) -> Result<Answer, Error> {
         let text = |text: &str| Value::Text(text.into());
         let value = |it: Entry| text(&if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() });
-        let columns = columns(&Statement::Show(super::ast::Name { text: name.to_string(), at: 0 })).transpose()?;
+        let columns = columns(&Statement::Show(super::ast::Name::new(name, 0))).transpose()?;
         let rows = if name == "all" {
             // As in PostgreSQL, without what is about the user
             let all = SETTINGS.iter().filter(|it| ![USER, "is_superuser"].contains(&it.0));

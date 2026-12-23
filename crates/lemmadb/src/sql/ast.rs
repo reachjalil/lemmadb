@@ -11,12 +11,34 @@ use std::iter;
 pub struct Name {
     pub text: String,
     pub at: usize,
+    /// What stands in front of it, as `public` does in `public.t`. Then `at` is where that begins.
+    pub schema: Option<String>,
+}
+
+impl Name {
+    pub fn new(text: impl Into<String>, at: usize) -> Name {
+        Name { text: text.into(), at, schema: None }
+    }
+
+    /// The same with the name of its schema in front of it
+    pub fn of(self, schema: Name) -> Name {
+        Name { at: schema.at, schema: Some(schema.text), ..self }
+    }
+
+    pub fn is_in(&self, schema: &str) -> bool {
+        self.schema.as_deref() == Some(schema)
+    }
+
+    /// As messages show it
+    pub fn shown(&self) -> String {
+        self.schema.as_ref().map_or(self.text.clone(), |schema| format!("{schema}.{}", self.text))
+    }
 }
 
 /// Names and expressions are equal if they say the same, wherever they stand.
 impl PartialEq for Name {
     fn eq(&self, other: &Name) -> bool {
-        self.text == other.text
+        (&self.schema, &self.text) == (&other.schema, &other.text)
     }
 }
 
@@ -244,7 +266,7 @@ pub struct Select {
 impl Select {
     /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
     pub fn around(body: From, at: usize) -> Select {
-        let items = vec![Item::All(Name { text: "*".to_string(), at })];
+        let items = vec![Item::All(Name::new("*", at))];
         let source = Source { from: body, alias: None, columns: Vec::new() };
         Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
     }
@@ -379,7 +401,7 @@ pub enum Node {
     /// `$1` is 1.
     Param(usize),
     /// A column, with its table if that was written
-    Column(Option<Name>, Name),
+    Column(Option<Box<Name>>, Name),
     Not(Box<Expr>),
     /// `-x` or `~x`
     Prefix(Math, Box<Expr>),
@@ -399,7 +421,7 @@ pub enum Node {
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
-    Call(Call),
+    Call(Box<Call>),
     /// `(SELECT ...)` as a value
     Query(Box<Select>),
     Exists(Box<Select>),

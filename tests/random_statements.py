@@ -129,6 +129,11 @@ class Writer:
         names = [name for name, kind in self.scope if kind in kinds]
         return self.rng.choice(names) if names else None
 
+    def named(self, table):
+        """The columns of a table without an alias, some with its name in front of theirs or its schema too"""
+        front = self.rng.choice(["", "", "", f"{table.name}.", f"public.{table.name}."])
+        return [(front + name, kind) for name, kind in table.columns]
+
     def atom(self, kind):
         name = self.column([kind])
         if self.can_ask and self.some(0.04):
@@ -147,7 +152,7 @@ class Writer:
         if outer and self.some(0.6):
             return self.correlated(table, name, kind, one)
         name = self.even(kind, name) if one else name
-        self.scope = table.columns
+        self.scope = self.named(table)
         distinct, by = self.rng.choice([("", ""), ("", ""), ("DISTINCT ", ""), ("", f" GROUP BY {name}")])
         order = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])}" if one or self.some(0.3) else ""
         limit = " LIMIT 1" if one else f" OFFSET {self.rng.randint(0, 2)}" if order else ""
@@ -394,7 +399,7 @@ class Writer:
         return words
 
     def check(self, table):
-        self.scope = table.columns
+        self.scope = self.named(table)
         text = self.condition(1)
         table.checked |= {name for name, _ in table.columns if re.search(rf"\b{name}\b", text)}
         return f"{'CONSTRAINT rule ' if self.some(0.5) else ''}CHECK ({text} OR a > 3)"
@@ -570,7 +575,7 @@ class Writer:
         named = f" ({', '.join(name for name, _ in columns)})" if columns != table.columns or self.some(0.3) else ""
         self.scope = []
         rows = ", ".join(f"({', '.join(self.cell(name, kind) for name, kind in columns)})" for _ in range(count))
-        self.scope = table.columns
+        self.scope = self.named(table)
         return Step(f"INSERT INTO {table.name}{named} VALUES {rows}{self.conflict(table)}{self.returning()}")
 
     def cell(self, name, kind):
@@ -590,8 +595,8 @@ class Writer:
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
         if self.some(0.2):
-            outer = self.scope
-            self.scope = [(f"{side}.{column}", kind) for side in (table.name, "excluded") for column, kind in outer]
+            outer, sides = self.scope, (table.name, f"public.{table.name}", "excluded")
+            self.scope = [(f"{side}.{column}", kind) for side in sides for column, kind in table.columns]
             value, self.scope = self.safe(kind, 1), outer
         table.in_order = False
         limit = f" WHERE {table.name}.a {rng.choice(COMPARED)} excluded.a" if self.some(0.3) else ""
@@ -600,7 +605,7 @@ class Writer:
     def insert_select(self):
         rng = self.rng
         table, source = rng.choice(self.tables), rng.choice(self.tables)
-        self.scope = source.columns
+        self.scope = self.named(source)
         columns = [c for c in table.columns if c[0] not in table.counted]
         items = ", ".join(self.even(kind, self.safe(kind, 1)) for _, kind in columns)
         order = ", ".join(str(n + 1) for n in range(len(columns)))
@@ -641,7 +646,7 @@ class Writer:
     def update(self):
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         name, kind = rng.choice(table.columns)
         where = self.filter(table)
         unique = any(name in key for key in table.keys)
@@ -661,7 +666,7 @@ class Writer:
 
     def delete(self):
         table = self.rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         step = Step(f"DELETE FROM {table.name}{self.filter(table)}{self.returning()}", loose=not table.in_order)
         table.in_order = False
         return step
@@ -676,7 +681,7 @@ class Writer:
         """One table, with one expression that can fail or with a LIMIT."""
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
         items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
@@ -734,7 +739,7 @@ class Writer:
     def select_groups(self):
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
                   for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
         exact = self.column(["numeric"])
@@ -757,8 +762,11 @@ class Writer:
         rng = self.rng
         tables = [rng.choice(self.tables) for _ in range(rng.choice([2, 2, 3]))]
         text, everything = "", []
-        for name, table in zip("xyz", tables):
-            source, columns = self.source(table, name)
+        for place, (name, table) in enumerate(zip("xyz", tables)):
+            if table not in tables[:place] and self.some(0.15):
+                source, columns, name = f"public.{table.name}", table.columns, f"public.{table.name}"
+            else:
+                source, columns = self.source(table, name)
             here = [(f"{name}.{column}", kind) for column, kind in columns]
             way = rng.choice([" JOIN", " LEFT JOIN", " LEFT JOIN", " CROSS JOIN", ","]) if text else ""
             # JOIN goes before a comma, so ON sees nothing of what stands on the other side of one.
@@ -782,7 +790,7 @@ class Writer:
         if self.some(0.1):
             text, renamed = f"({self.values(kinds, lambda kind: self.safe(kind, 1))})", len(names)
         elif self.some(0.2):
-            outer, self.scope = self.scope, table.columns
+            outer, self.scope = self.scope, self.named(table)
             text = f"SELECT * FROM {table.name}{self.filter(table)}"
             if self.some(0.4):
                 text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
@@ -806,7 +814,7 @@ class Writer:
                 continue
             if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
                 table = rng.choice(self.tables)
-                self.scope = table.columns
+                self.scope = self.named(table)
                 items = [one(kind) for kind in kinds]
             select = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
             text += f"({select})" if self.some(0.2) else select

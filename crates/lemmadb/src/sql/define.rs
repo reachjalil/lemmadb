@@ -553,7 +553,7 @@ impl Work<'_> {
             return Err(is_catalog());
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
-        let (old, entries) = found.ok_or_else(|| no_relation(name))?;
+        let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
         check_keys(create.columns.len())?;
         let mut columns = Vec::new();
         for name in &create.columns {
@@ -611,7 +611,8 @@ impl Work<'_> {
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
     pub fn truncate(&mut self, names: &[Name], restarts: bool) -> Result<Answer, Error> {
         let mut seen = HashSet::new();
-        for Name { text: name, .. } in names.iter().filter(|name| seen.insert(&name.text)) {
+        for own in names.iter().filter(|name| seen.insert(&name.text)) {
+            let name = &own.text;
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog());
@@ -620,7 +621,7 @@ impl Work<'_> {
             if entries.is_empty() {
                 let is_there = row_named(self.turn.db(), self.transaction.xid, name).is_some();
                 let other = Error::new("42809", format!("\"{name}\" is not a table"));
-                return Err(if is_there { other } else { no_relation(name) });
+                return Err(if is_there { other } else { no_relation(&own.shown()) });
             }
             let old = self.kept().read(&entries)?;
             let mut draft = Draft::of(&old);
@@ -725,7 +726,7 @@ impl Work<'_> {
         }
         let Some((old, entries)) = self.close(name)? else {
             if !alter.if_exists {
-                return Err(no_relation(name));
+                return Err(no_relation(&alter.name.shown()));
             }
             self.skipped(Error { code: "00000", ..no_relation(name) });
             return self.tagged(tag);

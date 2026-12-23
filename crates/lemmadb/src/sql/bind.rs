@@ -83,12 +83,19 @@ pub struct Source {
     pub name: String,
     /// The table's own name, where an alias hides it, or what messages call a query without an alias
     pub hidden: Option<String>,
+    /// Whether it is a table under its own name. Only then a schema can stand in front of that.
+    pub is_table: bool,
     pub columns: Vec<Column>,
     /// Where its columns begin in a row of all sources
     pub first: usize,
 }
 
 impl Source {
+    /// Whether this name in front of a column means it
+    pub fn is(&self, name: &Name) -> bool {
+        self.name == name.text && (name.schema.is_none() || self.is_table && name.is_in("public"))
+    }
+
     /// Its name in a message
     pub fn shown(&self) -> &str {
         self.hidden.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&self.name)
@@ -652,7 +659,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
-            Node::Column(table, name) => self.column(table.as_ref(), name),
+            Node::Column(table, name) => self.column(table.as_deref(), name),
             Node::Not(inner) => unless(true, self.condition(inner, "NOT")?),
             Node::Prefix(math, inner) => self.prefix(*math, inner, at),
             Node::Binary(how @ (Binary::And | Binary::Or), left, right) => {
@@ -794,7 +801,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok(Typed::new(Exp::Column(place), kind, at));
         }
         // The nearest query around it that has such a column counts, or the nearest one that has the table.
-        let has_table = |sources: &[Source]| table.is_some_and(|table| sources.iter().any(|it| it.name == table.text));
+        let has_table = |sources: &[Source]| table.is_some_and(|table| sources.iter().any(|it| it.is(table)));
         let mut is_there = has_table(&self.sources[self.hidden..]);
         let around = &mut self.work.context.around;
         let mut level = around.len();
@@ -812,12 +819,12 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (hidden, own) = self.sources.split_at(self.hidden);
         let around = self.work.context.around.iter().rev().flat_map(|scope| &scope.sources);
         let seen: Vec<&Source> = own.iter().chain(around).collect();
-        let has = |name: &str| seen.iter().any(|source| source.name == name);
+        let has = |name: &Name| seen.iter().any(|source| source.is(name));
         let elsewhere = "but it cannot be referenced from this part of the query.";
-        let first = &table.unwrap_or(name).text[..];
+        let first = table.unwrap_or(name);
         let mut places = self.work.context.around.iter().map(|scope| scope.place).chain([self.place]);
-        if places.any(|place| place == "RETURNING") && matches!(first, "old" | "new") && !has(first) {
-            return Error::unsupported(format!("{first} in RETURNING"));
+        if places.any(|place| place == "RETURNING") && matches!(&first.text[..], "old" | "new") && !has(first) {
+            return Error::unsupported(format!("{} in RETURNING", first.text));
         }
         let has_table = if table.is_some() { has(first) } else { !seen.is_empty() };
         if has_table && is_system(&name.text) {
@@ -825,7 +832,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
-            if has(&name.text) {
+            if has(name) {
                 return Error::unsupported("a row as a value");
             }
             let error = Error::new("42703", format!("column \"{}\" does not exist", name.text));
@@ -837,17 +844,19 @@ impl<'a, 'w> Binder<'a, 'w> {
                 None => error,
             };
         };
-        if has(&table.text) {
+        if has(table) {
             return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
         }
         let all: Vec<&Source> = hidden.iter().chain(seen).collect();
-        let is_it = |source: &&Source| source.name == table.text || source.hidden.as_ref() == Some(&table.text);
+        let is_own = table.schema.is_none() || table.is_in("public");
+        let is_it =
+            |source: &&Source| source.name == table.text || is_own && source.hidden.as_ref() == Some(&table.text);
         let Some(place) = all.iter().position(is_it) else {
             return Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text));
         };
         let (error, name) = ("invalid reference to FROM-clause entry for table", all[place].shown());
         let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
-        if place < self.hidden || all[place].name.is_empty() {
+        if place < self.hidden || all[place].name.is_empty() || all[place].name == table.text {
             error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
         } else {
             error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))
@@ -1081,11 +1090,15 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
-        if is_aggregate(name) {
+        let is_there = !call.name.is_in("public");
+        if is_there && is_aggregate(name) {
             return self.aggregate(call, at);
         }
         let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
-        let it = self.function(name, args, at).map_err(|error| match is_missing(name) {
+        if !is_there {
+            return Err(no_function(&call.name.shown(), &args, at));
+        }
+        let it = self.function(&call.name, args, at).map_err(|error| match is_missing(name) {
             true => Error::unsupported(format!("the function {name}")).at(at),
             false => error,
         })?;
@@ -1097,14 +1110,16 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(it)
     }
 
-    fn function(&mut self, name: &str, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
+    fn function(&mut self, name: &Name, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
+        let (name, shown) = (&name.text[..], &name.shown()[..]);
         match (name, args.len()) {
-            ("coalesce" | "greatest" | "least", 1..) => {
+            // These are words of the grammar, and no schema has them.
+            ("coalesce" | "greatest" | "least", 1..) if shown == name => {
                 let (args, kind) = self.same_type(args, &name.to_uppercase())?;
                 let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest", kind) };
                 return Ok(Typed::call(op, args, kind, at));
             }
-            ("nullif", 2) => {
+            ("nullif", 2) if shown == name => {
                 let first = self.same(&args[0])?;
                 let (args, kind) = self.alike(args, "=", at)?;
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
@@ -1121,7 +1136,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("concat", 1..) | ("concat_ws", 2..) => {
                 let is_listed = name == "concat_ws";
                 if is_listed && args[0].kind != Unknown && !args[0].kind.is_text() {
-                    return Err(no_function(name, &args, at));
+                    return Err(no_function(shown, &args, at));
                 }
                 let mut texts = Vec::new();
                 for (place, arg) in args.into_iter().enumerate() {
@@ -1132,7 +1147,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
             ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
-                return Err(unclear_function(name, &args, at));
+                return Err(unclear_function(shown, &args, at));
             }
             ("generate_series", _) => {
                 return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
@@ -1146,7 +1161,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             kinds.iter().map(|kind| (vec![*kind; *count], *kind, Op::Math(*math, *kind)))
         };
         let numbers = MATH.iter().filter(|function| function.0 == name).flat_map(on);
-        let (args, (_, kind, op)) = self.choose(ways(FUNCTIONS, name).chain(numbers).collect(), name, args, at)?;
+        let (args, (_, kind, op)) = self.choose(ways(FUNCTIONS, name).chain(numbers).collect(), shown, args, at)?;
         Ok(match op {
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
             _ => Typed::call(op, args, kind, at),
@@ -1233,7 +1248,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// What to work out of which values, their type, and the type of the result
     fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type, Type), Error> {
-        let name = &call.name.text[..];
+        let (name, shown) = (&call.name.text[..], &call.name.shown()[..]);
         if call.star && name == "count" {
             return Ok((Total::Rows, Vec::new(), Unknown, Int8));
         }
@@ -1245,13 +1260,13 @@ impl<'a, 'w> Binder<'a, 'w> {
         if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {
             let (wanted, kind) = match (what, *kind) {
                 (Total::Bits(_), kind) if INTEGERS.contains(&kind) => (kind, kind),
-                (Total::Bits(_), kind) if kind != Unknown => return Err(no_function(name, &args, at)),
+                (Total::Bits(_), kind) if kind != Unknown => return Err(no_function(shown, &args, at)),
                 (Total::Sum, kind @ (Int2 | Int4)) => (kind, Int8),
                 (Total::Sum, Float4) => (Float4, Float4),
                 (_, kind @ (Int2 | Int4 | Int8 | Numeric(_))) => (kind, NUMERIC),
                 (_, Float4 | Float8) | (Total::Spread(..), Unknown) => (Float8, Float8),
-                (_, Unknown) => return Err(unclear_function(name, &args, at)),
-                _ => return Err(no_function(name, &args, at)),
+                (_, Unknown) => return Err(unclear_function(shown, &args, at)),
+                _ => return Err(no_function(shown, &args, at)),
             };
             return Ok((*what, self.convert_all(args, wanted)?, wanted, kind));
         }
@@ -1268,7 +1283,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("bool_or", [Bool | Unknown]) => (Total::Greatest, Bool, Bool),
             ("string_agg", [Text | Unknown, Text | Unknown]) => (Total::Join, Text, Text),
             ("string_agg", [Bytea, _]) => return Err(Error::unsupported("string_agg of bytea").at(at)),
-            _ => return Err(no_function(name, &args, at)),
+            _ => return Err(no_function(shown, &args, at)),
         };
         let wanted = if wanted == Unknown { Text } else { wanted };
         Ok((what, self.convert_all(args, wanted)?, wanted, kind))
@@ -1287,7 +1302,7 @@ fn one_of(args: Vec<Exp>) -> Exp {
 /// The column that a name means among the tables of one query, and its type
 fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Result<Option<(usize, Type)>, Error> {
     let mut found = None;
-    for source in sources.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
+    for source in sources.iter().filter(|source| table.is_none_or(|table| source.is(table))) {
         for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
             if let Some((before, _)) = found.replace((source.first + place, column.kind)) {
                 let (code, what, name) = match table {
@@ -1337,7 +1352,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
 }
 
 /// PostgreSQL's own name for a type, where its messages have SQL's
-fn short_name(kind: Type) -> &'static str {
+pub fn short_name(kind: Type) -> &'static str {
     match kind {
         Bool => "bool",
         Int2 => "int2",

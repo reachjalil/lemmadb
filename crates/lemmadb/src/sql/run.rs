@@ -206,11 +206,11 @@ pub fn failure(outcome: Outcome) -> Error {
 
 /// The error for a table that isn't there
 fn no_relation(name: &Name) -> Error {
-    let error = if name.text.starts_with("pg_") {
+    let error = if name.text.starts_with("pg_") && name.schema.is_none() {
         // PostgreSQL finds its catalog without the schema, and all names in it begin like this.
         Error::unsupported(format!("the catalog table {}", name.text)).hint(SCHEMA_HINT)
     } else {
-        Error::new("42P01", format!("relation \"{}\" does not exist", name.text))
+        Error::new("42P01", format!("relation \"{}\" does not exist", name.shown()))
     };
     error.at(name.at)
 }
@@ -550,7 +550,8 @@ impl<'a> Work<'a> {
         let index = table.indexes.iter().find(same).map(|index| index.number);
         let is_lost = index.is_none() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
-        let excluded = Source { name: "excluded".to_string(), ..source(table, None, table.columns.len()) };
+        let excluded = source(table, None, table.columns.len());
+        let excluded = Source { name: "excluded".to_string(), is_table: false, ..excluded };
         let sources = [source(table, alias, 0), excluded];
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
@@ -1168,7 +1169,8 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
 
 pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
-    Source { name, hidden: alias.map(|_| table.name.clone()), columns: columns_of(table), first }
+    let hidden = alias.map(|_| table.name.clone());
+    Source { name, hidden, is_table: alias.is_none(), columns: columns_of(table), first }
 }
 
 /// The place of a column that a statement writes to

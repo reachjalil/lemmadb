@@ -128,6 +128,12 @@ EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 
 Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
 
+All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
+
+```sql run
+SELECT public.city.name FROM public.city WHERE public.city.id = 1;
+```
+
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, and in `FROM`:
 
 ```sql run

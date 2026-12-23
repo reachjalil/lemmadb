@@ -45,6 +45,9 @@ fn values<T>(rows: &[Vec<T>], one: fn(&T) -> String) -> String {
 /// Quotes stay away where PostgreSQL would leave them away too.
 impl Display for Name {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        if let Some(schema) = &self.schema {
+            write!(out, "{}.", Name::new(schema, 0))?;
+        }
         let simple = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
         let plain = self.text.bytes().all(simple) && !self.text.starts_with(|first: char| first.is_ascii_digit());
         if plain && class(&self.text) == Class::Name {
@@ -419,7 +422,8 @@ impl Expr {
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let args = if self.star { "*".to_string() } else { list(&self.args) };
-        match &self.name.text[..] {
+        // Behind a schema, no word has a grammar of its own.
+        match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {
             // These have no parentheses in SQL.
             word if args.is_empty() && BARE.split('|').any(|bare| bare == word) => out.write_str(word),
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),

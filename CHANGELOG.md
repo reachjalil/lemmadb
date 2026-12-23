@@ -11,7 +11,8 @@ of those before it, from 0.1.0 on.
   as `character(n)` and `bpchar`.
 - **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
   FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
-  Subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of one.
+  Subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of one. The
+  schema can stand in front of a column too, as in `public.city.name`.
 - **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
   statements can be executed by their names, and the other way round.
 - **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
