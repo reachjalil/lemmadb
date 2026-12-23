@@ -640,6 +640,11 @@ fn ready_for_query_says_how_the_transaction_is() {
     // A BEGIN that fails begins nothing.
     let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
+    client.query("BEGIN; SELECT 1");
+    let twice = "N WARNING 25001 there is already a transaction in progress";
+    assert_eq!(client.query("BEGIN"), [twice, "C BEGIN", "Z T"]);
+    assert_eq!(client.ask(&[run("BEGIN", &[]), sync()]), ["1", "2", twice, "C BEGIN", "Z T"]);
+    assert_eq!(client.query("BEGIN ISOLATION LEVEL REPEATABLE READ"), [twice, late, "Z E"]);
 }
 
 /// A driver hears it before the first answer, so it never takes such a statement for one that has begun.
@@ -1531,6 +1536,12 @@ fn an_empty_statement_is_fine() {
     for sql in ["", " ; ", "-- hello"] {
         let messages = [parse("", sql, &[]), describe(b'S', ""), run(sql, &[]), sync()];
         assert_eq!(client.ask(&messages), ["1", "t", "n", "1", "2", "I", "Z I"], "{sql:?}");
+        // It has the parameters that the client names, and each needs a value.
+        let named = [parse("", sql, &[INT4, TEXT]), describe(b'S', "")].concat();
+        let both = bind("", "", &[], &[Some(b"1"), None], &[]);
+        assert_eq!(client.ask(&[named.clone(), both, execute("", 0), sync()]), ["1", "t 23 25", "n", "2", "I", "Z I"]);
+        let short = "E ERROR 08P01 bind message supplies 0 parameters, but prepared statement \"\" requires 2";
+        assert_eq!(client.ask(&[named, bind("", "", &[], &[], &[]), sync()]), ["1", "t 23 25", "n", short, "Z I"]);
     }
 }
 

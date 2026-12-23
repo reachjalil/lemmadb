@@ -121,11 +121,13 @@ pub(crate) struct PreparedText {
     pub text: String,
     /// `None` if there is no statement in the text
     pub prepared: Option<Prepared>,
+    /// The parameters that the client has named for one without a statement
+    pub unused: Vec<Type>,
 }
 
 impl PreparedText {
     pub fn params(&self) -> &[Type] {
-        self.prepared.as_ref().map_or(&[], |prepared| &prepared.params)
+        self.prepared.as_ref().map_or(&self.unused, |prepared| &prepared.params)
     }
 
     pub fn columns(&self) -> Option<&[Column]> {
@@ -234,9 +236,7 @@ impl Connection {
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
             let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
-            let mut answer = self.step(statement, call).map_err(|error| self.failed(error))?;
-            answer.notices.splice(..0, mem::take(&mut self.notices));
-            each(answer);
+            each(self.step(statement, call).map_err(|error| self.failed(error))?);
         }
         Ok(())
     }
@@ -489,7 +489,7 @@ impl Connection {
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
                 let prepared = Some(self.describe((**statement).clone(), kinds)?);
-                self.add_statement(&name.text, PreparedText { text: String::new(), prepared })?;
+                self.add_statement(&name.text, PreparedText { text: String::new(), prepared, unused: Vec::new() })?;
                 tagged("PREPARE", None)
             }
             Statement::Execute(name, args) => self.execute_named(name, args, call)?,
@@ -541,6 +541,7 @@ impl Connection {
             self.commit()?;
         }
         self.settings.filter(&mut answer.notices);
+        answer.notices.splice(..0, mem::take(&mut self.notices));
         Ok(answer)
     }
 
@@ -555,14 +556,15 @@ impl Connection {
     }
 
     fn begin(&mut self, words: &str, isolation: Option<Isolation>) -> Result<Answer, Error> {
-        let twice = Error::new("25001", "there is already a transaction in progress");
-        let notice = (self.state == State::Open).then_some(twice);
+        if self.state == State::Open {
+            self.tell(vec![Error::new("25001", "there is already a transaction in progress")]);
+        }
         // If this fails, no transaction has begun.
         if let Some(isolation) = isolation {
             self.set_isolation(isolation)?;
         }
         self.state = State::Open;
-        Ok(tagged(words, notice))
+        Ok(tagged(words, None))
     }
 
     /// Runs the prepared statement with this name.

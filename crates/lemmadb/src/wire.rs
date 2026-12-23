@@ -648,7 +648,8 @@ impl<'a> Session<'a> {
         }
         let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
-        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared })?;
+        let unused = types.into_iter().map(|kind| kind.unwrap_or(Type::Text)).collect();
+        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared, unused })?;
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
     }
