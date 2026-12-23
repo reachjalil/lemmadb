@@ -1,0 +1,54 @@
+-- Code that keeps the contracts of `Contract` does what the plans of `Steps` say, and nothing else.
+
+from Rattle.lemma_file.specs.Contract use Ask, Dies, Does, DoesNot, Follows, Loop, Next, Tell, Tells, first, rest
+from Rattle.lemma_file.specs.Disk use Call, Folder, worked
+from Rattle.lemma_file.specs.Steps use Answer, End, Ends, Fails, Killed, Outcome, Plan, Runs, Said, Stops, Then, Works
+from std.Bool use Bool, false, true
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a plan is, from its first thing
+
+at_end : (plan : Plan) {answer : Answer} → first plan ≡ Tell answer → plan ≡ End answer
+at_end (End _) is = grind only is
+at_end (Then _ _ _) is = absurd (cc only is)
+
+at_call : (plan : Plan) {call : Call} → first plan ≡ Ask call → plan ≡ Then call (rest true plan) (rest false plan)
+at_call (End _) is = absurd (cc only is)
+at_call (Then _ _ _) is = grind only is
+
+-- ---- The theorem
+
+-- Whatever this code and the loop around it do from a state on is a run of the plan that is left there. So each theorem
+-- about the runs of a plan holds for them.
+pub by_contract : {State : Type 0} {asks : State → Next} {hears : Bool → State → State} (left : State → Plan)
+    → Follows asks hears left → {state : State} {before after : Folder} {outcome : Outcome}
+    → Loop asks hears state before outcome after → Runs (left state) before outcome after
+by_contract left (says, _) {state} (Tells {answer} {folder} is) =
+    subst (λ plan. Runs plan folder (Said answer) folder) (sym (at_end (left state) (sym (says state) ∙ is))) Ends
+by_contract left keeps {state} {before} {after} {outcome} (Does {call} is more) =
+    let (says, goes_on) = keeps in
+    let next = subst (λ plan. Runs plan (worked call before) outcome after) (goes_on state call true is)
+      (by_contract left keeps more) in
+    subst (λ plan. Runs plan before outcome after) (sym (at_call (left state) (sym (says state) ∙ is))) (Works next)
+by_contract left keeps {state} {before} {after} {outcome} (DoesNot {call} {between} is broken more) =
+    let (says, goes_on) = keeps in
+    let other = subst (λ plan. Runs plan between outcome after) (goes_on state call false is)
+      (by_contract left keeps more) in
+    subst (λ plan. Runs plan before outcome after) (sym (at_call (left state) (sym (says state) ∙ is)))
+      (Fails broken other)
+by_contract left (says, _) {state} {before} {after} (Dies is broken) =
+    subst (λ plan. Runs plan before Killed after) (sym (at_call (left state) (sym (says state) ∙ is))) (Stops broken)
+
+-- ---- The contracts can be met
+
+-- A plan can be the state itself,
+pub can_follow : Follows first rest (λ plan. plan)
+can_follow = (λ _. refl, λ _ _ _ _. refl)
+
+-- and then the code does each run of the plan. So the contracts forbid none of those that the theorems are about.
+pub does_all : {plan : Plan} {before after : Folder} {outcome : Outcome}
+    → Runs plan before outcome after → Loop first rest plan before outcome after
+does_all Ends = Tells refl
+does_all (Works more) = Does refl (does_all more)
+does_all (Fails broken more) = DoesNot refl broken (does_all more)
+does_all (Stops broken) = Dies refl broken

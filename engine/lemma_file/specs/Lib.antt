@@ -27,13 +27,14 @@
 -- can't be.
 --
 -- All of this is about these definitions. The Rust that does the calls is tested, and nothing here proves that it does
--- the same.
+-- the same. `Contract` says what has to be proved of the code that is to take its place.
 pub mod Form
 pub mod Disk
 pub mod Steps
 pub mod History
 pub mod Store
 pub mod Readers
+pub mod Contract
 pub mod Lemmas
 
 pub from Form use *

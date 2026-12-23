@@ -1,0 +1,65 @@
+-- What the contracts of the code have to say, so that the theorems hold for it. That code isn't written yet.
+--
+-- It is to name one call after another, and to hear of each whether it worked. The Rust around it does these calls and
+-- decides nothing. So here the code is anything that has a state: `asks` is what it says in a state, and `hears` the
+-- state after its call has worked or failed. What it says is the next call, or an answer at the end.
+--
+-- Its contracts need a function `left`, which says for each state what is left of a plan in `Steps`:
+--
+--   - The function that begins a step ensures that `left` of the new state is the whole plan, for example
+--     `appends len room bytes`.
+--   - The one that hears how a call went ensures that `left` of the new state is `rest` of what was left before.
+--   - Both ensure that what they say is the `first` thing of what is left then.
+--
+-- `Follows` is that. Then all that the code does with the loop around it is a run of that plan
+-- (`Lemmas.Contracts.by_contract`), and that is what the theorems are about. Nobody can do less and satisfy it, since it
+-- says which call comes next in each case. A contract that only says what isn't lost would be too little: a program that
+-- does nothing satisfies it (`Lemmas.Needed.idle_loses_nothing`).
+--
+-- Two things are beyond it. The loop has to do each call as it is told, once, and to say truly whether it worked. And
+-- the code keeps three numbers from one step to the next, so its contracts have to say too what they are after an
+-- answer: `len` is the length of the log that was confirmed, `whole` is what the head says, and `room` is how long the
+-- file is. If one of the first two is wrong, something can be lost (`Lemmas.Needed.second_writer_loses` and
+-- `one_less_goes_on`). With a wrong `room` nothing is, but if it is too small, each commit writes zeros that are there
+-- already, and if it is too large, none are written, and each flush has to store a new length too.
+
+from Rattle.lemma_file.specs.Disk use Broken, Call, Folder, worked
+from Rattle.lemma_file.specs.Steps use Answer, End, Killed, Outcome, Plan, Said, Then
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+
+-- What the code says
+pub data Next : Type 0 where
+  Ask : Call → Next
+  Tell : Answer → Next
+
+-- What stands first in a plan, and what is left of the plan after that call
+abbrev pub first : Plan → Next
+first (End answer) = Tell answer
+first (Then call _ _) = Ask call
+
+abbrev pub rest : (has_worked : Bool) → Plan → Plan
+rest _ (End answer) = End answer
+rest true (Then _ next _) = next
+rest false (Then _ _ other) = other
+
+-- The contracts
+abbrev pub Follows : {State : Type 0} (asks : State → Next) (hears : Bool → State → State) (left : State → Plan) → Type 0
+Follows {State} asks hears left =
+    ((state : State) → asks state ≡ first (left state))
+    × ((state : State) (call : Call) (has_worked : Bool) → asks state ≡ Ask call
+        → left (hears has_worked state) ≡ rest has_worked (left state))
+
+-- The code and the loop around it, from a state on. As in `Steps.Runs`, a call can fail, or the program is killed in the
+-- middle of it.
+pub data Loop {State : Type 0} (asks : State → Next) (hears : Bool → State → State)
+    : State → (before : Folder) → Outcome → (after : Folder) → Type 0 where
+  Tells : {state : State} {answer : Answer} {folder : Folder}
+      → asks state ≡ Tell answer → Loop asks hears state folder (Said answer) folder
+  Does : {state : State} {call : Call} {before after : Folder} {outcome : Outcome} → asks state ≡ Ask call
+      → Loop asks hears (hears true state) (worked call before) outcome after → Loop asks hears state before outcome after
+  DoesNot : {state : State} {call : Call} {before between after : Folder} {outcome : Outcome} → asks state ≡ Ask call
+      → Broken call before between → Loop asks hears (hears false state) between outcome after
+      → Loop asks hears state before outcome after
+  Dies : {state : State} {call : Call} {before after : Folder}
+      → asks state ≡ Ask call → Broken call before after → Loop asks hears state before Killed after
