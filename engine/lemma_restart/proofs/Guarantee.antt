@@ -1,0 +1,21 @@
+-- What the compiler's verdict claims, in the words of Rattle's logic. This fails if `main` loses a mark or a clause.
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lemma_restart.contracts use main-guarantee
+from Rattle.lemma_restart.specs use AreReads
+from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
+from RattleGenerated.Logic.Special use Both
+from std.Bool use false, true
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+its_claim {𝓁} : main-guarantee {𝓁} ≡ λ _. record {
+  always = AlwaysOfCalls AreReads;
+  ensures = EndsOfCalls AreReads λ status _. Both {𝓁, _, _} (status ≡ 0) (Unit {0});
+  may_panic = false;
+  total = none;
+  detaches = true;
+  limit = none;
+}
+its_claim = refl

@@ -107,7 +107,7 @@ fn main() -> u8
 
 So whatever it reads, it doesn't panic, each system call that its own code has made has read the standard input, and if it
 ends, its exit status is 0. What it does with the input always ends, and only the reading may wait for ever. Memory or
-stack may run out, as in any program.
+stack may run out, as in any program. `proofs/Guarantee.antt` has the same in the words of Rattle's logic.
 
 A `main` that gave 0 without a look would keep this contract too, so read the one of `restart` as well:
 
