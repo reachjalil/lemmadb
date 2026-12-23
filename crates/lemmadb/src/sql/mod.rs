@@ -433,8 +433,7 @@ impl Connection {
             }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
-                let kinds: Vec<_> = kinds.iter().copied().map(Some).collect();
-                let prepared = Some(self.describe((**statement).clone(), &kinds)?);
+                let prepared = Some(self.describe((**statement).clone(), kinds)?);
                 self.add_statement(&name.text, PreparedText { text: String::new(), prepared })?;
                 tagged("PREPARE", None)
             }

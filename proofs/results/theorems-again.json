@@ -2,20 +2,20 @@
   "check": "theorems-again",
   "asks": "Does AnTT's second kernel accept all of that too, with the libraries that it uses?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json --again /tmp/again.txt",
-  "commit": "85121953457820654e9f6d6a7b24ae0bd1d4c4a9",
-  "date": "2026-12-23T10:01:37Z",
+  "commit": "d4170e12972c492190a998b96a87f365a40ed5ba",
+  "date": "2026-12-23T19:15:50Z",
   "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "antt-core": "sha256 a9dbc56507fe817c40439b587ba354da13e60685043ef237699cc189608c1586",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51304200312",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51415831933",
   "counts": {
     "files": 444,
     "items": 27915
   },
-  "seconds": 10.1,
+  "seconds": 6.8,
   "outcome": "passed",
   "reads": {
     "files": 174,

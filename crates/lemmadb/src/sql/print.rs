@@ -3,7 +3,7 @@
 use super::ast::*;
 use super::lex::{Class, class};
 use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OR, OTHER, SIGN, is_special};
-use super::types::Math;
+use super::types::{Math, Type};
 use std::fmt::{Display, Formatter, Result};
 
 fn list<T: Display>(parts: &[T]) -> String {
@@ -90,7 +90,10 @@ impl Display for Statement {
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),
-            Statement::Prepare(name, kinds, inner) => write!(out, "PREPARE {name}{} AS {inner}", tuple(kinds)),
+            Statement::Prepare(name, kinds, inner) => {
+                let kinds: Vec<_> = kinds.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
+                write!(out, "PREPARE {name}{} AS {inner}", tuple(&kinds))
+            }
             Statement::Execute(name, args) => write!(out, "EXECUTE {name}{}", tuple(args)),
             Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
             Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),

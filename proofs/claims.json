@@ -251,7 +251,7 @@
       "area": "indexes",
       "label": "tested",
       "says": "A unique index held in every short history of two transactions, and after recovering each of them.",
-      "means": "Every sequence of moves on one small table up to the length in the result, with at most two transactions at a time, one of each isolation level. A move is BEGIN, an insert, update or delete of a few rows with one of two keys, COMMIT, ROLLBACK, CREATE INDEX, VACUUM or a restart, and a sequence ends where a transaction has to wait. Nearly half of them end without an index, and then there is nothing to break; longer histories are only sampled.",
+      "means": "Every sequence of moves on one small table up to the length in the result, with at most two transactions at a time, one of each isolation level, and a third one that makes an index in parts. A move is BEGIN, an insert, update or delete of a few rows with one of two keys, a mark or the way back to it, COMMIT, ROLLBACK, CREATE INDEX, the start or the next step of an index in parts, VACUUM or a restart, and a sequence ends where a transaction has to wait. About half of them end without an index, and then there is nothing to break; longer histories are only sampled.",
       "theorems": [],
       "tests": ["histories"]
     },
@@ -853,7 +853,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form or as epoch or infinity, and in no other, and text sorts by its bytes.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, and text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },

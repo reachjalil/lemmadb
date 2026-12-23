@@ -69,4 +69,4 @@ log
 
 The folder `first` is the database, and `log` in it has the data. To get rid of a database, stop the program that has it open, and delete the folder.
 
-A later version of LemmaDB [opens the folder of an earlier one](/docs/crash#a-log-from-an-older-version). An earlier version [refuses the log of a later one](/docs/crash#a-log-from-a-newer-version) if there is something in it that it doesn't know. All of this is a research preview, so copy the folder before you change the version, and keep a way to make your data again.
+A later version of LemmaDB [opens the folder of an earlier one](/docs/crash#a-log-from-an-older-version). An earlier version can also go on with the folder of a later one, but [it refuses what it doesn't know](/docs/crash#a-log-from-a-newer-version), which can be one table or the whole log, and leaves that as it is. All of this is a research preview, so copy the folder before you change the version, and keep a way to make your data again.

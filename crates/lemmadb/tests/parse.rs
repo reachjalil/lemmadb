@@ -841,7 +841,10 @@ impl Random {
         match self.below(30) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
-            25 => Statement::Prepare(self.name(), self.some(0, Random::kind), Box::new(self.change())),
+            25 => {
+                let kinds = self.some(0, |random| random.maybe(Random::kind));
+                Statement::Prepare(self.name(), kinds, Box::new(self.change()))
+            }
             26 => Statement::Execute(self.name(), self.some(0, |random| random.expr(2))),
             27.. => Statement::AlterTable(self.alter()),
             1 => Statement::SetIsolation(isolation),

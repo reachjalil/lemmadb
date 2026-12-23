@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "lemmadb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lemmadb-core",
 ]
 
 [[package]]
 name = "lemmadb-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "lemmadb-play"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lemmadb",
  "lemmadb-core",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "lemmadb-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lemmadb-core",
 ]

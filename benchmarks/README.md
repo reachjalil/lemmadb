@@ -116,7 +116,7 @@ money came or went, there is no result.
 - **Its log grew with each commit** when the first result was measured, and the file system had to write down the new
   length too. PostgreSQL writes into files that it made beforehand, and SQLite goes back to the beginning of its log
   once all of it is in the database's file. How much that is depends on the machine: compare `flush_us` with
-  `flush_within_us`. LemmaDB now makes room for 64 KiB at a time, and the results since the second one have that.
+  `flush_within_us`. LemmaDB makes room for 64 KiB at a time now, and did so in all later results.
 
 ## What isn't compared
 

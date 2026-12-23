@@ -6,43 +6,60 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
-- **Dates and times** accept slash dates in the session’s date order, English month names, AM and PM, and fixed
-  offsets such as UTC and PST. A prepared statement keeps the order it used to read its date literals.
-- **Numbers** accept hexadecimal integers up to 128 bits as input for `real` and `double precision`.
-- **Settings** include `work_mem` for caching subquery answers during reads and `IntervalStyle` for drivers.
-  Sorts and joins still run in memory. There is no `interval` type yet.
-- **Text**: `ascii` gives the Unicode code point of the first character, or zero for empty text. `chr` turns a
-  code point into a character. PostgreSQL text cannot contain the zero character, so `chr(0)` raises an error.
-- **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
-  so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
-  as `character(n)` and `bpchar`.
-- **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
-  FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
-  Subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of one. The
-  schema can stand in front of a column too, as in `public.city.name`.
-- **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
-  statements can be executed by their names, and the other way round.
-- **Making tables** of a query, with `CREATE TABLE .. AS`. `UNLOGGED` and `WITH (fillfactor = 75)` are taken too, and
-  make no difference.
-- **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
-  RENAME TO`. `CREATE INDEX` and `DROP INDEX` in a transaction with other statements. What gives a table other columns
-  writes all of its rows again, and so it is refused for more than 64 MiB of them. `TRUNCATE` empties tables of any
-  size, also with `RESTART IDENTITY`.
-- **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
-- **Operators** on the bits of integers: `&`, `|`, `#`, `~`, `<<` and `>>`. And `^`, a power.
-- **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
-  `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. The
-  aggregates `stddev` and `variance`, each also for all values and not only for a sample, and `bit_and`, `bit_or` and
-  `bit_xor`.
-- **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
-  transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
-  its updates it takes a second now.
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.
+
+## 0.2.0
+
+LemmaDB takes much more of PostgreSQL's SQL now, and needs less memory. It opens the databases of 0.1.0 as they are. The
+file keeps its form, so 0.1.0 can also go on with a database that this version has written. It refuses a table that has
+one of the new types, or a new operator in a check or a default, and can't VACUUM while there is one. With a new function
+there it reads the table, and refuses a change that needs the function. Each time it names what it doesn't know, and
+leaves the table as it is. If `ALTER TABLE` gave a table a second key over the same columns, 0.1.0 doesn't open the
+database at all, until this version has dropped one of the two.
+
+- **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
+  so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
+  as `character(n)` and `bpchar`.
+- **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
+  RENAME TO`. `CREATE INDEX` and `DROP INDEX` in a transaction with other statements. What gives a table other columns
+  writes all of its rows again, and so it is refused for more than 64 MiB of them. `TRUNCATE` empties tables of any
+  size, also with `RESTART IDENTITY`. `CREATE TABLE .. AS` makes a table of a query. `UNLOGGED` and `WITH (fillfactor =
+  75)` are taken too, and make no difference.
+- **Queries**: subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of
+  one. `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in FROM. Names
+  for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias. The schema can
+  stand in front of a column too, as in `public.city.name`.
+- **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
+  statements can be executed by their names, and the other way round.
+- **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
+- **Operators** on the bits of integers: `&`, `|`, `#`, `~`, `<<` and `>>`. And `^`, a power.
+- **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
+  `cbrt`, `pi`, `sin` and the others for angles, `width_bucket`, and `random`, also between two integers. `ascii` and
+  `chr` go from a character to its number in Unicode and back. The aggregates `stddev` and `variance`, each also for all
+  values and not only for a sample, and `bit_and`, `bit_or` and `bit_xor`.
+- **Dates, times and numbers in texts**: dates with slashes in the order of `DateStyle`, the names of months, AM and PM,
+  and zones such as UTC and PST that have one distance from UTC all year. `real` and `double precision` read hexadecimal
+  integers. A prepared statement goes on reading its dates in the order that it began with.
+- **Settings**: `IntervalStyle`, which some drivers set as they connect, and `work_mem`, up to which a query keeps the
+  answers of its subqueries. There is no type `interval` yet, and sorts and joins stay in memory whatever `work_mem` says.
+- **Memory**: a row takes only the room that it needs, and the pages of an index with rising keys stay full. The 100,000
+  accounts of [the benchmark](https://lemmadb.com/benchmarks) take 44 MB now, and took 64 MB in 0.1.0.
+- **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
+  transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
+  its updates it takes a second now.
 - **Repairs**: a file `log` with nothing in it, as a copy to a full disk can leave it, is refused now, and stays as it is.
-  0.1.0 opened a new database in its place. And an empty query commits what a pipeline has done before it. 0.1.0 said
-  that no transaction was open, while the rows weren't committed yet.
+  0.1.0 opened a new database in its place. An empty query commits what a pipeline has done before it. 0.1.0 said that no
+  transaction was open, while the rows weren't committed yet. A prepared `INSERT .. ON CONFLICT` finds the index that it
+  names when it runs, also one that was made after it. `DEALLOCATE` as the first statement of a `REPEATABLE READ`
+  transaction takes its snapshot, as in PostgreSQL. Such a transaction can see two rows with one primary key, one that
+  somebody else has deleted since its snapshot and one of its own. `GROUP BY` that key makes one group of them now.
+- **The Rust library**: `Type` also has `Float4` and `Char`, and `Numeric` has in it how many digits there may be. So a
+  program that names `Type::Numeric`, or goes through all types, has to be changed. A `sum` of bigints and what `extract`
+  gives are a `Value::Text` now, and no longer a `Value::Int`. `Answer::text` still gives what PostgreSQL prints.
+- **Tests**: [Jepsen's test for transactions](https://lemmadb.com/notes/jepsen) runs against LemmaDB, and its results are in
+  the repository.
 
 ## 0.1.0
 

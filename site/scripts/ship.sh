@@ -25,6 +25,9 @@ LEMMADB_REVISION=$(git rev-parse HEAD) npm run --silent build || stop "the build
 if grep -rlE '(&lt;|<){7} |(&gt;|>){7} ' dist --include='*.html' --include='*.txt'; then
   stop "these pages have the marks of a merge in them"
 fi
+if grep -rlE '\{\{|%7B%7B' dist --include='*.html' --include='*.md' --include='*.txt'; then
+  stop "these pages have a {{name}} in them that nothing was put in for"
+fi
 node scripts/pdf.mjs --check || true # It says so if the paper's PDF has older numbers than its page.
 node scripts/cards.mjs --check || true # And which pictures for links to a page show something older.
 ${WRANGLER:-npx --yes wrangler@4} deploy

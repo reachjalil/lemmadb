@@ -37,8 +37,8 @@ from outside.
 counts the steps of a start or of a clean-up, and each of those had a loop that took time with the square of what had
 changed. The contracts were met all the while. After one `UPDATE` of a million rows,
 <a href={entry('slow-start')}>the next start took 39 minutes</a> on a busy Mac, 11 of them processor time. That loop is
-repaired. The other one <a href={entry('slow-clean-up')}>cleans up old versions of a row</a>, and it’s still there. The
-program only runs it earlier now. A start also still holds
+repaired. The other one <a href={entry('slow-clean-up')}>cleans up old versions of a row</a>. In version 0.1.0 it’s still
+there, and the program only runs it earlier. Version 0.2.0 has repaired it. A start still holds
 <a href={entry('memory-of-a-start')}>three copies of the log</a> in memory at once.
 
 **The definition can have the same mistake as the code.** A contract says that the code gives what a definition says. For a

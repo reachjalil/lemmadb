@@ -80,6 +80,16 @@ ALTER TABLE narrow DROP CONSTRAINT narrow_b_check, ALTER b TYPE char(7), ADD CHE
 ALTER TABLE narrow DROP CONSTRAINT narrow_b_check, ALTER b TYPE char(7), ADD CHECK (b <> 'five   ');
 SELECT a, b || '!' FROM narrow ORDER BY a;
 
+-- A default gives what it says, even if a type before had no room for that. A quoted literal is of the first type.
+CREATE TABLE plan (id int, a real DEFAULT 0.1, b numeric(8, 2) DEFAULT 1.555, c int DEFAULT 5,
+  d timestamp DEFAULT '2026-01-02 03:04:05', e varchar(3) DEFAULT 'abcdef', f text DEFAULT '5', g text DEFAULT NULL);
+ALTER TABLE plan ALTER a TYPE double precision, ALTER b TYPE numeric(8, 3), ALTER c TYPE text, ALTER d TYPE date,
+  ALTER e TYPE varchar(10);
+INSERT INTO plan VALUES (1) RETURNING *;
+ALTER TABLE plan ALTER c TYPE int USING 0, ALTER d TYPE timestamp, ALTER g TYPE int USING 0;
+INSERT INTO plan VALUES (2) RETURNING *;
+ALTER TABLE plan ALTER f TYPE int USING 0;
+
 -- Defaults, and columns that are never NULL
 ALTER TABLE item ALTER at SET DEFAULT '2026-05-06', ALTER price SET DEFAULT 1 + 1, ALTER size DROP DEFAULT;
 INSERT INTO item (id) VALUES (10) RETURNING *;

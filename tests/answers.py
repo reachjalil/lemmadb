@@ -6,6 +6,9 @@ from dataclasses import dataclass
 ROW_ERRORS = {"21000", "22001", "22003", "22007", "22008", "22012", "22P02", "23502", "23505", "23514"}
 # If a row was changed and then deleted, PostgreSQL names the first of these, and LemmaDB the second.
 GONE = tuple(f"could not serialize access due to concurrent {what}" for what in ("update", "delete"))
+# What some processors make of Infinity - Infinity, as a real and as a double precision in the binary format. It has a
+# sign that others don't give it, and LemmaDB never does.
+SIGNED = {700: b"\xff\xc0\0\0", 701: b"\xff\xf8\0\0\0\0\0\0"}
 
 
 @dataclass
@@ -33,8 +36,15 @@ def same_answer(step, theirs, ours):
         return said(theirs.error) == said(ours.error)
     if (theirs.tag, theirs.columns) != (ours.tag, ours.columns):
         return False
-    keys = [[[row[place] for place in step.keys] for row in answer.rows] for answer in (theirs, ours)]
-    return keys[0] == keys[1] and sorted(map(repr, theirs.rows)) == sorted(map(repr, ours.rows))
+    rows = [[unsigned(row, answer.columns) for row in answer.rows] for answer in (theirs, ours)]
+    keys = [[[row[place] for place in step.keys] for row in some] for some in rows]
+    return keys[0] == keys[1] and sorted(map(repr, rows[0])) == sorted(map(repr, rows[1]))
+
+
+def unsigned(row, columns):
+    """The same row with each NaN as the usual one"""
+    return tuple(b"\x7f" + value[1:] if value and value == SIGNED.get(kind) else value
+                 for value, (_, kind) in zip(row, columns))
 
 
 def said(error):

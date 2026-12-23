@@ -3,8 +3,8 @@
 // usage: npm run build && node scripts/pdf.mjs        and build again, so that dist/ has the new file
 //        node scripts/pdf.mjs --check                 says so if the PDF has an older text than dist/
 //
-// It serves dist/ on a port of its own and lets a local Chrome print the page. CHROME names another one.
-import { execFileSync, spawn } from 'node:child_process';
+// It serves dist/ on a port of its own and lets a local Chrome print the page.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, readFile } from 'node:fs/promises';
@@ -12,9 +12,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { write } from './chrome.mjs';
 
 const site = fileURLToPath(new URL('..', import.meta.url));
-const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const file = 'public/lemmadb-paper.pdf';
 const most = 1_500_000;
 
@@ -70,17 +70,10 @@ await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
 const folder = mkdtempSync(join(tmpdir(), 'lemmadb-pdf-'));
 const out = join(folder, 'paper.pdf');
 try {
-  const said = await new Promise((done) => {
-    let text = '';
-    const run = spawn(chrome, [
-      '--headless=new', '--no-first-run', '--disable-default-apps', '--disable-extensions', '--disable-background-networking',
-      '--virtual-time-budget=5000', '--no-pdf-header-footer', '--generate-pdf-document-outline', `--user-data-dir=${join(folder, 'profile')}`,
-      `--print-to-pdf=${out}`, `http://127.0.0.1:${server.address().port}/paper`,
-    ]);
-    run.stderr.on('data', (it) => (text += it));
-    run.on('error', (error) => done(String(error)));
-    run.on('close', () => done(text));
-  });
+  const said = await write(
+    '--virtual-time-budget=5000', '--no-pdf-header-footer', '--generate-pdf-document-outline', `--user-data-dir=${join(folder, 'profile')}`,
+    `--print-to-pdf=${out}`, `http://127.0.0.1:${server.address().port}/paper`,
+  );
   if (!existsSync(out)) throw new Error(`Chrome printed nothing: ${said}`);
   const { size } = statSync(out);
   if (size > most) throw new Error(`The file has ${size} bytes, and more than ${most} is too much`);
@@ -89,5 +82,6 @@ try {
   console.log(file, size);
 } finally {
   server.close();
+  server.closeAllConnections();
   rmSync(folder, { recursive: true, force: true });
 }

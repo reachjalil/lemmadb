@@ -1,6 +1,8 @@
 use super::*;
+use crate::store::Limits;
 use lemmadb_core::lemma_row::compare;
 use std::cmp::Ordering;
+use std::time::Duration;
 
 /// Random numbers that are the same each time, so that a failure happens again
 struct Dice(u64);
@@ -151,6 +153,19 @@ fn numerics() {
         let groups = (0..count).map(|_| [0, 1, 9999, dice.between(0, 9999)][dice.next() as usize % 4]);
         let bytes: Vec<u8> = head.into_iter().chain(groups).flat_map(|part| (part as u16).to_be_bytes()).collect();
         check(NUMERIC, &[((), NUMERIC.receive(&bytes).unwrap())]);
+    }
+}
+
+/// The digits of a power can take minutes, so it has to hear when it is to stop. Euclid's way can take long too.
+#[test]
+fn long_calculations_can_be_stopped() {
+    let mut limits = Limits::default();
+    limits.start(Some(Duration::ZERO), None);
+    for (math, a, b) in
+        [(Math::Power, "1.5", "3"), (Math::Power, "1.5", "-0.5"), (Math::Exp, "1", "0"), (Math::Gcd, "4", "6")]
+    {
+        let [a, b] = [a, b].map(|text| numeric::parse(text).unwrap().unwrap());
+        assert_eq!(numeric::call(math, a, b, &limits).unwrap_err().code, "57014", "{math:?}");
     }
 }
 

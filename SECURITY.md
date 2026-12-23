@@ -23,6 +23,7 @@ What doesn't count, because it is known:
 - Whoever can write to a database's folder can change what is in it. The checksums find accidents, and not
   somebody who computes new ones.
 - A large query can use up the memory. It can also take long, and everybody else waits until it has ended. There is no
-  limit unless somebody sets `statement_timeout`, and `CREATE INDEX` and `VACUUM` have none at all.
+  limit unless somebody sets `statement_timeout`, and `CREATE INDEX`, `DROP INDEX`, `VACUUM` and a key that `ALTER TABLE`
+  adds have none at all.
 
 A wrong answer, lost data, or a claim that says more than was checked is no secret. Please open an issue.

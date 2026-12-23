@@ -14,11 +14,13 @@ file as it is.
 """
 import argparse
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from answers import same, text
@@ -26,7 +28,8 @@ from random_statements import Step, Writer
 from servers import ROOT, LemmaDB, lemmadb_program
 
 LOGS = ROOT / "crates/lemmadb/tests/logs"
-REFUSED = "0A000"
+# An earlier version refuses what it doesn't know by name, or takes it for a mistake in the syntax.
+UNKNOWN = ("0A000", "25001", "42601")
 UNREADABLE = "can't be read by this version of LemmaDB"
 
 
@@ -65,8 +68,13 @@ class Side(LemmaDB):
         return found
 
 
+def without_words(answers):
+    """The answers, with only the code of an error. A later version can say it better."""
+    return [replace(one, error=one.error and {"C": one.error["C"], "M": ""}) for one in answers]
+
+
 def compare(step, old, new, when):
-    if not same(step, old, new):
+    if not same(step, without_words(old), without_words(new)):
         said = f"the old one says\n{text(old)}\nthis one says\n{text(new)}"
         sys.exit(f"{when}: {step.sql} {step.params or ''}\n{said}")
 
@@ -81,6 +89,13 @@ def compare_content(old, new, when, excuse=None):
             compare(Step(f"the content of {name}"), old[name], new[name], when)
 
 
+def has_twin_keys(content):
+    """Whether a table has two keys over the same columns. 0.1.0 takes them for one, and then refuses the database."""
+    definitions = [row[3] or "" for row in content["what there is"][0].rows]
+    keys = [re.findall(r"(?:PRIMARY KEY|UNIQUE) \((.*?)\)", definition) for definition in definitions]
+    return any(len(set(columns)) < len(columns) for columns in keys)
+
+
 def play(seed, old, new):
     """One round, and how many answers were compared in it"""
     # There is one crash here, in the middle. Any other in the script only ends its transaction.
@@ -90,7 +105,7 @@ def play(seed, old, new):
     old.kill()
     old.start()
     for step in steps[:half]:
-        if old.ask(step)[-1].outcome == REFUSED:
+        if old.ask(step)[-1].outcome in UNKNOWN:
             newer.append(step)
     log = old.log()
     old.go_on_with(log)
@@ -98,7 +113,7 @@ def play(seed, old, new):
     compare_content(old.content(), new.content(), f"Seed {seed}, after the old one was killed")
     for step in steps[half:]:
         one = old.ask(step)
-        if one[-1].outcome == REFUSED:
+        if one[-1].outcome in UNKNOWN:
             newer.append(step)
             new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
         else:
@@ -110,6 +125,8 @@ def play(seed, old, new):
     for step in newer:
         new.ask(step)
     content, log = new.content(), new.log()
+    if has_twin_keys(content):
+        return len(steps) - half
     old.go_on_with(log)
     compare_content(old.content(), content, f"Seed {seed}, as the old one opens a log with something newer", UNREADABLE)
     if old.log() != log:

@@ -6,14 +6,14 @@
 //
 // Each picture is a page of its own, set in the site's fonts and colors. What it shows comes from the
 // repository: the engine writes the log's bytes while this runs. A local Chrome takes the pictures, and
-// CHROME names another one. sharp, which comes with Astro, makes the files small.
-import { spawnSync } from 'node:child_process';
+// sharp, which comes with Astro, makes the files small.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import temml from 'temml';
+import { write } from './chrome.mjs';
 import { projects } from '../src/data/databases.ts';
 import { start } from '../src/lib/engine.ts';
 import { start as open } from '../src/lib/play.ts';
@@ -23,7 +23,6 @@ process.chdir(site); // What reads the results looks for them from here.
 const { claims, day, labels, sample } = await import('../src/lib/results.ts');
 const { code } = await import('../src/lib/facts.ts');
 const { faster, latest, pairs, slower, work } = await import('../src/lib/benchmarks.ts');
-const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const wide = 1200;
 const high = 630;
 
@@ -226,14 +225,11 @@ async function print(name) {
   const shot = join(folder, `${name}.png`);
   const card = await cards[name]();
   writeFileSync(html, page(card));
-  const run = spawnSync(chrome, [
-    '--headless=new', '--hide-scrollbars', '--force-device-scale-factor=1', '--allow-file-access-from-files',
-    '--no-first-run', '--disable-default-apps', '--disable-extensions', '--disable-background-networking',
-    '--virtual-time-budget=3000', `--user-data-dir=${join(folder, 'profile')}`,
-    `--window-size=${wide},${high}`, `--screenshot=${shot}`, pathToFileURL(html).href,
-  ], { encoding: 'utf8' });
-  // A busy machine can make Chrome fail while it closes, after the picture is written.
-  if (!existsSync(shot)) throw new Error(`Chrome gave no picture of ${name}: ${run.error ?? run.stderr}`);
+  const said = await write(
+    '--hide-scrollbars', '--force-device-scale-factor=1', '--allow-file-access-from-files', '--virtual-time-budget=3000',
+    `--user-data-dir=${join(folder, `profile-${name}`)}`, `--window-size=${wide},${high}`, `--screenshot=${shot}`, pathToFileURL(html).href,
+  );
+  if (!existsSync(shot)) throw new Error(`Chrome gave no picture of ${name}: ${said}`);
   const file = `public/cards/${name}.png`;
   const { width, height, size } = await sharp(shot).png({ palette: true, effort: 10 }).toFile(join(site, file));
   if (width !== wide || height !== high) throw new Error(`${name} is ${width} by ${height}`);

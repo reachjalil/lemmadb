@@ -13,5 +13,5 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-lemmadb = { version = "0.1.0", path = "../lemmadb" }
-lemmadb-core = { version = "0.1.0", path = "../lemmadb-core" }
+lemmadb = { version = "0.2.0", path = "../lemmadb" }
+lemmadb-core = { version = "0.2.0", path = "../lemmadb-core" }
