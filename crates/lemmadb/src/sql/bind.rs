@@ -2287,9 +2287,11 @@ fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Res
     Ok(found)
 }
 
-/// Where an expression begins. Its own `at` is where its operator is.
+/// Where an expression begins. Its own `at` is where its operator is. An error about `date '2026-12-23'` points to
+/// the literal, as in PostgreSQL.
 pub fn start(expr: &Expr) -> usize {
     match &expr.node {
+        Node::Cast(literal, _) if matches!(literal.node, Node::Text(_) | Node::Null) => literal.at,
         Node::Binary(_, left, _)
         | Node::IsNull(left, _)
         | Node::IsBool(left, ..)

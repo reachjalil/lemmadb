@@ -9,6 +9,7 @@ use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
 use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
 use super::locks::Locks;
+use super::print::quoted_name;
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
@@ -313,7 +314,7 @@ fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
 
 /// `(a, b)=(1, x)`, for the detail of an error about a key
 pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -> String {
-    let names: Vec<String> = columns.iter().map(|column| table.columns[*column].name.to_string()).collect();
+    let names: Vec<String> = columns.iter().map(|column| quoted_name(&table.columns[*column].name.text)).collect();
     let show = |column: &usize| table.columns[*column].kind.print_in(&row[*column], style).unwrap_or("null".into());
     let values: Vec<String> = columns.iter().map(show).collect();
     format!("({})=({})", names.join(", "), values.join(", "))

@@ -87,6 +87,8 @@ of those before it, from 0.1.0 on.
   read as PostgreSQL reads them, also in arrays, parameters and defaults.
 - **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
   `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
+- **Errors** about a literal with its type, such as `date '2026-12-23'`, point to the literal. The detail of a key that is
+  there already has quotes around a name such as `"time"`, as in PostgreSQL.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
