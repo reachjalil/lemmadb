@@ -135,8 +135,8 @@ class Terminal:
         os.close(self.file)
         try:
             os.killpg(self.pid, signal.SIGHUP)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # It has ended by itself. A Mac says so with the second one.
         os.waitpid(self.pid, 0)
 
 
