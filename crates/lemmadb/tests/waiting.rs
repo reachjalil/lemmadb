@@ -418,6 +418,21 @@ fn a_changed_table_is_seen_once_the_change_is_durable() {
     later(("DROP TABLE numbered", "BEGIN", "CREATE TABLE numbered (id int)"), "CREATE TABLE");
 }
 
+/// A session keeps the definitions that it has looked up. One that it reads while the change is on its way to the disk is
+/// the old one, which it may not take for the new one afterwards.
+#[test]
+fn a_session_takes_the_new_definition_once_that_is_durable() {
+    for (change, sql, before, after) in [
+        ("ALTER TABLE t ADD COLUMN w int DEFAULT 5", "SELECT * FROM t WHERE id = 1", "1,10,1", "1,10,1,5"),
+        ("TRUNCATE t", "SELECT count(*) FROM t", "3", "0"),
+    ] {
+        let (mut held, mut me) = beside((change, "", sql));
+        assert_eq!(me.now(sql), before, "{change}");
+        held.go_on();
+        assert_eq!(me.now(sql), after, "{change}");
+    }
+}
+
 /// The second commit takes back what the first one did, so the disk and the engine have the same. But the flush that is
 /// under way has only the first one.
 #[test]

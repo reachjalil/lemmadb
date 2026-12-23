@@ -599,6 +599,13 @@ impl Turn<'_> {
         self.engine_mut().defined = end;
     }
 
+    /// When a definition was changed last, as a position, if this transaction sees all of them as that has left them. It
+    /// may not have changed one itself.
+    pub fn definitions(&self, (xid, sees): (u64, u64)) -> Option<u64> {
+        let sees = if xid == self.reader { self.durable } else { sees };
+        Some(self.engine().defined).filter(|defined| *defined <= sees)
+    }
+
     /// Whoever reads a definition may see one that isn't durable yet. A snapshot has none that was changed after it.
     pub fn read_definition(&mut self, (xid, sees): (u64, u64)) {
         if xid != self.reader && self.engine().defined > self.durable {
@@ -985,6 +992,8 @@ impl Turn<'_> {
         engine.base = engine.end();
         engine.readers = [reader(&mut db), reader(&mut db)];
         engine.db = db;
+        // The tables have other numbers now.
+        engine.defined = engine.end();
         engine.count_anew();
         Ok(())
     }

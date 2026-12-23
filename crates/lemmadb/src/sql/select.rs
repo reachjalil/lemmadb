@@ -1846,8 +1846,8 @@ fn selecting_every_column_in_order_reuses_the_row() {
     let connection = crate::Database::memory().connect();
     let context = Context::new(connection.login.clone(), &connection.settings, connection.now, vec![], None);
     let store = &connection.store;
-    let mut work =
-        Work::new(store, store.enter().unwrap(), Transaction::new(0, false), context, connection.limits.clone(), true);
+    let own = (Transaction::new(0, false), super::Known::default());
+    let mut work = Work::new(store, store.enter().unwrap(), own, context, connection.limits.clone(), true);
     let row = vec![Value::Int(42), Value::Text(b"hello".to_vec())];
     let address = row.as_ptr();
     let rows = work.project(vec![row], &[Exp::Column(0), Exp::Column(1)]).unwrap();
