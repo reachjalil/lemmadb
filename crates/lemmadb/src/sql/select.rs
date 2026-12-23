@@ -4,7 +4,7 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{Binary, Expr, Item, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain};
+use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain, sort_keys};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::from::{Tables, add, name_of, use_all};
@@ -601,18 +601,14 @@ fn order(
         }
         places.push(place);
         let it = outputs[place].1.clone();
-        let mut hidden = |op, kind| {
-            let exp = Exp::Call(op, vec![it.exp.clone()]);
-            outputs.push((String::new(), Typed { exp, kind, at: it.at }));
-            outputs.len() - 1
-        };
-        // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
-        if let Some(first) = entry.nulls_first.filter(|first| *first != entry.descending) {
-            keys.push((hidden(Op::IsNull, Type::Bool), first));
+        for (exp, descending) in sort_keys(entry, &it) {
+            if exp == it.exp {
+                keys.push((place, descending));
+            } else {
+                keys.push((outputs.len(), descending));
+                outputs.push((String::new(), Typed { exp, ..it.clone() }));
+            }
         }
-        // 1.0 and 1.00 tie, so that the next key decides.
-        let place = if it.kind.has_twins() { hidden(Op::Bare(it.kind), Type::Bytea) } else { place };
-        keys.push((place, entry.descending));
         check_columns(outputs.len())?;
     }
     Ok(keys)
@@ -1463,20 +1459,25 @@ pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
 // ---- Grouping, order and limits
 
 /// The value of an aggregate for one group, whose rows have its arguments from this column on
-fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> Result<Value, Error> {
+fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limits) -> Result<Value, Error> {
     limits.check()?;
     if aggregate.distinct {
         let args = rows.iter().map(|row| copy_row(&row[first..first + aggregate.args.len()])).collect();
         // Only the first one can be a numeric.
         let kinds = [aggregate.kind, Type::Text];
-        let mut rows = distinct(args, &kinds[..aggregate.args.len()], limits)?;
+        let count = if aggregate.what == Total::Join { 2 } else { 1 };
+        let mut rows = distinct(args, &kinds[..count], limits)?;
+        let mut order = aggregate.order.clone();
         // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
         if aggregate.what == Total::Join || aggregate.kind.is_float() {
-            for column in (0..aggregate.args.len()).rev() {
-                rows = sort_by(rows, column, false);
-            }
+            order.extend((0..count).map(|column| (column, false)));
         }
-        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &rows, 0, limits);
+        return total(&Aggregate { distinct: false, order, ..aggregate.clone() }, &mut rows, 0, limits);
+    }
+    // An aggregate behind this one that asks for no order has the rows in this one too.
+    for (key, descending) in aggregate.order.iter().rev() {
+        limits.check()?;
+        *rows = sort_by(mem::take(rows), first + key, *descending);
     }
     let known = || rows.iter().filter(|row| !is_null(&row[first]));
     Ok(match aggregate.what {
@@ -1704,10 +1705,10 @@ impl Work<'_> {
             }
         }
         let mut out = Vec::new();
-        for (mut row, members) in groups {
+        for (mut row, mut members) in groups {
             let mut first = 0;
             for aggregate in aggregates {
-                row.push(total(aggregate, &members, first, &self.limits)?);
+                row.push(total(aggregate, &mut members, first, &self.limits)?);
                 first += aggregate.args.len();
             }
             out.push(row);

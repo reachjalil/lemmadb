@@ -206,6 +206,8 @@ class Writer:
         self.scope = outer
         if one and kind == "bigint" and self.some(0.7):
             return f"(SELECT count({rng.choice(['*', name])}){words})"
+        if one and kind == "text" and self.some(0.4):
+            return f"(SELECT {self.texts(name)}{words})"
         if one and kind not in ("boolean", "uuid") and self.some(0.4):
             return f"(SELECT {rng.choice(['min', 'max'])}({name}){words})"
         order = f" ORDER BY {name}{rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
@@ -874,22 +876,42 @@ class Writer:
         rng = self.rng
         kind = rng.choice([kind for _, kind in self.scope])
         name = self.column([kind])
-        ways = ["count(*)", f"count({name})", f"count(DISTINCT {name})"]
+        some = f" FILTER (WHERE {self.condition(1)})" if self.some(0.3) else ""
+        if self.some(0.25):
+            return self.texts(f"{name}::text") + some
+        ways = [f"count(*){some}", f"count({name}){some}", f"count(DISTINCT {name}){some}"]
         if kind not in ("boolean", "uuid"):
-            ways += [self.even(kind, f"min({name})"), self.even(kind, f"max({name})")]
+            ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
         if kind == "boolean":
-            ways += [f"bool_and({name})", f"bool_or({name})"]
+            ways += [f"bool_and({name}){some}", f"bool_or({name}){some}"]
         if kind in WHOLE:
-            ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name})"]
+            ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:
-            ways += [f"string_agg(DISTINCT {name}, ',')"]  # To find equal ones, they are sorted.
+            ways += [f"string_agg(DISTINCT {name}, ',')" + some]  # To find equal ones, they are sorted.
         if kind in NUMBERS:
-            sums = [f"sum({name})", f"avg({name})", self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})")]
-            spread = [f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"]
+            distinct = f"{rng.choice(['sum', 'avg'])}(DISTINCT {name}){some}"
+            sums = [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, distinct)]
+            spread = [f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name}){some}"]
             # The last digit of these depends on the order of the rows.
             most = lambda sums: [f"round({it}::numeric, 3)" for it in sums]
             ways += (most(sums) if kind == "real" else sums) + (most(spread) if kind in FLOATS else spread)
+            # Of equal numbers, the last one is the least and the greatest.
+            ordered = ["min", "max"] if kind == "numeric" else ["sum", "avg", "stddev"]
+            ways.append(f"{rng.choice(ordered)}({name} ORDER BY {name}{self.end()}, {name}::text){some}")
         return rng.choice(ways)
+
+    def end(self):
+        return self.rng.choice(["", " DESC", " NULLS FIRST", " DESC NULLS LAST"])
+
+    def texts(self, text):
+        """All texts of a group behind each other, in an order in which only equal ones can tie"""
+        rng = self.rng
+        if self.some(0.3):
+            return f"string_agg(DISTINCT {text}, ', ' ORDER BY {text}{self.end()})"
+        between = self.safe("text", 1) if self.some(0.3) else "', '"
+        kinds = [kind for _, kind in rng.choices(self.scope, k=rng.randint(1, 2))]
+        keys = [f"{self.safe(kind, rng.choice([0, 0, 1]))}{self.end()}" for kind in kinds]
+        return f"string_agg({text}, {between} ORDER BY {', '.join([*keys, text + self.end(), between])})"
 
     def select_groups(self):
         rng = self.rng
@@ -910,8 +932,9 @@ class Writer:
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
-        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}{by}{having}{order}{limit}",
-                    keys=keys)
+        # An aggregate shows more if it has many rows.
+        where = self.filter(table) if self.some(0.6) else ""
+        return Step(f"SELECT {', '.join(items)} FROM {table.name}{where}{by}{having}{order}{limit}", keys=keys)
 
     def select_join(self):
         rng = self.rng
@@ -1158,7 +1181,7 @@ class Writer:
 
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
-        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
+        ways += [self.select_groups] * 4 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
         ways += [self.calculate]
         extended = self.some(0.35)
         self.params = [] if extended else None

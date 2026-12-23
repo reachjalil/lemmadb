@@ -103,7 +103,7 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     text search|transform|trigger|trusted|type|user|view";
 
 /// Behind something that could have ended there
-const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
+const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     for no key update|for share|for update|foreign key|include (|inherits (|initially|\
     no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
     partition|references|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
@@ -2188,7 +2188,7 @@ impl Parser<'_> {
     }
 
     fn function(&mut self, name: Name, args: Vec<Expr>) -> Parsed<Expr> {
-        self.node(name.at, Node::Call(Box::new(Call { name, args, star: false, distinct: false })))
+        self.node(name.at, Node::Call(Box::new(Call::new(name, args))))
     }
 
     /// `FROM 2 FOR 3` inside of `substring(name FROM 2 FOR 3)`, which is `substring(name, 2, 3)`. Like PostgreSQL, this
@@ -2216,7 +2216,7 @@ impl Parser<'_> {
 
     fn call(&mut self, name: Name) -> Parsed<Expr> {
         let at = name.at;
-        let mut call = Box::new(Call { name, args: Vec::new(), star: false, distinct: false });
+        let mut call = Box::new(Call::new(name, Vec::new()));
         self.expect("(")?;
         if self.eat("*") {
             call.star = true;
@@ -2234,10 +2234,19 @@ impl Parser<'_> {
                 }
                 call.name = Name::special(&call.name.text, at);
             }
+            if self.eat("order by") {
+                call.order = self.list(Self::order)?;
+            }
         }
-        self.without("for|from|order by|similar")?;
+        self.without("for|from|similar")?;
         self.expect(")")?;
-        self.without("filter (|over|within group")?;
+        self.without("within group")?;
+        // In FROM, a call can have this word as another name.
+        if self.eat("filter ( where") {
+            call.filter = Some(self.expr()?);
+            self.expect(")")?;
+        }
+        self.without("over")?;
         self.node(at, Node::Call(call))
     }
 }

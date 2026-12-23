@@ -709,10 +709,18 @@ impl Random {
         }
     }
 
+    fn order(&mut self, depth: usize) -> Order {
+        let nulls_first = self.maybe(Random::flag);
+        Order { expr: self.expr(depth), descending: self.flag(), nulls_first }
+    }
+
     fn call(&mut self, depth: usize) -> Box<Call> {
         let args = if self.flag() { vec![] } else { self.some(1, |random| random.expr(depth)) };
         let (name, not) = (self.name_in(&["public", "pg_catalog"]), self.flag());
-        Box::new(Call { name, distinct: !args.is_empty() && not, star: args.is_empty() && not, args })
+        let order = if args.is_empty() || self.flag() { vec![] } else { self.some(1, |random| random.order(depth)) };
+        // It can't stand behind a word like `current_date`, which has no arguments.
+        let filter = if args.is_empty() && !not { None } else { self.maybe(|random| random.expr(depth)) };
+        Box::new(Call { name, distinct: !args.is_empty() && not, star: args.is_empty() && not, args, order, filter })
     }
 
     fn table(&mut self) -> CreateTable {
@@ -817,10 +825,6 @@ impl Random {
             return Select { with, limit, ..Select::around(body, 0) };
         }
         let from = self.some(0, |random| random.joins(0, 2)).concat();
-        let order = |random: &mut Random| {
-            let nulls_first = random.maybe(Random::flag);
-            Order { expr: random.expr(2), descending: random.flag(), nulls_first }
-        };
         Select {
             with: self.with(),
             distinct: self.flag(),
@@ -829,7 +833,7 @@ impl Random {
             filter: self.maybe(|random| random.expr(5)),
             group: self.some(0, |random| random.expr(2)),
             having: self.maybe(|random| random.expr(2)),
-            order: self.some(0, order),
+            order: self.some(0, |random| random.order(2)),
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
         }
@@ -860,7 +864,7 @@ impl Random {
 
     fn source(&mut self, depth: usize) -> Source {
         let from = match self.below(12) {
-            0..4 => From::Call(self.call(1), self.flag()),
+            0..4 => From::Call(Box::new(Call { filter: None, ..*self.call(1) }), self.flag()),
             4 if self.flag() => From::Lateral(Box::new(self.select())),
             4 => From::Query(Box::new(self.select())),
             5 | 6 if depth > 0 => From::Joined(self.joins(1, depth - 1)),

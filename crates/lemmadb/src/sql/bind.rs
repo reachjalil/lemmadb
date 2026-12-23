@@ -5,7 +5,7 @@
 
 use super::Settings;
 use super::arrays::Act;
-use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Select, Subscript};
+use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Order, Select, Subscript};
 use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
@@ -196,10 +196,13 @@ pub struct Typed {
 #[derive(Clone, PartialEq)]
 pub struct Aggregate {
     pub what: Total,
+    /// The arguments, and behind them what else ORDER BY needs
     pub args: Vec<Exp>,
     /// The type of the first argument
     pub kind: Type,
     pub distinct: bool,
+    /// Which of these decide the order, the first one first, and whether each is descending
+    pub order: Vec<(usize, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1453,8 +1456,13 @@ impl<'a, 'w> Binder<'a, 'w> {
             true => Error::unsupported(format!("the function {name}")).at(at),
             false => error,
         })?;
-        if call.star || call.distinct {
-            let what = if call.star { format!("{name}(*)") } else { "DISTINCT".to_string() };
+        let clauses = [
+            (call.star, &format!("{name}(*)")[..]),
+            (call.distinct, "DISTINCT"),
+            (!call.order.is_empty(), "ORDER BY"),
+            (call.filter.is_some(), "FILTER"),
+        ];
+        if let Some((_, what)) = clauses.iter().find(|(is_there, _)| *is_there) {
             let message = format!("{what} specified, but {name} is not an aggregate function");
             return Err(Error::new("42809", message).at(at));
         }
@@ -1618,10 +1626,11 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let outside = (mem::replace(&mut self.place, INSIDE), self.places.len());
-        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>();
+        let inside = self.inside(call, at);
         self.place = outside.0;
         self.places.truncate(outside.1);
-        let (what, args, of, kind) = self.total(call, args?, at)?;
+        let (aggregate, kind) = inside?;
+        let args = &aggregate.args;
         let is_own = |part: &Exp| matches!(part, Exp::Column(_));
         if args.iter().any(|arg| arg.has(&is_outer)) && !args.iter().any(|arg| arg.has(&is_own)) {
             return Err(Error::unsupported("a subquery with an aggregate of the query around it").at(at));
@@ -1634,7 +1643,6 @@ impl<'a, 'w> Binder<'a, 'w> {
         if let Some(message) = message {
             return Err(Error::new(if self.place == RECURSION { "42P19" } else { "42803" }, message).at(at));
         }
-        let aggregate = Aggregate { what, args, kind: of, distinct: call.distinct };
         // One that is there twice is only worked out once.
         let is_same = |other: &Aggregate| *other == aggregate && !other.args.iter().any(|arg| arg.has(&is_random));
         let place = self.aggregates.iter().position(is_same).unwrap_or_else(|| {
@@ -1647,6 +1655,48 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         // The least value of a numeric(p, s) is one of them, but its type has no digits any more.
         Ok(Typed::new(Exp::Aggregate(place), kind, at).cast(kind.plain(), false))
+    }
+
+    /// An aggregate with all that stands in its parentheses and in those of FILTER, and the type of its result
+    fn inside(&mut self, call: &Call, at: usize) -> Result<(Aggregate, Type), Error> {
+        let given = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
+        self.place = "FILTER";
+        let filter = call.filter.as_ref().map(|filter| self.condition(filter, "FILTER")).transpose()?;
+        self.place = INSIDE;
+        let (mut what, mut args, of, kind) = self.total(call, given.clone(), at)?;
+        let order = self.order_inside(call, &given, &mut args)?;
+        if let Some(filter) = filter {
+            if what == Total::Rows {
+                (what, args) = (Total::Count, vec![Exp::value(Value::Flag(true))]);
+            }
+            // Every aggregate leaves out NULL. What the condition keeps out isn't worked out at all, since that could be
+            // an error. A random one is only asked once.
+            let most = if filter.has(&is_random) { 1 } else { args.len() };
+            let filter = Typed::new(filter, Bool, at);
+            for arg in &mut args[..most] {
+                *arg = Exp::Call(Op::Case, vec![self.copy(&filter)?.exp, arg.clone()]);
+            }
+        }
+        Ok((Aggregate { what, args, kind: of, distinct: call.distinct, order }, kind))
+    }
+
+    /// Which arguments decide the order of an aggregate. What isn't `given` as one comes behind them.
+    fn order_inside(&mut self, call: &Call, given: &[Typed], args: &mut Vec<Exp>) -> Result<Vec<(usize, bool)>, Error> {
+        let mut order = Vec::new();
+        for entry in &call.order {
+            let it = self.expr(&entry.expr)?;
+            let is_same = |arg: &Typed| arg.exp == it.exp && (arg.kind == it.kind || arg.kind == Unknown);
+            if call.distinct && (it.kind == Unknown || !given.iter().any(is_same)) {
+                let message = "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list";
+                return Err(Error::new("42P10", message).at(it.at));
+            }
+            for (key, descending) in sort_keys(entry, &self.settled(it)?) {
+                let place = args.iter().position(|arg| *arg == key);
+                order.push((place.unwrap_or(args.len()), descending));
+                args.extend(place.is_none().then_some(key));
+            }
+        }
+        Ok(order)
     }
 
     /// What to work out of which values, their type, and the type of the result
@@ -1720,6 +1770,16 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
 /// The operation that compares with each value of a set
 fn any(how: Binary) -> Op {
     if how == Binary::Equal { Op::In } else { Op::Any(how) }
+}
+
+/// What the engine sorts by for an entry of ORDER BY, the first one first, and whether each is descending
+pub fn sort_keys(entry: &Order, it: &Typed) -> Vec<(Exp, bool)> {
+    let of = |op| Exp::Call(op, vec![it.exp.clone()]);
+    // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
+    let nulls = entry.nulls_first.filter(|first| *first != entry.descending).map(|first| (of(Op::IsNull), first));
+    // 1.0 and 1.00 tie, so that the next key decides.
+    let key = if it.kind.has_twins() { of(Op::Bare(it.kind)) } else { it.exp.clone() };
+    nulls.into_iter().chain([(key, entry.descending)]).collect()
 }
 
 /// `x IN (1, 2, 3)`. Values that are known by now become a set.

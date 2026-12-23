@@ -54,6 +54,51 @@ INSERT INTO word VALUES ('b', ','), ('a', ';'), ('a', ','), (NULL, '-'), ('a', '
 SELECT string_agg(DISTINCT t, sep) FROM word;
 SELECT string_agg(DISTINCT t, '/') FROM word;
 
+-- ORDER BY inside of an aggregate. NULLs are last, or first with DESC, unless the text says something else.
+SELECT string_agg(item, ', ' ORDER BY id DESC), string_agg(item, ', ' ORDER BY item, id) FROM sale;
+SELECT string_agg(id::text, ' ' ORDER BY shop, amount DESC, id) FROM sale;
+SELECT string_agg(id::text, ' ' ORDER BY shop DESC NULLS LAST, amount NULLS FIRST, id) FROM sale;
+SELECT shop, string_agg(item || ' ' || amount, ', ' ORDER BY amount DESC), count(*), string_agg(item, ', ' ORDER BY id)
+    FROM sale GROUP BY shop ORDER BY shop;
+SELECT item FROM sale GROUP BY item HAVING string_agg(shop, '' ORDER BY id DESC) > 'n' ORDER BY string_agg(shop, '' ORDER BY id);
+-- A number is a value there, and not a place.
+SELECT string_agg(item, ', ' ORDER BY 1, id) FROM sale;
+SELECT string_agg(item, ', ' ORDER BY nothing) FROM sale;
+-- It shows in the last digit of a sum too, and in which of two equal numbers comes out.
+CREATE TABLE step (id int PRIMARY KEY, x float8, n numeric);
+INSERT INTO step VALUES (1, 1e16, 1.0), (2, -1e16, 1.00), (3, 1, NULL);
+SELECT sum(x ORDER BY id), sum(x ORDER BY id DESC), avg(x ORDER BY x DESC NULLS LAST) FROM step;
+SELECT max(n ORDER BY id), max(n ORDER BY id DESC), min(n ORDER BY n, id), min(n ORDER BY n DESC, id DESC) FROM step;
+SELECT string_agg(id::text, ' ' ORDER BY n DESC, id DESC) FROM step;
+-- With DISTINCT, only what is an argument can decide the order.
+SELECT string_agg(DISTINCT item, ', ' ORDER BY item DESC), count(DISTINCT amount ORDER BY amount) FROM sale;
+SELECT string_agg(DISTINCT t, sep ORDER BY sep DESC, t), string_agg(DISTINCT t, sep ORDER BY sep NULLS FIRST) FROM word;
+SELECT string_agg(DISTINCT item, ', ' ORDER BY id) FROM sale;
+SELECT string_agg(DISTINCT item, ', ' ORDER BY item, item || '!') FROM sale;
+-- The rows that belong to a row, as many programs ask for them
+SELECT s.id, (SELECT string_agg(o.item, ', ' ORDER BY o.amount DESC, o.id) FROM sale o WHERE o.shop = s.shop) AS items
+    FROM sale s ORDER BY s.id;
+
+-- FILTER leaves rows out of one aggregate.
+SELECT count(*) FILTER (WHERE amount > 2), count(*), sum(amount) FILTER (WHERE shop IS NULL), max(id) FILTER (WHERE id < 5) FROM sale;
+SELECT shop, count(*) FILTER (WHERE item = 'nut'), string_agg(item, ', ' ORDER BY id DESC) FILTER (WHERE amount IS NOT NULL)
+    FROM sale GROUP BY shop ORDER BY shop;
+SELECT count(DISTINCT item) FILTER (WHERE id > 5), sum(amount) FILTER (WHERE false), count(*) FILTER (WHERE NULL) FROM sale;
+SELECT item FROM sale GROUP BY item HAVING count(*) FILTER (WHERE amount > 1) > 1 ORDER BY count(*) FILTER (WHERE id > 1);
+SELECT s.id, (SELECT count(*) FILTER (WHERE o.id > s.id) FROM sale o WHERE o.shop = s.shop) AS later FROM sale s ORDER BY s.id;
+-- For a row that is left out, nothing else is worked out.
+SELECT sum(10 / (id - 1)) FILTER (WHERE id > 1),
+    string_agg(item, (10 / (id - 1))::text ORDER BY 10 / (id - 1), id) FILTER (WHERE id > 1) FROM sale;
+SELECT string_agg(item, ', ' ORDER BY 10 / (id - 1)) FROM sale;
+-- A random condition is asked once for each row, so an item never comes without what stands between two of them.
+SELECT string_agg('ab', 'c' ORDER BY id) FILTER (WHERE random() < 0.5) LIKE '%aba%' FROM generate_series(1, 200) AS id;
+SELECT count(*) FILTER (WHERE amount) FROM sale;
+SELECT count(*) FILTER (WHERE count(*) > 1) FROM sale;
+SELECT * FROM lower('A') filter (name) WHERE filter.name = 'a';
+SELECT lower('A' ORDER BY 1);
+SELECT lower('A') FILTER (WHERE true);
+SELECT string_agg(item, ', ' ORDER BY max(id)) FROM sale;
+
 -- With a cast, a column is another expression, also if its values stay as they are.
 SELECT amount::bigint, count(*) FROM sale GROUP BY amount::bigint ORDER BY amount::bigint;
 SELECT amount, count(*) FROM sale GROUP BY amount::bigint;

@@ -467,7 +467,7 @@ For a client, `current_user` and `current_database()` are the names that it [con
 
 `pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
 
-These take many rows and give one value. `DISTINCT` works inside of each:
+These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside of each, as in `string_agg(name, ', ' ORDER BY people DESC)`. `FILTER` behind one leaves rows out of it, as in `count(*) FILTER (WHERE people > 1000000)`:
 
 | Function | What it gives |
 |---|---|
@@ -478,7 +478,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
-| `string_agg(x, ', ')` | The texts or the bytes, one behind the other, in no certain order |
+| `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
 
 `generate_series(first, last)` and `generate_series(first, last, step)` give rows of whole numbers, and only stand in `FROM`.
 
@@ -549,7 +549,6 @@ Each of these is refused by name:
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |

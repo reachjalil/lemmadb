@@ -520,13 +520,15 @@ impl Expr {
 
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        let args = if self.star { "*".to_string() } else { list(&self.args) };
+        let mut args = if self.star { "*".to_string() } else { list(&self.args) };
+        args += &clause_of("ORDER BY", &self.order);
         // Behind a schema, no word has a grammar of its own.
         match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {
             // These have no parentheses in SQL.
             word if args.is_empty() && BARE.split('|').any(|bare| bare == word) => out.write_str(word),
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),
             _ => write!(out, "{}({}{args})", self.name, when(self.distinct, "DISTINCT ")),
-        }
+        }?;
+        self.filter.iter().try_for_each(|filter| write!(out, " FILTER (WHERE {filter})"))
     }
 }

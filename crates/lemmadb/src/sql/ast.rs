@@ -481,7 +481,10 @@ impl Expr {
                 let arms = arms.iter_mut().flat_map(|arm| [&mut arm.test, &mut arm.value]);
                 operand.as_deref_mut().into_iter().chain(arms).chain(otherwise.as_deref_mut()).collect()
             }
-            Node::Call(call) => call.args.iter_mut().collect(),
+            Node::Call(call) => {
+                let order = call.order.iter_mut().map(|entry| &mut entry.expr);
+                call.args.iter_mut().chain(order).chain(&mut call.filter).collect()
+            }
             Node::Array(all) => all.iter_mut().collect(),
             Node::At(array, all) => {
                 let bounds = all.iter_mut().flat_map(|it| match it {
@@ -577,6 +580,16 @@ pub struct Call {
     pub star: bool,
     /// `count(DISTINCT x)`
     pub distinct: bool,
+    /// `string_agg(x, ', ' ORDER BY y)`
+    pub order: Vec<Order>,
+    /// `count(*) FILTER (WHERE x)`
+    pub filter: Option<Expr>,
+}
+
+impl Call {
+    pub fn new(name: Name, args: Vec<Expr>) -> Call {
+        Call { name, args, star: false, distinct: false, order: Vec::new(), filter: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
