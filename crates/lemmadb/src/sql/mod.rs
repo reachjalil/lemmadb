@@ -13,7 +13,7 @@
 //! | `subquery` | What a subquery gets from the query around it, and when it runs |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
-//! | `define` | CREATE, ALTER and DROP |
+//! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |

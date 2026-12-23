@@ -1,4 +1,4 @@
-//! CREATE, ALTER and DROP, for tables and indexes.
+//! CREATE, ALTER, DROP and TRUNCATE, for tables and indexes.
 //!
 //! What changes a table first changes its definition, which is a [`Table`]. Then `put` lets the engine and the catalog
 //! follow. The engine gives a table a fixed number of columns, and it can add an index but not drop one. Where that
@@ -28,6 +28,11 @@ type Entries = Vec<(u64, Row)>;
 
 fn exists(name: &str) -> Error {
     Error::new("42P07", format!("relation \"{name}\" already exists"))
+}
+
+/// The same error as for a query, but PostgreSQL gives no place here.
+fn no_relation(name: &str) -> Error {
+    Error::new("42P01", format!("relation \"{name}\" does not exist"))
 }
 
 fn has_constraint(table: &Table, name: &str) -> Error {
@@ -548,9 +553,7 @@ impl Work<'_> {
             return Err(is_catalog());
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
-        // PostgreSQL gives no place for this one.
-        let none = || Error::new("42P01", format!("relation \"{name}\" does not exist"));
-        let (old, entries) = found.ok_or_else(none)?;
+        let (old, entries) = found.ok_or_else(|| no_relation(name))?;
         check_keys(create.columns.len())?;
         let mut columns = Vec::new();
         for name in &create.columns {
@@ -603,6 +606,31 @@ impl Work<'_> {
             rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
         }
         self.tagged("DROP TABLE")
+    }
+
+    /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
+    pub fn truncate(&mut self, names: &[Name], restarts: bool) -> Result<Answer, Error> {
+        let mut seen = HashSet::new();
+        for Name { text: name, .. } in names.iter().filter(|name| seen.insert(&name.text)) {
+            self.limits.check()?;
+            if name == SCHEMA_NAME {
+                return Err(is_catalog());
+            }
+            let entries = self.claim(name, true)?;
+            if entries.is_empty() {
+                let is_there = row_named(self.turn.db(), self.transaction.xid, name).is_some();
+                let other = Error::new("42809", format!("\"{name}\" is not a table"));
+                return Err(if is_there { other } else { no_relation(name) });
+            }
+            let old = self.kept().read(&entries)?;
+            let mut draft = Draft::of(&old);
+            self.make(&mut draft.table)?;
+            if !restarts {
+                self.move_counters(&old, &draft.table, &draft.fills);
+            }
+            self.write_definition(entries, &draft.table)?;
+        }
+        self.tagged("TRUNCATE TABLE")
     }
 
     fn no_table(&mut self, name: &str, if_exists: bool) -> Result<(), Error> {
@@ -696,11 +724,10 @@ impl Work<'_> {
             return Err(is_catalog());
         }
         let Some((old, entries)) = self.close(name)? else {
-            let error = Error::new("42P01", format!("relation \"{name}\" does not exist"));
             if !alter.if_exists {
-                return Err(error);
+                return Err(no_relation(name));
             }
-            self.skipped(Error { code: "00000", ..error });
+            self.skipped(Error { code: "00000", ..no_relation(name) });
             return self.tagged(tag);
         };
         let mut draft = Draft::of(&old);

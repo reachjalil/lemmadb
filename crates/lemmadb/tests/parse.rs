@@ -824,7 +824,10 @@ impl Random {
                 let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };
                 self.one_of(&[Statement::Commit, Statement::Rollback, Statement::Vacuum(tables)])
             }
-            3 => self.one_of(&[Statement::DropTable(drop.clone()), Statement::DropIndex(drop)]),
+            3 => {
+                let truncate = Statement::Truncate(drop.names.clone(), self.flag());
+                self.one_of(&[Statement::DropTable(drop.clone()), Statement::DropIndex(drop), truncate])
+            }
             4 => Statement::CreateIndex(index),
             5 => Statement::Set(self.name(), self.maybe(|random| random.name().text)),
             6 => Statement::Show(self.name()),

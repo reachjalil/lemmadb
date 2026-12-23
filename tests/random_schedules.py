@@ -22,7 +22,7 @@ START = [
 COUNTED = "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE, n serial)"
 CHANGES = ["ALTER TABLE t ADD COLUMN w int DEFAULT 7", "ALTER TABLE t DROP COLUMN w", "ALTER TABLE t ALTER v TYPE bigint",
            "ALTER TABLE t ADD CONSTRAINT much CHECK (v < 45)", "ALTER TABLE t DROP CONSTRAINT IF EXISTS much",
-           "ALTER TABLE t RENAME TO s", "ALTER TABLE s RENAME TO t"]
+           "ALTER TABLE t RENAME TO s", "ALTER TABLE s RENAME TO t", "TRUNCATE t", "TRUNCATE t RESTART IDENTITY"]
 # Rows are then changed in the order of their ids, as in LemmaDB. Else one of the two could lock them in another.
 BY_ID = "SET enable_seqscan = off; SET enable_indexscan = on"
 

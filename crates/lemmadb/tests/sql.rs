@@ -292,6 +292,8 @@ fn an_altered_table_is_there_with_the_commit() {
         ("ALTER TABLE account ADD COLUMN owner text DEFAULT 'me'", "COMMIT", "1|100|me\n2|100|me"),
         ("ALTER TABLE account RENAME owner TO holder", "COMMIT", "1|100|me\n2|100|me"),
         ("ALTER TABLE account DROP COLUMN holder, ADD CHECK (balance < 101)", "COMMIT", "1|100\n2|100"),
+        ("TRUNCATE account", "ROLLBACK", "1|100\n2|100"),
+        ("TRUNCATE account", "COMMIT", ""),
     ] {
         run(&mut snapshot, "BEGIN ISOLATION LEVEL REPEATABLE READ");
         let before = rows(&mut snapshot, all);
@@ -306,7 +308,7 @@ fn an_altered_table_is_there_with_the_commit() {
     }
     let too_much = "23514 new row for relation \"account\" violates check constraint \"account_balance_check\" \
                     Failing row contains (1, 101).";
-    assert_eq!(error(&mut other, "UPDATE account SET balance = 101 WHERE id = 1"), too_much);
+    assert_eq!(error(&mut other, "INSERT INTO account VALUES (1, 101)"), too_much);
 }
 
 #[test]
@@ -351,6 +353,7 @@ fn a_snapshot_cannot_alter_a_table_that_has_changed() {
         ("UPDATE account SET balance = 9 WHERE id = 1", "CREATE INDEX ON account (balance)", refused),
         ("ALTER TABLE account ADD n int", "INSERT INTO account VALUES (4, 1)", late),
         ("ALTER TABLE account DROP n", "ALTER TABLE account ADD m int", late),
+        ("BEGIN; TRUNCATE account; INSERT INTO account VALUES (1, 1); COMMIT", "DELETE FROM account", late),
         ("ALTER TABLE account RENAME balance TO money", "ALTER TABLE account RENAME money TO balance", refused),
         // Its own changes count too.
         ("SELECT 1", "UPDATE account SET money = 3 WHERE id = 1; ALTER TABLE account ADD n int", refused),
@@ -363,7 +366,12 @@ fn a_snapshot_cannot_alter_a_table_that_has_changed() {
     // What others did before it is fine, and then the table is its own.
     run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; ALTER TABLE account ADD n int DEFAULT 1");
     run(&mut me, "UPDATE account SET n = 2 WHERE id = 1; ALTER TABLE account DROP money, ADD k int DEFAULT 5; COMMIT");
-    assert_eq!(rows(&mut other, "SELECT * FROM account ORDER BY id"), "1|2|5\n2|1|5");
+    assert_eq!(rows(&mut other, "SELECT * FROM account ORDER BY id"), "1|2|5");
+    // Where no row stays, none can get lost.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    run(&mut other, "INSERT INTO account VALUES (3, 1)");
+    run(&mut me, "TRUNCATE account; INSERT INTO account VALUES (4, 1); COMMIT");
+    assert_eq!(rows(&mut other, "SELECT * FROM account"), "4|1|5");
 }
 
 /// A ROLLBACK goes back to the old table, but doesn't give back the numbers that the new one has used.
@@ -1577,6 +1585,7 @@ fn a_writer_waits_for_a_drop() {
         ("UPDATE account SET balance = 1 WHERE id = 1", "UPDATE 1", none("relation")),
         ("DELETE FROM account", "DELETE 2", none("relation")),
         ("EXPLAIN DELETE FROM account", "EXPLAIN", none("relation")),
+        ("TRUNCATE account", "TRUNCATE TABLE", none("relation")),
         ("DROP TABLE account", "DROP TABLE", none("table")),
         ("DROP TABLE IF EXISTS account", "DROP TABLE", Ok("DROP TABLE".to_string())),
     ] {

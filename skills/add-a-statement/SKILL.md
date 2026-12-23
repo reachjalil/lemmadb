@@ -1,6 +1,6 @@
 ---
 name: add-a-statement
-description: Add an SQL statement or a clause to LemmaDB, such as ANALYZE, ALTER TABLE or COPY, from the parser to PostgreSQL's answer and its errors.
+description: Add an SQL statement or a clause to LemmaDB, such as ANALYZE, COPY or LISTEN, from the parser to PostgreSQL's answer and its errors.
 ---
 
 # Add a statement
@@ -22,7 +22,8 @@ python3 tests/compare.py analyze                 # shows where LemmaDB differs
    `crates/lemmadb/tests/parse.rs` tests. If it was missing on purpose, `tests/missing.rs` beside it fails now. Take
    the statement out of that list, and out of its claim in `proofs/claims.json`.
 6. **Run it.** What concerns the session or its transaction is in `step` in `sql/mod.rs`. What concerns tables is in
-   `sql/run.rs`: `bind` settles names and types while nothing is written yet, and `run` then does the work.
+   `sql/run.rs`: `bind` settles names and types while nothing is written yet, and `run` then does the work. What makes,
+   changes or drops a table is in `sql/define.rs`.
    - The engine answers `Outcome::Blocked` if another transaction is in the way. Call `self.wait()`, and then look
      again at all that you have read, since it may have changed.
    - Never hold the lock of `self.kept()` while you wait.

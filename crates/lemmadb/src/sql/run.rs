@@ -667,6 +667,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::AlterTable(alter)) => self.alter_table(alter),
             Ready::Other(Statement::DropTable(drop)) => self.drop_table(drop),
             Ready::Other(Statement::DropIndex(drop)) => self.drop_index(drop),
+            Ready::Other(Statement::Truncate(names, restarts)) => self.truncate(names, *restarts),
             Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
         }

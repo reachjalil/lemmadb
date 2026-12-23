@@ -467,8 +467,10 @@ class Writer:
         return self.rng.choice(sorted(set("bcdefghijklmnop") - {name for name, _ in table.columns}))
 
     def change(self, table):
-        """An ALTER TABLE that can't fail, so that the columns are known afterwards"""
+        """An ALTER TABLE or a TRUNCATE that can't fail, so that the columns are known afterwards"""
         rng, name = self.rng, table.name
+        if self.some(0.1):
+            return Step(f"TRUNCATE {name}{rng.choice(['', ' CONTINUE IDENTITY', ' RESTART IDENTITY'])}")
         if self.some(0.1):
             self.renames += 1
             table.name = f"r{self.renames}"

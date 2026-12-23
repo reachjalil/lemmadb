@@ -73,7 +73,7 @@ impl Binary {
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
+    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten|with";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -386,7 +386,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
-            explain|prepare|execute|deallocate|discard all|alter table|alter index",
+            explain|prepare|execute|deallocate|discard all|alter table|alter index|truncate",
         );
         match first {
             Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
@@ -397,6 +397,7 @@ impl Parser<'_> {
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
             Some("alter table" | "alter index") => self.alter().map(Statement::AlterTable),
+            Some("truncate") => self.truncate(),
             Some("set") => self.set(),
             Some("reset" | "show") => self.reset_or_show(),
             Some("vacuum") => self.vacuum(),
@@ -678,10 +679,7 @@ impl Parser<'_> {
             self.expect("alter table")?;
         }
         let if_exists = self.eat("if exists");
-        // No table has others that inherit from it, so these two change nothing.
-        self.eat("only");
-        let name = self.table()?;
-        self.eat("*");
+        let name = self.only_table()?;
         let actions = if self.eat("rename") {
             vec![self.rename()?]
         } else if is_index {
@@ -690,6 +688,27 @@ impl Parser<'_> {
             self.list(|parser| parser.action(&name))?
         };
         Ok(AlterTable { is_index, if_exists, name, actions })
+    }
+
+    /// The name of a table without those that inherit from it. No table has such ones, so ONLY and the star do nothing.
+    fn only_table(&mut self) -> Parsed<Name> {
+        self.eat("only");
+        let name = self.table()?;
+        self.eat("*");
+        Ok(name)
+    }
+
+    fn truncate(&mut self) -> Parsed<Statement> {
+        self.expect("truncate")?;
+        self.eat("table");
+        let names = self.list(Self::only_table)?;
+        let restarts = self.begins("restart identity")?;
+        if !restarts {
+            self.begins("continue identity")?;
+        }
+        // Nothing can depend on the rows of a table yet, so these do the same.
+        self.eat("cascade|restrict");
+        Ok(Statement::Truncate(names, restarts))
     }
 
     fn rename(&mut self) -> Parsed<Action> {

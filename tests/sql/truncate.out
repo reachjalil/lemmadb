@@ -1,0 +1,222 @@
+-- All rows of one or more tables at once, and the numbers of their columns
+CREATE TABLE item (id serial PRIMARY KEY, name text UNIQUE, price int CHECK (price > 0));
+CREATE TABLE note (id int GENERATED ALWAYS AS IDENTITY, body text);
+CREATE INDEX note_body ON note (body);
+INSERT INTO item (name, price) VALUES ('ale', 1), ('bun', 2), ('cod', 3);
+INSERT INTO note (body) VALUES ('one'), ('two');
+TRUNCATE item;
+SELECT * FROM item;
+ id | name | price 
+----+------+-------
+(0 rows)
+
+SELECT count(*) FROM note;
+ count 
+-------
+     2
+(1 row)
+
+-- Its keys, its checks and its numbers stay
+INSERT INTO item (name, price) VALUES ('ale', 1) RETURNING *;
+ id | name | price 
+----+------+-------
+  4 | ale  |     1
+(1 row)
+
+INSERT INTO item (name, price) VALUES ('ale', 1);
+ERROR:  23505: duplicate key value violates unique constraint "item_name_key"
+DETAIL:  Key (name)=(ale) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  item
+CONSTRAINT NAME:  item_name_key
+INSERT INTO item (name, price) VALUES ('bun', 0);
+ERROR:  23514: new row for relation "item" violates check constraint "item_price_check"
+DETAIL:  Failing row contains (6, bun, 0).
+SCHEMA NAME:  public
+TABLE NAME:  item
+CONSTRAINT NAME:  item_price_check
+-- The numbers begin anew if that is what it says
+TRUNCATE TABLE item, note RESTART IDENTITY;
+INSERT INTO item (name) VALUES ('ale'), ('bun') RETURNING *;
+ id | name | price 
+----+------+-------
+  1 | ale  |      
+  2 | bun  |      
+(2 rows)
+
+INSERT INTO note (body) VALUES ('three') RETURNING *;
+ id | body  
+----+-------
+  1 | three
+(1 row)
+
+TRUNCATE TABLE ONLY item, public.note * CONTINUE IDENTITY RESTRICT;
+INSERT INTO item (name) VALUES ('ale') RETURNING *;
+ id | name | price 
+----+------+-------
+  3 | ale  |      
+(1 row)
+
+INSERT INTO note (body) VALUES ('four') RETURNING *;
+ id | body 
+----+------
+  2 | four
+(1 row)
+
+TRUNCATE item, item CASCADE;
+SELECT count(*) FROM item;
+ count 
+-------
+     0
+(1 row)
+
+-- In a transaction. No number comes twice after a ROLLBACK.
+INSERT INTO item (name) VALUES ('ale') RETURNING *;
+ id | name | price 
+----+------+-------
+  4 | ale  |      
+(1 row)
+
+BEGIN;
+INSERT INTO item (name) VALUES ('bun') RETURNING *;
+ id | name | price 
+----+------+-------
+  5 | bun  |      
+(1 row)
+
+TRUNCATE item;
+INSERT INTO item (name) VALUES ('cod') RETURNING *;
+ id | name | price 
+----+------+-------
+  6 | cod  |      
+(1 row)
+
+SELECT * FROM item;
+ id | name | price 
+----+------+-------
+  6 | cod  |      
+(1 row)
+
+ROLLBACK;
+SELECT * FROM item;
+ id | name | price 
+----+------+-------
+  4 | ale  |      
+(1 row)
+
+INSERT INTO item (name) VALUES ('dip') RETURNING *;
+ id | name | price 
+----+------+-------
+  7 | dip  |      
+(1 row)
+
+BEGIN;
+INSERT INTO item (name) VALUES ('egg') RETURNING *;
+ id | name | price 
+----+------+-------
+  8 | egg  |      
+(1 row)
+
+TRUNCATE item RESTART IDENTITY;
+INSERT INTO item (name) VALUES ('fig') RETURNING *;
+ id | name | price 
+----+------+-------
+  1 | fig  |      
+(1 row)
+
+ALTER TABLE item ADD COLUMN size int DEFAULT 5;
+INSERT INTO item (name) VALUES ('gin') RETURNING *;
+ id | name | price | size 
+----+------+-------+------
+  2 | gin  |       |    5
+(1 row)
+
+ROLLBACK;
+INSERT INTO item (name) VALUES ('ham') RETURNING *;
+ id | name | price 
+----+------+-------
+  9 | ham  |      
+(1 row)
+
+BEGIN;
+ALTER TABLE item ADD COLUMN size int DEFAULT 5;
+TRUNCATE item;
+INSERT INTO item (name) VALUES ('ice') RETURNING *;
+ id | name | price | size 
+----+------+-------+------
+ 10 | ice  |       |    5
+(1 row)
+
+COMMIT;
+INSERT INTO item (name) VALUES ('jam') RETURNING *;
+ id | name | price | size 
+----+------+-------+------
+ 11 | jam  |       |    5
+(1 row)
+
+-- What is prepared goes on
+PREPARE everything AS SELECT * FROM item;
+EXECUTE everything;
+ id | name | price | size 
+----+------+-------+------
+ 10 | ice  |       |    5
+ 11 | jam  |       |    5
+(2 rows)
+
+TRUNCATE item;
+EXECUTE everything;
+ id | name | price | size 
+----+------+-------+------
+(0 rows)
+
+-- What it isn't for
+TRUNCATE nosuch;
+ERROR:  42P01: relation "nosuch" does not exist
+TRUNCATE item, nosuch;
+ERROR:  42P01: relation "nosuch" does not exist
+TRUNCATE note_body;
+ERROR:  42809: "note_body" is not a table
+TRUNCATE item, item_pkey;
+ERROR:  42809: "item_pkey" is not a table
+TRUNCATE;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: TRUNCATE;
+                ^
+TRUNCATE TABLE;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: TRUNCATE TABLE;
+                      ^
+TRUNCATE IF EXISTS item;
+ERROR:  42601: syntax error at or near "EXISTS"
+LINE 1: TRUNCATE IF EXISTS item;
+                    ^
+TRUNCATE item RESTART;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: TRUNCATE item RESTART;
+                             ^
+TRUNCATE item RESTART IDENTITY CONTINUE IDENTITY;
+ERROR:  42601: syntax error at or near "CONTINUE"
+LINE 1: TRUNCATE item RESTART IDENTITY CONTINUE IDENTITY;
+                                       ^
+TRUNCATE item RESTRICT CASCADE;
+ERROR:  42601: syntax error at or near "CASCADE"
+LINE 1: TRUNCATE item RESTRICT CASCADE;
+                               ^
+TRUNCATE item CASCADE RESTART IDENTITY;
+ERROR:  42601: syntax error at or near "RESTART"
+LINE 1: TRUNCATE item CASCADE RESTART IDENTITY;
+                              ^
+EXPLAIN TRUNCATE item;
+ERROR:  42601: syntax error at or near "TRUNCATE"
+LINE 1: EXPLAIN TRUNCATE item;
+                ^
+PREPARE empty AS TRUNCATE item;
+ERROR:  42601: syntax error at or near "TRUNCATE"
+LINE 1: PREPARE empty AS TRUNCATE item;
+                         ^
+SELECT count(*) FROM note;
+ count 
+-------
+     1
+(1 row)
+

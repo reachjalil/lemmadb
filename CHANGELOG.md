@@ -16,7 +16,8 @@ of those before it, from 0.1.0 on.
   statements can be executed by their names, and the other way round.
 - **Changing tables**: `ALTER TABLE` for columns, their types and defaults, keys, checks and names, and `ALTER INDEX ..
   RENAME TO`. `CREATE INDEX` and `DROP INDEX` in a transaction with other statements. What gives a table other columns
-  writes all of its rows again, and so it is refused for more than 64 MiB of them.
+  writes all of its rows again, and so it is refused for more than 64 MiB of them. `TRUNCATE` empties tables of any
+  size, also with `RESTART IDENTITY`.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
 - **Operators** on the bits of integers: `&`, `|`, `#`, `~`, `<<` and `>>`. And `^`, a power.
 - **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.

@@ -78,6 +78,9 @@ impl Display for Statement {
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::DropTable(drop) => write!(out, "DROP TABLE {drop}"),
             Statement::DropIndex(drop) => write!(out, "DROP INDEX {drop}"),
+            Statement::Truncate(names, restarts) => {
+                write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
+            }
             Statement::Insert(insert) => insert.fmt(out),
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),

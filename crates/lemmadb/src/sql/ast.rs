@@ -34,6 +34,8 @@ pub enum Statement {
     AlterTable(AlterTable),
     DropTable(Drop),
     DropIndex(Drop),
+    /// With `RESTART IDENTITY` if the flag is set
+    Truncate(Vec<Name>, bool),
     Insert(Insert),
     Update(Update),
     Delete(Delete),

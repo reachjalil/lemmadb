@@ -107,6 +107,8 @@ DELETE FROM city WHERE name LIKE 'Town%';
 
 `ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
+`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or begin at 1 again if `RESTART IDENTITY` stands behind the names.
+
 ## Queries
 
 ```sql run
@@ -405,7 +407,6 @@ Each of these is refused by name:
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
-| `TRUNCATE city` | `DELETE FROM city` |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
@@ -439,10 +440,10 @@ These run, and do something else than in PostgreSQL:
 | A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
-| `DROP TABLE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
+| `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
 | `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
-| An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, after an `ALTER TABLE` has written the rows again since the transaction began | Works, but the rows from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
+| An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, after a `TRUNCATE`, or an `ALTER TABLE` that writes the rows again, since the transaction began | Works, but the rows from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
 | What a statement gives notice of before it fails, such as `ALTER TABLE city DROP COLUMN IF EXISTS a, DROP COLUMN b` | Comes before the error | Doesn't come |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
