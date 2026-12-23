@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use std::{collections::BTreeMap, fs, thread};
+use std::{collections::BTreeMap, fs, io, thread};
 
 /// A folder for one test, which isn't there yet
 fn folder(name: &str) -> PathBuf {
@@ -313,9 +313,19 @@ fn query(address: &str, sql: &str) {
 
 /// The same for one that may fail, which gives what the server says to that
 fn ask(address: &str, sql: &str) -> Result<(), String> {
-    let mut stream = TcpStream::connect(address).unwrap();
+    ask_on(&mut connect(address).unwrap(), sql)
+}
+
+/// A client that has said hello
+fn connect(address: &str) -> io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(address)?;
     let hello = b"\0\x03\0\0user\0me\0\0";
-    stream.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat()).unwrap();
+    stream.write_all(&[&(hello.len() as u32 + 4).to_be_bytes(), &hello[..]].concat())?;
+    Ok(stream)
+}
+
+/// Runs a query on a connection where nothing else was asked yet.
+fn ask_on(stream: &mut TcpStream, sql: &str) -> Result<(), String> {
     stream.write_all(&[b"Q", &(sql.len() as u32 + 5).to_be_bytes()[..], sql.as_bytes(), b"\0"].concat()).unwrap();
     // Two times ready: after the hello, and after the query
     let mut left = 2;
@@ -349,6 +359,32 @@ fn a_killed_server_has_kept_what_it_answered() {
     }
     let (out, complaint, _) = run(&[folder, "-c", "SELECT count(*) FROM t"], "");
     assert_eq!((out.as_str(), complaint.as_str()), (" count \n-------\n     3\n(1 row)\n\n", ""));
+}
+
+/// Each client takes one of the files that a program may have open. Once all are taken nobody new comes in, and those
+/// who are there go on.
+#[cfg(unix)]
+#[test]
+fn a_server_without_a_free_file_goes_on() {
+    let path = folder("files");
+    let mut shell = Command::new("sh");
+    let script = "ulimit -n 24; exec \"$0\" serve \"$1\" --listen 127.0.0.1:0";
+    shell.args(["-c", script, env!("CARGO_BIN_EXE_lemmadb")]).arg(&path).stdout(Stdio::piped()).stderr(Stdio::null());
+    let (mut server, address) = listening(shell);
+    query(&address, "CREATE TABLE t (id int)");
+    let mut first = connect(&address).unwrap();
+    // The server answers each client that it takes. So one that hears nothing, or is sent away, has come too late.
+    let come_in = |_| {
+        let mut client = connect(&address).ok()?;
+        client.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+        client.read_exact(&mut [0]).ok()?;
+        Some(client)
+    };
+    let others = Vec::from_iter((0..40).map_while(come_in));
+    assert!(others.len() < 24, "the server has more files than it may");
+    ask_on(&mut first, "INSERT INTO t VALUES (1)").unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
 }
 
 /// A limit on the size of files stands in for a full disk. What the server says as it ends may go to that disk

@@ -158,12 +158,18 @@ impl Folder {
     fn check(&self) -> io::Result<()> {
         self.check_files()?;
         let mut end = [0; 8];
-        // In a container, a file that is open can go on showing what it had before somebody else wrote to it. So this
-        // opens it anew. It can end with the mark, and then it gives less than eight bytes.
-        let done = File::open(self.log()).and_then(|mut file| {
+        let mut look = |mut file: &File| {
             file.seek(SeekFrom::Start(HEAD as u64 + self.len))?;
+            // The file can end with the mark, and then this gives less than eight bytes.
             file.read(&mut end)
-        });
+        };
+        // In a container, a file that is open can go on showing what it had before somebody else wrote to it. So this
+        // opens it anew.
+        let done = match File::open(self.log()) {
+            // EMFILE and ENFILE: clients have taken all files that there can be. That is no reason to stop.
+            Err(error) if matches!(error.raw_os_error(), Some(23 | 24)) => look(&self.file),
+            file => file.and_then(|file| look(&file)),
+        };
         done.map_err(about(&self.log()))?;
         // A log from before version 0.1 has no mark. Nothing is added to it, and it is only replaced.
         if self.head.size > 0 && end != [MARK, 0, 0, 0, 0, 0, 0, 0] {
