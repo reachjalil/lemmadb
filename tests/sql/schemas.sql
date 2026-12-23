@@ -1,0 +1,106 @@
+-- The schema in front of a table, a column, a type or a function. There is only `public`, and PostgreSQL's own.
+CREATE TABLE public.t (id int PRIMARY KEY, n int, s varchar(5));
+CREATE TABLE "public"."u" (id int PRIMARY KEY, t int);
+INSERT INTO public.t VALUES (1, 10, 'a'), (2, 20, 'b');
+INSERT INTO u VALUES (1, 1), (2, 2), (3, NULL);
+
+-- Prisma writes every column like this.
+SELECT "public"."t"."id", "public"."t"."n" FROM "public"."t" WHERE ("public"."t"."id" = 1 AND 1=1) LIMIT 1 OFFSET 0;
+SELECT public.t.id, public.t.* FROM public.t WHERE public.t.id = 1;
+SELECT public.t.id FROM t ORDER BY public.t.id DESC;
+SELECT t.id AS n FROM public.t ORDER BY public.t.n DESC;
+SELECT public.t.n, count(*) FROM t GROUP BY public.t.n HAVING count(public.t.id) > 0 ORDER BY t.n;
+SELECT t.n, count(*) FROM t GROUP BY n ORDER BY public.t.n;
+SELECT public.t.id, public.u.* FROM public.t JOIN public.u ON public.t.id = public.u.t ORDER BY 1;
+UPDATE t SET n = public.t.n + 1 WHERE public.t.id = 1 RETURNING public.t.id, public.t.*;
+UPDATE public.t SET n = t.n + 1 WHERE public.t.id = 1 RETURNING t.id, public.t.n;
+INSERT INTO public.t VALUES (1, 1) ON CONFLICT (id)
+  DO UPDATE SET n = public.t.n + excluded.n WHERE public.t.id > 0 RETURNING public.t.*, public.t.id;
+DELETE FROM public.t WHERE public.t.id = 2 RETURNING public.t.n;
+INSERT INTO public.t VALUES (2, 20) RETURNING "public"."t"."s" IS NULL;
+
+-- A subquery finds the table of the query around it, past others that only have its name.
+SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u WHERE public.u.t = public.t.id AND u.id = 1);
+SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u t WHERE t.t = public.t.id AND t.id = 1);
+SELECT (SELECT public.t.n FROM (SELECT 5 AS n) AS t) FROM t ORDER BY 1;
+SELECT (SELECT public.t.n FROM t AS x LIMIT 1) FROM t ORDER BY 1;
+SELECT (SELECT t.n FROM (SELECT 5 AS n) AS t) FROM t ORDER BY 1;
+
+-- It means a table under its own name, and nothing that is only called so here.
+SELECT a.id, public.t.id FROM t a, t ORDER BY 1, 2;
+SELECT public.t.id FROM t a;
+SELECT public.t.* FROM t a, u;
+SELECT public.a.id FROM t a;
+SELECT public.a.* FROM t a;
+SELECT public.t.id FROM (SELECT 1 AS id) AS t;
+SELECT public.t.* FROM (SELECT 1 AS id) AS t;
+SELECT public.t.id FROM (VALUES (1)) AS t (id);
+SELECT public.t.t FROM generate_series(1, 2) AS t;
+SELECT public.generate_series.generate_series FROM generate_series(1, 2);
+SELECT public.t.id FROM u;
+SELECT public.t.* FROM u;
+SELECT public.t.id;
+SELECT public.t.*;
+SELECT nothing.t.id FROM t;
+SELECT nothing.t.* FROM t;
+SELECT pg_catalog.t.id FROM t;
+SELECT nothing.t.id FROM t a;
+SELECT public.t.x FROM t;
+SELECT public.t FROM t;
+UPDATE public.t AS a SET n = public.t.n + 1;
+UPDATE t SET n = 1 WHERE public.t.x = 1;
+DELETE FROM t AS a WHERE public.t.id = 2;
+INSERT INTO t VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.excluded.n;
+INSERT INTO t AS a VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.t.n;
+INSERT INTO t AS a VALUES (1, 1) ON CONFLICT (id) DO NOTHING RETURNING public.t.n;
+
+-- A relation that isn't there is called as it was written, but not one that is dropped.
+SELECT 1 FROM public.nothing;
+SELECT 1 FROM t JOIN "public"."nothing" AS n ON true;
+INSERT INTO public.nothing VALUES (1);
+UPDATE public.nothing SET a = 1;
+DELETE FROM public.nothing;
+CREATE INDEX ON public.nothing (a);
+VACUUM public.nothing;
+DROP TABLE public.nothing;
+DROP TABLE IF EXISTS public.nothing;
+DROP INDEX public.nothing;
+CREATE TABLE public.t (a int);
+INSERT INTO public.t (x) VALUES (1);
+SELECT 1 FROM public.pg_class;
+
+-- Types
+SELECT 1::pg_catalog.int4, '1'::"pg_catalog"."varchar"(3), pg_catalog.int8 '1';
+SELECT CAST('sad'::text AS public.mood);
+SELECT CAST('sad'::text AS "public"."mood");
+SELECT public.mood 'sad';
+SELECT 1::public.int4;
+SELECT 1::pg_catalog.mood;
+CREATE TABLE x (a public.mood);
+
+-- Functions
+SELECT pg_catalog.lower('A'), "pg_catalog"."upper"('a'), pg_catalog.count(*);
+SELECT pg_catalog.lower('A', 1);
+SELECT pg_catalog.nothing(1);
+SELECT pg_catalog.coalesce(1, 2);
+SELECT public.lower('A');
+SELECT public.count(1);
+SELECT public.uuid_generate_v4();
+SELECT pg_catalog.current_date;
+
+-- A definition keeps its meaning.
+CREATE TABLE c (a int CHECK (public.c.a > 0) DEFAULT pg_catalog.length('abc'), CHECK (c.a < 10));
+INSERT INTO c VALUES (0);
+INSERT INTO c DEFAULT VALUES RETURNING public.c.a;
+CREATE INDEX ON public.c (a);
+ALTER TABLE public.c RENAME TO d;
+ALTER TABLE public.d ADD CHECK (public.d.a <> 4), ALTER a TYPE bigint USING public.d.a + 1;
+ALTER TABLE public.d ALTER a TYPE bigint USING public.d.a - 1, ADD UNIQUE (a);
+INSERT INTO public.d VALUES (0);
+INSERT INTO public.d VALUES (4);
+SELECT public.d.a FROM public.d;
+ALTER TABLE public.nothing ADD COLUMN a int;
+ALTER TABLE IF EXISTS public.nothing ADD COLUMN a int;
+TRUNCATE public.d, public.nothing;
+TRUNCATE public.d;
+DROP TABLE public.d, public.t, u;

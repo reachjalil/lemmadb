@@ -9,6 +9,7 @@ looked at first. So what is written here has one answer, whatever way a database
 - 1.5 and 1.50 are equal, and only one of them is shown for a group. So where it could be either, `even` rounds it.
   The same goes for a bpchar with and without a blank at its end, which gets a width there.
 """
+import copy
 import datetime
 import re
 import struct
@@ -51,6 +52,8 @@ FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 CURVES = ["sin", "cos", "tan", "cot", "atan", "cbrt", "degrees", "radians"]
+# What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
+WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
 
 
 @dataclass
@@ -71,6 +74,7 @@ class Table:
         self.keys = []  # Lists of the columns that are unique together
         self.indexes = []  # The same for the other indexes
         self.counted = set()  # Columns that the database numbers
+        self.checked = set()  # Columns that are in a check
         # Whether PostgreSQL still has the rows in the order in which they were inserted.
         self.in_order = True
 
@@ -82,6 +86,7 @@ class Writer:
         self.rng = rng
         self.tables = []
         self.indexes = 0
+        self.renames = 0
         self.scope = []  # Columns that an expression may name, with their types
         self.params = None
         self.prepared = []  # Statements that PREPARE has given a name, each with the types of its parameters
@@ -124,6 +129,11 @@ class Writer:
         names = [name for name, kind in self.scope if kind in kinds]
         return self.rng.choice(names) if names else None
 
+    def named(self, table):
+        """The columns of a table without an alias, some with its name in front of theirs or its schema too"""
+        front = self.rng.choice(["", "", "", f"{table.name}.", f"public.{table.name}."])
+        return [(front + name, kind) for name, kind in table.columns]
+
     def atom(self, kind):
         name = self.column([kind])
         if self.can_ask and self.some(0.04):
@@ -142,7 +152,7 @@ class Writer:
         if outer and self.some(0.6):
             return self.correlated(table, name, kind, one)
         name = self.even(kind, name) if one else name
-        self.scope = table.columns
+        self.scope = self.named(table)
         distinct, by = self.rng.choice([("", ""), ("", ""), ("DISTINCT ", ""), ("", f" GROUP BY {name}")])
         order = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])}" if one or self.some(0.3) else ""
         limit = " LIMIT 1" if one else f" OFFSET {self.rng.randint(0, 2)}" if order else ""
@@ -372,6 +382,7 @@ class Writer:
             words += " NOT NULL"
         if self.some(0.2):
             words += f" CHECK ({self.mild(name, kind)})"
+            table.checked.add(name)
         if self.some(0.15) and kind not in LOOSE:
             table.keys.append([name])
             words += " UNIQUE"
@@ -384,9 +395,14 @@ class Writer:
             table.keys.append(key)
             words.append(f"UNIQUE ({', '.join(key)})")
         if self.some(0.2):
-            self.scope = table.columns
-            words.append(f"{'CONSTRAINT rule ' if self.some(0.5) else ''}CHECK ({self.condition(1)} OR a > 3)")
+            words.append(self.check(table))
         return words
+
+    def check(self, table):
+        self.scope = self.named(table)
+        text = self.condition(1)
+        table.checked |= {name for name, _ in table.columns if re.search(rf"\b{name}\b", text)}
+        return f"{'CONSTRAINT rule ' if self.some(0.5) else ''}CHECK ({text} OR a > 3)"
 
     def keyed(self, table):
         """The columns that an index can have"""
@@ -413,24 +429,144 @@ class Writer:
         return Step(f"DROP INDEX IF EXISTS i{self.rng.randint(1, max(self.indexes, 1))}")
 
     def redefine(self):
-        """A transaction that puts another table in the place of one. Nothing in it can fail, so what is there
+        """A transaction that changes a table, or puts another one in its place. Nothing in it can fail, so what is there
         afterwards is known."""
         rng = self.rng
         place = rng.randrange(len(self.tables))
         old = self.tables[place]
-        new = Table(old.name)
-        new.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(1, 3)]]
-        columns = ", ".join(f"{name} {kind}" for name, kind in new.columns)
-        steps = [Step("BEGIN"), Step(f"DROP TABLE {old.name}"), Step(f"CREATE TABLE {old.name} ({columns})")]
+        if self.some(0.6):
+            new = copy.deepcopy(old)
+            steps = [self.change(new) for _ in range(rng.randint(1, 3))]
+        else:
+            new = Table(old.name)
+            new.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(1, 3)]]
+            others = [table for table in self.tables if table is not old]
+            make = self.create_as(new, rng.choice(others)) if others and self.some(0.5) else self.create_bare(new)
+            steps = [Step(f"DROP TABLE {old.name}"), make]
+            steps += [self.insert(new) for _ in range(rng.randint(0, 3))]
         self.tables[place] = new
-        steps += [self.insert(new) for _ in range(rng.randint(0, 3))]
         if self.some(0.3):
             steps.append(self.create_index_on(new, unique=False))
-        steps.append(self.everything(new))
+        if self.some(0.2):
+            steps.append(self.drop_index())
+        steps = [Step("BEGIN"), *steps, self.everything(new)]
         end = rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
         if end.sql != "COMMIT":
             self.tables[place] = old
         return steps + [end, self.everything(self.tables[place])]
+
+    def create_bare(self, table):
+        return Step(f"CREATE TABLE {table.name} ({', '.join(f'{name} {kind}' for name, kind in table.columns)})")
+
+    def create_as(self, table, source):
+        """The table with its columns, made of the rows of another one"""
+        self.scope, table.in_order = source.columns, source.in_order
+        names = ", ".join(name for name, _ in table.columns)
+        items = ", ".join(f"{self.safe(kind, 1)}::{kind}" for _, kind in table.columns)
+        end = self.rng.choice(["", "", " WITH DATA", " WITH NO DATA"])
+        return Step(f"CREATE TABLE {table.name} ({names}) AS SELECT {items} FROM {source.name}"
+                    f" WHERE {self.condition(1)}{end}")
+
+    # ---- ALTER TABLE
+
+    def alter(self):
+        table = self.rng.choice(self.tables)
+        if self.some(0.5):
+            return [self.change(table), self.everything(table)]
+        if self.some(0.7):
+            return [self.constrain(table), self.everything(table)]
+        # This can fail, so the new column goes away again.
+        name, kind, keys = self.new_name(table), self.rng.choice(KINDS), list(table.keys)
+        add = Step(f"ALTER TABLE {table.name} ADD COLUMN {self.column_words(table, name, kind)}", loose=True)
+        table.keys = keys
+        return [add, self.everything(table), Step(f"ALTER TABLE {table.name} DROP COLUMN IF EXISTS {name}")]
+
+    def new_name(self, table):
+        return self.rng.choice(sorted(set("bcdefghijklmnop") - {name for name, _ in table.columns}))
+
+    def change(self, table):
+        """An ALTER TABLE or a TRUNCATE that can't fail, so that the columns are known afterwards"""
+        rng, name = self.rng, table.name
+        if self.some(0.1):
+            return Step(f"TRUNCATE {name}{rng.choice(['', ' CONTINUE IDENTITY', ' RESTART IDENTITY'])}")
+        if self.some(0.1):
+            self.renames += 1
+            table.name = f"r{self.renames}"
+            return Step(f"ALTER TABLE {name} RENAME TO {table.name}")
+        rest = [column for column in table.columns if column[0] != "a"]
+        if rest and self.some(0.2):
+            old, new = rng.choice(rest)[0], self.new_name(table)
+            renamed = lambda names: [new if it == old else it for it in names]
+            table.columns = [(new if it == old else it, kind) for it, kind in table.columns]
+            table.keys, table.indexes = list(map(renamed, table.keys)), list(map(renamed, table.indexes))
+            table.counted, table.checked = set(renamed(table.counted)), set(renamed(table.checked))
+            return Step(f"ALTER TABLE {name} RENAME {rng.choice(['', 'COLUMN '])}{old} TO {new}")
+        before, actions = list(table.columns), []
+        # No column gets two of these, since the text doesn't say in which order they are done.
+        for old, kind in rng.sample(rest, min(len(rest), rng.randint(0, 2))):
+            actions.append(self.change_column(table, before, old, kind))
+        if self.some(0.5) or not actions:
+            actions.append(self.add_column(table))
+        rng.shuffle(actions)
+        return Step(f"ALTER TABLE {name} {', '.join(actions)}")
+
+    def change_column(self, table, before, name, kind):
+        rng = self.rng
+        is_in = lambda lists: any(name in names for names in lists)
+        place = table.columns.index((name, kind))
+        wider = WIDER.get(kind)
+        self.scope = []
+        if self.some(0.3) and name not in table.counted:
+            return f"ALTER {name} {rng.choice(['DROP DEFAULT', f'SET DEFAULT {self.safe(kind, 1)}'])}"
+        if wider and name not in table.counted and self.some(0.5):
+            table.columns[place] = (name, rng.choice(wider))
+            return f"ALTER COLUMN {name} TYPE {table.columns[place][1]}"
+        if self.some(0.5) and name not in table.counted | table.checked and not is_in(table.keys):
+            kind = rng.choice([kind for kind in KINDS if kind not in LOOSE or not is_in(table.indexes)])
+            table.columns[place], self.scope = (name, kind), before
+            words = ["DROP DEFAULT", "DROP NOT NULL", f"SET DATA TYPE {kind} USING {self.safe(kind, 1)}"]
+            return ", ".join(f"ALTER {name} {word}" for word in words)
+        del table.columns[place]
+        table.keys, table.indexes = ([key for key in keys if name not in key] for keys in (table.keys, table.indexes))
+        table.counted.discard(name)
+        return f"DROP {rng.choice(['', 'COLUMN ', 'COLUMN IF EXISTS '])}{name}{rng.choice(['', ' CASCADE', ' RESTRICT'])}"
+
+    def add_column(self, table):
+        name, kind = self.new_name(table), self.rng.choice(KINDS)
+        self.scope = []
+        ways = ["", f" DEFAULT {self.safe(kind, 1)}", f" NOT NULL DEFAULT {self.literal(kind, 0)}"]
+        words = kind + self.rng.choice(ways)
+        # The rows get their numbers in the order in which they stand.
+        if table.in_order and self.some(0.2):
+            words, kind = "serial", "integer"
+            table.counted.add(name)
+        table.columns = [*table.columns, (name, kind)]
+        return f"ADD {self.rng.choice(['', 'COLUMN ', 'COLUMN IF NOT EXISTS '])}{name} {words}"
+
+    def constrain(self, table):
+        """An ALTER TABLE that can fail, and leaves the columns as they are"""
+        rng, names = self.rng, self.keyed(table)
+        name, kind = rng.choice(table.columns)
+        key = rng.sample(names, min(rng.choice([1, 1, 2]), len(names)))
+        of = rng.choice([f"{name}_check", f"{name}_key", "pkey", f"{'_'.join(key)}_key", "check"])
+        self.scope = table.columns
+        number = self.column(WHOLE)
+        ways = {
+            f"ADD {rng.choice(['UNIQUE', 'PRIMARY KEY'])} ({', '.join(key)})": True,
+            f"ADD {self.check(table)}": False,
+            f"ALTER {name} SET NOT NULL": False,
+            f"DROP CONSTRAINT {rng.choice(['', 'IF EXISTS '])}{table.name}_{of}": False,
+            f"ALTER {number} TYPE {dict(table.columns)[number]} USING {self.risky()}": True,
+        }
+        if name not in table.counted:
+            ways[f"ALTER {name} DROP NOT NULL"] = False
+        actions = rng.sample(sorted(ways), rng.choice([1, 1, 2, 3]))
+        if len(actions) > 1:
+            # PostgreSQL looks for equal keys before it sees that the name of a check is taken.
+            actions = [action.replace("CONSTRAINT rule ", "") for action in actions]
+        table.keys += [key] * any("UNIQUE" in action or "PRIMARY" in action for action in actions)
+        loose = any(ways.get(action) for action in actions) or not table.in_order
+        return Step(f"ALTER TABLE {table.name} {', '.join(actions)}", loose=loose)
 
     # ---- Statements
 
@@ -452,7 +588,7 @@ class Writer:
         named = f" ({', '.join(name for name, _ in columns)})" if columns != table.columns or self.some(0.3) else ""
         self.scope = []
         rows = ", ".join(f"({', '.join(self.cell(name, kind) for name, kind in columns)})" for _ in range(count))
-        self.scope = table.columns
+        self.scope = self.named(table)
         return Step(f"INSERT INTO {table.name}{named} VALUES {rows}{self.conflict(table)}{self.returning()}")
 
     def cell(self, name, kind):
@@ -472,8 +608,8 @@ class Writer:
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
         if self.some(0.2):
-            outer = self.scope
-            self.scope = [(f"{side}.{column}", kind) for side in (table.name, "excluded") for column, kind in outer]
+            outer, sides = self.scope, (table.name, f"public.{table.name}", "excluded")
+            self.scope = [(f"{side}.{column}", kind) for side in sides for column, kind in table.columns]
             value, self.scope = self.safe(kind, 1), outer
         table.in_order = False
         limit = f" WHERE {table.name}.a {rng.choice(COMPARED)} excluded.a" if self.some(0.3) else ""
@@ -482,7 +618,7 @@ class Writer:
     def insert_select(self):
         rng = self.rng
         table, source = rng.choice(self.tables), rng.choice(self.tables)
-        self.scope = source.columns
+        self.scope = self.named(source)
         columns = [c for c in table.columns if c[0] not in table.counted]
         items = ", ".join(self.even(kind, self.safe(kind, 1)) for _, kind in columns)
         order = ", ".join(str(n + 1) for n in range(len(columns)))
@@ -523,7 +659,7 @@ class Writer:
     def update(self):
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         name, kind = rng.choice(table.columns)
         where = self.filter(table)
         unique = any(name in key for key in table.keys)
@@ -543,7 +679,7 @@ class Writer:
 
     def delete(self):
         table = self.rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         step = Step(f"DELETE FROM {table.name}{self.filter(table)}{self.returning()}", loose=not table.in_order)
         table.in_order = False
         return step
@@ -558,7 +694,7 @@ class Writer:
         """One table, with one expression that can fail or with a LIMIT."""
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
         items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
@@ -616,7 +752,7 @@ class Writer:
     def select_groups(self):
         rng = self.rng
         table = rng.choice(self.tables)
-        self.scope = table.columns
+        self.scope = self.named(table)
         groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
                   for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
         exact = self.column(["numeric"])
@@ -639,8 +775,11 @@ class Writer:
         rng = self.rng
         tables = [rng.choice(self.tables) for _ in range(rng.choice([2, 2, 3]))]
         text, everything = "", []
-        for name, table in zip("xyz", tables):
-            source, columns = self.source(table, name)
+        for place, (name, table) in enumerate(zip("xyz", tables)):
+            if table not in tables[:place] and self.some(0.15):
+                source, columns, name = f"public.{table.name}", table.columns, f"public.{table.name}"
+            else:
+                source, columns = self.source(table, name)
             here = [(f"{name}.{column}", kind) for column, kind in columns]
             way = rng.choice([" JOIN", " LEFT JOIN", " LEFT JOIN", " CROSS JOIN", ","]) if text else ""
             # JOIN goes before a comma, so ON sees nothing of what stands on the other side of one.
@@ -664,7 +803,7 @@ class Writer:
         if self.some(0.1):
             text, renamed = f"({self.values(kinds, lambda kind: self.safe(kind, 1))})", len(names)
         elif self.some(0.2):
-            outer, self.scope = self.scope, table.columns
+            outer, self.scope = self.scope, self.named(table)
             text = f"SELECT * FROM {table.name}{self.filter(table)}"
             if self.some(0.4):
                 text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
@@ -688,7 +827,7 @@ class Writer:
                 continue
             if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
                 table = rng.choice(self.tables)
-                self.scope = table.columns
+                self.scope = self.named(table)
                 items = [one(kind) for kind in kinds]
             select = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
             text += f"({select})" if self.some(0.2) else select
@@ -802,11 +941,13 @@ class Writer:
             elif choice < 0.12 and not is_open:
                 # A statement that was prepared for a table can't be used for another one.
                 steps += [self.forget(), *self.redefine()] if self.some(0.6) else [self.drop_index()]
-            elif choice < 0.14 and not is_open:
+            elif choice < 0.15 and not is_open:
+                steps += [self.forget(), *self.alter()]
+            elif choice < 0.17 and not is_open:
                 steps.append(Step("VACUUM"))
                 for table in self.tables:
                     table.in_order = False  # New rows can now take the places of dead ones
-            elif choice < 0.16:
+            elif choice < 0.19:
                 steps.append(Step("", crash=True))
                 steps += [self.everything(table) for table in self.tables]
                 is_open, self.prepared = False, []

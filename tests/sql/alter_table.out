@@ -1,0 +1,762 @@
+-- Tables that change: their columns, names, defaults, keys and checks.
+CREATE TABLE pet (id int PRIMARY KEY, name text);
+INSERT INTO pet VALUES (1, 'Rex'), (2, 'Tom');
+-- A new column has its default in the rows that are there.
+ALTER TABLE pet ADD COLUMN age int;
+ALTER TABLE pet ADD legs int NOT NULL DEFAULT 4, ADD kind varchar(5) DEFAULT 'dog' CHECK (kind <> '');
+SELECT * FROM pet ORDER BY id;
+ id | name | age | legs | kind 
+----+------+-----+------+------
+  1 | Rex  |     |    4 | dog
+  2 | Tom  |     |    4 | dog
+(2 rows)
+
+ALTER TABLE pet ADD COLUMN age int;
+ERROR:  42701: column "age" of relation "pet" already exists
+ALTER TABLE pet ADD COLUMN IF NOT EXISTS age int UNIQUE, ADD COLUMN IF NOT EXISTS tail bool;
+NOTICE:  42701: column "age" of relation "pet" already exists, skipping
+ALTER TABLE pet ADD owner int NOT NULL;
+ERROR:  23502: column "owner" of relation "pet" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  pet
+COLUMN NAME:  owner
+ALTER TABLE pet ADD xmin int;
+ERROR:  42701: column name "xmin" conflicts with a system column name
+ALTER TABLE pet ADD chip int UNIQUE DEFAULT 7;
+ERROR:  23505: could not create unique index "pet_chip_key"
+DETAIL:  Key (chip)=(7) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  pet
+CONSTRAINT NAME:  pet_chip_key
+ALTER TABLE pet ADD chip int CHECK (chip > 7) DEFAULT 7;
+ERROR:  23514: check constraint "pet_chip_check" of relation "pet" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  pet
+CONSTRAINT NAME:  pet_chip_check
+ALTER TABLE pet ADD chip int DEFAULT 'x';
+ERROR:  22P02: invalid input syntax for type integer: "x"
+ALTER TABLE pet ADD chip int DEFAULT true;
+ERROR:  42804: column "chip" is of type integer but default expression is of type boolean
+HINT:  You will need to rewrite or cast the expression.
+ALTER TABLE pet ADD chip int DEFAULT id;
+ERROR:  0A000: cannot use column reference in DEFAULT expression
+ALTER TABLE pet ADD chip int DEFAULT 1 / 0;
+ERROR:  22012: division by zero
+ALTER TABLE pet ADD chip nosuch;
+ERROR:  42704: type "nosuch" does not exist
+LINE 1: ALTER TABLE pet ADD chip nosuch;
+                                 ^
+ALTER TABLE pet ADD chip int NULL NOT NULL;
+ERROR:  42601: conflicting NULL/NOT NULL declarations for column "chip" of table "pet"
+LINE 1: ALTER TABLE pet ADD chip int NULL NOT NULL;
+                                          ^
+ALTER TABLE pet ADD chip int CHECK (nosuch > 0);
+ERROR:  42703: column "nosuch" does not exist
+ALTER TABLE pet ADD chip int PRIMARY KEY;
+ERROR:  42P16: multiple primary keys for table "pet" are not allowed
+ALTER TABLE pet ADD chip int UNIQUE, ADD CHECK (chip > id);
+INSERT INTO pet VALUES (3, 'Kit', 1, DEFAULT, DEFAULT, true, 5), (4, 'Kat', 1, DEFAULT, DEFAULT, true, 5);
+ERROR:  23505: duplicate key value violates unique constraint "pet_chip_key"
+DETAIL:  Key (chip)=(5) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  pet
+CONSTRAINT NAME:  pet_chip_key
+INSERT INTO pet VALUES (3, 'Kit', 1, DEFAULT, DEFAULT, true, 2);
+ERROR:  23514: new row for relation "pet" violates check constraint "pet_check"
+DETAIL:  Failing row contains (3, Kit, 1, 4, dog, t, 2).
+SCHEMA NAME:  public
+TABLE NAME:  pet
+CONSTRAINT NAME:  pet_check
+INSERT INTO pet VALUES (3, 'Kit', 1, DEFAULT, DEFAULT, true, 5) RETURNING *;
+ id | name | age | legs | kind | tail | chip 
+----+------+-----+------+------+------+------
+  3 | Kit  |   1 |    4 | dog  | t    |    5
+(1 row)
+
+-- A column goes with all indexes, keys and checks that it is in, also if others are in them too.
+ALTER TABLE pet DROP COLUMN age, DROP tail RESTRICT;
+ALTER TABLE pet DROP COLUMN IF EXISTS age;
+NOTICE:  00000: column "age" of relation "pet" does not exist, skipping
+ALTER TABLE pet DROP COLUMN nosuch;
+ERROR:  42703: column "nosuch" of relation "pet" does not exist
+ALTER TABLE pet DROP xmin;
+ERROR:  0A000: cannot drop system column "xmin"
+CREATE INDEX pet_kind_name ON pet (kind, name);
+ALTER TABLE pet DROP kind CASCADE;
+DROP INDEX pet_kind_name;
+ERROR:  42704: index "pet_kind_name" does not exist
+ALTER TABLE pet DROP chip;
+INSERT INTO pet VALUES (0, 'Kat', 4);
+SELECT * FROM pet ORDER BY id;
+ id | name | legs 
+----+------+------
+  0 | Kat  |    4
+  1 | Rex  |    4
+  2 | Tom  |    4
+  3 | Kit  |    4
+(4 rows)
+
+ALTER TABLE pet DROP legs, ADD legs text DEFAULT 'four';
+SELECT * FROM pet ORDER BY id;
+ id | name | legs 
+----+------+------
+  0 | Kat  | four
+  1 | Rex  | four
+  2 | Tom  | four
+  3 | Kit  | four
+(4 rows)
+
+-- The type of a column
+CREATE TABLE item (id int PRIMARY KEY, price int DEFAULT 5 CHECK (price > 0), size text DEFAULT '7', at date);
+INSERT INTO item VALUES (1, 10, '3', '2026-01-02'), (2, DEFAULT, DEFAULT, NULL);
+ALTER TABLE item ALTER price TYPE bigint, ALTER COLUMN at SET DATA TYPE timestamp;
+SELECT * FROM item ORDER BY id;
+ id | price | size |         at          
+----+-------+------+---------------------
+  1 |    10 | 3    | 2026-01-02 00:00:00
+  2 |     5 | 7    | 
+(2 rows)
+
+INSERT INTO item VALUES (3, 5000000000);
+ALTER TABLE item ALTER price TYPE int;
+ERROR:  22003: integer out of range
+ALTER TABLE item ALTER price TYPE text;
+ERROR:  42883: operator does not exist: text > integer
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ALTER TABLE item ALTER price TYPE date;
+ERROR:  42804: column "price" cannot be cast automatically to type date
+HINT:  You might need to specify "USING price::date".
+ALTER TABLE item ALTER size TYPE int;
+ERROR:  42804: column "size" cannot be cast automatically to type integer
+HINT:  You might need to specify "USING size::integer".
+ALTER TABLE item ALTER size TYPE int USING true;
+ERROR:  42804: result of USING clause for column "size" cannot be cast automatically to type integer
+HINT:  You might need to add an explicit cast.
+ALTER TABLE item ALTER size TYPE int USING size::int;
+ERROR:  42804: default for column "size" cannot be cast automatically to type integer
+ALTER TABLE item ALTER size DROP DEFAULT, ALTER size TYPE int USING size::int * id;
+SELECT * FROM item ORDER BY id;
+ id |   price    | size |         at          
+----+------------+------+---------------------
+  1 |         10 |    3 | 2026-01-02 00:00:00
+  2 |          5 |   14 | 
+  3 | 5000000000 |   21 | 
+(3 rows)
+
+ALTER TABLE item ALTER size TYPE boolean USING size > 5, ALTER id TYPE bigint USING id - size;
+SELECT * FROM item ORDER BY id;
+ id  |   price    | size |         at          
+-----+------------+------+---------------------
+ -18 | 5000000000 | t    | 
+ -12 |          5 | t    | 
+  -2 |         10 | f    | 2026-01-02 00:00:00
+(3 rows)
+
+ALTER TABLE item ALTER id TYPE int USING 1;
+ERROR:  23505: could not create unique index "item_pkey"
+DETAIL:  Key (id)=(1) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  item
+CONSTRAINT NAME:  item_pkey
+ALTER TABLE item ALTER id TYPE int USING NULL;
+ERROR:  23502: column "id" of relation "item" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  item
+COLUMN NAME:  id
+ALTER TABLE item ALTER id TYPE int USING nosuch;
+ERROR:  42703: column "nosuch" does not exist
+LINE 1: ALTER TABLE item ALTER id TYPE int USING nosuch;
+                                                 ^
+ALTER TABLE item ALTER id TYPE int USING 1 / 0;
+ERROR:  22012: division by zero
+ALTER TABLE item ALTER id TYPE int, ALTER id TYPE text;
+ERROR:  0A000: cannot alter type of column "id" twice
+ALTER TABLE item ALTER id TYPE nosuch;
+ERROR:  42704: type "nosuch" does not exist
+LINE 1: ALTER TABLE item ALTER id TYPE nosuch;
+                                       ^
+ALTER TABLE item ALTER nosuch TYPE int;
+ERROR:  42703: column "nosuch" of relation "item" does not exist
+ALTER TABLE item ALTER xmin TYPE int;
+ERROR:  0A000: cannot alter system column "xmin"
+LINE 1: ALTER TABLE item ALTER xmin TYPE int;
+                               ^
+ALTER TABLE item ALTER price TYPE bigint USING price * -1;
+ERROR:  23514: check constraint "item_price_check" of relation "item" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  item
+CONSTRAINT NAME:  item_price_check
+ALTER TABLE item DROP CONSTRAINT item_price_check, ALTER price TYPE varchar(3) USING price;
+ERROR:  22001: value too long for type character varying(3)
+ALTER TABLE item ALTER price TYPE varchar(3) USING price::varchar(3);
+ERROR:  42883: operator does not exist: character varying > integer
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ALTER TABLE item DROP CONSTRAINT item_price_check, ALTER price TYPE varchar(3) USING price::varchar(3);
+INSERT INTO item (id) VALUES (9) RETURNING price || '!';
+ ?column? 
+----------
+ 5!
+(1 row)
+
+CREATE TABLE narrow (a smallint CHECK (a <> '7' AND a + 1.5 > 0), b varchar(5) CHECK (length(b) < 5 OR b = 'fives'));
+INSERT INTO narrow VALUES (1, 'four'), (2, 'fives');
+ALTER TABLE narrow ALTER a TYPE bigint, ALTER b TYPE text;
+ALTER TABLE narrow ALTER b TYPE varchar(5);
+INSERT INTO narrow VALUES (7, 'x');
+ERROR:  23514: new row for relation "narrow" violates check constraint "narrow_a_check"
+DETAIL:  Failing row contains (7, x).
+SCHEMA NAME:  public
+TABLE NAME:  narrow
+CONSTRAINT NAME:  narrow_a_check
+INSERT INTO narrow VALUES (8, 'longs');
+ERROR:  23514: new row for relation "narrow" violates check constraint "narrow_b_check"
+DETAIL:  Failing row contains (8, longs).
+SCHEMA NAME:  public
+TABLE NAME:  narrow
+CONSTRAINT NAME:  narrow_b_check
+ALTER TABLE narrow DROP CONSTRAINT narrow_b_check, ALTER b TYPE char(7), ADD CHECK (b <> 'four   ');
+ERROR:  23514: check constraint "narrow_b_check" of relation "narrow" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  narrow
+CONSTRAINT NAME:  narrow_b_check
+ALTER TABLE narrow DROP CONSTRAINT narrow_b_check, ALTER b TYPE char(7), ADD CHECK (b <> 'five   ');
+SELECT a, b || '!' FROM narrow ORDER BY a;
+ a | ?column? 
+---+----------
+ 1 | four!
+ 2 | fives!
+(2 rows)
+
+-- Defaults, and columns that are never NULL
+ALTER TABLE item ALTER at SET DEFAULT '2026-05-06', ALTER price SET DEFAULT 1 + 1, ALTER size DROP DEFAULT;
+INSERT INTO item (id) VALUES (10) RETURNING *;
+ id | price | size |         at          
+----+-------+------+---------------------
+ 10 | 2     |      | 2026-05-06 00:00:00
+(1 row)
+
+ALTER TABLE item ALTER price DROP DEFAULT, ALTER price SET NOT NULL;
+INSERT INTO item (id) VALUES (11);
+ERROR:  23502: null value in column "price" of relation "item" violates not-null constraint
+DETAIL:  Failing row contains (11, null, null, 2026-05-06 00:00:00).
+SCHEMA NAME:  public
+TABLE NAME:  item
+COLUMN NAME:  price
+ALTER TABLE item ALTER size SET NOT NULL;
+ERROR:  23502: column "size" of relation "item" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  item
+COLUMN NAME:  size
+ALTER TABLE item ALTER price DROP NOT NULL, ALTER at SET DEFAULT NULL;
+INSERT INTO item (id) VALUES (11) RETURNING *;
+ id | price | size | at 
+----+-------+------+----
+ 11 |       |      | 
+(1 row)
+
+ALTER TABLE item ALTER id DROP NOT NULL;
+ERROR:  42P16: column "id" is in a primary key
+ALTER TABLE item ALTER id SET DEFAULT 'x';
+ERROR:  22P02: invalid input syntax for type bigint: "x"
+ALTER TABLE item ALTER id SET DEFAULT true;
+ERROR:  42804: column "id" is of type bigint but default expression is of type boolean
+HINT:  You will need to rewrite or cast the expression.
+ALTER TABLE item ALTER id SET DEFAULT price;
+ERROR:  0A000: cannot use column reference in DEFAULT expression
+ALTER TABLE item ALTER id SET DEFAULT count(*);
+ERROR:  42803: aggregate functions are not allowed in DEFAULT expressions
+ALTER TABLE item ALTER nosuch SET DEFAULT 1;
+ERROR:  42703: column "nosuch" of relation "item" does not exist
+ALTER TABLE item ALTER nosuch DROP NOT NULL;
+ERROR:  42703: column "nosuch" of relation "item" does not exist
+ALTER TABLE item ALTER xmin SET NOT NULL;
+ERROR:  0A000: cannot alter system column "xmin"
+-- Keys and checks
+CREATE TABLE seat (hall int, place int, who text);
+INSERT INTO seat VALUES (1, 1, 'ann'), (1, 2, 'bob'), (2, 1, NULL);
+ALTER TABLE seat ADD UNIQUE (place);
+ERROR:  23505: could not create unique index "seat_place_key"
+DETAIL:  Key (place)=(1) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_place_key
+ALTER TABLE seat ADD PRIMARY KEY (who);
+ERROR:  23502: column "who" of relation "seat" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  who
+ALTER TABLE seat ADD PRIMARY KEY (hall, place), ADD UNIQUE (who), ADD UNIQUE (who), ADD CONSTRAINT much CHECK (hall < 9);
+INSERT INTO seat VALUES (1, 2, 'cid');
+ERROR:  23505: duplicate key value violates unique constraint "seat_pkey"
+DETAIL:  Key (hall, place)=(1, 2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_pkey
+INSERT INTO seat VALUES (3, 2, 'ann');
+ERROR:  23505: duplicate key value violates unique constraint "seat_who_key"
+DETAIL:  Key (who)=(ann) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_who_key
+INSERT INTO seat VALUES (9, 2, 'cid');
+ERROR:  23514: new row for relation "seat" violates check constraint "much"
+DETAIL:  Failing row contains (9, 2, cid).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  much
+INSERT INTO seat VALUES (3, NULL, 'cid');
+ERROR:  23502: null value in column "place" of relation "seat" violates not-null constraint
+DETAIL:  Failing row contains (3, null, cid).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  place
+ALTER TABLE seat ADD PRIMARY KEY (who);
+ERROR:  42P16: multiple primary keys for table "seat" are not allowed
+ALTER TABLE seat ADD CHECK (place < 2);
+ERROR:  23514: check constraint "seat_place_check" of relation "seat" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_place_check
+ALTER TABLE seat ADD CHECK (place);
+ERROR:  42804: argument of CHECK must be type boolean, not type integer
+ALTER TABLE seat ADD CHECK (place > 'x');
+ERROR:  22P02: invalid input syntax for type integer: "x"
+ALTER TABLE seat ADD CHECK (place > who);
+ERROR:  42883: operator does not exist: integer > text
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ALTER TABLE seat ADD CONSTRAINT much UNIQUE (place);
+ERROR:  42710: constraint "much" for relation "seat" already exists
+ALTER TABLE seat ADD CONSTRAINT much CHECK (place > 0);
+ERROR:  42710: constraint "much" for relation "seat" already exists
+ALTER TABLE seat ADD CONSTRAINT pet UNIQUE (place, who);
+ERROR:  42P07: relation "pet" already exists
+ALTER TABLE seat ADD UNIQUE (nosuch);
+ERROR:  42703: column "nosuch" named in key does not exist
+ALTER TABLE seat ADD UNIQUE (place, place);
+ERROR:  42701: column "place" appears twice in unique constraint
+LINE 1: ALTER TABLE seat ADD UNIQUE (place, place);
+                             ^
+ALTER TABLE seat DROP CONSTRAINT nosuch;
+ERROR:  42704: constraint "nosuch" of relation "seat" does not exist
+ALTER TABLE seat DROP CONSTRAINT IF EXISTS nosuch, DROP CONSTRAINT much, DROP CONSTRAINT seat_pkey;
+NOTICE:  00000: constraint "nosuch" of relation "seat" does not exist, skipping
+INSERT INTO seat VALUES (9, 2, 'cid'), (9, 2, 'dan');
+INSERT INTO seat VALUES (NULL, 2, 'eve');
+ERROR:  23502: null value in column "hall" of relation "seat" violates not-null constraint
+DETAIL:  Failing row contains (null, 2, eve).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  hall
+ALTER TABLE seat DROP CONSTRAINT seat_who_key, DROP CONSTRAINT seat_who_key1, ADD CONSTRAINT seat_who_key UNIQUE (place, who);
+INSERT INTO seat VALUES (1, 2, 'dan');
+ERROR:  23505: duplicate key value violates unique constraint "seat_who_key"
+DETAIL:  Key (place, who)=(2, dan) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_who_key
+INSERT INTO seat VALUES (1, 3, 'dan');
+-- An index can become a key.
+CREATE UNIQUE INDEX by_who ON seat (who, hall);
+CREATE INDEX by_hall ON seat (hall);
+ALTER TABLE seat ADD PRIMARY KEY USING INDEX by_who;
+ERROR:  23502: column "who" of relation "seat" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  who
+DELETE FROM seat WHERE who IS NULL;
+ALTER TABLE seat ADD PRIMARY KEY USING INDEX by_who;
+INSERT INTO seat VALUES (1, 4, 'dan');
+ERROR:  23505: duplicate key value violates unique constraint "by_who"
+DETAIL:  Key (who, hall)=(dan, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  by_who
+INSERT INTO seat VALUES (1, 5, 'dan'), (1, 5, NULL);
+ERROR:  23505: duplicate key value violates unique constraint "by_who"
+DETAIL:  Key (who, hall)=(dan, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  by_who
+ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX by_hall;
+ERROR:  42809: "by_hall" is not a unique index
+LINE 1: ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX by_ha...
+                             ^
+DETAIL:  Cannot create a primary key or unique constraint using such an index.
+ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX seat_pkey;
+ERROR:  42704: index "seat_pkey" does not exist
+LINE 1: ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX seat_...
+                             ^
+ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX pet_pkey;
+ERROR:  55000: index "pet_pkey" is already associated with a constraint
+LINE 1: ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX pet_p...
+                             ^
+ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX pet;
+ERROR:  42809: "pet" is not an index
+ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX nosuch;
+ERROR:  42704: index "nosuch" does not exist
+LINE 1: ALTER TABLE seat ADD CONSTRAINT one UNIQUE USING INDEX nosuc...
+                             ^
+CREATE UNIQUE INDEX by_name ON pet (name);
+ALTER TABLE seat ADD UNIQUE USING INDEX by_name;
+ERROR:  55000: index "by_name" does not belong to table "seat"
+LINE 1: ALTER TABLE seat ADD UNIQUE USING INDEX by_name;
+                             ^
+ALTER TABLE pet ADD UNIQUE USING INDEX by_name;
+INSERT INTO pet VALUES (9, 'Rex');
+ERROR:  23505: duplicate key value violates unique constraint "by_name"
+DETAIL:  Key (name)=(Rex) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  pet
+CONSTRAINT NAME:  by_name
+CREATE TABLE no (a int, UNIQUE USING INDEX by_name);
+ERROR:  0A000: cannot use an existing index in CREATE TABLE
+LINE 1: CREATE TABLE no (a int, UNIQUE USING INDEX by_name);
+                                ^
+-- Names
+ALTER TABLE seat RENAME COLUMN who TO "Who";
+ALTER TABLE seat ADD CONSTRAINT short CHECK ("Who" <> 'x' AND seat.place > 0);
+ALTER TABLE seat RENAME "Who" TO guest;
+INSERT INTO seat VALUES (7, 7, 'x');
+ERROR:  23514: new row for relation "seat" violates check constraint "short"
+DETAIL:  Failing row contains (7, 7, x).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  short
+INSERT INTO seat VALUES (7, 7, NULL);
+ERROR:  23502: null value in column "guest" of relation "seat" violates not-null constraint
+DETAIL:  Failing row contains (7, 7, null).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  guest
+ALTER TABLE seat RENAME nosuch TO who;
+ERROR:  42703: column "nosuch" does not exist
+ALTER TABLE seat RENAME guest TO place;
+ERROR:  42701: column "place" of relation "seat" already exists
+ALTER TABLE seat RENAME guest TO guest;
+ERROR:  42701: column "guest" of relation "seat" already exists
+ALTER TABLE seat RENAME guest TO xmin;
+ERROR:  42701: column name "xmin" conflicts with a system column name
+ALTER TABLE seat RENAME xmin TO guest;
+ERROR:  0A000: cannot rename system column "xmin"
+ALTER TABLE seat RENAME TO pet;
+ERROR:  42P07: relation "pet" already exists
+ALTER TABLE seat RENAME TO seat;
+ERROR:  42P07: relation "seat" already exists
+ALTER TABLE seat RENAME TO chair;
+SELECT * FROM seat;
+ERROR:  42P01: relation "seat" does not exist
+LINE 1: SELECT * FROM seat;
+                      ^
+SELECT * FROM chair WHERE hall = 1 ORDER BY place;
+ hall | place | guest 
+------+-------+-------
+    1 |     1 | ann
+    1 |     2 | bob
+    1 |     3 | dan
+(3 rows)
+
+INSERT INTO chair VALUES (7, -7, 'y');
+ERROR:  23514: new row for relation "chair" violates check constraint "short"
+DETAIL:  Failing row contains (7, -7, y).
+SCHEMA NAME:  public
+TABLE NAME:  chair
+CONSTRAINT NAME:  short
+ALTER TABLE chair RENAME CONSTRAINT short TO seat_pkey;
+ALTER TABLE chair RENAME CONSTRAINT short TO by_hall;
+ERROR:  42704: constraint "short" for table "chair" does not exist
+ALTER TABLE chair RENAME CONSTRAINT seat_pkey TO pet;
+ALTER TABLE chair RENAME CONSTRAINT seat_pkey TO chair_pkey;
+ERROR:  42704: constraint "seat_pkey" for table "chair" does not exist
+ALTER TABLE chair RENAME CONSTRAINT nosuch TO short;
+ERROR:  42704: constraint "nosuch" for table "chair" does not exist
+INSERT INTO chair VALUES (1, 9, 'dan');
+ERROR:  23505: duplicate key value violates unique constraint "by_who"
+DETAIL:  Key (guest, hall)=(dan, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  chair
+CONSTRAINT NAME:  by_who
+ALTER INDEX by_hall RENAME TO hall_only;
+DROP INDEX by_hall;
+ERROR:  42704: index "by_hall" does not exist
+DROP INDEX hall_only;
+ALTER INDEX by_who RENAME TO pet;
+ERROR:  42P07: relation "pet" already exists
+ALTER INDEX by_who RENAME TO chair_pkey;
+INSERT INTO chair VALUES (1, 9, 'dan');
+ERROR:  23505: duplicate key value violates unique constraint "chair_pkey"
+DETAIL:  Key (guest, hall)=(dan, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  chair
+CONSTRAINT NAME:  chair_pkey
+ALTER INDEX IF EXISTS nosuch RENAME TO short;
+NOTICE:  00000: relation "nosuch" does not exist, skipping
+ALTER INDEX nosuch RENAME TO short;
+ERROR:  42P01: relation "nosuch" does not exist
+ALTER INDEX by_name RENAME TO name_only;
+ALTER INDEX name_only RENAME TO name_only;
+ERROR:  42P07: relation "name_only" already exists
+ALTER TABLE name_only RENAME TO name_only;
+ERROR:  42P07: relation "name_only" already exists
+ALTER INDEX seat RENAME TO chair;
+ERROR:  42P01: relation "seat" does not exist
+ALTER INDEX chair RENAME TO chairs;
+ALTER TABLE chairs RENAME TO chair;
+CREATE TABLE seat (a int, UNIQUE (a));
+-- What isn't there
+ALTER TABLE nosuch ADD a int;
+ERROR:  42P01: relation "nosuch" does not exist
+ALTER TABLE IF EXISTS nosuch ADD a int, DROP b;
+NOTICE:  00000: relation "nosuch" does not exist, skipping
+ALTER TABLE IF EXISTS nosuch RENAME a TO b;
+NOTICE:  00000: relation "nosuch" does not exist, skipping
+ALTER TABLE nosuch RENAME TO other;
+ERROR:  42P01: relation "nosuch" does not exist
+-- The order is not that of the text: what goes, types, new columns, NOT NULL, keys, checks and defaults
+CREATE TABLE step (id int PRIMARY KEY, a int DEFAULT 1, b text DEFAULT 'b');
+INSERT INTO step VALUES (1, 2, 'x'), (2, 3, 'y');
+ALTER TABLE step ADD CHECK (c > 0), ADD UNIQUE (c), ALTER c SET NOT NULL, ADD c int;
+ERROR:  23502: column "c" of relation "step" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  step
+COLUMN NAME:  c
+UPDATE step SET a = NULL WHERE id = 2;
+ALTER TABLE step ADD CHECK (c = 1), ALTER c SET NOT NULL, ADD c int DEFAULT 1;
+ALTER TABLE step ALTER b SET DEFAULT 5, ALTER b DROP DEFAULT, ALTER b TYPE int USING id * 10, DROP a, ADD a text DEFAULT 'new';
+SELECT * FROM step ORDER BY id;
+ id | b  | c |  a  
+----+----+---+-----
+  1 | 10 | 1 | new
+  2 | 20 | 1 | new
+(2 rows)
+
+INSERT INTO step (id) VALUES (3) RETURNING *;
+ id | b | c |  a  
+----+---+---+-----
+  3 | 5 | 1 | new
+(1 row)
+
+ALTER TABLE step ADD PRIMARY KEY (b, id), DROP CONSTRAINT step_pkey;
+INSERT INTO step (id) VALUES (3);
+ERROR:  23505: duplicate key value violates unique constraint "step_pkey"
+DETAIL:  Key (b, id)=(5, 3) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  step
+CONSTRAINT NAME:  step_pkey
+ALTER TABLE step DROP a, DROP a;
+ERROR:  42703: column "a" of relation "step" does not exist
+ALTER TABLE step DROP a, ALTER a TYPE int;
+ERROR:  42804: column "a" cannot be cast automatically to type integer
+HINT:  You might need to specify "USING a::integer".
+ALTER TABLE step ALTER b TYPE text USING a, DROP a, DROP id;
+SELECT * FROM step ORDER BY b;
+  b  | c 
+-----+---
+ new | 1
+ new | 1
+ new | 1
+(3 rows)
+
+-- Which mistake comes first
+CREATE TABLE pair (a int, b int);
+INSERT INTO pair VALUES (NULL, 1), (1, 1), (1, 1);
+ALTER TABLE pair ADD PRIMARY KEY (a);
+ERROR:  23505: could not create unique index "pair_pkey"
+DETAIL:  Key (a)=(1) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  pair
+CONSTRAINT NAME:  pair_pkey
+ALTER TABLE pair ADD PRIMARY KEY (a), ALTER b TYPE text;
+ERROR:  23502: column "a" of relation "pair" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  pair
+COLUMN NAME:  a
+ALTER TABLE pair ADD UNIQUE (b), ADD CHECK (b > 5);
+ERROR:  23505: could not create unique index "pair_b_key"
+DETAIL:  Key (b)=(1) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  pair
+CONSTRAINT NAME:  pair_b_key
+ALTER TABLE pair ADD UNIQUE (b), ADD CHECK (b > 5), ALTER a TYPE bigint;
+ERROR:  23514: check constraint "pair_b_check" of relation "pair" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  pair
+CONSTRAINT NAME:  pair_b_check
+ALTER TABLE pair ALTER b SET NOT NULL, ADD CHECK (b > 5), ALTER a SET NOT NULL;
+ERROR:  23502: column "a" of relation "pair" contains null values
+SCHEMA NAME:  public
+TABLE NAME:  pair
+COLUMN NAME:  a
+-- A transaction can take all of it back.
+BEGIN;
+ALTER TABLE pair ADD c text DEFAULT 'c', DROP a;
+INSERT INTO pair VALUES (2, 'd');
+SELECT * FROM pair ORDER BY b, c;
+ b | c 
+---+---
+ 1 | c
+ 1 | c
+ 1 | c
+ 2 | d
+(4 rows)
+
+ALTER TABLE pair RENAME TO other;
+ALTER TABLE other RENAME c TO d;
+CREATE INDEX other_d ON other (d);
+CREATE TABLE pair (x int);
+SELECT d FROM other WHERE d = 'd';
+ d 
+---
+ d
+(1 row)
+
+ROLLBACK;
+SELECT * FROM pair ORDER BY a;
+ a | b 
+---+---
+ 1 | 1
+ 1 | 1
+   | 1
+(3 rows)
+
+SELECT * FROM other;
+ERROR:  42P01: relation "other" does not exist
+LINE 1: SELECT * FROM other;
+                      ^
+BEGIN;
+ALTER TABLE pair DROP b;
+ALTER TABLE pair ADD b text;
+INSERT INTO pair VALUES (5, 'five');
+COMMIT;
+SELECT * FROM pair ORDER BY a, b;
+ a |  b   
+---+------
+ 1 | 
+ 1 | 
+ 5 | five
+   | 
+(4 rows)
+
+-- A table can lose all of its columns, but not its rows.
+ALTER TABLE pair DROP a, DROP b;
+SELECT count(*) FROM pair;
+ count 
+-------
+     4
+(1 row)
+
+INSERT INTO pair DEFAULT VALUES;
+SELECT * FROM pair;
+--
+(5 rows)
+
+ALTER TABLE pair ADD a int DEFAULT 1;
+SELECT * FROM pair;
+ a 
+---
+ 1
+ 1
+ 1
+ 1
+ 1
+(5 rows)
+
+CREATE TABLE nothing ();
+ALTER TABLE nothing ADD a int DEFAULT 1 / 0;
+ERROR:  22012: division by zero
+ALTER TABLE nothing ADD a int NOT NULL DEFAULT NULL, ADD b int CHECK (b > 1) DEFAULT 1;
+ALTER TABLE nothing DROP a, DROP b;
+INSERT INTO nothing DEFAULT VALUES;
+SELECT count(*) FROM nothing;
+ count 
+-------
+     1
+(1 row)
+
+-- Numbers go on, and new ones are given in the order of the rows.
+CREATE TABLE log (id serial, what text);
+INSERT INTO log (what) VALUES ('a'), ('b');
+ALTER TABLE log ADD more int;
+INSERT INTO log (what) VALUES ('c') RETURNING *;
+ id | what | more 
+----+------+------
+  3 | c    |     
+(1 row)
+
+BEGIN;
+ALTER TABLE log DROP more;
+INSERT INTO log (what) VALUES ('d') RETURNING *;
+ id | what 
+----+------
+  4 | d
+(1 row)
+
+ROLLBACK;
+INSERT INTO log (what) VALUES ('e') RETURNING *;
+ id | what | more 
+----+------+------
+  5 | e    |     
+(1 row)
+
+ALTER TABLE log ADD n serial, ADD m bigint GENERATED ALWAYS AS IDENTITY;
+INSERT INTO log (what) VALUES ('f');
+SELECT * FROM log ORDER BY id;
+ id | what | more | n | m 
+----+------+------+---+---
+  1 | a    |      | 1 | 1
+  2 | b    |      | 2 | 2
+  3 | c    |      | 3 | 3
+  5 | e    |      | 4 | 4
+  6 | f    |      | 5 | 5
+(5 rows)
+
+-- What was prepared before goes on as long as its columns stay the same.
+PREPARE all_of AS SELECT * FROM log WHERE id = $1;
+PREPARE one AS INSERT INTO log (what) VALUES ($1);
+ALTER TABLE log RENAME what TO name;
+EXECUTE all_of(1);
+ERROR:  0A000: cached plan must not change result type
+ALTER TABLE log RENAME name TO what;
+EXECUTE all_of(1);
+ id | what | more | n | m 
+----+------+------+---+---
+  1 | a    |      | 1 | 1
+(1 row)
+
+ALTER TABLE log ADD later int;
+EXECUTE all_of(1);
+ERROR:  0A000: cached plan must not change result type
+EXECUTE one('g');
+ALTER TABLE log DROP later, ALTER what TYPE varchar(9);
+EXECUTE all_of(1);
+ERROR:  0A000: cached plan must not change result type
+ALTER TABLE log ALTER what TYPE text;
+EXECUTE all_of(1);
+ id | what | more | n | m 
+----+------+------+---+---
+  1 | a    |      | 1 | 1
+(1 row)
+
+DEALLOCATE ALL;
+-- The other ways to write it
+ALTER TABLE ONLY public.log RENAME COLUMN n TO n2;
+ALTER TABLE public.log * ALTER n2 SET NOT NULL;
+ALTER TABLE log RENAME n2 TO n, ADD d int;
+ERROR:  42601: syntax error at or near ","
+LINE 1: ALTER TABLE log RENAME n2 TO n, ADD d int;
+                                      ^
+ALTER TABLE log;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: ALTER TABLE log;
+                       ^
+EXPLAIN ALTER TABLE log ADD a int;
+ERROR:  42601: syntax error at or near "ALTER"
+LINE 1: EXPLAIN ALTER TABLE log ADD a int;
+                ^
+ALTER TABLE log ADD;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: ALTER TABLE log ADD;
+                           ^
+ALTER TABLE log ALTER n;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: ALTER TABLE log ALTER n;
+                               ^

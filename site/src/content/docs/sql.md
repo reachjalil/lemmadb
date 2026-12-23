@@ -49,7 +49,18 @@ DROP INDEX city_name;
 | `DEFAULT` | Any expression without columns |
 | `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
 
-`CREATE TABLE` and `DROP TABLE` are part of the transaction they are in, so a `ROLLBACK` undoes them. `DROP TABLE` and `CREATE INDEX` first wait until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for them in turn.
+A table can also be made of a query. It has the columns of that with their types, and no keys, checks or defaults:
+
+```sql run
+CREATE TABLE large (id, title) AS
+  SELECT id, name FROM city WHERE people > 1000000;
+CREATE TABLE IF NOT EXISTS small AS SELECT * FROM city WITH NO DATA;
+DROP TABLE large, small;
+```
+
+`WITH (fillfactor = 75)` behind a table or an index changes nothing, since LemmaDB has no pages that could keep room.
+
+Whatever makes, changes or drops a table or an index is part of the transaction it is in, so a `ROLLBACK` undoes it. If the table is there already, it first waits until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for it in turn.
 
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
@@ -60,6 +71,34 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. PostgreSQL's own catalog, `pg_catalog`, isn't there.
+
+## Changing tables
+
+```sql run
+ALTER TABLE city
+  ADD COLUMN IF NOT EXISTS mayor text DEFAULT 'nobody' NOT NULL,
+  ALTER COLUMN country SET NOT NULL,
+  ADD CONSTRAINT much CHECK (people < 100000000);
+ALTER TABLE city RENAME COLUMN mayor TO head;
+ALTER TABLE city
+  ALTER COLUMN country DROP NOT NULL,
+  ALTER COLUMN head TYPE varchar(40) USING left(head, 40),
+  DROP CONSTRAINT much;
+ALTER TABLE city DROP COLUMN head;
+ALTER INDEX city_country_people_idx RENAME TO city_people;
+```
+
+| Action | What works |
+|---|---|
+| `ADD COLUMN` | With all that `CREATE TABLE` takes for a column |
+| `DROP COLUMN` | Each index, key and check that has the column in it goes too |
+| `ALTER COLUMN` | `SET` and `DROP` of `DEFAULT` and `NOT NULL`, and `TYPE` with or without `USING` |
+| `ADD CONSTRAINT`, `DROP CONSTRAINT` | For `CHECK`, `UNIQUE` and `PRIMARY KEY`, also `USING INDEX` |
+| `RENAME` | For the table, a column or a constraint, and in `ALTER INDEX` for an index |
+
+Dropping a column, a key or, in a transaction with other statements, an index writes all rows of the table again. So does a new column, a type that is kept in another way, and an index or a key that is made in such a transaction. All of them have to fit into the [64 MiB](#limits) of one transaction. For a larger table there is an error, and it stays as it was. Then make a new table, copy the rows in several transactions, drop the old one, and rename the new one.
+
+A new name, default, check or `NOT NULL`, a type with more room, such as `bigint` for an `int`, and an index or a key that is made by itself leave the rows where they are. So they work for a table of any size.
 
 ## Changing rows
 
@@ -79,6 +118,8 @@ DELETE FROM city WHERE name LIKE 'Town%';
 
 `ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
+`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or begin at 1 again if `RESTART IDENTITY` stands behind the names.
+
 ## Queries
 
 ```sql run
@@ -97,6 +138,12 @@ EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 ```
 
 Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
+
+All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
+
+```sql run
+SELECT public.city.name FROM public.city WHERE public.city.id = 1;
+```
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, and in `FROM`:
 
@@ -362,10 +409,14 @@ Each of these is refused by name:
 
 | Refused | What to do instead |
 |---|---|
-| `ALTER TABLE city ADD COLUMN mayor text` | Make a new table, copy the rows with `INSERT … SELECT`, and drop the old one |
+| `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
+| `ALTER TABLE city ALTER id DROP IDENTITY`, and what else is about the numbers of a column, or its default | A new column with what you want, and an `UPDATE` that fills it |
+| `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
+| `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
+| `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT * FROM city WHERE id = ANY ('{1,2}')` | `id IN (1, 2)` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
-| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and `gen_random_uuid()` |
+| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
@@ -376,7 +427,6 @@ Each of these is refused by name:
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
-| `TRUNCATE city` | `DELETE FROM city` |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
@@ -406,14 +456,17 @@ These run, and do something else than in PostgreSQL:
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `-0` in a `real` or a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
+| `-0` in a `real` or a `double precision`, or a `NaN` that a driver sends with bits of its own | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
-| `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
-| `CREATE INDEX` and `DROP INDEX` at the start of a pipeline, if a later statement in it fails | Are undone, as the rest is | Stay done |
-| `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
-| `DROP TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the `DROP` is committed, others read the old rows, and a `REPEATABLE READ` transaction does so until it ends |
+| The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
+| `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
+| `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
+| `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
+| An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, after a `TRUNCATE`, or an `ALTER TABLE` that writes the rows again, since the transaction began | Works, but the rows from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
+| `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
+| What a statement gives notice of before it fails, such as `ALTER TABLE city DROP COLUMN IF EXISTS a, DROP COLUMN b` | Comes before the error | Doesn't come |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two `CREATE INDEX` for one table at the same time, with the same name or both without one | The second fails with `23505` too | The second runs once the first is done. So it fails with `42P07`, does nothing with `IF NOT EXISTS`, or chooses another name |
@@ -439,7 +492,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 |---|---|
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
-| What one transaction writes | 64 MiB. `CREATE INDEX` on a table that the same transaction has made writes its rows once more |
+| What one transaction writes | 64 MiB, also for what [writes all rows of a table again](#changing-tables) |
 | Changes of one row in one transaction | As many as you like, but each one has to pass those before it. On a laptop 10,000 of them took 2 seconds, and 13 with an index on the changed column. 11 of these were the `COMMIT`, and everybody waits for that |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |

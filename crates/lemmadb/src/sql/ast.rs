@@ -4,18 +4,41 @@
 //! since the catalog keeps each table and index as the text that makes it.
 
 use super::types::{Math, Type};
+use std::iter;
 
 /// A name, folded to lower case unless it was quoted, and its byte offset in the text
 #[derive(Clone, Debug)]
 pub struct Name {
     pub text: String,
     pub at: usize,
+    /// What stands in front of it, as `public` does in `public.t`. Then `at` is where that begins.
+    pub schema: Option<String>,
+}
+
+impl Name {
+    pub fn new(text: impl Into<String>, at: usize) -> Name {
+        Name { text: text.into(), at, schema: None }
+    }
+
+    /// The same with the name of its schema in front of it
+    pub fn of(self, schema: Name) -> Name {
+        Name { at: schema.at, schema: Some(schema.text), ..self }
+    }
+
+    pub fn is_in(&self, schema: &str) -> bool {
+        self.schema.as_deref() == Some(schema)
+    }
+
+    /// As messages show it
+    pub fn shown(&self) -> String {
+        self.schema.as_ref().map_or(self.text.clone(), |schema| format!("{schema}.{}", self.text))
+    }
 }
 
 /// Names and expressions are equal if they say the same, wherever they stand.
 impl PartialEq for Name {
     fn eq(&self, other: &Name) -> bool {
-        self.text == other.text
+        (&self.schema, &self.text) == (&other.schema, &other.text)
     }
 }
 
@@ -29,9 +52,13 @@ pub enum Statement {
     Commit,
     Rollback,
     CreateTable(CreateTable),
+    CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
+    AlterTable(AlterTable),
     DropTable(Drop),
     DropIndex(Drop),
+    /// With `RESTART IDENTITY` if the flag is set
+    Truncate(Vec<Name>, bool),
     Insert(Insert),
     Update(Update),
     Delete(Delete),
@@ -63,8 +90,8 @@ impl Statement {
     /// Whether it looks at tables as soon as it is prepared. The others have no parameters to settle, and after a SET,
     /// for example, the transaction can still change its isolation.
     pub fn is_query(&self) -> bool {
-        use Statement::{Delete, Explain, Insert, Select, Update};
-        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_))
+        use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update};
+        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_) | CreateTableAs(_))
     }
 }
 
@@ -82,11 +109,22 @@ pub struct CreateTable {
     pub name: Name,
     pub if_not_exists: bool,
     pub columns: Vec<ColumnDef>,
-    /// PRIMARY KEY and UNIQUE, of columns and of the table. The primary key is first, and there is only one key
-    /// for the same columns, as in PostgreSQL.
+    /// PRIMARY KEY and UNIQUE, of columns and of the table
     pub keys: Vec<Key>,
     /// CHECK, of columns and of the table
     pub checks: Vec<Check>,
+}
+
+/// `CREATE TABLE name (columns) AS` a query
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateTableAs {
+    pub name: Name,
+    pub if_not_exists: bool,
+    /// Other names for its first columns
+    pub columns: Vec<Name>,
+    pub select: Box<Select>,
+    /// `WITH NO DATA`
+    pub is_empty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,14 +147,17 @@ pub enum Identity {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
-    /// The parser leaves out no name: it is `table_pkey` or `table_column_key` if the text has none.
+    /// Empty if the text has none. Its place is where the key begins.
     pub name: Name,
     pub columns: Vec<Name>,
     pub primary: bool,
+    /// The one that USING INDEX makes a key of, and then no columns are named
+    pub index: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
+    /// Empty if the text has none
     pub name: Name,
     pub expr: Expr,
 }
@@ -129,6 +170,35 @@ pub struct CreateIndex {
     pub unique: bool,
     pub table: Name,
     pub columns: Vec<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlterTable {
+    /// ALTER INDEX, which only gives another name
+    pub is_index: bool,
+    pub if_exists: bool,
+    pub name: Name,
+    /// If one gives another name, it is the only one.
+    pub actions: Vec<Action>,
+}
+
+/// What ALTER TABLE does. A flag behind a name is `IF EXISTS`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// What CREATE TABLE has between two commas: a column with its keys and checks, or only one of those
+    Add(CreateTable),
+    DropColumn(Name, bool),
+    DropConstraint(Name, bool),
+    /// `None` is DROP DEFAULT.
+    Default(Name, Option<Expr>),
+    /// SET NOT NULL, or DROP NOT NULL if the flag isn't set
+    NotNull(Name, bool),
+    /// With the value behind USING
+    Type(Name, Type, Option<Expr>),
+    /// Another name for the table, or for an index
+    Rename(Name),
+    RenameColumn(Name, Name),
+    RenameConstraint(Name, Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -209,7 +279,7 @@ pub struct Select {
 impl Select {
     /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
     pub fn around(body: From, at: usize) -> Select {
-        let items = vec![Item::All(Name { text: "*".to_string(), at })];
+        let items = vec![Item::All(Name::new("*", at))];
         let source = Source { from: body, alias: None, columns: Vec::new() };
         Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
     }
@@ -309,6 +379,28 @@ impl PartialEq for Expr {
     }
 }
 
+impl Expr {
+    /// Shows each part of it to somebody who can change that. It leaves out what is in subqueries.
+    pub fn each(&mut self, show: &mut dyn FnMut(&mut Node)) {
+        show(&mut self.node);
+        let parts: Vec<&mut Expr> = match &mut self.node {
+            Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
+            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::AnyQuery(_, one, ..) => vec![one],
+            Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) | Node::Like(one, two, ..) => vec![one, two],
+            Node::Between(one, two, three, _) => vec![one, two, three],
+            Node::In(one, list, _) => iter::once(&mut **one).chain(list).collect(),
+            Node::Case(operand, arms, otherwise) => {
+                let arms = arms.iter_mut().flat_map(|arm| [&mut arm.test, &mut arm.value]);
+                operand.as_deref_mut().into_iter().chain(arms).chain(otherwise.as_deref_mut()).collect()
+            }
+            Node::Call(call) => call.args.iter_mut().collect(),
+            Node::Null | Node::Bool(_) | Node::Int(_) | Node::Decimal(_) | Node::Text(_) => Vec::new(),
+            Node::Param(_) | Node::Column(..) | Node::Query(_) | Node::Exists(_) => Vec::new(),
+        };
+        parts.into_iter().for_each(|part| part.each(show));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Null,
@@ -322,7 +414,7 @@ pub enum Node {
     /// `$1` is 1.
     Param(usize),
     /// A column, with its table if that was written
-    Column(Option<Name>, Name),
+    Column(Option<Box<Name>>, Name),
     Not(Box<Expr>),
     /// `-x` or `~x`
     Prefix(Math, Box<Expr>),
@@ -342,7 +434,7 @@ pub enum Node {
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
-    Call(Call),
+    Call(Box<Call>),
     /// `(SELECT ...)` as a value
     Query(Box<Select>),
     Exists(Box<Select>),

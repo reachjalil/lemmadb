@@ -13,6 +13,7 @@
 //! | `subquery` | What a subquery gets from the query around it, and when it runs |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
+//! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |
@@ -22,6 +23,7 @@ mod bind;
 mod catalog;
 mod check;
 mod compact;
+mod define;
 mod eval;
 mod lex;
 pub mod parse;
@@ -415,12 +417,8 @@ impl Connection {
             Statement::Execute(name, args) => self.execute_named(name, args, call)?,
             Statement::Deallocate(name) => self.deallocate(name.as_ref())?,
             Statement::Nothing(_, tag) => tagged(tag, None),
-            Statement::Vacuum(_) | Statement::DropIndex(_) | Statement::DiscardAll if !is_alone => {
-                let what = match statement {
-                    Statement::Vacuum(_) => "VACUUM",
-                    Statement::DiscardAll => "DISCARD ALL",
-                    _ => "DROP INDEX",
-                };
+            Statement::Vacuum(_) | Statement::DiscardAll if !is_alone => {
+                let what = if *statement == Statement::DiscardAll { "DISCARD ALL" } else { "VACUUM" };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
             }
             Statement::DiscardAll => {
@@ -435,11 +433,9 @@ impl Connection {
                 self.work(statement, Call { is_last: true, ..call })?;
                 vacuum(&self.store, &self.limits)?
             }
-            Statement::DropIndex(drop) => {
+            Statement::DropIndex(drop) if is_alone && is_last => {
                 Answer { notices: compact::drop_index(&self.store, drop, &self.limits)?, ..tagged("DROP INDEX", None) }
             }
-            // The engine has the index at once, so its name may not wait for a later commit.
-            Statement::CreateIndex(_) if is_alone => self.work(statement, Call { is_last: true, ..call })?,
             _ => self.work(statement, call)?,
         };
         if is_last && self.state == State::Implicit {
@@ -620,7 +616,8 @@ impl Connection {
         let transaction = self.take(&mut turn)?;
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
-        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
+        let is_alone = call.is_alone && call.is_last;
+        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), is_alone);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {

@@ -395,8 +395,8 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
         }
     };
     let (name, hidden) = match (alias, &from) {
-        (Some(alias), Reads::Query(_)) => (&alias.text[..], None),
-        (Some(alias), _) => (&alias.text[..], Some(own.to_string())),
+        (Some(alias), Reads::Table(_)) => (&alias.text[..], Some(own.to_string())),
+        (Some(alias), _) => (&alias.text[..], None),
         (None, Reads::Query(_)) => ("", Some(own.to_string())),
         (None, _) => (own, None),
     };
@@ -405,7 +405,8 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
         return Err(Error::new("42P10", format!("table \"{name}\" has {counts}")));
     }
     columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
-    let source = Source { name: name.to_string(), hidden, columns, first };
+    let is_table = alias.is_none() && matches!(from, Reads::Table(_));
+    let source = Source { name: name.to_string(), hidden, is_table, columns, first };
     let changes = from.has(&|part| is_outer(part) || is_random(part));
     let is_left = join.kind == JoinKind::Left;
     Ok((source, Input { from, is_left, changes, looks: Cell::default(), kept: RefCell::default() }))
@@ -491,7 +492,7 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec
                 return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
             }
             Item::All(star) => binder.sources.iter().for_each(|source| all.extend(all_of(source, star.at))),
-            Item::AllOf(name) => match binder.sources.iter().find(|source| source.name == name.text) {
+            Item::AllOf(name) => match binder.sources.iter().find(|source| source.is(name)) {
                 Some(source) => all.extend(all_of(source, name.at)),
                 None => return Err(binder.no_column(Some(name), name).at(name.at)),
             },

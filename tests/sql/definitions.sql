@@ -59,3 +59,49 @@ DROP INDEX nowhere;
 DROP INDEX IF EXISTS nowhere;
 DROP TABLE note, other_name;
 SELECT * FROM note;
+
+-- An index can come and go in a transaction too.
+CREATE TABLE note (id serial PRIMARY KEY, a int, b int UNIQUE);
+INSERT INTO note (a, b) VALUES (1, 1), (2, 2);
+CREATE INDEX note_a ON note (a);
+CREATE UNIQUE INDEX note_both ON note (a, b);
+BEGIN;
+DROP INDEX note_a, note_both;
+CREATE UNIQUE INDEX note_a ON note (a);
+SELECT * FROM note ORDER BY a;
+INSERT INTO note (a) VALUES (2);
+ROLLBACK;
+INSERT INTO note (a) VALUES (2);
+BEGIN;
+DROP INDEX note_a;
+INSERT INTO note (a, b) VALUES (3, 3);
+COMMIT;
+DROP INDEX note_a;
+BEGIN;
+DROP INDEX IF EXISTS note_a, note_both, note_both;
+DROP INDEX note_both;
+ROLLBACK;
+BEGIN;
+DROP INDEX note_pkey;
+ROLLBACK;
+BEGIN;
+DROP INDEX note;
+ROLLBACK;
+BEGIN;
+CREATE INDEX note_a ON note (a);
+CREATE INDEX IF NOT EXISTS note_a ON note (a);
+CREATE INDEX note_a ON note (a);
+ROLLBACK;
+CREATE INDEX note_a ON note (a) \; CREATE INDEX ON note (b) \; DROP INDEX note_a;
+DROP INDEX note_b_idx;
+\startpipeline
+CREATE INDEX note_a ON note (a);
+SELECT 1 / 0;
+\endpipeline
+CREATE INDEX note_a ON note (a);
+\startpipeline
+DROP INDEX note_a;
+SELECT 1 / 0;
+\endpipeline
+DROP INDEX note_a;
+SELECT * FROM note ORDER BY id;

@@ -1,0 +1,402 @@
+-- The schema in front of a table, a column, a type or a function. There is only `public`, and PostgreSQL's own.
+CREATE TABLE public.t (id int PRIMARY KEY, n int, s varchar(5));
+CREATE TABLE "public"."u" (id int PRIMARY KEY, t int);
+INSERT INTO public.t VALUES (1, 10, 'a'), (2, 20, 'b');
+INSERT INTO u VALUES (1, 1), (2, 2), (3, NULL);
+-- Prisma writes every column like this.
+SELECT "public"."t"."id", "public"."t"."n" FROM "public"."t" WHERE ("public"."t"."id" = 1 AND 1=1) LIMIT 1 OFFSET 0;
+ id | n  
+----+----
+  1 | 10
+(1 row)
+
+SELECT public.t.id, public.t.* FROM public.t WHERE public.t.id = 1;
+ id | id | n  | s 
+----+----+----+---
+  1 |  1 | 10 | a
+(1 row)
+
+SELECT public.t.id FROM t ORDER BY public.t.id DESC;
+ id 
+----
+  2
+  1
+(2 rows)
+
+SELECT t.id AS n FROM public.t ORDER BY public.t.n DESC;
+ n 
+---
+ 2
+ 1
+(2 rows)
+
+SELECT public.t.n, count(*) FROM t GROUP BY public.t.n HAVING count(public.t.id) > 0 ORDER BY t.n;
+ n  | count 
+----+-------
+ 10 |     1
+ 20 |     1
+(2 rows)
+
+SELECT t.n, count(*) FROM t GROUP BY n ORDER BY public.t.n;
+ n  | count 
+----+-------
+ 10 |     1
+ 20 |     1
+(2 rows)
+
+SELECT public.t.id, public.u.* FROM public.t JOIN public.u ON public.t.id = public.u.t ORDER BY 1;
+ id | id | t 
+----+----+---
+  1 |  1 | 1
+  2 |  2 | 2
+(2 rows)
+
+UPDATE t SET n = public.t.n + 1 WHERE public.t.id = 1 RETURNING public.t.id, public.t.*;
+ id | id | n  | s 
+----+----+----+---
+  1 |  1 | 11 | a
+(1 row)
+
+UPDATE public.t SET n = t.n + 1 WHERE public.t.id = 1 RETURNING t.id, public.t.n;
+ id | n  
+----+----
+  1 | 12
+(1 row)
+
+INSERT INTO public.t VALUES (1, 1) ON CONFLICT (id)
+  DO UPDATE SET n = public.t.n + excluded.n WHERE public.t.id > 0 RETURNING public.t.*, public.t.id;
+ id | n  | s | id 
+----+----+---+----
+  1 | 13 | a |  1
+(1 row)
+
+DELETE FROM public.t WHERE public.t.id = 2 RETURNING public.t.n;
+ n  
+----
+ 20
+(1 row)
+
+INSERT INTO public.t VALUES (2, 20) RETURNING "public"."t"."s" IS NULL;
+ ?column? 
+----------
+ t
+(1 row)
+
+-- A subquery finds the table of the query around it, past others that only have its name.
+SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u WHERE public.u.t = public.t.id AND u.id = 1);
+ id | n  | s 
+----+----+---
+  1 | 13 | a
+(1 row)
+
+SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u t WHERE t.t = public.t.id AND t.id = 1);
+ id | n  | s 
+----+----+---
+  1 | 13 | a
+(1 row)
+
+SELECT (SELECT public.t.n FROM (SELECT 5 AS n) AS t) FROM t ORDER BY 1;
+ n  
+----
+ 13
+ 20
+(2 rows)
+
+SELECT (SELECT public.t.n FROM t AS x LIMIT 1) FROM t ORDER BY 1;
+ n  
+----
+ 13
+ 20
+(2 rows)
+
+SELECT (SELECT t.n FROM (SELECT 5 AS n) AS t) FROM t ORDER BY 1;
+ n 
+---
+ 5
+ 5
+(2 rows)
+
+-- It means a table under its own name, and nothing that is only called so here.
+SELECT a.id, public.t.id FROM t a, t ORDER BY 1, 2;
+ id | id 
+----+----
+  1 |  1
+  1 |  2
+  2 |  1
+  2 |  2
+(4 rows)
+
+SELECT public.t.id FROM t a;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.id FROM t a;
+               ^
+HINT:  Perhaps you meant to reference the table alias "a".
+SELECT public.t.* FROM t a, u;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.* FROM t a, u;
+               ^
+HINT:  Perhaps you meant to reference the table alias "a".
+SELECT public.a.id FROM t a;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
+LINE 1: SELECT public.a.id FROM t a;
+               ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+SELECT public.a.* FROM t a;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
+LINE 1: SELECT public.a.* FROM t a;
+               ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+SELECT public.t.id FROM (SELECT 1 AS id) AS t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.id FROM (SELECT 1 AS id) AS t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT public.t.* FROM (SELECT 1 AS id) AS t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.* FROM (SELECT 1 AS id) AS t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT public.t.id FROM (VALUES (1)) AS t (id);
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.id FROM (VALUES (1)) AS t (id);
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT public.t.t FROM generate_series(1, 2) AS t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT public.t.t FROM generate_series(1, 2) AS t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT public.generate_series.generate_series FROM generate_series(1, 2);
+ERROR:  42P01: invalid reference to FROM-clause entry for table "generate_series"
+LINE 1: SELECT public.generate_series.generate_series FROM generate_...
+               ^
+DETAIL:  There is an entry for table "generate_series", but it cannot be referenced from this part of the query.
+SELECT public.t.id FROM u;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT public.t.id FROM u;
+               ^
+SELECT public.t.* FROM u;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT public.t.* FROM u;
+               ^
+SELECT public.t.id;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT public.t.id;
+               ^
+SELECT public.t.*;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT public.t.*;
+               ^
+SELECT nothing.t.id FROM t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT nothing.t.id FROM t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT nothing.t.* FROM t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT nothing.t.* FROM t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT pg_catalog.t.id FROM t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT pg_catalog.t.id FROM t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT nothing.t.id FROM t a;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT nothing.t.id FROM t a;
+               ^
+SELECT public.t.x FROM t;
+ERROR:  42703: column t.x does not exist
+LINE 1: SELECT public.t.x FROM t;
+               ^
+SELECT public.t FROM t;
+ERROR:  42P01: missing FROM-clause entry for table "public"
+LINE 1: SELECT public.t FROM t;
+               ^
+UPDATE public.t AS a SET n = public.t.n + 1;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: UPDATE public.t AS a SET n = public.t.n + 1;
+                                     ^
+HINT:  Perhaps you meant to reference the table alias "a".
+UPDATE t SET n = 1 WHERE public.t.x = 1;
+ERROR:  42703: column t.x does not exist
+LINE 1: UPDATE t SET n = 1 WHERE public.t.x = 1;
+                                 ^
+DELETE FROM t AS a WHERE public.t.id = 2;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: DELETE FROM t AS a WHERE public.t.id = 2;
+                                 ^
+HINT:  Perhaps you meant to reference the table alias "a".
+INSERT INTO t VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.excluded.n;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "excluded"
+LINE 1: ... VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.exc...
+                                                             ^
+DETAIL:  There is an entry for table "excluded", but it cannot be referenced from this part of the query.
+INSERT INTO t AS a VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.t.n;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: ... VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = public.t.n...
+                                                             ^
+HINT:  Perhaps you meant to reference the table alias "a".
+INSERT INTO t AS a VALUES (1, 1) ON CONFLICT (id) DO NOTHING RETURNING public.t.n;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: ...LUES (1, 1) ON CONFLICT (id) DO NOTHING RETURNING public.t.n...
+                                                             ^
+HINT:  Perhaps you meant to reference the table alias "a".
+-- A relation that isn't there is called as it was written, but not one that is dropped.
+SELECT 1 FROM public.nothing;
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: SELECT 1 FROM public.nothing;
+                      ^
+SELECT 1 FROM t JOIN "public"."nothing" AS n ON true;
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: SELECT 1 FROM t JOIN "public"."nothing" AS n ON true;
+                             ^
+INSERT INTO public.nothing VALUES (1);
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: INSERT INTO public.nothing VALUES (1);
+                    ^
+UPDATE public.nothing SET a = 1;
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: UPDATE public.nothing SET a = 1;
+               ^
+DELETE FROM public.nothing;
+ERROR:  42P01: relation "public.nothing" does not exist
+LINE 1: DELETE FROM public.nothing;
+                    ^
+CREATE INDEX ON public.nothing (a);
+ERROR:  42P01: relation "public.nothing" does not exist
+VACUUM public.nothing;
+ERROR:  42P01: relation "public.nothing" does not exist
+DROP TABLE public.nothing;
+ERROR:  42P01: table "nothing" does not exist
+DROP TABLE IF EXISTS public.nothing;
+NOTICE:  00000: table "nothing" does not exist, skipping
+DROP INDEX public.nothing;
+ERROR:  42704: index "nothing" does not exist
+CREATE TABLE public.t (a int);
+ERROR:  42P07: relation "t" already exists
+INSERT INTO public.t (x) VALUES (1);
+ERROR:  42703: column "x" of relation "t" does not exist
+LINE 1: INSERT INTO public.t (x) VALUES (1);
+                              ^
+SELECT 1 FROM public.pg_class;
+ERROR:  42P01: relation "public.pg_class" does not exist
+LINE 1: SELECT 1 FROM public.pg_class;
+                      ^
+-- Types
+SELECT 1::pg_catalog.int4, '1'::"pg_catalog"."varchar"(3), pg_catalog.int8 '1';
+ int4 | varchar | int8 
+------+---------+------
+    1 | 1       |    1
+(1 row)
+
+SELECT CAST('sad'::text AS public.mood);
+ERROR:  42704: type "public.mood" does not exist
+LINE 1: SELECT CAST('sad'::text AS public.mood);
+                                   ^
+SELECT CAST('sad'::text AS "public"."mood");
+ERROR:  42704: type "public.mood" does not exist
+LINE 1: SELECT CAST('sad'::text AS "public"."mood");
+                                   ^
+SELECT public.mood 'sad';
+ERROR:  42704: type "public.mood" does not exist
+LINE 1: SELECT public.mood 'sad';
+               ^
+SELECT 1::public.int4;
+ERROR:  42704: type "public.int4" does not exist
+LINE 1: SELECT 1::public.int4;
+                  ^
+SELECT 1::pg_catalog.mood;
+ERROR:  42704: type "pg_catalog.mood" does not exist
+LINE 1: SELECT 1::pg_catalog.mood;
+                  ^
+CREATE TABLE x (a public.mood);
+ERROR:  42704: type "public.mood" does not exist
+LINE 1: CREATE TABLE x (a public.mood);
+                          ^
+-- Functions
+SELECT pg_catalog.lower('A'), "pg_catalog"."upper"('a'), pg_catalog.count(*);
+ lower | upper | count 
+-------+-------+-------
+ a     | A     |     1
+(1 row)
+
+SELECT pg_catalog.lower('A', 1);
+ERROR:  42883: function pg_catalog.lower(unknown, integer) does not exist
+LINE 1: SELECT pg_catalog.lower('A', 1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_catalog.nothing(1);
+ERROR:  42883: function pg_catalog.nothing(integer) does not exist
+LINE 1: SELECT pg_catalog.nothing(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_catalog.coalesce(1, 2);
+ERROR:  42883: function pg_catalog.coalesce(integer, integer) does not exist
+LINE 1: SELECT pg_catalog.coalesce(1, 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT public.lower('A');
+ERROR:  42883: function public.lower(unknown) does not exist
+LINE 1: SELECT public.lower('A');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT public.count(1);
+ERROR:  42883: function public.count(integer) does not exist
+LINE 1: SELECT public.count(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT public.uuid_generate_v4();
+ERROR:  42883: function public.uuid_generate_v4() does not exist
+LINE 1: SELECT public.uuid_generate_v4();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_catalog.current_date;
+ERROR:  42P01: missing FROM-clause entry for table "pg_catalog"
+LINE 1: SELECT pg_catalog.current_date;
+               ^
+-- A definition keeps its meaning.
+CREATE TABLE c (a int CHECK (public.c.a > 0) DEFAULT pg_catalog.length('abc'), CHECK (c.a < 10));
+INSERT INTO c VALUES (0);
+ERROR:  23514: new row for relation "c" violates check constraint "c_a_check"
+DETAIL:  Failing row contains (0).
+SCHEMA NAME:  public
+TABLE NAME:  c
+CONSTRAINT NAME:  c_a_check
+INSERT INTO c DEFAULT VALUES RETURNING public.c.a;
+ a 
+---
+ 3
+(1 row)
+
+CREATE INDEX ON public.c (a);
+ALTER TABLE public.c RENAME TO d;
+ALTER TABLE public.d ADD CHECK (public.d.a <> 4), ALTER a TYPE bigint USING public.d.a + 1;
+ERROR:  23514: check constraint "d_a_check" of relation "d" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  d
+CONSTRAINT NAME:  d_a_check
+ALTER TABLE public.d ALTER a TYPE bigint USING public.d.a - 1, ADD UNIQUE (a);
+INSERT INTO public.d VALUES (0);
+ERROR:  23514: new row for relation "d" violates check constraint "c_a_check"
+DETAIL:  Failing row contains (0).
+SCHEMA NAME:  public
+TABLE NAME:  d
+CONSTRAINT NAME:  c_a_check
+INSERT INTO public.d VALUES (4);
+SELECT public.d.a FROM public.d;
+ a 
+---
+ 2
+ 4
+(2 rows)
+
+ALTER TABLE public.nothing ADD COLUMN a int;
+ERROR:  42P01: relation "public.nothing" does not exist
+ALTER TABLE IF EXISTS public.nothing ADD COLUMN a int;
+NOTICE:  00000: relation "nothing" does not exist, skipping
+TRUNCATE public.d, public.nothing;
+ERROR:  42P01: relation "public.nothing" does not exist
+TRUNCATE public.d;
+DROP TABLE public.d, public.t, u;

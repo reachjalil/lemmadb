@@ -3,12 +3,12 @@
 //! What PostgreSQL has and LemmaDB doesn't is refused by its name, so that nobody looks for a typing error.
 
 use super::ast::*;
+use super::bind::short_name;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::types::{Math, NUMERIC, Type};
 use crate::Error;
-use std::collections::HashSet;
 use std::mem;
 
 /// How high a tree of expressions can be, so that whoever walks one can use recursion. A statement with such a
@@ -72,9 +72,9 @@ impl Binary {
 
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
-const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
+const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
+    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten|with";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -88,12 +88,16 @@ const NOTHING: [(&str, &str); 7] = [
     ("set session authorization default", "SET"),
 ];
 
+/// What ALTER TABLE could do
+const ACTIONS: &str = "attach partition|cluster on|detach partition|disable|enable|force|inherit|no force|no inherit|not of|\
+    of|options (|owner to|replica identity|reset (|set|validate constraint";
+
 /// Behind CREATE and DROP
 const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
     publication|recursive view|role|routine|rule|schema|sequence|server|statistics|subscription|temp|temporary|\
-    text search|transform|trigger|trusted|type|unlogged|user|view";
+    text search|transform|trigger|trusted|type|user|view";
 
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
@@ -126,6 +130,9 @@ const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|f
 
 /// What can stand behind the SELECT that a query begins with, also if that one is in parentheses
 const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
+
+/// Where types and functions can be. Nobody can make one, so there is none in `public`.
+const OWN: &str = "pg_catalog|public";
 
 /// The schemas with PostgreSQL's catalog
 const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
@@ -187,32 +194,6 @@ pub(super) fn is_special(name: &str) -> bool {
         || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
 }
 
-/// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
-/// label, with a number if that is taken. If it is too long, the longer of the first two gets shorter.
-pub(super) fn free_name(table: &str, columns: &str, label: &str, taken: impl Fn(&str) -> bool) -> String {
-    let gap = if columns.is_empty() { "" } else { "_" };
-    let mut number = String::new();
-    loop {
-        let ending = format!("_{label}{number}");
-        let (mut left, mut right) = (table.len(), columns.len());
-        while left + gap.len() + right + ending.len() > LONGEST {
-            if left > right { left -= 1 } else { right -= 1 }
-        }
-        let name = format!("{}{gap}{}{ending}", clip(table, left), clip(columns, right));
-        if !taken(&name) {
-            return name;
-        }
-        number = (number.parse().unwrap_or(0) + 1).to_string();
-    }
-}
-
-/// The same for a key, whose columns only stand in its name if it isn't the primary one
-pub(super) fn key_name(table: &str, key: &Key, taken: impl Fn(&str) -> bool) -> String {
-    let columns: Vec<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
-    let (columns, label) = if key.primary { (String::new(), "pkey") } else { (columns.join("_"), "key") };
-    free_name(table, &columns, label, taken)
-}
-
 /// The error is in a box, since every level of an expression keeps room on the stack for some of them.
 type Parsed<T> = Result<T, Box<Error>>;
 
@@ -235,15 +216,13 @@ struct Parser<'a> {
     depth: usize,
     /// The height of the highest tree that was read since the innermost of them began
     height: usize,
-    /// The columns that were read since someone last cleared this, for the name of a CHECK
-    columns: Vec<Name>,
 }
 
 /// Words and names
 impl<'a> Parser<'a> {
     fn new(sql: &'a str) -> Parser<'a> {
         let (words, bad) = words(sql);
-        Parser { sql, words, bad, next: 0, depth: 0, height: 0, columns: Vec::new() }
+        Parser { sql, words, bad, next: 0, depth: 0, height: 0 }
     }
 
     /// The word that far ahead, which is the end for whoever looks too far
@@ -352,7 +331,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected());
         }
         let word = self.word(0);
-        let name = Name { text: word.text.to_string(), at: word.at };
+        let name = Name::new(&word.text[..], word.at);
         self.next += 1;
         Ok(name)
     }
@@ -361,18 +340,38 @@ impl<'a> Parser<'a> {
         self.take_name(Class::Name)
     }
 
-    /// The name of a table or an index. There is only one schema, so `public.t` is `t`.
+    /// The name of a table or an index. There is only one schema for them.
     fn table(&mut self) -> Parsed<Name> {
-        let name = self.name()?;
+        self.name_in("public", Class::Name)
+    }
+
+    /// A name that can have one of these schemas in front of it
+    fn name_in(&mut self, schemas: &str, most: Class) -> Parsed<Name> {
+        let name = self.take_name(most)?;
         if !self.eat(".") {
             return Ok(name);
         }
-        if name.text != "public" {
+        if schemas.split('|').all(|schema| schema != name.text) {
             let error = Error::unsupported("a schema other than public").at(name.at);
             let is_catalog = CATALOGS.contains(&&name.text[..]);
             return stop(if is_catalog { error.hint(SCHEMA_HINT) } else { error });
         }
-        self.take_name(Class::Reserved)
+        Ok(self.take_name(Class::Reserved)?.of(name))
+    }
+
+    /// The table in front of a column or of `*`, which can have a schema in front of it too
+    fn owner(&mut self) -> Parsed<Option<Name>> {
+        let mut owner: Option<Name> = None;
+        while self.is_sign(1, ".") && self.is_name(if owner.is_some() { Class::Reserved } else { Class::Name }) {
+            let name = self.take_name(Class::Reserved)?;
+            self.expect(".")?;
+            owner = Some(match owner {
+                None => name,
+                Some(schema) if schema.schema.is_none() => name.of(schema),
+                Some(all) => return stop(Error::unsupported("a database in front of a schema").at(all.at)),
+            });
+        }
+        Ok(owner)
     }
 
     /// `AS name`, or only the name
@@ -411,7 +410,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
-            explain|prepare|execute|deallocate|discard all",
+            explain|prepare|execute|deallocate|discard all|alter table|alter index|truncate",
         );
         match first {
             Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
@@ -421,6 +420,8 @@ impl Parser<'_> {
             Some("begin" | "start") => self.begin(),
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
+            Some("alter table" | "alter index") => self.alter().map(Statement::AlterTable),
+            Some("truncate") => self.truncate(),
             Some("set") => self.set(),
             Some("reset" | "show") => self.reset_or_show(),
             Some("vacuum") => self.vacuum(),
@@ -502,7 +503,7 @@ impl Parser<'_> {
             let Some(isolation) = self.modes()? else {
                 return self.refuse("SET TRANSACTION without ISOLATION LEVEL");
             };
-            let name = Name { text: "default_transaction_isolation".to_string(), at };
+            let name = Name::new("default_transaction_isolation", at);
             let set = Statement::Set(name, Some(isolation.to_string()));
             return Ok(if default { set } else { Statement::SetIsolation(isolation) });
         }
@@ -522,7 +523,7 @@ impl Parser<'_> {
     fn setting_name(&mut self, renamed: &[(&str, &str)]) -> Parsed<Name> {
         let at = self.at();
         if let Some((_, name)) = renamed.iter().find(|(phrase, _)| self.eat(phrase)) {
-            return Ok(Name { text: name.to_string(), at });
+            return Ok(Name::new(*name, at));
         }
         let mut name = self.name()?;
         while self.eat(".") {
@@ -590,10 +591,9 @@ impl Parser<'_> {
         if !self.eat("( costs off )") && self.is("(") && !self.opens_query() {
             return self.refuse("EXPLAIN with an option other than COSTS OFF");
         }
-        if self.is("execute") {
-            return self.refuse("EXPLAIN EXECUTE");
+        if let Some(what) = self.phrase("create|declare|execute|refresh") {
+            return self.refuse(&format!("EXPLAIN {}", what.to_uppercase()));
         }
-        self.without("declare|refresh")?;
         self.query_or_change().map(Statement::Explain)
     }
 
@@ -628,8 +628,9 @@ impl Parser<'_> {
 impl Parser<'_> {
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
-        if self.eat("table") {
-            return self.create_table().map(Statement::CreateTable);
+        // An UNLOGGED table may be empty after a crash. Here it is one like the others.
+        if self.eat("table|unlogged table") {
+            return self.create_table();
         }
         let unique = self.eat("unique");
         if self.eat("index") {
@@ -671,34 +672,171 @@ impl Parser<'_> {
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
         self.eat("nulls distinct");
-        self.without("nulls not distinct|where")?;
+        self.without("nulls not distinct")?;
+        self.fill_factor()?;
+        self.without("where")?;
         Ok(CreateIndex { name, if_not_exists, unique, table, columns })
     }
 
-    fn create_table(&mut self) -> Parsed<CreateTable> {
+    fn create_table(&mut self) -> Parsed<Statement> {
         let if_not_exists = self.eat("if not exists");
-        let name = self.table()?;
-        if self.is("as") {
-            return self.refuse("CREATE TABLE AS");
-        }
-        if self.is("( )") {
-            return self.refuse("a table without columns");
+        let name = Name { schema: None, ..self.table()? };
+        // Names without types are those for the columns of a query.
+        let has_names = self.is("(") && (self.is_sign(2, ",") || self.is_sign(2, ")"));
+        if has_names || !self.is("(") {
+            let columns = if has_names { self.tuple(Self::name)? } else { Vec::new() };
+            self.fill_factor()?;
+            return self.table_as(name, if_not_exists, columns).map(Statement::CreateTableAs);
         }
         let mut table = CreateTable { name, if_not_exists, columns: vec![], keys: vec![], checks: vec![] };
-        self.tuple(|parser| {
-            parser.without("like|not null")?;
-            let name = parser.constraint_name()?;
-            if parser.constraint(&mut table, name, None)? { Ok(()) } else { parser.column(&mut table) }
-        })?;
-        settle_keys(&mut table);
-        Ok(table)
+        if !self.eat("( )") {
+            self.tuple(|parser| parser.column_or_constraint(&mut table))?;
+        }
+        self.fill_factor()?;
+        Ok(Statement::CreateTable(table))
+    }
+
+    /// The query of a CREATE TABLE, from its AS on
+    fn table_as(&mut self, name: Name, if_not_exists: bool, columns: Vec<Name>) -> Parsed<CreateTableAs> {
+        self.expect("as")?;
+        if self.is("execute") {
+            return self.refuse("CREATE TABLE AS EXECUTE");
+        }
+        let select = Box::new(self.select()?);
+        let mut is_empty = false;
+        if self.eat("with") {
+            is_empty = self.eat("no");
+            self.expect("data")?;
+        }
+        Ok(CreateTableAs { name, if_not_exists, columns, select, is_empty })
+    }
+
+    /// `WITH (fillfactor = 75)`, which says how much room the pages of a file keep. There are none here.
+    fn fill_factor(&mut self) -> Parsed<()> {
+        if !self.eat("with ( fillfactor =") {
+            return Ok(());
+        }
+        let value = self.setting()?;
+        if !value.parse().is_ok_and(|percent| matches!(percent, 10..=100)) {
+            let error = Error::new("22023", format!("value {value} out of bounds for option \"fillfactor\""));
+            return stop(error.detail("Valid values are between \"10\" and \"100\"."));
+        }
+        if self.is(",") { self.refuse("a storage parameter other than fillfactor") } else { self.expect(")") }
+    }
+
+    /// A column with its keys and checks, or one of those alone
+    fn column_or_constraint(&mut self, table: &mut CreateTable) -> Parsed<()> {
+        self.without("like")?;
+        let name = self.constraint_name()?;
+        self.without("not null")?;
+        if self.constraint(table, name, None)? { Ok(()) } else { self.column(table) }
+    }
+
+    fn alter(&mut self) -> Parsed<AlterTable> {
+        let is_index = self.eat("alter index");
+        if !is_index {
+            self.expect("alter table")?;
+        }
+        let if_exists = self.eat("if exists");
+        let name = self.only_table()?;
+        let actions = if self.eat("rename") {
+            vec![self.rename()?]
+        } else if is_index {
+            return self.refuse("ALTER INDEX with anything but RENAME TO");
+        } else {
+            self.list(|parser| parser.action(&name))?
+        };
+        Ok(AlterTable { is_index, if_exists, name, actions })
+    }
+
+    /// The name of a table without those that inherit from it. No table has such ones, so ONLY and the star do nothing.
+    fn only_table(&mut self) -> Parsed<Name> {
+        self.eat("only");
+        let name = self.table()?;
+        self.eat("*");
+        Ok(name)
+    }
+
+    fn truncate(&mut self) -> Parsed<Statement> {
+        self.expect("truncate")?;
+        self.eat("table");
+        let names = self.list(Self::only_table)?;
+        let restarts = self.begins("restart identity")?;
+        if !restarts {
+            self.begins("continue identity")?;
+        }
+        // Nothing can depend on the rows of a table yet, so these do the same.
+        self.eat("cascade|restrict");
+        Ok(Statement::Truncate(names, restarts))
+    }
+
+    fn rename(&mut self) -> Parsed<Action> {
+        if self.eat("to") {
+            return self.name().map(Action::Rename);
+        }
+        let is_constraint = self.eat("constraint");
+        if !is_constraint {
+            self.eat("column");
+        }
+        let name = self.name()?;
+        self.expect("to")?;
+        let new = self.name()?;
+        Ok(if is_constraint { Action::RenameConstraint(name, new) } else { Action::RenameColumn(name, new) })
+    }
+
+    /// Something that ALTER TABLE does with the table of this name
+    fn action(&mut self, table: &Name) -> Parsed<Action> {
+        if self.eat("add") {
+            let is_column = self.eat("column");
+            let if_not_exists = self.eat("if not exists");
+            let mut part =
+                CreateTable { name: table.clone(), if_not_exists, columns: vec![], keys: vec![], checks: vec![] };
+            if is_column || if_not_exists {
+                self.column(&mut part)?;
+            } else {
+                self.column_or_constraint(&mut part)?;
+            }
+            return Ok(Action::Add(part));
+        }
+        if self.eat("drop") {
+            let action = if self.eat("constraint") { Action::DropConstraint } else { Action::DropColumn };
+            self.eat("column");
+            let if_exists = self.eat("if exists");
+            let name = self.name()?;
+            // Nothing outside of a table can depend on a part of it yet, so these do the same.
+            self.eat("cascade|restrict");
+            return Ok(action(name, if_exists));
+        }
+        self.without("alter constraint")?;
+        if !self.eat("alter") {
+            return self.without(ACTIONS).and(Err(self.unexpected()));
+        }
+        self.eat("column");
+        let name = self.name()?;
+        Ok(match self.phrase("set default|drop default|set not null|drop not null|set data type|type") {
+            Some(phrase) => {
+                self.eat(phrase);
+                match phrase {
+                    "set default" => Action::Default(name, Some(self.expr()?)),
+                    "drop default" => Action::Default(name, None),
+                    "set not null" => Action::NotNull(name, true),
+                    "drop not null" => Action::NotNull(name, false),
+                    _ => Action::Type(name, self.kind()?, self.optional("using")?),
+                }
+            }
+            None => {
+                return self
+                    .without("add generated|drop expression|drop identity|options (|reset (|restart|set")
+                    .and(Err(self.unexpected()));
+            }
+        })
     }
 
     /// The name of a constraint, or an empty one. Its place is where the constraint begins.
     fn constraint_name(&mut self) -> Parsed<Name> {
         let at = self.at();
         let text = if self.eat("constraint") { self.name()?.text } else { String::new() };
-        Ok(Name { text, at })
+        Ok(Name::new(text, at))
     }
 
     /// Takes a key or a check, if one comes next. A key has its own list of columns, unless it is behind one.
@@ -711,16 +849,22 @@ impl Parser<'_> {
                 let message = format!("multiple primary keys for table \"{}\" are not allowed", table.name.text);
                 return stop(Error::new("42P16", message).at(name.at));
             }
-            let columns = match column {
+            let mut key = Key { name, columns: Vec::new(), primary, index: None };
+            match column {
                 Some(column) => {
                     column.not_null |= primary;
-                    vec![column.name.clone()]
+                    key.columns.push(column.name.clone());
                 }
-                None => self.tuple(Self::name)?,
-            };
-            table.keys.push(Key { name, columns, primary });
+                None if self.eat("using index") => key.index = Some(self.name()?),
+                None => key.columns = self.tuple(Self::name)?,
+            }
+            table.keys.push(key);
         } else if self.eat("check") {
-            self.check(table, name)?;
+            self.expect("(")?;
+            let expr = self.expr()?;
+            self.expect(")")?;
+            self.without("enforced|not enforced|not valid")?;
+            table.checks.push(Check { name, expr });
         } else {
             return if name.text.is_empty() { Ok(false) } else { Err(self.unexpected()) };
         }
@@ -728,25 +872,6 @@ impl Parser<'_> {
             return self.refuse(&format!("a table with more than {MOST_CONSTRAINTS} keys and checks"));
         }
         Ok(true)
-    }
-
-    fn check(&mut self, table: &mut CreateTable, mut name: Name) -> Parsed<()> {
-        self.columns.clear();
-        self.expect("(")?;
-        let expr = self.expr()?;
-        self.expect(")")?;
-        self.without("enforced|not enforced|not valid")?;
-        let names: HashSet<&str> = table.checks.iter().map(|check| &check.name.text[..]).collect();
-        let taken = |name: &str| names.contains(name);
-        if name.text.is_empty() {
-            // The name has the column in it if there is only one.
-            let column = self.columns.first().filter(|first| self.columns.iter().all(|other| other == *first));
-            name.text = free_name(&table.name.text, column.map_or("", |column| &column.text), "check", taken);
-        } else if taken(&name.text) {
-            return stop(Error::new("42710", format!("check constraint \"{}\" already exists", name.text)));
-        }
-        table.checks.push(Check { name, expr });
-        Ok(())
     }
 
     fn column(&mut self, table: &mut CreateTable) -> Parsed<()> {
@@ -821,18 +946,21 @@ impl Parser<'_> {
 
     fn kind(&mut self) -> Parsed<Type> {
         let at = self.at();
-        let is_plain = !self.eat("pg_catalog .") && self.word(0).kind != Kind::Quoted;
+        let is_quoted = self.word(0).kind == Kind::Quoted;
         let name = match LONG_TYPES.iter().find(|name| self.eat(name)) {
-            Some(name) => name.to_string(),
-            None => self.take_name(Class::Function)?.text,
+            Some(name) => Name::new(*name, at),
+            None => self.name_in(OWN, Class::Function)?,
         };
-        // In quotes or behind the schema, this names another type.
-        let name = if name == "char" && !is_plain { "\"char\"".to_string() } else { name };
-        let Some(kind) = Type::named(&name) else {
-            if TYPES.split('|').any(|other| other == name) {
+        // In quotes or behind a schema, a word such as `integer` names no type, and `char` another one.
+        let is_word = !is_quoted && name.schema.is_none();
+        let (shown, is_there) = (name.shown(), !name.is_in("public"));
+        let name = if name.text == "char" && !is_word { "\"char\"" } else { &name.text };
+        let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name);
+        let Some(kind) = Type::named(name).filter(is_it) else {
+            if is_there && TYPES.split('|').any(|other| other == name) {
                 return stop(Error::unsupported(format!("the type {name}")).at(at));
             }
-            return stop(Error::new("42704", format!("type \"{name}\" does not exist")).at(at));
+            return stop(Error::new("42704", format!("type \"{shown}\" does not exist")).at(at));
         };
         if !self.is("(") {
             return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
@@ -845,7 +973,7 @@ impl Parser<'_> {
         }
         let of: fn(Option<u32>) -> Type = if kind == Type::Char(None) { Type::Char } else { Type::Varchar };
         if kind != of(None) {
-            return match name.as_str() {
+            return match name {
                 "timestamp" | "timestamptz" => {
                     stop(Error::unsupported(format!("an argument of the type {name}")).at(at))
                 }
@@ -906,35 +1034,6 @@ impl Parser<'_> {
         let Some(size) = size else { return Err(self.unexpected()) };
         self.next += 1;
         Ok(sign * size)
-    }
-}
-
-/// Puts the primary key first and makes one key of two with the same columns, as PostgreSQL does. Those
-/// without a name get one then, and the columns of the primary key can't be NULL.
-fn settle_keys(table: &mut CreateTable) {
-    let mut written = mem::take(&mut table.keys);
-    if let Some(at) = written.iter().position(|key| key.primary) {
-        written[..=at].rotate_right(1);
-    }
-    for key in written {
-        match table.keys.iter_mut().find(|other| other.columns == key.columns) {
-            Some(other) if other.name.text.is_empty() => other.name = key.name,
-            Some(_) => {}
-            None => table.keys.push(key),
-        }
-    }
-    for at in 0..table.keys.len() {
-        let key = &table.keys[at];
-        if key.primary {
-            let names: HashSet<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
-            for column in table.columns.iter_mut().filter(|column| names.contains(&column.name.text[..])) {
-                column.not_null = true;
-            }
-        }
-        if key.name.text.is_empty() {
-            let taken = |name: &str| table.keys.iter().any(|key| key.name.text == name);
-            table.keys[at].name.text = key_name(&table.name.text, key, taken);
-        }
     }
 }
 
@@ -1041,13 +1140,15 @@ impl Parser<'_> {
     fn item(&mut self) -> Parsed<Item> {
         let at = self.at();
         if self.eat("*") {
-            return Ok(Item::All(Name { text: "*".to_string(), at }));
+            return Ok(Item::All(Name::new("*", at)));
         }
-        if self.is_sign(1, ".") && self.is_sign(2, "*") {
-            let table = self.name()?;
-            self.next += 2;
+        let start = self.next;
+        if let Some(table) = self.owner()?
+            && self.eat("*")
+        {
             return Ok(Item::AllOf(table));
         }
+        self.next = start;
         let expr = self.expr()?;
         let named = self.eat("as") || self.is_name(Class::Reserved) && !self.is(NEEDS_AS);
         let label = if named { Some(self.take_name(Class::Reserved)?) } else { None };
@@ -1087,8 +1188,8 @@ impl Parser<'_> {
             From::Query(self.query(true)?)
         } else if self.is("(") {
             return self.refuse("a join in parentheses");
-        } else if self.opens_call()? {
-            let name = self.take_name(Class::Function)?;
+        } else if self.opens_call() {
+            let name = self.name_in(OWN, Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
             let table = self.table()?;
@@ -1239,7 +1340,11 @@ impl Parser<'_> {
             return self.refuse("a list of columns in SET");
         }
         let column = self.name()?;
-        let field = if self.eat(".") { Some(self.take_name(Class::Reserved)?) } else { None };
+        let mut field = None;
+        while self.eat(".") {
+            let name = self.take_name(Class::Reserved)?;
+            field = field.or(Some(name));
+        }
         self.expect("=")?;
         Ok(Assign { column, field, value: self.value()? })
     }
@@ -1649,41 +1754,35 @@ impl Parser<'_> {
             if self.is("(") && name.text == "current_timestamp" {
                 return self.refuse("a precision of current_timestamp");
             }
-            return self.node(at, Node::Call(Call { name, args: Vec::new(), star: false, distinct: false }));
+            return self.function(name, Vec::new());
         }
-        if self.opens_call()? {
-            let name = self.take_name(Class::Function)?;
-            return self.call(name);
+        if !self.opens_call() {
+            return self.column_of_table();
         }
-        let mut name = self.name()?;
-        let mut table = None;
-        if self.eat(".") {
-            if self.is("*") {
-                return self.refuse("a row as a value");
-            }
-            table = Some(mem::replace(&mut name, self.take_name(Class::Reserved)?));
-            if self.is(".") {
-                return self.refuse("a schema in front of a column");
-            }
-        }
-        self.columns.push(name.clone());
-        self.node(at, Node::Column(table, name))
+        let name = self.name_in(OWN, Class::Function)?;
+        self.call(name)
     }
 
-    /// Whether a call comes next. All functions are PostgreSQL's own, so the only schema in front of one is theirs.
-    fn opens_call(&mut self) -> Parsed<bool> {
-        if self.is_sign(1, ".") && self.is_sign(3, "(") {
-            if self.word(0).text != "pg_catalog" {
-                return self.refuse("a function of a schema other than pg_catalog");
-            }
-            self.next += 2;
+    /// `name`, `table.name` or `schema.table.name`
+    fn column_of_table(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        let table = self.owner()?;
+        if self.is("*") {
+            return self.refuse("a row as a value");
         }
-        Ok(self.is_sign(1, "("))
+        let name = self.take_name(if table.is_some() { Class::Reserved } else { Class::Name })?;
+        self.node(at, Node::Column(table.map(Box::new), name))
+    }
+
+    /// Whether a call comes next, also of a function with its schema
+    fn opens_call(&self) -> bool {
+        self.is_sign(1, "(") || self.is_sign(1, ".") && self.is_sign(3, "(")
     }
 
     /// Whether a type comes next, and then a text. The type can have numbers behind it, as in `varchar(2) 'abc'`.
     fn is_literal(&self) -> bool {
-        let mut end = LONG_TYPES.iter().find(|name| self.is(name)).map_or(1, |name| name.split(' ').count());
+        let short = if self.is_sign(1, ".") { 3 } else { 1 };
+        let mut end = LONG_TYPES.iter().find(|name| self.is(name)).map_or(short, |name| name.split(' ').count());
         if self.is_sign(end, "(") && self.word(end + 1).kind == Kind::Number {
             let is_inside = |at: &usize| self.word(*at).kind == Kind::Number || self.is_sign(*at, ",");
             let inside = (end + 1..).take_while(is_inside).count();
@@ -1707,7 +1806,7 @@ impl Parser<'_> {
         let mut args = if self.eat("from") { self.list(Self::expr)? } else { Vec::new() };
         args.extend(characters);
         self.expect(")")?;
-        self.function(at, name, args)
+        self.function(Name::new(name, at), args)
     }
 
     /// `EXTRACT(year FROM born)`, which is the function `"extract"('year', born)`
@@ -1722,7 +1821,7 @@ impl Parser<'_> {
         self.expect("from")?;
         let args = vec![unit, self.expr()?];
         self.expect(")")?;
-        self.function(at, "extract", args)
+        self.function(Name::new("extract", at), args)
     }
 
     /// `position('b' IN name)`, which is the function `"position"(name, 'b')`
@@ -1733,12 +1832,11 @@ impl Parser<'_> {
         self.expect("in")?;
         let args = vec![self.operators(MATCH + 1)?, part];
         self.expect(")")?;
-        self.function(at, "position", args)
+        self.function(Name::new("position", at), args)
     }
 
-    fn function(&mut self, at: usize, name: &str, args: Vec<Expr>) -> Parsed<Expr> {
-        let name = Name { text: name.to_string(), at };
-        self.node(at, Node::Call(Call { name, args, star: false, distinct: false }))
+    fn function(&mut self, name: Name, args: Vec<Expr>) -> Parsed<Expr> {
+        self.node(name.at, Node::Call(Box::new(Call { name, args, star: false, distinct: false })))
     }
 
     /// `FROM 2 FOR 3` inside of `substring(name FROM 2 FOR 3)`, which is `substring(name, 2, 3)`. Like PostgreSQL, this
@@ -1756,7 +1854,7 @@ impl Parser<'_> {
 
     fn call(&mut self, name: Name) -> Parsed<Expr> {
         let at = name.at;
-        let mut call = Call { name, args: Vec::new(), star: false, distinct: false };
+        let mut call = Box::new(Call { name, args: Vec::new(), star: false, distinct: false });
         self.expect("(")?;
         if self.eat("*") {
             call.star = true;

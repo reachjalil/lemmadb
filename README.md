@@ -64,18 +64,18 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
+| **Works** | `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement runs at a time |
-| **Not yet** | `ALTER TABLE`, foreign keys, `WITH`, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
+| **Not yet** | Foreign keys, `WITH`, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
 
 How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 2,508 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
+their count, and LemmaDB to 2,602 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
 of them are refused by name, or need one that was.
 
 ## New to databases, proofs or Rattle?

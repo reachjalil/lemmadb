@@ -471,8 +471,13 @@ fn a_crash_leaves_a_statement_whole_or_not_at_all() {
         "CREATE INDEX ON b (m)",
         "BEGIN; UPDATE b SET m = m + n; DELETE FROM a WHERE id = 2; COMMIT",
         "BEGIN; CREATE TABLE c (n serial, m int); INSERT INTO c (m) VALUES (5); CREATE UNIQUE INDEX ON c (m); COMMIT",
+        "ALTER TABLE a ADD COLUMN n int DEFAULT 5",
+        "ALTER TABLE b DROP COLUMN m, ADD COLUMN k serial",
+        "ALTER TABLE b ADD PRIMARY KEY (n)",
         "DROP INDEX b_n_idx",
         "VACUUM",
+        "CREATE TABLE d AS SELECT id, s FROM a WHERE n = 5",
+        "TRUNCATE a, b",
         "DROP TABLE b, c",
         "INSERT INTO a (s) VALUES ('four')",
     ] {

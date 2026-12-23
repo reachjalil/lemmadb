@@ -45,6 +45,9 @@ fn values<T>(rows: &[Vec<T>], one: fn(&T) -> String) -> String {
 /// Quotes stay away where PostgreSQL would leave them away too.
 impl Display for Name {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        if let Some(schema) = &self.schema {
+            write!(out, "{}.", Name::new(schema, 0))?;
+        }
         let simple = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
         let plain = self.text.bytes().all(simple) && !self.text.starts_with(|first: char| first.is_ascii_digit());
         if plain && class(&self.text) == Class::Name {
@@ -74,9 +77,14 @@ impl Display for Statement {
             Statement::Commit => out.write_str("COMMIT"),
             Statement::Rollback => out.write_str("ROLLBACK"),
             Statement::CreateTable(create) => create.fmt(out),
+            Statement::CreateTableAs(create) => create.fmt(out),
             Statement::CreateIndex(create) => create.fmt(out),
+            Statement::AlterTable(alter) => alter.fmt(out),
             Statement::DropTable(drop) => write!(out, "DROP TABLE {drop}"),
             Statement::DropIndex(drop) => write!(out, "DROP INDEX {drop}"),
+            Statement::Truncate(names, restarts) => {
+                write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
+            }
             Statement::Insert(insert) => insert.fmt(out),
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),
@@ -102,14 +110,65 @@ impl Display for Statement {
 impl Display for CreateTable {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let mut parts: Vec<String> = self.columns.iter().map(ColumnDef::to_string).collect();
-        for key in &self.keys {
-            let kind = if key.primary { "PRIMARY KEY" } else { "UNIQUE" };
-            parts.push(format!("CONSTRAINT {} {kind} ({})", key.name, list(&key.columns)));
-        }
-        for check in &self.checks {
-            parts.push(format!("CONSTRAINT {} CHECK ({})", check.name, check.expr));
-        }
+        parts.extend(self.constraints(false));
         write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))
+    }
+}
+
+impl Display for CreateTableAs {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let (exists, no_data) = (when(self.if_not_exists, "IF NOT EXISTS "), when(self.is_empty, " WITH NO DATA"));
+        write!(out, "CREATE TABLE {exists}{}{} AS {}{no_data}", self.name, tuple(&self.columns), self.select)
+    }
+}
+
+impl CreateTable {
+    /// Its keys and checks. Those of a column stand behind it, and so they name none.
+    fn constraints(&self, of_column: bool) -> impl Iterator<Item = String> {
+        let named = |name: &Name| if name.text.is_empty() { String::new() } else { format!("CONSTRAINT {name} ") };
+        let keys = self.keys.iter().map(move |key| {
+            let kind = if key.primary { "PRIMARY KEY" } else { "UNIQUE" };
+            let of = match &key.index {
+                Some(index) => format!(" USING INDEX {index}"),
+                None if of_column => String::new(),
+                None => format!(" ({})", list(&key.columns)),
+            };
+            format!("{}{kind}{of}", named(&key.name))
+        });
+        let checks = self.checks.iter().map(move |check| format!("{}CHECK ({})", named(&check.name), check.expr));
+        keys.chain(checks)
+    }
+}
+
+impl Display for AlterTable {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let what = if self.is_index { "INDEX" } else { "TABLE" };
+        write!(out, "ALTER {what} {}{} {}", when(self.if_exists, "IF EXISTS "), self.name, list(&self.actions))
+    }
+}
+
+impl Display for Action {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let exists = |flag| when(flag, "IF EXISTS ");
+        match self {
+            Action::Add(part) => {
+                let columns = part.columns.iter().map(ColumnDef::to_string);
+                let parts = Vec::from_iter(columns.chain(part.constraints(!part.columns.is_empty())));
+                write!(out, "ADD {}{}", when(part.if_not_exists, "COLUMN IF NOT EXISTS "), parts.join(" "))
+            }
+            Action::DropColumn(name, if_exists) => write!(out, "DROP COLUMN {}{name}", exists(*if_exists)),
+            Action::DropConstraint(name, if_exists) => write!(out, "DROP CONSTRAINT {}{name}", exists(*if_exists)),
+            Action::Default(name, None) => write!(out, "ALTER COLUMN {name} DROP DEFAULT"),
+            Action::Default(name, Some(value)) => write!(out, "ALTER COLUMN {name} SET DEFAULT {value}"),
+            Action::NotNull(name, true) => write!(out, "ALTER COLUMN {name} SET NOT NULL"),
+            Action::NotNull(name, false) => write!(out, "ALTER COLUMN {name} DROP NOT NULL"),
+            Action::Type(name, kind, using) => {
+                write!(out, "ALTER COLUMN {name} SET DATA TYPE {kind}{}", clause("USING", using))
+            }
+            Action::Rename(new) => write!(out, "RENAME TO {new}"),
+            Action::RenameColumn(name, new) => write!(out, "RENAME COLUMN {name} TO {new}"),
+            Action::RenameConstraint(name, new) => write!(out, "RENAME CONSTRAINT {name} TO {new}"),
+        }
     }
 }
 
@@ -371,7 +430,8 @@ impl Expr {
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let args = if self.star { "*".to_string() } else { list(&self.args) };
-        match &self.name.text[..] {
+        // Behind a schema, no word has a grammar of its own.
+        match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {
             // These have no parentheses in SQL.
             word if args.is_empty() && BARE.split('|').any(|bare| bare == word) => out.write_str(word),
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),

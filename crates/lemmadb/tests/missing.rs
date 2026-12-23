@@ -33,8 +33,25 @@ CREATE TABLE n (a int, FOREIGN KEY (a) REFERENCES u (a))
 CREATE TABLE n (a int CHECK (a > 0) NOT ENFORCED)
 CREATE TABLE n (a int, CHECK (a > 0) NOT VALID)
 CREATE TABLE n (a boolean DEFAULT 1 IS DISTINCT FROM 2)
-ALTER TABLE t ADD COLUMN b int
-TRUNCATE t
+CREATE TABLE n (LIKE t INCLUDING ALL)
+CREATE TABLE n (a int) WITH (autovacuum_enabled = off)
+CREATE TABLE n (a int) WITH (fillfactor = 70, autovacuum_enabled = off)
+CREATE TABLE n AS EXECUTE p
+CREATE TEMP TABLE n (a int)
+SELECT 1 AS a INTO n
+EXPLAIN CREATE TABLE n AS SELECT 1
+ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES u (a)
+ALTER TABLE t ADD COLUMN b int REFERENCES u
+ALTER TABLE t ADD CHECK (a > 0) NOT VALID
+ALTER TABLE t ADD NOT NULL a
+ALTER TABLE t VALIDATE CONSTRAINT c
+ALTER TABLE t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY
+ALTER TABLE t ALTER COLUMN a DROP IDENTITY
+ALTER TABLE u_pkey ADD COLUMN b int
+ALTER TABLE t OWNER TO u
+ALTER TABLE t ENABLE ROW LEVEL SECURITY
+ALTER INDEX u_pkey SET (fillfactor = 70)
+ALTER SEQUENCE s RESTART
 CREATE VIEW v AS SELECT 1
 CREATE SCHEMA s
 CREATE SEQUENCE s
@@ -62,7 +79,7 @@ SELECT t.ctid FROM t
 SELECT * FROM generate_series(1, 2) AS (a int)
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(pg_catalog.+) 2
-SELECT public.f(1)
+SELECT a.t.a.b FROM t
 SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
 SELECT substring('abc' FROM '2' FOR '3')
@@ -127,6 +144,36 @@ fn a_transaction_that_is_too_large_leaves_nothing() {
     let answers =
         me.run("SELECT s FROM t WHERE length(s) = 25165824; SELECT s FROM t; INSERT INTO t VALUES ('')").unwrap();
     assert_eq!(Vec::from_iter(answers.iter().map(|done| done.tag.as_str())), ["SELECT 1", "SELECT 1", "INSERT 0 1"]);
+}
+
+/// So the rows of a larger table can't all be written again at once. What doesn't need that goes on.
+#[test]
+fn a_table_that_is_too_large_keeps_its_columns() {
+    let mut me = Database::memory().connect();
+    me.run("CREATE TABLE t (id serial, s text)").unwrap();
+    for _ in 0..3 {
+        me.run("INSERT INTO t (s) SELECT repeat('x', 25165824)").unwrap();
+    }
+    for sql in [
+        "ALTER TABLE t ADD COLUMN n int",
+        "ALTER TABLE t DROP COLUMN id",
+        "ALTER TABLE t ALTER s TYPE text USING s || 'y'",
+        "BEGIN; ALTER TABLE t ADD PRIMARY KEY (id)",
+        "BEGIN; CREATE INDEX ON t (id)",
+    ] {
+        let error = me.run(sql).err().unwrap_or_else(|| panic!("{sql} ran"));
+        let told = "This writes all rows of \"t\" again.";
+        assert_eq!((error.code, error.detail.as_deref()), ("54000", Some(told)), "{sql}: {error}");
+        me.run("ROLLBACK; SELECT id, s FROM t WHERE length(s) > 9").unwrap();
+    }
+    me.run("ALTER TABLE t ADD PRIMARY KEY (id), ADD CHECK (length(s) > 9), ALTER s SET NOT NULL").unwrap();
+    me.run("ALTER TABLE t RENAME s TO long; ALTER TABLE t ALTER id TYPE bigint").unwrap();
+    me.run("CREATE INDEX i ON t (id)").unwrap();
+    assert_eq!(me.run("BEGIN; DROP INDEX i").err().unwrap().code, "54000");
+    me.run("ROLLBACK").unwrap();
+    me.run("DROP INDEX i").unwrap();
+    assert_eq!(me.run("INSERT INTO t (long) VALUES ('')").err().unwrap().code, "23514");
+    assert_eq!(me.run("SELECT id FROM t WHERE length(long) = 25165824").unwrap()[0].tag, "SELECT 3");
 }
 
 #[test]
