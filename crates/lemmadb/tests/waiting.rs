@@ -6,7 +6,7 @@
 use lemmadb::log::{Log, Memory};
 use lemmadb::{Connection, Database};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -742,4 +742,94 @@ fn no_answer_tells_of_what_a_power_cut_takes_away() {
             }
         }
     }
+}
+
+const LONG: &str = "SELECT count(*) FROM generate_series(1, 9000) a, generate_series(1, 9000) b WHERE a > b + 9000";
+
+#[test]
+fn a_long_read_leaves_room_for_other_reads() {
+    let db = Database::memory();
+    db.connect().run(START).unwrap();
+    let mut long = db.connect();
+    let stop = long.cancel_token();
+    let is_over = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let done = said(&mut long, LONG);
+            is_over.store(true, Ordering::Relaxed);
+            done
+        });
+        thread::sleep(Duration::from_millis(20));
+        let mut me = db.connect();
+        for _ in 0..100 {
+            assert_eq!(said(&mut me, "SELECT v FROM t WHERE id = 2"), "20");
+        }
+        assert!(!is_over.load(Ordering::Relaxed), "the reads had to wait for the long one");
+        // Nobody else hears of this.
+        stop.cancel();
+        assert_eq!(reader.join().unwrap(), "57014");
+        assert_eq!(said(&mut me, "SELECT v FROM t WHERE id = 2"), "20");
+    });
+}
+
+#[test]
+fn a_time_limit_ends_a_read_beside_others() {
+    let db = Database::memory();
+    db.connect().run(START).unwrap();
+    let is_over = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let mut me = db.connect();
+                while !is_over.load(Ordering::Relaxed) {
+                    assert_eq!(said(&mut me, "SELECT v FROM t WHERE id = 2"), "20");
+                }
+            });
+        }
+        let mut me = db.connect();
+        me.run("SET statement_timeout = 50").unwrap();
+        let ends = [LONG, &format!("SELECT ({LONG})")].map(|sql| {
+            let start = Instant::now();
+            (said(&mut me, sql), start.elapsed())
+        });
+        is_over.store(true, Ordering::Relaxed);
+        for (done, took) in ends {
+            assert_eq!(done, "57014");
+            assert!(took >= Duration::from_millis(50) && took < Duration::from_secs(5), "{took:?}");
+        }
+    });
+}
+
+#[test]
+fn readers_that_never_stop_leave_room_for_a_writer() {
+    let db = Database::memory();
+    db.connect().run(START).unwrap();
+    let is_over = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let readers = Vec::from_iter((0..8).map(|_| {
+            scope.spawn(|| {
+                let (mut me, mut last) = (db.connect(), 0);
+                loop {
+                    // The last read begins after the last write.
+                    let is_last = is_over.load(Ordering::SeqCst);
+                    let v: i64 = said(&mut me, "SELECT v FROM t WHERE id = 1").parse().unwrap();
+                    assert!(v >= last, "a read went back from {last} to {v}");
+                    last = v;
+                    if is_last {
+                        return last;
+                    }
+                }
+            })
+        }));
+        let mut me = db.connect();
+        let start = Instant::now();
+        for n in 100..600 {
+            assert_eq!(said(&mut me, &format!("UPDATE t SET v = {n} WHERE id = 1")), "UPDATE 1");
+            assert_eq!(said(&mut me, "SELECT v FROM t WHERE id = 1"), n.to_string());
+        }
+        let took = start.elapsed();
+        is_over.store(true, Ordering::SeqCst);
+        assert!(took < Duration::from_secs(20), "500 writes took {took:?}");
+        assert!(readers.into_iter().all(|it| it.join().unwrap() == 599));
+    });
 }

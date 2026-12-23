@@ -509,4 +509,4 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
-| Statements at work at the same time | One. The others wait for their turn, and these come in no certain order |
+| Statements at work at the same time | As many as only read. One that writes works alone. The others wait for their turn, and these come in no certain order |

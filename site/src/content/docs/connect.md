@@ -151,7 +151,7 @@ A pool keeps connections open and lends them to one part of your program after a
 | Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `search_path` and others that drivers go by. `SET` and `RESET` [are on another page](/docs/sql#settings) |
 | Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout%3D5s`. Other options of PostgreSQL's command line are refused |
 | Protocol version | 3.0 to 3.2 |
-| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statement at work has ended. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
+| Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statements at work have ended. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |
