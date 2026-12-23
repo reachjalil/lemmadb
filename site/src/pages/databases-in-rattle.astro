@@ -116,17 +116,16 @@ const words = {
         <li set:html={linked(`A public score that also [names what is missing](lemmadb/proofs/results/corpus.json), as rattleDB has it. It rests on
           rattleDB's work, too. [Our test](lemmadb/tests/corpus.py#L7-L11) fetches the statements that its authors chose, and their script that
           compares the answers, and lets it ask LemmaDB.`)} />
-        <li set:html={linked(`[Refusing a log that a newer version wrote](lemmadb/site/src/content/docs/crash.md#L99-L103).
+        <li set:html={linked(`[Refusing a log that a newer version wrote](lemmadb/site/src/content/docs/crash.md#L101-L105).
           [rattleDB](rattledb/docs/wal.md#L109-L120), [rattle-wal](rattle-wal/src/lib.rt#L116-L132) and [QEDB](qedb/docs/cli.md#L194-L197) each
           stop at a format that they don't know.`)} />
         <li set:html={linked(`Telling damage from a torn end, as [rattle-wal](rattle-wal/src/lib.rt#L122-L174) does. LemmaDB
-          [says how many whole commits stand behind the damage](lemmadb/site/src/content/docs/crash.md#L73-L79).`)} />
+          [says how many whole commits stand behind the damage](lemmadb/site/src/content/docs/crash.md#L75-L81).`)} />
       </ul>
-      <p>
-        We want to take up a fourth: a proof about the code that puts a commit on the disk before it is answered. Stele has one for a disk that
-        may keep any part of what wasn’t synced, and JomoDB_rattle has one that reaches as far as the sync of its log. We also want to learn
-        from JomoDB_rattle to publish all that the compiler says, and from mpedb-rattle to measure before moving code.
-      </p>
+      <p set:html={linked(`We want to take up a fourth: a proof about the code that puts a commit on the disk before it is answered. Stele has
+        one for a disk that may keep any part of what wasn't synced, and JomoDB_rattle has one that reaches as far as the sync of its log.
+        LemmaDB has [a test with such a disk](lemmadb/tests/power.py#L2-L13), and no proof yet. We also want to learn from JomoDB_rattle to
+        publish all that the compiler says, and from mpedb-rattle to measure before moving code.`)} />
     </div>
   </div>
 </Page>

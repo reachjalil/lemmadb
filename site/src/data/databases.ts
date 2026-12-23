@@ -23,7 +23,7 @@ export const repositories: Record<string, [owner: string, commit: string, date: 
   rattledb: ['Dampish0', '29d4534f16ab879559067fb2c8a058ff01ed16e8', '2026-12-21'],
   RattleSQL: ['RattleSQL', '8a1d103fcac9eb2c62dc5b6c5c775155bc94018c056f682395896d306a3fd85f', '2026-12-23'],
   stele: ['larsgart', '40bc07c8da5fbd5908b0067be1e25ad420abe9bc', '2026-12-23'],
-  lemmadb: ['reachjalil', '4343c572a1ee95e60740b67a3bf137c5c6346182', '2026-12-23'],
+  lemmadb: ['reachjalil', 'adf4673d866e8e1693d9be872705dbd6087a7663', '2026-12-23'],
   rattle: ['anthropics', '3237c1496bb7566637d2bacf51c67d8c984d4e56', '2026-12-17'],
 };
 
@@ -120,9 +120,9 @@ export const projects: Project[] = [
     ahead: `They are short parts to build on. rattle-wal
       [refuses to open when a whole record in the middle has a wrong checksum, and cuts off just what looks like a torn end](rattle-wal/src/lib.rt#L122-L174),
       where LemmaDB
-      [in most cases cuts the log there, keeps the rest in a file and says how many whole commits stand behind the damage](lemmadb/site/src/content/docs/crash.md#L73-L85).
+      [in most cases cuts the log there, keeps the rest in a file and says how many whole commits stand behind the damage](lemmadb/site/src/content/docs/crash.md#L75-L87).
       They have had their theorems read by [the checker's second kernel](rattle-ci/verify/action.yml#L80-L81), and
-      [nobody has done that for LemmaDB yet](lemmadb/proofs/README.md#L233). They suit people who want to read a log or Raft in one sitting.`,
+      [nobody has done that for LemmaDB yet](lemmadb/proofs/README.md#L234). They suit people who want to read a log or Raft in one sitting.`,
     license: '[Apache-2.0, as a short notice](rattle-wal/LICENSE)',
   },
   {
@@ -221,7 +221,7 @@ export const projects: Project[] = [
     tested: `[Opening the file, its lock and the command line](stele/README.md#L72-L73), and [30,000 random histories](stele/check.sh#L10-L13) on
       [a simulated disk](stele/store/torture/src/sim.rs#L52-L97).`,
     ahead: `It is ahead where LemmaDB wants to go. Its proofs are about the code that changes the file, on a disk that may keep any mix of the bytes
-      that weren't synced. LemmaDB's proofs are about [its engine, and not about the code that writes its file](lemmadb/proofs/README.md#L225). An
+      that weren't synced. LemmaDB's proofs are about [its engine, and not about the code that writes its file](lemmadb/proofs/README.md#L226). An
       early experiment of Stele is [a tiny program proved down to its system calls](stele/README.md#L93), with the contract that
       [the new value is durable if it ends with 0](stele/spikes/d0/program/src/main.rt#L62-L71). Beside it are
       [four wrong orders of system calls that the theorem refuses](stele/spikes/d0/program/proofs/Refutations.antt#L67-L205). [Typed records
@@ -234,32 +234,33 @@ export const projects: Project[] = [
     from: ['lemmadb'],
     short: 'Ours: a small server and library with PostgreSQL’s protocol',
     about: 'The code and the design of its engine, and not the code around it',
-    what: `[A small server and library for Linux and Mac](lemmadb/docs/run.md#L63-L74) with PostgreSQL's protocol and
-      [a part of its SQL](lemmadb/README.md#L60-L64), and [without passwords or TLS](lemmadb/proofs/README.md#L216). What runs is plain Rust:
-      [a script takes the contracts out of the engine's source](lemmadb/README.md#L150-L151), and Rust's compiler builds what is left, with the SQL,
+    what: `[A small server and library for Linux and Mac](lemmadb/docs/run.md#L61-L75) with PostgreSQL's protocol and
+      [a part of its SQL](lemmadb/README.md#L64-L68), and [without passwords or TLS](lemmadb/proofs/README.md#L217). What runs is plain Rust:
+      [a script takes the contracts out of the engine's source](lemmadb/README.md#L154-L155), and Rust's compiler builds what is left, with the SQL,
       the files and the network around it. [All data has to fit in memory](lemmadb/proofs/README.md#L207). It is
-      [a research preview](lemmadb/README.md#L42).`,
+      [a research preview](lemmadb/README.md#L44).`,
     proved: {
       Code: `[The eight libraries of the engine](lemmadb/proofs/README.md#L18), against their contracts and with no goal left open.
-        [No verified whole program has them in it yet](lemmadb/proofs/README.md#L227).
-        [SQL, sessions, files and the network](lemmadb/proofs/README.md#L225) are outside the proofs, and so is [the disk](lemmadb/proofs/README.md#L232).
-        [The program that people run](lemmadb/proofs/README.md#L226) is built from the same source without its contracts, and that step is tested.`,
+        [No verified whole program has them in it yet](lemmadb/proofs/README.md#L228).
+        [SQL, sessions, files and the network](lemmadb/proofs/README.md#L226) are outside the proofs, and so is [the disk](lemmadb/proofs/README.md#L233).
+        [The program that people run](lemmadb/proofs/README.md#L227) is built from the same source without its contracts, and that step is tested.`,
       Design: `[46 claims](lemmadb/proofs/README.md#L13), among them some about row and key formats, snapshots, indexes, query plans and
         [recovery from a log that lost its end](lemmadb/proofs/README.md#L163-L166).`,
       Log: `For the code there is [a public run](https://github.com/reachjalil/lemmadb/actions/runs/51199171680) that accepted all eight, with the
         engine as it is at this commit, and refused it with [each of 237 planted bugs](lemmadb/proofs/results/rattle-faults.json). The run and
         [its record](lemmadb/proofs/results/rattle.json) show the summary of [our own script](lemmadb/engine/tools/verify.py), and not all that the
-        compiler said. Rattle's authors publish no program, so [the compiler is our own build](lemmadb/docs/run.md#L116-L119) of their source. For
+        compiler said. Rattle's authors publish no program, so [the compiler is our own build](lemmadb/docs/run.md#L117-L120) of their source. For
         the design there is [the checker's record](lemmadb/proofs/results/theorems.json) from
         [another public run](https://github.com/reachjalil/lemmadb/actions/runs/51201648390).`,
     },
     tested: `The program that runs. The tests noticed [237 of 237 planted bugs](lemmadb/proofs/results/faults.json).
       [20,515 answers of the engine](lemmadb/proofs/results/postgres.json) and
       [13,634 answers to random SQL](lemmadb/proofs/results/sql-random.json) were those of PostgreSQL 18, and
-      [each acknowledged commit survived 500 kills](lemmadb/proofs/results/crashes.json). Of the 3,919 statements that rattleDB's authors chose,
-      [{{statements passed}} give the same as in PostgreSQL 17](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json),
-      and rattleDB has 3,882. Each result names the commit that it is about.
-      [Nobody has tried it by cutting the power yet](lemmadb/site/src/content/docs/crash.md#L55).`,
+      [each acknowledged commit survived 500 kills](lemmadb/proofs/results/crashes.json). In a small run each also survived
+      [a power cut on a simulated disk](lemmadb/proofs/README.md#L210), which keeps any part of what wasn't flushed.
+      [Nobody has cut the power of a real machine yet](lemmadb/site/src/content/docs/crash.md#L57). Of the 3,919 statements that rattleDB's
+      authors chose, [{{statements passed}} give the same as in PostgreSQL 17](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json),
+      and rattleDB has 3,882. Each result names the commit that it is about.`,
     ahead: `Its theorems are about whole histories of transactions, such as [what one reads while others run](lemmadb/proofs/README.md#L83) and
       [what a log that ends inside a commit gives back](lemmadb/proofs/README.md#L164). They speak of the same definitions as the contracts of
       the code. Stele is ahead of it in one thing: its proofs reach the calls that change the file, on a modelled disk. LemmaDB suits people who
