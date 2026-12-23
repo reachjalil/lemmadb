@@ -62,6 +62,9 @@ impl Database {
     }
 
     /// A new session, with its own transactions. Each thread takes its own.
+    ///
+    /// The deepest statements need about 6 MiB of stack in a debug build, and a new thread of Rust has 2. So start
+    /// one that runs SQL with `std::thread::Builder::new().stack_size(16 << 20)`.
     pub fn connect(&self) -> Connection {
         self.connect_as(sql::Login::new(sql::OWN_NAME, None))
     }

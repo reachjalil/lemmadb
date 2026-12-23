@@ -322,7 +322,8 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 
 | What | How much |
 |---|---|
-| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 0.8 GB at a start and 1.3 GB at a `VACUUM` |
+| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
+| Memory that each transaction leaves behind, also a single `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
