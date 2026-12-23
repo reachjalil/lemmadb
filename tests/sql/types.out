@@ -169,6 +169,21 @@ SELECT what FROM named WHERE who = '01234567890123456789012345678901234567890123
 ------
 (0 rows)
 
+-- A boolean becomes the letter that is shown for it, and only a text gets the whole word.
+SELECT true::name, false::name, true::text, true::varchar, 5::name, 1.5::double precision::name, '2024-02-29'::date::name;
+ name | name | text | varchar | name | name |    name    
+------+------+------+---------+------+------+------------
+ t    | f    | true | true    | 5    | 1.5  | 2024-02-29
+(1 row)
+
+INSERT INTO named VALUES (true, true), (6, 6);
+SELECT * FROM named WHERE who IN ('t', 'true', '6') ORDER BY who;
+ who | what 
+-----+------
+ 6   | 6
+ t   | true
+(2 rows)
+
 SELECT 'lower Case'::name, name 'x' || 'y', length('é'::name), 'b'::name > 'a'::name, 'a'::name = 'a'::varchar;
     name    | ?column? | length | ?column? | ?column? 
 ------------+----------+--------+----------+----------
@@ -193,7 +208,9 @@ SELECT pg_typeof(coalesce(who, what)), pg_typeof(coalesce(what, who)), pg_typeof
 -----------+-----------+-----------+-----------+-----------+-----------
  name      | text      | name      | name      | name      | name
  name      | text      | name      | name      | name      | name
-(2 rows)
+ name      | text      | name      | name      | name      | name
+ name      | text      | name      | name      | name      | name
+(4 rows)
 
 SELECT current_schema + 1;
 ERROR:  42883: operator does not exist: name + integer

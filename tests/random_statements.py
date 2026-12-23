@@ -21,6 +21,7 @@ VALUES = {
     "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
     "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
+    "name": ["", "a", "ab", "b", "B", "a ", "é"],
     "bytea": ["\\x", "\\x00", "\\x0001", "\\xff", "\\x6162"],
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
@@ -155,6 +156,7 @@ class Writer:
                      lambda: f"substr({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
                      lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",
                      lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
+            "name": [lambda: f"{any_kind()}::name"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
@@ -182,7 +184,7 @@ class Writer:
             lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({right}, {self.literal(kind)}, {self.literal(kind, 0)})",
             lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
         ]
-        if kind in ("text", "varchar(4)"):
+        if kind in ("text", "varchar(4)", "name"):
             pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%"])
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
         if kind == "boolean":

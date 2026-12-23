@@ -552,7 +552,8 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
     match (value, from, to) {
-        (Value::Flag(it), ..) if to.is_text() => text(it.to_string().into()),
+        // Only these two have a cast of their own. A name gets the letter that is shown.
+        (Value::Flag(it), _, Type::Text | Type::Varchar(_)) => text(it.to_string().into()),
         (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
         _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
         (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
