@@ -5,8 +5,10 @@
 
 use super::ast::Binary;
 use super::types::{Type, check_text, day_of, from_float, midnight, moment, to_float};
+use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 
@@ -117,10 +119,13 @@ impl Exp {
         test(self) || matches!(self, Exp::Call(_, args) if args.iter().any(|arg| arg.has(test)))
     }
 
-    /// How many parts it has
+    /// How many parts it has. A long text counts as several.
     pub fn size(&self) -> usize {
-        let Exp::Call(_, args) = self else { return 1 };
-        1 + args.iter().map(Exp::size).sum::<usize>()
+        match self {
+            Exp::Call(_, args) => 1 + args.iter().map(Exp::size).sum::<usize>(),
+            Exp::Const(Const(Value::Text(text))) => 1 + text.len() / 64,
+            _ => 1,
+        }
     }
 
     /// Whether it gives the same for each row of a statement
@@ -138,25 +143,47 @@ impl Exp {
         }
     }
 
-    pub fn eval(&self, row: &[Value]) -> Result<Value, Error> {
+    /// What it gives for a row
+    pub fn eval(&self, row: &[Value], limits: &Limits) -> Result<Value, Error> {
+        self.within(row, Room { limits, left: 4 * LARGEST })
+    }
+
+    fn within(&self, row: &[Value], room: Room) -> Result<Value, Error> {
         match self {
             Exp::Const(value) => Ok(copy_value(&value.0)),
             Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
             Exp::Param(_) | Exp::Aggregate(_) => Err(internal("an expression isn't ready to run")),
-            Exp::Call(op, args) => op.call(args, row),
+            Exp::Call(op, args) => op.call(args, row, room),
         }
+    }
+}
+
+/// What an expression may still take while it is worked out.
+#[derive(Clone, Copy)]
+struct Room<'a> {
+    limits: &'a Limits,
+    /// How many bytes more the texts can have that are there at once
+    left: usize,
+}
+
+impl Room<'_> {
+    /// What is left beside a text with so many bytes. Work on texts can take long, so this also asks the limits.
+    fn beside(self, bytes: usize) -> Result<Self, Error> {
+        self.limits.check()?;
+        let full = || Error::new("54000", "an expression can't hold more than 256 MiB of texts at once in LemmaDB");
+        Ok(Room { left: self.left.checked_sub(bytes).ok_or_else(full)?, ..self })
     }
 }
 
 impl Op {
     /// Some operations stop at the first argument that decides, so a CASE can guard a division.
-    fn call(self, args: &[Exp], row: &[Value]) -> Result<Value, Error> {
+    fn call(self, args: &[Exp], row: &[Value], mut room: Room) -> Result<Value, Error> {
         match self {
             Op::And | Op::Or => {
                 let decides = self == Op::Or;
                 let mut result = Value::Flag(!decides);
                 for arg in args {
-                    match arg.eval(row)? {
+                    match arg.within(row, room)? {
                         Value::Null => result = Value::Null,
                         Value::Flag(it) if it == decides => return Ok(Value::Flag(decides)),
                         _ => {}
@@ -165,10 +192,11 @@ impl Op {
                 Ok(result)
             }
             Op::In => {
-                let wanted = args[0].eval(row)?;
+                let wanted = args[0].within(row, room)?;
+                room = room.beside(size(&wanted))?;
                 let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
                 for arg in &args[1..] {
-                    match arg.eval(row)? {
+                    match arg.within(row, room)? {
                         Value::Null => result = Value::Null,
                         it if compare(&wanted, &it) == 1 => return Ok(Value::Flag(true)),
                         _ => {}
@@ -179,16 +207,16 @@ impl Op {
             Op::Case => {
                 let mut rest = args;
                 while let [condition, value, more @ ..] = rest {
-                    if is_true(&condition.eval(row)?) {
-                        return value.eval(row);
+                    if is_true(&condition.within(row, room)?) {
+                        return value.within(row, room);
                     }
                     rest = more;
                 }
-                rest.first().map_or(Ok(Value::Null), |last| last.eval(row))
+                rest.first().map_or(Ok(Value::Null), |last| last.within(row, room))
             }
             Op::Coalesce => {
                 for arg in args {
-                    let value = arg.eval(row)?;
+                    let value = arg.within(row, room)?;
                     if !is_null(&value) {
                         return Ok(value);
                     }
@@ -198,7 +226,8 @@ impl Op {
             Op::Concat | Op::Join => {
                 let (mut all, mut has_null) = (Vec::new(), false);
                 for arg in args {
-                    match arg.eval(row)? {
+                    match arg.within(row, room.beside(all.len())?)? {
+                        Value::Text(text) if all.is_empty() => all = text,
                         Value::Text(text) => {
                             check_size(all.len() + text.len())?;
                             all.extend(text);
@@ -208,17 +237,40 @@ impl Op {
                 }
                 Ok(if has_null && self == Op::Join { Value::Null } else { Value::Text(all) })
             }
-            _ => self.apply(&args.iter().map(|arg| arg.eval(row)).collect::<Result<Vec<_>, _>>()?),
+            Op::Most(greatest) => {
+                // NULLs don't count here, unless there is nothing else.
+                let (mut best, wins) = (Value::Null, if greatest { 2 } else { 0 });
+                for arg in args {
+                    let value = arg.within(row, room.beside(size(&best))?)?;
+                    if is_null(&best) || !is_null(&value) && compare(&value, &best) == wins {
+                        best = value;
+                    }
+                }
+                Ok(best)
+            }
+            _ => {
+                // None of these has more arguments, and a list on the heap would take longer than most of them.
+                let mut values = [const { Value::Null }; 3];
+                for (value, arg) in values.iter_mut().zip(args) {
+                    *value = arg.within(row, room)?;
+                    if let Value::Text(text) = value {
+                        room = room.beside(text.len())?;
+                    }
+                }
+                let value = self.apply(&values[..args.len()], room.limits)?;
+                // A bytea is twice as long when it is a text.
+                check_size(size(&value))?;
+                Ok(value)
+            }
         }
     }
 
-    fn apply(self, args: &[Value]) -> Result<Value, Error> {
+    fn apply(self, args: &[Value], limits: &Limits) -> Result<Value, Error> {
         use Value::{Flag, Int, Null, Text};
         Ok(match (self, args) {
             (Op::IsNull, [it]) => Flag(is_null(it)),
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
-            (Op::Most(greatest), _) => most(greatest, args),
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
@@ -231,7 +283,7 @@ impl Op {
             (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
-            (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..])?,
+            (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
     }
@@ -281,7 +333,7 @@ impl Op {
         Ok(Value::Int(from_float(result)))
     }
 
-    fn on_text(self, text: &str, more: &[Value]) -> Result<Value, Error> {
+    fn on_text(self, text: &str, more: &[Value], limits: &Limits) -> Result<Value, Error> {
         use Value::{Flag, Int, Text};
         let size = text.chars().count() as i64;
         Ok(match (self, more) {
@@ -291,9 +343,9 @@ impl Op {
             (Op::Like(any_case), [Text(pattern)]) => {
                 let pattern = check_text(pattern)?;
                 Flag(if any_case {
-                    is_like(&text.to_ascii_lowercase(), &pattern.to_ascii_lowercase())?
+                    is_like(&text.to_ascii_lowercase(), &pattern.to_ascii_lowercase(), limits)?
                 } else {
-                    is_like(text, pattern)?
+                    is_like(text, pattern, limits)?
                 })
             }
             (Op::Substring, [Int(start)]) => Text(cut(text, *start, i64::MAX)),
@@ -307,9 +359,10 @@ impl Op {
             (Op::Right, [Int(count @ 0..)]) => Text(cut(text, 1 + size - count, i64::MAX)),
             (Op::Right, [Int(count)]) => Text(cut(text, 1 - count, i64::MAX)),
             (Op::Trim(start, end), _) => {
-                let away = if let [Text(away)] = more { check_text(away)? } else { " " };
-                let text = if start { text.trim_start_matches(|it| away.contains(it)) } else { text };
-                Text(if end { text.trim_end_matches(|it| away.contains(it)) } else { text }.into())
+                let away: HashSet<char> =
+                    if let [Text(away)] = more { check_text(away)? } else { " " }.chars().collect();
+                let text = if start { text.trim_start_matches(|it| away.contains(&it)) } else { text };
+                Text(if end { text.trim_end_matches(|it| away.contains(&it)) } else { text }.into())
             }
             (Op::Replace, [Text(old), Text(new)]) => {
                 let (old, new) = (check_text(old)?, check_text(new)?);
@@ -339,11 +392,9 @@ pub fn check_size(bytes: usize) -> Result<(), Error> {
     }
 }
 
-/// NULLs don't count here, unless there is nothing else.
-fn most(greatest: bool, args: &[Value]) -> Value {
-    let wins = if greatest { 2 } else { 0 };
-    let known = args.iter().filter(|arg| !is_null(arg));
-    known.reduce(|best, arg| if compare(arg, best) == wins { arg } else { best }).map_or(Value::Null, copy_value)
+/// How many bytes a text or a `bytea` has. Other values are small.
+pub fn size(value: &Value) -> usize {
+    if let Value::Text(text) = value { text.len() } else { 0 }
 }
 
 /// Whether the engine's answer to a comparison, which is 0 for less, 1 for equal and 2 for greater, is what was asked
@@ -420,33 +471,103 @@ fn cut(text: &str, start: i64, end: i64) -> Vec<u8> {
 
 /// LIKE: `%` stands for any text, `_` for any character, and `\` takes the next one as it is.
 ///
-/// Where a character doesn't fit, only the last `%` can still help by standing for one more. So this takes at
-/// most as many steps as the text and the pattern have characters, multiplied.
-fn is_like(text: &str, pattern: &str) -> Result<bool, Error> {
-    let (mut text, mut pattern) = (text.chars(), pattern.chars());
-    let mut last = None;
-    loop {
-        let before = text.clone();
-        let mut wanted = pattern.next();
-        if wanted == Some('%') {
-            last = Some((before, pattern.clone()));
-            continue;
-        }
-        // Once the text has run out, a longer `%` would only leave less of it.
-        let Some(found) = text.next() else { return Ok(wanted.is_none()) };
-        let is_any = wanted == Some('_');
-        if wanted == Some('\\') {
-            wanted = pattern.next();
-            if wanted.is_none() {
-                return Err(Error::new("22025", "LIKE pattern must not end with escape character"));
-            }
-        }
-        if !is_any && wanted != Some(found) {
-            let Some((from, after)) = &mut last else { return Ok(false) };
-            from.next();
-            (text, pattern) = (from.clone(), after.clone());
+/// The parts between the `%` are looked for one after the other, each as far to the left as it can stand. Further
+/// to the right it would only leave less of the text for the others, so this never has to go back.
+fn is_like(text: &str, pattern: &str, limits: &Limits) -> Result<bool, Error> {
+    let Some(end) = any_text(pattern) else { return Ok(begins(text, pattern)? == Some(text.len())) };
+    let Some(mut at) = begins(text, &pattern[..end])? else { return Ok(false) };
+    let mut rest = &pattern[end + 1..];
+    while let Some(end) = any_text(rest) {
+        let Some(length) = find(&text[at..], &rest[..end], limits)? else { return Ok(false) };
+        (at, rest) = (at + length, &rest[end + 1..]);
+    }
+    ends(&text[at..], rest, limits)
+}
+
+/// Where the next `%` of a pattern is that stands for any text
+fn any_text(pattern: &str) -> Option<usize> {
+    let mut bytes = pattern.bytes().enumerate();
+    while let Some((at, byte)) = bytes.next() {
+        match byte {
+            b'%' => return Some(at),
+            b'\\' => _ = bytes.next(),
+            _ => {}
         }
     }
+    None
+}
+
+/// How many bytes of a text a part of a pattern takes, if the text begins with it
+fn begins(text: &str, part: &str) -> Result<Option<usize>, Error> {
+    let (mut found, mut wanted) = (text.chars(), part.chars());
+    while let Some(mut want) = wanted.next() {
+        let Some(next) = found.next() else { return Ok(None) };
+        let is_any = want == '_';
+        if want == '\\' {
+            let none = || Error::new("22025", "LIKE pattern must not end with escape character");
+            want = wanted.next().ok_or_else(none)?;
+        }
+        if !is_any && want != next {
+            return Ok(None);
+        }
+    }
+    Ok(Some(text.len() - found.as_str().len()))
+}
+
+/// The text that a part of a pattern stands for, if it stands for only one
+fn literal(part: &str) -> Option<String> {
+    let (mut text, mut characters) = (String::with_capacity(part.len()), part.chars());
+    while let Some(next) = characters.next() {
+        text.push(match next {
+            '_' => return None,
+            '\\' => characters.next()?,
+            _ => next,
+        });
+    }
+    Some(text)
+}
+
+/// How many characters a part of a pattern takes of a text
+fn count(part: &str) -> usize {
+    let (mut count, mut characters) = (0, part.chars());
+    while let Some(next) = characters.next() {
+        if next == '\\' {
+            characters.next();
+        }
+        count += 1;
+    }
+    count
+}
+
+/// How many bytes a text has up to the end of the place where a part of a pattern first fits
+fn find(text: &str, part: &str, limits: &Limits) -> Result<Option<usize>, Error> {
+    if let Some(literal) = literal(part) {
+        return Ok(text.find(&literal).map(|at| at + literal.len()));
+    }
+    let places = (text.chars().count() + 1).saturating_sub(count(part));
+    for (at, _) in text.char_indices().take(places) {
+        limits.check()?;
+        if let Some(length) = begins(&text[at..], part)? {
+            return Ok(Some(at + length));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a text ends with the last part of a pattern
+fn ends(text: &str, part: &str, limits: &Limits) -> Result<bool, Error> {
+    let backslashes = part.len() - part.trim_end_matches('\\').len();
+    if backslashes % 2 == 1 {
+        // Nothing fits the last one, which has nothing behind it. It is an error once the text gets that far. If
+        // only `_` stand before it, PostgreSQL finds it even if the text ends there.
+        let is_found = part.starts_with('_') && part.trim_start_matches('_') == "\\";
+        return Ok(find(&format!("{text}{}", if is_found { "_" } else { "" }), part, limits)?.is_some());
+    }
+    let start = match count(part) {
+        0 => Some(text.len()),
+        count => text.char_indices().map(|(at, _)| at).rev().nth(count - 1),
+    };
+    start.map_or(Ok(false), |start| Ok(begins(&text[start..], part)?.is_some()))
 }
 
 /// A random uuid of version 4, from the system's source for secrets
@@ -461,6 +582,7 @@ fn random_uuid() -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::is_like;
+    use crate::store::Limits;
     use std::time::{Duration, Instant};
 
     /// What LIKE means, without a thought for the time it takes
@@ -491,18 +613,36 @@ mod tests {
         for pattern in texts("ab%_\\", 5) {
             for text in texts("ab", 4) {
                 // A `\` at the end is an error, if the text gets that far.
-                if let Ok(found) = is_like(&text, &pattern) {
+                if let Ok(found) = is_like(&text, &pattern, &Limits::default()) {
                     assert_eq!(found, means(text.as_bytes(), pattern.as_bytes()), "'{text}' LIKE '{pattern}'");
                 }
             }
         }
+        let is_wrong = |text, pattern| is_like(text, pattern, &Limits::default()).is_err();
+        assert!(is_wrong("ab", "a\\") && is_wrong("a", "%_\\") && is_wrong("a", "%\\"));
+        assert!(!is_wrong("a", "a\\") && !is_wrong("a", "%a\\") && !is_wrong("", "%\\"));
     }
 
+    /// A text of a million letters, with patterns that nearly fit it everywhere
     #[test]
-    fn like_gives_up_when_the_text_has_run_out() {
+    fn like_reads_a_long_text_about_once() {
         let start = Instant::now();
-        let text = "a".repeat(100_000);
-        assert_eq!(is_like(&text, &format!("%{text}b")), Ok(false));
+        let (text, part) = ("a".repeat(1_000_000), "a".repeat(50_000));
+        let nearly = [format!("%{part}b"), format!("%{part}b%"), format!("%{part}\\_%"), format!("%_{text}%")];
+        for pattern in nearly {
+            assert_eq!(is_like(&text, &pattern, &Limits::default()), Ok(false));
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    /// With a `_` in it, a part is tried at each place.
+    #[test]
+    fn like_can_be_stopped() {
+        let (start, mut limits) = (Instant::now(), Limits::default());
+        limits.start(Some(Duration::from_millis(50)), None);
+        let (text, part) = ("a".repeat(1_000_000), "a".repeat(50_000));
+        let stopped = is_like(&text, &format!("%_{part}b%"), &limits);
+        assert!(stopped.is_err_and(|error| error.code == "57014"));
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }

@@ -32,7 +32,7 @@ pub struct Word<'a> {
 /// The words of a text, with an `End` behind them. If something can't be read, they end before it and the
 /// error comes along. It only counts if the parser gets that far, since what is wrong before it goes first.
 pub fn words(sql: &str) -> (Vec<Word<'_>>, Option<Error>) {
-    let mut lexer = Lexer { sql, at: 0 };
+    let mut lexer = Lexer { sql, at: 0, single: 0 };
     let mut words = Vec::new();
     loop {
         let (word, error) = match lexer.word() {
@@ -72,7 +72,7 @@ impl Ending {
             return None;
         }
         self.open = None;
-        let mut lexer = Lexer { sql, at: self.last };
+        let mut lexer = Lexer { sql, at: self.last, single: 0 };
         while !lexer.ended() {
             let start = lexer.at;
             match lexer.word() {
@@ -156,6 +156,8 @@ fn is_in_name(byte: u8) -> bool {
 struct Lexer<'a> {
     sql: &'a str,
     at: usize,
+    /// Up to here, each + and - is known to be an operator by itself.
+    single: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -446,6 +448,10 @@ impl<'a> Lexer<'a> {
     fn sign(&mut self) -> Result<&'a str, Error> {
         let (sql, start) = (self.sql, self.at);
         let rest = &sql[start..];
+        if start < self.single {
+            self.at += 1;
+            return Ok(&rest[..1]);
+        }
         let mut length = rest.bytes().take_while(|byte| b"~!@#^&|`?+-*/%<>=".contains(byte)).count();
         // A comment can begin right behind an operator.
         for comment in ["--", "/*"] {
@@ -453,6 +459,7 @@ impl<'a> Lexer<'a> {
         }
         // `a=-1` is `a = -1`. Only an operator with one of these signs in it can end in + or -.
         if !rest[..length].contains(['~', '!', '@', '#', '^', '&', '|', '`', '?', '%']) {
+            self.single = start + length;
             while length > 1 && rest[..length].ends_with(['+', '-']) {
                 length -= 1;
             }

@@ -1,14 +1,15 @@
 //! Queries: which table is read in which way, and what becomes of the rows.
 //!
-//! The engine has an operation for most steps, and its choice of an index can't change an answer. What it
-//! can't say, such as `a + b > 3`, is worked out here. Every step works on whole lists of rows in memory.
+//! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
+//! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Order, Select};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label, plain};
 use super::catalog::{Index, Table};
-use super::eval::{Exp, Op, check_size, is_null, is_true};
+use super::eval::{Exp, Op, check_size, is_null, is_true, size};
 use super::run::{Row, Work};
 use super::types::{Type, to_float};
+use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
@@ -26,6 +27,16 @@ const LOOKUPS: usize = 1000;
 
 /// A join that looks at more pairs of rows than this would keep all other sessions waiting for minutes.
 const MOST_PAIRS: usize = 1_000_000_000;
+
+/// How many bytes of memory the rows can take that the queries of a statement make, beside those that they read
+const MOST_MEMORY: usize = 1 << 30;
+
+/// How many comparisons the engine makes for each row at most. It reads a table in one step, which nobody can stop,
+/// so with more of them `eval` looks at the rows afterwards.
+const MOST_COMPARISONS: usize = 100;
+
+/// PostgreSQL's limit for the columns of a query, and for what it orders and groups by
+const MOST_COLUMNS: usize = 1664;
 
 /// A query whose names and types are settled.
 pub struct Query<'q> {
@@ -89,9 +100,14 @@ pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result
     Ok(found)
 }
 
-pub fn passes(conditions: &[&Condition], row: &[Value]) -> Result<bool, Error> {
-    for condition in conditions {
-        if !is_true(&condition.exp.eval(row)?) {
+pub fn passes(conditions: &[&Condition], row: &[Value], limits: &Limits) -> Result<bool, Error> {
+    are_true(conditions.iter().map(|condition| &condition.exp), row, limits)
+}
+
+fn are_true<'e>(exps: impl IntoIterator<Item = &'e Exp>, row: &[Value], limits: &Limits) -> Result<bool, Error> {
+    limits.check()?;
+    for exp in exps {
+        if !is_true(&exp.eval(row, limits)?) {
             return Ok(false);
         }
     }
@@ -116,6 +132,9 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
     // JOIN binds more tightly than a comma, so an ON only sees the tables from the last comma on.
     let mut comma = 0;
     for (at, join) in select.from.iter().enumerate() {
+        if at == MOST_COLUMNS {
+            return Err(Error::unsupported(format!("a query of more than {MOST_COLUMNS} tables")));
+        }
         if join.kind == JoinKind::Comma {
             comma = at;
         }
@@ -238,12 +257,16 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec
                 None => return Err(binder.no_column(Some(name), name).at(name.at)),
             },
         }
-    }
-    // PostgreSQL's limit. The protocol has no room for many more.
-    if all.len() > 1664 {
-        return Err(Error::new("54011", "target lists can have at most 1664 entries"));
+        check_columns(all.len())?;
     }
     Ok(all)
+}
+
+fn check_columns(count: usize) -> Result<(), Error> {
+    if count > MOST_COLUMNS {
+        return Err(Error::new("54011", format!("target lists can have at most {MOST_COLUMNS} entries")));
+    }
+    Ok(())
 }
 
 /// All columns of a source, for a `*` at this place
@@ -333,6 +356,7 @@ fn order(
             keys.push((outputs.len() - 1, first));
         }
         keys.push((place, entry.descending));
+        check_columns(outputs.len())?;
     }
     Ok(keys)
 }
@@ -355,6 +379,7 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
         }
         if !keys.contains(&key.exp) {
             keys.push(key.exp);
+            check_columns(keys.len())?;
         }
     }
     Ok(keys)
@@ -396,17 +421,19 @@ fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, us
 // ---- Reading
 
 /// The condition in the engine's words, if it has them
-fn pred(exp: &Exp) -> Option<Pred> {
+fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
     let compare = |column: &usize, how: u8, value: &Exp| {
-        let value = Some(value).filter(|value| value.is_fixed())?.eval(&[]).ok()?;
+        let value = Some(value).filter(|value| value.is_fixed())?.eval(&[], limits).ok()?;
         Some(Pred::Compare(*column, how, value))
     };
     let Exp::Call(op, args) = exp else {
         return if let Exp::Column(column) = exp { compare(column, 0, &Exp::value(Value::Flag(true))) } else { None };
     };
     match (op, &args[..]) {
-        (Op::And | Op::Or, _) => all_preds(args.iter().map(pred).collect::<Option<_>>()?, *op == Op::And),
-        (Op::Not, [inner]) => Some(Pred::Not(Box::new(pred(inner)?))),
+        (Op::And | Op::Or, _) => {
+            all_preds(args.iter().map(|arg| pred(arg, limits)).collect::<Option<_>>()?, *op == Op::And)
+        }
+        (Op::Not, [inner]) => Some(Pred::Not(Box::new(pred(inner, limits)?))),
         (Op::IsNull, [Exp::Column(column)]) => Some(Pred::IsNull(*column)),
         (Op::Compare(how), [Exp::Column(column), value]) => compare(column, number(*how), value),
         (Op::Compare(how), [value, Exp::Column(column)]) => {
@@ -423,6 +450,14 @@ fn pred(exp: &Exp) -> Option<Pred> {
             all_preds(values.iter().map(|value| compare(column, 0, value)).collect::<Option<_>>()?, false)
         }
         _ => None,
+    }
+}
+
+fn comparisons(pred: &Pred) -> usize {
+    match pred {
+        Pred::And(one, other) | Pred::Or(one, other) => comparisons(one) + comparisons(other),
+        Pred::Not(inner) => comparisons(inner),
+        _ => 1,
     }
 }
 
@@ -467,10 +502,11 @@ fn in_bounds<'c, 'q>(
     index: Option<&Index>,
     conditions: &[&'c Condition<'q>],
     first: usize,
+    limits: &Limits,
 ) -> (Vec<&'c Condition<'q>>, Vec<&'c Condition<'q>>) {
     let (mut key, mut rest) = (Vec::new(), conditions.to_vec());
     for column in index.map_or(&[][..], |index| &index.columns) {
-        let says = |it: &&Condition| pred(&shifted(&it.exp, first)).and_then(|pred| limit(&pred, *column));
+        let says = |it: &&Condition| limit(&pred(&shifted(&it.exp, first), limits)?, *column);
         let has_value = rest.iter().any(|it| says(it) == Some(true));
         let (more, others): (Vec<_>, Vec<_>) = rest.iter().partition(|it| says(it) == Some(has_value));
         key.extend(more);
@@ -536,16 +572,37 @@ fn too_many() -> Error {
     Error::new("54000", format!("a query can't make more than {MOST_ROWS} rows at once in LemmaDB"))
 }
 
+fn too_large() -> Error {
+    Error::new("54000", "a query can't make rows of more than 1 GiB in LemmaDB")
+}
+
+/// How many bytes a value takes in memory
+fn bytes(value: &Value) -> usize {
+    size_of::<Value>() + size(value)
+}
+
+/// How many bytes a row takes in memory. Its list has a length and a place, and so has the memory of its values.
+fn bytes_of(row: &[Value]) -> usize {
+    2 * size_of::<Row>() + row.iter().map(bytes).sum::<usize>()
+}
+
 /// The values that expressions give for a row, as a key of a hash table. `None` if one is NULL, which equals nothing
-fn key_of(exps: &[Exp], row: &[Value]) -> Result<Option<Vec<u8>>, Error> {
-    let values = exps.iter().map(|exp| exp.eval(row)).collect::<Result<Row, _>>()?;
+fn key_of(exps: &[Exp], row: &[Value], limits: &Limits) -> Result<Option<Vec<u8>>, Error> {
+    let values = exps.iter().map(|exp| exp.eval(row, limits)).collect::<Result<Row, _>>()?;
     Ok(if values.iter().any(is_null) { None } else { encode_row(&values) })
 }
 
-/// Refuses a join before it begins, by the number of pairs that it would look at. If `is_all`, each makes a row.
-fn check_pairs(count: usize, is_all: bool) -> Result<(), Error> {
-    if is_all && count > MOST_ROWS {
-        return Err(too_many());
+/// Refuses a join before it begins, by the number of pairs that it would look at. If each of them makes a row, that
+/// has so many values.
+fn check_pairs(count: usize, values: Option<usize>) -> Result<(), Error> {
+    if let Some(values) = values {
+        let row: Row = (0..values).map(|_| Value::Null).collect();
+        if count > MOST_ROWS {
+            return Err(too_many());
+        }
+        if count.saturating_mul(bytes_of(&row)) > MOST_MEMORY {
+            return Err(too_large());
+        }
     }
     if count > MOST_PAIRS {
         let message = format!("a join can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
@@ -565,10 +622,13 @@ impl Work<'_> {
         first: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let xid = self.transaction.xid;
-        let (mut known, mut others) = (Vec::new(), Vec::new());
+        let (mut known, mut others, mut count) = (Vec::new(), Vec::new(), 0);
         for exp in conditions.iter().map(|condition| shifted(&condition.exp, first)) {
-            match pred(&exp) {
-                Some(pred) => known.push(pred),
+            match pred(&exp, &self.limits).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
+                Some(pred) => {
+                    count += comparisons(&pred);
+                    known.push(pred);
+                }
                 None => others.push(exp),
             }
         }
@@ -580,7 +640,8 @@ impl Work<'_> {
         if self.plan.is_some() {
             let number = known.and_then(|pred| plan::uses_index(self.turn.db(), table.number, &pred));
             let index = table.indexes.iter().find(|index| Some(index.number) == number);
-            self.step(|| scan_lines(table, name, index, in_bounds(index, conditions, first)));
+            let parts = in_bounds(index, conditions, first, &self.limits);
+            self.step(|| scan_lines(table, name, index, parts));
         }
         self.kept_rows(rows.unwrap_or_default(), &others)
     }
@@ -590,7 +651,7 @@ impl Work<'_> {
         if query.inputs.is_empty() {
             self.step(|| vec!["Result".to_string()]);
             let all: Vec<&Condition> = query.conditions.iter().collect();
-            return Ok(if passes(&all, &[])? { vec![Vec::new()] } else { Vec::new() });
+            return Ok(if passes(&all, &[], &self.limits)? { vec![Vec::new()] } else { Vec::new() });
         }
         let mut rows = Vec::new();
         for at in 0..query.inputs.len() {
@@ -615,8 +676,7 @@ impl Work<'_> {
                     lines
                 });
                 let alone: Vec<Exp> = conditions.iter().map(|it| shifted(&it.exp, source.first)).collect();
-                let rows = series(args)?.into_iter().map(|number| (0, vec![Value::Int(number)])).collect();
-                Ok(self.kept_rows(rows, &alone)?.into_iter().map(|(_, row)| row).collect())
+                self.series(args, &alone)
             }
         }
     }
@@ -634,19 +694,20 @@ impl Work<'_> {
         let plan = self.plan.as_mut().map(mem::take);
         let (equal, rest): (Vec<_>, Vec<_>) = both.iter().partition(|it| sides(&it.exp, first).is_some());
         let mut way = self.way(query, at, &left, &tests, &alone, &equal)?;
-        check_pairs(way.pairs(left.len()), rest.is_empty() && after.is_empty())?;
+        let is_all = rest.is_empty() && after.is_empty();
+        check_pairs(way.pairs(left.len()), is_all.then_some(first + source.columns.len()))?;
         let tests = if let Way::Lookup(..) = way { &tests } else { &rest };
         let mut rows = Vec::new();
         for (number, mut row) in left.into_iter().enumerate() {
             self.limits.check()?;
             let mut is_found = false;
             for other in way.matches(self, number) {
-                self.limits.check()?;
                 row.truncate(first);
                 row.extend(other.iter().map(copy_value));
-                if passes(tests, &row)? {
+                if passes(tests, &row, &self.limits)? {
                     is_found = true;
-                    if passes(&after, &row)? {
+                    if passes(&after, &row, &self.limits)? {
+                        self.makes(bytes_of(&row))?;
                         rows.push(copy_row(&row));
                     }
                 }
@@ -654,7 +715,8 @@ impl Work<'_> {
             if input.is_left && !is_found {
                 row.truncate(first);
                 row.extend(source.columns.iter().map(|_| Value::Null));
-                if passes(&after, &row)? {
+                if passes(&after, &row, &self.limits)? {
+                    self.makes(bytes_of(&row))?;
                     rows.push(row);
                 }
             }
@@ -702,7 +764,7 @@ impl Work<'_> {
         let (mut places, mut groups) = (HashMap::new(), vec![Vec::new()]);
         for row in right {
             self.limits.check()?;
-            let Some(key) = key_of(&own, &row)? else { continue };
+            let Some(key) = key_of(&own, &row, &self.limits)? else { continue };
             let place = *places.entry(key).or_insert(groups.len());
             if place == groups.len() {
                 groups.push(Vec::new());
@@ -712,7 +774,7 @@ impl Work<'_> {
         let mut found = Vec::new();
         for row in left {
             self.limits.check()?;
-            found.push(key_of(&keys, row)?.and_then(|key| places.get(&key).copied()).unwrap_or(0));
+            found.push(key_of(&keys, row, &self.limits)?.and_then(|key| places.get(&key).copied()).unwrap_or(0));
         }
         Ok(Way::Equal(groups, found))
     }
@@ -732,7 +794,7 @@ impl Work<'_> {
         let mut number = table.indexes.iter().find(begins).map(|index| index.number);
         let mut preds = Vec::new();
         for row in left {
-            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row)?));
+            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row, &self.limits)?));
             let all = all_preds(given.iter().map(equal).collect::<Result<_, Error>>()?, true);
             number = all.as_ref().and_then(|pred| plan::uses_index(self.turn.db(), table.number, pred));
             let (Some(pred), Some(_)) = (all, number) else { return Ok(None) };
@@ -813,29 +875,23 @@ fn shifted(exp: &Exp, first: usize) -> Exp {
     exp.replace(&mut |part| if let Exp::Column(at) = part { Some(Exp::Column(at - first)) } else { None })
 }
 
-/// What `generate_series` gives. Nothing if an argument is NULL
-fn series(args: &[Exp]) -> Result<Vec<i64>, Error> {
+/// The first number that `generate_series` gives, the step to the next one, and how many there are. There are none
+/// if an argument is NULL. The distance between two bigints can be too large for a third one.
+fn series(args: &[Exp], limits: &Limits) -> Result<(i128, i128, i128), Error> {
     let mut numbers = Vec::new();
     for arg in args {
-        match arg.eval(&[])? {
-            Value::Int(number) => numbers.push(number),
-            _ => return Ok(Vec::new()),
+        match arg.eval(&[], limits)? {
+            Value::Int(number) => numbers.push(i128::from(number)),
+            _ => return Ok((0, 1, 0)),
         }
     }
     let (start, stop, step) = (numbers[0], numbers[1], numbers.get(2).copied().unwrap_or(1));
     if step == 0 {
         return Err(Error::new("22023", "step size cannot equal zero"));
     }
-    if (stop < start) == (step > 0) && start != stop {
-        return Ok(Vec::new());
-    }
-    // The distance between two bigints can be too large for a third one.
-    let (start, stop, step) = (i128::from(start), i128::from(stop), i128::from(step));
-    let count = (stop - start) / step + 1;
-    if count > MOST_ROWS as i128 {
-        return Err(too_many());
-    }
-    Ok((0..count).map(|at| (start + at * step) as i64).collect())
+    let is_empty = (stop < start) == (step > 0) && start != stop;
+    let count = if is_empty { 0 } else { (stop - start) / step + 1 };
+    if count > MOST_ROWS as i128 { Err(too_many()) } else { Ok((start, step, count)) }
 }
 
 /// The lines of a step that is a part of another one, as EXPLAIN shows it
@@ -848,17 +904,19 @@ pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
 
 // ---- Grouping, order and limits
 
-/// The values of an aggregate for one group, whose rows have its arguments from this column on
-fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Error> {
+/// The value of an aggregate for one group, whose rows have its arguments from this column on
+fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> Result<Value, Error> {
+    limits.check()?;
     if aggregate.distinct {
-        let (mut seen, end) = (HashSet::new(), first + aggregate.args.len());
-        let new = |row: &&Row| encode_row(&row[first..end]).is_some_and(|value| seen.insert(value));
-        let mut rows: Vec<Row> = rows.iter().filter(new).map(|row| copy_row(&row[first..end])).collect();
-        // PostgreSQL finds equal values by sorting them, and the order of the texts in string_agg shows it.
-        for column in (0..end - first).rev() {
-            rows = sort_by(rows, column, false);
+        let args = rows.iter().map(|row| copy_row(&row[first..first + aggregate.args.len()])).collect();
+        let mut rows = distinct(args, aggregate.args.len(), limits)?;
+        // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
+        if matches!(aggregate.what, Total::Join | Total::Average | Total::Sum(Type::Float8)) {
+            for column in (0..aggregate.args.len()).rev() {
+                rows = sort_by(rows, column, false);
+            }
         }
-        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &rows, 0);
+        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &rows, 0, limits);
     }
     let known = || rows.iter().filter(|row| !is_null(&row[first]));
     Ok(match aggregate.what {
@@ -877,6 +935,7 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
         Total::Join => {
             let mut text: Option<Vec<u8>> = None;
             for row in known() {
+                limits.check()?;
                 if let (Value::Text(next), between) = (&row[first], &row[first + 1]) {
                     match (&mut text, between) {
                         (None, _) => text = Some(next.clone()),
@@ -889,6 +948,18 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize) -> Result<Value, Err
             text.map_or(Value::Null, Value::Text)
         }
     })
+}
+
+/// The first row of all that have the same values in their first columns
+fn distinct(rows: Vec<Row>, columns: usize, limits: &Limits) -> Result<Vec<Row>, Error> {
+    let (mut seen, mut first) = (HashSet::new(), Vec::new());
+    for row in rows {
+        limits.check()?;
+        if encode_row(&row[..columns]).is_none_or(|key| seen.insert(key)) {
+            first.push(row);
+        }
+    }
+    Ok(first)
 }
 
 fn as_float(value: &Value) -> Option<f64> {
@@ -920,8 +991,8 @@ fn sum_of(numbers: impl Iterator<Item = f64>, is_mean: bool) -> Result<Value, Er
 }
 
 /// A number of rows, or `None` for all of them
-fn count(exp: &Option<Exp>, code: &'static str, what: &str) -> Result<Option<usize>, Error> {
-    match exp.as_ref().map(|exp| exp.eval(&[])).transpose()? {
+fn count(exp: &Option<Exp>, code: &'static str, what: &str, limits: &Limits) -> Result<Option<usize>, Error> {
+    match exp.as_ref().map(|exp| exp.eval(&[], limits)).transpose()? {
         Some(Value::Int(number)) if number < 0 => Err(Error::new(code, format!("{what} must not be negative"))),
         Some(Value::Int(number)) => Ok(Some(number as usize)),
         _ => Ok(None),
@@ -932,43 +1003,54 @@ impl Work<'_> {
     /// The rows that meet all conditions
     fn kept_rows(&self, rows: Vec<(u64, Row)>, conditions: &[Exp]) -> Result<Vec<(u64, Row)>, Error> {
         let mut kept = Vec::new();
-        'rows: for (id, row) in rows {
-            self.limits.check()?;
-            for condition in conditions {
-                if !is_true(&condition.eval(&row)?) {
-                    continue 'rows;
-                }
+        for (id, row) in rows {
+            if are_true(conditions, &row, &self.limits)? {
+                kept.push((id, row));
             }
-            kept.push((id, row));
         }
         Ok(kept)
     }
 
+    /// The rows of `generate_series` that meet all conditions
+    fn series(&mut self, args: &[Exp], conditions: &[Exp]) -> Result<Vec<Row>, Error> {
+        let (start, step, count) = series(args, &self.limits)?;
+        let mut rows = Vec::new();
+        for at in 0..count {
+            let row = vec![Value::Int((start + at * step) as i64)];
+            if are_true(conditions, &row, &self.limits)? {
+                self.makes(bytes_of(&row))?;
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
     /// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
-    fn group(&self, rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
-        let mut places = HashMap::new();
+    fn group(&mut self, rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
+        let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
+        let needed: Vec<Exp> = keys.iter().chain(args).cloned().collect();
+        let rows = self.project(rows, &needed)?;
         let mut groups: Vec<(Row, Vec<Row>)> = Vec::new();
         // Without GROUP BY there is one group, also if there are no rows.
         if keys.is_empty() {
-            groups.push((Vec::new(), Vec::new()));
-            places.insert(encode_row(&[]), 0);
-        }
-        for row in rows {
-            self.limits.check()?;
-            let key = keys.iter().map(|key| key.eval(&row)).collect::<Result<Row, _>>()?;
-            let place = *places.entry(encode_row(&key)).or_insert(groups.len());
-            if place == groups.len() {
-                groups.push((key, Vec::new()));
+            groups.push((Vec::new(), rows));
+        } else {
+            let mut places = HashMap::new();
+            for mut key in rows {
+                self.limits.check()?;
+                let args = key.split_off(keys.len());
+                let place = *places.entry(encode_row(&key)).or_insert(groups.len());
+                if place == groups.len() {
+                    groups.push((key, Vec::new()));
+                }
+                groups[place].1.push(args);
             }
-            let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
-            groups[place].1.push(args.map(|arg| arg.eval(&row)).collect::<Result<_, _>>()?);
         }
         let mut out = Vec::new();
         for (mut row, members) in groups {
-            self.limits.check()?;
             let mut first = 0;
             for aggregate in aggregates {
-                row.push(total(aggregate, &members, first)?);
+                row.push(total(aggregate, &members, first, &self.limits)?);
                 first += aggregate.args.len();
             }
             out.push(row);
@@ -977,18 +1059,34 @@ impl Work<'_> {
     }
 
     /// What the items of a select list or of RETURNING give for each row
-    pub fn project(&self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
-        let values = |row: Row| {
-            self.limits.check()?;
-            items.iter().map(|item| item.eval(&row)).collect()
-        };
-        rows.into_iter().map(values).collect()
+    pub fn project(&mut self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
+        rows.into_iter().map(|row| self.values(&row, items)).collect()
+    }
+
+    /// What expressions give for a row. The new one takes its place, so only what is longer counts.
+    fn values(&mut self, row: &Row, exps: &[Exp]) -> Result<Row, Error> {
+        self.limits.check()?;
+        let mut old = bytes_of(row);
+        let mut new = Vec::with_capacity(exps.len());
+        for exp in exps {
+            let value = exp.eval(row, &self.limits)?;
+            self.makes(bytes(&value).saturating_sub(old))?;
+            old = old.saturating_sub(bytes(&value));
+            new.push(value);
+        }
+        Ok(new)
+    }
+
+    /// Counts so many bytes for a new row. All rows stay in memory, so there has to be an end to it.
+    fn makes(&mut self, bytes: usize) -> Result<(), Error> {
+        self.made = self.made.saturating_add(bytes);
+        if self.made > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
     }
 
     /// Runs a query, and gives the rows of its answer.
     pub fn query(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
-        let offset = count(&query.offset, "2201X", "OFFSET")?.unwrap_or(0);
-        let limit = count(&query.limit, "2201W", "LIMIT")?;
+        let offset = count(&query.offset, "2201X", "OFFSET", &self.limits)?.unwrap_or(0);
+        let limit = count(&query.limit, "2201W", "LIMIT", &self.limits)?;
         let end = limit.map_or(usize::MAX, |limit| limit.saturating_add(offset));
         let mut rows = match self.by_plan(query, end) {
             Some(rows) => self.project(rows, &query.items)?,
@@ -1014,12 +1112,12 @@ impl Work<'_> {
             return None;
         }
         // Without a condition, one that is always true: a value is NULL or it isn't.
-        let mut all = query.conditions.iter().map(|it| pred(&it.exp)).collect::<Option<Vec<_>>>()?;
+        let mut all = query.conditions.iter().map(|it| pred(&it.exp, &self.limits)).collect::<Option<Vec<_>>>()?;
         if all.is_empty() {
             let always = Pred::Or(Box::new(Pred::IsNull(0)), Box::new(Pred::Not(Box::new(Pred::IsNull(0)))));
             all.push(always);
         }
-        let pred = all_preds(all, true)?;
+        let pred = all_preds(all, true).filter(|pred| comparisons(pred) <= MOST_COMPARISONS)?;
         let (xid, number, down) = (self.transaction.xid, table.number, *descending);
         let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
         if self.plan.is_some() {
@@ -1032,8 +1130,9 @@ impl Work<'_> {
             let is_it = |it: &&Index| if is_early { has_order(it) == Some(true) } else { Some(it.number) == used };
             let index = table.indexes.iter().find(is_it);
             let conditions: Vec<&Condition> = query.conditions.iter().collect();
+            let parts = in_bounds(index, &conditions, 0, &self.limits);
             self.step(|| {
-                let mut lines = scan_lines(table, &query.sources[0].name, index, in_bounds(index, &conditions, 0));
+                let mut lines = scan_lines(table, &query.sources[0].name, index, parts);
                 if is_early && down {
                     lines[0] = lines[0].replacen("Scan", "Scan Backward", 1);
                 }
@@ -1070,12 +1169,12 @@ impl Work<'_> {
         }
         rows = self.project(rows, &query.items)?;
         if query.select.distinct {
-            let mut seen = HashSet::new();
-            rows.retain(|row| encode_row(&row[..query.columns.len()]).is_none_or(|key| seen.insert(key)));
+            rows = distinct(rows, query.columns.len(), &self.limits)?;
             self.step(|| vec!["Unique".to_string()]);
         }
         // Sorting keeps the order of rows that tie, so the last key goes first.
         for (at, (item, descending)) in query.order.iter().enumerate().rev() {
+            self.limits.check()?;
             rows = match at {
                 0 => top_k(rows, *item, *descending, end),
                 _ => sort_by(rows, *item, *descending),

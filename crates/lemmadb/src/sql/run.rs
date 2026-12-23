@@ -78,6 +78,8 @@ pub struct Work<'a> {
     pub notices: Vec<Error>,
     /// What EXPLAIN shows, if this is for one
     pub plan: Option<Vec<String>>,
+    /// How many bytes the rows take that its queries have made
+    pub made: usize,
 }
 
 /// A statement whose names and types are settled.
@@ -104,7 +106,7 @@ enum Fill {
     Next,
 }
 
-/// The columns that SET names, and what they get
+/// Columns that a statement gives a value to, and what they get
 type Set = Vec<(usize, Fill)>;
 
 /// The columns of the answer, and what they show of each row
@@ -113,15 +115,17 @@ type Returning = Option<(Vec<Column>, Vec<Exp>)>;
 pub struct Insert<'q> {
     rules: Rules,
     rows: Supply<'q>,
+    /// What each column of the table gets where a row has nothing of its own for it
+    fills: Vec<Fill>,
     conflict: Option<Conflict>,
     returning: Returning,
 }
 
-/// The new rows, with one `Fill` for each column of the table
+/// The new rows
 enum Supply<'q> {
-    Values(Vec<Vec<Fill>>),
-    /// The same for each row that a query gives
-    Query(Box<Query<'q>>, Vec<Fill>),
+    Values(Vec<Set>),
+    /// Those of a query, whose columns the fills use
+    Query(Box<Query<'q>>),
 }
 
 struct Conflict {
@@ -195,7 +199,7 @@ fn duplicate(table: &Table, index: &Index, row: &[Value]) -> Error {
 
 impl Rules {
     /// Checks a row before it goes into the table.
-    fn check(&self, row: &[Value]) -> Result<(), Error> {
+    fn check(&self, row: &[Value], limits: &Limits) -> Result<(), Error> {
         let table = &self.table;
         let refuse = |code, message: String| {
             let show = |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print(value));
@@ -211,7 +215,7 @@ impl Rules {
         }
         for (check, exp) in table.checks.iter().zip(&self.checks) {
             // NULL is fine, and only a plain no isn't.
-            if let Value::Flag(false) = exp.eval(row)? {
+            if let Value::Flag(false) = exp.eval(row, limits)? {
                 let what = format!("new row for relation \"{}\"", table.name);
                 let error = refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
                 return Err(error.constraint(&table.name, &check.name.text));
@@ -241,7 +245,7 @@ impl<'a> Work<'a> {
         is_alone: bool,
     ) -> Work<'a> {
         let (since, notices, plan) = (None, Vec::new(), None);
-        Work { turn, store, transaction, context, limits, since, is_alone, waited: false, notices, plan }
+        Work { turn, store, transaction, context, limits, since, is_alone, waited: false, notices, plan, made: 0 }
     }
 
     /// What the sessions share. Nobody may keep this while it waits, since the others need it too.
@@ -358,12 +362,12 @@ impl<'a> Work<'a> {
         if insert.columns.is_empty() {
             targets.extend(0..table.columns.len());
         }
-        let defaults = (0..table.columns.len()).map(|column| self.default(table, column));
-        let defaults: Vec<Fill> = defaults.collect::<Result<_, _>>()?;
+        let fills = (0..table.columns.len()).map(|column| self.default(table, column));
+        let mut fills: Vec<Fill> = fills.collect::<Result<_, _>>()?;
         let rows = match &insert.rows {
-            Rows::Defaults => Supply::Values(vec![defaults]),
+            Rows::Defaults => Supply::Values(vec![Set::new()]),
             Rows::Values(rows) => {
-                let mut filled = Vec::new();
+                let mut sets = Vec::new();
                 for row in rows {
                     if row.len() != rows[0].len() {
                         let place = row.iter().flatten().next().map_or(insert.table.at, |expr| expr.at);
@@ -371,15 +375,14 @@ impl<'a> Work<'a> {
                     }
                     let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
                     check_count(insert, targets.len(), &places)?;
-                    filled.push(self.bind_row(table, &targets, row, defaults.clone())?);
+                    sets.push(self.bind_row(table, &targets, row)?);
                 }
-                Supply::Values(filled)
+                Supply::Values(sets)
             }
             Rows::Select(select) => {
                 let (query, values) = select::bind(self, select, true)?;
                 let places: Vec<Option<usize>> = values.iter().map(|it| Some(it.at)).collect();
                 check_count(insert, targets.len(), &places)?;
-                let mut fills = defaults;
                 let mut binder = Binder::new(&[], &mut self.context, "");
                 for (column, it) in targets.iter().zip(values) {
                     check_identity(table, *column)?;
@@ -387,32 +390,27 @@ impl<'a> Work<'a> {
                     let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
                     fills[*column] = Fill::Value(value);
                 }
-                Supply::Query(Box::new(query), fills)
+                Supply::Query(Box::new(query))
             }
         };
         let conflict = insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, conflict)).transpose()?;
         let returning = self.bind_returning(table, None, &insert.returning)?;
-        Ok(Insert { rows, conflict, returning, rules })
+        Ok(Insert { rows, fills, conflict, returning, rules })
     }
 
-    fn bind_row(
-        &mut self,
-        table: &Table,
-        targets: &[usize],
-        row: &[Option<Expr>],
-        mut fills: Vec<Fill>,
-    ) -> Result<Vec<Fill>, Error> {
+    /// One row of VALUES. A column with DEFAULT is left out.
+    fn bind_row(&mut self, table: &Table, targets: &[usize], row: &[Option<Expr>]) -> Result<Set, Error> {
+        let mut set = Set::new();
         for (column, expr) in targets.iter().zip(row) {
-            if let Some(expr) = expr {
-                check_identity(table, *column)?;
-                let definition = &table.columns[*column];
-                let mut binder = Binder::new(&[], &mut self.context, "VALUES");
-                let it = binder.expr(expr)?;
-                fills[*column] =
-                    Fill::Value(binder.assign(it, &definition.name.text, definition.kind, "expression")?);
-            }
+            let Some(expr) = expr else { continue };
+            check_identity(table, *column)?;
+            let definition = &table.columns[*column];
+            let mut binder = Binder::new(&[], &mut self.context, "VALUES");
+            let it = binder.expr(expr)?;
+            let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
+            set.push((*column, Fill::Value(value)));
         }
-        Ok(fills)
+        Ok(set)
     }
 
     fn bind_conflict(&mut self, table: &Table, conflict: &ast::Conflict) -> Result<Conflict, Error> {
@@ -553,7 +551,7 @@ impl<'a> Work<'a> {
                         self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
                     }
                     Supply::Values(_) => self.step(|| vec!["Result".to_string()]),
-                    Supply::Query(query, _) => self.query(query).map(|_| ())?,
+                    Supply::Query(query) => self.query(query).map(|_| ())?,
                 }
                 self.step(|| insert.lines());
                 Ok(())
@@ -565,7 +563,7 @@ impl<'a> Work<'a> {
     /// The value that a column gets, from a row with what the expression needs
     fn filled(&mut self, table: &Table, column: usize, fill: &Fill, row: &[Value]) -> Result<Value, Error> {
         match fill {
-            Fill::Value(exp) => exp.eval(row),
+            Fill::Value(exp) => exp.eval(row, &self.limits),
             Fill::Next => {
                 let mut kept = self.kept();
                 Ok(Value::Int(next_value(self.turn.db(), &mut kept, table, column)?))
@@ -575,19 +573,21 @@ impl<'a> Work<'a> {
 
     fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
         let table = &insert.rules.table;
-        let sources: Vec<(&[Fill], Row)> = match &insert.rows {
-            Supply::Values(rows) => rows.iter().map(|fills| (&fills[..], Vec::new())).collect(),
-            Supply::Query(query, fills) => self.query(query)?.into_iter().map(|row| (&fills[..], row)).collect(),
+        let sources: Vec<(&[(usize, Fill)], Row)> = match &insert.rows {
+            Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new())).collect(),
+            Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row)).collect(),
         };
         let mut touched = HashSet::new();
         let mut done = Vec::new();
-        for (fills, source) in sources {
+        for (own, source) in sources {
             self.limits.check()?;
+            let mut fills: Vec<&Fill> = insert.fills.iter().collect();
+            own.iter().for_each(|(column, fill)| fills[*column] = fill);
             let mut row = Vec::with_capacity(fills.len());
-            for (column, fill) in fills.iter().enumerate() {
+            for (column, fill) in fills.into_iter().enumerate() {
                 row.push(self.filled(table, column, fill, &source)?);
             }
-            insert.rules.check(&row)?;
+            insert.rules.check(&row, &self.limits)?;
             done.extend(self.insert_row(insert, row, &mut touched)?);
         }
         self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
@@ -703,12 +703,12 @@ impl<'a> Work<'a> {
         let mut both = copy_row(&old);
         both.extend(copy_row(row));
         if let Some(filter) = filter
-            && !is_true(&filter.eval(&both)?)
+            && !is_true(&filter.eval(&both, &self.limits)?)
         {
             return Ok(Some(None));
         }
         let new = self.changed(table, set, &old, &both)?;
-        insert.rules.check(&new)?;
+        insert.rules.check(&new, &self.limits)?;
         let taken = self.taken(table, &new, Some(id));
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
@@ -755,7 +755,7 @@ impl<'a> Work<'a> {
         loop {
             if self.waited {
                 match self.turn.db().get(xid, number, id) {
-                    Some(now) if passes(conditions, &now)? => row = now,
+                    Some(now) if passes(conditions, &now, &self.limits)? => row = now,
                     _ => return Ok(None),
                 }
             }
@@ -765,7 +765,7 @@ impl<'a> Work<'a> {
             };
             let mut taken = None;
             let outcome = if change.set.is_some() {
-                change.rules.check(&new)?;
+                change.rules.check(&new, &self.limits)?;
                 taken = self.taken(table, &new, Some(id));
                 self.turn.update(xid, number, id, copy_row(&new))
             } else {

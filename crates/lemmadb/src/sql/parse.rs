@@ -7,6 +7,7 @@ pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::types::Type;
 use crate::Error;
+use std::collections::HashSet;
 use std::mem;
 
 /// How high a tree of expressions can be, so that whoever walks one can use recursion. A statement with such a
@@ -16,6 +17,9 @@ const HIGHEST: usize = 200;
 /// How deep expressions can stand in each other in the text. The printer puts parentheses around operands, and
 /// what the catalog has printed must be read again, whatever tree it is.
 const DEEPEST: usize = 2 * HIGHEST + 2;
+
+/// How many keys and checks a table can have. Each one is compared with all others for its name.
+const MOST_CONSTRAINTS: usize = 1600;
 
 // How tightly operators bind, from the loosest on.
 // https://www.postgresql.org/docs/18/sql-syntax-lexical.html#SQL-PRECEDENCE
@@ -618,6 +622,9 @@ impl Parser<'_> {
         } else {
             return if name.text.is_empty() { Ok(false) } else { Err(self.unexpected()) };
         }
+        if table.keys.len() + table.checks.len() > MOST_CONSTRAINTS {
+            return self.refuse(&format!("a table with more than {MOST_CONSTRAINTS} keys and checks"));
+        }
         Ok(true)
     }
 
@@ -626,7 +633,8 @@ impl Parser<'_> {
         self.expect("(")?;
         let expr = self.expr()?;
         self.expect(")")?;
-        let taken = |name: &str| table.checks.iter().any(|check| check.name.text == name);
+        let names: HashSet<&str> = table.checks.iter().map(|check| &check.name.text[..]).collect();
+        let taken = |name: &str| names.contains(name);
         if name.text.is_empty() {
             // The name has the column in it if there is only one.
             let column = self.columns.first().filter(|first| self.columns.iter().all(|other| other == *first));

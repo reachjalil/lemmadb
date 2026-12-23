@@ -207,7 +207,7 @@ impl Connection {
         // Outside of a transaction this takes one only to look things up.
         let is_own = self.transaction.is_none();
         let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
-        let context = Context { now: self.now, params, values: None, untyped: Vec::new() };
+        let context = Context::new(self.now, params, None);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
@@ -443,7 +443,7 @@ impl Connection {
             None => Transaction::new(turn.begin(repeatable), repeatable),
         };
         let values = Some(call.values.iter().map(copy_value).collect());
-        let context = Context { now: self.now, params: call.params.to_vec(), values, untyped: Vec::new() };
+        let context = Context::new(self.now, call.params.to_vec(), values);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {

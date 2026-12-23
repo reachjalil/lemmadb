@@ -26,9 +26,15 @@ pub struct Context {
     pub values: Option<Vec<Value>>,
     /// Each parameter that stood without a type where any type is fine, and where that was
     pub untyped: Vec<(usize, usize)>,
+    /// How many parts the copies of expressions have so far
+    copied: usize,
 }
 
 impl Context {
+    pub fn new(now: i64, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
+        Context { now, params, values, untyped: Vec::new(), copied: 0 }
+    }
+
     /// Every parameter needs a type, and PostgreSQL doesn't let a later place settle one for an earlier place.
     pub fn check_params(&self) -> Result<(), Error> {
         let error = |code, number: usize| {
@@ -183,21 +189,16 @@ fn can_cast(from: Type, to: Type) -> bool {
     can_store(from, to) || is_text(from) || matches!((from, to), (Int4, Bool) | (Bool, Int4))
 }
 
-/// How many parts an operand can have that is compared with more than one value. Every comparison gets a copy
-/// of its own, so if such expressions stand in each other, each level is twice as large as the one in it.
-const LARGEST: usize = 10_000;
+/// How many parts all copies of a statement can have together. An operand that is compared with more than one value
+/// is copied for each, so if such expressions stand in each other, each level is twice as large as the one in it.
+const LARGEST: usize = 1_000_000;
+
+/// How many aggregates a query can have. Each one is compared with all others, to see if it is there already.
+const MOST_AGGREGATES: usize = 1664;
 
 impl Typed {
     fn new(exp: Exp, kind: Type, at: usize) -> Typed {
         Typed { exp, kind, at, is_decimal: false }
-    }
-
-    /// The same operand for one more comparison
-    fn copy(&self) -> Result<Typed, Error> {
-        if self.exp.size() > LARGEST {
-            return Err(Error::new("54001", "expression is too complex").at(self.at));
-        }
-        Ok(self.clone())
     }
 
     fn call(op: Op, args: Vec<Exp>, kind: Type, at: usize) -> Typed {
@@ -368,6 +369,15 @@ impl<'a> Binder<'a> {
         Ok(self.settle(it, Bool)?.exp)
     }
 
+    /// The same operand for one more comparison
+    fn copy(&mut self, it: &Typed) -> Result<Typed, Error> {
+        self.context.copied += it.exp.size();
+        if self.context.copied > LARGEST {
+            return Err(Error::new("54001", "expression is too complex").at(it.at));
+        }
+        Ok(it.clone())
+    }
+
     /// Gives a type to what has none. A text is read at any length here, and a cast sees to that later.
     fn settle(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
         if it.kind != Unknown {
@@ -498,7 +508,8 @@ impl<'a> Binder<'a> {
                     false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
                     true => (Op::Or, Binary::Less, Binary::Greater),
                 };
-                let first = self.binary(first, inner.copy()?, low, at)?;
+                let copy = self.copy(&inner)?;
+                let first = self.binary(first, copy, low, at)?;
                 // The first bound can have given a parameter its type.
                 if let Exp::Param(number) = inner.exp {
                     inner.kind = self.context.params[number];
@@ -734,8 +745,8 @@ impl<'a> Binder<'a> {
             tests.push(match &operand {
                 None => self.condition(test, "CASE/WHEN")?,
                 Some(operand) => {
-                    let test = self.expr(test)?;
-                    self.binary(Binary::Equal, operand.copy()?, test, at)?.exp
+                    let (test, operand) = (self.expr(test)?, self.copy(operand)?);
+                    self.binary(Binary::Equal, operand, test, at)?.exp
                 }
             });
             values.push(self.expr(value)?);
@@ -787,7 +798,7 @@ impl<'a> Binder<'a> {
                 return Ok(Typed::call(op, args, kind, at));
             }
             ("nullif", 2) => {
-                let first = args[0].copy()?;
+                let first = self.copy(&args[0])?;
                 let (args, kind) = self.alike(args, "=", at)?;
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
                 let stays = !matches!(first.kind, Unknown | Varchar(_)) && kind != Float8;
@@ -887,6 +898,10 @@ impl<'a> Binder<'a> {
             self.aggregates.push(aggregate);
             self.aggregates.len() - 1
         });
+        if place == MOST_AGGREGATES {
+            let what = format!("a query with more than {MOST_AGGREGATES} aggregates");
+            return Err(Error::unsupported(what).at(at));
+        }
         Ok(Typed::new(Exp::Aggregate(place), kind, at))
     }
 

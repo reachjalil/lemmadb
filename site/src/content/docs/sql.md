@@ -321,9 +321,13 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 0.8 GB at a start and 1.3 GB at a `VACUUM` |
 | What one transaction writes | 64 MiB |
 | A text that an expression makes | 64 MiB |
+| All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
+| Memory for the rows that a query makes, beside those that it reads | 1 GiB |
 | Pairs of rows that the equations of a join leave | 1 billion |
+| Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
+| Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |

@@ -5,6 +5,7 @@
 use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::{parse, parse_expr};
 use lemmadb::{Error, Type};
+use std::time::{Duration, Instant};
 
 #[track_caller]
 fn one(sql: &str) -> Statement {
@@ -419,6 +420,14 @@ fn a_chain_can_be_long() {
     let tree = expr(&chain);
     assert_eq!(tree.to_string(), chain);
     assert_eq!(expr(&chain).clone(), tree);
+}
+
+/// Each sign here is an operator of its own, which the first one of them can't know without a look at all others.
+#[test]
+fn a_run_of_signs_is_looked_at_once() {
+    let start = Instant::now();
+    assert_eq!(error(&format!("SELECT 1 {} 1", "+".repeat(30_000))).code, "54001");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 }
 
 /// Makes trees at random, always the same ones for a seed.

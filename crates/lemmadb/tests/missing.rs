@@ -88,3 +88,63 @@ fn a_query_that_makes_too_many_rows_is_refused() {
         assert_eq!(error.code, "54000", "{from}: {error}");
     }
 }
+
+/// It isn't only the number of rows that counts, but also how long they are.
+#[test]
+fn a_query_whose_rows_are_too_large_is_refused() {
+    let mut me = Database::memory().connect();
+    let columns: Vec<String> = (0..500).map(|at| format!("c{at} int")).collect();
+    me.run(&format!("CREATE TABLE wide ({})", columns.join(", "))).unwrap();
+    me.run("INSERT INTO wide DEFAULT VALUES; CREATE TABLE long (t text)").unwrap();
+    me.run(&format!("INSERT INTO long VALUES ('{}')", "x".repeat(5 << 20))).unwrap();
+    for sql in [
+        "SELECT count(*) FROM wide, generate_series(1, 1000000)",
+        "SELECT count(*) FROM generate_series(1, 1000000) AS n LEFT JOIN wide ON true",
+        "SELECT count(*) FROM long, generate_series(1, 300)",
+    ] {
+        let error = me.run(sql).err().unwrap_or_else(|| panic!("{sql} ran"));
+        assert_eq!(error.to_string(), "ERROR 54000: a query can't make rows of more than 1 GiB in LemmaDB", "{sql}");
+    }
+    // These texts are as long together, but each is gone before the next one is made.
+    me.run("SELECT count(*) FROM generate_series(1, 300) AS n JOIN long ON octet_length(t || n) = 0").unwrap();
+}
+
+/// The operand of a CASE is compared with each WHEN, and so there is a copy of it for each.
+#[test]
+fn a_case_with_too_many_copies_is_refused() {
+    let mut me = Database::memory().connect();
+    let case = |arms: usize| {
+        let arms: String = (0..arms).map(|at| format!("WHEN {at} THEN {at} ")).collect();
+        format!("SELECT CASE coalesce({}) {arms}END", ["1"; 150].join(", "))
+    };
+    assert_eq!(me.run(&case(1000)).unwrap()[0].tag, "SELECT 1");
+    assert_eq!(me.run(&case(7000)).err().unwrap().to_string(), "ERROR 54001: expression is too complex");
+}
+
+/// The first three are PostgreSQL's limits, in its words.
+#[test]
+fn a_statement_that_is_too_wide_is_refused() {
+    let mut me = Database::memory().connect();
+    me.run("CREATE TABLE t (a int); INSERT INTO t VALUES (1)").unwrap();
+    let many = |part: &dyn Fn(usize) -> String| (0..1665).map(part).collect::<Vec<_>>().join(", ");
+    let entries = "ERROR 54011: target lists can have at most 1664 entries";
+    for (sql, wanted) in [
+        (format!("SELECT {} FROM t", many(&|_| "*".to_string())), entries),
+        (format!("SELECT 1 FROM t GROUP BY {}", many(&|at| format!("a + {at}"))), entries),
+        (format!("SELECT 1 FROM t ORDER BY {}", many(&|at| format!("a + {at}"))), entries),
+        (
+            format!("SELECT 1 FROM {}", many(&|at| format!("t AS t{at}"))),
+            "ERROR 0A000: a query of more than 1664 tables is not supported by LemmaDB yet",
+        ),
+        (
+            format!("SELECT concat({}) FROM t", many(&|at| format!("sum(a + {at})"))),
+            "ERROR 0A000: a query with more than 1664 aggregates is not supported by LemmaDB yet",
+        ),
+        (
+            format!("CREATE TABLE u (a int, {})", many(&|at| format!("CHECK (a <> {at})"))),
+            "ERROR 0A000: a table with more than 1600 keys and checks is not supported by LemmaDB yet",
+        ),
+    ] {
+        assert_eq!(me.run(&sql).err().unwrap().to_string(), wanted, "{}", &sql[..60]);
+    }
+}

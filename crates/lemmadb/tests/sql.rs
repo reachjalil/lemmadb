@@ -537,7 +537,38 @@ fn an_expression_cannot_use_up_the_memory() {
     assert_eq!(rows(&mut me, &format!("SELECT length({million})")), "1000000");
     assert_eq!(error(&mut me, &format!("SELECT length(replace({million}, 'a', '{thousand}'))")), refused);
     assert_eq!(error(&mut me, &format!("SELECT string_agg({million}, '') FROM generate_series(1, 70)")), refused);
-    assert_eq!(error(&mut me, &format!("SELECT length({})", vec![million; 70].join(" || "))), refused);
+    assert_eq!(error(&mut me, &format!("SELECT length({})", vec![&million[..]; 70].join(" || "))), refused);
+    // Each text here is small enough, but all of them are there at once.
+    run(
+        &mut me,
+        &format!("CREATE TABLE long (t text); INSERT INTO long VALUES (replace({million}, 'a', '{}'))", "a".repeat(30)),
+    );
+    let nest =
+        |depth: usize| format!("SELECT length({}t{}) FROM long", "replace(t, 'b', ".repeat(depth), ")".repeat(depth));
+    assert_eq!(rows(&mut me, &nest(7)), "30000000");
+    let refused = "54000 an expression can't hold more than 256 MiB of texts at once in LemmaDB";
+    assert_eq!(error(&mut me, &nest(9)), refused);
+}
+
+/// The engine only gets conditions with few comparisons, since nobody can stop it. The others are tested behind it.
+#[test]
+fn a_long_condition_finds_the_same_rows() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY); INSERT INTO t SELECT n FROM generate_series(1, 1000) AS n");
+    let threes: Vec<String> = (0..500).map(|n| (n * 3).to_string()).collect();
+    let is_three = format!("id IN ({})", threes.join(", "));
+    let not_three = threes.iter().map(|n| format!("id <> {n}")).collect::<Vec<_>>().join(" AND ");
+    for (condition, found) in [
+        (is_three.clone(), "333|166833"),
+        (not_three.clone(), "667|333667"),
+        (format!("id = 6 AND {is_three}"), "1|6"),
+        (format!("id = 6 AND {not_three}"), "0|"),
+    ] {
+        assert_eq!(rows(&mut me, &format!("SELECT count(*), sum(id) FROM t WHERE {condition}")), found);
+    }
+    let last = format!("SELECT id FROM t WHERE {is_three} ORDER BY id DESC LIMIT 2");
+    assert_eq!(rows(&mut me, &last), "999\n996");
 }
 
 /// The code and the text of each are PostgreSQL's.
