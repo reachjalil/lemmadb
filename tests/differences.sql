@@ -28,6 +28,19 @@ BEGIN;
 DROP INDEX much_small;
 ROLLBACK;
 
+-- At the start of a pipeline an index can be made and dropped, and that stays done if a later statement fails.
+-- PostgreSQL undoes it.
+\startpipeline
+CREATE INDEX much_piped ON much (small);
+SELECT 1 / 0;
+\endpipeline
+CREATE INDEX much_piped ON much (small);
+\startpipeline
+DROP INDEX much_piped;
+SELECT 1 / 0;
+\endpipeline
+DROP INDEX much_piped;
+
 -- A query of PostgreSQL's catalog is refused, and an open transaction stays open, unlike after any other error. psql
 -- sends such a query whenever somebody presses Tab, and shows nothing of it.
 BEGIN;
