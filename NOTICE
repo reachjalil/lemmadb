@@ -22,6 +22,33 @@ License. site/src/fonts has the licenses, and says who made them.
 LemmaDB is not affiliated with Anthropic or with the PostgreSQL project. PostgreSQL is a
 trademark of the PostgreSQL Community Association of Canada.
 
+Where LemmaDB refuses what PostgreSQL refuses too, its errors have PostgreSQL's words. The
+names and numbers in its catalog are PostgreSQL's as well. For these:
+
+  PostgreSQL Database Management System
+  (also known as Postgres, formerly known as Postgres95)
+
+  Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+
+  Portions Copyright (c) 1994, The Regents of the University of California
+
+  Permission to use, copy, modify, and distribute this software and its
+  documentation for any purpose, without fee, and without a written agreement
+  is hereby granted, provided that the above copyright notice and this
+  paragraph and the following two paragraphs appear in all copies.
+
+  IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+  DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+  LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+  DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+
+  THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+  INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+  AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+  ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+  PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
 LemmaDB uses no other packages. A built program also contains parts of Rust's standard
 library (Copyright The Rust Project Contributors, MIT or Apache License 2.0, see
 https://github.com/rust-lang/rust/blob/main/COPYRIGHT). In the container and in the
