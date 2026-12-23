@@ -221,7 +221,8 @@ flowchart LR
 today. First come these three:
 
 1. Version 0.1, and more of PostgreSQL's SQL.
-2. A proof that nobody hears of a commit before it is flushed to the disk.
+2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
+   small model of it.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and
