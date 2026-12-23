@@ -2,22 +2,25 @@
 -- readers than `Readers.Serves` says. In each of these histories every call has worked. Somebody reads a row, the program
 -- ends without a crash, and the next start doesn't find the row.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use abort, begin, commit, create_table, hold, insert, recover, scan
 from Rattle.lemma_core.specs.Lemmas.Isolation use and_call, nothing as no_calls
+from Rattle.lemma_core.specs.Lemmas.Recovery use same_log
 from Rattle.lemma_core.specs.Lemmas.ShowingRows use table_of
-from Rattle.lemma_core.specs.Sound use Begin, Commit, CreateTable, Hold, Insert, Reach, called, committed, recovers
+from Rattle.lemma_core.specs.Sound use
+    Begin, Commit, CreateTable, Fits, Hold, Insert, Reach, called, committed, recovers
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use File, Folder, is_there, made, settled
 from Rattle.lemma_file.specs.Form use ROOM, log_in
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
-from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
+from Rattle.lemma_file.specs.Lemmas.StoreCan use Same_rows, can_exchange, can_go_on as goes_on, read_anew
 from Rattle.lemma_file.specs.Lemmas.StoreNeeded use
     Never, begun, can_flush, new_program, nothing, reopened, starts_again
+from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_file.specs.Readers use
-    Can_be, FlushBegins, FlushEnds, FlushGoesOn, Renews, Served, Serves, Serving, Works, and_step, durable, no_step,
-    serving, with_reader
+    Can_be, FlushBegins, FlushEnds, FlushGoesOn, GoesOn, Renews, RenewsOther, Served, Serves, Serving, Shortens, Works,
+    and_step, durable, no_step, serving, with_reader
 from Rattle.lemma_file.specs.Steps use appends, starts
 from Rattle.lemma_file.specs.Store use
     Ends, Extends, Later, Nothing, Open, Program, Starts, and_step as and_one, durable_to, no_step as none_yet, opened
@@ -27,7 +30,7 @@ from std.Bool use false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌
 from std.Option use none, some
-from std.Path use refl, ◌≡◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- 1. What the program does
 
@@ -164,6 +167,21 @@ new_first now =
 -- A VACUUM can do that now, since nobody has changed the table after the flush began.
 pub can_renew : Serves Never First_table over (new_first over) × (scan (new_first over).reader 0 (new_first over).program.db ≡ some [ (1, row) ])
 can_renew = (Renews refl (and_call no_calls (Hold 2 true omega) (λ _ _. tt)) omega, refl)
+
+-- The other three steps are possible then too. The second reader can be made anew,
+pub can_renew_other : (next : Serving) × Serves Never First_table over next
+can_renew_other = (_, RenewsOther refl omega)
+
+-- another log that has the same rows can take the place of this one,
+pub can_shorten : {Reads : ℕ → Type 0} (now : Serving) → Reach now.program.db → now.coming ≡ none
+    → now.program.db.log ≡ now.program.sure → Fits (suc (length (read_anew now.program).db.status))
+    → Serves Same_rows Reads now (serving (read_anew now.program) now.folder)
+can_shorten now reach idle all few = Shortens idle (can_exchange now.program now.folder reach all)
+    (sym (same_log now.program.db reach ∙ all)) few
+
+-- and the program can go on if that fails.
+pub can_go_on : {Same : (old new : Db) → Type 0} {Reads : ℕ → Type 0} (now : Serving) → Serves Same Reads now now
+can_go_on now = GoesOn (goes_on now.program now.folder)
 
 -- ---- 3. What goes wrong otherwise
 
