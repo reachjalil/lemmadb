@@ -202,11 +202,10 @@ is enough while the program runs. `Lemmas/DiskOrders.antt` has five other orders
 answer after a flush that began before the write, and for each of them a history that loses what somebody heard of.
 
 In the last of the five a flush fails, the program is killed, and the next one believes its own flush. So LemmaDB
-writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. `start_answers` has the
-same history with this step in it, and then the answer goes out in LemmaDB's order. The model writes what the engine
-has recovered from. But `log.rs` reads the end of the file once more for that. If a flush had failed, and the system
-has dropped these bytes between the two reads, it gets what the disk has. Then the file lacks a commit that the engine
-goes on with, and nobody notices before the next start.
+writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. It writes the very bytes
+that the engine has recovered from, and doesn't read the file a second time, since the system can drop what the disk
+never got at any moment. `start_answers` has the same history with this step in it, and then the answer goes out in
+LemmaDB's order.
 
 The idea is from [Stele](https://github.com/larsgart/stele), and the model is ours. That `store.rs` and `log.rs` keep
 to it is tested and not proved. It doesn't have the head and the end mark of the real file, nor the shorter log that

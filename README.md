@@ -131,7 +131,7 @@ about 9,000 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
-refused all 237.
+refused all 270.
 
 The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
