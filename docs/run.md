@@ -132,7 +132,7 @@ RATTLE=.local/rattle python3 proofs/record.py rattle
 ```
 
 The first command gets Rattle's source and its compiler into `.local/rattle`. The second takes a quarter of an hour on four
-cores. Nearly all of that goes into Rattle's own logic and library, once, and two to three minutes into the engine.
+cores. Nearly all of that goes into Rattle's own logic and library, once, and two to four minutes into the engine.
 `proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and our script's summary.
 All eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program)
 that links them. Add `--logs target/logs` to keep all that the compiler prints.
@@ -176,8 +176,8 @@ git checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
 cd ../lemmadb && RATTLE_COMPILER=../rattle/rattle/build/rattle engine/tools/setup-compiler.sh
 ```
 
-To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
-to refuse every one. After the check above, this takes twenty to thirty minutes on four cores:
+To see whether the compiler would notice a mistake, let it judge the engine with more than 300 planted bugs, one at a time. It has
+to refuse every one. After the check above, this takes thirty to forty-five minutes on four cores:
 
 ```sh
 RATTLE=.local/rattle python3 proofs/record.py rattle-faults
