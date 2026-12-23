@@ -113,6 +113,14 @@ SELECT small FROM (SELECT small, 1 / (small - 1) AS part FROM much) AS m ORDER B
      3
 (3 rows)
 
+-- PostgreSQL works out what has no column in it before it reads any row. LemmaDB does so for each row that needs it, and
+-- none does here.
+SELECT 1 / 0 FROM much WHERE small = 9;
+ERROR:  22012: division by zero
+SELECT CASE WHEN small = 9 THEN 1 / 0 END FROM much;
+ERROR:  22012: division by zero
+UPDATE much SET small = 3000000000 WHERE small = 9;
+ERROR:  22003: integer out of range
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
  pg_typeof | pg_typeof 

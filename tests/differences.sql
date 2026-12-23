@@ -49,6 +49,12 @@ SELECT count(*) FROM much;
 -- the outer one doesn't use, so it doesn't meet the errors there.
 SELECT small FROM (SELECT small, 1 / (small - 1) AS part FROM much) AS m ORDER BY small;
 
+-- PostgreSQL works out what has no column in it before it reads any row. LemmaDB does so for each row that needs it, and
+-- none does here.
+SELECT 1 / 0 FROM much WHERE small = 9;
+SELECT CASE WHEN small = 9 THEN 1 / 0 END FROM much;
+UPDATE much SET small = 3000000000 WHERE small = 9;
+
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 
