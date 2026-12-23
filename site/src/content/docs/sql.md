@@ -17,7 +17,7 @@ LINE 1: SELECT 1 UNION SELECT 2
 
 So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
 
-Those scripts ask for what LemmaDB has. To count what is missing, we also ask statements that somebody else chose. The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, keep {{statements asked}} of them with the answers of PostgreSQL 17.11. LemmaDB gives the same answer to {{statements passed}}. [The others are listed](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json), each with the error that LemmaDB gave.
+Those scripts ask for what LemmaDB has. To count what is missing, we also ask statements that somebody else chose. The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, keep {{statements asked}} of them with the answers of PostgreSQL 17.11. LemmaDB gives the same answer to {{statements passed}}. Most of the others are refused by name. [Each is listed](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json) with the error codes of both.
 
 Another script runs each example on this page and compares what comes out.
 

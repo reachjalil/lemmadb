@@ -1029,8 +1029,8 @@
       "id": "sql-corpus",
       "area": "sql",
       "label": "tested",
-      "says": "On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's whole answer, and each miss is written down.",
-      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, one missing feature after which nearly a whole file fails, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
+      "says": "On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's answer, and each miss is written down.",
+      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. Their script compares columns with their types, rows, notices, tags and errors, but leaves out hints and most details of errors. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, a statement that goes wrong only because an earlier one was refused, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
       "theorems": [],
       "tests": ["corpus"]
     },

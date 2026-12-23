@@ -11,8 +11,8 @@ the network, and it runs a program that isn't ours. Nothing of theirs is kept he
 statement that was missed.
 
 A statement passes if the answer is the same: the names and types of the columns, the rows, the notices, the tag, and
-of an error its text and its place too. Their script leaves out hints, and an error's detail unless it is about a key
-that is there twice. What LemmaDB refuses is a miss, and so is what it does otherwise on purpose.
+of an error its text and its place too. Their script leaves out hints and most details of errors. What LemmaDB refuses
+is a miss, and so is what it does otherwise on purpose.
 
 NAME is one of their files, such as float8. It shows each miss there with both answers. Without a name all files are
 asked, and the counts are shown.
@@ -133,7 +133,8 @@ def summed_up(rows):
         "corpus": {
             "commit": f"https://github.com/Dampish0/rattledb/tree/{COMMIT}/tests/regress/sql",
             "missed": "the statement's number and line, LemmaDB's SQLSTATE, PostgreSQL's, and the first words. "
-                      "ok is no error, and none is no answer",
+                      "ok is no error, and none is no answer. LemmaDB's 0A000 is a refusal by name, and a statement "
+                      "after one can go wrong only because of it",
         },
         "files": {name: {**counts(them), "which passed": ranges(it["statement"] for it in them if it["status"] == "pass"),
                          "missed": [in_short(it) for it in them if it["status"] != "pass"]}
