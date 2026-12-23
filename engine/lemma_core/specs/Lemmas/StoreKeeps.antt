@@ -29,6 +29,7 @@ from Rattle.lemma_file.specs.Lemmas.Ends use gives
 from Rattle.lemma_file.specs.Lemmas.Starting use never_refused as file_not_refused
 from Rattle.lemma_file.specs.Lemmas.Harmless use Holds
 from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, commit_goes
+from Rattle.lemma_file.specs.Lemmas.Needed use all_work, goes_well, says, start_says
 from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Open use rests_after_begin, rests_after_replace, rests_after_start
 from Rattle.lemma_file.specs.Lemmas.Histories use
@@ -642,3 +643,20 @@ mod _ {Same : (old new : Db) → Type 0} where
       let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
       let its = takes one.it.1 seen (recover (log_in seen)).0 (recover (log_in seen)).1 refl one.commits one.reads in
       file_not_refused {whole = one.it.0} one.good.1 one.good.0 one.safe shown its.enough runs
+
+  -- And if its calls all work, it opens the database. After a flush that failed, `Store.Starts` asks for more.
+  pub can_start : {first : Moment} {may : List Kept} {before : Folder} {file : File} {seen : List ℕ} → First first
+      → Later Same first (Shut may before) → before.log ≡ some file → Shown file seen → NoneLost file.changes
+      → let (db, good) = recover (log_in seen) in
+        (whole : ℕ) × Step Same (Shut may before) (Open (opened whole db) (goes_well (starts (some seen) good) before))
+  can_start {may = may} {before} {file} {seen} begin so_far there shown none_ =
+      let (db, good) = recover (log_in seen) in
+      let (commits, _, sound) = always_fine begin so_far in
+      let one = finds_one may file seen sound.0 commits (safe_in {folder = before} sound there) shown in
+      let its = takes one.it.1 seen db good refl one.commits one.reads in
+      let plan = starts (some seen) good in
+      let done_ : says plan ≡ Done = start_says seen one.it.0 good one.head_is
+            (omega only (one.good.0, longer its.has, ap (λ l. length l) its.keeps)) in
+      (one.it.0, subst (λ a. Step Same (Shut may before)
+          (once_done (Said a) (Open (opened one.it.0 db) (goes_well plan before)) (Shut may (goes_well plan before)))) done_
+        (Starts there shown one.head_is refl (λ _ lost. absurd (lost none_)) (all_work plan before)))

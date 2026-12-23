@@ -7,7 +7,7 @@ from Rattle.lemma_file.specs.Disk use
     Act, acted, make, on_file, After, AfterKill, AfterPowerCut, AnyOf, Create, DataLost, Do, Draft, File, Finds,
     FirstPart, Folder, Left, Log, New, Nothing, OnDisk, PartOfLog, Partly, Remove, Rename, SetLen, Shown, SyncAll,
     SyncData, SyncFolder, Write, each, forgotten, given_up, is_there, now, on_disk, settled, worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, log_in, new_file, old_log_in
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, kind, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use
     Adopt, Append, Begin, Empty, Enough, Gives, Kept, Reached, Renew, Replace, Safe, Start, Stays, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, all_there, only_stored, stored
@@ -22,6 +22,7 @@ from Rattle.lemma_file.specs.Lemmas.Starting use start_is, start_reads
 from Rattle.lemma_file.specs.Steps use
     Answer, Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, appends, opens,
     put, replaces, saves, starts, starts_with, written_again
+from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Fits, frame, frames
 from native.Decide use dec_lt
 from native.List use
@@ -83,6 +84,12 @@ says_done : (most whole : ℕ) (log rest : List ℕ)
 says_done most whole log [] = refl
 says_done most whole log (_ ∷ _) = refl
 
+-- A start whose calls all work says `Done`, unless it refuses the file.
+pub start_says : (seen : List ℕ) (whole good : ℕ) → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen))
+    → says (starts (some seen) good) ≡ Done
+start_says seen whole good is enough = ap says (start_is seen whole good is enough)
+    ∙ says_done MOST whole (take good (log_in seen)) (drop good (log_in seen))
+
 starts_well : {whole : ℕ} {sure seen : List ℕ} {file : File} → whole < 2 ^ 64 → whole ≤ length sure
     → Safe (whole, sure) file → Shown file seen
     → (says (starts (some seen) (length sure)) ≡ Done) × (take (length sure) (log_in seen) ≡ sure)
@@ -91,8 +98,7 @@ starts_well {whole} {sure} {seen} {file} small first safe shown =
     let log = take (length sure) (log_in seen) in
     let same : log ≡ sure = all_of_it more longer (omega only (ap (λ l. length l) longer,
           length-take (length sure) (log_in seen), length-append sure more)) in
-    (ap says (start_is seen whole (length sure) is (omega only (first, ap (λ l. length l) same)))
-      ∙ says_done MOST whole log (drop (length sure) (log_in seen)), same)
+    (start_says seen whole (length sure) is (omega only (first, ap (λ l. length l) same)), same)
   where
     all_of_it : (more : List ℕ) → take (length sure) (log_in seen) ≡ sure ++ more → length more ≤ 0
         → take (length sure) (log_in seen) ≡ sure

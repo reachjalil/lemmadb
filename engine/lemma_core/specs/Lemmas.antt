@@ -46,6 +46,7 @@ pub mod DiskKeeps
 pub mod DiskOrders
 pub mod StoreStarts
 pub mod StoreKeeps
+pub mod StoreNeeded
 pub mod RowPlaces
 pub mod RowsTaken
 pub mod Locked

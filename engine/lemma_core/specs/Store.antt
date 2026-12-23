@@ -1,6 +1,7 @@
 -- What the program around the engine does, step for step: crates/lemmadb/src/store.rs, on the real files. The file in
 -- `Disk` is the log and nothing else. This one has a head, room and a mark, and from time to time a shorter log takes
--- its place. `Lemmas.StoreKeeps.acknowledged_rows` says what holds for it.
+-- its place. `Lemmas.StoreKeeps.acknowledged_rows` says what holds for it, and `Lemmas.StoreNeeded` what goes wrong
+-- without this or that.
 --
 -- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps` of
 -- lemma_file. What a disk does with them is in its `Disk`, and so is what is taken for granted about one. The Rust that
@@ -78,7 +79,7 @@ OnlyAnIndex payload = (table : ℕ) × (unique : Bool) × (columns : List ℕ)
 -- From time to time the program makes another engine with a shorter log, and goes on with that one. `Same old new`
 -- stands for what it has seen before it does that. The Rust reads both, and compares every row of every table that the
 -- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). That is tested, and nothing here says that it is
--- enough. A program that doesn't look can lose everything here.
+-- enough. A program that doesn't look can lose everything here (`Lemmas.StoreNeeded.careless_loses`).
 pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 where
   -- A call of the engine touches no file.
   Calls : {program : Program} {db : Db} {folder : Folder} → Call program.db db
