@@ -1153,6 +1153,9 @@ impl Work<'_> {
         let at = column_to("alter", table, name)?;
         let mut column = table.columns[at].clone();
         check_counts(column.kind)?;
+        // The sequence comes first, as in PostgreSQL, so that its mistakes are the ones that are named.
+        let options = [options, &[Counting::As(column.kind)][..]].concat();
+        self.count_in(table, &mut column, &options)?;
         let wrong = if !column.not_null {
             "must be declared NOT NULL before identity can be added"
         } else if column.is_identity() {
@@ -1161,8 +1164,6 @@ impl Work<'_> {
             "already has a default value"
         } else {
             column.identity = Some(identity);
-            let options = [options, &[Counting::As(column.kind)][..]].concat();
-            self.count_in(table, &mut column, &options)?;
             table.columns[at] = column;
             return Ok(());
         };
