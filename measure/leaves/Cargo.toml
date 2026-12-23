@@ -1,0 +1,9 @@
+[package]
+name = "leaves"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+lemmadb-core = { path = "../../crates/lemmadb-core" }
+[profile.release]
+overflow-checks = true
+[workspace]

@@ -1,143 +1,27 @@
-# What every change has to pass. Each job runs a command that does the same on your own machine.
-# The engine's own checks are in engine.yml.
-#
-# A private repository has few free minutes. So there a push runs nothing, and `gh workflow run ci.yml` runs all.
+# Only for this branch, which never gets merged: what leaves of rows cost on a disk.
 name: ci
-
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-# On main a run goes on to its end, and only the newest push waits behind it. Otherwise none would end on a busy day.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
-
-defaults:
-  run:
-    shell: bash
-
 env:
-  # Another version can format and lint otherwise, so a new one is a change like any other.
   RUSTUP_TOOLCHAIN: 1.98.0
-
 jobs:
-  check:
-    if: github.event_name != 'push' || !github.event.repository.private
+  leaves:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-      - run: ./check
-      - name: The oldest Rust that Cargo.toml promises, and the newest there is
-        run: |
-          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
-          for version in "$oldest" stable; do
-            rustup toolchain install "$version" --profile minimal
-            cargo "+$version" check --workspace --all-targets
-          done
-
-  postgres:
-    if: github.event_name != 'push' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org
-        run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-      - run: ./check postgres
-
-  program:
-    if: github.event_name != 'push' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Kill it a hundred times
-        run: LEMMADB_ROUNDS=100 cargo test --release --package lemmadb --test crash --test databases
-      - name: Cut its power, on a simulated disk
-        run: |
-          command -v strace || sudo apt-get install -y strace
-          cargo build --release --package lemmadb
-          python3 tests/power.py target/release/lemmadb
-          python3 tests/power_databases.py target/release/lemmadb
-      - name: Use it through real drivers
-        run: |
-          npm install --no-audit --no-fund --prefix tests/drivers/node-postgres
-          python3 -m venv target/python
-          target/python/bin/pip install --quiet --requirement tests/drivers/psycopg/requirements.txt
-          target/python/bin/python tests/drivers/run.py
-
-  # SQL statements that somebody else chose, and their script that asks them. It isn't ours, so nothing secret may ever be
-  # here. Many of the statements are missed, and the job fails only if one that passed no longer does, or if one that
-  # LemmaDB doesn't refuse gets another answer than from PostgreSQL 18, and the record doesn't have that yet.
-  corpus:
-    if: github.event_name != 'push' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org
-        run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-      - name: Count the statements that get PostgreSQL's answer
-        run: |
-          status=0
-          python3 tests/corpus.py --compare proofs/results/corpus.json | tee "$GITHUB_STEP_SUMMARY" || status=$?
-          if [[ $status == 75 ]]; then
-            echo "::warning::The statements couldn't be fetched, so nothing was counted. Start the job again later."
-            exit 0
-          fi
-          exit "$status"
-
-  # The engine as WebAssembly, and the site that shows it. The site is deployed from elsewhere.
-  site:
-    if: github.event_name != 'push' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-        working-directory: site
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-      # Astro can need a newer Node than the one that the runner starts with. Its image has several.
-      - run: find "$RUNNER_TOOL_CACHE/node" -path "*/24.*/x64/bin" | sort -V | tail -n 1 | grep . >> "$GITHUB_PATH"
-      - run: npm ci
-      - run: npm run build
-
-  # A minute on a Mac costs ten on Linux. So this is only for main, and only if the same passed on Linux.
-  mac:
-    if: github.event_name != 'pull_request'
-    needs: [check, program]
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-      - run: ./check
+      - run: cargo build -q --release --manifest-path measure/leaves/Cargo.toml
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo
+          for rows in 100000 1000000; do for most in 0 4096 8192 16384 32768; do
+            measure/leaves/target/release/leaves $rows $most leaves.bin
+          done; done
