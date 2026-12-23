@@ -871,6 +871,14 @@ fn a_subquery_is_run_once_and_first() {
         assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
         assert_eq!(rows(&mut me, sql), found, "{sql}");
     }
+    // To look up a value takes copies of it, so long ones are only compared.
+    run(&mut me, "CREATE TABLE note (t text PRIMARY KEY)");
+    run(&mut me, "INSERT INTO note SELECT repeat('x', 400000) || n FROM generate_series(1, 4) AS n");
+    for (count, way) in [(2, "Index Scan"), (3, "Seq Scan")] {
+        let sql = format!("SELECT right(t, 1) FROM note WHERE t IN (SELECT t FROM note ORDER BY t LIMIT {count})");
+        assert!(rows(&mut me, &format!("EXPLAIN {sql}")).starts_with(way), "{sql}");
+        assert_eq!(rows(&mut me, &sql).lines().count(), count, "{sql}");
+    }
 }
 
 /// Each of its queries can use an index, and equal rows are looked for once.
