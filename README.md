@@ -75,7 +75,7 @@ It is not a drop-in replacement for PostgreSQL.
 
 How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 2,508 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
+their count, and LemmaDB to 2,602 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
 of them are refused by name, or need one that was.
 
 ## New to databases, proofs or Rattle?
