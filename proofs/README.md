@@ -240,8 +240,8 @@ two and `corpus`, and `table.py` writes this page from the results. All checks a
 total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64
 Linux with AVX2 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands. `corpus`
 fetches a script that isn't ours and runs it, so it runs only if you name it.
-`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in
-less time, and writes nothing here.
+`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same as
+`record.py` in less time, without the Rattle compiler too, and writes nothing here.
 
 `table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a
 source has changed since it was checked, or if this page says something else than the results.

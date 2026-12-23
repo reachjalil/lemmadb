@@ -53,7 +53,7 @@ const tests = (claim: Claim) =>
 
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
-  rattle: 'It accepted {crates accepted} of the engine’s eight crates, and of all goals {open goals} stayed open.',
+  rattle: 'It accepted {crates accepted} of the engine’s 8 crates, and {open goals} of the goals stayed open.',
   'rattle-faults':
     'It refused all {planted}: {refused by its contract} for the contract of the changed function, {refused by the proof of its contract} because the proof of that contract no longer fits, and {refused by another goal} for something else that it asks.',
   theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
@@ -193,7 +193,7 @@ const title = 'What is proved, and what is only tested';
       <p>
         Each check is a command that anyone can run, and this is what it said last.
         {machines.length === 1
-          ? `All of them ran on one machine, ${machines[0].all}.`
+          ? `All of them ran on ${machines[0].name} (${machines[0].more}).`
           : `They ran on these machines: ${machines.map(({ name, more }, i) => `${between(i, machines.length)}${name} (${more})`).join('')}.`}
       </p>
       {proof && !/Linux x86_64/.test(proof.machine) && (
@@ -238,15 +238,21 @@ const title = 'What is proved, and what is only tested';
 
       <h2 id="run">Check it yourself</h2>
       <p>
-        In a copy of the repository, one command checks the proofs, the engine,
-        the Rust around it, and LemmaDB’s answers beside those of PostgreSQL 18. It asks nearly the same as the list above, with
-        fewer random inputs, shorter histories and fewer kills, and it doesn’t try the protocol’s tests on PostgreSQL.
+        In a copy of the repository, one command lets the proof checker read every theorem, runs the tests of the engine and of
+        the Rust around it, and compares LemmaDB’s answers with PostgreSQL 18. It asks nearly the same as the list above, with
+        fewer random inputs, shorter histories and fewer kills. It doesn’t ask the Rattle compiler, and it leaves out rattleDB’s
+        statements and the protocol’s tests on PostgreSQL.
       </p>
       <pre><code>./check all</code></pre>
       <p>
-        These two run each command of the list above again, and write down the new results. They use the proof checker that the first command builds.
+        These two run the list above again and write down the new results, all but those of the Rattle compiler and of
+        rattleDB’s statements. They use the proof checker that the first command builds.
       </p>
       <pre><code>{'python3 proofs/record.py\npython3 proofs/table.py'}</code></pre>
+      <p>
+        The Rattle compiler runs only on x86-64 Linux. There, <a href="/docs/proofs#check-the-code-too">two more commands</a> ask
+        it about the engine’s code again.
+      </p>
     </div>
   </div>
 </Page>
