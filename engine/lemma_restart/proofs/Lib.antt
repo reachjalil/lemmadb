@@ -9,8 +9,8 @@ from Rattle.lemma_core.specs.Engine use begin, recover
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
 from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes, same_indexes
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Mark, Reach, UndoTo, Update, Vacuum,
-    called, recovers, start
+    Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
+    Vacuum, called, recovers, start
 from Rattle.lemma_exec.specs use largest, smallest
 from Rattle.lemma_restart.specs use AreReads, SameRows, reads_input
 from Rattle.lemma_restart.specs.Lemmas use does, same_end, same_found, same_next, same_not, survives
@@ -53,7 +53,9 @@ act-returns-clause-reach known =
       | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦
           does reach way.undo_to.ensures.value (UndoTo _ _ xid id)
       | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ grind
-      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))) ↦
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦
+          does reach way.lock.ensures.value (Lock _ _ _ _ _ xid table id)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))) ↦
           does reach way.insert.ensures.value (Insert _ _ _ xid table way.row-in_default.ensures.value)
     ]
 

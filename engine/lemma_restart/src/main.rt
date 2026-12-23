@@ -8,6 +8,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use lemma_core::rowlock::RowMode;
 use lemma_core::{Db, plan};
 use lemma_exec::{Pred, count_sum, join_eq, min_max};
 use lemma_row::{Value, check_row, compare, compare_rows};
@@ -40,6 +41,17 @@ fn row(call: &[u8]) -> Vec<Value>
     let row = vec![value(byte(call, 4)), value(byte(call, 5))];
     check_row(&row);
     row
+}
+
+/// How a row is locked
+#[total]
+fn mode(byte: u8) -> RowMode {
+    match byte % 4 {
+        0 => RowMode::KeyShare,
+        1 => RowMode::Share,
+        2 => RowMode::NoKeyUpdate,
+        _ => RowMode::Update,
+    }
 }
 
 /// A WHERE clause
@@ -88,6 +100,7 @@ fn act(db: &mut Db, newest: u64, call: &[u8]) -> u64
         9 => { db.mark(xid); }
         10 => { db.undo_to(xid, id); }
         11 => ask(db, xid, table, call),
+        12 => { db.lock(xid, table, id, mode(byte(call, 4)), byte(call, 5) % 2 == 0); }
         _ => { db.insert(xid, table, row(call)); }
     }
     newest
