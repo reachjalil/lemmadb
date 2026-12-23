@@ -7,9 +7,10 @@ of those before it, from 0.1.0 on.
 ## 0.2.0
 
 LemmaDB takes much more of PostgreSQL's SQL now, and needs less memory. It opens the databases of 0.1.0 as they are. The
-file keeps its form, so 0.1.0 can also go on with a database that this version has written. It refuses a table with one of
-the new types, names the type and leaves the table as it is. If `ALTER TABLE` gave a table a second key over the same
-columns, 0.1.0 doesn't open the database at all, and leaves the file as it is.
+file keeps its form, so 0.1.0 can also go on with a database that this version has written. If the definition of a table
+has something that it doesn't know, such as a new type or an operator in a check, it names that, refuses this table and
+leaves it as it is. It can't VACUUM while there is one. If `ALTER TABLE` gave a table a second key over the same columns,
+0.1.0 doesn't open the database at all, and leaves the file as it is.
 
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
   so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`. `char(n)`, also
