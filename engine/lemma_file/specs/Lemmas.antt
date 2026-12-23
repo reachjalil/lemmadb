@@ -18,6 +18,7 @@ pub mod StoreStarts
 pub mod StoreKeeps
 pub mod StoreNeeded
 pub mod StoreCan
+pub mod StoreLetsGo
 pub mod ReadersSee
 pub mod ReadersNeeded
 pub mod Contracts

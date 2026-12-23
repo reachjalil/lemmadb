@@ -22,6 +22,8 @@
 --   if the first start is killed
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
 --
+-- `StoreLetsGo` says why all of that holds though the program doesn't keep its log in memory.
+--
 -- `Needed`, `StoreNeeded` and `ReadersNeeded` have what is lost if the program leaves out one of its steps, or the disk
 -- does less than `Disk` says. `StoreCan` has a history with every step of `Store` in it, so none of them asks for what
 -- can't be.

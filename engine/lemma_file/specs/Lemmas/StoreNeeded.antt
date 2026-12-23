@@ -46,23 +46,23 @@ mod _ {Same : (old new : Db) → Type 0} where
 -- ---- What goes wrong otherwise
 
 -- The new database, and in it a table with this number of columns that the disk doesn't have yet
-abbrev with_table : (columns : ℕ) → Program
+abbrev pub with_table : (columns : ℕ) → Program
 with_table columns = record new_program { db = (create_table columns new_program.db).0 }
 
 reach_table : (columns : ℕ) → columns ≤ 2 → Reach (with_table columns).db
 reach_table columns few = called (recovers []) (CreateTable columns omega)
 
-table_there : (columns : ℕ) → columns ≤ 2 → committed (with_table columns).db ≡ [ (columns, []) ]
+pub table_there : (columns : ℕ) → columns ≤ 2 → committed (with_table columns).db ≡ [ (columns, []) ]
 table_there columns few = refl
 
 -- A flush has confirmed it.
-abbrev flushed : (columns : ℕ) → Folder → Folder
+abbrev pub flushed : (columns : ℕ) → Folder → Folder
 flushed columns = goes_well (appends 0 ROOM (with_table columns).db.log)
 
-abbrev confirmed : (columns : ℕ) → Program
+abbrev pub confirmed : (columns : ℕ) → Program
 confirmed columns = record (with_table columns) { sure = (with_table columns).db.log }
 
-flushes : {Same : (old new : Db) → Type 0} (columns : ℕ) (folder : Folder) → columns ≤ 2
+pub flushes : {Same : (old new : Db) → Type 0} (columns : ℕ) (folder : Folder) → columns ≤ 2
     → Step Same (Open (with_table columns) folder) (Open (confirmed columns) (flushed columns folder))
 flushes columns folder few =
     can_flush {program = with_table columns} {folder = folder} {bytes = drop 1 (with_table columns).db.log} ROOM

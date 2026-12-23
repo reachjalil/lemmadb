@@ -6,6 +6,9 @@
 -- The calls that write to the files, their bytes, their order, and what becomes of them if one fails are in `Steps`.
 -- What a disk does with them is in `Disk` beside it, and so is what is taken for granted about one. The Rust that does
 -- all this is tested, and nothing here proves that it does the same.
+--
+-- A server can have several databases, each in a folder of its own. This is one of them. Its name, and what a server
+-- does to give it another one or to drop it, aren't here (crates/lemmadb/src/databases.rs).
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use recover
@@ -29,13 +32,16 @@ from std.Path use ◌≡◌
 
 -- A program that has the database open
 pub record Program : Type 0 where
-  -- The engine, in memory. Its log has all commits, also those that the disk may not have yet.
+  -- The engine, in memory. Its log has all commits, also those that the disk may not have yet. The real engine gives its
+  -- log to each flush and keeps none of it. This one stands for it, with all that it has given away in front again.
+  -- `Lemmas.StoreLetsGo` proves that both do the same.
   pub db : Db
   -- The first bytes of that log. A flush has confirmed them.
   pub sure : List ℕ
   -- What the head of the file says
   pub whole : ℕ
-  -- The position of the log's first byte. A shorter log moves it, so that positions only grow.
+  -- The position of the log's first byte, which is `start` in store.rs. A shorter log moves it, so that positions only
+  -- grow.
   pub base : ℕ
 
 -- How far the log goes, and how far the disk has it. These are `end` and `durable` in store.rs.
@@ -81,8 +87,8 @@ OnlyAnIndex payload = (table : ℕ) × (unique : Bool) × (columns : List ℕ)
 -- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). That is tested, and nothing here says that it is
 -- enough. A program that doesn't look can lose everything here (`Lemmas.StoreNeeded.careless_loses`).
 pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 where
-  -- A call of the engine touches no file. There is one that this program never makes, `cut_log`. After it the log would
-  -- no longer begin with what is in the file.
+  -- A call of the engine touches no file. The one with which the real engine lets go of its log, `cut_log`, is no step
+  -- here, since this engine stands for one that has kept it.
   Calls : {program : Program} {db : Db} {folder : Folder} (call : Call program.db db) → renews call ≡ false
       → Step Same (Open program folder) (Open (record program { db = db }) folder)
 
@@ -131,7 +137,9 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       → AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older)
       → Step Same (Shut may folder) (Shut may (on_disk found))
 
-  -- A start that finds no log makes one.
+  -- A start that finds no log makes one. If another file in the folder says that a log was there, that log is lost, and
+  -- the program refuses. Such a sign may get to the disk only after the name `log` has, or a crash could leave it alone.
+  -- That isn't here. It is tested.
   Creates : {may : List Kept} {before after : Folder} {outcome : Outcome} → before.log ≡ none
       → Runs (starts none 0) before outcome after
       → Step Same (Shut may before) (once_done outcome (Open (opened 0 (recover []).0) after) (Shut may after))
