@@ -12,13 +12,11 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte.
 - PostgreSQL's protocol, so that `psql` can connect, and programs with a driver for PostgreSQL.
 - Theorems about the engine's design that anyone can check again with one command.
-- The engine's source, accepted by the Rattle compiler against its contracts.
+- The engine's source, accepted by the Rattle compiler against its contracts, and
+  [a whole program](engine/DESIGN.md#one-whole-program) that links it and has a verdict of its own.
 
 ## Next
 
-- **One whole program that is verified.** The engine is a library, and Rattle's authors advise to rely on a library's
-  contracts only from a program that is verified itself. It shall say in one contract what the theorems and the code say
-  together: whatever calls were made, recovery from the log gives back every committed row.
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.

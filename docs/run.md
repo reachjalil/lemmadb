@@ -111,8 +111,17 @@ RATTLE=.local/rattle python3 proofs/record.py rattle
 The first command gets Rattle's source and its compiler into `.local/rattle`. The second takes a quarter of an hour on four
 cores. Nearly all of that goes into Rattle's own logic and library, once, and two minutes into the engine.
 `proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what it said. All
-eight should be accepted, with no goal left open. [The README](../README.md#what-is-proved-and-what-isnt) says what such a
-verdict covers, and what it doesn't.
+eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program) that
+links them. [The README](../README.md#what-is-proved-and-what-isnt) says what such a verdict covers, and what it doesn't.
+
+**Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if a
+restart in between loses or changes anything. The compiler has proved that this never happens. You can try it on the very
+program that has the verdict:
+
+```sh
+python3 engine/tools/verify.py --rattle .local/rattle --out target/verify --only goals proof
+head -c 30000 /dev/urandom | target/verify/lemma_restart; echo $?
+```
 
 **Whose compiler is that?** Rattle's authors publish the source and no program. So the script gets
 [a build of ours](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149), made with their own script from the commit

@@ -582,6 +582,21 @@
       "crates": ["lemma_core"]
     },
     {
+      "id": "restart-program",
+      "area": "recovery",
+      "label": "proved-code",
+      "says": "A whole program with the engine in it takes any bytes for a list of calls, starts again from the log whenever the list says so, and finds the same rows and answers there, for every input.",
+      "means": "The compiler gave its verdict on this program with all that it links, and not only on each crate by itself: it never panics, makes no system call of its own but to read its standard input, and if it ends, its exit status is 0. Memory or stack can still run out. Its calls have small numbers, and tables of two columns. That it would give 1 if a restart lost or changed something is said by its short source, and not by the contract of `main`. It works in memory and opens no file, and the database that people run is the same engine source compiled by rustc.",
+      "theorems": [
+        {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
+        {"name": "same_indexes", "file": "engine/lemma_core/specs/Lemmas/UniqueIndexes.antt"}
+      ],
+      "tests": ["rattle-faults"],
+      "crates": ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"],
+      "program": "lemma_restart"
+    },
+    {
       "id": "durable",
       "area": "recovery",
       "label": "proved-design",
@@ -1032,7 +1047,6 @@
   "gaps": [
     "A proof covers only the piece that it names. The Rattle compiler's proofs are about the eight crates in engine/. SQL, sessions, files and the network around them are plain Rust, which is tested.",
     "Those proofs are about the engine's source. The program that people run comes from the same source in another way: a script takes out the contracts, and Rust's compiler builds what is left, since Rattle makes programs for x86-64 Linux only. That step is trusted, and tested.",
-    "The engine is a library. Rattle's authors say that some of their checks run only on a whole program, and advise to rely on a library's contracts only from a program that is verified itself. No such program has the engine in it yet.",
     "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. A power cut can leave later parts of a commit without those before them, and then, too, it is the checksum that tells it from a whole one.",
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",

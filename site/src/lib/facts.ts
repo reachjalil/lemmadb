@@ -42,24 +42,27 @@ export function quoted(file: string, line: string): string {
 
 /** The Rattle compiler's verdict on the code, from proofs/results/rattle.json. Until that file is there, nothing is proved code,
  *  and neither is anything once the engine has changed since.
- *  It holds { "commit", "rattle", "date", "log", "crates": { "lemma_row": { "accepted": true, "open_goals": 0 }, … } }. */
+ *  It holds { "commit", "rattle", "date", "log", "crates": { "lemma_row": { "accepted": true, "open_goals": 0 }, … },
+ *  "program": { "name": "lemma_restart", "accepted": true, … } }. */
 const verdict = join(root, 'proofs/results/rattle.json');
-const crates: Record<string, { accepted: boolean; open_goals: number }> = existsSync(verdict) && !old.has('rattle')
-  ? JSON.parse(readFileSync(verdict, 'utf8')).crates
-  : {};
+const { crates, program }: { crates: Record<string, { accepted: boolean; open_goals: number }>; program?: { accepted: boolean } } =
+  existsSync(verdict) && !old.has('rattle') ? JSON.parse(readFileSync(verdict, 'utf8')) : { crates: {} };
 for (const name of Object.keys(crates)) {
   if (!parts.some((it) => `lemma_${it.name}` === name)) throw new Error(`rattle.json names ${name}, which is no part of the engine`);
 }
 const accepted = (name: string) => crates[`lemma_${name}`]?.accepted === true && crates[`lemma_${name}`].open_goals === 0;
 const proved = parts.filter((it) => accepted(it.name));
+/** Whether it has also given its verdict on engine/lemma_restart, a whole program that links every part */
+const whole = proved.length === parts.length && program?.accepted === true;
 const words = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
 /** What the pages say about it. */
 export const code = {
   all: proved.length === parts.length,
+  whole,
   short: proved.length === 0
     ? 'The code is tested, and the Rattle compiler hasn’t accepted it yet.'
     : proved.length === parts.length
-      ? 'The Rattle compiler has accepted the code of every part of the engine against its contracts.'
+      ? `The Rattle compiler has accepted the code of every part of the engine against its contracts${whole ? ', and a whole program that links them all' : ''}.`
       : `The Rattle compiler has accepted the code of ${words[proved.length]} of the engine’s ${words[parts.length]} parts. The rest is tested.`,
   covers: proved.length === 0 ? 'Nothing yet' : proved.length === parts.length ? `All ${words[parts.length]} parts of the engine` : proved.map((it) => it.name).join(', '),
 };

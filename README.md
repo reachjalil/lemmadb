@@ -7,8 +7,9 @@ Rattle is Anthropic's new Rust-like language in which a program carries a proof 
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,279 lines of Rattle**.
 Beside them stand **26,639 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
-source of all eight parts of this engine against their contracts. The SQL, the files and the network around it are tested,
-and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
+source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
+and the network around the engine are tested, and not proved.
+[What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
@@ -147,13 +148,17 @@ compiler's own questions. Only the Rattle compiler can check those, and it has.
 | **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler and library, the Rust around the engine, the operating system, the processor, the disk |
 
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
-Four things to know before you rely on it:
+
+One small program puts both to work, [`lemma_restart`](engine/DESIGN.md#one-whole-program). It takes any bytes for a list of
+calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database
+show. The compiler has given its verdict on this program as a whole, with all eight parts in it: unless memory runs out, its
+exit status is 0 whatever it reads, which means that nothing was different. It is a demonstration, and opens no file.
+
+Three things to know before you rely on it:
 
 - **Around the engine nothing is proved.** SQL text, sessions, files and the network are plain Rust with tests.
 - **The proof is about the source in `engine/`.** Rattle makes programs for x86-64 Linux only. So the one that you run is
   built from the same source by Rust's compiler, after a script has taken out the contracts.
-- **The engine is a library.** Rattle's authors advise to rely on a library's contracts only from a program that is verified
-  as a whole, since some of their checks need one. No such program has the engine in it yet. That's the next step.
 - **The judges are young.** Rattle and its proof checker are a research preview. Their authors say that both have known
   holes, and that nobody should use them for production.
 
@@ -214,7 +219,7 @@ flowchart LR
 today. First come these three:
 
 1. Version 0.1, and more of PostgreSQL's SQL.
-2. One whole program with the engine in it that the Rattle compiler verifies.
+2. A proof that nobody hears of a commit before it is flushed to the disk.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and

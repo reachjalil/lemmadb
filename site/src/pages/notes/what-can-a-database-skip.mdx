@@ -40,14 +40,14 @@ for all eight parts of it: rows, keys, snapshots, locks, indexes, the log, query
 For that day you only have our word.
 
 For LemmaDB you don’t need it. Its own repository has since been through the same compiler, and
-[GitHub’s machines did it in public](https://lemmadb.com/proofs#checks): all eight parts accepted, and nothing left open.
-Then they gave the compiler the engine with {planted.counts.planted} small mistakes in it, one at a time, and it refused each of them.
+[GitHub’s machines did it in public](https://lemmadb.com/proofs#checks): all eight parts accepted, nothing left open, and a
+verdict on a small program that links them all. Then they gave the compiler all of this with {planted.counts.planted} small mistakes
+in it, one at a time, and it refused each of them.
 [This page](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) says how to repeat it.
 
 That’s about the source of the engine, and about nothing around it. The SQL, the files and the network are tested and not
-proved, and so is the program that you run, which Rust’s own compiler builds from the same source. The engine is also only
-a library so far, and Rattle’s authors say to rely on such proofs once they are about a whole program. And the judge is
-young. It has known holes, by its authors’ own words, and they don’t want anybody to use it for production.
+proved, and so is the program that you run, which Rust’s own compiler builds from the same source. And the judge is young. It
+has known holes, by its authors’ own words, and they don’t want anybody to use it for production.
 
 Rattle can make programs quick, too. It can leave out a check, such as whether an index is out of bounds, where there is a
 proof that it never fails. We don’t have numbers for that yet that anybody could repeat, so here are none.

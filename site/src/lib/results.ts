@@ -38,6 +38,8 @@ export interface Claim {
   tests: string[];
   /** The parts of the engine whose code the claim is about, if the Rattle compiler accepted them */
   crates?: string[];
+  /** The program that links them, if the claim is about its verdict */
+  program?: string;
 }
 
 export interface Statement {

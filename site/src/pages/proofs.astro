@@ -9,7 +9,7 @@ import { type Claim, type Label, type Result, byArea, claims, commit, day, gaps,
 
 const said: Record<Label, string> = {
   'proved-code':
-    `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short} This is about the engine’s source, as a library.`,
+    `The Rattle compiler accepted a function against its contract, with nothing left open. The contract says in mathematics what the function has to do. ${code.short} This is about the engine’s source.`,
   'proved-design':
     'AnTT accepted a theorem about the engine’s design, which is the mathematics that the contracts name, or about a design that no code uses yet or a small model of a file, and then the claim says so. AnTT is Rattle’s proof checker: it reads a proof and refuses it if one step doesn’t follow. The theorem holds for every input that it speaks of. It doesn’t say that the code follows the design.',
   tested:
@@ -53,11 +53,11 @@ const tests = (claim: Claim) =>
 
 // What a check counted, in a sentence. If it counts something else by now, its counts are listed as they are.
 const sentences: Record<string, string> = {
-  rattle: 'It accepted {crates accepted} of the engine’s 8 crates, and {open goals} of the goals stayed open.',
+  rattle: 'It accepted {crates accepted} of the engine’s 8 crates, and {whole program with a verdict} whole program with all of them in it. {open goals} of the goals stayed open.',
   'rattle-faults':
     'It refused all {planted}: {refused by its contract} for the contract of the changed function, {refused by the proof of its contract} because the proof of that contract no longer fits, and {refused by another goal} for something else that it asks.',
   theorems: 'It accepted {declarations} definitions and theorems in {files} files. {axioms} of them are axioms, which means taken without a proof, and {holes} have a gap.',
-  sources: 'None of {files} files has one. The tests weren’t searched, and neither was the small program that some of them run the engine in.',
+  sources: 'None of {files} files has one. The tests weren’t searched, and neither was the shell that some of them run the engine in.',
   generated: 'All {files} files are.',
   host: '{tests} tests in {crates} crates passed. {left out as slow} slow ones were left out.',
   histories: 'It broke in none of the {histories} histories of up to {moves} moves.',
@@ -127,7 +127,7 @@ const title = 'What is proved, and what is only tested';
       </dl>
       <p>
         {code.all
-          ? 'The first two belong together. The compiler’s proofs say that the engine’s code does what its contracts say, and the theorems say what that is good for. Both are about the source of the engine. The program that you run is built from it by Rust’s compiler, and tests connect the two. Rattle’s authors also say to rely on contracts only from a program that is verified as a whole. Nobody has built one around the engine yet.'
+          ? 'The first two belong together. The compiler’s proofs say that the engine’s code does what its contracts say, and the theorems say what that is good for. Both are about the source of the engine. The program that you run is built from it by Rust’s compiler, and tests connect the two.'
           : 'The gap between the first two is the one to keep in mind. A design can be right while the code does something else. Until the compiler accepts the code, only tests connect the two.'}
       </p>
 
@@ -163,7 +163,13 @@ const title = 'What is proved, and what is only tested';
               <div>
                 <p><b set:html={typeset(claim.says)} /></p>
                 {claim.means && <p set:html={typeset(claim.means)} />}
-                {claim.crates && <p class="small">The Rattle compiler accepted the code of <code>{claim.crates.join(', ')}</code>.</p>}
+                {claim.crates && !claim.program && <p class="small">The Rattle compiler accepted the code of <code>{claim.crates.join(', ')}</code>.</p>}
+                {claim.program && (
+                  <p class="small">
+                    The Rattle compiler gave its verdict on <a href={web('engine/DESIGN.md#one-whole-program')}><code>{claim.program}</code></a>, with
+                    the code of <code>{claim.crates?.join(', ')}</code> in it.
+                  </p>
+                )}
                 {claim.theorems.length > 0 ? (
                   <details>
                     <summary>

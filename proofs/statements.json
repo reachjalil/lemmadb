@@ -670,6 +670,14 @@
       ]
     },
     {
+      "name": "same_indexes",
+      "file": "engine/lemma_core/specs/Lemmas/UniqueIndexes.antt",
+      "line": 49,
+      "statement": "pub same_indexes : (db : Db) → Reach db → indexes (recover db.log).0 ≡ indexes db",
+      "comment": "",
+      "under": []
+    },
+    {
       "name": "crash",
       "file": "engine/lemma_core/specs/Lemmas/Recovery.antt",
       "line": 115,
@@ -726,14 +734,6 @@
       "file": "engine/lemma_core/specs/Lemmas/RecoveryIndexes.antt",
       "line": 201,
       "statement": "pub indexes_rebuilt : (bytes : List ℕ) (t : ℕ) → let db = (recover bytes).0 in\n    All (Rebuilt (seen_rows db.status (fresh_snapshot 0 db) (the db.tables t).records)) (the db.tables t).indexes",
-      "comment": "",
-      "under": []
-    },
-    {
-      "name": "same_indexes",
-      "file": "engine/lemma_core/specs/Lemmas/UniqueIndexes.antt",
-      "line": 49,
-      "statement": "pub same_indexes : (db : Db) → Reach db → indexes (recover db.log).0 ≡ indexes db",
       "comment": "",
       "under": []
     },

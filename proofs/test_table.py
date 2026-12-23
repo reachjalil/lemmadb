@@ -72,6 +72,21 @@ class Evidence(unittest.TestCase):
         self.results["sources"].update(reads={}, outcome="failed: test")
         self.assertIn("sources failed: test", table.problems([], self.results))
 
+    def test_claim_about_the_program_needs_its_verdict(self):
+        check, crates = record.CHECKS["rattle"], record.CRATES.split()
+        claims = [it for it in json.loads((table.PROOFS / "claims.json").read_text())["claims"] if "program" in it]
+        self.assertTrue(claims)
+        good = {"name": claims[0]["program"], "accepted": True, "links": crates}
+        for program, fits in [(good, True), ({}, False), ({**good, "accepted": False}, False),
+                              ({**good, "name": "another"}, False), ({**good, "links": crates[1:]}, False)]:
+            with self.subTest(program=program):
+                said = {"check": "rattle", "command": record.recorded_command(check), "reads": record.digest(check.reads),
+                        "outcome": "passed", "crates": {it: {"accepted": True, "open_goals": 0} for it in crates}, "program": program}
+                wrong = [it for it in table.problems(claims, {"rattle": said}) if "no verdict" in it]
+                self.assertEqual(wrong == [], fits)
+                said["reads"] = {}
+                self.assertIsNone(table.verified({"rattle": said}))
+
     def test_python_version_before_running_checks(self):
         for name in ("faults", "protocol", "sql-scripts", "sql-random", "corpus"):
             with self.subTest(name=name):

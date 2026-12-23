@@ -43,7 +43,7 @@ const theorems = [
           <div><dt>seconds to check the proofs</dt><dd>{checked.seconds}</dd></div>
         </dl>
         <p class="status">
-          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around it are tested. '}It is open source.
+          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around the engine are tested. '}It is open source.
         </p>
         <p class="actions">
           <a class="button" href="/play">Try it in your browser</a>
@@ -222,16 +222,12 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
       <div class="prose">
         <p>
           A proof covers only the piece it names. The theorems are about the design. {code.short}{' '}
-          {code.all ? 'So the box in our name is full. Four things are outside of it:' : 'So the box in our name is open. We will fill it when the compiler has accepted every part, and not before.'}
+          {code.all ? 'So the box in our name is full. Three things are outside of it:' : 'So the box in our name is open. We will fill it when the compiler has accepted every part, and not before.'}
         </p>
         {code.all && (
           <ul>
             <li>The SQL, the files and the network around the engine: {count(around)} lines of plain Rust, with tests and no proofs.</li>
             <li>The program that you run. Rust’s compiler builds it from the same source, after a script has taken out the contracts.</li>
-            <li>
-              Checks that need a whole program. The engine is a library, and Rattle’s authors say to rely on contracts only from
-              a program that is verified as a whole. Nobody has built one around it yet.
-            </li>
             <li>Mistakes of the judges. Rattle and its checker are a research preview with known holes, by their authors’ own words.</li>
           </ul>
         )}

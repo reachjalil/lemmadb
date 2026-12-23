@@ -8,7 +8,8 @@ It doesn't fit if a named theorem isn't in its file, if a named result or test i
 didn't pass or is about other sources than those here, or if one of the two files is out of date. So no
 number and no statement in them is typed by hand, or grows old without a word.
 
-A claim is proved-code only if it names its "crates", and the Rattle compiler accepted each of them.
+A claim is proved-code only if it names its "crates", and the Rattle compiler accepted each of them. If it names a
+"program" too, that needs the compiler's verdict on it as a whole.
 """
 import json
 import re
@@ -24,8 +25,7 @@ AREAS = ["rows", "keys", "visibility", "isolation", "locks", "waiting", "indexes
 LABELS = {
     "proved-code": "The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that "
                    "the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. "
-                   "This is about the engine's source, as a library. Rattle's authors say to rely on a contract only from a program "
-                   "that is verified as a whole, and nobody has built one around the engine yet.",
+                   "This is about the engine's source, and not about what `rustc` makes of it.",
     "proved-design": "Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. "
                      "It says something about the design, and not that the code follows it.",
     "tested": "Compared with PostgreSQL, random tests, planted bugs or crash tests.",
@@ -100,6 +100,12 @@ def accepted(results):
     return [name for name, it in crates.items() if it["accepted"] and it["open_goals"] == 0]
 
 
+def verified(results):
+    """The program that links the crates and has the compiler's verdict as a whole, as it is here"""
+    program = results["rattle"].get("program", {}) if fresh("rattle", results) else {}
+    return program if program.get("accepted") and program["links"] == accepted(results) else None
+
+
 def problems(claims, results):
     ids = [claim["id"] for claim in claims]
     yield from (f"two claims are named {it}" for it in sorted({it for it in ids if ids.count(it) > 1}))
@@ -110,6 +116,8 @@ def problems(claims, results):
         if label == "proved-code" and not (claim.get("crates") and set(claim["crates"]) <= set(accepted(results))):
             yield (f"{name} says proved-code, and the Rattle compiler hasn't accepted that code as it is here. "
                    "Run proofs/record.py rattle, or ask for it in the pull request")
+        if "program" in claim and claim["program"] != (verified(results) or {}).get("name"):
+            yield f"{name} is about the program {claim['program']}, and the Rattle compiler has given it no verdict as it is here"
         if label == "proved-design" and not claim["theorems"]:
             yield f"{name} names no theorem"
         if label == "tested" and not claim["tests"]:
@@ -152,7 +160,8 @@ def rests_on(claim, lines, results):
     tests = [f"[{it}](results/{it}.json)" if it in results else f"{it} (**no result**)" if it in CHECKS
              else f"[{Path(it).name}](../{it})" for it in claim["tests"]]
     code = [f"[{it}](results/rattle.json)" for it in claim.get("crates", [])]
-    kinds = {"Accepted by the compiler": code, "Theorems": theorems, "Tests": tests}
+    program = [f"[{claim['program']}](../engine/{claim['program']}/src/main.rt)"] if "program" in claim else []
+    kinds = {"Accepted by the compiler": code, "Verdict on the program": program, "Theorems": theorems, "Tests": tests}
     return "<br>".join(f"{kind}: {', '.join(them)}" for kind, them in kinds.items() if them)
 
 
@@ -166,15 +175,24 @@ def area(name, claims, lines, results):
         yield f"| **{it['says']}**<br>{it['means']} | {it['label']} | {rests_on(it, lines, results)} |"
 
 
+def whole(program):
+    if not program:
+        return ""
+    return (f"\n\nIt has also given its verdict on a whole program with all of them in it, [{program['name']}]"
+            f"(../engine/{program['name']}/src/main.rt).\nThis is the contract of its `main`, and "
+            f"[one of the claims](#recovery) says what that means:\n\n```rattle\n{program['contract']}\n```")
+
+
 def compiler(results):
     if code := accepted(results):
         every = len(results["rattle"]["crates"])
         which = f"all {every} crates of the engine" if len(code) == every else f"{len(code)} of the {every} crates of the engine"
         return (f"The Rattle compiler has accepted the code of {which}: {', '.join(code)}.\n"
                 "[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in\n"
-                "`engine/`, and any change there makes it old. The first three [gaps](#known-gaps) say what it doesn't cover."
+                "`engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover."
                 + (f"\nThe compiler ran on GitHub's machine, which shows [all that it printed]({run})."
-                   if (run := results["rattle"].get("run")) else ""))
+                   if (run := results["rattle"].get("run")) else "")
+                + whole(verified(results)))
     return ("Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on\n"
             "x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.")
 

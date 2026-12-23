@@ -103,10 +103,11 @@ RATTLE=.local/rattle python3 proofs/record.py rattle
 
 This takes a quarter of an hour on four cores, and nearly all of that goes into Rattle's own logic, once. The engine takes two minutes. Rattle's authors publish no compiler to download, so the script gets [our build](https://github.com/reachjalil/lemmadb/releases/tag/rattle-3237c149) of their source. You can [build your own](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) and use that. [`rattle.json`](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/rattle.json) has the last record, with the compiler's checksum and what it said.
 
-What it says is about the source of the engine. Three things stay open:
+It also gives its verdict on [a whole program with the engine in it](https://github.com/reachjalil/lemmadb/blob/main/engine/DESIGN.md#one-whole-program). This one takes any bytes for a list of calls, starts again from the log whenever the list says so, and compares what the old and the new database show. It is proved that its exit status is 0 for every input, unless memory runs out. So nothing was different. You can [run it on random bytes](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) and look for a counterexample.
+
+What the compiler says is about the source of the engine. Two things stay open:
 
 - **SQL, files and the network** are plain Rust around the engine, with tests and no proofs.
 - **The program that you run** is built from the same source by Rust's compiler, after a script has taken out the contracts.
-- **The engine is a library.** Rattle's authors advise to rely on a library's contracts only from a program that is verified as a whole, and no such program has the engine in it yet.
 
 [What is proved](/proofs) has all claims, and says for each one by which theorem, on what condition, and what it leaves out.
