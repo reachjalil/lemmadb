@@ -386,6 +386,19 @@ mod tests {
         assert!(db.log_bytes().unwrap().len() < log.len() / 4);
     }
 
+    #[test]
+    fn old_versions_of_rows_go_without_a_vacuum_command() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 3000)").unwrap();
+        // A shorter log would do away with them too.
+        db.store.kept.lock().unwrap().look = usize::MAX;
+        for end in ["COMMIT", "ROLLBACK", "COMMIT", "ROLLBACK"] {
+            me.run(&format!("BEGIN; UPDATE t SET n = n + 1; {end}")).unwrap();
+            assert!(db.store.enter().unwrap().db().stored() < 3100, "{end} left them");
+        }
+    }
+
     /// Does `work` while eight sessions have short transactions, of which one is open at any time. They go on until it
     /// is done, but not for longer than 20 seconds. Then it wasn't done, and this fails.
     fn beside_others(db: &Database, work: impl FnOnce()) {
