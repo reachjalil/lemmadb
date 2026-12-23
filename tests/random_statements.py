@@ -917,31 +917,86 @@ class Writer:
         rng = self.rng
         # A WITH can have so many rows that no more than two of them can be joined soon.
         tables = [self.readable(), self.readable(), rng.choice(self.tables)][: rng.choice([2, 2, 3])]
-        text, everything = "", []
-        for place, (name, table) in enumerate(zip("xyz", tables)):
-            if table not in tables[:place] + self.queries and self.some(0.15):
-                source, columns, name = table.full, table.columns, table.full
-            elif self.some(0.15):
-                outer, self.scope = self.scope, everything
-                source, columns = self.function(name)
-                self.scope = outer
-            else:
-                source, columns = self.source(table, name)
-            here = [(f"{name}.{column}", kind) for column, kind in columns]
-            way = rng.choice([" JOIN", " LEFT JOIN", " LEFT JOIN", " CROSS JOIN", ","]) if text else ""
-            # JOIN goes before a comma, so ON sees nothing of what stands on the other side of one.
-            before = [] if way in ("", ",") else self.scope
-            self.scope = before + here
-            everything += here
-            text += f"{way} {source}"
-            if way in (" JOIN", " LEFT JOIN"):
-                text += f" ON {self.pair(before, here)}"
-        self.scope = everything
-        items = [self.even(kind, name) for name, kind in rng.choices(self.scope, k=rng.randint(1, 4))]
-        order, keys = self.order(len(items), everything=True) if self.some(0.6) else ("", ())
+        self.free = list("tuvwxyz") + [table.full for table in self.tables]
+        comma = rng.choice([len(tables), len(tables), rng.randint(1, len(tables))])
+        parts = [self.joined(tables[:comma], [])]
+        parts += [self.joined(tables[comma:], parts[0][1])] if tables[comma:] else []
+        shown = [column for part in parts for column in part[2]]
+        names = [name for name, _ in shown]
+        self.scope = [column for part in parts for column in part[1]]
+        self.scope += [(name, kind) for name, kind in shown if names.count(name) == 1]
+        if self.some(0.3) and not any(kind in LOOSE for _, kind in shown):
+            items = "*"
+        else:
+            shown = rng.choices(self.scope, k=rng.randint(1, 4))
+            items = ", ".join(self.even(kind, name) for name, kind in shown)
+        order, keys = self.order(len(shown), everything=True) if self.some(0.6) else ("", ())
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
-        return Step(f"SELECT {', '.join(items)} FROM{text}{where}{order}{limit}", keys=keys)
+        return Step(f"SELECT {items} FROM {', '.join(part[0] for part in parts)}{where}{order}{limit}", keys=keys)
+
+    def joined(self, tables, before):
+        """Some tables that are joined, with the columns that the name of a table leads to, and those that * shows.
+        Behind LATERAL, they can use the columns before them."""
+        rng = self.rng
+        if len(tables) == 1:
+            [table], name = tables, tables[0].full
+            if name in self.free and self.some(0.15):
+                self.free.remove(name)
+                return name, [(f"{name}.{column}", kind) for column, kind in table.columns], table.columns
+            name = self.free.pop(0)
+            if self.some(0.15):
+                outer, self.scope = self.scope, before
+                text, columns = self.function(name)
+                self.scope = outer
+            else:
+                text, columns = self.lateral(table, name, before) if before and self.some(0.2) else self.source(table, name)
+            return text, [(f"{name}.{column}", kind) for column, kind in columns], columns
+        cut = rng.randint(1, len(tables) - 1)
+        way = rng.choice(["JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN"])
+        left = self.joined(tables[:cut], before)
+        left = self.grouped(*left) if cut > 1 and self.some(0.5) else left
+        right = self.joined(tables[cut:], before if way in ("RIGHT JOIN", "FULL JOIN") else before + left[1])
+        right = self.grouped(*right) if cut < len(tables) - 1 else right
+        text, self.scope, shown = f"{left[0]} {way} {right[0]}", left[1] + right[1], left[2] + right[2]
+        if way == "CROSS JOIN":
+            return text, self.scope, shown
+        names = [name for name, _ in shown]
+        kinds = lambda name: {kind for column, kind in shown if column == name}
+        merges = lambda name: names.count(name) == 2 and (len(kinds(name)) == 1 or kinds(name) <= set(WHOLE))
+        both = [name for name, _ in left[2] if name in dict(right[2])]
+        if both and all(map(merges, both)) and self.some(0.15):
+            text = f"{left[0]} NATURAL {way} {right[0]}"
+        elif any(map(merges, both)) and self.some(0.3):
+            both = [name for name in both if merges(name)]
+            both = rng.sample(both, rng.randint(1, len(both)))
+            text += f" USING ({', '.join(both)})"
+        else:
+            return f"{text} ON {self.pair(left[1], right[1], way == 'FULL JOIN')}", self.scope, shown
+        # The common type is the largest of the whole numbers.
+        merged = [(name, max(kinds(name), key=(WHOLE + KINDS).index)) for name in both]
+        return text, self.scope, merged + [(name, kind) for name, kind in shown if name not in both]
+
+    def grouped(self, text, named, shown):
+        """The same in parentheses, where an alias can hide the names inside"""
+        if self.some(0.5):
+            return f"({text})", named, shown
+        name = self.free.pop(0)
+        shown = [(f"{name}{place}", kind) for place, (_, kind) in enumerate(shown)]
+        words = f"({text}) {name} ({', '.join(column for column, _ in shown)})"
+        return words, [(f"{name}.{column}", kind) for column, kind in shown], shown
+
+    def lateral(self, table, alias, before):
+        """What a subquery gives for each row of the tables before it"""
+        outer, here = self.scope, self.named(table)
+        self.scope = before + here
+        words = f" FROM {table.name} WHERE {self.pair(before, here)}"
+        self.scope = outer
+        if self.some(0.3):
+            return f"LATERAL (SELECT count(*) AS n{words}) {alias}", [("n", "bigint")]
+        if self.some(0.5) and not any(kind in LOOSE for _, kind in here):
+            words += f"{self.order(len(here), everything=True)[0]} LIMIT {self.rng.randint(1, 2)}"
+        return f"LATERAL (SELECT *{words}) {alias}", table.columns
 
     def function(self, alias):
         """A function in FROM, which can use what stands on its left"""
@@ -1006,16 +1061,20 @@ class Writer:
         name = self.column([kind])
         return name if name and self.some(0.7) else self.safe(kind, 1)
 
-    def pair(self, before, here):
-        """A condition between two sides of a join, most often that two columns are equal."""
-        alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in (NUMBERS, TEXTS, TIMES))
+    def pair(self, before, here, is_full=False):
+        """A condition between two sides of a join, most often that two columns are equal. A FULL JOIN needs that, and
+        in PostgreSQL a date and a timestamp aren't enough for it."""
+        families = (NUMBERS, TEXTS) if is_full else (NUMBERS, TEXTS, TIMES)
+        alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in families)
         pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
-        if not pairs or self.some(0.1):
+        if is_full and not pairs:
+            return self.rng.choice(["true", "false"])
+        if not pairs or not is_full and self.some(0.1):
             return self.condition(1)
-        if self.some(0.15):
+        if not is_full and self.some(0.15):
             return self.equation(before, here)
         left, right = self.rng.choice(pairs)
-        text = f"{left} {'=' if self.some(0.8) else self.rng.choice(COMPARED)} {right}"
+        text = f"{left} {'=' if is_full or self.some(0.8) else self.rng.choice(COMPARED)} {right}"
         while self.some(0.3):
             left, right = self.rng.choice(pairs)
             text += f" AND {right} = {left}"
@@ -1064,8 +1123,8 @@ class Writer:
         rng, table = self.rng, self.rng.choice(self.tables)
         first = self.rows(kinds, ", 0")
         words = [f"{own.name} x", f"{table.name} y"]
-        way = rng.choice(["JOIN", "JOIN", ",", "LEFT JOIN"])
-        if way != "LEFT JOIN" and self.some(0.5):
+        way = rng.choice(["JOIN", "JOIN", ",", "LEFT JOIN", "RIGHT JOIN"])
+        if way == "RIGHT JOIN" or way != "LEFT JOIN" and self.some(0.5):
             words.reverse()
         self.scope = [(f"{side}.{name}", kind) for side, it in (("x", own), ("y", table)) for name, kind in it.columns]
         on = f"y.a = x.a {rng.choice(['+ 1::bigint', '- 1::bigint', '+ 0'])}" + (f" AND ({self.condition(1)})" if self.some(0.3) else "")

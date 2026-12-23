@@ -1,0 +1,942 @@
+-- USING and NATURAL, RIGHT and FULL joins, and joins in parentheses.
+CREATE TABLE a (id int PRIMARY KEY, x int, s text);
+CREATE TABLE b (id bigint, y int, s varchar(5));
+CREATE TABLE c (id smallint, x int, z int);
+CREATE INDEX ON b (id);
+INSERT INTO a VALUES (1, 10, 'one'), (2, 20, 'two'), (3, NULL, NULL), (5, 50, 'five');
+INSERT INTO b VALUES (1, 100, 'one'), (2, 200, 'zwei'), (4, 400, 'four'), (NULL, 0, NULL), (2, 201, 'two');
+INSERT INTO c VALUES (1, 10, 7), (4, 40, 8), (NULL, 50, 9);
+-- A right join also gives each right row that has no match, and a full join those of both sides.
+SELECT a.id, b.id, y FROM a RIGHT JOIN b ON a.id = b.id ORDER BY y;
+ id | id |  y  
+----+----+-----
+    |    |   0
+  1 |  1 | 100
+  2 |  2 | 200
+  2 |  2 | 201
+    |  4 | 400
+(5 rows)
+
+SELECT a.id, b.id, y FROM a FULL JOIN b ON a.id = b.id ORDER BY a.id, y;
+ id | id |  y  
+----+----+-----
+  1 |  1 | 100
+  2 |  2 | 200
+  2 |  2 | 201
+  3 |    |    
+  5 |    |    
+    |    |   0
+    |  4 | 400
+(7 rows)
+
+SELECT a.id, b.id FROM a RIGHT OUTER JOIN b ON a.id = b.id AND a.x > 10 AND b.y < 201 ORDER BY 1, 2, y;
+ id | id 
+----+----
+  2 |  2
+    |  1
+    |  2
+    |  4
+    |   
+(5 rows)
+
+SELECT a.id, b.id FROM a FULL OUTER JOIN b ON a.id = b.id AND a.x > 10 AND b.y < 201 ORDER BY 1, 2, y;
+ id | id 
+----+----
+  1 |   
+  2 |  2
+  3 |   
+  5 |   
+    |  1
+    |  2
+    |  4
+    |   
+(8 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id AND a.x * 10 < b.y ORDER BY 1, 2, y;
+ id | id 
+----+----
+  1 |   
+  2 |  2
+  3 |   
+  5 |   
+    |  1
+    |  2
+    |  4
+    |   
+(8 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id WHERE a.id IS NULL ORDER BY y;
+ id | id 
+----+----
+    |   
+    |  4
+(2 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id WHERE b.id IS NULL ORDER BY 1, y;
+ id | id 
+----+----
+  3 |   
+  5 |   
+    |   
+(3 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id WHERE a.x > 10 ORDER BY 1, y;
+ id | id 
+----+----
+  2 |  2
+  2 |  2
+  5 |   
+(3 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id WHERE b.y > 100 ORDER BY 1, y;
+ id | id 
+----+----
+  2 |  2
+  2 |  2
+    |  4
+(3 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id WHERE false;
+ id | id 
+----+----
+(0 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id ORDER BY a.id, y LIMIT 3;
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  2 |  2
+(3 rows)
+
+SELECT a.id, b.y FROM a FULL JOIN b ON false ORDER BY 1, 2;
+ id |  y  
+----+-----
+  1 |    
+  2 |    
+  3 |    
+  5 |    
+    |   0
+    | 100
+    | 200
+    | 201
+    | 400
+(9 rows)
+
+SELECT count(*), count(a.id), count(b.y) FROM a FULL JOIN b ON true;
+ count | count | count 
+-------+-------+-------
+    20 |    20 |    20
+(1 row)
+
+SELECT count(*), count(a.id), count(b.y) FROM a FULL JOIN b ON a.id = b.id AND 1 = 2;
+ count | count | count 
+-------+-------+-------
+     9 |     4 |     5
+(1 row)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id + 1 ORDER BY 1, 2;
+ id | id 
+----+----
+  1 |   
+  2 |  1
+  3 |  2
+  3 |  2
+  5 |  4
+    |   
+(6 rows)
+
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id < b.id;
+ERROR:  0A000: FULL JOIN is only supported with merge-joinable or hash-joinable join conditions
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = 1;
+ERROR:  0A000: FULL JOIN is only supported with merge-joinable or hash-joinable join conditions
+SELECT a.id, b.id FROM a FULL JOIN b ON a.id = b.id OR a.x = b.y;
+ERROR:  0A000: FULL JOIN is only supported with merge-joinable or hash-joinable join conditions
+-- Several outer joins: each one has all rows of those before it.
+SELECT a.id, b.id, c.id, z FROM a RIGHT JOIN b ON a.id = b.id RIGHT JOIN c ON b.id = c.id ORDER BY z;
+ id | id | id | z 
+----+----+----+---
+  1 |  1 |  1 | 7
+    |  4 |  4 | 8
+    |    |    | 9
+(3 rows)
+
+SELECT a.id, b.id, c.id, z FROM a LEFT JOIN b ON a.id = b.id RIGHT JOIN c ON b.id = c.id AND y > 5 ORDER BY z;
+ id | id | id | z 
+----+----+----+---
+  1 |  1 |  1 | 7
+    |    |  4 | 8
+    |    |    | 9
+(3 rows)
+
+SELECT a.id, b.id, c.id FROM a FULL JOIN b ON a.id = b.id FULL JOIN c ON c.id = b.id ORDER BY 1, 2, 3, y;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |  2 |   
+  2 |  2 |   
+  3 |    |   
+  5 |    |   
+    |  4 |  4
+    |    |   
+    |    |   
+(8 rows)
+
+SELECT a.id, b.id, c.id FROM a JOIN c ON false FULL JOIN b ON a.id = b.id ORDER BY y;
+ id | id | id 
+----+----+----
+    |    |   
+    |  1 |   
+    |  2 |   
+    |  2 |   
+    |  4 |   
+(5 rows)
+
+SELECT a.id, b.id, c.id FROM a FULL JOIN b ON a.id = b.id JOIN c ON c.id = b.id ORDER BY 3, y;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+    |  4 |  4
+(2 rows)
+
+SELECT a.id, b.id, z FROM a FULL JOIN b ON a.id = b.id LEFT JOIN c ON c.id = a.id WHERE z IS NULL ORDER BY 1, y;
+ id | id | z 
+----+----+---
+  2 |  2 |  
+  2 |  2 |  
+  3 |    |  
+  5 |    |  
+    |    |  
+    |  4 |  
+(6 rows)
+
+SELECT a.id, b.id, c.id FROM a, b FULL JOIN c ON b.id = c.id WHERE a.id < 3 ORDER BY 1, y, z;
+ id | id | id 
+----+----+----
+  1 |    |   
+  1 |  1 |  1
+  1 |  2 |   
+  1 |  2 |   
+  1 |  4 |  4
+  1 |    |   
+  2 |    |   
+  2 |  1 |  1
+  2 |  2 |   
+  2 |  2 |   
+  2 |  4 |  4
+  2 |    |   
+(12 rows)
+
+SELECT a.id, b.id, c.id FROM a, b RIGHT JOIN c ON b.id = c.id WHERE a.id < 3 ORDER BY 1, z;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  1 |  4 |  4
+  1 |    |   
+  2 |  1 |  1
+  2 |  4 |  4
+  2 |    |   
+(6 rows)
+
+SELECT a.id, c.id FROM a, b LEFT JOIN c ON a.id = c.id;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
+LINE 1: SELECT a.id, c.id FROM a, b LEFT JOIN c ON a.id = c.id;
+                                                   ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+-- USING makes one column of two, and * shows it first.
+SELECT * FROM a JOIN b USING (id) ORDER BY y;
+ id | x  |  s  |  y  |  s   
+----+----+-----+-----+------
+  1 | 10 | one | 100 | one
+  2 | 20 | two | 200 | zwei
+  2 | 20 | two | 201 | two
+(3 rows)
+
+SELECT * FROM a LEFT JOIN b USING (id) ORDER BY id, y;
+ id | x  |  s   |  y  |  s   
+----+----+------+-----+------
+  1 | 10 | one  | 100 | one
+  2 | 20 | two  | 200 | zwei
+  2 | 20 | two  | 201 | two
+  3 |    |      |     | 
+  5 | 50 | five |     | 
+(5 rows)
+
+SELECT * FROM a RIGHT JOIN b USING (id) ORDER BY y;
+ id | x  |  s  |  y  |  s   
+----+----+-----+-----+------
+    |    |     |   0 | 
+  1 | 10 | one | 100 | one
+  2 | 20 | two | 200 | zwei
+  2 | 20 | two | 201 | two
+  4 |    |     | 400 | four
+(5 rows)
+
+SELECT * FROM a FULL JOIN b USING (id) ORDER BY id, y;
+ id | x  |  s   |  y  |  s   
+----+----+------+-----+------
+  1 | 10 | one  | 100 | one
+  2 | 20 | two  | 200 | zwei
+  2 | 20 | two  | 201 | two
+  3 |    |      |     | 
+  4 |    |      | 400 | four
+  5 | 50 | five |     | 
+    |    |      |   0 | 
+(7 rows)
+
+SELECT * FROM a FULL JOIN b USING (s, id) ORDER BY id, x;
+  s   | id | x  |  y  
+------+----+----+-----
+ one  |  1 | 10 | 100
+ two  |  2 | 20 | 201
+ zwei |  2 |    | 200
+      |  3 |    |    
+ four |  4 |    | 400
+ five |  5 | 50 |    
+      |    |    |   0
+(7 rows)
+
+SELECT id, a.id, b.id, a.*, b.* FROM a FULL JOIN b USING (id) ORDER BY 1, y;
+ id | id | id | id | x  |  s   | id |  y  |  s   
+----+----+----+----+----+------+----+-----+------
+  1 |  1 |  1 |  1 | 10 | one  |  1 | 100 | one
+  2 |  2 |  2 |  2 | 20 | two  |  2 | 200 | zwei
+  2 |  2 |  2 |  2 | 20 | two  |  2 | 201 | two
+  3 |  3 |    |  3 |    |      |    |     | 
+  4 |    |  4 |    |    |      |  4 | 400 | four
+  5 |  5 |    |  5 | 50 | five |    |     | 
+    |    |    |    |    |      |    |   0 | 
+(7 rows)
+
+SELECT id, s FROM a JOIN b USING (id);
+ERROR:  42702: column reference "s" is ambiguous
+LINE 1: SELECT id, s FROM a JOIN b USING (id);
+                   ^
+SELECT * FROM a JOIN c USING (id, x);
+ id | x  |  s  | z 
+----+----+-----+---
+  1 | 10 | one | 7
+(1 row)
+
+SELECT * FROM a JOIN c USING (x) JOIN b ON b.id = a.id;
+ x  | id |  s  | id | z | id |  y  |  s  
+----+----+-----+----+---+----+-----+-----
+ 10 |  1 | one |  1 | 7 |  1 | 100 | one
+(1 row)
+
+SELECT * FROM a JOIN b USING (id) JOIN c USING (id);
+ id | x  |  s  |  y  |  s  | x  | z 
+----+----+-----+-----+-----+----+---
+  1 | 10 | one | 100 | one | 10 | 7
+(1 row)
+
+SELECT * FROM a JOIN b USING (id) JOIN c USING (x);
+ x  | id |  s  |  y  |  s  | id | z 
+----+----+-----+-----+-----+----+---
+ 10 |  1 | one | 100 | one |  1 | 7
+(1 row)
+
+SELECT * FROM a LEFT JOIN b USING (id) LEFT JOIN c USING (id) ORDER BY id, y;
+ id | x  |  s   |  y  |  s   | x  | z 
+----+----+------+-----+------+----+---
+  1 | 10 | one  | 100 | one  | 10 | 7
+  2 | 20 | two  | 200 | zwei |    |  
+  2 | 20 | two  | 201 | two  |    |  
+  3 |    |      |     |      |    |  
+  5 | 50 | five |     |      |    |  
+(5 rows)
+
+SELECT * FROM a FULL JOIN b USING (id) FULL JOIN c USING (id) ORDER BY id, y, z;
+ id | x  |  s   |  y  |  s   | x  | z 
+----+----+------+-----+------+----+---
+  1 | 10 | one  | 100 | one  | 10 | 7
+  2 | 20 | two  | 200 | zwei |    |  
+  2 | 20 | two  | 201 | two  |    |  
+  3 |    |      |     |      |    |  
+  4 |    |      | 400 | four | 40 | 8
+  5 | 50 | five |     |      |    |  
+    |    |      |   0 |      |    |  
+    |    |      |     |      | 50 | 9
+(8 rows)
+
+SELECT id, a.id, b.id, c.id FROM a FULL JOIN b USING (id) FULL JOIN c USING (id) ORDER BY 1, y, z;
+ id | id | id | id 
+----+----+----+----
+  1 |  1 |  1 |  1
+  2 |  2 |  2 |   
+  2 |  2 |  2 |   
+  3 |  3 |    |   
+  4 |    |  4 |  4
+  5 |  5 |    |   
+    |    |    |   
+    |    |    |   
+(8 rows)
+
+SELECT * FROM a, b JOIN c USING (id) WHERE a.id < 3 ORDER BY a.id;
+ id | x  |  s  | id |  y  |  s   | x  | z 
+----+----+-----+----+-----+------+----+---
+  1 | 10 | one |  1 | 100 | one  | 10 | 7
+  1 | 10 | one |  4 | 400 | four | 40 | 8
+  2 | 20 | two |  1 | 100 | one  | 10 | 7
+  2 | 20 | two |  4 | 400 | four | 40 | 8
+(4 rows)
+
+SELECT id FROM a FULL JOIN b USING (id) WHERE id > 2 ORDER BY id;
+ id 
+----
+  3
+  4
+  5
+(3 rows)
+
+SELECT j.id, a.x FROM a JOIN b USING (id) AS j ORDER BY y;
+ id | x  
+----+----
+  1 | 10
+  2 | 20
+  2 | 20
+(3 rows)
+
+SELECT j.*, y FROM a FULL JOIN b USING (id, s) AS j ORDER BY j.id, y;
+ id |  s   |  y  
+----+------+-----
+  1 | one  | 100
+  2 | zwei | 200
+  2 | two  | 201
+  3 |      |    
+  4 | four | 400
+  5 | five |    
+    |      |   0
+(7 rows)
+
+-- Its type is the common one, as in a UNION.
+SELECT pg_typeof(id), pg_typeof(s), id + 3000000000 AS large FROM a JOIN b USING (id, s);
+ pg_typeof | pg_typeof |   large    
+-----------+-----------+------------
+ bigint    | text      | 3000000001
+ bigint    | text      | 3000000002
+(2 rows)
+
+SELECT pg_typeof(id), pg_typeof(s), id + 3000000000 AS large FROM b LEFT JOIN a USING (id, s) WHERE y = 0;
+ pg_typeof |     pg_typeof     | large 
+-----------+-------------------+-------
+ bigint    | character varying |      
+(1 row)
+
+SELECT DISTINCT pg_typeof(id), pg_typeof(s) FROM b RIGHT JOIN a USING (s, id);
+ pg_typeof |     pg_typeof     
+-----------+-------------------
+ bigint    | character varying
+(1 row)
+
+SELECT DISTINCT pg_typeof(id), pg_typeof(s) FROM b FULL JOIN a USING (s, id);
+ pg_typeof |     pg_typeof     
+-----------+-------------------
+ bigint    | character varying
+(1 row)
+
+SELECT DISTINCT pg_typeof(id) FROM a FULL JOIN c USING (id);
+ pg_typeof 
+-----------
+ integer
+(1 row)
+
+-- NATURAL uses all names that are on both sides. If there are none, each row goes with each.
+SELECT * FROM a NATURAL JOIN b ORDER BY y;
+ id |  s  | x  |  y  
+----+-----+----+-----
+  1 | one | 10 | 100
+  2 | two | 20 | 201
+(2 rows)
+
+SELECT * FROM a NATURAL LEFT JOIN b ORDER BY id;
+ id |  s   | x  |  y  
+----+------+----+-----
+  1 | one  | 10 | 100
+  2 | two  | 20 | 201
+  3 |      |    |    
+  5 | five | 50 |    
+(4 rows)
+
+SELECT * FROM a NATURAL RIGHT JOIN b ORDER BY y;
+ id |  s   | x  |  y  
+----+------+----+-----
+    |      |    |   0
+  1 | one  | 10 | 100
+  2 | zwei |    | 200
+  2 | two  | 20 | 201
+  4 | four |    | 400
+(5 rows)
+
+SELECT * FROM a NATURAL FULL JOIN b ORDER BY id, y;
+ id |  s   | x  |  y  
+----+------+----+-----
+  1 | one  | 10 | 100
+  2 | zwei |    | 200
+  2 | two  | 20 | 201
+  3 |      |    |    
+  4 | four |    | 400
+  5 | five | 50 |    
+    |      |    |   0
+(7 rows)
+
+SELECT * FROM a NATURAL INNER JOIN c;
+ id | x  |  s  | z 
+----+----+-----+---
+  1 | 10 | one | 7
+(1 row)
+
+SELECT * FROM a NATURAL JOIN (SELECT 1 AS other) AS q ORDER BY id;
+ id | x  |  s   | other 
+----+----+------+-------
+  1 | 10 | one  |     1
+  2 | 20 | two  |     1
+  3 |    |      |     1
+  5 | 50 | five |     1
+(4 rows)
+
+SELECT * FROM a NATURAL LEFT JOIN (SELECT 1 AS other WHERE false) AS q ORDER BY id;
+ id | x  |  s   | other 
+----+----+------+-------
+  1 | 10 | one  |      
+  2 | 20 | two  |      
+  3 |    |      |      
+  5 | 50 | five |      
+(4 rows)
+
+-- What can't be joined so.
+SELECT * FROM a JOIN b USING (nothing);
+ERROR:  42703: column "nothing" specified in USING clause does not exist in left table
+SELECT * FROM a JOIN b USING (x);
+ERROR:  42703: column "x" specified in USING clause does not exist in right table
+SELECT * FROM a JOIN b USING (y);
+ERROR:  42703: column "y" specified in USING clause does not exist in left table
+SELECT * FROM a JOIN b USING (id, s, id);
+ERROR:  42701: column name "id" appears more than once in USING clause
+SELECT * FROM a JOIN (SELECT 1 AS id, 2 AS id) AS d USING (id);
+ERROR:  42702: common column name "id" appears more than once in right table
+SELECT * FROM (SELECT 1 AS id, 2 AS id) AS d NATURAL JOIN a;
+ERROR:  42702: common column name "id" appears more than once in left table
+SELECT * FROM a JOIN (SELECT 'x'::text AS id) AS d USING (id);
+ERROR:  42883: operator does not exist: integer = text
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM a NATURAL JOIN (SELECT true AS id) AS d;
+ERROR:  42883: operator does not exist: integer = boolean
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT id FROM a JOIN b ON a.id = b.id;
+ERROR:  42702: column reference "id" is ambiguous
+LINE 1: SELECT id FROM a JOIN b ON a.id = b.id;
+               ^
+SELECT id FROM a JOIN b USING (id) JOIN c ON true;
+ERROR:  42702: column reference "id" is ambiguous
+LINE 1: SELECT id FROM a JOIN b USING (id) JOIN c ON true;
+               ^
+SELECT * FROM a JOIN b USING (id) AS a;
+ERROR:  42712: table name "a" specified more than once
+SELECT * FROM a JOIN b USING (id) AS j JOIN c AS j ON true;
+ERROR:  42712: table name "j" specified more than once
+SELECT * FROM a JOIN b USING ();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM a JOIN b USING ();
+                                      ^
+SELECT * FROM a JOIN b USING (a.id);
+ERROR:  42601: syntax error at or near "."
+LINE 1: SELECT * FROM a JOIN b USING (a.id);
+                                       ^
+SELECT * FROM a JOIN b;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT * FROM a JOIN b;
+                              ^
+SELECT * FROM a NATURAL JOIN b ON true;
+ERROR:  42601: syntax error at or near "ON"
+LINE 1: SELECT * FROM a NATURAL JOIN b ON true;
+                                       ^
+SELECT * FROM a NATURAL CROSS JOIN b;
+ERROR:  42601: syntax error at or near "CROSS"
+LINE 1: SELECT * FROM a NATURAL CROSS JOIN b;
+                                ^
+SELECT * FROM a CROSS JOIN b ON true;
+ERROR:  42601: syntax error at or near "ON"
+LINE 1: SELECT * FROM a CROSS JOIN b ON true;
+                                     ^
+SELECT * FROM a OUTER JOIN b ON true;
+ERROR:  42601: syntax error at or near "OUTER"
+LINE 1: SELECT * FROM a OUTER JOIN b ON true;
+                        ^
+-- Parentheses say which join comes first. Without them, an ON belongs to the last JOIN that has none yet.
+SELECT a.id, b.id, y FROM ((a JOIN b ON a.id = b.id)) ORDER BY y;
+ id | id |  y  
+----+----+-----
+  1 |  1 | 100
+  2 |  2 | 200
+  2 |  2 | 201
+(3 rows)
+
+SELECT a.id, b.id, c.id FROM ((a JOIN b ON a.id = b.id) LEFT JOIN c ON c.id = a.id) ORDER BY y;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |  2 |   
+  2 |  2 |   
+(3 rows)
+
+SELECT a.id, b.id, c.id FROM a LEFT JOIN (b JOIN c ON b.id = c.id) ON a.id = b.id ORDER BY 1;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |    |   
+  3 |    |   
+  5 |    |   
+(4 rows)
+
+SELECT a.id, b.id, c.id FROM a LEFT JOIN b JOIN c ON b.id = c.id ON a.id = b.id ORDER BY 1;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |    |   
+  3 |    |   
+  5 |    |   
+(4 rows)
+
+SELECT a.id, b.id, c.id FROM a LEFT JOIN b LEFT JOIN c ON b.id = c.id ON a.id = b.id ORDER BY 1, y;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |  2 |   
+  2 |  2 |   
+  3 |    |   
+  5 |    |   
+(5 rows)
+
+SELECT a.id, b.id, c.id FROM a LEFT JOIN b NATURAL JOIN c ON a.id = b.id ORDER BY 1;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |    |   
+  3 |    |   
+  5 |    |   
+(4 rows)
+
+SELECT a.id, b.id, c.id FROM a JOIN b CROSS JOIN c ON b.id = c.id ORDER BY 1;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  1 |  4 |  4
+  2 |  1 |  1
+  2 |  4 |  4
+  3 |  1 |  1
+  3 |  4 |  4
+  5 |  1 |  1
+  5 |  4 |  4
+(8 rows)
+
+SELECT a.id, b.id, c.id FROM a RIGHT JOIN (b LEFT JOIN c ON b.id = c.id) ON a.id = c.id ORDER BY y;
+ id | id | id 
+----+----+----
+    |    |   
+  1 |  1 |  1
+    |  2 |   
+    |  2 |   
+    |  4 |  4
+(5 rows)
+
+SELECT a.id, b.id, c.id FROM a RIGHT JOIN (b RIGHT JOIN c ON b.id = c.id) ON a.id = b.id ORDER BY z;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+    |  4 |  4
+    |    |   
+(3 rows)
+
+SELECT a.id, b.id, c.id FROM a FULL JOIN (b FULL JOIN c ON b.id = c.id) ON a.id = c.id ORDER BY 1, y, z;
+ id | id | id 
+----+----+----
+  1 |  1 |  1
+  2 |    |   
+  3 |    |   
+  5 |    |   
+    |    |   
+    |  2 |   
+    |  2 |   
+    |  4 |  4
+    |    |   
+(9 rows)
+
+SELECT a.id, b.id, c.id FROM a LEFT JOIN (b JOIN c ON b.id = c.id AND y > 100) ON a.id = b.id WHERE a.id < 3 ORDER BY 1;
+ id | id | id 
+----+----+----
+  1 |    |   
+  2 |    |   
+(2 rows)
+
+SELECT a.id, b.id, z FROM a JOIN (b LEFT JOIN c ON b.id = c.id) ON a.id = b.id WHERE z IS NULL ORDER BY y;
+ id | id | z 
+----+----+---
+  2 |  2 |  
+  2 |  2 |  
+(2 rows)
+
+SELECT count(*) FROM c, (a JOIN b USING (id));
+ count 
+-------
+     9
+(1 row)
+
+SELECT * FROM (a JOIN b USING (id)), (SELECT 1 AS one) AS o ORDER BY y;
+ id | x  |  s  |  y  |  s   | one 
+----+----+-----+-----+------+-----
+  1 | 10 | one | 100 | one  |   1
+  2 | 20 | two | 200 | zwei |   1
+  2 | 20 | two | 201 | two  |   1
+(3 rows)
+
+SELECT * FROM ((SELECT id FROM a) JOIN b USING (id)) ORDER BY y;
+ id |  y  |  s   
+----+-----+------
+  1 | 100 | one
+  2 | 200 | zwei
+  2 | 201 | two
+(3 rows)
+
+SELECT * FROM ((SELECT id FROM a) AS q JOIN b USING (id)) ORDER BY y;
+ id |  y  |  s   
+----+-----+------
+  1 | 100 | one
+  2 | 200 | zwei
+  2 | 201 | two
+(3 rows)
+
+SELECT * FROM (((SELECT id FROM a) UNION (SELECT id FROM b)) AS u JOIN c USING (id)) ORDER BY id;
+ id | x  | z 
+----+----+---
+  1 | 10 | 7
+  4 | 40 | 8
+(2 rows)
+
+SELECT a.id FROM a LEFT JOIN (b JOIN c ON a.id = c.id) ON a.id = b.id;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
+LINE 1: SELECT a.id FROM a LEFT JOIN (b JOIN c ON a.id = c.id) ON a....
+                                                  ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+SELECT * FROM (a);
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM (a);
+                        ^
+SELECT * FROM (a) AS q;
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM (a) AS q;
+                        ^
+SELECT * FROM (a, c);
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT * FROM (a, c);
+                        ^
+SELECT * FROM ((a JOIN b USING (id)) AS j);
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM ((a JOIN b USING (id)) AS j);
+                                                 ^
+-- An alias hides the names inside.
+SELECT * FROM (a JOIN b ON a.id = b.id) AS j ORDER BY y;
+ id | x  |  s  | id |  y  |  s   
+----+----+-----+----+-----+------
+  1 | 10 | one |  1 | 100 | one
+  2 | 20 | two |  2 | 200 | zwei
+  2 | 20 | two |  2 | 201 | two
+(3 rows)
+
+SELECT j.x, y, j.* FROM (a JOIN b USING (id)) AS j ORDER BY y;
+ x  |  y  | id | x  |  s  |  y  |  s   
+----+-----+----+----+-----+-----+------
+ 10 | 100 |  1 | 10 | one | 100 | one
+ 20 | 200 |  2 | 20 | two | 200 | zwei
+ 20 | 201 |  2 | 20 | two | 201 | two
+(3 rows)
+
+SELECT * FROM (a JOIN b USING (id)) AS j (p, q) ORDER BY p, y;
+ p | q  |  s  |  y  |  s   
+---+----+-----+-----+------
+ 1 | 10 | one | 100 | one
+ 2 | 20 | two | 200 | zwei
+ 2 | 20 | two | 201 | two
+(3 rows)
+
+SELECT * FROM (a JOIN b USING (id)) AS a JOIN c ON c.id = a.id;
+ id | x  |  s  |  y  |  s  | id | x  | z 
+----+----+-----+-----+-----+----+----+---
+  1 | 10 | one | 100 | one |  1 | 10 | 7
+(1 row)
+
+SELECT * FROM (a FULL JOIN b USING (id)) AS j LEFT JOIN c USING (id) ORDER BY id, y;
+ id | x  |  s   |  y  |  s   | x  | z 
+----+----+------+-----+------+----+---
+  1 | 10 | one  | 100 | one  | 10 | 7
+  2 | 20 | two  | 200 | zwei |    |  
+  2 | 20 | two  | 201 | two  |    |  
+  3 |    |      |     |      |    |  
+  4 |    |      | 400 | four | 40 | 8
+  5 | 50 | five |     |      |    |  
+    |    |      |   0 |      |    |  
+(7 rows)
+
+SELECT * FROM ((a JOIN c USING (id)) AS j JOIN b USING (id)) AS k (one, two) WHERE k.one = 1;
+ one | two |  s  | x  | z |  y  |  s  
+-----+-----+-----+----+---+-----+-----
+   1 |  10 | one | 10 | 7 | 100 | one
+(1 row)
+
+SELECT a.x FROM (a JOIN b USING (id)) AS j;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "a"
+LINE 1: SELECT a.x FROM (a JOIN b USING (id)) AS j;
+               ^
+DETAIL:  There is an entry for table "a", but it cannot be referenced from this part of the query.
+SELECT u.x FROM (a AS u JOIN b USING (id)) AS j;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "u"
+LINE 1: SELECT u.x FROM (a AS u JOIN b USING (id)) AS j;
+               ^
+DETAIL:  There is an entry for table "u", but it cannot be referenced from this part of the query.
+SELECT j.s FROM (a JOIN b USING (id)) AS j;
+ERROR:  42702: column reference "s" is ambiguous
+LINE 1: SELECT j.s FROM (a JOIN b USING (id)) AS j;
+               ^
+SELECT j.nothing FROM (a JOIN b USING (id)) AS j;
+ERROR:  42703: column j.nothing does not exist
+LINE 1: SELECT j.nothing FROM (a JOIN b USING (id)) AS j;
+               ^
+SELECT * FROM (a JOIN b USING (id)) AS j (p, q, r, s, t, u);
+ERROR:  42P10: join expression "j" has 5 columns available but 6 columns specified
+SELECT * FROM (a JOIN b USING (id)) JOIN a ON true;
+ERROR:  42712: table name "a" specified more than once
+-- Groups, and what a primary key decides.
+SELECT id, count(*) FROM a FULL JOIN b USING (id) GROUP BY id ORDER BY id;
+ id | count 
+----+-------
+  1 |     1
+  2 |     2
+  3 |     1
+  4 |     1
+  5 |     1
+    |     1
+(6 rows)
+
+SELECT id, x, count(*) FROM a LEFT JOIN b USING (id) GROUP BY a.id ORDER BY id;
+ id | x  | count 
+----+----+-------
+  1 | 10 |     1
+  2 | 20 |     2
+  3 |    |     1
+  5 | 50 |     1
+(4 rows)
+
+SELECT x, count(y) FROM (a LEFT JOIN b USING (s)) AS j GROUP BY x ORDER BY x;
+ x  | count 
+----+-------
+ 10 |     1
+ 20 |     1
+ 50 |     0
+    |     0
+(4 rows)
+
+SELECT a.x, count(*) FROM b LEFT JOIN (a JOIN c ON a.id = c.id) ON b.id = a.id GROUP BY a.id ORDER BY 1;
+ x  | count 
+----+-------
+ 10 |     1
+    |     4
+(2 rows)
+
+SELECT max(id), count(DISTINCT s) FROM a NATURAL FULL JOIN b;
+ max | count 
+-----+-------
+   5 |     5
+(1 row)
+
+SELECT a.id FROM a FULL JOIN b USING (id) GROUP BY id;
+ERROR:  42803: column "a.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT a.id FROM a FULL JOIN b USING (id) GROUP BY id;
+               ^
+SELECT id FROM a JOIN b USING (id) GROUP BY a.x;
+ERROR:  42803: column "b.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT id FROM a JOIN b USING (id) GROUP BY a.x;
+               ^
+SELECT id FROM a FULL JOIN b USING (id) GROUP BY a.x;
+ERROR:  42803: column "a.id" must appear in the GROUP BY clause or be used in an aggregate function
+SELECT j.id FROM (a JOIN b USING (id)) AS j GROUP BY j.y;
+ERROR:  42803: column "b.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT j.id FROM (a JOIN b USING (id)) AS j GROUP BY j.y;
+               ^
+-- Subqueries that use what a join has made.
+SELECT id, (SELECT max(z) FROM c AS d (i, x, z) WHERE d.i = id) FROM a FULL JOIN b USING (id) ORDER BY id, y;
+ id | max 
+----+-----
+  1 |   7
+  2 |    
+  2 |    
+  3 |    
+  4 |   8
+  5 |    
+    |    
+(7 rows)
+
+SELECT id FROM a FULL JOIN b USING (id) WHERE EXISTS (SELECT 1 FROM c AS d (i, x, z) WHERE d.i = id) ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT a.id, (SELECT count(*) FROM b FULL JOIN c ON b.id = c.id AND b.id = a.id) FROM a ORDER BY 1;
+ id | count 
+----+-------
+  1 |     7
+  2 |     8
+  3 |     8
+  5 |     8
+(4 rows)
+
+SELECT a.id, (SELECT count(c.id) FROM b LEFT JOIN (c JOIN a AS d USING (id)) ON b.id = c.id WHERE b.id = a.id) FROM a ORDER BY 1;
+ id | count 
+----+-------
+  1 |     1
+  2 |     0
+  3 |     0
+  5 |     0
+(4 rows)
+
+-- A recursive query can stand on that side of an outer join that has all of its rows.
+WITH RECURSIVE r (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM a NATURAL JOIN r) SELECT * FROM r;
+ id 
+----
+  1
+  2
+  3
+  4
+(4 rows)
+
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM a RIGHT JOIN r ON a.id = n WHERE n < 4) SELECT * FROM r;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM (b JOIN r ON b.id = n) LEFT JOIN a ON a.id = n) SELECT * FROM r;
+ n 
+---
+ 1
+ 2
+ 3
+ 3
+(4 rows)
+
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r RIGHT JOIN a ON a.id = n) SELECT * FROM r;
+ERROR:  42P19: recursive reference to query "r" must not appear within an outer join
+LINE 1: ...VE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r RIGHT JO...
+                                                             ^
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM a FULL JOIN r ON a.id = n) SELECT * FROM r;
+ERROR:  42P19: recursive reference to query "r" must not appear within an outer join
+LINE 1: ...(SELECT 1 UNION ALL SELECT n + 1 FROM a FULL JOIN r ON a.id ...
+                                                             ^
+WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM b JOIN r ON true RIGHT JOIN a ON a.id = n) SELECT * FROM r;
+ERROR:  42P19: recursive reference to query "r" must not appear within an outer join
+LINE 1: ...) AS (SELECT 1 UNION ALL SELECT n + 1 FROM b JOIN r ON true ...
+                                                             ^

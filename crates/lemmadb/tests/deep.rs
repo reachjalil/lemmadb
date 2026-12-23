@@ -120,6 +120,32 @@ fn deep_subqueries_are_answered() {
     assert_eq!(answers, ["1", "3", "1", "1", "1", "8", "2"].map(|answer| Some(answer.to_string())));
 }
 
+/// Joins stand in each other by parentheses, and also without them if one has to be made before the next.
+#[test]
+fn deep_joins_are_answered_or_refused() {
+    type Nest = fn(usize) -> String;
+    let nests: [(usize, Nest); 4] = [
+        (98, |n| "(".repeat(n) + "t" + &" LEFT JOIN t AS u USING (a)) AS t".repeat(n)),
+        (40, |n| {
+            let left: String = (0..n).map(|at| format!("(t AS t{at} LEFT JOIN ")).collect();
+            left + "t" + &" USING (a))".repeat(n)
+        }),
+        (101, |n| "t".to_string() + &(0..n).map(|at| format!(" RIGHT JOIN t AS t{at} USING (a)")).collect::<String>()),
+        (100, |n| "t".to_string() + &(0..n).map(|at| format!(" FULL JOIN t AS t{at} USING (a)")).collect::<String>()),
+    ];
+    for (deepest, nest) in nests {
+        for n in [deepest, deepest + 1, 1000] {
+            let sql = format!("SELECT count(*) FROM (SELECT 1) AS x, {}", nest(n));
+            let answer = within_a_minute(move || {
+                let mut session = Database::memory().connect();
+                session.run("CREATE TABLE t (a int PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)").unwrap();
+                session.run(&sql).map_or_else(|error| error.message, |answers| answers[0].text(0, 0).unwrap())
+            });
+            assert_eq!(answer, if n == deepest { "3" } else { "stack depth limit exceeded" }, "{n} of {}", nest(1));
+        }
+    }
+}
+
 /// Each query of a WITH can need the rows of the one before, and then all of them wait at once.
 #[test]
 fn a_long_with_is_answered_or_refused() {

@@ -5,12 +5,12 @@
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
-use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
+use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{
     Index, Kept, Known, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters,
 };
 use super::eval::{Exp, internal, is_null, is_true};
-use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
+use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::subquery::{Queries, Stage, Sub};
 use super::types::Type;
 use crate::store::{Limits, Store, Turn};
@@ -205,8 +205,8 @@ type Found = (u64, Row, Option<Result<Row, Error>>);
 /// UPDATE or DELETE
 pub struct Change {
     rules: Rules,
-    /// The alias, or the name of the table
-    name: String,
+    /// What EXPLAIN calls the table
+    label: String,
     conditions: Vec<Condition>,
     /// `None` for DELETE
     set: Option<Set>,
@@ -691,8 +691,8 @@ impl<'a> Work<'a> {
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
         let asks = asks(filters.chain(new))?;
-        let [Source { name, .. }] = sources;
-        Ok(Change { rules, name, conditions, set, returning, asks })
+        let label = labelled(&table.name, &sources[0].name);
+        Ok(Change { rules, label, conditions, set, returning, asks })
     }
 
     fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
@@ -776,9 +776,8 @@ impl<'a> Work<'a> {
             Ready::Query(query) => self.query(query).map(|_| ()),
             Ready::Change(change) => {
                 self.found(change)?;
-                let (what, table) = (if change.set.is_some() { "Update" } else { "Delete" }, &change.rules.table.name);
-                let alias = if change.name == *table { String::new() } else { format!(" {}", change.name) };
-                self.step(|| vec![format!("{what} on {table}{alias}")]);
+                let what = if change.set.is_some() { "Update" } else { "Delete" };
+                self.step(|| vec![format!("{what} on {}", change.label)]);
                 Ok(())
             }
             Ready::Insert(insert) => {
@@ -1074,7 +1073,7 @@ impl<'a> Work<'a> {
     /// each row has the new one beside it that they have seen.
     fn found(&mut self, change: &Change) -> Result<Vec<Found>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
-        let fetch = |work: &Self| work.fetch(&change.rules.table, &change.name, &conditions, 0, usize::MAX);
+        let fetch = |work: &Self| work.fetch(&change.rules.table, &change.label, &conditions, 0, usize::MAX);
         if !change.asks {
             return Ok(fetch(self)?.into_iter().map(|(id, row)| (id, row, None)).collect());
         }
@@ -1291,7 +1290,8 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
 pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
     let hidden = alias.map(|_| table.name.clone());
-    Source { name, hidden, is_table: alias.is_none(), columns: columns_of(table), first, place: first }
+    let (key, columns) = (table.key().to_vec(), fields(columns_of(table), first));
+    Source { name, hidden, is_table: alias.is_none(), key, columns }
 }
 
 /// The place of a column that a statement writes to

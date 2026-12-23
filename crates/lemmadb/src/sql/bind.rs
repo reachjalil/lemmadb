@@ -10,7 +10,7 @@ use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
-use super::subquery::{Asks, Scope, from_outside};
+use super::subquery::{Args, Asks, Scope, from_outside};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{DateOrder, Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, check_text, day_of, from_float};
 use super::with::WithQuery;
@@ -129,23 +129,50 @@ impl Context {
     }
 }
 
-/// A table or a function in FROM, as expressions see it.
-#[derive(Clone)]
+/// What has a name in FROM, as expressions see it.
+#[derive(Clone, Default)]
 pub struct Source {
-    /// The alias, or the table's own name. Empty for a query without an alias, which no name can mean.
+    /// The alias, or the table's own name. Empty for what no name can mean, such as a query without an alias.
     pub name: String,
-    /// The table's own name, where an alias hides it, or what messages call a query without an alias
+    /// The table's own name, where an alias hides it, or what messages call something that has no name
     pub hidden: Option<String>,
     /// Whether it is a table under its own name. Only then a schema can stand in front of that.
     pub is_table: bool,
-    pub columns: Vec<Column>,
-    /// Where its columns begin in a row of all sources
-    pub first: usize,
-    /// Where `*` has them, in the order of the text
-    pub place: usize,
+    /// The columns of its primary key
+    pub key: Vec<usize>,
+    pub columns: Vec<Field>,
+}
+
+/// A column of a source
+#[derive(Clone)]
+pub struct Field {
+    pub name: String,
+    pub kind: Type,
+    /// What it is in a row of all sources
+    pub exp: Exp,
+    /// Whether a join has made one column of it and another. Then only `t.x` means it, and neither `x` nor `*`.
+    pub is_merged: bool,
+}
+
+impl Field {
+    /// The same as an entry of a select list, for a `*` at this place
+    pub fn output(&self, at: usize) -> (String, Typed) {
+        (self.name.clone(), Typed { exp: self.exp.clone(), kind: self.kind, at })
+    }
+}
+
+/// These columns, of which the first one has this place in a row of all sources
+pub fn fields(columns: Vec<Column>, first: usize) -> Vec<Field> {
+    let field = |(at, Column { name, kind })| Field { name, kind, exp: Exp::Column(at), is_merged: false };
+    (first..).zip(columns).map(field).collect()
 }
 
 impl Source {
+    /// The columns that `*` shows, and that a name without a table can mean
+    pub fn seen(&self) -> impl Iterator<Item = &Field> {
+        self.columns.iter().filter(|column| !column.is_merged)
+    }
+
     /// Whether this name in front of a column means it
     pub fn is(&self, name: &Name) -> bool {
         self.name == name.text && (name.schema.is_none() || self.is_table && name.is_in("public"))
@@ -919,16 +946,15 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// Settles the names of a subquery, and says what it gets from the rows here.
-    fn subquery(&mut self, select: &Select, at: usize) -> Result<(Query, Vec<(Exp, usize)>), Error> {
+    fn subquery(&mut self, select: &Select, at: usize) -> Result<(Query, Args), Error> {
         if let ARGUMENTS | CHECKS | DEFAULTS | CASTS = self.place {
             let place = self.place.trim_end_matches('s');
             return Err(Error::new("0A000", format!("cannot use subquery in {place}")).at(at));
         }
-        let sources = self.sources[self.hidden..].to_vec();
-        self.work.context.around.push(Scope { sources, place: self.place, args: Vec::new() });
-        let query = self.work.within(Some("within a subquery"), |work| select::bind(work, select, false));
-        let scope = self.work.context.around.pop().expect("each subquery takes its own away");
-        Ok((query?.0, scope.args))
+        let scope = Scope { sources: self.sources[self.hidden..].to_vec(), place: self.place, ..Scope::default() };
+        let read = |work: &mut Work| work.within(Some("within a subquery"), |work| select::bind(work, select, false));
+        let ((query, _), scope) = self.work.scoped(scope, read)?;
+        Ok((query, scope.args))
     }
 
     /// `ARRAY(SELECT ..)`
@@ -1001,9 +1027,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         if self.place == DEFAULTS {
             return Err(Error::new("0A000", "cannot use column reference in DEFAULT expression").at(at));
         }
-        if let Some((place, kind)) = find(&self.sources[self.hidden..], table, name, at)? {
-            self.places.push((place, at));
-            return Ok(Typed::new(Exp::Column(place), kind, at));
+        if let Some((exp, kind)) = find(&self.sources[self.hidden..], table, name, at)? {
+            if let Exp::Column(place) = exp {
+                self.places.push((place, at));
+            }
+            return Ok(Typed::new(exp, kind, at));
         }
         // The nearest query around it that has such a column counts, or the nearest one that has the table.
         let has_table = |sources: &[Source]| table.is_some_and(|table| sources.iter().any(|it| it.is(table)));
@@ -1012,21 +1040,34 @@ impl<'a, 'w> Binder<'a, 'w> {
         let mut level = around.len();
         while level > 0 && !is_there {
             level -= 1;
-            if let Some((place, kind)) = find(&around[level].sources, table, name, at)? {
+            if let Some((exp, kind)) = find(&around[level].sources, table, name, at)? {
                 if level < self.work.context.outside {
                     return Err(Error::unsupported("a WITH query that uses a column of the query around it").at(at));
                 }
-                return Ok(Typed::new(from_outside(&mut around[level..], place, at), kind, at));
+                return Ok(Typed::new(from_outside(&mut around[level..], exp, at), kind, at));
             }
             is_there = has_table(&around[level].sources);
         }
         Err(self.no_column(table, name).at(at))
     }
 
+    /// Whether a query around it has a table with this name
+    pub fn is_around(&self, name: &Name) -> bool {
+        self.work.context.around.iter().any(|scope| scope.sources.iter().any(|source| source.is(name)))
+    }
+
     pub fn no_column(&self, table: Option<&Name>, name: &Name) -> Error {
         let (hidden, own) = self.sources.split_at(self.hidden);
-        let around = self.work.context.around.iter().rev().flat_map(|scope| &scope.sources);
-        let seen: Vec<&Source> = own.iter().chain(around).collect();
+        let around = || self.work.context.around.iter().rev();
+        let seen: Vec<&Source> = own.iter().chain(around().flat_map(|scope| &scope.sources)).collect();
+        let hidden: Vec<&Source> = hidden.iter().chain(around().flat_map(|scope| &scope.barred)).collect();
+        // Those behind the first ones stand before a query in FROM.
+        let hinted = |error: Error, place: usize, what: &str| match place {
+            _ if (self.hidden..hidden.len()).contains(&place) => {
+                error.hint(format!("To reference that {what}, you must mark this subquery with LATERAL."))
+            }
+            _ => error,
+        };
         let has = |name: &Name| seen.iter().any(|source| source.is(name));
         let elsewhere = "but it cannot be referenced from this part of the query.";
         let first = table.unwrap_or(name);
@@ -1045,17 +1086,14 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             let error = Error::new("42703", format!("column \"{}\" does not exist", name.text));
             let is_there = |source: &&Source| source.columns.iter().any(|column| column.name == name.text);
-            return match hidden.iter().find(is_there) {
-                Some(Source { name: table, .. }) => {
-                    error.detail(format!("There is a column named \"{}\" in table \"{table}\", {elsewhere}", name.text))
-                }
-                None => error,
-            };
+            let Some(place) = hidden.iter().position(is_there) else { return error };
+            let what = format!("column named \"{}\" in table \"{}\"", name.text, hidden[place].shown());
+            return hinted(error.detail(format!("There is a {what}, {elsewhere}")), place, "column");
         };
         if has(table) {
             return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
         }
-        let all: Vec<&Source> = hidden.iter().chain(seen).collect();
+        let all: Vec<&Source> = hidden.iter().copied().chain(seen).collect();
         let is_own = table.schema.is_none() || table.is_in("public");
         let is_it =
             |source: &&Source| source.name == table.text || is_own && source.hidden.as_ref() == Some(&table.text);
@@ -1064,8 +1102,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         };
         let (error, name) = ("invalid reference to FROM-clause entry for table", all[place].shown());
         let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
-        if place < self.hidden || all[place].name.is_empty() || all[place].name == table.text {
-            error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
+        if place < hidden.len() || all[place].name.is_empty() || all[place].name == table.text {
+            hinted(error.detail(format!("There is an entry for table \"{name}\", {elsewhere}")), place, "table")
         } else {
             error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))
         }
@@ -1143,7 +1181,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         args.into_iter().map(|arg| Ok(self.convert(arg, kind)?.exp)).collect()
     }
 
-    fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+    pub fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         let sign = how.written().0;
         match how {
             Binary::Concat => self.join(left, right, at),
@@ -1694,13 +1732,15 @@ fn one_of(args: Vec<Exp>) -> Exp {
 }
 
 /// The column that a name means among the tables of one query, and its type
-fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Result<Option<(usize, Type)>, Error> {
+fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Result<Option<(Exp, Type)>, Error> {
     let mut found = None;
+    let is_it = |column: &&Field| column.name == name.text && (table.is_some() || !column.is_merged);
     for source in sources.iter().filter(|source| table.is_none_or(|table| source.is(table))) {
-        for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
-            if let Some((before, _)) = found.replace((source.first + place, column.kind)) {
+        let is_other = found.is_some();
+        for column in source.columns.iter().filter(is_it) {
+            if found.replace((column.exp.clone(), column.kind)).is_some() {
                 let (code, what, name) = match table {
-                    Some(table) if before < source.first => ("42P09", "table", table),
+                    Some(table) if is_other => ("42P09", "table", table),
                     _ => ("42702", "column", name),
                 };
                 return Err(Error::new(code, format!("{what} reference \"{}\" is ambiguous", name.text)).at(at));

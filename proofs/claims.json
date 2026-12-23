@@ -1003,8 +1003,8 @@
       "id": "sql-queries",
       "area": "sql",
       "label": "missing",
-      "says": "There is no window function, DISTINCT ON, or RIGHT and FULL join.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
+      "says": "There is no window function and no DISTINCT ON.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, all kinds of joins, LATERAL, GROUP BY, HAVING and DISTINCT work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

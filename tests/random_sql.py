@@ -104,7 +104,8 @@ class Script:
 WORDS = re.compile(r"(?:'(?:[^']|'')*'|\w+|::|<>|<=|>=|\|\||[^\s\w])\s*")
 # A part of a statement begins and ends beside one of these.
 EDGES = {",", "(", ")", "AND", "OR", "NOT", "CASE", "WHEN", "THEN", "ELSE", "END", "FROM", "WHERE", "GROUP", "HAVING",
-         "ON", "RETURNING", "DEFAULT", "CHECK", "UNIQUE", "::", "JOIN", "LEFT"}
+         "ON", "USING", "RETURNING", "DEFAULT", "CHECK", "UNIQUE", "::", "JOIN", "LEFT", "RIGHT", "FULL", "NATURAL",
+         "LATERAL"}
 
 
 def shrink(script, is_enough, seconds=60):

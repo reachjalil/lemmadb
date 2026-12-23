@@ -1034,6 +1034,29 @@ fn explain_tells_which_index_is_used() {
             "SELECT 1 FROM person p JOIN pet q ON q.owner < p.id",
             "Nested Loop\n  Join Filter: (q.owner < p.id)\n  ->  Seq Scan on person p\n  ->  Seq Scan on pet q",
         ),
+        // The side of a RIGHT JOIN that stays is read first, so that an index helps with the other one.
+        (
+            "SELECT 1 FROM person p RIGHT JOIN pet q ON q.owner = p.id",
+            "Nested Loop Left Join\n  ->  Seq Scan on pet q\n  ->  Index Scan using person_pkey on person p\n        \
+             Index Cond: (q.owner = p.id)",
+        ),
+        (
+            "SELECT 1 FROM person FULL JOIN pet USING (name) WHERE name > 'a'",
+            "Hash Full Join\n  Hash Cond: (person.name = pet.name)\n  Filter: (name > 'a')\n  \
+             ->  Seq Scan on person\n  ->  Seq Scan on pet",
+        ),
+        // Joins on the side that can be missing are made first.
+        (
+            "SELECT 1 FROM pet LEFT JOIN (person p JOIN person q USING (age)) ON p.id = owner",
+            "Hash Left Join\n  Hash Cond: (p.id = owner)\n  ->  Seq Scan on pet\n  ->  Hash Join\n        \
+             Hash Cond: (p.age = q.age)\n        ->  Seq Scan on person p\n        ->  Seq Scan on person q",
+        ),
+        // Behind LATERAL, each row on the left has rows of its own.
+        (
+            "SELECT 1 FROM person p LEFT JOIN LATERAL (SELECT 1 FROM pet WHERE owner = p.id LIMIT 1) q ON true",
+            "Nested Loop Left Join\n  ->  Seq Scan on person p\n  ->  Subquery Scan on q\n        ->  Limit\n              \
+             ->  Index Scan using pet_owner_idx on pet\n                    Index Cond: (owner = p.id)",
+        ),
         (
             "DELETE FROM person WHERE id = 1 AND age > 3",
             "Delete on person\n  ->  Index Scan using person_pkey on person\n        Index Cond: (id = 1)\n        \

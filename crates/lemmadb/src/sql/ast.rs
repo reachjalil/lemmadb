@@ -336,8 +336,7 @@ impl Select {
     /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
     pub fn around(body: From, at: usize) -> Select {
         let items = vec![Item::All(Name::new("*", at))];
-        let source = Source { from: body, alias: None, columns: Vec::new() };
-        Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
+        Select { items, from: vec![Join::first(Source::of(body))], ..Select::default() }
     }
 
     /// What it only stands around, if it does
@@ -371,8 +370,14 @@ pub enum Item {
 pub struct Join {
     pub kind: JoinKind,
     pub source: Source,
-    /// The first source has none.
-    pub on: Option<Expr>,
+    pub on: On,
+}
+
+impl Join {
+    /// A source that others can be joined with
+    pub fn first(source: Source) -> Join {
+        Join { kind: JoinKind::Comma, source, on: On::Nothing }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -382,6 +387,20 @@ pub enum JoinKind {
     Cross,
     Inner,
     Left,
+    Right,
+    Full,
+}
+
+/// Which rows a join puts together
+#[derive(Clone, Debug, PartialEq)]
+pub enum On {
+    /// Each with each, as a comma and CROSS JOIN do
+    Nothing,
+    True(Expr),
+    /// `USING (a, b) AS name`: those that have the same in these columns
+    Using(Vec<Name>, Option<Name>),
+    /// `NATURAL`: those that have the same in all columns whose names are on both sides
+    Natural,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -392,6 +411,13 @@ pub struct Source {
     pub columns: Vec<Name>,
 }
 
+impl Source {
+    /// One without an alias
+    pub fn of(from: From) -> Source {
+        Source { from, alias: None, columns: Vec::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum From {
     /// A table, or a query of a WITH if it has no schema in front of it
@@ -400,10 +426,14 @@ pub enum From {
     Call(Box<Call>, bool),
     /// `(SELECT ...)`
     Query(Box<Select>),
+    /// `LATERAL (SELECT ...)`, which can use the columns of what stands before it. A function can too, without the word.
+    Lateral(Box<Select>),
     /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set
     Set(SetKind, bool, Vec<Select>),
     /// `VALUES (1, 'a'), (2, 'b')`
     Values(Vec<Vec<Expr>>),
+    /// `(a JOIN b ON ...)`
+    Joined(Vec<Join>),
 }
 
 /// What puts the rows of queries together

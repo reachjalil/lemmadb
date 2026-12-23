@@ -68,7 +68,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery, if they have no more than 1 MiB together. `LIKE` doesn't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
-- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
+- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. With a `RIGHT JOIN`, that is the one on its right, and a `FULL JOIN` uses no index. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
@@ -139,7 +139,22 @@ SELECT country, count(*) AS cities, sum(people) AS people
 EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 ```
 
-Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
+Tables are joined with `JOIN`, `LEFT JOIN`, `RIGHT JOIN` or `FULL JOIN` and a condition behind `ON`, with `CROSS JOIN` or with a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave. As in PostgreSQL, a `FULL JOIN` has to have such an equation, or a condition without any column.
+
+`USING (code)` in place of `ON` compares the columns called `code` of both sides, and `NATURAL` in front of a join does so for each name that they share. Such a column is there only once behind the join. After a `FULL JOIN`, it has its value from the side that has one. A join can also stand in parentheses on either side of another one, with a name of its own if you like:
+
+```sql run
+SELECT code, c.name, country.name AS country
+  FROM (SELECT country AS code, name FROM city) AS c FULL JOIN country USING (code)
+  ORDER BY code, 2;
+SELECT country.name, seen.name AS city, visits
+  FROM country LEFT JOIN (
+    city NATURAL JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS v (name, visits)
+  ) AS seen ON seen.country = country.code
+  ORDER BY 1, 2;
+```
+
+Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined first by itself, and so is what stands before a `RIGHT JOIN`. So no index finds its rows for the other side.
 
 All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
 
@@ -166,7 +181,17 @@ SELECT round(avg(c.cities), 1)
   FROM (SELECT country, count(*) AS cities FROM city GROUP BY country) AS c;
 ```
 
-Everywhere but in `FROM`, such a query can use the columns of the queries around it. If it uses none, LemmaDB runs it once, before it reads the tables of the statement around it. Otherwise it is asked for each row, and what it gave is remembered for the same values. Tie it to the row by an equation, as `country = c.code` does. Then its rows are found with an index or a hash table, and without one, every row of the one table is compared with every row of the other.
+Such a query can use the columns of the queries around it. If it uses none, LemmaDB runs it once, before it reads the tables of the statement around it. Otherwise it is asked for each row, and what it gave is remembered for the same values. Tie it to the row by an equation, as `country = c.code` does. Then its rows are found with an index or a hash table, and without one, every row of the one table is compared with every row of the other.
+
+In `FROM`, a query can use the columns of all that stands on its left only with `LATERAL` in front of it. Then it runs for each row there, and each gets rows of its own, such as the largest ones of a group. Behind `LEFT JOIN LATERAL`, a row stays even if it gets none:
+
+```sql run
+SELECT co.name, big.name AS city
+  FROM country co LEFT JOIN LATERAL (
+    SELECT name FROM city WHERE country = co.code ORDER BY people DESC LIMIT 1
+  ) AS big ON true
+  ORDER BY 1;
+```
 
 Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
@@ -190,7 +215,7 @@ SELECT c.name, x.visits
   FROM city c JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS x (town, visits) ON x.town = c.name;
 ```
 
-A function can stand in `FROM` as well. Its column is called like the function, or like the alias if it has one. It can use the columns of all that stands on its left, and `WITH ORDINALITY` behind it numbers its rows:
+A function can stand in `FROM` as well. Its column is called like the function, or like the alias if it has one. It can use the columns on its left without `LATERAL`, and `WITH ORDINALITY` behind it numbers its rows:
 
 ```sql run
 SELECT * FROM current_schema();
@@ -509,8 +534,7 @@ Each of these is refused by name:
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
-| `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
-| `SELECT * FROM city JOIN country USING (name)` | `ON` |
+| `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
@@ -595,4 +619,5 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |
+| Outer joins that each wait for a join in parentheses, or for the one before, as in a chain of `RIGHT JOIN` | 100, or fewer if there is much in each |
 | Statements at work at the same time | As many as only read. One that writes works alone, so it waits for the queries under way, and a query that begins after it lets it go first. So while a long query runs, one write can hold up everybody else until that query has ended. Those who wait come in no certain order |

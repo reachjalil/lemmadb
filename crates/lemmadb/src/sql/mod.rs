@@ -9,10 +9,12 @@
 //! | [`types`] | SQL types, and how the engine keeps them |
 //! | `bind` | Names and types: which column is meant, and which operation of which type |
 //! | `eval` | What an expression gives for a row |
+//! | `from` | FROM: which names there are, and what is read for them in which order |
 //! | `text` | Functions that write a value in another way, such as `format` and `encode` |
 //! | `sums` | md5 and SHA-2 |
 //! | `select` | Queries: joins, groups, order, and which index helps |
 //! | `subquery` | What a subquery gets from the query around it, and when it runs |
+//! | `with` | The queries of a WITH, and the rounds of a recursive one |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
@@ -28,6 +30,7 @@ mod check;
 mod compact;
 mod define;
 mod eval;
+mod from;
 mod lex;
 pub mod parse;
 mod print;

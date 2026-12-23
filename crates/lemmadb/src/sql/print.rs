@@ -318,20 +318,35 @@ impl Select {
         if !self.items.is_empty() {
             write!(out, " {}", list(&self.items))?;
         }
-        for (at, join) in self.from.iter().enumerate() {
-            let word = match join.kind {
-                _ if at == 0 => " FROM",
-                JoinKind::Comma => ",",
-                JoinKind::Cross => " CROSS JOIN",
-                JoinKind::Inner => " JOIN",
-                JoinKind::Left => " LEFT JOIN",
-            };
-            write!(out, "{word} {}{}", join.source, clause("ON", &join.on))?;
+        if !self.from.is_empty() {
+            write!(out, " FROM {}", joined(&self.from))?;
         }
         out.write_str(&clause("WHERE", &self.filter))?;
         out.write_str(&clause_of("GROUP BY", &self.group))?;
         out.write_str(&clause("HAVING", &self.having))
     }
+}
+
+fn joined(joins: &[Join]) -> String {
+    let mut text = joins[0].source.to_string();
+    for Join { kind, source, on } in &joins[1..] {
+        text += when(*on == On::Natural, " NATURAL");
+        text += match kind {
+            JoinKind::Comma => ", ",
+            JoinKind::Cross => " CROSS JOIN ",
+            JoinKind::Inner => " JOIN ",
+            JoinKind::Left => " LEFT JOIN ",
+            JoinKind::Right => " RIGHT JOIN ",
+            JoinKind::Full => " FULL JOIN ",
+        };
+        text += &source.to_string();
+        text += &match on {
+            On::Nothing | On::Natural => String::new(),
+            On::True(expr) => format!(" ON {expr}"),
+            On::Using(names, alias) => format!(" USING{}{}", tuple(names), clause("AS", alias)),
+        };
+    }
+    text
 }
 
 impl Display for Item {
@@ -350,11 +365,13 @@ impl Display for Source {
             From::Table(name) => name.fmt(out)?,
             From::Call(call, is_counted) => write!(out, "{call}{}", when(*is_counted, " WITH ORDINALITY"))?,
             From::Query(select) => write!(out, "({select})")?,
+            From::Lateral(select) => write!(out, "LATERAL ({select})")?,
             From::Set(kind, is_all, parts) => {
                 let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();
                 out.write_str(&parts.join(&format!(" {kind}{} ", when(*is_all, " ALL"))))?;
             }
             From::Values(rows) => out.write_str(&values(rows, Expr::to_string))?,
+            From::Joined(joins) => write!(out, "({})", joined(joins))?,
         }
         write!(out, "{}{}", clause("AS", &self.alias), tuple(&self.columns))
     }

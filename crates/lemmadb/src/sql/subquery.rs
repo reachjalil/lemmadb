@@ -23,28 +23,34 @@ use std::sync::Arc;
 /// Up to this many bytes, a statement that only reads remembers what its subqueries gave.
 const MOST_REMEMBERED: usize = 256 << 20;
 
+/// What a query gets from outside, as expressions over the rows there, and where each first stands in the text
+pub type Args = Vec<(Exp, usize)>;
+
 /// A query around the one whose names are being settled
+#[derive(Default)]
 pub struct Scope {
     pub sources: Vec<Source>,
+    /// What stands before a query in FROM that isn't LATERAL, and so can't use that
+    pub barred: Vec<Source>,
     /// The part of the statement that the subquery is in, as the binder calls it
     pub place: &'static str,
-    /// What the subquery gets from it, as expressions over its rows, and where each first stands in the text
-    pub args: Vec<(Exp, usize)>,
+    /// What the subquery gets from it
+    pub args: Args,
 }
 
 /// What a column of the first of these queries is for the innermost subquery, which has it at this place in the text.
 /// Each query between them hands it on.
-pub fn from_outside(around: &mut [Scope], column: usize, at: usize) -> Exp {
-    let mut exp = Exp::Column(column);
-    for scope in around {
-        let known = scope.args.iter().position(|(arg, _)| *arg == exp);
-        let number = known.unwrap_or_else(|| {
-            scope.args.push((exp, at));
-            scope.args.len() - 1
-        });
-        exp = Exp::Outer(number);
-    }
-    exp
+pub fn from_outside(around: &mut [Scope], exp: Exp, at: usize) -> Exp {
+    around.iter_mut().fold(exp, |exp, scope| handed(&mut scope.args, exp, at))
+}
+
+/// What something outside of a query is in there
+pub fn handed(args: &mut Args, exp: Exp, at: usize) -> Exp {
+    let known = args.iter().position(|(arg, _)| *arg == exp);
+    Exp::Outer(known.unwrap_or_else(|| {
+        args.push((exp, at));
+        args.len() - 1
+    }))
 }
 
 /// What an expression asks of a subquery
@@ -139,8 +145,28 @@ impl Work<'_> {
         self.queries.outer.borrow().get(at).map(copy_value).ok_or_else(|| internal("a subquery misses a value"))
     }
 
+    /// Settles names inside of this scope, and gives it back with what they use of it.
+    pub fn scoped<T>(
+        &mut self,
+        scope: Scope,
+        read: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<(T, Scope), Error> {
+        self.context.around.push(scope);
+        let found = read(self);
+        let scope = self.context.around.pop().expect("each one takes its own away");
+        Ok((found?, scope))
+    }
+
+    /// Runs something that gets these values from outside.
+    pub fn given<T>(&self, values: Row, run: impl FnOnce() -> T) -> T {
+        let outer = self.queries.outer.replace(values);
+        let found = run();
+        self.queries.outer.replace(outer);
+        found
+    }
+
     /// What a subquery is in an expression: its answer, or itself if that depends on the row
-    pub fn subquery(&self, query: Query, args: Vec<(Exp, usize)>, asks: Asks, select: &Select) -> Exp {
+    pub fn subquery(&self, query: Query, args: Args, asks: Asks, select: &Select) -> Exp {
         let (args, places): (Vec<Exp>, _) = args.into_iter().unzip();
         // One that gets nothing from outside runs only once.
         let is_random = !args.is_empty() && query.has(&is_random);
@@ -171,9 +197,7 @@ impl Work<'_> {
             // It waited for a row that is another one now, and the state from before the statement is gone.
             return Err(failure(Outcome::Conflict));
         }
-        let outer = queries.outer.replace(args);
-        let mut answer = self.ask(sub);
-        queries.outer.replace(outer);
+        let mut answer = self.given(args, || self.ask(sub));
         if let Some(key) = key {
             let bytes = key.len() + bytes_of(&answer);
             if queries.stage.get() == Stage::Prepares

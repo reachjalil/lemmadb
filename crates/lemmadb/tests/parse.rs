@@ -73,6 +73,11 @@ fn one_statement_has_many_spellings() {
         ("SELECT a \"(\" FROM t \"(\"", "SELECT a AS \"(\" FROM t AS \"(\""),
         ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t, u JOIN v ON true"),
         ("SELECT * FROM t LEFT OUTER JOIN u ON true", "SELECT * FROM t LEFT JOIN u ON true"),
+        ("SELECT * FROM t NATURAL FULL OUTER JOIN u", "SELECT * FROM t NATURAL FULL JOIN u"),
+        ("SELECT * FROM t JOIN u LEFT JOIN v ON a ON b", "SELECT * FROM t JOIN (u LEFT JOIN v ON a) ON b"),
+        ("SELECT * FROM t JOIN u CROSS JOIN v ON a", "SELECT * FROM t JOIN (u CROSS JOIN v) ON a"),
+        ("SELECT * FROM (((t JOIN u ON a))) JOIN v ON b", "SELECT * FROM t JOIN u ON a JOIN v ON b"),
+        ("SELECT * FROM t, LATERAL f(a), LATERAL ((SELECT a)) b", "SELECT * FROM t, f(a), LATERAL (SELECT a) AS b"),
         ("SELECT 1 FETCH FIRST ROW ONLY", "SELECT 1 LIMIT 1"),
         ("SELECT 1 OFFSET 5 ROWS FETCH NEXT 2 ROWS ONLY", "SELECT 1 LIMIT 2 OFFSET 5"),
         ("SELECT 1 LIMIT ALL", "SELECT 1"),
@@ -310,6 +315,9 @@ SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a
 SELECT a < ANY (SELECT 1), a + 1 <> ALL (SELECT 1), (a = ANY (SELECT 1)) = true, (a < b) >= ALL (VALUES (true))
 SELECT a < ANY (b), a + 1 <> ALL ('{1}'::integer[]), (a = ANY (b)) = true, a = ANY ((SELECT b)::integer[])
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) ON x.a = 1, (SELECT 2) AS z (b, \"C\"), f(1) AS u (v), t AS w (d)
+SELECT * FROM a RIGHT JOIN b USING (c, \"D\") AS e FULL JOIN f ON true NATURAL JOIN g NATURAL LEFT JOIN (h CROSS JOIN i)
+SELECT * FROM (a JOIN b ON true) AS c (d) LEFT JOIN ((SELECT 1) AS e JOIN ((SELECT 1) UNION (SELECT 2)) AS f ON true) ON c.d = 1
+SELECT * FROM a, LATERAL (SELECT b) AS c (d) LEFT JOIN LATERAL (VALUES (d)) AS e ON true
 (SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
 VALUES (1, 'a'), (2, a + 1) ORDER BY column1 LIMIT 1
 SELECT a IN (VALUES (1)), (VALUES (1)) FROM (VALUES (1), (2)) AS x
@@ -446,8 +454,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
-        ("SELECT * FROM ((SELECT 1) AS x JOIN t ON true)", 26, "a join in parentheses"),
-        ("SELECT * FROM (((t JOIN u ON true)))", 14, "a join in parentheses"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
         ("SELECT * FROM f(1) x (a int)", 24, "a list of columns with types"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
@@ -459,7 +465,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT (a[1]).b", 13, "a field of a value"),
         ("SELECT a ~ 'b'", 9, "the operator ~"),
         ("SELECT a AT TIME ZONE 'UTC'", 9, "AT TIME ZONE"),
-        ("SELECT * FROM t JOIN u USING (a)", 23, "USING"),
+        ("DELETE FROM t USING u", 14, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
         ("CREATE TABLE t (a int REFERENCES u)", 22, "REFERENCES"),
         ("CREATE TABLE t (a time(3))", 18, "the type time"),
@@ -485,7 +491,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 27] = [
+    let nests: [(usize, Nest); 31] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -513,6 +519,10 @@ fn nothing_is_too_deep_for_the_stack() {
         (17, |n| "(".repeat(n + 1) + "SELECT a" + &" UNION SELECT a)".repeat(n) + ")"),
         (17, |n| "((SELECT a) UNION SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (21, |n| "(WITH a AS ".repeat(n) + "(SELECT a)" + &" SELECT a)".repeat(n)),
+        (93, |n| format!("(SELECT * FROM {}t{})", "(".repeat(n), " JOIN t ON a)".repeat(n))),
+        (93, |n| format!("(SELECT * FROM {}t{})", "(".repeat(n), " JOIN t ON a) AS x".repeat(n))),
+        (38, |n| format!("(SELECT * FROM {}t{})", "(t JOIN ".repeat(n), " ON a)".repeat(n))),
+        (38, |n| format!("(SELECT * FROM {}t{})", "t JOIN ".repeat(n), " ON a".repeat(n))),
     ];
     for (deepest, nest) in nests {
         // What is taken once is taken again after it was printed, since the catalog does that.
@@ -806,21 +816,7 @@ impl Random {
             let (with, limit) = (self.with(), self.maybe(|random| random.expr(1)));
             return Select { with, limit, ..Select::around(body, 0) };
         }
-        let mut from = self.some(0, |random| {
-            let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
-            let from = match random.below(5) {
-                0 | 1 => From::Call(random.call(1), random.flag()),
-                2 => From::Query(Box::new(random.select())),
-                _ => From::Table(random.table_name()),
-            };
-            let alias = random.maybe(Random::name);
-            let columns = if alias.is_some() { random.some(0, Random::name) } else { Vec::new() };
-            let source = Source { from, alias, columns };
-            Join { kind, source, on: matches!(kind, JoinKind::Inner | JoinKind::Left).then(|| random.expr(2)) }
-        });
-        if let Some(first) = from.first_mut() {
-            (first.kind, first.on) = (JoinKind::Comma, None);
-        }
+        let from = self.some(0, |random| random.joins(0, 2)).concat();
         let order = |random: &mut Random| {
             let nulls_first = random.maybe(Random::flag);
             Order { expr: random.expr(2), descending: random.flag(), nulls_first }
@@ -837,6 +833,42 @@ impl Random {
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
         }
+    }
+
+    /// A source, and at least so many that are joined with it. In them, so many joins in parentheses can stand in each
+    /// other.
+    fn joins(&mut self, least: usize, depth: usize) -> Vec<Join> {
+        let mut first = self.source(depth);
+        if matches!(first.from, From::Joined(_)) && first.alias.is_none() {
+            // Without an alias, the first one needs no parentheses, and the parser leaves them out.
+            first.alias = Some(self.name());
+        }
+        let mut joins = vec![Join::first(first)];
+        joins.extend(self.some(least, |random| {
+            let kinds = [JoinKind::Cross, JoinKind::Inner, JoinKind::Left, JoinKind::Right, JoinKind::Full];
+            let kind = random.one_of(&kinds);
+            let on = match random.below(4) {
+                _ if kind == JoinKind::Cross => On::Nothing,
+                0 => On::Natural,
+                1 => On::Using(random.some(1, Random::name), random.maybe(Random::name)),
+                _ => On::True(random.expr(2)),
+            };
+            Join { kind, source: random.source(depth), on }
+        }));
+        joins
+    }
+
+    fn source(&mut self, depth: usize) -> Source {
+        let from = match self.below(12) {
+            0..4 => From::Call(self.call(1), self.flag()),
+            4 if self.flag() => From::Lateral(Box::new(self.select())),
+            4 => From::Query(Box::new(self.select())),
+            5 | 6 if depth > 0 => From::Joined(self.joins(1, depth - 1)),
+            _ => From::Table(self.table_name()),
+        };
+        let alias = self.maybe(Random::name);
+        let columns = if alias.is_some() { self.some(0, Random::name) } else { Vec::new() };
+        Source { from, alias, columns }
     }
 
     fn item(&mut self) -> Item {

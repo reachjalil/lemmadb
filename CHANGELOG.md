@@ -9,8 +9,10 @@ of those before it, from 0.1.0 on.
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.
-- **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. Any function can stand in
-  FROM, as in `FROM current_schema()`. It can use the columns on its left, and `WITH ORDINALITY` numbers its rows.
+- **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. `RIGHT JOIN`, `FULL JOIN`,
+  `NATURAL JOIN` and `USING`, and joins in parentheses, also with a name of their own. `LATERAL`, for a query in FROM
+  that uses the columns on its left. Any function can stand in FROM, as in `FROM current_schema()`. It can use the
+  columns on its left without that word, and `WITH ORDINALITY` numbers its rows.
 - **Arrays** of every type, such as `text[]`, `numeric(10, 2)[]` and `int ARRAY`: as columns, as parameters in the text
   and the binary format, in casts and comparisons, and in keys and indexes. `= ANY (array)`, `<> ALL (array)` and the
   other comparisons with each entry. A list in a parameter is looked up in an index, as one behind `IN` is.

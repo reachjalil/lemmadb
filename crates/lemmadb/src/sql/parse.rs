@@ -104,9 +104,9 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
 
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
-    for no key update|for share|for update|foreign key|full|include (|inherits (|initially|\
-    lateral|natural|no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
-    partition|references|right|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
+    for no key update|for share|for update|foreign key|include (|inherits (|initially|\
+    no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
+    partition|references|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
@@ -1231,7 +1231,7 @@ impl Parser<'_> {
             self.expect("(")?;
             return self.refuse("INSERT, UPDATE or DELETE in WITH");
         }
-        let query = self.query(false)?;
+        let query = self.query()?;
         self.without("search|cycle")?;
         Ok(Named { name, columns, query })
     }
@@ -1271,7 +1271,10 @@ impl Parser<'_> {
             }
             last = Some((kind, is_all));
             let outer = mem::take(&mut self.height);
-            let part = self.inside(Self::part)?;
+            self.depth += 9;
+            self.check_depth()?;
+            let part = self.part()?;
+            self.depth -= 9;
             parts.push(if is_tight { part } else { self.sets(part, true)? });
             self.height = self.height.max(outer);
         }
@@ -1339,40 +1342,79 @@ impl Parser<'_> {
     }
 
     fn from(&mut self) -> Parsed<Vec<Join>> {
-        let mut joins = vec![Join { kind: JoinKind::Comma, source: self.source()?, on: None }];
-        loop {
-            let kind = if self.eat(",") {
-                JoinKind::Comma
-            } else if self.begins("cross join")? {
-                JoinKind::Cross
-            } else if self.eat("join") || self.begins("inner join")? {
-                JoinKind::Inner
-            } else if self.eat("left outer join") || self.begins("left join")? {
-                JoinKind::Left
-            } else {
-                return Ok(joins);
-            };
-            let source = self.source()?;
-            let mut on = None;
-            if matches!(kind, JoinKind::Inner | JoinKind::Left) {
-                if self.is("cross|inner|join|left") {
-                    return self.refuse("a join inside of a join");
-                }
-                self.expect("on")?;
-                on = Some(self.expr()?);
-            }
-            joins.push(Join { kind, source, on });
+        let joins = |parser: &mut Self| parser.source().and_then(|first| parser.joined(first));
+        Ok(self.list(joins)?.into_iter().flatten().collect())
+    }
+
+    /// A source and all that is joined with it
+    fn joined(&mut self, first: Source) -> Parsed<Vec<Join>> {
+        // `(a JOIN b ON ...) JOIN c ON ...` says the same without the parentheses.
+        let mut joins = match first {
+            Source { from: From::Joined(joins), alias: None, .. } => joins,
+            _ => vec![Join::first(first)],
+        };
+        while let Some(join) = self.join()? {
+            joins.push(join);
         }
+        Ok(joins)
+    }
+
+    /// The next join, if one comes here
+    fn join(&mut self) -> Parsed<Option<Join>> {
+        let is_natural = self.eat("natural");
+        let kind = match self.phrase("join|inner|left|right|full|cross") {
+            Some("join" | "inner") => JoinKind::Inner,
+            Some("left") => JoinKind::Left,
+            Some("right") => JoinKind::Right,
+            Some("full") => JoinKind::Full,
+            Some(_) if !is_natural => JoinKind::Cross,
+            None if !is_natural => return Ok(None),
+            _ => return Err(self.unexpected()),
+        };
+        if !self.eat("join") {
+            self.next += 1;
+            if !matches!(kind, JoinKind::Inner | JoinKind::Cross) {
+                self.eat("outer");
+            }
+            self.expect("join")?;
+        }
+        if is_natural || kind == JoinKind::Cross {
+            let on = if is_natural { On::Natural } else { On::Nothing };
+            return Ok(Some(Join { kind, source: self.source()?, on }));
+        }
+        let source = self.nested(3, Self::right_side)?;
+        let on = if self.eat("using") {
+            let columns = self.tuple(Self::name)?;
+            On::Using(columns, if self.eat("as") { Some(self.name()?) } else { None })
+        } else {
+            self.expect("on")?;
+            On::True(self.expr()?)
+        };
+        Ok(Some(Join { kind, source, on }))
+    }
+
+    /// What stands behind JOIN. An ON belongs to the last JOIN that has none yet, so `a JOIN b JOIN c ON p ON q` is
+    /// `a JOIN (b JOIN c ON p) ON q`.
+    fn right_side(&mut self) -> Parsed<Source> {
+        let first = self.source()?;
+        if !self.is("cross|full|inner|join|left|natural|right") {
+            return Ok(first);
+        }
+        let joins = self.joined(first)?;
+        // It counts as if it had the parentheses, since it is printed with them.
+        self.height += 2;
+        Ok(Source::of(From::Joined(joins)))
     }
 
     fn source(&mut self) -> Parsed<Source> {
-        self.without("json_table (|lateral (|rows from|xmltable (")?;
-        // A function sees what stands on its left without this word too.
         let is_lateral = self.eat("lateral");
-        let from = if self.opens_query() {
-            From::Query(self.query(true)?)
-        } else if self.is("(") {
-            return self.refuse("a join in parentheses");
+        self.without("json_table (|rows from|xmltable (")?;
+        let from = if is_lateral && self.is("(") {
+            From::Lateral(self.query()?)
+        } else if self.eat("(") {
+            let from = self.nested(2, Self::query_or_joins)?;
+            self.expect(")")?;
+            from
         } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
             From::Call(self.called()?, self.eat("with ordinality"))
         } else {
@@ -1381,6 +1423,27 @@ impl Parser<'_> {
             self.eat("*");
             From::Table(table)
         };
+        self.named_source(from)
+    }
+
+    /// What stands in parentheses in FROM. Both a query and joins can begin with a query in parentheses of its own.
+    fn query_or_joins(&mut self) -> Parsed<From> {
+        if self.is("select|table|values (|with") {
+            return Ok(From::Query(Box::new(self.nested(7, Self::select)?)));
+        }
+        let first = self.source()?;
+        if first.alias.is_none()
+            && (self.is(")") || self.is(BEHIND))
+            && let From::Query(select) = first.from
+        {
+            return Ok(From::Query(Box::new(self.whole(*select)?)));
+        }
+        let joins = self.joined(first)?;
+        if joins.len() == 1 { Err(self.unexpected()) } else { Ok(From::Joined(joins)) }
+    }
+
+    /// Something in FROM with its alias
+    fn named_source(&mut self, from: From) -> Parsed<Source> {
         self.without("tablesample")?;
         if matches!(from, From::Call(..)) && self.is("as (") {
             return self.refuse("a list of columns with types");
@@ -1737,7 +1800,7 @@ impl Parser<'_> {
     fn one_of(&mut self, left: Box<Expr>, not: bool) -> Parsed<Node> {
         self.expect("in")?;
         if self.is_query() {
-            return Ok(Node::InQuery(left, self.query(false)?, not));
+            return Ok(Node::InQuery(left, self.query()?, not));
         }
         self.expect("(")?;
         let mut all = vec![self.expr()?];
@@ -1861,28 +1924,24 @@ impl Parser<'_> {
         self.node(first.at, Node::Query(select))
     }
 
-    /// Reads a query inside of a statement. The way through it takes about as much of the stack as ten operators do.
-    fn inside(&mut self, read: fn(&mut Self) -> Parsed<Select>) -> Parsed<Select> {
-        self.depth += 9;
+    /// Reads a part of the statement that takes about as much of the stack as so many operators do, here and later.
+    fn nested<T>(&mut self, cost: usize, read: fn(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        let outer = mem::take(&mut self.height);
+        self.depth += cost;
         self.check_depth()?;
-        let select = read(self)?;
-        self.depth -= 9;
-        Ok(select)
+        let part = read(self)?;
+        self.depth -= cost;
+        self.height = outer.max(self.height + cost);
+        self.check_depth()?;
+        Ok(part)
     }
 
-    /// `(SELECT ...)`. In FROM, `((SELECT 1) AS a JOIN b ON ...)` begins like one.
-    fn query(&mut self, in_from: bool) -> Parsed<Box<Select>> {
-        let outer = mem::take(&mut self.height);
+    /// `(SELECT ...)`
+    fn query(&mut self) -> Parsed<Box<Select>> {
         self.expect("(")?;
-        let is_open = in_from && self.is("(");
-        let select = Box::new(self.inside(Self::select)?);
-        if is_open && !self.is(")") && !self.is(BEHIND) {
-            return self.refuse("a join in parentheses");
-        }
+        let select = self.nested(9, Self::select)?;
         self.expect(")")?;
-        self.height = outer.max(self.height + 9);
-        self.check_depth()?;
-        Ok(select)
+        Ok(Box::new(select))
     }
 
     /// An expression or a query. There can't be several, though a row would be a value if it weren't behind ANY.
@@ -1890,7 +1949,7 @@ impl Parser<'_> {
         let at = self.at();
         let mut inner;
         if self.is_query() {
-            let select = self.query(false)?;
+            let select = self.query()?;
             inner = self.node(at, Node::Query(select))?;
         } else {
             self.expect("(")?;
@@ -1931,7 +1990,7 @@ impl Parser<'_> {
         let at = self.at();
         self.expect("array")?;
         if self.is("(") {
-            let select = self.query(false)?;
+            let select = self.query()?;
             return self.node(at, Node::ArrayQuery(select));
         }
         let array = self.entries()?;
@@ -2037,7 +2096,7 @@ impl Parser<'_> {
     fn exists(&mut self) -> Parsed<Expr> {
         let at = self.at();
         self.expect("exists")?;
-        let select = self.query(false)?;
+        let select = self.query()?;
         self.node(at, Node::Exists(select))
     }
 
