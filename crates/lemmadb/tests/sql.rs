@@ -1121,6 +1121,46 @@ fn write_skew_is_possible_under_repeatable_read() {
     assert!(error(&mut me, "BEGIN ISOLATION LEVEL SERIALIZABLE").starts_with("0A000 SERIALIZABLE is not supported"));
 }
 
+/// What sql.md says in place of a foreign key: whoever adds a person first writes the city's row, and whoever deletes
+/// the city looks for people afterwards.
+#[test]
+fn a_person_keeps_the_city() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE city (id int PRIMARY KEY); CREATE TABLE person (city int)");
+    let add = "UPDATE city SET id = id WHERE id = 1";
+    let people = "SELECT count(*) FROM person WHERE city = 1";
+    let late = |what: &str| Err(format!("40001 could not serialize access due to concurrent {what}"));
+    for (level, delete, update) in [
+        ("READ COMMITTED", Ok("DELETE 1".to_string()), Ok("UPDATE 0".to_string())),
+        ("REPEATABLE READ", late("update"), late("delete")),
+    ] {
+        run(&mut me, "INSERT INTO city VALUES (1)");
+        let begin = format!("BEGIN ISOLATION LEVEL {level}; {people}");
+        assert_eq!([rows(&mut me, &begin), rows(&mut other, &begin)], ["0", "0"]);
+        assert_eq!(run(&mut me, add), "UPDATE 1");
+        run(&mut me, "INSERT INTO person VALUES (1)");
+        let done = waits(&mut other, "DELETE FROM city WHERE id = 1", || {
+            run(&mut me, "COMMIT");
+        });
+        assert_eq!(done, delete, "{level}");
+        if done.is_ok() {
+            assert_eq!(rows(&mut other, people), "1");
+        }
+        run(&mut other, "ROLLBACK");
+        // The other one comes first.
+        run(&mut me, "DELETE FROM person");
+        assert_eq!([rows(&mut me, &begin), rows(&mut other, &begin)], ["0", "0"]);
+        run(&mut other, "DELETE FROM city WHERE id = 1");
+        assert_eq!(rows(&mut other, people), "0");
+        let done = waits(&mut me, add, || {
+            run(&mut other, "COMMIT");
+        });
+        assert_eq!(done, update, "{level}");
+        run(&mut me, "ROLLBACK");
+    }
+}
+
 #[test]
 fn of_two_that_wait_for_each_other_one_is_turned_away() {
     let db = fresh();

@@ -680,6 +680,10 @@ fn a_statement_can_be_canceled() {
     thread::sleep(Duration::from_millis(50));
     cancel(address, &request);
     assert_eq!(client.answers(), ["1", "2", CANCELED[0], CANCELED[1]]);
+    client.query("SET statement_timeout = '50ms'");
+    let answers = client.query(long);
+    let late = ["E ERROR 57014 canceling statement due to statement timeout", "Z I"];
+    assert_eq!(answers[answers.len() - 2..], late);
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
 }
 
