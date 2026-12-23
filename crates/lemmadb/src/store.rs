@@ -446,14 +446,20 @@ impl Turn<'_> {
         is_alone
     }
 
-    /// Waits for the transactions that are open, and then for the flush that is on its way, but not beyond `end`.
+    /// Waits for the transactions that are open, but not beyond `end`, and then for the flush that is on its way.
     fn quiet(&mut self, end: Instant, limits: &Limits, since: &mut Option<Instant>) -> Result<bool, Error> {
         let store = self.store;
-        while !self.engine().is_quiet() && Instant::now() < end {
-            let until = if self.engine().open > 0 { &store.ended } else { &store.flushed };
-            self.doze(until, Some(end), limits, since)?;
+        while !self.engine().is_quiet() {
+            if self.engine().open == 0 {
+                // A flush comes to its end by itself, and nobody else gets an answer before that either.
+                self.doze(&store.flushed, None, limits, since)?;
+            } else if Instant::now() < end {
+                self.doze(&store.ended, Some(end), limits, since)?;
+            } else {
+                return Ok(false);
+            }
         }
-        Ok(self.engine().is_quiet())
+        Ok(true)
     }
 
     /// Sleeps until `until` is told, but not beyond `end`, and not for longer than the statement may wait.
@@ -1072,6 +1078,23 @@ mod tests {
             store.enter().unwrap().abort(xid, 0);
         }
         assert_eq!(soon(&alone), Ok(0));
+    }
+
+    #[test]
+    fn whoever_has_to_be_alone_waits_for_a_slow_flush() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        store.enter().unwrap().engine_mut().patience = Duration::from_millis(1);
+        disk.hold(true);
+        let (one, two, three) = (store.clone(), store.clone(), store.clone());
+        let writer = session(move || insert(&one, 1));
+        until(&store, 1);
+        // No transaction is open any more, so none will tell them of its end.
+        let shorter = session(move || shorten(&two));
+        let alone = session(move || three.enter()?.alone(&Limits::default(), &mut None));
+        assert!(waits(&shorter) && waits(&alone));
+        disk.hold(false);
+        assert_eq!((soon(&writer), soon(&shorter), soon(&alone)), (Ok(()), Ok(true), Ok(())));
     }
 
     #[test]
