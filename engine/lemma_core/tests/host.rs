@@ -2354,7 +2354,9 @@ fn leaves_of(rows: &[(u64, Row)], rng: &mut Rng) -> (Vec<Leaf>, Vec<Vec<u8>>) {
         let first = from + rng.below(left[0].0 - from + 1);
         let puts: Vec<Op> = left[..count].iter().map(|(id, row)| Op::Put(0, *id, copy(row))).collect();
         let bytes = encode_ops(&puts).unwrap();
-        leaves.push(Leaf { first, file: 1, place: 20 + 100 * leaves.len() as u64, size: bytes.len() as u64 });
+        // Two files, so that some leaves have the same place in different ones
+        let (file, place) = (1 + leaves.len() as u64 % 2, 20 + 100 * (leaves.len() as u64 / 2));
+        leaves.push(Leaf { first, file, place, size: bytes.len() as u64 });
         files.push(bytes);
         from = left[count - 1].0 + 1;
         left = &left[count..];
@@ -2369,10 +2371,11 @@ fn ask_twice(db: &Db, leaves: &[Leaf], files: &[Vec<u8>], xid: u64, table: usize
         Got::Need(place) => place,
     };
     // Any other leaf doesn't help.
-    for (other, bytes) in files.iter().enumerate().filter(|(other, _)| *other != place) {
-        assert!(matches!(quiet::get(db, leaves, xid, table, id, Some((other, bytes))), Got::Need(again) if again == place));
+    let bring = |at: usize| quiet::get(db, leaves, xid, table, id, Some((leaves[at].file, leaves[at].place, &files[at])));
+    for other in (0..leaves.len()).filter(|other| *other != place) {
+        assert!(matches!(bring(other), Got::Need(again) if again == place));
     }
-    match quiet::get(db, leaves, xid, table, id, Some((place, &files[place]))) {
+    match bring(place) {
         Got::Answer(row) => (row, true),
         Got::Need(_) => panic!("it has the leaf {place} and wants a leaf"),
     }

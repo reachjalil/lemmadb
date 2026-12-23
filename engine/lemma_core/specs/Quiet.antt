@@ -20,9 +20,9 @@ from std.Path use ◌≡◌
 
 -- ---- What the files have
 
--- The bytes that a read of a leaf gives
+-- What a read gives: in which file, and from where on. A file is written once, so that never changes.
 abbrev pub Files : Type 0
-Files = Leaf → List ℕ
+Files = (file place : ℕ) → List ℕ
 
 abbrev pub rows_put : List Op → Rows
 rows_put [] = []
@@ -32,9 +32,12 @@ rows_put (_ ∷ rest) = rows_put rest
 abbrev pub leaf_rows : (bytes : List ℕ) → Rows
 leaf_rows bytes = elim (ops_of bytes) [ none ↦ [] | some ops ↦ rows_put ops ]
 
+abbrev pub rows_at : Files → Leaf → Rows
+rows_at files leaf = leaf_rows (files leaf.file leaf.place)
+
 abbrev pub quiet_rows : Files → List Leaf → Rows
 quiet_rows _ [] = []
-quiet_rows files (leaf ∷ rest) = leaf_rows (files leaf) ++ quiet_rows files rest
+quiet_rows files (leaf ∷ rest) = rows_at files leaf ++ quiet_rows files rest
 
 abbrev pub row_ids : Rows → List ℕ
 row_ids rows = map (λ (it : ℕ × List Value). it.0) rows
@@ -54,7 +57,7 @@ BelowNext (next ∷ _) ids = AllBelow next.first ids
 abbrev pub Inside : Files → List Leaf → Type 0
 Inside _ [] = Unit {0}
 Inside files (leaf ∷ rest) =
-    AllFrom leaf.first (row_ids (leaf_rows (files leaf))) × BelowNext rest (row_ids (leaf_rows (files leaf)))
+    AllFrom leaf.first (row_ids (rows_at files leaf)) × BelowNext rest (row_ids (rows_at files leaf))
     × Inside files rest
 
 -- The files have for each leaf what a checkpoint has written there: rows from its first id on, below the next one's.
@@ -89,17 +92,19 @@ abbrev pub leaf_of : (id : ℕ) → List Leaf → Option ℕ
 leaf_of _ [] = none
 leaf_of id (leaf ∷ rest) = cond (ltb id leaf.first) none (some (after_one (leaf_of id rest)))
 
--- The place of a leaf, and its bytes
+-- Bytes that were read, behind the file and the place where they stand. A place in the list of leaves wouldn't do,
+-- since a checkpoint can change the list between the question and the answer.
 abbrev pub Brought : Type 0
-Brought = Option (ℕ × RefValue (List ℕ))
+Brought = Option (ℕ × (ℕ × RefValue (List ℕ)))
 
-abbrev pub Brings : Files → List Leaf → Brought → Type 0
-Brings _ _ none = Unit {0}
-Brings files leaves (some it) = (leaf : Leaf) → get_elem? leaves it.0 ≡ some leaf → it.1.now ≡ files leaf
+abbrev pub Brings : Files → Brought → Type 0
+Brings _ none = Unit {0}
+Brings files (some it) = it.1.1.now ≡ files it.0 it.1.0
 
-abbrev pub brought_place : Brought → Option ℕ
-brought_place none = none
-brought_place (some it) = some it.0
+-- In which file they stand, and where
+abbrev pub brought_from : Brought → Option (ℕ × ℕ)
+brought_from none = none
+brought_from (some it) = some (it.0, it.1.0)
 
 -- A call that answers gives this answer. One that asks for a leaf says nothing of it.
 abbrev pub Says : Option (List Value) → Got → Type 0
@@ -110,4 +115,6 @@ Says _ (Need _) = Unit {0}
 -- answer the next time.
 abbrev pub Asks_new : List Leaf → Brought → Got → Type 0
 Asks_new _ _ (Answer _) = Unit {0}
-Asks_new leaves brought (Need place) = (suc place ≤ length leaves) × (brought_place brought ≢ some place)
+Asks_new leaves brought (Need place) =
+    (suc place ≤ length leaves)
+    × ((leaf : Leaf) → get_elem? leaves place ≡ some leaf → brought_from brought ≢ some (leaf.file, leaf.place))

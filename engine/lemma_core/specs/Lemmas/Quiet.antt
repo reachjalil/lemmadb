@@ -12,9 +12,10 @@ from Rattle.lemma_core.specs.Engine use
 from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, find, ids, later, position
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use reader_ok
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed
+from Rattle.lemma_core.specs.Plan use is_some
 from Rattle.lemma_core.specs.Quiet use
     AllFrom, BelowNext, Files, Files_fit, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of, leaf_rows,
-    quiet_rows, row_ids, whole
+    quiet_rows, row_ids, rows_at, whole
 from Rattle.lemma_core.specs.Table use alone, changed, insert_at
 from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, quiet-Leaf as Leaf
 from native.Bool use eqb, ltb
@@ -63,20 +64,21 @@ before_all : (files : Files) (id : ℕ) (leaves : List Leaf) → AllAbove id (fi
 unfolding or_after
 before_all _ _ [] _ _ = refl
 before_all files id (leaf ∷ rest) above inside =
-    with_both id (leaf_rows (files leaf)) (quiet_rows files rest)
-    ∙ rw (below_first id leaf.first (leaf_rows (files leaf)) above.0 inside.0) (before_all files id rest above.1 inside.2)
+    with_both id (rows_at files leaf) (quiet_rows files rest)
+    ∙ rw (below_first id leaf.first (rows_at files leaf) above.0 inside.0) (before_all files id rest above.1 inside.2)
 
 -- The row with this id in the leaf at a place
 abbrev pub in_leaf : Files → List Leaf → (id : ℕ) → Option ℕ → Option (List Value)
 in_leaf _ _ _ none = none
 in_leaf _ [] _ (some _) = none
-in_leaf files (leaf ∷ _) id (some zero) = row_with id (leaf_rows (files leaf))
+in_leaf files (leaf ∷ _) id (some zero) = row_with id (rows_at files leaf)
 in_leaf files (_ ∷ rest) id (some (suc i)) = in_leaf files rest id (some i)
 
 at_place : (files : Files) (leaves : List Leaf) (id i : ℕ) {leaf : Leaf} → get_elem? leaves i ≡ some leaf
-    → in_leaf files leaves id (some i) ≡ row_with id (leaf_rows (files leaf))
+    → in_leaf files leaves id (some i) ≡ row_with id (rows_at files leaf)
 at_place _ [] _ _ found = absurd cc
-at_place files (_ ∷ _) id zero found = ap (λ it. row_with id (leaf_rows (files it))) (cc only found)
+at_place files (first ∷ _) id zero {leaf} found =
+    let same : first ≡ leaf = cc only found in ap (λ it. row_with id (rows_at files it)) same
 at_place files (_ ∷ rest) id (suc i) found = at_place files rest id i found
 
 past_leaf : (id : ℕ) (rest : List Leaf) (rows : Rows) (i : ℕ) → leaf_of id rest ≡ some i → BelowNext rest (row_ids rows)
@@ -95,41 +97,30 @@ leaf_right files id (leaf ∷ rest) fits = by_bool (ltb id leaf.first)
       let less : id < leaf.first = grind only before in
       let above : AllAbove id (first_ids (leaf ∷ rest)) = (less, above_more id leaf.first (first_ids rest) less fits.0.0) in
       rw before (sym (before_all files id (leaf ∷ rest) above fits.1)))
-    λ from. rw from (sym (with_both id (leaf_rows (files leaf)) (quiet_rows files rest)
+    λ from. rw from (sym (with_both id (rows_at files leaf) (quiet_rows files rest)
       ∙ go (leaf_of id rest) refl (leaf_right files id rest (fits.0.1, fits.1.2))))
   where
     go : (at : Option ℕ) → leaf_of id rest ≡ at
         → in_leaf files rest id at ≡ row_with id (quiet_rows files rest)
-        → or_after (row_with id (leaf_rows (files leaf))) (row_with id (quiet_rows files rest))
+        → or_after (row_with id (rows_at files leaf)) (row_with id (quiet_rows files rest))
           ≡ in_leaf files (leaf ∷ rest) id (some (after_one at))
-    go none _ again = nothing_after (row_with id (leaf_rows (files leaf))) (row_with id (quiet_rows files rest)) again
-    go (some i) is again = rw (past_leaf id rest (leaf_rows (files leaf)) i is fits.1.1) (sym again)
+    go none _ again = nothing_after (row_with id (rows_at files leaf)) (row_with id (quiet_rows files rest)) again
+    go (some i) is again = rw (past_leaf id rest (rows_at files leaf) i is fits.1.1) (sym again)
 
 -- ---- A quiet row beside those in memory
 
 same_id : (id : ℕ) → eqb id id ≡ true
 same_id id = grind
 
-among_not : (id : ℕ) (l : List ℕ) → find id l ≡ none → is_among id l ≡ false
-among_not _ [] _ = refl
-among_not id (other ∷ l) is = by_bool (eqb other id)
-    (λ here. absurd (cc only (rw here at is)))
-    λ isnt. rw isnt (among_not id l (none_after (find id l) (rw isnt at is)))
-  where
-    none_after : (at : Option ℕ) → later at ≡ none → at ≡ none
-    none_after none _ = refl
-    none_after (some _) is = absurd cc
-
-among_is : (id : ℕ) (l : List ℕ) (at : ℕ) → find id l ≡ some at → is_among id l ≡ true
-among_is _ [] _ is = absurd cc
-among_is id (other ∷ l) at is = by_bool (eqb other id)
+among : (id : ℕ) (l : List ℕ) → is_among id l ≡ is_some (find id l)
+among _ [] = refl
+among id (other ∷ l) = by_bool (eqb other id)
     (λ here. rw here refl)
-    λ isnt. rw isnt (some_after (find id l) (among_is id l) (rw isnt at is))
+    λ isnt. rw isnt (among id l ∙ later_too (find id l))
   where
-    some_after : (place : Option ℕ) → ((i : ℕ) → place ≡ some i → is_among id l ≡ true) → later place ≡ some at
-        → is_among id l ≡ true
-    some_after none _ is = absurd cc
-    some_after (some i) again _ = again i refl
+    later_too : (at : Option ℕ) → is_some at ≡ is_some (later at)
+    later_too none = refl
+    later_too (some _) = refl
 
 mod _ (status : List ℕ) (snap : Snapshot) where
   abbrev pub seen_with : ℕ → List Record → Option (List Value)
@@ -267,23 +258,23 @@ mod _ (files : Files) (leaves : List Leaf) (xid table id : ℕ) (db : Db) where
         ∙ rw (now, leaf_right files id leaves fits) refl
 
     mod _ {row : Option (List Value)} where
-      pub got_hot : {place : ℕ} → find id (ids (table_at table db).records) ≡ some place → row ≡ get xid table id db
+      pub got_hot : is_some (find id (ids (table_at table db).records)) ≡ true → row ≡ get xid table id db
           → row ≡ get xid table id (whole files leaves table db)
-      got_hot {place} found is =
-          is ∙ sym (quiet_get ∙ rw (among_is id (ids (table_at table db).records) place found) refl)
+      got_hot found is = is ∙ sym (quiet_get ∙ rw (among id (ids (table_at table db).records) ∙ found) refl)
 
-      quiet_is : find id (ids (table_at table db).records) ≡ none
+      quiet_is : is_some (find id (ids (table_at table db).records)) ≡ false
           → row ≡ quiet_seen db.status (snapshot_of at db) (in_leaf files leaves id (leaf_of id leaves))
           → row ≡ get xid table id (whole files leaves table db)
-      quiet_is gone is = is ∙ sym (quiet_get ∙ rw (among_not id (ids (table_at table db).records) gone) refl)
+      quiet_is gone is = is ∙ sym (quiet_get ∙ rw (among id (ids (table_at table db).records) ∙ gone) refl)
 
-    pub got_nowhere : find id (ids (table_at table db).records) ≡ none → none ≡ leaf_of id leaves
+    pub got_nowhere : is_some (find id (ids (table_at table db).records)) ≡ false → none ≡ leaf_of id leaves
         → none ≡ get xid table id (whole files leaves table db)
     got_nowhere gone is =
         quiet_is gone (sym (rw (sym is) (nothing_seen db.status (snapshot_of at db))))
 
-    mod _ {place : ℕ} {leaf : Leaf} {bytes : List ℕ} (gone : find id (ids (table_at table db).records) ≡ none)
-        (is_at : some place ≡ leaf_of id leaves) (there : get_elem? leaves place ≡ some leaf) (brought : bytes ≡ files leaf) where
+    mod _ {place : ℕ} {leaf : Leaf} {bytes : List ℕ} (gone : is_some (find id (ids (table_at table db).records)) ≡ false)
+        (is_at : some place ≡ leaf_of id leaves) (there : get_elem? leaves place ≡ some leaf) 
+        (brought : bytes ≡ files leaf.file leaf.place) where
       pub got_quiet : true ≡ visible db.status (snapshot_of at db) 1 0
           → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
           → row ≡ get xid table id (whole files leaves table db)

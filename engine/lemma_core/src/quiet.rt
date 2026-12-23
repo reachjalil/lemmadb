@@ -24,7 +24,7 @@ pub struct Leaf {
 #[derive(Drop)]
 pub enum Got {
     Answer(Option<Vec<Value>>),
-    /// The place of a leaf in the list. Ask again with its bytes.
+    /// A leaf, by its place in the list of now. Ask again with its bytes.
     Need(usize),
 }
 
@@ -58,10 +58,10 @@ fn row_in(bytes: &[u8], id: u64) -> Option<Vec<Value>>
 }
 
 /// What `Db::get` would say if the table's quiet rows were in memory too. `leaves` has where they are, and `brought` the
-/// bytes of one leaf with its place in that list.
-pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: Option<(usize, &[u8])>) -> Got
+/// bytes of one leaf behind its file and its place there. The list can have changed since the question for that leaf.
+pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: Option<(u64, u64, &[u8])>) -> Got
     ensures right {
-        (files : specs.Files) → specs.Files_fit files leaves.now → specs.Brings files leaves.now brought
+        (files : specs.Files) → specs.Files_fit files leaves.now → specs.Brings files brought
         → specs.Says (specs.get xid table id (specs.whole files leaves.now table db.now)) result
     }
     ensures asks_new { specs.Asks_new leaves.now brought result }
@@ -75,8 +75,9 @@ pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: O
     let Some(place) = leaf_of(leaves, id) else {
         return Got::Answer(None);
     };
-    if let Some((from, bytes)) = brought {
-        if from == place {
+    let leaf = &leaves[place];
+    if let Some((file, start, bytes)) = brought {
+        if file == leaf.file && start == leaf.place {
             if visible(&db.status, &db.snapshot_of(at), EARLIER, 0) {
                 return Got::Answer(row_in(bytes, id));
             }

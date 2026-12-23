@@ -126,7 +126,7 @@ fn ask_quiet(db: &Db, xid: u64, table: usize, call: &[u8]) {
     let leaves = vec![Leaf { first: byte(call, 4) as u64, file: 1, place: 20, size: 100 }];
     quiet::get(db, &leaves, xid, table, id, None);
     if let Some(bytes) = encode_ops(&vec![Op::Put(table, id, row(call))]) {
-        quiet::get(db, &leaves, xid, table, id, Some((0, &bytes)));
+        quiet::get(db, &leaves, xid, table, id, Some((1, 20, &bytes)));
     }
 }
 

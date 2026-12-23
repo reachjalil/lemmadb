@@ -1474,10 +1474,10 @@
     "breaks": "get"
   },
   {
-    "name": "the leaf before the right one will do",
+    "name": "any file will do, if the place in it is right",
     "file": "src/quiet.rt",
-    "old": "        if from == place {",
-    "new": "        if from <= place {",
+    "old": "        if file == leaf.file && start == leaf.place {",
+    "new": "        if start == leaf.place {",
     "breaks": "get"
   },
   {

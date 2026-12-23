@@ -1,6 +1,7 @@
 -- `quiet.rt`: the leaf that can have a row, and the row in it
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use row_with
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use turn
@@ -51,6 +52,18 @@ mod _ (id : ℕ) (leaves : List Leaf) where
           go : (after : Option ℕ) → later_or (some i) (i + 1) after ≡ some (i + after_one after)
           go none = ap some omega
           go (some _) = ap some omega
+
+-- It names a leaf that is there.
+pub leaf_there : (id : ℕ) (leaves : List Leaf) {i : ℕ} → some i ≡ leaf_of id leaves → i < length leaves
+leaf_there _ [] is = absurd cc
+leaf_there id (leaf ∷ rest) {i} is = by_bool (ltb id leaf.first)
+    (λ before. absurd (cc only (rw before at is)))
+    λ from. go (leaf_of id rest) (λ j. leaf_there id rest) (rw from at is)
+  where
+    go : (at : Option ℕ) → ((j : ℕ) → some j ≡ at → j < length rest) → some i ≡ some (after_one at)
+        → i < suc (length rest)
+    go none _ is = let e : i ≡ 0 = cc only is in omega
+    go (some j) there is = let e : i ≡ suc j = cc only is in let low : j < length rest = there j refl in omega
 
 -- ---- `row_in`
 
