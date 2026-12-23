@@ -127,9 +127,10 @@ The rest is said by the source alone, since the result is the same without it: t
 read, starts again when the list says so, and would end with 1 if `restart` gave false. So is the comparison of joins,
 counts and sums.
 
-It reaches every public function of the engine but `filter`, `Index::pages` and `crc32c_by_bits`, which only tests use. Its
-calls have small numbers, and tables of two columns, so that they often meet. The contracts and the theorems have no such
-bounds. What a restart may change isn't compared: how many versions are stored, and which index a query uses.
+It reaches every public function of the engine but `filter`, `Index::pages` and `crc32c_by_bits`, which only tests use, and
+`engine/tools/reached.py` notices if that changes. Its calls have small numbers, and tables of two columns, so that they
+often meet. The contracts and the theorems have no such bounds. What a restart may change isn't compared: how many versions
+are stored, and which index a query uses.
 
 ## How a query runs
 

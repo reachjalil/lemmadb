@@ -93,7 +93,7 @@ file, and `breaks` is the contract that has to refuse the change. With the chang
 get a new open goal, or the written answer to one of its goals must fail. `engine/tools/verify.py`
 asks the compiler for that. Every one must also fail a test in `host.rs`, which
 `engine/tools/faults.py` looks at. Only those of `lemma_restart` are for the compiler alone, since
-nothing else builds that program.
+a program that compares less still ends with status 0.
 
 ## Checking
 

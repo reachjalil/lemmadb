@@ -44,7 +44,7 @@ CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_
 NATIVE = {"nat", "char", "string"}
 SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
 CRATE = ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel"]
-# What the tests read of the engine. They leave out lemma_restart, which only the Rattle compiler builds.
+# What the tests read of the engine. None of them runs lemma_restart.
 CODE = [*(f"engine/{it}/src/*.rt" for it in [*CRATES.split(), "lemma_shell"]), "engine/tools/strip.py"]
 CONTRACTS = [f"engine/{it}/{files}" for it in CRATES.split() for files in ("specs/**/*.antt", "tests/types.antt")]
 BUGS = [f"engine/{it}/faults.json" for it in CRATES.split()]

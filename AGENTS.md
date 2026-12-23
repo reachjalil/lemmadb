@@ -71,7 +71,8 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 
 - `engine/` is the source and `crates/lemmadb-core` is generated from it. Commit both together.
 - A function in the engine that you change keeps its contract or gets a stronger one. A new public one also gets a call in
-  `engine/lemma_restart`, since the compiler's verdict on that program covers only what the program reaches.
+  `engine/lemma_restart`, since the compiler's verdict on that program covers only what the program reaches. `./check engine`
+  names each function without one.
 - A new behavior comes with a test that fails without it. In the engine it also comes with a planted bug,
   which is an entry in the crate's `faults.json` that a test has to catch.
 - No dependencies, only Rust's `std`. No `unsafe`.

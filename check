@@ -122,6 +122,7 @@ engine() {
   step "engine tests" engine_tests "$@"
   case " $* " in *" lemma_core "*) step "every history of 5 moves" long_histories ;; esac
   step "nothing skips a proof" sources
+  step "what the whole program reaches" python3 engine/tools/reached.py
 }
 
 # The checker's report has to pass as it does in proofs/record.py: with no axiom, no hole and no cache. The
@@ -199,7 +200,7 @@ mode=${1:-quick} part=1/1
 if [[ $mode == bugs && ${1:-} == --part ]]; then part=${2:-1/1}; shift 2; fi
 crates=("$@")
 if [[ $# == 0 ]]; then
-  # Only the Rattle compiler builds lemma_restart, and the shell has no tests of its own.
+  # lemma_restart and the shell have no tests of their own.
   for tests in engine/*/tests/host.rs; do crates+=("$(basename "${tests%/tests/host.rs}")"); done
 fi
 for crate in "${crates[@]}"; do
