@@ -1,0 +1,84 @@
+# Runs Jepsen's list-append test, which tests/jepsen/README.md explains, and keeps the results and all histories.
+# It takes about twenty minutes, so it runs only when somebody asks for it:
+#
+#   gh workflow run jepsen.yml
+#   gh run download RUN --dir target/jepsen && cp target/jepsen/*/result/*.json tests/jepsen/results/
+name: jepsen
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long clients send transactions in each run
+        default: "180"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTUP_TOOLCHAIN: 1.98.0
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lemmadb
+          - name: postgresql
+            words: --postgres
+          # Elle is told to forbid what REPEATABLE READ allows, so this has to be found.
+          - name: postgresql-write-skew
+            words: --postgres --levels repeatable-read --expect strict-serializable
+            fails: true
+          # Bugs from engine/lemma_core/faults.json, planted one at a time
+          - name: mistake-snapshot
+            words: --levels repeatable-read --mistake 'a repeatable read looks again for each statement'
+          - name: mistake-lost-update
+            words: --mistake 'the last updater wins'
+          - name: mistake-rollback
+            words: --mistake 'a rollback counts as a commit'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: PostgreSQL 18 from apt.postgresql.org
+        if: startsWith(matrix.name, 'postgresql')
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+      - name: Leiningen
+        run: |
+          curl -fsSL -o lein https://raw.githubusercontent.com/technomancy/leiningen/2.13.1/bin/lein
+          echo "84b26b4b15a41bc8516f61e9a35f0b5276c171871020b650f10214fa8d33ba06  lein" | sha256sum --check
+          chmod +x lein
+          sudo mv lein /usr/local/bin/
+      - env:
+          SECONDS_EACH: ${{ inputs.seconds || '180' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAILS: ${{ matrix.fails }}
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64 PATH=$JAVA_HOME_21_X64/bin:$PATH
+          status=0
+          python3 tests/jepsen/run.py --seconds "$SECONDS_EACH" --machine "a virtual machine of GitHub Actions" \
+            --record result/${{ matrix.name }}.json ${{ matrix.words }} || status=$?
+          if [[ $FAILS == true ]]; then [[ $status == 1 ]]; else [[ $status == 0 ]]; fi
+      - if: always()
+        run: |
+          mkdir -p result
+          find tests/jepsen/target/runs -name history.edn -print0 | tar --null --files-from - -cJf result/histories.tar.xz
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            result
+            tests/jepsen/target/runs/*.log
