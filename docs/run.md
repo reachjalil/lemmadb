@@ -4,15 +4,13 @@ LemmaDB is a research preview. Don't keep anything in it that you can't lose.
 
 ## In a container, on a Mac or on Linux
 
-You need a container runtime and nothing else. On a Mac that is Docker Desktop, OrbStack or Colima. From the root of
-the repository:
+You need a container runtime and nothing else. On a Mac that is Docker Desktop, OrbStack or Colima.
 
 ```sh
-docker compose run --rm shell
+docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
-The first run downloads a Rust compiler and builds LemmaDB with it, which takes a few minutes. Then you have a SQL
-shell:
+That gets a container with one program of less than 2 MB, its license and its notices, and opens a SQL shell:
 
 ```text
 CREATE TABLE account (name text PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0));
@@ -21,27 +19,26 @@ SELECT * FROM account ORDER BY name;
 ```
 
 `\d` lists the tables, `\?` everything else that starts with a backslash, and `\q` leaves. Run the same command
-again, and the accounts are still there. They are in a volume, not in the container. The container holds one program of
-less than 2 MB, with its license and its notices.
+again, and the accounts are still there. They are in the volume `lemmadb`, not in the container.
 
 ### psql and drivers
 
 ```sh
-docker compose up -d
-docker compose run --rm psql
+docker run -d --name lemmadb -p 127.0.0.1:5432:5432 -v lemmadb:/data ghcr.io/reachjalil/lemmadb serve /data --listen 0.0.0.0:5432 --anyone
+psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
-The first line starts a server at `127.0.0.1:5432`, and the second opens `psql` beside it. A program on your computer
-connects with `postgresql://postgres@127.0.0.1:5432/lemmadb`. There are no passwords yet, so the port is open to
-your own computer and to nobody else.
+The first line starts a server, and the second connects to it, as any program on your computer can. There are no passwords
+yet. So `127.0.0.1:` before the port leaves out everybody else, and only behind that is `--anyone` safe.
 
-If PostgreSQL already runs there, pick another port:
+If PostgreSQL already runs there, pick another port, with `-p 127.0.0.1:5433:5432` and `5433` in the address. If you have no
+`psql`, use the one of PostgreSQL's own container:
 
 ```sh
-LEMMADB_PORT=5433 docker compose up -d
+docker run --rm -it --network container:lemmadb postgres:18-alpine psql --host 127.0.0.1 --username postgres
 ```
 
-One program at a time can have the database open. Stop the server with `docker compose down` before you use the shell.
+One program at a time can have the database open. Stop the server with `docker rm -f lemmadb` before you use the shell.
 If you keep the database in a folder of your Mac instead of a volume, never open it from the Mac and from a container
 at the same time. Neither sees that the other has it open, and commits can be lost.
 
@@ -51,12 +48,26 @@ There is no clean way to stop LemmaDB. Stopping it is a crash, and starting it i
 the middle of your work:
 
 ```sh
-docker compose kill server
-docker compose up -d
+docker kill lemmadb
+docker start lemmadb
 ```
 
 A transaction that was open is gone, and every commit that somebody was told of is there. To throw the database away as
-well, run `docker compose down --volumes`.
+well, run `docker rm -f lemmadb` and `docker volume rm lemmadb`.
+
+### From your copy of the source
+
+`compose.yaml` builds the same container from the source beside it. The first run also downloads a Rust compiler, and takes a
+few minutes.
+
+```sh
+docker compose run --rm shell
+docker compose up -d
+docker compose run --rm psql
+```
+
+That is a shell, a server and `psql` beside it. `docker compose down` stops the server, `docker compose build` builds LemmaDB
+again after a change, and `docker compose down --volumes` throws the database away.
 
 ## From source
 

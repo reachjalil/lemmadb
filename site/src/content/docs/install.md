@@ -1,33 +1,54 @@
 ---
 title: Install
-description: Build LemmaDB from its source on a Mac or on Linux, and see that it works.
+description: Get LemmaDB as one file or as a container, or build it from its source, and see that it works.
 part: Start
 order: 1
 ---
 
-There is no release to download yet, so you build LemmaDB from its source.
+LemmaDB is one file of less than 2 MB that needs nothing beside it. It runs on Linux and on a Mac, and on Windows only inside WSL.
 
-## What you need
+## Get the file
 
-- A Mac or Linux. It doesn't run on Windows.
-- `git`, and Rust 1.89 or later. [rustup.rs](https://rustup.rs) installs Rust, and `cargo --version` says which one you have.
-- A C compiler, which Rust uses to put programs together. On a Mac, `xcode-select --install` gets one. On Debian or Ubuntu it is the package `gcc`.
+These two lines find out which machine you have, and get the file for it:
 
-LemmaDB uses no packages of others, so the build fetches nothing.
-
-## Build it
-
-```console
-$ git clone https://github.com/reachjalil/lemmadb
-$ cd lemmadb
-$ cargo install --path crates/lemmadb
+```sh
+cpu=$(uname -m | sed s/arm64/aarch64/) system=$(uname | sed 's/Linux/unknown-linux-musl/; s/Darwin/apple-darwin/')
+curl -fsSL https://github.com/reachjalil/lemmadb/releases/download/v{{version}}/lemmadb-{{version}}-$cpu-$system.tar.gz | tar -xz
 ```
 
-That builds the program `lemmadb` and puts it where cargo keeps programs, which is `~/.cargo/bin` unless you changed it. It is a single file and needs nothing beside it.
+They make a folder that begins with `lemmadb-{{version}}`, and `lemmadb` in it is the whole program. Put it where your shell looks for programs:
 
-To build it without installing it, run `cargo build --release`. Then it is in `target/release/lemmadb`.
+```sh
+sudo install lemmadb-{{version}}-$cpu-$system/lemmadb /usr/local/bin/
+```
 
-If you would rather not install Rust, the repository also has what Docker needs. `docker compose run --rm shell` builds LemmaDB in a container and opens its shell, and [`docs/run.md`](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md) has the other commands.
+GitHub's machines built it from the source that has the tag `v{{version}}`. [The release](https://github.com/reachjalil/lemmadb/releases/tag/v{{version}}) has the checksums of all files in `SHA256SUMS`.
+
+## Or a container
+
+With Docker, OrbStack or Colima, this opens LemmaDB's shell. The database is in the volume `lemmadb`:
+
+```sh
+docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
+```
+
+This starts the server instead, for programs on your machine only:
+
+```sh
+docker run -d --name lemmadb -p 127.0.0.1:5432:5432 -v lemmadb:/data ghcr.io/reachjalil/lemmadb serve /data --listen 0.0.0.0:5432 --anyone
+```
+
+[`docs/run.md`](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md) says more about containers.
+
+## Or build it from its source
+
+You need `git`, Rust 1.89 or later, and a C compiler, which Rust uses to put programs together. [rustup.rs](https://rustup.rs) installs Rust. On a Mac, `xcode-select --install` gets a C compiler, and on Debian or Ubuntu it is the package `gcc`. LemmaDB uses no packages of others, so nothing else is fetched.
+
+```sh
+cargo install --locked --git https://github.com/reachjalil/lemmadb lemmadb
+```
+
+That builds the newest source and puts the program where cargo keeps programs, which is `~/.cargo/bin` unless you changed it. In a copy of the repository, `cargo build --release` makes `target/release/lemmadb`.
 
 ## See that it works
 

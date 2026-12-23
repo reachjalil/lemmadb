@@ -12,11 +12,10 @@ and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
-git clone https://github.com/reachjalil/lemmadb && cd lemmadb
-docker compose run --rm shell
+docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
-That opens a SQL shell. Without Docker, `cargo run --release -- my-data` does the same with Rust 1.89 or later.
+That opens a SQL shell. Without Docker, [one file for Linux or a Mac](https://lemmadb.com/docs/install) does the same.
 
 ```sql
 CREATE TABLE account (name text PRIMARY KEY, balance int CHECK (balance >= 0));
@@ -27,7 +26,7 @@ UPDATE account SET balance = balance + 30 WHERE name = 'Bo';
 COMMIT;
 ```
 
-Leave the shell with `\q` or stop the process with `kill -9`. Start the same shell again and check the balances:
+Leave the shell with `\q`, or kill it. Start the same shell again and check the balances:
 
 ```sql
 SELECT * FROM account ORDER BY name;
@@ -51,11 +50,13 @@ Leave the shell with `\q` before starting the server. Only one process can open 
 Connect with `psql`:
 
 ```sh
-docker compose up -d
+docker run -d --name lemmadb -p 127.0.0.1:5432:5432 -v lemmadb:/data \
+  ghcr.io/reachjalil/lemmadb serve /data --listen 0.0.0.0:5432 --anyone
 psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
-Without Docker, start the server with `cargo run --release -- serve my-data`, and `psql` in another window.
+Without Docker, start the server with `lemmadb serve my-data`, and `psql` in another window. There are no passwords yet. So
+`127.0.0.1:` before the port keeps the server to your own machine, and `--anyone` lets your machine into the container.
 
 Programs connect with a driver for PostgreSQL. Four are tested with each change: `psycopg` 3, `node-postgres`, `pgx` and
 `tokio-postgres`. [Connect](https://lemmadb.com/docs/connect) says what works through them, and what other tools need.
