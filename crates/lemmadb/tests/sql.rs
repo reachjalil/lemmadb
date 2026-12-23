@@ -674,7 +674,7 @@ fn explain_tells_which_index_is_used() {
 
 /// The engine decides whether a range is worth an index, so this needs enough rows.
 #[test]
-fn a_range_is_read_through_an_index() {
+fn conditions_are_met_through_an_index() {
     let db = fresh();
     let mut me = db.connect();
     run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int, at int)");
@@ -705,6 +705,46 @@ fn a_range_is_read_through_an_index() {
             "SELECT at FROM event WHERE tenant = 3 ORDER BY at DESC LIMIT 2",
             "Limit\n  ->  Index Scan Backward using by_at on event\n        Index Cond: (tenant = 3)",
             "4999\n4995",
+        ),
+        (
+            "SELECT id FROM event WHERE id IN (7, 4, 9, 7) AND tenant IN (4, 9) AND id % 2 = 1",
+            "Index Scan using event_pkey on event\n  Index Cond: (id IN (7, 4, 9, 7))\n  \
+             Filter: ((tenant IN (4, 9)) AND (id % 2 = 1))",
+            "9",
+        ),
+        (
+            "SELECT id FROM event WHERE tenant = 3 AND at < 30 OR id = 1433 OR id = 9",
+            "Index Scan using by_at, event_pkey on event\n  \
+             Index Cond: (tenant = 3 AND at < 30 OR id = 1433 OR id = 9)",
+            "3\n9\n1433\n2863",
+        ),
+        (
+            "SELECT count(*) FROM event WHERE tenant IN (4, 5) OR id = 7",
+            "Aggregate\n  ->  Seq Scan on event\n        Filter: (tenant IN (4, 5) OR id = 7)",
+            "1001",
+        ),
+        (
+            "SELECT id FROM event WHERE at IN (1, 28) AND id < 4000 AND tenant = 4 ORDER BY id DESC LIMIT 1",
+            "Limit\n  ->  Sort\n        Sort Key: id DESC\n        ->  Index Scan using by_at on event\n              \
+             Index Cond: ((tenant = 4) AND (at IN (1, 28)))\n              Filter: (id < 4000)",
+            "4",
+        ),
+        (
+            "SELECT min(id), max(id) FROM event WHERE tenant = 3",
+            "Aggregate\n  ->  Index Scan using event_pkey on event\n        Filter: (tenant = 3)\n  \
+             ->  Index Scan Backward using event_pkey on event\n        Filter: (tenant = 3)",
+            "3|4993",
+        ),
+        (
+            "SELECT max(at) FROM event WHERE tenant = 3 HAVING max(at) > 1",
+            "Aggregate\n  Filter: (max(at) > 1)\n  ->  Index Scan Backward using by_at on event\n        \
+             Index Cond: (tenant = 3)",
+            "4999",
+        ),
+        (
+            "SELECT max(id), count(*) FROM event WHERE id > 4998",
+            "Aggregate\n  ->  Index Scan using event_pkey on event\n        Index Cond: (id > 4998)",
+            "5000|2",
         ),
         (
             "UPDATE event SET tenant = 11 WHERE id BETWEEN 5 AND 6 RETURNING id",
