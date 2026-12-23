@@ -323,7 +323,8 @@ impl Limits {
         self.patience = patience;
     }
 
-    /// Whether the statement may go on. Loops over rows ask this for each one.
+    /// Whether the statement may go on. Most loops over rows ask this for each one. Reading a table, sorting and adding
+    /// up don't ask, so a statement first finishes such a step.
     pub fn check(&self) -> Result<(), Error> {
         if self.asked.load(Ordering::Relaxed) {
             return Err(Error::new("57014", "canceling statement due to user request"));
