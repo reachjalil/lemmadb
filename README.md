@@ -75,7 +75,7 @@ It is not a drop-in replacement for PostgreSQL.
 
 How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 2,602 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
+their count, and LemmaDB to 2,657 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
 of them are refused by name, or need one that was.
 
 ## New to databases, proofs or Rattle?
@@ -137,7 +137,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 12,000 lines, and no proof covers those.
+about 13,300 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
