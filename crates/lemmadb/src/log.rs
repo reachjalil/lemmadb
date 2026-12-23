@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 /// reads what is really there. After an error from `replace` it reads the log at once, and
 /// goes on if that is still the old one.
 pub trait Log: Send {
-    /// The log, and whatever a crash has left behind it. Called before anything else.
+    /// The log, and whatever a crash has left behind it. Called before anything else, and then whenever somebody wants
+    /// to see it.
     fn read(&mut self) -> io::Result<Vec<u8>>;
 
     /// Splits what `read` gave in two. The log stays, and the next `append` goes on from its end. The rest is what a

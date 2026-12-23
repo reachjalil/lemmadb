@@ -9,6 +9,7 @@ of those before it, from 0.1.0 on.
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.
+- **Memory**: the log no longer stays in memory once it is on the disk.
 
 ## 0.2.0
 

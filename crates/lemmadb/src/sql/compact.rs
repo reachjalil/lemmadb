@@ -179,7 +179,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         tables.push(Copied { from: table.number, to: number, ids });
     }
     copy.commit()?;
-    Ok((copy.db.log().to_vec(), copy.rows, tables))
+    Ok((copy.db.hand_over(), copy.rows, tables))
 }
 
 /// The identity columns of a table that have given a value, and the next one of each

@@ -255,6 +255,7 @@ applying one record after another, which is what the theorems about recovery are
 
 Once the log is on the disk, nobody needs it in memory. `hand_over` gives everything that the engine has added since the
 last time, and keeps none of it. Only the number of the last commit stays, since the next one goes on from there.
+LemmaDB's program takes the log at each flush, and once after a start, when it has compared the catalog with it.
 
 `Lemmas/HandingOver.antt` proves that this changes nothing else, however often it happens and between any calls. With all
 that was handed over in front of what is left, the database is one that has kept its whole log (`handed_reach`). So the
