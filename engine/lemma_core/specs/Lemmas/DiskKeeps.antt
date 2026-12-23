@@ -1,7 +1,8 @@
 -- If an answer waits until the disk has the whole log that it rests on, no crash takes back what it said.
 --
 -- `flushed_kept` is about one start, `acknowledged` about any number of steps and crashes, and `acknowledged_rows`
--- says the same in rows. `was_there` says that no start makes up a state, as long as no other bytes pass for a commit.
+-- says the same in rows. `by_length` is about how the program finds out that the disk has the log. `was_there` says that
+-- no start makes up a state, as long as no other bytes pass for a commit.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
@@ -38,6 +39,12 @@ begins_on {a} (more, is) (rest, on) = (more ++ rest, on ∙ ap (λ l. l ++ rest)
 begins_first : (n : ℕ) {a b : List ℕ} → length a ≤ n → Begins a b → Begins a (take n b)
 begins_first n {a} low (more, is) = (take (n - length a) more,
     ap (take n) is ∙ take-append n a more ∙ ap (λ l. l ++ take (n - length a) more) (take_of_length-le a low))
+
+-- Of two beginnings of one list, the shorter one is the beginning of the other.
+begins_shorter : {a b c : List ℕ} → Begins a c → Begins b c → length a ≤ length b → Begins a b
+begins_shorter {b = b} short (rest, is) low =
+    let (more, same) = begins_first (length b) low short in
+    (more, sym (ap (take (length b)) is ∙ take_left b rest) ∙ same)
 
 -- ---- 1. One start
 
@@ -199,7 +206,31 @@ pub acknowledged : (now later : Moment) → Later new now → Later now later
 acknowledged now later before after was reach sure =
     begins_on (keeps_on was reach sure after) (begins_on (_, refl) (always_fine (later_on before after)).in_log)
 
--- ---- 3. The same in rows
+-- ---- 3. What the program compares
+
+-- No start is among these steps, so one run of the program has done them all.
+abbrev pub OneRun : {first now : Moment} → Later first now → Type 0
+OneRun no_step = Unit {0}
+OneRun (and_step _ (Killed _)) = ⊥
+OneRun (and_step _ (PowerCut _)) = ⊥
+OneRun (and_step so_far _) = OneRun so_far
+
+log_grows : {then now : Moment} → Later new then → (since : Later then now) → OneRun since → Begins then.db.log now.db.log
+log_grows _ no_step _ = begins_itself _
+log_grows before (and_step {now} so_far (Calls {db} call)) one =
+    begins_on (log_grows before so_far one) (call_adds now.db db (always_fine (later_on before so_far)).reach call)
+log_grows _ (and_step _ (Killed _)) one = absurd one
+log_grows _ (and_step _ (PowerCut _)) one = absurd one
+log_grows before (and_step so_far _) one = log_grows before so_far one
+
+-- The program doesn't look at the bytes. It compares how long the log was when somebody looked with how much of it a
+-- flush has confirmed since. That is enough, because the log only grows as long as the program runs.
+pub by_length : (then now : Moment) → Later new then → (since : Later then now) → OneRun since
+    → length then.db.log ≤ length now.sure → on_disk then.db now
+by_length then now before since one long =
+    begins_shorter (log_grows before since one) (begins_on (_, refl) (always_fine (later_on before since)).in_log) long
+
+-- ---- 4. The same in rows
 
 -- `now` has every commit of `was`, and behind them only whole ones.
 pub record Has (was now : Db) : Type 0 where
@@ -209,6 +240,8 @@ pub record Has (was now : Db) : Type 0 where
   pub before : committed (recover was.log).0 ≡ committed was
   -- and applying the other commits to them, one after another, gives the rows that are there now.
   pub rows : committed now ≡ committed (replay commits (recover was.log).0)
+  -- `replay` stops at a commit that it can't use. It has used all of these, since each one is in the log that it makes.
+  pub all : (replay commits (recover was.log).0).log ≡ now.log
 
 has_all : (was now : Db) → Reach was → Reach now → Begins was.log now.log → Has was now
 has_all was now reach on (rest, is) =
@@ -221,6 +254,7 @@ has_all was now reach on (rest, is) =
         ∙ ap₂ (λ log n. log ++ frames (1 + n) commits) (sym old.log) (sym old.count);
       before = durable was reach;
       rows = sym (durable now on) ∙ ap (λ log. committed (recover log).0) is ∙ ap committed state;
+      all = ap (λ (db : Db). db.log) (sym state) ∙ ap (λ log. (recover log).0.log) (sym is) ∙ same_log now on;
     }
 
 -- No commit that somebody heard of is missing at any later moment, and none is there in part.
@@ -229,7 +263,7 @@ pub acknowledged_rows : (now later : Moment) → Later new now → Later now lat
 acknowledged_rows now later before after was reach sure =
     has_all was later.db reach (always_fine (later_on before after)).reach (acknowledged now later before after was reach sure)
 
--- ---- 4. Nothing made up
+-- ---- 5. Nothing made up
 
 -- What a power cut leaves behind `sure` can pass for a commit that nobody made, if its checksum fits by chance. This
 -- says that it didn't: what the start took for commits is the beginning of the log.

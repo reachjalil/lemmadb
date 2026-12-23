@@ -712,11 +712,12 @@
       "area": "storage",
       "label": "proved-design",
       "says": "No crash takes back what an answer said, if the answer waited until the disk had all that it rests on.",
-      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, and any bytes whatever can stand behind that after a crash. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the power was gone. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. The head and the end mark of the real file aren't in the model, and neither is the shorter log that takes the place of the old one from time to time.",
+      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, and any bytes whatever can stand behind that after a crash. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the power was gone. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. While a program runs, it can compare the length of the log with how much of it a flush has confirmed, and needn't look at the bytes. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. The head and the end mark of the real file aren't in the model, and neither is the shorter log that takes the place of the old one from time to time.",
       "theorems": [
         {"name": "flushed_kept", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "acknowledged", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "acknowledged_rows", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
+        {"name": "by_length", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "killed_known", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "was_there", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"}
       ],

@@ -146,9 +146,10 @@ showing them to everybody, also to the next program. No flush counts for these b
 written again or the power was gone.
 
 `Lemmas/DiskKeeps.antt` proves that an answer is safe if it waits until the disk has the whole log that it rests on:
-after any number of crashes that log is still there, with whole commits only behind it. `Lemmas/DiskOrders.antt` has
-five other orders that look nearly the same, such as an answer after a flush that began before the write, and for each
-of them a history that loses what somebody heard of.
+after any number of crashes that log is still there, with whole commits only behind it. `store.rs` looks at no bytes
+for that. It compares how long the log was with how much of it a flush has confirmed, and `by_length` proves that this
+is enough while the program runs. `Lemmas/DiskOrders.antt` has five other orders that look nearly the same, such as an
+answer after a flush that began before the write, and for each of them a history that loses what somebody heard of.
 
 In the last of the five a flush fails, the program is killed, and the next one believes its own flush. So LemmaDB
 writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. `start_answers` has the

@@ -740,7 +740,7 @@
     {
       "name": "flushed_kept",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 115,
+      "line": 122,
       "statement": "pub flushed_kept : (db : Db) → Reach db → (rest : List ℕ) → Begins db.log (recover (db.log ++ rest)).0.log",
       "comment": "What a flush has confirmed is there after a start, whatever bytes stand behind it. They can even be a whole frame with the right checksum.",
       "under": []
@@ -748,7 +748,7 @@
     {
       "name": "acknowledged",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 197,
+      "line": 204,
       "statement": "pub acknowledged : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Begins was.log later.db.log",
       "comment": "An answer goes out when the disk has the whole log that it rests on. At every later moment that log is still there, after any number of crashes, and what else is in the log stands behind it.",
       "under": []
@@ -756,15 +756,23 @@
     {
       "name": "acknowledged_rows",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 227,
+      "line": 261,
       "statement": "pub acknowledged_rows : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Has was later.db",
       "comment": "No commit that somebody heard of is missing at any later moment, and none is there in part.",
       "under": []
     },
     {
+      "name": "by_length",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 228,
+      "statement": "pub by_length : (then now : Moment) → Later new then → (since : Later then now) → OneRun since\n    → length then.db.log ≤ length now.sure → on_disk then.db now",
+      "comment": "The program doesn't look at the bytes. It compares how long the log was when somebody looked with how much of it a flush has confirmed since. That is enough, because the log only grows as long as the program runs.",
+      "under": []
+    },
+    {
       "name": "killed_known",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 240,
+      "line": 274,
       "statement": "pub killed_known : (n : ℕ) (now : Moment) → Later new now → Known now (take n now.late)",
       "comment": "It is always so if the start finds what was written, as after a kill, or only the first `n` bytes of that.",
       "under": []
@@ -772,7 +780,7 @@
     {
       "name": "was_there",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
-      "line": 279,
+      "line": 313,
       "statement": "pub was_there : {now : Moment} (before : Later new now) (all : AllKnown before) (found : List ℕ) → Known now found\n    → Once (recover (now.sure ++ found)).0 (only_calls before all)",
       "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the engine went through before.",
       "under": []
