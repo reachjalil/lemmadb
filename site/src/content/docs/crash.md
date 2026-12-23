@@ -76,7 +76,7 @@ That makes a mistake loud. It doesn't make it safe. If a program is held up righ
 
 ## A damaged log
 
-When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was.
+When a database is opened, LemmaDB reads the log from the start, up to the first byte that isn't part of a whole frame. If that is the end mark, all is well. Otherwise it cuts off everything from that byte on, keeps it in the file `log.cut-1`, and says how much it was. If damage has made a zero of the end mark itself, the last commit is cut off too if it ends with zeros, since nothing tells these from the room any more.
 
 After a crash, those bytes are what was being written, which nobody had an answer for, and all is well. But if a byte in the middle has gone bad, every commit behind it is cut off too, since a later commit can rest on the lost one. So LemmaDB also looks for whole commits behind the damage. If it finds any, the message at the start says how many. Then go back to a backup.
 
