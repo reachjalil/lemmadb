@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.lemma_core.specs.Engine use scan
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_restart.crate.given use read_all-given, run-given, same_lists-given, same_rows-given, same_tables-given
+from Rattle.lemma_restart.specs use AreReads
+from native.List use length, take
+from std.Path use ◌≡◌
+
+abbrev pub same_rows {𝓁} : same_rows-given {𝓁, _}
+same_rows = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (take now.i now.a.now ≡ take now.i now.b.now);
+}
+
+abbrev pub same_lists {𝓁} : same_lists-given {𝓁, _}
+same_lists = record {
+  loop-i = λ now. (length now.a.now ≡ length now.b.now) × (take now.i now.a.now ≡ take now.i now.b.now);
+}
+
+abbrev pub same_tables {𝓁} : same_tables-given {𝓁, _}
+same_tables = record {
+  loop-table = λ now. (table : ℕ) → table < now.table
+      → scan now.mine table now.one.now ≡ scan now.its table now.other.now;
+}
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record { loop-call = λ now. Reach now.db }
+
+abbrev pub read_all {𝓁} : read_all-given {𝓁, _}
+read_all = record { loop-count = λ now. AreReads now.io.now }

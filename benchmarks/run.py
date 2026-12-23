@@ -286,8 +286,8 @@ def build_library():
 
 def sizes(program, library, args):
     """Bytes of the programs and lines of the sources. PostgreSQL's source doesn't come with it."""
-    # Without the shell in engine/, which is there for tests
-    engine = [file for file in (ROOT / "engine").rglob("*.rt") if "lemma_shell" not in file.parts]
+    # Without the shell and the program in engine/, which only try the engine
+    engine = [file for file in (ROOT / "engine").rglob("*.rt") if not {"lemma_shell", "lemma_restart"} & set(file.parts)]
     around = (ROOT / "crates/lemmadb/src").rglob("*.rs")
     return {
         "server_bytes": {"LemmaDB": machine.program_size(program),

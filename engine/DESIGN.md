@@ -10,8 +10,8 @@ what was tested and what is missing. In short:
 
 - The theorems are about the definitions that the contracts name. The Rattle compiler has accepted
   the code against those contracts, and any change to the code or its proofs needs that run again.
-- The engine is a library. Rattle's authors advise to rely on contracts only from a program that is
-  verified as a whole, and none has this engine in it yet.
+- Rattle's authors advise to rely on contracts only from a program that is verified as a whole. So there is
+  [one with this engine in it](#one-whole-program), and the compiler has given its verdict on that too.
 - What people run is the same source without its contracts, built by `rustc`. That one is tested.
 
 The engine began in a private project of the same makers and was taken out of it on 22 December 2026.
@@ -62,6 +62,7 @@ The last line is `SELECT * FROM t WHERE c0 > 5 ORDER BY c0 LIMIT 10`.
 | `lemma_wal` | | The log: records with a checksum, and reading them back after a crash |
 | `lemma_exec` | row | WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max |
 | `lemma_core` | all | Tables, transactions, unique indexes, queries, COMMIT, VACUUM and recovery |
+| `lemma_restart` | all | [A whole program](#one-whole-program) for the compiler's verdict |
 | `lemma_shell` | all | The shell above. It has no contracts, and exists to compare the engine with PostgreSQL |
 
 They share plain types, since Rattle's types can't be shared freely.
@@ -78,12 +79,45 @@ They share plain types, since Rattle's types can't be shared freely.
 ## Rules for every crate
 
 - `#![targets("x86_64-linux")]` and `#![total]`. No Rust dialect, no `unsafe`, no raw
-  pointers, no traits of our own, and no closures that capture `&mut`.
+  pointers, no traits of our own, and no closures that capture `&mut`. `lemma_restart` is
+  `#![never_panics]` instead, since a program that reads may wait for ever. All of it but the reading
+  is `#[total]`.
 - Every contract covers every input. A public function has no `requires`, and returns an error
   value instead.
 - Ask what a lazy implementation could return and still pass, and then close that gap.
 - No `proved = False`, `unproved`, axiom, or weaker contract to get a pass. Only the shell has
   `proved = False`. `engine/tools/verify.py` looks for such words.
+
+## One whole program
+
+A crate that the compiler accepts can still have a contract that means less than it seems to. In a program it has to be
+good enough for the next function, up to `main`, and the compiler's verdict is about all code that `main` reaches.
+
+`lemma_restart` is such a program. It reads its standard input as a list of calls to the engine, eight bytes each, so that
+every input is one. Whenever the list says so, and once more at the end, it makes a second database from the log and
+compares what a new transaction sees in both: the tables, their rows, and the answers to some questions about them, through
+indexes too. Then it goes on with the second one. If anything differs, its exit status is 1. This is the contract:
+
+```rattle
+#![never_panics]
+fn main() -> u8
+    always io { specs.OnlyReads io.log }
+    ensures { result ≡ 0 }
+```
+
+So whatever it reads, it doesn't panic, each system call that its own code has made has read the standard input, and if it
+ends, its exit status is 0. What it does with the input always ends, and only the reading may wait for ever. Memory or
+stack may run out, as in any program.
+
+A `main` that gave 0 without a look would keep this contract too, so read the one of `restart` as well. Whatever database
+it gets, also one that no calls could have made, it gives true only if the new one has read the whole log, has one with the
+same checksum, and shows the same rows. So none of this can be left out. And it always gives true for a database that calls
+have made, which rests on the theorems `durable`, `same_log` and `same_indexes`. That it compares the answers to questions
+as well is said by its source alone.
+
+It reaches every public function of the engine but `filter`, `Index::pages` and `crc32c_by_bits`, which only tests use. Its
+calls have small numbers, and tables of two columns, so that they often meet. The contracts and the theorems have no such
+bounds. What a restart may change isn't compared: how many versions are stored, and which index a query uses.
 
 ## How a query runs
 

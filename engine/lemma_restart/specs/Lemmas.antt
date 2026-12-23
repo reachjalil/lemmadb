@@ -1,0 +1,114 @@
+-- Why a database survives a restart, why its indexes then find the same rows, and the steps of the loops that compare.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_core.specs.Engine use
+    Rows, index_scan, matching, reader, recover, scan, scan_keyed, seen_rows, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Isolation use begin_sees, rows_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use take_turn
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, recover_is_copy, same_log
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shape, shapes
+from Rattle.lemma_core.specs.Sound use Call, Reach, called, recovers
+from Rattle.lemma_core.specs.Table use has_null, key_bytes, new_table
+from Rattle.lemma_core.types use Db, Keyed, Table
+from Rattle.lemma_restart.specs use Survives, indexes
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_wal.specs use crc32c
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, take, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a call makes can be reached too.
+pub does : {A : Type 0} {db after : Db} {answer : A} {said : Db × A} → Reach db
+    → (after, answer) ≡ said → Call db said.0 → Reach after
+does reach is call = subst Reach (sym (ap (λ it. it.0) is)) (called reach call)
+
+-- The theorems of the engine, for a new transaction
+pub survives : (db : Db) → Reach db → Survives db
+survives db reach =
+    (ap (λ it. it.1) (recover_is_copy db reach),
+      ap crc32c (same_log db reach),
+      λ table _.
+        begin_sees db reach true table
+        ∙ ap (λ rows. rows_of (get_elem? rows table)) (sym (durable db reach))
+        ∙ sym (begin_sees (recover db.log).0 (recovers db.log) true table))
+
+-- ---- An index scan. What it finds depends on the rows that the transaction sees and on the columns of the index.
+
+abbrev columns_of : Option Keyed → Option (List ℕ)
+columns_of none = none
+columns_of (some it) = some it.columns
+
+-- The rows with that key, found by an index on these columns
+abbrev among : (key : List Value) → Option (List ℕ) → Option Rows → Option Rows
+among _ _ none = none
+among _ none (some _) = none
+among key (some columns) (some rows) = cond (eqb (length columns) (length key))
+    (some (cond (has_null key) [] (matching columns (key_bytes key) rows))) none
+
+scan_among : (xid table index : ℕ) (key : List Value) (db : Db)
+    → index_scan xid table index key db
+      ≡ among key (columns_of (get_elem? (table_at table db).indexes index)) (scan xid table db)
+scan_among xid table index key db = by_reader (reader xid table db)
+  where
+    by_index : (at : ℕ) (it : Option Keyed)
+        → scan_keyed it key at table db
+          ≡ among key (columns_of it) (some (seen_rows db.status (snapshot_of at db) (table_at table db).records))
+    by_index _ none = refl
+    by_index _ (some _) = refl
+
+    by_reader : (it : Option ℕ)
+        → elim it [ none ↦ none | some at ↦ scan_keyed (get_elem? (table_at table db).indexes index) key at table db ]
+          ≡ among key (columns_of (get_elem? (table_at table db).indexes index))
+            (elim it [
+              | none ↦ none
+              | some at ↦ some (seen_rows db.status (snapshot_of at db) (table_at table db).records)
+            ])
+    by_reader none = refl
+    by_reader (some at) = by_index at (get_elem? (table_at table db).indexes index)
+
+same_columns : (a b : List Keyed) → map shape a ≡ map shape b → (index : ℕ)
+    → columns_of (get_elem? a index) ≡ columns_of (get_elem? b index)
+same_columns [] [] _ _ = refl
+same_columns [] (_ ∷ _) is _ = absurd cc
+same_columns (_ ∷ _) [] is _ = absurd cc
+same_columns (_ ∷ _) (_ ∷ _) is zero = cc only is
+same_columns (_ ∷ a) (_ ∷ b) is (suc index) = same_columns a b (cc only is) index
+
+same_shapes : (a b : List Table) → map shapes a ≡ map shapes b → (table : ℕ)
+    → shapes (get_or a table (new_table 0)) ≡ shapes (get_or b table (new_table 0))
+same_shapes [] [] _ _ = refl
+same_shapes [] (_ ∷ _) is _ = absurd cc
+same_shapes (_ ∷ _) [] is _ = absurd cc
+same_shapes (_ ∷ _) (_ ∷ _) is zero = cc only is
+same_shapes (_ ∷ a) (_ ∷ b) is (suc table) = same_shapes a b (cc only is) table
+
+pub same_found : (mine its table index : ℕ) (key : List Value) (one other : Db) → indexes one ≡ indexes other
+    → scan mine table one ≡ scan its table other
+    → index_scan mine table index key one ≡ index_scan its table index key other
+same_found mine its table index key one other alike rows =
+    scan_among mine table index key one
+    ∙ ap₂ (among key)
+        (same_columns (table_at table one).indexes (table_at table other).indexes
+          (same_shapes one.tables other.tables alike table) index)
+        rows
+    ∙ sym (scan_among its table index key other)
+
+-- ---- Two lists, element by element
+
+mod _ {A : Type 0} (a b : List A) (i : ℕ) where
+  pub same_next : {x y : A} → get_elem? a i ≡ some x → get_elem? b i ≡ some y → x ≡ y
+      → take i a ≡ take i b → take (i + 1) a ≡ take (i + 1) b
+  same_next in_a in_b same so_far =
+      take_turn a i in_a ∙ (λ j. so_far j ++ [ same j ]) ∙ sym (take_turn b i in_b)
+
+  pub same_not : {x y : A} → get_elem? a i ≡ some x → get_elem? b i ≡ some y → x ≢ y → (false ≡ true) ↔ (a ≡ b)
+  same_not in_a in_b differs =
+      (λ never. absurd cc, λ is. absurd (differs (cc only (in_a, in_b, ap (λ l. get_elem? l i) is))))
+
+  pub same_end : length a ≡ length b → length a ≤ i → take i a ≡ take i b → (true ≡ true) ↔ (a ≡ b)
+  same_end long past so_far =
+      (λ _. sym (take_of_length-le a past) ∙ so_far ∙ take_of_length-le b (omega only (long, past)), λ _. refl)

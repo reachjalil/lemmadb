@@ -70,7 +70,8 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 ## Rules
 
 - `engine/` is the source and `crates/lemmadb-core` is generated from it. Commit both together.
-- A function in the engine that you change keeps its contract or gets a stronger one.
+- A function in the engine that you change keeps its contract or gets a stronger one. A new public one also gets a call in
+  `engine/lemma_restart`, since the compiler's verdict on that program covers only what the program reaches.
 - A new behavior comes with a test that fails without it. In the engine it also comes with a planted bug,
   which is an entry in the crate's `faults.json` that a test has to catch.
 - No dependencies, only Rust's `std`. No `unsafe`.
@@ -88,7 +89,7 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 Never claim more than was checked. These are the words of [proofs/README.md](proofs/README.md):
 
 - **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is about
-  the source in `engine/`, as a library, in the run that `proofs/results/rattle.json` records.
+  the source in `engine/`, in the run that `proofs/results/rattle.json` records.
 - **proved-design**: Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts
   name. It says something about the design, and not that the code follows it.
 - **tested**: Compared with PostgreSQL, random tests, planted bugs or crash tests.
@@ -101,8 +102,7 @@ says what it leaves out, too:
 
 - The SQL, the sessions, the protocol and the files around the engine are tested, and the disk is trusted.
 - What people run is made from the same source, without its contracts, by a script and by Rust's compiler. That is tested.
-- The engine is a library. Rattle's authors say to rely on contracts only from a program that is verified as a whole, and
-  nobody has built one around the engine yet.
+- The whole program that has a verdict is `engine/lemma_restart`, a demonstration in memory. It isn't the one that people run.
 - Rattle, its checker and the checker's kernel are a young research preview, and their authors say that they have known holes.
 
 **A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and

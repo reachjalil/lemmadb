@@ -192,10 +192,11 @@ mode=${1:-quick} part=1/1
 if [[ $mode == bugs && ${1:-} == --part ]]; then part=${2:-1/1}; shift 2; fi
 crates=("$@")
 if [[ $# == 0 ]]; then
-  for list in engine/*/faults.json; do crates+=("$(basename "$(dirname "$list")")"); done
+  # Only the Rattle compiler builds lemma_restart, and the shell has no tests of its own.
+  for tests in engine/*/tests/host.rs; do crates+=("$(basename "${tests%/tests/host.rs}")"); done
 fi
 for crate in "${crates[@]}"; do
-  [[ -f engine/$crate/faults.json ]] || { echo "There is no crate engine/$crate." >&2; exit 2; }
+  [[ -f engine/$crate/tests/host.rs ]] || { echo "There is no engine/$crate/tests/host.rs." >&2; exit 2; }
 done
 case $mode in
   quick | engine | bugs | proofs | postgres | all) ;;

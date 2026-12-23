@@ -10,18 +10,21 @@ goes on after a failure, so one run says all that is wrong:
   code      compile every crate without its proofs, and link the shell
   behavior  the shell against the same statements from rustc, and against PostgreSQL 18
   goals     try each crate's proofs, and collect every open goal in OUT/goals/CRATE.txt
-  proof     build the crates that had no open goal. Only this step proves anything
+  proof     build the crates that had no open goal. Only this step proves anything. Then build the
+            program that links them all, and run it on a few inputs
   faults    plant each fault of faults.json. The function that has it must get a new open goal,
             or the written answer to one of its goals must fail
 
-OUT/summary.md says what happened. --prepare-only stages the crates and plants every
-fault in a copy, without Rattle, to check this script and the fault lists.
+OUT/summary.md says what happened. OUT/program.json is about that program, and OUT/lemma_restart is the program
+itself. --prepare-only stages the crates and plants every fault in a copy, without Rattle, to check this script and
+the fault lists.
 """
 import argparse
 import hashlib
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import subprocess
@@ -35,6 +38,8 @@ ENGINE = Path(__file__).resolve().parent.parent
 CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"]
 STEPS = ["code", "behavior", "goals", "proof", "faults"]
 SHELL = "lemma_shell"
+# Rattle's authors say to rely on a contract only from a program with a verdict of its own. This one links every crate.
+PROGRAM = "lemma_restart"
 STAGED = "lemma_engine"
 # With one of these a build would prove less than its contracts say. The shell alone may use `proved`.
 SHORTCUTS = {
@@ -51,7 +56,7 @@ CONTRACT = re.compile(r"returns\b|\S+-(init|preserved)\b")
 def stage(folder):
     """Copies the crates into the compiler's own Bazel module, and counts the sources that it searched."""
     searched = 0
-    for crate in CRATES + [SHELL]:
+    for crate in CRATES + [SHELL, PROGRAM]:
         shutil.copytree(ENGINE / crate, folder / crate, ignore=shutil.ignore_patterns("tests"))
         build = folder / crate / "BUILD.bazel"
         build.write_text(build.read_text().replace("@rattle//", "//").replace("//engine/", f"//{folder.name}/"))
@@ -154,14 +159,14 @@ def prepare_only():
         folder = Path(name) / STAGED
         folder.mkdir()
         print(f"{stage(folder)} source files have no word that lets a build prove less")
-        for crate in CRATES:
+        for crate in CRATES + [PROGRAM]:
             for fault in faults_of(crate):
                 path, text = plant(folder, crate, fault)
                 function = function_of(text, fault)
                 if not function or not re.search(rf"\bfn {function}\b", text):
                     raise SystemExit(f"{crate}: fault {fault['name']!r} needs a \"function\" that uses it")
                 path.write_text(text)
-            print(f"{crate:12} {len(faults_of(crate)):3} faults can be planted")
+            print(f"{crate:13} {len(faults_of(crate)):3} faults can be planted")
         left = [p for p in folder.rglob("BUILD.bazel") if "@rattle" in p.read_text() or "//engine/" in p.read_text()]
         if left:
             raise SystemExit(f"labels left in {left}")
@@ -276,6 +281,56 @@ def proof(run, crates, found):
         run.say(f"- {crate}: {said} ({seconds:.0f} s)")
 
 
+def contract(text):
+    """What the source of a program promises: the mark on the whole crate, and the clauses of `main`."""
+    mark, main = re.search(r"(?m)^#!\[(?:total|never_panics)\]$", text), re.search(r"(?ms)^fn main\(\).*?(?=^\{)", text)
+    return "\n".join(it[0].rstrip() for it in (mark, main) if it)
+
+
+def inputs():
+    """Nothing, one call again and again, and random calls, which are the same each time."""
+    chance = random.Random(1)
+    return [b"", bytes(800), *(chance.randbytes(size) for size in (1, 100, 1000, 3000, 10_000, 30_000))]
+
+
+def missing_verdict(run, made):
+    """Builds the program, and says what is wrong if that shows no verdict on it."""
+    status, log, _ = run.bazel(f"proof-{PROGRAM}", "build", f"//{STAGED}/{PROGRAM}")
+    if status:
+        return "REFUSED: " + first_error(log)
+    if not (made / PROGRAM / f"{PROGRAM}.verdict").is_file():
+        return f"built, but with no {PROGRAM}.verdict, so this shows no proof"
+    if list(made.rglob("*.axioms")):
+        return "built, but it or a crate that it links assumes an axiom"
+
+
+def program(run, found):
+    """The program that links every crate. It is run too, since one that always runs out of memory keeps any contract."""
+    run.say("\n## A whole program. Its verdict is about all code that it reaches\n")
+    made = run.binaries() / STAGED
+    wrong = missing_verdict(run, made) if found.get(PROGRAM) == [] else "not tried, since goals are open"
+    result = {"name": PROGRAM, "contract": contract((ENGINE / PROGRAM / "src/main.rt").read_text())}
+    if not wrong:
+        binary = Path(shutil.copy2(made / PROGRAM / f"{PROGRAM}.verdict", run.out / PROGRAM))
+        links = subprocess.check_output(
+            ["bazel", "query", f'filter("^//{STAGED}/", deps(//{STAGED}/{PROGRAM}))', "--output=package"],
+            cwd=run.tool, text=True, stderr=subprocess.DEVNULL).split()
+        result |= {"links": [it for it in CRATES if f"{STAGED}/{it}" in links], "bytes": binary.stat().st_size,
+                   "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "inputs": len(inputs()),
+                   "largest_input": max(map(len, inputs()))}
+        ended = [subprocess.run([binary], input=it, timeout=600).returncode for it in inputs()]
+        if any(ended):
+            wrong = f"it has a verdict, and ended with the statuses {ended}"
+        elif result["links"] != CRATES:
+            wrong = f"it has a verdict, and links only {', '.join(result['links'])}"
+    run.say(f"- {PROGRAM}: {wrong or 'VERDICT'}")
+    if not wrong:
+        run.say(f"- It links {', '.join(result['links'])}.")
+        run.say(f"- It has {result['bytes']:,} bytes, with the SHA-256 {result['sha256']}.")
+        run.say(f"- It ended with status 0 on {result['inputs']} inputs of up to {result['largest_input']:,} bytes.")
+    (run.out / "program.json").write_text(json.dumps({**result, "accepted": not wrong}, indent=1))
+
+
 def faults(run, crates, found):
     run.say("\n## Planted faults\n")
     results = {}
@@ -325,7 +380,7 @@ def main():
     parser.add_argument("--rattle", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--only", nargs="+", choices=STEPS, default=STEPS)
-    parser.add_argument("--crates", nargs="+", choices=CRATES, default=CRATES)
+    parser.add_argument("--crates", nargs="+", choices=CRATES + [PROGRAM], default=CRATES + [PROGRAM])
     parser.add_argument("--jobs", type=int, default=2, help="Bazel's parallel steps. Each proof takes up to 5 GB")
     options = parser.parse_args()
     if options.prepare_only:
@@ -358,7 +413,9 @@ def main():
             behavior(run)
         found = goals(run, options.crates) if {"goals", "proof", "faults"} & set(options.only) else {}
         if "proof" in options.only:
-            proof(run, options.crates, found)
+            proof(run, [it for it in options.crates if it != PROGRAM], found)
+            if PROGRAM in options.crates:
+                program(run, found)
         if "faults" in options.only:
             faults(run, options.crates, found)
     finally:

@@ -13,7 +13,7 @@ of PostgreSQL 18's programs. The checks of the engine's code need rustc, and all
 
 `rattle` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
 engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
-and it keeps the verdict on each crate.
+and it keeps the verdict on each crate and on lemma_restart, the program that links them all.
 
 `corpus` fetches SQL statements that somebody else chose, and runs their script. It keeps each miss.
 """
@@ -42,8 +42,11 @@ CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_
 # The checker's own arithmetic. No proof covers it, so nothing else may be added without a word.
 NATIVE = {"nat", "char", "string"}
 SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
-CODE = ["engine/lemma_*/src/*.rt", "engine/tools/strip.py"]
 CRATE = ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel"]
+# What the tests read of the engine. They leave out lemma_restart, which only the Rattle compiler builds.
+CODE = [*(f"engine/{it}/src/*.rt" for it in [*CRATES.split(), "lemma_shell"]), "engine/tools/strip.py"]
+CONTRACTS = [*(f"engine/{it}/specs/**/*.antt" for it in CRATES.split()), "engine/*/tests/types.antt"]
+BUGS = [f"engine/{it}/faults.json" for it in CRATES.split()]
 # The database around the engine, and what the tests of its SQL have in common
 PROGRAM = ["Cargo.*", "crates/lemmadb/Cargo.toml", "crates/lemmadb/src/**/*", "crates/lemmadb-core/src/**/*.rs"]
 SERVERS = ["tests/servers.py", "tests/client.py"]
@@ -103,19 +106,24 @@ def theorems(_, tmp):
 
 
 def verdicts(out, tmp):
-    """What the compiler said about each crate. verify.py asks it for a proof only if no goal is open."""
+    """What the compiler said about each crate and the program. verify.py asks it for a proof only if no goal is open."""
     goals = json.loads((tmp / "rattle/goals.json").read_text())
     accepted = re.findall(r"^- (\w+): PROVED ", out, re.M)
     # A crate without a list of goals stopped before the compiler came to them.
     crates = {it: {"accepted": it in accepted, "open_goals": None if goals.get(it) is None else len(goals[it])}
               for it in CRATES.split()}
-    return {"outcome": "passed" if all(it["accepted"] for it in crates.values()) else "not every crate accepted",
-            "crates": crates, "log": (tmp / "rattle/summary.md").read_text().splitlines()}
+    program = json.loads((tmp / "rattle/program.json").read_text())
+    outcome = ("not every crate accepted" if not all(it["accepted"] for it in crates.values())
+               else "passed" if program["accepted"] else "no verdict on the program")
+    return {"outcome": outcome, "crates": crates, "program": program,
+            "log": (tmp / "rattle/summary.md").read_text().splitlines()}
 
 
 def rattle(out, tmp):
-    crates = verdicts(out, tmp)["crates"].values()
-    return {"crates accepted": sum(it["accepted"] for it in crates), "open goals": sum(it["open_goals"] or 0 for it in crates)}
+    said = verdicts(out, tmp)
+    crates = said["crates"].values()
+    return {"crates accepted": sum(it["accepted"] for it in crates), "open goals": sum(it["open_goals"] or 0 for it in crates),
+            "whole program with a verdict": int(said["program"]["accepted"])}
 
 
 def refused(_, tmp):
@@ -215,11 +223,11 @@ def misses(_, tmp):
 
 CHECKS = {
     "rattle": Check(
-        "Does the Rattle compiler accept the engine's code against its contracts?",
+        "Does the Rattle compiler accept each crate of the engine against its contracts, and a whole program that links them?",
         ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only goals proof"], rattle,
         CRATE, ("compiler", "rattle"), verdicts),
     "rattle-faults": Check(
-        "Does the Rattle compiler refuse each bug that is planted in the engine's code?",
+        "Does the Rattle compiler refuse each bug that is planted in the engine or in that program?",
         ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only faults"], refused,
         [*CRATE, "engine/lemma_*/faults.json"], ("compiler", "rattle")),
     "theorems": Check(
@@ -243,15 +251,15 @@ CHECKS = {
     "faults": Check(
         "Do the tests notice each bug that was planted in the code?",
         [f"python3 engine/tools/faults.py {CRATES}"], faults,
-        [*CODE, "engine/*/tests/host.rs", "engine/*/faults.json"], ("rustc", "python")),
+        [*CODE, "engine/*/tests/host.rs", *BUGS], ("rustc", "python")),
     "agree": Check(
         "Do the contracts say what the engine does, on random histories?",
         ["python3 engine/tools/agree.py --rounds 16 --steps 120"], agree,
-        [*CODE, *SPECS, "engine/lemma_core/tests/agree.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
+        [*CODE, *CONTRACTS, "engine/lemma_core/tests/agree.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
     "agree-parts": Check(
         "Do the contracts of the smaller crates say what their code does, on random calls?",
         ["python3 engine/tools/agree.py --parts --rounds 12 --steps 250"], agree,
-        [*CODE, *SPECS, "engine/tools/agree_parts.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
+        [*CODE, *CONTRACTS, "engine/tools/agree_parts.rs", "engine/tools/agree.py"], ("rustc", "antt", "rattle", "python")),
     "postgres": Check(
         "Does the engine answer as PostgreSQL does, with several transactions at once and after crashes?",
         ["engine/tools/shell.sh {tmp}/shell",

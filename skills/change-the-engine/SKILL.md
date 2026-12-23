@@ -9,7 +9,8 @@ description: Change LemmaDB's engine, the Rattle source in engine/, with its con
 has the rules of Rattle and AnTT. `crates/lemmadb-core` is generated, so never edit it.
 
 1. **Say what it means** in `CRATE/specs/`, as a plain function on lists and numbers.
-2. **Write the code** in `CRATE/src/`, with `ensures { result ≡ specs.NAME .. }` and no `requires` if it is public.
+2. **Write the code** in `CRATE/src/`, with `ensures { result ≡ specs.NAME .. }` and no `requires` if it is public. A new
+   public function also gets a call in `lemma_restart`, so that the compiler's verdict on a whole program covers it.
 3. **Give a loop its invariant** in `CRATE/proofs/Invariants.antt`, as `filter` in `lemma_exec` has one.
 4. **State a theorem** in `CRATE/specs/Lemmas/` that says what this is good for. See
    [state-a-theorem](../state-a-theorem/SKILL.md).

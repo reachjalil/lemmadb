@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "lemma_restart",
+    deps = [
+        "//engine/lemma_core",
+        "//engine/lemma_exec",
+        "//engine/lemma_row",
+        "//engine/lemma_wal",
+        "@rattle//library/std",
+    ],
+)

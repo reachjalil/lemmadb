@@ -1,0 +1,266 @@
+//! Does any list of calls on a database, starts it again from its log now and then, and compares what the old
+//! and the new one show. The exit status is 1 if anything differs, and `main`'s contract says that it is 0.
+//!
+//! The list is the standard input, and every input is one. A call has eight bytes: what to do, which of the newest
+//! transactions does it, a table, the id of a row, the row's two values, and two more for a question. Bytes that are
+//! missing at the end count as 0. Most numbers are cut down to a few, so that the calls often meet.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use lemma_core::{Db, plan};
+use lemma_exec::{Pred, count_sum, join_eq, min_max};
+use lemma_row::{Value, check_row, compare, compare_rows};
+use lemma_wal::crc32c;
+use std::io;
+
+const INPUT: u32 = 0;
+
+// ---- What a call says
+
+#[total]
+fn byte(call: &[u8], at: usize) -> u8 {
+    if at < call.len() { call[at] } else { 0 }
+}
+
+#[total]
+fn value(byte: u8) -> Value {
+    match byte % 4 {
+        0 => Value::Null,
+        1 => Value::Flag(byte > 127),
+        2 => Value::Int(byte as i64 - 128),
+        _ => Value::Text(vec![byte]),
+    }
+}
+
+#[total]
+fn row(call: &[u8]) -> Vec<Value>
+    ensures { specs.AreValues result }
+{
+    let row = vec![value(byte(call, 4)), value(byte(call, 5))];
+    check_row(&row);
+    row
+}
+
+/// A WHERE clause
+#[total]
+fn condition(call: &[u8]) -> Pred {
+    let one = Pred::Compare(byte(call, 6) as usize % 2, byte(call, 3) % 6, value(byte(call, 4)));
+    match byte(call, 5) % 4 {
+        0 => one,
+        1 => Pred::Not(Box::new(one)),
+        2 => Pred::Or(Box::new(one), Box::new(Pred::IsNull(1))),
+        _ => Pred::And(Box::new(one), Box::new(Pred::IsNull(1))),
+    }
+}
+
+// ---- Doing it
+
+/// How many versions are stored, and which index a query would use. A restart may change that, so nothing compares it.
+/// The questions are here for the verdict to cover the code that answers them.
+#[total]
+fn ask(db: &Db, xid: u64, table: usize, call: &[u8]) {
+    let pred = condition(call);
+    db.stored();
+    plan::uses_index(db, table, &pred);
+    plan::stops_early(db, xid, table, &pred, 0, false, byte(call, 6) as usize);
+}
+
+/// Does one call and gives the newest transaction. What the engine answers isn't looked at.
+#[total]
+fn act(db: &mut Db, newest: u64, call: &[u8]) -> u64
+    requires reach { specs.Reach db.old }
+    ensures reach { specs.Reach db.new }
+{
+    let xid = newest.saturating_sub(byte(call, 1) as u64 % 4);
+    let table = byte(call, 2) as usize % 4;
+    let id = byte(call, 3) as u64 % 16;
+    match byte(call, 0) % 16 {
+        0 => return db.begin(id % 2 == 0),
+        1 => { db.create_table(2); }
+        2 => { db.create_index(table, vec![byte(call, 4) as usize % 2], id % 2 == 0); }
+        3 => { db.update(xid, table, id, row(call)); }
+        4 => { db.delete(xid, table, id); }
+        5 => { db.commit(xid); }
+        6 => { db.abort(xid); }
+        7 => { db.vacuum(); }
+        8 => { db.hold(xid, id % 2 == 0); }
+        9 => { db.mark(xid); }
+        10 => { db.undo_to(xid, id); }
+        11 => ask(db, xid, table, call),
+        _ => { db.insert(xid, table, row(call)); }
+    }
+    newest
+}
+
+// ---- Comparing
+
+#[total]
+fn same_rows(a: &[(u64, Vec<Value>)], b: &[(u64, Vec<Value>)]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if a[i].0 != b[i].0 || compare_rows(&a[i].1, &b[i].1) != 1 {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn same_lists(a: &[Vec<Value>], b: &[Vec<Value>]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if compare_rows(&a[i], &b[i]) != 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether both lists have the same join with themselves, and the same least value, greatest value, count and sum.
+#[total]
+fn same_sums(a: &[Vec<Value>], b: &[Vec<Value>], column: usize) -> bool
+    ensures { a.now ≡ b.now → result ≡ true }
+{
+    if !same_lists(&join_eq(a, a, 0, 1), &join_eq(b, b, 0, 1)) {
+        return false;
+    }
+    let (least, greatest) = min_max(a, column);
+    let (its_least, its_greatest) = min_max(b, column);
+    if compare(&least, &its_least) != 1 || compare(&greatest, &its_greatest) != 1 {
+        return false;
+    }
+    let (count, sum, too_large) = count_sum(a, column);
+    let (its_count, its_sum, its_too_large) = count_sum(b, column);
+    count == its_count && sum.unwrap_or(0) == its_sum.unwrap_or(0) && too_large == its_too_large
+}
+
+/// Whether two transactions that see the same rows of a table get the same answers to a few questions about them.
+/// Each database finds the rows in its own way, with the old versions and the entries in indexes that it has.
+#[total]
+fn same_answers(one: &Db, mine: u64, other: &Db, its: u64, table: usize, call: &[u8]) -> bool
+    ensures {
+        specs.scan mine table one.now ≡ specs.scan its table other.now
+        → specs.indexes one.now ≡ specs.indexes other.now → result ≡ true
+    }
+{
+    let id = byte(call, 3) as u64;
+    let row = one.get(mine, table, id).unwrap_or(Vec::new());
+    let its_row = other.get(its, table, id).unwrap_or(Vec::new());
+    if compare_rows(&row, &its_row) != 1 {
+        return false;
+    }
+    let index = byte(call, 6) as usize % 4;
+    let key = [value(byte(call, 4))];
+    let found = one.index_scan(mine, table, index, &key).unwrap_or(Vec::new());
+    let its_found = other.index_scan(its, table, index, &key).unwrap_or(Vec::new());
+    if !same_rows(&found, &its_found) {
+        return false;
+    }
+    let pred = condition(call);
+    let met = plan::matching(one, mine, table, &pred).unwrap_or(Vec::new());
+    let its_met = plan::matching(other, its, table, &pred).unwrap_or(Vec::new());
+    if !same_rows(&met, &its_met) {
+        return false;
+    }
+    let column = byte(call, 7) as usize % 2;
+    let desc = byte(call, 7) > 127;
+    let limit = byte(call, 6) as usize;
+    let rows = plan::query(one, mine, table, &pred, column, desc, limit).unwrap_or(Vec::new());
+    let its_rows = plan::query(other, its, table, &pred, column, desc, limit).unwrap_or(Vec::new());
+    same_lists(&rows, &its_rows) && same_sums(&rows, &its_rows, column)
+}
+
+/// Whether two transactions see the same tables with the same rows, and get the same answers about them.
+#[total]
+fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, call: &[u8]) -> bool
+    ensures same { result ≡ true → specs.SameRows mine one.now its other.now }
+    ensures passes {
+        specs.SameRows mine one.now its other.now → specs.indexes one.now ≡ specs.indexes other.now → result ≡ true
+    }
+{
+    for table in 0..usize::MAX {
+        match (one.scan(mine, table), other.scan(its, table)) {
+            (None, None) => return true,
+            (Some(rows), Some(others)) => {
+                if !same_rows(&rows, &others) || !same_answers(one, mine, other, its, table, call) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Starts again from the log, and gives whether nothing is lost by that: all of the log was read, the new database has
+/// a log with the same checksum, and it shows a new transaction what the old one shows it.
+///
+/// For a database that no calls could have made, it can be false.
+#[total]
+fn restart(db: &mut Db, call: &[u8]) -> bool
+    ensures same { result ≡ true → specs.Survives db.old }
+    ensures passes { specs.Reach db.old → result ≡ true }
+    ensures reach { specs.Reach db.new }
+{
+    let (mut again, read) = Db::recover(db.log());
+    let mine = db.begin(true);
+    let its = again.begin(true);
+    let same = read == db.log().len()
+        && crc32c(again.log()) == crc32c(db.log())
+        && same_tables(db, mine, &again, its, call);
+    again.abort(its);
+    *db = again;
+    same
+}
+
+// ---- The program
+
+/// Does all calls, and gives whether the database survived each restart. There is always one at the end.
+#[total]
+fn run(input: &[u8]) -> bool
+    ensures { result ≡ true }
+{
+    let mut db = Db::new();
+    let mut newest = 0;
+    for call in input.chunks(8) {
+        if byte(call, 0) % 16 != 15 {
+            newest = act(&mut db, newest, call);
+        } else if !restart(&mut db, call) {
+            return false;
+        }
+    }
+    restart(&mut db, input)
+}
+
+/// The standard input. A read that fails counts as its end.
+fn read_all() -> Vec<u8>
+    requires io { specs.AreReads io.old }
+    always io { specs.OnlyReads io.log }
+{
+    let mut input = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let count = io::read(INPUT, &mut buffer).unwrap_or(0);
+        if count == 0 {
+            return input;
+        }
+        input.extend_from_slice(buffer.split_at(count).0);
+    }
+}
+
+fn main() -> u8
+    always io { specs.OnlyReads io.log }
+    ensures { result ≡ 0 }
+{
+    let input = read_all();
+    if run(&input) { 0 } else { 1 }
+}

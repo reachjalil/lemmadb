@@ -1,0 +1,30 @@
+[
+  {
+    "name": "the ids of the rows are not compared",
+    "file": "src/main.rt",
+    "old": "a[i].0 != b[i].0 || compare_rows(&a[i].1, &b[i].1) != 1",
+    "new": "compare_rows(&a[i].1, &b[i].1) != 1",
+    "breaks": "same_rows"
+  },
+  {
+    "name": "a table that is gone counts as the same",
+    "file": "src/main.rt",
+    "old": "            _ => return false,\n        }\n    }\n    true",
+    "new": "            _ => return true,\n        }\n    }\n    true",
+    "breaks": "same_tables"
+  },
+  {
+    "name": "a log that was not read to its end passes",
+    "file": "src/main.rt",
+    "old": "let same = read == db.log().len()\n        && crc32c",
+    "new": "let same = crc32c",
+    "breaks": "restart"
+  },
+  {
+    "name": "the exit status is the wrong way round",
+    "file": "src/main.rt",
+    "old": "{ 0 } else { 1 }\n",
+    "new": "{ 1 } else { 0 }\n",
+    "breaks": "main"
+  }
+]
