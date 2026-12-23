@@ -53,7 +53,7 @@ fn main() -> u8
 | [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 14 tests | [passed at `b60fd99`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51282997971) |
 | [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 25 scripts | [passed at `b60fd99`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51282997971) |
 | [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 13,628 answers, 2,513 errors, 139 waits, 87 crashes | [passed at `b60fd99`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51282997971) |
-| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 2,379 passed, 1,272 unsupported, 185 with another SQLSTATE, 83 with another output, 34 real differences | [counted at `af8bb85`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51294406200) |
+| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 2,508 passed, 1,152 unsupported, 175 with another SQLSTATE, 84 with another output, 35 real differences | [counted at `a72a162`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51298903142) |
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 38 tests | [passed at `b60fd99`, 2026-12-23](https://github.com/reachjalil/lemmadb/actions/runs/51284037180) |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
@@ -260,7 +260,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first
-three and `corpus`, and `table.py` writes this page from the results. All checks above took 57 minutes in
+three and `corpus`, and `table.py` writes this page from the results. All checks above took 58 minutes in
 total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
 [docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it, so
