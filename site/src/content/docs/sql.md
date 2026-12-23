@@ -393,7 +393,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `VACUUM` and a `COMMIT` go on until they are done |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';
