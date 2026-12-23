@@ -68,6 +68,7 @@ SELECT * FROM generate_series(1, 2) AS (a int)
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(pg_catalog.+) 2
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
+SELECT substring('abc' FROM '2' FOR '3')
 SELECT date_trunc('day', now(), 'UTC')
 SELECT json_object('a': 1)
 INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING

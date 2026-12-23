@@ -2,22 +2,22 @@
   "check": "protocol",
   "asks": "Does PostgreSQL pass the tests of LemmaDB's protocol too?",
   "command": "python3 tests/with_postgres.py cargo test --package lemmadb --test wire -- --skip lemmadb",
-  "commit": "891351dc065092a3e6af3782900e352d21ad7405",
-  "date": "2026-12-23T05:22:27Z",
-  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "403704755d1184fcf6ebe37b2ba18ead07dcba49",
+  "date": "2026-12-23T06:29:33Z",
+  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "18.7",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51255514811",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51266164916",
   "counts": {
-    "tests": 36
+    "tests": 37
   },
-  "seconds": 8.3,
+  "seconds": 7.2,
   "outcome": "passed",
   "reads": {
     "files": 4,
-    "sha256": "8ea638831f26fee8f4cb378018318efd394a0393bb8e21437c37583f4c835436"
+    "sha256": "9edbe54e9cfebf330237637406f576a3c45bb106ad486cb5d38e7f59efcd4a1c"
   }
 }

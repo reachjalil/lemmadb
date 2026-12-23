@@ -7,7 +7,7 @@
 use lemmadb::Database;
 use lemmadb::log::Log;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -637,6 +637,26 @@ fn a_client_that_leaves_gives_up_its_transaction() {
     assert_eq!(other.answers(), ["C INSERT 0 1", "Z I"]);
 }
 
+/// A client that is gone before all of its Sync has come in has not asked for the commit.
+#[test]
+fn only_a_whole_sync_commits() {
+    let address = server();
+    let mut client = Client::connect(address);
+    client.query("CREATE TABLE unasked (id int PRIMARY KEY)");
+    let insert = run("INSERT INTO unasked VALUES (1)", &[]);
+    for end in 0..5 {
+        let mut leaver = Client::connect(address);
+        leaver.send(&[&insert, &sync()[..end]].concat());
+        leaver.0.shutdown(Shutdown::Write).unwrap();
+        leaver.answers();
+    }
+    // This one has a byte too many, so who knows what it was meant to be.
+    let wrong = "E ERROR 08P01 invalid message format";
+    let answers = client.ask(&[insert, message(b'S', &[b"?"])]);
+    assert_eq!(answers, ["1", "2", "C INSERT 0 1", wrong, "Z I"]);
+    assert_eq!(client.query("SELECT id FROM unasked"), ["T id:23", "C SELECT 0", "Z I"]);
+}
+
 // ---- Statements that are stopped
 
 /// A client, and what it sends on another connection to cancel its statement
@@ -753,6 +773,15 @@ fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
     assert_eq!(client.answers(), [ended]);
     let mut other = Client::connect(address);
     assert_eq!(other.query("INSERT INTO idle VALUES (1)"), ["C INSERT 0 1", "Z I"]);
+    // It is idle too if it has said a part of its next message and then nothing more.
+    let next = query("SELECT 1");
+    for end in [1, 3, 5, next.len() - 1] {
+        let mut client = Client::connect(address);
+        client.query("SET idle_in_transaction_session_timeout = '60ms'; BEGIN; DELETE FROM idle");
+        client.send(&next[..end]);
+        assert_eq!(client.answers(), [ended], "after {end} bytes");
+        assert_eq!(other.query("UPDATE idle SET id = 1"), ["C UPDATE 1", "Z I"]);
+    }
 }
 
 #[test]
@@ -1248,6 +1277,7 @@ fn wrong_messages_are_named() {
         (message(b'B', &[b"\0s\0", &[0; 1]]), "08P01 insufficient data left in message"),
         (describe(b'X', ""), "08P01 invalid DESCRIBE message subtype 88"),
         (close(b'X', ""), "08P01 invalid CLOSE message subtype 88"),
+        (message(b'H', &[b"?"]), "08P01 invalid message format"),
         (parse("", "SELECT 1; SELECT 2", &[]), "42601 cannot insert multiple commands into a prepared statement"),
     ] {
         assert_eq!(client.ask(&[wrong, sync()]), [format!("E ERROR {expected}"), "Z I".to_string()]);

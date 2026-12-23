@@ -271,8 +271,9 @@ fn exists(name: &str) -> Error {
 
 /// Finds a name that is there twice, and says so with these words.
 fn check_twice(names: &[Name], what: &str) -> Result<(), Error> {
-    match names.iter().enumerate().find(|(at, name)| names[..*at].contains(name)) {
-        Some((_, name)) => Err(Error::new("42701", format!("column \"{}\" {what}", name.text))),
+    let mut seen = HashSet::new();
+    match names.iter().find(|name| !seen.insert(&name.text[..])) {
+        Some(name) => Err(Error::new("42701", format!("column \"{}\" {what}", name.text))),
         None => Ok(()),
     }
 }
@@ -395,9 +396,10 @@ impl Work<'_> {
 
     /// DROP TABLE. It closes each table first, since what others are writing to it would be gone without a word.
     pub fn drop_table(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        for (at, name) in drop.names.iter().enumerate() {
-            let name = &name.text;
-            if drop.names[..at].iter().any(|other| other.text == *name) {
+        let mut seen = HashSet::new();
+        for Name { text: name, .. } in &drop.names {
+            self.limits.check()?;
+            if !seen.insert(&name[..]) {
                 continue;
             }
             if name == SCHEMA_NAME {

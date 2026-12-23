@@ -44,6 +44,9 @@ const CANCEL: u32 = 80_877_102;
 const TLS: u32 = 80_877_103;
 const GSSAPI: u32 = 80_877_104;
 
+/// All of a Sync: its kind, and a length that counts only itself
+const SYNC: &[u8] = b"S\0\0\0\x04";
+
 /// What stops the statement of each client, by the number and the secret that the client was told
 #[derive(Clone, Default)]
 struct Tokens(Arc<Mutex<HashMap<(i32, i32), CancelToken>>>);
@@ -236,17 +239,23 @@ impl Client {
         Ok(())
     }
 
-    /// The next message: its kind and what is in it. It has to begin within this time.
+    /// The next message: its kind and what is in it. All of it has to come in within this time, since a client that
+    /// stops within a message would otherwise keep what its transaction has locked for good.
     fn message(&mut self, patience: Option<Duration>) -> Result<(u8, Vec<u8>), Stop> {
-        let mut kind = [0];
         self.wait_for(patience)?;
-        self.input.read_exact(&mut kind).map_err(|error| match error.kind() {
-            ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+        let message = self.next_message().map_err(|stop| match stop {
+            Stop::Gone(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
                 Stop::Fatal(Error::new("25P03", "terminating connection due to idle-in-transaction timeout"))
             }
-            _ => Stop::Gone(error),
+            _ => stop,
         })?;
         self.wait_for(None)?;
+        Ok(message)
+    }
+
+    fn next_message(&mut self) -> Result<(u8, Vec<u8>), Stop> {
+        let mut kind = [0];
+        self.input.read_exact(&mut kind)?;
         let [kind] = kind;
         if !b"BCDEFHPQSXcdf".contains(&kind) {
             return Err(Stop::Fatal(violation(format!("invalid frontend message type {kind}"))));
@@ -511,9 +520,13 @@ impl<'a> Session<'a> {
             b'D' => self.describe(body),
             b'E' => self.execute(body),
             b'C' => self.close(body),
-            b'H' => Ok(self.client.flush()?),
+            b'H' => {
+                body.end()?;
+                Ok(self.client.flush()?)
+            }
             b'S' => {
                 self.skipping = false;
+                body.end()?;
                 Ok(self.sql.sync()?)
             }
             b'F' => Err(Error::unsupported("the function call of the protocol").into()),
@@ -697,10 +710,11 @@ impl<'a> Session<'a> {
             return Ok(());
         };
         if portal.rest.is_none() {
-            // Drivers send the Sync along. If it is here already, its commit shares a flush with the statement.
-            let answer = match self.client.input.buffer().first() {
-                Some(b'S') => self.sql.execute_and_sync(prepared, &portal.params),
-                _ => self.sql.execute(prepared, &portal.params),
+            // Drivers send the Sync along. If all of it is here already, its commit shares a flush with the statement.
+            let answer = if self.client.input.buffer().starts_with(SYNC) {
+                self.sql.execute_and_sync(prepared, &portal.params)
+            } else {
+                self.sql.execute(prepared, &portal.params)
             };
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);

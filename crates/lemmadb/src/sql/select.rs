@@ -807,15 +807,15 @@ impl Work<'_> {
     /// would read the whole table for all of them together. `None` if it did so for a single one too, or if it finds
     /// an index for the other conditions.
     fn by_choices(&mut self, table: &Table, exps: &[Exp]) -> Option<(usize, Vec<Pred>)> {
-        let mut open = (0..exps.len()).filter(|at| is_choice(&exps[*at])).peekable();
+        // Each choice goes with all other conditions, so of a great many only the first ones get this help.
+        let mut open = (0..exps.len()).filter(|at| is_choice(&exps[*at])).take(MOST_COMPARISONS).peekable();
         open.peek()?;
         let (db, limits) = (self.turn.db(), &self.limits);
         let has_index = |pred: &Pred| plan::uses_index(db, table.number, pred).is_some();
         // What an index can have its bounds from
-        let others = || {
-            let all = exps.iter().filter(|exp| !is_choice(exp)).filter_map(|exp| pred(exp, limits));
-            all.filter(|pred| comparisons(pred) == 1)
-        };
+        let is_bound = |exp: &&Exp| !is_choice(exp) && pred(exp, limits).is_some_and(|pred| comparisons(&pred) == 1);
+        let bounds: Vec<&Exp> = exps.iter().filter(is_bound).take(MOST_COMPARISONS).collect();
+        let others = || bounds.iter().filter_map(|exp| pred(exp, limits));
         if all_preds(others().collect(), true).is_some_and(|pred| has_index(&pred)) {
             return None;
         }

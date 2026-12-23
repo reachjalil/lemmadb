@@ -225,7 +225,7 @@ pub fn is_system(column: &str) -> bool {
     ["cmax", "cmin", "ctid", "tableoid", "xmax", "xmin"].contains(&column)
 }
 
-/// Those for which `call` has a rule of its own
+/// Those for which `function` has a rule of its own
 const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"];
 
 const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg", "sum"];
@@ -976,10 +976,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             return self.aggregate(call, at);
         }
         let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
-        if is_missing(name) {
-            return Err(Error::unsupported(format!("the function {name}")).at(at));
-        }
-        let it = self.function(name, args, at)?;
+        let it = self.function(name, args, at).map_err(|error| match is_missing(name) {
+            true => Error::unsupported(format!("the function {name}")).at(at),
+            false => error,
+        })?;
         if call.star || call.distinct {
             let what = if call.star { format!("{name}(*)") } else { "DISTINCT".to_string() };
             let message = format!("{what} specified, but {name} is not an aggregate function");

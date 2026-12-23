@@ -9,6 +9,7 @@ SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('
 SELECT position('l' IN 'hello'), position('x' || 'y' IN 'hello'), position('' IN 'hello'), position(NULL IN 'hello');
 SELECT substring('hello' FROM 2), substring('hello' FROM 2 FOR 3), substring('hello' FOR 2), substring('hello' FROM -1 FOR 4);
 SELECT substring('hello' FROM 2 FOR -1);
+SELECT substring('hello' FOR '2'), substring('hello' FOR 2::bigint), substring('hello' FROM 2 FOR '3');
 SELECT position('l', 'hello');
 SELECT length('日本'), char_length('日本'), octet_length('日本'), length('\x00ff'::bytea), octet_length('\x00ff'::bytea);
 

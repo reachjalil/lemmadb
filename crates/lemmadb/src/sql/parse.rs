@@ -504,7 +504,8 @@ impl Parser<'_> {
         }
         let mut name = self.name()?;
         while self.eat(".") {
-            name.text = format!("{}.{}", name.text, self.name()?.text);
+            name.text += ".";
+            name.text += &self.name()?.text;
         }
         Ok(name)
     }
@@ -826,8 +827,11 @@ fn settle_keys(table: &mut CreateTable) {
     }
     for at in 0..table.keys.len() {
         let key = &table.keys[at];
-        for column in table.columns.iter_mut().filter(|column| key.columns.contains(&column.name)) {
-            column.not_null |= key.primary;
+        if key.primary {
+            let names: HashSet<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
+            for column in table.columns.iter_mut().filter(|column| names.contains(&column.name.text[..])) {
+                column.not_null = true;
+            }
         }
         if key.name.text.is_empty() {
             let taken = |name: &str| table.keys.iter().any(|key| key.name.text == name);
@@ -1581,15 +1585,15 @@ impl Parser<'_> {
         self.node(at, Node::Call(Call { name, args, star: false, distinct: false }))
     }
 
-    /// `FROM 2 FOR 3` inside of `substring(name FROM 2 FOR 3)`, which is `substring(name, 2, 3)`
+    /// `FROM 2 FOR 3` inside of `substring(name FROM 2 FOR 3)`, which is `substring(name, 2, 3)`. Like PostgreSQL, this
+    /// makes a whole number of the count only if FOR stands alone.
     fn span(&mut self, args: &mut Vec<Expr>) -> Parsed<()> {
         let at = self.at();
-        let from = self.optional("from")?;
-        if let Some(count) = self.optional("for")? {
-            let first = from.unwrap_or(Expr { node: Node::Int(1), at });
-            args.extend([first, Expr { node: Node::Cast(Box::new(count), Type::Int4), at }]);
-        } else {
-            args.extend(from);
+        if let Some(first) = self.optional("from")? {
+            args.push(first);
+            args.extend(self.optional("for")?);
+        } else if let Some(count) = self.optional("for")? {
+            args.extend([Expr { node: Node::Int(1), at }, Expr { node: Node::Cast(Box::new(count), Type::Int4), at }]);
         }
         Ok(())
     }
