@@ -1146,7 +1146,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let has_names = |source: &&Source| source.columns.iter().any(|column| column.name == "datname");
         if has_table && (name.text == "oid" || name.text.starts_with("dat")) && seen.iter().any(has_names) {
-            return Error::unsupported(format!("the column {} of pg_database", name.text));
+            let error = Error::unsupported(format!("the column {} of pg_database", name.text));
+            return error.hint("SELECT datname FROM pg_database shows the databases.");
         }
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
