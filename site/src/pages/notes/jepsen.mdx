@@ -36,7 +36,8 @@ appends numbers to them. Only a few lists are in use at a time, so the clients g
 Each number is appended once. So a list tells in which order its numbers came, and who had seen what. From that, Jepsen’s
 checker [Elle](https://github.com/jepsen-io/elle) works out which transaction has to come before which. If that goes
 around in a circle that the isolation level doesn’t allow, something went wrong. A second checker, which we wrote, looks at
-each read. It has to show every append that was confirmed before its transaction began.
+each read. It has to show every append that was confirmed before its transaction began. At the end, one client reads every
+list once more, so that an append that got lost late shows up too.
 
 ## The results
 
@@ -52,9 +53,13 @@ each read. It has to show every append that was confirmed before its transaction
 A refused transaction changed nothing, and its client was told so. Most of them had met another client’s write to the same
 row. The others were stopped to end a deadlock. PostgreSQL refuses transactions for the same reasons, and a program has to
 try again. PostgreSQL {postgres.server.match(/\d+\.\d+/)[0]} got
-the same four runs on the same kind of machine. Nothing was found there at `REPEATABLE READ`. At `READ COMMITTED` there is no
-answer, because Elle ran out of its 20 seconds. With two minutes, in <a href={slower.run}>an earlier set</a>, it found nothing
-in any of the four. In another set it ran out of two minutes as well.
+the same four runs on the same kind of machine. Nothing was found there in three of them. The fourth, a plain `INSERT` at
+`READ COMMITTED`, has no answer, because Elle ran out of its 20 seconds. With two minutes, in
+<a href={slower.run}>an earlier set</a>, it found nothing in any of the four. In another set it ran out of two minutes as well.
+
+**A correction.** The runs that this page showed first lacked the last read of every list. That was a mistake in our test.
+They would have missed an append that got lost after its list was last read. We corrected the test and ran everything again,
+and the numbers here are from the new runs.
 
 ## Can this test fail?
 
@@ -94,12 +99,12 @@ well. Only `SERIALIZABLE` rules it out, and LemmaDB doesn’t have that level ye
 
 <a href={folder}>This folder</a> has the test, these results and every answer that a client of LemmaDB got. GitHub’s machines
 made <a href={run.run}>the runs</a> from commit <a href={`${repository}/commit/${run.commit}`}>{run.commit.slice(0, 7)}</a>. They
-are marked as failed there, because of the two on PostgreSQL without an answer. With Java 21, Leiningen, Rust and Python you
+are marked as failed there, because of the one on PostgreSQL without an answer. With Java 21, Leiningen, Rust and Python you
 can repeat them:
 
 ```sh
 python3 tests/jepsen/run.py --seconds 180
 ```
 
-The guide in that folder also tells about three earlier sets of runs. LemmaDB’s were valid in each of them. If you find an
+The guide in that folder also tells about four earlier sets of runs, which lack that last read. LemmaDB’s were valid in each of them. If you find an
 answer that can’t be true, please tell us.
