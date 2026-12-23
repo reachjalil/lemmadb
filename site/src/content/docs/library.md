@@ -140,7 +140,7 @@ Two of them mean that nothing is wrong and that the transaction should run again
 
 ## A log of your own
 
-The engine makes bytes and stores nothing. What stores them is a `Log`, and `Database::on` takes yours. That is how LemmaDB can live in a place that has no folder, or send each commit to a second machine before anybody hears of it.
+The engine makes bytes and stores nothing. What stores them is a `Log`, and `Database::on` takes yours. That is how LemmaDB can live in a place that has no folder, such as [the page on which you can try it](/play).
 
 ```rust from=crates/lemmadb/src/log.rs
 pub trait Log: Send {

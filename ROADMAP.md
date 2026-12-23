@@ -37,8 +37,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 
 ## Not planned
 
-- Replication, failover, routing, connection pooling, hosting, or anything across machines or regions. LemmaDB
-  is one program with one folder. The engine hands out its log as bytes, so a host can build such things on it.
+- Replication, failover, routing, connection pooling or hosting. LemmaDB is one program with one folder on one
+  machine.
 - Being all of PostgreSQL. Extensions, stored procedures and every catalog table are another project's work.
 - Dependencies. Everything that runs should fit in one reader's head.
 - Answers that are nearly right. What can't be done as PostgreSQL does it is refused.
