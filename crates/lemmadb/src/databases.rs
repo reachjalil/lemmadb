@@ -211,28 +211,38 @@ impl Databases {
         self.make(name).map(|_| ())
     }
 
-    /// Drops the database with this name, or gives it the new one, once nobody is in it. FORCE ends all who are.
-    fn change(&self, me: &Seat, name: &str, new: Option<&str>, is_forced: bool, limits: &Limits) -> Result<(), Error> {
+    /// The folder of a database that `me` can drop, or give the new name, as soon as nobody is in it
+    fn find_to_change(
+        &self,
+        names: &Names,
+        me: &Seat,
+        name: &str,
+        new: Option<&str>,
+    ) -> Result<Option<PathBuf>, Error> {
         if new.is_none() && TEMPLATES.contains(&name) {
             return Err(Error::new("42809", "cannot drop a template database"));
         }
+        names.check_known(name)?;
+        let folder = self.find(names, name)?;
+        // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
+        // both are there, and DROP has nothing to do.
+        if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
+            return Err(names.unknown(name));
+        }
+        new.map_or(Ok(()), |new| self.check_new(names, new))?;
+        match new {
+            _ if me.name != name => Ok(folder),
+            Some(_) => Err(Error::new("0A000", "current database cannot be renamed")),
+            None => Err(Error::new("55006", "cannot drop the currently open database")),
+        }
+    }
+
+    /// Drops the database with this name, or gives it the new one, once nobody is in it. FORCE ends all who are.
+    fn change(&self, me: &Seat, name: &str, new: Option<&str>, is_forced: bool, limits: &Limits) -> Result<(), Error> {
         let mut count = 0;
         for _ in 0..LOOKS {
             let mut names = self.names();
-            names.check_known(name)?;
-            let folder = self.find(&names, name)?;
-            // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
-            // both are there, and DROP has nothing to do.
-            if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
-                return Err(names.unknown(name));
-            }
-            new.map_or(Ok(()), |new| self.check_new(&names, new))?;
-            if me.name == name {
-                return Err(match new {
-                    Some(_) => Error::new("0A000", "current database cannot be renamed"),
-                    None => Error::new("55006", "cannot drop the currently open database"),
-                });
-            }
+            let folder = self.find_to_change(&names, me, name, new)?;
             let others = names.users(name);
             if !others.is_empty() {
                 count = others.len();
