@@ -984,7 +984,7 @@ class Writer:
         name, kind = rng.choice(table.columns)
         where = self.filter(table)
         unique = any(name in key for key in table.keys)
-        if unique and not table.in_order and " WHERE a = " not in where:
+        if unique and not table.in_order and not re.fullmatch(r" WHERE a = \d+", where):
             value = self.literal(kind, settled=True)  # The same for every row, so the order of the rows doesn't matter
         elif kind in WHOLE and self.some(0.4):
             value = self.risky()
