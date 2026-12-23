@@ -52,7 +52,7 @@ One more theorem, `acknowledged`, is about the order of these steps. It has a sm
 
 A power cut can do worse. It can leave later bytes of the last write on the disk, with zeros in the place of earlier ones. Then it is the checksum that has to notice.
 
-`cut_was_there` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, and one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
+`cut_was_there` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, or of a single row if that is larger. So one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help.
 
@@ -85,7 +85,7 @@ It is a warning and no more, since a power cut can leave the same, though seldom
 In four cases LemmaDB doesn't open the database at all. It says why, and leaves the log as it is:
 
 - **The file doesn't begin like a log**, or its first 20 bytes are damaged.
-- **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in commits of up to 16 MiB. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
+- **A part is lost that is worth nothing without the rest.** `VACUUM`, `DROP INDEX` and the automatic shortening write all rows anew, in one commit after the other. With some of these and not the others, money could have left one account and never arrived in the other. So the file says how many bytes were written in one piece, and all of them have to be there.
 - **A newer version has written it**, and this one doesn't know all that is in it.
 - **Its definitions don't fit its tables and indexes**, though all checksums are right. That is no accident. Somebody has changed the log, or another program has written it.
 

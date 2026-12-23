@@ -19,7 +19,7 @@ lemmadb = { git = "https://github.com/reachjalil/lemmadb" }
 overflow-checks = true
 ```
 
-The last two lines are needed because a package can't bring the settings of its build along. Without them a sum that doesn't fit goes on with a wrong number in a release build. In the engine a proof rules such a sum out, and in the code around it only this check does. If your project is a workspace, they belong in the `Cargo.toml` at its top.
+The last two lines are needed because a package can't bring the settings of its build along. Without them a sum that doesn't fit goes on with a wrong number in a release build. In the engine's source a proof rules such a sum out, and in the code around it only this check does. If your project is a workspace, they belong in the `Cargo.toml` at its top.
 
 LemmaDB brings its engine with it, `lemmadb-core`, and no package of anybody else. Here is a whole program:
 
