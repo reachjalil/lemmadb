@@ -2,7 +2,7 @@
 //! and the new one show. The exit status is 1 if anything differs, and `main`'s contract says that it is 0.
 //!
 //! The list is the standard input, and every input is one. A call has eight bytes: what to do, which of the newest
-//! transactions does it, a table, the id of a row, the row's two values, and two more for a question. Bytes that are
+//! transactions does it, a table, the id of a row, the row's two values, and two more for questions. Bytes that are
 //! missing at the end count as 0. Most numbers are cut down to a few, so that the calls often meet.
 
 #![targets("x86_64-linux")]
@@ -63,6 +63,31 @@ fn condition(call: &[u8]) -> Pred {
         1 => Pred::Not(Box::new(one)),
         2 => Pred::Or(Box::new(one), Box::new(Pred::IsNull(1))),
         _ => Pred::And(Box::new(one), Box::new(Pred::IsNull(1))),
+    }
+}
+
+/// A few questions about any one table. That a table, a row or an index isn't there is an answer too.
+#[derive(Drop)]
+struct Questions {
+    id: u64,
+    index: usize,
+    key: Vec<Value>,
+    pred: Pred,
+    column: usize,
+    desc: bool,
+    limit: usize,
+}
+
+#[total]
+fn questions(call: &[u8]) -> Questions {
+    Questions {
+        id: byte(call, 3) as u64,
+        index: byte(call, 6) as usize % 4,
+        key: vec![value(byte(call, 4))],
+        pred: condition(call),
+        column: byte(call, 7) as usize % 2,
+        desc: byte(call, 7) > 127,
+        limit: byte(call, 6) as usize,
     }
 }
 
@@ -153,62 +178,80 @@ fn same_sums(a: &[Vec<Value>], b: &[Vec<Value>], column: usize) -> bool
     }
     let (count, sum, too_large) = count_sum(a, column);
     let (its_count, its_sum, its_too_large) = count_sum(b, column);
-    count == its_count && sum.unwrap_or(0) == its_sum.unwrap_or(0) && too_large == its_too_large
+    let same_sum = sum.is_some() == its_sum.is_some() && sum.unwrap_or(0) == its_sum.unwrap_or(0);
+    count == its_count && same_sum && too_large == its_too_large
 }
 
-/// Whether two transactions that see the same rows of a table get the same answers to a few questions about them.
-/// Each database finds the rows in its own way, with the old versions and the entries in indexes that it has.
 #[total]
-fn same_answers(one: &Db, mine: u64, other: &Db, its: u64, table: usize, call: &[u8]) -> bool
-    ensures {
-        specs.scan mine table one.now ≡ specs.scan its table other.now
-        → specs.indexes one.now ≡ specs.indexes other.now → result ≡ true
-    }
+fn same_row(a: &Option<Vec<Value>>, b: &Option<Vec<Value>>) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
 {
-    let id = byte(call, 3) as u64;
-    let row = one.get(mine, table, id).unwrap_or(Vec::new());
-    let its_row = other.get(its, table, id).unwrap_or(Vec::new());
-    if compare_rows(&row, &its_row) != 1 {
-        return false;
+    match (a, b) {
+        (Some(a), Some(b)) => compare_rows(a, b) == 1,
+        (None, None) => true,
+        _ => false,
     }
-    let index = byte(call, 6) as usize % 4;
-    let key = [value(byte(call, 4))];
-    let found = one.index_scan(mine, table, index, &key).unwrap_or(Vec::new());
-    let its_found = other.index_scan(its, table, index, &key).unwrap_or(Vec::new());
-    if !same_rows(&found, &its_found) {
-        return false;
-    }
-    let pred = condition(call);
-    let met = plan::matching(one, mine, table, &pred).unwrap_or(Vec::new());
-    let its_met = plan::matching(other, its, table, &pred).unwrap_or(Vec::new());
-    if !same_rows(&met, &its_met) {
-        return false;
-    }
-    let column = byte(call, 7) as usize % 2;
-    let desc = byte(call, 7) > 127;
-    let limit = byte(call, 6) as usize;
-    let rows = plan::query(one, mine, table, &pred, column, desc, limit).unwrap_or(Vec::new());
-    let its_rows = plan::query(other, its, table, &pred, column, desc, limit).unwrap_or(Vec::new());
-    same_lists(&rows, &its_rows) && same_sums(&rows, &its_rows, column)
 }
 
-/// Whether two transactions see the same tables with the same rows, and get the same answers about them.
 #[total]
-fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, call: &[u8]) -> bool
-    ensures same { result ≡ true → specs.SameRows mine one.now its other.now }
-    ensures passes {
-        specs.SameRows mine one.now its other.now → specs.indexes one.now ≡ specs.indexes other.now → result ≡ true
+fn same_found(a: &Option<Vec<(u64, Vec<Value>)>>, b: &Option<Vec<(u64, Vec<Value>)>>) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    match (a, b) {
+        (Some(a), Some(b)) => same_rows(a, b),
+        (None, None) => true,
+        _ => false,
     }
+}
+
+#[total]
+fn same_page(a: &Option<Vec<Vec<Value>>>, b: &Option<Vec<Vec<Value>>>) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
+    match (a, b) {
+        (Some(a), Some(b)) => same_lists(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether two transactions get the same answers about a table. Each database finds the rows in its own way, with the
+/// old versions and the entries in indexes that it has.
+#[total]
+fn same_answers(one: &Db, mine: u64, other: &Db, its: u64, table: usize, ask: &Questions) -> bool
+    ensures { result ≡ true ↔ specs.SameAnswers mine one.now its other.now table ask.now }
+{
+    if !same_row(&one.get(mine, table, ask.id), &other.get(its, table, ask.id)) {
+        return false;
+    }
+    let found = one.index_scan(mine, table, ask.index, &ask.key);
+    if !same_found(&found, &other.index_scan(its, table, ask.index, &ask.key)) {
+        return false;
+    }
+    let met = plan::matching(one, mine, table, &ask.pred);
+    if !same_found(&met, &plan::matching(other, its, table, &ask.pred)) {
+        return false;
+    }
+    let page = plan::query(one, mine, table, &ask.pred, ask.column, ask.desc, ask.limit);
+    let its_page = plan::query(other, its, table, &ask.pred, ask.column, ask.desc, ask.limit);
+    if !same_page(&page, &its_page) {
+        return false;
+    }
+    same_sums(&page.unwrap_or(Vec::new()), &its_page.unwrap_or(Vec::new()), ask.column)
+}
+
+/// Whether two transactions see the same tables with the same rows, and get the same answers about each.
+#[total]
+fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, ask: &Questions) -> bool
+    ensures { result ≡ true ↔ specs.SameTables mine one.now its other.now ask.now }
 {
     for table in 0..usize::MAX {
-        match (one.scan(mine, table), other.scan(its, table)) {
-            (None, None) => return true,
-            (Some(rows), Some(others)) => {
-                if !same_rows(&rows, &others) || !same_answers(one, mine, other, its, table, call) {
-                    return false;
-                }
-            }
-            _ => return false,
+        let rows = one.scan(mine, table);
+        if !same_found(&rows, &other.scan(its, table)) || !same_answers(one, mine, other, its, table, ask) {
+            return false;
+        }
+        if rows.is_none() {
+            return true;
         }
     }
     true
@@ -219,9 +262,8 @@ fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, call: &[u8]) -> bool
 ///
 /// For a database that no calls could have made, it can be false.
 #[total]
-fn restart(db: &mut Db, call: &[u8]) -> bool
-    ensures same { result ≡ true → specs.Survives db.old }
-    ensures passes { specs.Reach db.old → result ≡ true }
+fn restart(db: &mut Db, ask: &Questions) -> bool
+    ensures same { result ≡ true ↔ specs.Survives db.old ask.now }
     ensures reach { specs.Reach db.new }
 {
     let (mut again, read) = Db::recover(db.log());
@@ -229,7 +271,7 @@ fn restart(db: &mut Db, call: &[u8]) -> bool
     let its = again.begin(true);
     let same = read == db.log().len()
         && crc32c(again.log()) == crc32c(db.log())
-        && same_tables(db, mine, &again, its, call);
+        && same_tables(db, mine, &again, its, ask);
     again.abort(its);
     *db = again;
     same
@@ -247,11 +289,11 @@ fn run(input: &[u8]) -> bool
     for call in input.chunks(8) {
         if byte(call, 0) % 16 != 15 {
             newest = act(&mut db, newest, call);
-        } else if !restart(&mut db, call) {
+        } else if !restart(&mut db, &questions(call)) {
             return false;
         }
     }
-    restart(&mut db, input)
+    restart(&mut db, &questions(input))
 }
 
 /// The standard input. A read that fails counts as its end.

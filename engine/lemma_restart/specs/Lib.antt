@@ -2,13 +2,13 @@
 pub mod Lemmas
 
 from Prim.Native.Nat use ℕ, ◌<◌
-pub from Rattle.lemma_core.specs.Engine use scan
-from Rattle.lemma_core.specs.Engine use LAST, begin, recover
-pub from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes
+from Rattle.lemma_core.specs.Engine use LAST, begin, get, index_scan, recover, scan
+from Rattle.lemma_core.specs.Plan use matching_rows, query
 pub from Rattle.lemma_core.specs.Sound use Reach
 from Rattle.lemma_core.types use Db
-from Rattle.lemma_wal.specs use crc32c
+from Rattle.lemma_restart.types use Questions
 pub from Rattle.lemma_row.specs use AreValues
+from Rattle.lemma_wal.specs use crc32c
 from RattleDenotation.Platform use Exchange
 from RattleDescriptions.Io.Sessions use Log, OfLastStep, OwnStep
 from RattleGuarantees.Calls use is_named
@@ -19,18 +19,28 @@ from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
--- The two transactions see the same tables with the same rows.
-abbrev pub SameRows : (mine : ℕ) → Db → (its : ℕ) → Db → Type 0
-SameRows mine one its other = (table : ℕ) → table < LAST → scan mine table one ≡ scan its table other
+-- Both transactions get the same answers to these questions about a table.
+abbrev pub SameAnswers : (mine : ℕ) → Db → (its : ℕ) → Db → (table : ℕ) → Questions → Type 0
+SameAnswers mine one its other table ask =
+    (get mine table ask.id one ≡ get its table ask.id other)
+    × (index_scan mine table ask.index ask.key one ≡ index_scan its table ask.index ask.key other)
+    × (matching_rows mine table ask.pred one ≡ matching_rows its table ask.pred other)
+    × (query mine table ask.pred ask.column ask.desc ask.limit one
+      ≡ query its table ask.pred ask.column ask.desc ask.limit other)
+
+-- They see the same tables with the same rows, and get the same answers about each.
+abbrev pub SameTables : (mine : ℕ) → Db → (its : ℕ) → Db → Questions → Type 0
+SameTables mine one its other ask = (table : ℕ) → table < LAST
+    → (scan mine table one ≡ scan its table other) × SameAnswers mine one its other table ask
 
 -- The database that the log gives has read all of it and has a log with the same checksum, and a new transaction sees
 -- there what it sees here.
-abbrev pub Survives : Db → Type 0
-Survives db =
+abbrev pub Survives : Db → Questions → Type 0
+Survives db ask =
     let again = recover db.log in
     (again.1 ≡ length db.log)
     × (crc32c again.0.log ≡ crc32c db.log)
-    × SameRows (length db.status) (begin true db) (length again.0.status) (begin true again.0)
+    × SameTables (length db.status) (begin true db) (length again.0.status) (begin true again.0) ask
 
 abbrev pub reads_input : Exchange → Bool
 reads_input call =

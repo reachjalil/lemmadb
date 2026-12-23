@@ -5,18 +5,16 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 from Prim.Native.Nat use ℕ, ◌≤◌
 use Rattle.lemma_restart.crate.needs as needs
-from Rattle.lemma_core.specs.Engine use begin, recover
+from Rattle.lemma_core.specs.Engine use begin
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use counted
-from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes, same_indexes
 from Rattle.lemma_core.specs.Sound use
     Abort, Begin, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
     Vacuum, called, recovers, start
 from Rattle.lemma_exec.specs use largest, smallest
-from Rattle.lemma_restart.specs use AreReads, SameRows, reads_input
-from Rattle.lemma_restart.specs.Lemmas use does, same_end, same_found, same_next, same_not, survives
+from Rattle.lemma_restart.specs use AreReads, reads_input
+from Rattle.lemma_restart.specs.Lemmas use does, same_end, same_next, same_not, survives
 from Rattle.lemma_row.specs use compare_rows
 from Rattle.lemma_row.specs.Lemmas.Order use compare_equal, rows_equal
-from Rattle.lemma_wal.specs use crc32c
 from Rattle.std.specs.Lemmas.Io use all_and_one_more
 from Rattle.std.specs.System.Io use Exchange, Reads
 from RattleLanguage.Options use all
@@ -133,57 +131,18 @@ same_sums-returns-then-compare-ne1 known = λ same.
           (way.compare-else-compare-ne1.ensures.value ∙ (compare_equal _ _).1 greatest))
     ]
 
-pub same_answers-returns-then-compare_rows-ne1 {𝓁} : needs.same_answers-returns-then-compare_rows-ne1-goal {𝓁}
-same_answers-returns-then-compare_rows-ne1 known = λ same _.
-    let row = known.unwrap_or-row.result in
-    let its_row = known.unwrap_or-its_row.result in
-    let compared : known.compare_rows.result ≡ compare_rows row its_row =
-          grind only (known.compare_rows.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value) in
-    let equal : row ≡ its_row =
-          grind only (same, known.get.ensures.value, known.new.ensures.value, known.unwrap_or-row.ensures.chooses,
-            known.get-2.ensures.value, known.new-2.ensures.value, known.unwrap_or-its_row.ensures.chooses) in
-    absurd (known.if-compare_rows-ne1.is (compared ∙ (rows_equal row its_row).1 equal))
-
-pub same_answers-returns-then-not-same_rows {𝓁} : needs.same_answers-returns-then-not-same_rows-goal {𝓁}
-same_answers-returns-then-not-same_rows known = λ same alike.
-    let found : known.index_scan.result ≡ known.index_scan-2.result =
-          known.index_scan.ensures.value
-          ∙ same_found known.args.mine known.args.its known.args.table known.index.result _
-              known.args.one.now known.args.other.now alike same
-          ∙ sym known.index_scan-2.ensures.value in
-    let equal : known.deref-3.result.now ≡ known.deref-4.result.now =
-          grind only (found, known.new-3.ensures.value, known.unwrap_or-found.ensures.chooses, known.deref-3.ensures.value,
-            known.new-4.ensures.value, known.unwrap_or-its_found.ensures.chooses, known.deref-4.ensures.value) in
-    absurd (false≢true (sym known.if-not-same_rows.is ∙ known.same_rows.ensures.value.1 equal))
+pub same_row-returns {𝓁} : needs.same_row-returns-goal {𝓁}
+same_row-returns known = elim known.after-match.branch [
+  | inl way ↦
+      let one = way.in-Some.field-0 in
+      let other = way.in-Some-2.field-0 in
+      let compared : way.compare_rows.result ≡ compare_rows one other =
+            grind only (way.compare_rows.ensures.value, way.deref.ensures.value, way.deref-in-Some.ensures.value) in
+      grind only (rows_equal one other, compared, way.value-is, way.in-Some.is, way.in-Some-2.is)
+  | inr way ↦ grind
+]
 
 -- ---- Starting again
-
--- Each way to `false` contradicts one of the three things that `survives` says.
-pub restart-returns-clause-passes {𝓁} : needs.restart-returns-clause-passes-goal {𝓁}
-restart-returns-clause-passes known = λ reach.
-    let db = known.args.db.old in
-    let (read, sums, rows) = survives db reach in
-    let again : known.recover-again.result ≡ recover db.log =
-          known.recover-again.ensures.value ∙ ap recover known.log.ensures.value in
-    let here : known.borrow-begin.new ≡ begin true db = known.begin-mine.ensures.unnamed-2 in
-    let there : known.borrow-begin-2.new ≡ begin true (recover db.log).0 =
-          known.begin-its.ensures.unnamed-2 ∙ ap (λ it. begin true it.0) again in
-    let same : SameRows known.begin-mine.result known.borrow-begin.new known.begin-its.result known.borrow-begin-2.new =
-          λ table low. grind only (rows table low, again, here, there, known.begin-mine.ensures.xid, known.begin-its.ensures.xid) in
-    let alike : indexes known.borrow-begin.new ≡ indexes known.borrow-begin-2.new =
-          ap indexes here ∙ sym (same_indexes db reach) ∙ sym (ap indexes there) in
-    elim known.after-if-read-len.branch [
-      | inl way ↦ way.same-is
-      | inr way ↦ elim way.not-then-read-len.branch [
-          | inl off ↦ absurd (off.if-read-len.is (ap (λ it. it.1) again ∙ read
-              ∙ sym (known.len.ensures.value ∙ ap length (known.log-2.ensures.value ∙ ap (λ it. it.log) here))))
-          | inr (inl off) ↦ absurd (off.if-crc32c-crc32c.is (
-              off.crc32c.ensures.value ∙ ap crc32c (off.log-then-read-len.ensures.value ∙ ap (λ it. it.log) there) ∙ sums
-              ∙ sym (off.crc32c-then-read-len.ensures.value
-                ∙ ap crc32c (off.log-then-read-len-2.ensures.value ∙ ap (λ it. it.log) here))))
-          | inr (inr off) ↦ absurd (false≢true (sym off.if-same_tables.is ∙ off.same_tables.ensures.passes same alike))
-        ]
-    ]
 
 pub restart-returns-clause-reach {𝓁} : needs.restart-returns-clause-reach-goal {𝓁}
 restart-returns-clause-reach known =
@@ -196,10 +155,11 @@ run-loop-call-init known = subst Reach (sym known.new-db.ensures.value) start
 
 pub run-returns-then-not-restart {𝓁} : needs.run-returns-then-not-restart-goal {𝓁}
 run-returns-then-not-restart known =
-    absurd (false≢true (sym known.if-not-restart.is ∙ known.restart.ensures.passes known.loop-call.invariant))
+    absurd (false≢true (sym known.if-not-restart.is
+        ∙ known.restart.ensures.same.1 (survives _ known.questions.result known.loop-call.invariant)))
 
 pub run-returns {𝓁} : needs.run-returns-goal {𝓁}
-run-returns known = known.restart-2.ensures.passes known.loop-call.invariant
+run-returns known = known.restart-2.ensures.same.1 (survives _ known.questions-2.result known.loop-call.invariant)
 
 -- ---- Reading
 

@@ -9,8 +9,36 @@
   {
     "name": "a table that is gone counts as the same",
     "file": "src/main.rt",
-    "old": "            _ => return false,\n        }\n    }\n    true",
-    "new": "            _ => return true,\n        }\n    }\n    true",
+    "old": "(Some(a), Some(b)) => same_rows(a, b),\n        (None, None) => true,\n        _ => false,",
+    "new": "(Some(a), Some(b)) => same_rows(a, b),\n        (None, None) => true,\n        _ => true,",
+    "breaks": "same_found"
+  },
+  {
+    "name": "an index that is gone counts as one that finds nothing",
+    "file": "src/main.rt",
+    "old": "(Some(a), Some(b)) => same_rows(a, b),\n        (None, None) => true,\n        _ => false,",
+    "new": "(Some(a), Some(b)) => same_rows(a, b),\n        (None, None) => true,\n        (Some(rows), None) | (None, Some(rows)) => rows.len() == 0,",
+    "breaks": "same_found"
+  },
+  {
+    "name": "a scan through an index is compared with itself",
+    "file": "src/main.rt",
+    "old": "&other.index_scan(its, table, ask.index, &ask.key)",
+    "new": "&one.index_scan(mine, table, ask.index, &ask.key)",
+    "breaks": "same_answers"
+  },
+  {
+    "name": "nobody asks a question",
+    "file": "src/main.rt",
+    "old": " || !same_answers(one, mine, other, its, table, ask)",
+    "new": "",
+    "breaks": "same_tables"
+  },
+  {
+    "name": "only the first table is looked at",
+    "file": "src/main.rt",
+    "old": "if rows.is_none() {",
+    "new": "if rows.is_some() {",
     "breaks": "same_tables"
   },
   {
@@ -18,6 +46,13 @@
     "file": "src/main.rt",
     "old": "let same = read == db.log().len()\n        && crc32c",
     "new": "let same = crc32c",
+    "breaks": "restart"
+  },
+  {
+    "name": "the new database is compared with itself",
+    "file": "src/main.rt",
+    "old": "same_tables(db, mine, &again, its, ask)",
+    "new": "same_tables(&again, its, &again, its, ask)",
     "breaks": "restart"
   },
   {

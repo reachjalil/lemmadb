@@ -109,11 +109,23 @@ So whatever it reads, it doesn't panic, each system call that its own code has m
 ends, its exit status is 0. What it does with the input always ends, and only the reading may wait for ever. Memory or
 stack may run out, as in any program.
 
-A `main` that gave 0 without a look would keep this contract too, so read the one of `restart` as well. Whatever database
-it gets, also one that no calls could have made, it gives true only if the new one has read the whole log, has one with the
-same checksum, and shows the same rows. So none of this can be left out. And it always gives true for a database that calls
-have made, which rests on the theorems `durable`, `same_log` and `same_indexes`. That it compares the answers to questions
-as well is said by its source alone.
+A `main` that gave 0 without a look would keep this contract too, so read the one of `restart` as well:
+
+```rattle
+fn restart(db: &mut Db, ask: &Questions) -> bool
+    ensures same { result ≡ true ↔ specs.Survives db.old ask.now }
+    ensures reach { specs.Reach db.new }
+```
+
+`Survives` says that the new database has read the whole log and has one with the same checksum, and that a new transaction
+sees the same tables and rows there and gets the same answers: the row with an id, the rows that an index finds for a key,
+and the rows for a condition, with and without ORDER BY and LIMIT. `restart` has to be right about any database, also about
+one that no calls could have made, so it can't say yes without a look. That a database survives if calls have made it rests
+on the theorems `durable`, `same_log` and `same_indexes`, and so does the exit status.
+
+The rest is said by the source alone, since the result is the same without it: that the program does each call that it has
+read, starts again when the list says so, and would end with 1 if `restart` gave false. So is the comparison of joins,
+counts and sums.
 
 It reaches every public function of the engine but `filter`, `Index::pages` and `crc32c_by_bits`, which only tests use. Its
 calls have small numbers, and tables of two columns, so that they often meet. The contracts and the theorems have no such

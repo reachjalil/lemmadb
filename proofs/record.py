@@ -46,7 +46,7 @@ SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]
 CRATE = ["engine/lemma_*/**/*.antt", "engine/lemma_*/**/*.rt", "engine/lemma_*/**/*.bazel"]
 # What the tests read of the engine. They leave out lemma_restart, which only the Rattle compiler builds.
 CODE = [*(f"engine/{it}/src/*.rt" for it in [*CRATES.split(), "lemma_shell"]), "engine/tools/strip.py"]
-CONTRACTS = [*(f"engine/{it}/specs/**/*.antt" for it in CRATES.split()), "engine/*/tests/types.antt"]
+CONTRACTS = [f"engine/{it}/{files}" for it in CRATES.split() for files in ("specs/**/*.antt", "tests/types.antt")]
 BUGS = [f"engine/{it}/faults.json" for it in CRATES.split()]
 # The database around the engine, and what the tests of its SQL have in common
 PROGRAM = ["Cargo.*", "crates/lemmadb/Cargo.toml", "crates/lemmadb/src/**/*", "crates/lemmadb-core/src/**/*.rs"]

@@ -1,16 +1,19 @@
--- Why a database survives a restart, why its indexes then find the same rows, and the steps of the loops that compare.
+-- Why a database survives a restart, why every answer is then the same, and the steps of the loops that compare.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use
-    Rows, index_scan, matching, reader, recover, scan, scan_keyed, seen_rows, snapshot_of, table_at
+    Rows, begin, index_scan, keep, matching, reader, recover, row_with, scan, scan_keyed, seen_rows, snapshot_of, table_at
 from Rattle.lemma_core.specs.Lemmas.Isolation use begin_sees, rows_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use take_turn
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, recover_is_copy, same_log
+from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use indexes, same_indexes
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use shape, shapes
+from Rattle.lemma_core.specs.Plan use meets, ordered
 from Rattle.lemma_core.specs.Sound use Call, Reach, called, recovers
 from Rattle.lemma_core.specs.Table use has_null, key_bytes, new_table
 from Rattle.lemma_core.types use Db, Keyed, Table
-from Rattle.lemma_restart.specs use Survives, indexes
+from Rattle.lemma_restart.specs use SameAnswers, Survives
+from Rattle.lemma_restart.types use Questions
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use crc32c
 from native.Bool use eqb
@@ -25,16 +28,6 @@ from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 pub does : {A : Type 0} {db after : Db} {answer : A} {said : Db × A} → Reach db
     → (after, answer) ≡ said → Call db said.0 → Reach after
 does reach is call = subst Reach (sym (ap (λ it. it.0) is)) (called reach call)
-
--- The theorems of the engine, for a new transaction
-pub survives : (db : Db) → Reach db → Survives db
-survives db reach =
-    (ap (λ it. it.1) (recover_is_copy db reach),
-      ap crc32c (same_log db reach),
-      λ table _.
-        begin_sees db reach true table
-        ∙ ap (λ rows. rows_of (get_elem? rows table)) (sym (durable db reach))
-        ∙ sym (begin_sees (recover db.log).0 (recovers db.log) true table))
 
 -- ---- An index scan. What it finds depends on the rows that the transaction sees and on the columns of the index.
 
@@ -86,7 +79,7 @@ same_shapes (_ ∷ _) [] is _ = absurd cc
 same_shapes (_ ∷ _) (_ ∷ _) is zero = cc only is
 same_shapes (_ ∷ a) (_ ∷ b) is (suc table) = same_shapes a b (cc only is) table
 
-pub same_found : (mine its table index : ℕ) (key : List Value) (one other : Db) → indexes one ≡ indexes other
+same_found : (mine its table index : ℕ) (key : List Value) (one other : Db) → indexes one ≡ indexes other
     → scan mine table one ≡ scan its table other
     → index_scan mine table index key one ≡ index_scan its table index key other
 same_found mine its table index key one other alike rows =
@@ -96,6 +89,28 @@ same_found mine its table index key one other alike rows =
           (same_shapes one.tables other.tables alike table) index)
         rows
     ∙ sym (scan_among its table index key other)
+
+-- Equal rows give equal answers. A scan through an index needs an index on the same columns too.
+same_answers : (mine its table : ℕ) (ask : Questions) (one other : Db) → indexes one ≡ indexes other
+    → scan mine table one ≡ scan its table other → SameAnswers mine one its other table ask
+same_answers mine its table ask one other alike rows =
+    (ap (λ it. elim it [ none ↦ none | some found ↦ row_with ask.id found ]) rows,
+      same_found mine its table ask.index ask.key one other alike rows,
+      ap (λ it. elim it [ none ↦ none | some found ↦ some (keep (meets ask.pred) found) ]) rows,
+      ap (λ it. elim it [ none ↦ none | some found ↦ some (ordered ask.pred ask.column ask.desc ask.limit found) ]) rows)
+
+-- The theorems of the engine, for a new transaction
+pub survives : (db : Db) (ask : Questions) → Reach db → Survives db ask
+survives db ask reach =
+    let again = (recover db.log).0 in
+    (ap (λ it. it.1) (recover_is_copy db reach),
+      ap crc32c (same_log db reach),
+      λ table _.
+        let rows : scan (length db.status) table (begin true db) ≡ scan (length again.status) table (begin true again) =
+              begin_sees db reach true table
+              ∙ ap (λ it. rows_of (get_elem? it table)) (sym (durable db reach))
+              ∙ sym (begin_sees again (recovers db.log) true table) in
+        (rows, same_answers _ _ table ask (begin true db) (begin true again) (sym (same_indexes db reach)) rows))
 
 -- ---- Two lists, element by element
 

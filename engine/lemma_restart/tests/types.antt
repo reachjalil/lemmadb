@@ -1,0 +1,15 @@
+-- Our copy of what the compiler writes in `Rattle.lemma_restart.types`, for the lemma checker.
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_row.types use Value
+from std.Bool use Bool
+from std.List use List
+
+pub record Questions : Type 0 where
+  pub id : ℕ
+  pub index : ℕ
+  pub key : List Value
+  pub pred : Pred
+  pub column : ℕ
+  pub desc : Bool
+  pub limit : ℕ

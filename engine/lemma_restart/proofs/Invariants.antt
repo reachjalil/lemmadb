@@ -5,7 +5,7 @@ from Prim.Native.Nat use ℕ, ◌<◌
 from Rattle.lemma_core.specs.Engine use scan
 from Rattle.lemma_core.specs.Sound use Reach
 from Rattle.lemma_restart.crate.given use read_all-given, run-given, same_lists-given, same_rows-given, same_tables-given
-from Rattle.lemma_restart.specs use AreReads
+from Rattle.lemma_restart.specs use AreReads, SameAnswers
 from native.List use length, take
 from std.Path use ◌≡◌
 
@@ -22,7 +22,8 @@ same_lists = record {
 abbrev pub same_tables {𝓁} : same_tables-given {𝓁, _}
 same_tables = record {
   loop-table = λ now. (table : ℕ) → table < now.table
-      → scan now.mine table now.one.now ≡ scan now.its table now.other.now;
+      → (scan now.mine table now.one.now ≡ scan now.its table now.other.now)
+        × SameAnswers now.mine now.one.now now.its now.other.now table now.ask.now;
 }
 
 abbrev pub run {𝓁} : run-given {𝓁, _}
