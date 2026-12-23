@@ -8,7 +8,7 @@ default. engine/tools/setup-checker.sh makes it.
 
 The compiler keeps its finished proofs in files, beside what it builds. So this builds the program once more and gives
 the kernel each of these files: Rattle's logic, what is proved about each crate of its library and of the engine, and the
-verdict on the program. OUT/again.txt has what the kernel said. It passes only if no proof is refused and none is
+verdict on the program. OUT/logs/kernel.log has what the kernel said. It passes only if no proof is refused and none is
 missing, and its last lines name the axioms that the verdict rests on. That takes eight minutes and 6 GB of memory.
 
 What it doesn't look at is the statement of the verdict. That this says what the contract of `main` says is the
@@ -62,11 +62,11 @@ def main():
             raise SystemExit(f"The compiler refused the program: {verify.first_error(log)}")
         print(f"The compiler has proved {program} ({seconds:.0f} s)", flush=True)
         folders = proofs(run)
-        with (run.out / "again.txt").open("w") as said:
+        with (run.out / "logs/kernel.log").open("w") as said:
             status = subprocess.run([kernel, *OPTIONS, *folders], stdout=said, stderr=subprocess.STDOUT).returncode
     finally:
         shutil.rmtree(run.folder, ignore_errors=True)
-    said = (run.out / "again.txt").read_text().replace(f"{run.binaries()}/", "")
+    said = (run.out / "logs/kernel.log").read_text().replace(f"{run.binaries()}/", "")
     print("\n".join(line for line in said.splitlines() if not line.startswith("-- content hash of ")))
     raise SystemExit(status)
 

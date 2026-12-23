@@ -190,7 +190,7 @@ def compiler(results):
         return (f"The Rattle compiler has accepted the code of {which}: {', '.join(code)}.\n"
                 "[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in\n"
                 "`engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover."
-                + (f"\nThe compiler ran on GitHub's machine, which shows [all that it printed]({run})."
+                + (f"\nThe compiler ran on [GitHub's machine]({run}), which keeps all that it printed for 90 days."
                    if (run := results["rattle"].get("run")) else "")
                 + whole(verified(results)))
     return ("Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on\n"
@@ -212,8 +212,8 @@ def page(said, lines, results):
         "", compiler(results),
         "", "## What was run", "", *checks(results),
         "", "Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed",
-        "since then. An outcome with a link comes from GitHub's machines, and leads to all that was printed there. GitHub",
-        "keeps that for 90 days.",
+        "since then. An outcome with a link comes from GitHub's machines, and leads to the run there. GitHub keeps what the check",
+        "printed for 90 days, and shows it to those who sign in.",
         *([f"The others come from {elsewhere}."] if elsewhere else []),
         "A declaration is a definition or a theorem.",
     ]

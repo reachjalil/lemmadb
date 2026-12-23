@@ -100,8 +100,8 @@ have built yourself. The file should end with `"verdict": "accepted"`.
 ## Check the code
 
 The Rattle compiler proves that the engine's code keeps its contracts. GitHub's machine asks it after each change to the
-engine, and [shows what it said](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml). To ask it yourself, you
-need x86-64 Linux with AVX2, 16 GB of memory, Python, and `bazel` from
+engine. [Each run](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml) has a summary, and all that the compiler
+printed as a file. To ask it yourself, you need x86-64 Linux with AVX2, 16 GB of memory, Python, and `bazel` from
 [Bazelisk](https://bazel.build/install/bazelisk):
 
 ```sh

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the checks that this project quotes, and keep what each of them said.
 
-usage: record.py [CHECK...] [--out FOLDER]      all checks but `rattle`, `rattle-faults` and `corpus` by default
+usage: record.py [CHECK...] [--out FOLDER] [--logs FOLDER]      all checks that this machine can run, by default
        record.py --list
 
 Each check writes FOLDER/CHECK.json, by default in proofs/results: the command, the commit, date,
@@ -14,7 +14,8 @@ of the engine's code need rustc, and all of them Python.
 
 `rattle`, `rattle-again` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
 engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
-and it keeps the verdict on each crate and on lemma_restart, the program that links them all.
+and it keeps the verdict on each crate and on lemma_restart, the program that links them all. --logs keeps all that the
+compiler printed too.
 
 `corpus` fetches SQL statements that somebody else chose, and runs their script. It keeps each miss.
 """
@@ -25,6 +26,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -404,7 +406,7 @@ def recorded_command(check):
     return " && ".join(it.format(tmp="/tmp", rattle="$RATTLE") for it in check.commands)
 
 
-def run(name, check, env):
+def run(name, check, env, logs=None):
     """Runs one check and gives its result, whether it passed or not."""
     versions = {it: version(it, env) for it in check.uses}
     result = {
@@ -416,7 +418,7 @@ def run(name, check, env):
         "machine": machine(),
         "versions": versions,
     }
-    if "GITHUB_RUN_ID" in env:  # Everybody can read there what the check printed.
+    if "GITHUB_RUN_ID" in env:  # Everybody can see there how it ended, and whoever signs in what it printed.
         result["run"] = "{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format(**env)
     counts, more, problem, start = {}, {}, None, time.monotonic()
     with tempfile.TemporaryDirectory(prefix="lemma-record.") as tmp:
@@ -429,6 +431,8 @@ def run(name, check, env):
                 problem = f"{words[0]} ended with status {done.returncode}"
                 break
         seconds = time.monotonic() - start
+        if logs and (Path(tmp) / "rattle/logs").is_dir():
+            shutil.copytree(Path(tmp) / "rattle/logs", logs / name, dirs_exist_ok=True)
         try:
             if not problem:
                 counts, more = check.count(said, Path(tmp)), check.keep(said, Path(tmp))
@@ -450,6 +454,7 @@ def main():
     parser.add_argument("checks", nargs="*", metavar="CHECK")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--out", type=Path, default=RESULTS)
+    parser.add_argument("--logs", type=Path)
     options = parser.parse_args()
     if options.list:
         for name, check in CHECKS.items():
@@ -465,7 +470,7 @@ def main():
             failed = True
             continue
         try:
-            result = run(name, CHECKS[name], env)
+            result = run(name, CHECKS[name], env, options.logs)
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"{name}: not run, since a program that it needs isn't here: {error}")
             failed = True

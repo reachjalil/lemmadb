@@ -45,8 +45,8 @@ x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 | [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 23 tests | [passed at `33a6f32`, 2026-12-22](https://github.com/reachjalil/lemmadb/actions/runs/51201648390) |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
-since then. An outcome with a link comes from GitHub's machines, and leads to all that was printed there. GitHub
-keeps that for 90 days.
+since then. An outcome with a link comes from GitHub's machines, and leads to the run there. GitHub keeps what the check
+printed for 90 days, and shows it to those who sign in.
 A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,

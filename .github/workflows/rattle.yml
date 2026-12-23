@@ -1,7 +1,7 @@
 # Asks the Rattle compiler whether the engine's code keeps its contracts, on a machine that isn't ours. Every claim that
 # is called proved code rests on this. Then AnTT's second kernel reads all that the compiler has proved about a whole
 # program. And it plants bugs in the code, one at a time, and the compiler has to refuse each. All three leave a file
-# like those in proofs/results. In a private repository a push runs nothing, as in ci.yml.
+# like those in proofs/results, and all that the compiler printed. In a private repository a push runs nothing, as in ci.yml.
 name: rattle
 
 on:
@@ -72,11 +72,11 @@ jobs:
       - if: matrix.check == 'rattle-again'
         run: engine/tools/setup-checker.sh
       - name: Ask the compiler
-        run: RATTLE=$PWD/.local/rattle python3 proofs/record.py ${{ matrix.check }} --out target/record
+        run: RATTLE=$PWD/.local/rattle python3 proofs/record.py ${{ matrix.check }} --out target/record --logs target/record/logs
       - if: always()
         run: cat target/record/*.json
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.check }}
-          path: target/record/*.json
+          path: target/record

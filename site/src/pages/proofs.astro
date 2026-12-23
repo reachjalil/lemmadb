@@ -233,7 +233,7 @@ const title = 'What is proved, and what is only tested';
           <p class="command"><code>{it.command.split(' ').map((word, i) => <>{i > 0 && ' '}<span>{word}</span></>)}</code></p>
           <p class="small soft">
             {day(it.date)}, {time(it.seconds)}, commit <a href={commit(it.commit)}><code>{it.commit.slice(0, 7)}</code></a>{used(it)}.
-            {it.run && <a href={it.run}>All that it printed</a>}
+            {it.run && <a href={it.run}>The run on GitHub’s machine</a>}
             {old.has(it.check) && <span class="lost">What it reads has changed since.</span>}
           </p>
         </li>

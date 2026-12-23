@@ -94,7 +94,7 @@ The first `ok` is right. A definition can say anything, and the changed one is s
 
 ## Check the code too
 
-The Rattle compiler reads the code of the engine with its contracts, and refuses it if a single one can't be proved. GitHub's machine asks it after each change to the engine, and [shows what it said](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml). You can ask it yourself on x86-64 Linux with AVX2 and 16 GB of memory, with `bazel` from [Bazelisk](https://bazel.build/install/bazelisk):
+The Rattle compiler reads the code of the engine with its contracts, and refuses it if a single one can't be proved. GitHub's machine asks it after each change to the engine. [Each run](https://github.com/reachjalil/lemmadb/actions/workflows/rattle.yml) has a summary, and all that the compiler printed as a file. You can ask it yourself on x86-64 Linux with AVX2 and 16 GB of memory, with `bazel` from [Bazelisk](https://bazel.build/install/bazelisk):
 
 ```sh
 engine/tools/setup-compiler.sh
