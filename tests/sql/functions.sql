@@ -91,6 +91,7 @@ SELECT * FROM generate_series(1, 3);
 SELECT n, n * n AS square FROM generate_series(5, 1, -2) AS n;
 SELECT * FROM generate_series(3, 1);
 SELECT s FROM generate_series(1, 3) AS s WHERE s <> 2;
+SELECT pg_catalog.length('one'), "pg_catalog"."abs"(s) FROM pg_catalog.generate_series(1, 1) AS s;
 SELECT * FROM generate_series(1, 3, 0);
 SELECT * FROM generate_series(9223372036854775806, 9223372036854775807);
 SELECT v.id, n FROM vote v JOIN generate_series(1, 2) AS n ON n <= v.id AND v.id < 3 ORDER BY v.id, n;
