@@ -317,6 +317,7 @@ These run, and do something else than in PostgreSQL:
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
+| `ON CONFLICT DO UPDATE … WHERE`, if the condition isn't true for the row that is there | Changes nothing, but nobody else can change that row until the transaction ends | Changes nothing, and others can change the row |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
@@ -341,4 +342,4 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep |
-| Statements at work at the same time | One. The others wait for their turn |
+| Statements at work at the same time | One. The others wait for their turn, and these come in no certain order |
