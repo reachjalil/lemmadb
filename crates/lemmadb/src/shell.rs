@@ -4,6 +4,7 @@ use lemmadb::sql::ast::{ColumnDef, CreateIndex, CreateTable, Expr, Identity, Nam
 use lemmadb::sql::parse::{Ending, parse};
 use lemmadb::{Answer, Connection, Error, Status, Type};
 use std::io::{self, BufRead, Write};
+use std::mem;
 use std::time::Instant;
 
 const HELP: &str = "\
@@ -42,6 +43,8 @@ impl Shell {
     pub fn run(&mut self, mut input: impl BufRead) -> io::Result<bool> {
         let is_watched = self.name.is_some();
         let mut begun = Begun::default();
+        // Some editors begin a file with this mark, which `psql` skips too.
+        let mut mark = "\u{feff}".as_bytes();
         loop {
             let is_new = begun.text.is_empty();
             self.prompt(is_new)?;
@@ -49,11 +52,13 @@ impl Shell {
             if input.read_until(b'\n', &mut bytes)? == 0 {
                 break;
             }
-            let mut line = String::from_utf8_lossy(&bytes);
+            let bytes = bytes.strip_prefix(mem::take(&mut mark)).unwrap_or(&bytes);
+            let mut line = String::from_utf8_lossy(bytes);
             match command_for(&line).filter(|_| is_watched) {
                 Some(command) if is_new => line = command.into(),
                 Some("\\q") => writeln!(io::stdout(), "Use \\q to quit.")?,
-                _ => {}
+                Some(_) => writeln!(io::stdout(), "The statement goes on until its semicolon. Use \\q to quit.")?,
+                None => {}
             }
             // Commands go between statements. Only `\q` also gets someone out of a statement.
             if line.trim() == "\\q" && (is_new || is_watched) {
@@ -63,7 +68,7 @@ impl Shell {
                 self.command(line.trim())?
             } else {
                 // Bytes that aren't UTF-8 have another letter in their place now, so nothing on this line may run.
-                begun.wrong = begun.wrong.take().or(Type::Text.receive(&bytes).err());
+                begun.wrong = begun.wrong.take().or(Type::Text.receive(bytes).err());
                 self.go_on(&mut begun, &line)?
             };
             if !is_fine && !is_watched {
