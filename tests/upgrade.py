@@ -5,10 +5,10 @@ usage: upgrade.py OLD [--program PATH] [--seconds N] [--seed N] [--rounds N]
        upgrade.py OLD --keep VERSION
 
 OLD is the program of an earlier release. A round is one seed, and a script of random statements. The old program does
-the first half and is killed. Then this one opens a copy of the log, and both do the second half, with the same answers.
-Then the old program opens what this one wrote, and has to find the same rows. At last this one also does what the old
-one didn't know. The old one has to refuse the tables that it can't read, find the rows of all others, and leave the
-file as it is.
+the first half and is killed. Then this one opens a copy of the folder, and both do the second half, with the same
+answers. Then the old program opens what this one wrote, and has to find the same rows. At last this one also does what
+the old one didn't know, and has a second database in the folder. The old one has to refuse the tables that it can't
+read, find the rows of all others, and leave all files as they are.
 
 `--keep` makes the logs that crates/lemmadb/tests/older.rs opens, from what logs/VERSION.sql beside it says.
 """
@@ -34,27 +34,29 @@ UNREADABLE = "can't be read by this version of LemmaDB"
 
 
 class Side(LemmaDB):
-    """A LemmaDB with one session, that can go on with the log of another one."""
+    """A LemmaDB with one session, that can go on with the files of another one."""
 
     def __init__(self, name, program):
         super().__init__(program)
         self.name = name
 
     def start(self):
+        # This asks for `postgres`. That is a second database as soon as the first one has the name below.
         super().start()
-        self.client = self.connect()
+        self.client = self.connect(database="shop")
 
-    def go_on_with(self, log):
+    def go_on_with(self, files):
         self.kill()
         shutil.rmtree(self.data, ignore_errors=True)
-        self.data.mkdir()
-        (self.data / "log").write_bytes(log)
+        for path, content in files.items():
+            (self.data / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.data / path).write_bytes(content)
         self.start()
 
-    def log(self):
-        """The file, once nobody writes to it any more."""
+    def files(self):
+        """All that is in the folder, once nobody writes there any more."""
         self.kill()
-        return (self.data / "log").read_bytes()
+        return {path.relative_to(self.data): path.read_bytes() for path in self.data.rglob("*") if path.is_file()}
 
     def ask(self, step):
         return self.client.ask(step.sql, step.params, step.binary)
@@ -107,9 +109,9 @@ def play(seed, old, new):
     for step in steps[:half]:
         if old.ask(step)[-1].outcome in UNKNOWN:
             newer.append(step)
-    log = old.log()
-    old.go_on_with(log)
-    new.go_on_with(log)
+    files = old.files()
+    old.go_on_with(files)
+    new.go_on_with(files)
     compare_content(old.content(), new.content(), f"Seed {seed}, after the old one was killed")
     for step in steps[half:]:
         one = old.ask(step)
@@ -119,18 +121,18 @@ def play(seed, old, new):
         else:
             compare(step, one, new.ask(step), f"Seed {seed}, after a start with the old log")
     content = new.content()
-    old.go_on_with(new.log())
-    compare_content(old.content(), content, f"Seed {seed}, as the old one opens the log of this one")
+    old.go_on_with(new.files())
+    compare_content(old.content(), content, f"Seed {seed}, as the old one opens the folder of this one")
     new.start()
     for step in newer:
         new.ask(step)
-    content, log = new.content(), new.log()
+    content, files = new.content(), new.files()
     if has_twin_keys(content):
         return len(steps) - half
-    old.go_on_with(log)
+    old.go_on_with(files)
     compare_content(old.content(), content, f"Seed {seed}, as the old one opens a log with something newer", UNREADABLE)
-    if old.log() != log:
-        sys.exit(f"Seed {seed}: the old one has changed a log that it can't read whole")
+    if old.files() != files:
+        sys.exit(f"Seed {seed}: the old one has changed a folder that it can't read whole")
     return len(steps) - half
 
 
