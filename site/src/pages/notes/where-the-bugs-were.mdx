@@ -1,0 +1,83 @@
+---
+layout: ../../layouts/Note.astro
+title: Ninety-three findings in a day, and where they were
+description: Seven readers tried to break LemmaDB. What the proofs kept out, what they didn’t, and what became of each mistake.
+date: 2026-12-22
+order: 3
+---
+import { checkedAt, commitUrl, count, entry, lines } from '../../lib/findings';
+import Places from '../../components/charts/Places.astro';
+import Findings from '../../components/Findings.astro';
+
+On 22 December 2026, seven readers who had never seen LemmaDB before tried to break it, or to find untrue sentences about
+it. All of them were AI agents (Claude). They wrote down {count.found} findings about what is in LemmaDB today. Some had
+found the same thing, and some findings held more than one mistake, so the list below has {count.all} entries. What did the proofs keep out, and what did
+they not?
+
+**As far as we can tell, none of the seven got a wrong answer or lost a row because of the part that has contracts.** That
+part is the engine. The Rattle compiler accepted its source against its contracts that afternoon, and it’s the same source
+that the seven had. No change to it since then repairs such a mistake. The SQL, the files and the network around it are
+tested, and not proved. All {count.lost} entries about lost or mixed-up data are in that ordinary Rust, and so are
+{count.wrongInRust} of the {count.wrong} about wrong answers. The other one was in
+<a href={entry('theorem-found-by-its-name')}>the script that makes our table of claims</a>.
+
+But {count.engineStops} of the engine’s {count.engine} entries stopped everybody, one of them for 39 minutes.
+
+<Places figure={1} />
+
+The engine’s bar is short, but that doesn’t show that the proofs did it. At commit
+<a href={commitUrl(lines.commit)}>{lines.commit}</a> the engine had {lines.engine} lines of code, and the Rust around it
+{lines.around}. The engine had been tested a lot, too. And nobody was sent to look at the engine’s code alone. One reader
+took the theorems, one the Rust around the engine and what it calls, and one our texts. The other four attacked the program
+from outside.
+
+## What went wrong in or near the proved part
+
+**A contract says nothing about time or memory, unless somebody writes it in.** Ours count how much a query reads. None
+counts the steps of a start or of a clean-up, and each of those had a loop that took time with the square of what had
+changed. The contracts were met all the while. After one `UPDATE` of a million rows,
+<a href={entry('slow-start')}>the next start took 39 minutes</a> on a busy Mac, 11 of them processor time. That loop is
+repaired. The other one <a href={entry('slow-clean-up')}>cleans up old versions of a row</a>, and it’s still there. The
+program only runs it earlier now. A start also still holds
+<a href={entry('memory-of-a-start')}>three copies of the log</a> in memory at once.
+
+**The definition can have the same mistake as the code.** A contract says that the code gives what a definition says. For a
+query, the engine took <a href={entry('first-index')}>the first index that fits</a> and not the best one, and its definition
+said so too. So the proof went through. Comparing with PostgreSQL didn’t show it either, since the rows were right and only
+late.
+
+**Code without a contract can go around proved code, or call it at the wrong moment.**
+<a href={entry('drop-table-no-lock')}>`DROP TABLE` asked for no lock</a>, and the theorems about locks speak only of those who
+ask. So a table that was made anew could keep half of a transaction.
+<a href={entry('half-a-transaction')}>A shorter copy of the log</a> was written in several commits. The theorem about commits
+held for each of them. But a copy that had lost its end opened with half of what one client had committed at once.
+
+**A theorem can be true for a dull reason.** One says that <a href={entry('cut-by-definition')}>a log which lost its end</a>
+gives a state that the database was in before. For the part of the log that a database had been opened from, that was true by
+its own definition. It only said that recovery gives what recovery gives. A stronger theorem has been proved since, and it
+also covers a database that was started again from its own log.
+
+**A sentence can promise more than its theorem.** The engine can keep one snapshot for several reads, and a theorem says
+that they all see one state. <a href={entry('held-snapshot')}>Two of our claims</a> read as if each `READ COMMITTED` statement
+did that. None does. The Rust around the engine finds all rows of a statement before anybody else gets a turn, and no theorem
+is about that.
+
+## What this isn’t
+
+It isn’t a measure of how many mistakes are left. These were seven agents on one day, in a young project. They were told
+to leave out the limits that we had already written down. Other mistakes were found on the same day by other means. Some of
+those lost confirmed commits too, in the Rust that writes the files. There will be more that nobody has found yet. Where
+would you look?
+
+It isn’t a long record for the compiler either. It accepted LemmaDB’s engine only that afternoon. Rattle is a young
+research preview with known holes, by its authors’ own words. And the program that people run is built from the same source
+without its contracts, by a script and Rust’s own compiler. That step is tested, and not proved.
+
+## Every entry
+
+In <a href={commitUrl(checkedAt)}>version 0.1.0</a>, {count.repaired} of the {count.all} entries are repaired,
+{count.part} are repaired in part, {count.written} are written down as a limit, and {count.open} are still open. Where each
+belongs and how bad it was is our own judgment. The reports themselves aren’t public, since they name folders of our
+machines. Choose a place to see only its entries.
+
+<Findings />

@@ -1,0 +1,69 @@
+---
+// Every finding, by place, with what became of it. Works without JavaScript: a link to a place narrows the list down
+// with CSS alone, by its address, and a link to one finding shows its group too.
+import { type Finding, type Place, bads, byPlace, commitUrl, count, fates, foundBy, places, shade } from '../lib/findings';
+import { typeset } from '../lib/results';
+
+const total = count.all;
+const ids = Object.keys(places) as Place[];
+/** For each place, a rule that hides the other groups once its address names it, and one that marks its link. */
+const css = ids
+  .map((id) => `.findings:has(#place-${id}:target) .group:not(#place-${id}){display:none}` + `.findings:has(#place-${id}:target) nav a[href="#place-${id}"]{font-weight:600}`)
+  .join('\n')
+  .replace(/^/, '@media not print{')
+  .concat('}');
+const readers = (n: number) => (n === 1 ? 'one reader' : `${n} readers`);
+/** What became of one finding */
+function said(it: Finding): string {
+  const commits = it.commits.map((sha) => `<a href="${commitUrl(sha)}">${sha}</a>`).join(', ');
+  const fate = `${fates[it.fate]}${commits && ` in ${commits}`}.`;
+  const page = it.page && `<a href="${it.page}">See the documentation</a>.`;
+  return [fate, it.left && typeset(it.left), page].filter(Boolean).join(' ');
+}
+---
+<style is:global set:html={css} />
+
+<div class="findings" id="findings">
+  <nav aria-label="Narrow the list down by place">
+    <a href="#findings">All ({total})</a>
+    {byPlace.map(({ place, name, items }) => <a href={`#place-${place}`}>{name} ({items.length})</a>)}
+  </nav>
+  {byPlace.map(({ place, name, items }) => (
+    <section id={`place-${place}`} class="group">
+      <h3>{name}</h3>
+      <ul>
+        {items.map((it) => (
+          <li id={it.id}>
+            <span class={`mark ${it.bad}`} style={`--p:${shade[it.bad]}`} aria-hidden="true"></span>
+            <div>
+              <p class="bad">{bads[it.bad]}. Found by {readers(foundBy(it))}.</p>
+              <p set:html={typeset(`${it.what} ${it.who}`)} />
+              <p set:html={said(it)} />
+              <p class="soft small" set:html={it.where.map((path) => `<code>${path.replaceAll('/', '/<wbr>')}</code>`).join(', ')} />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+</div>
+
+<style>
+  .findings { scroll-margin-top: 1rem; }
+  nav { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin-top: 1.2rem; font-size: 0.92rem; }
+  nav a { text-decoration: none; }
+  nav a:hover { text-decoration: underline; text-decoration-color: var(--proof); }
+  /* So much room above a chosen group that the links stay in view. */
+  .group { margin-top: 1.8rem; scroll-margin-top: 9rem; }
+  @media (width < 40rem) { .group { scroll-margin-top: 16rem; } }
+  .group h3 { margin-bottom: 0.6rem; }
+  .group ul { list-style: none; padding: 0; border-top: 1px solid var(--ink); }
+  .group li + li { margin-top: 0; }
+  li { display: grid; grid-template-columns: 1.3rem minmax(0, 1fr); gap: 0 0.6rem; padding-block: 0.95rem; border-bottom: 1px solid var(--line); scroll-margin-top: 1rem; }
+  .mark { width: 0.7rem; height: 0.7rem; margin-top: 0.4rem; background: color-mix(in oklab, var(--ink) var(--p), var(--paper)); print-color-adjust: exact; }
+  .mark.lost { box-shadow: 0 0 0 1.5px var(--lost); }
+  li:target { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .bad { font-size: 0.86rem; color: var(--soft); }
+  .group :global(code) { white-space: normal; overflow-wrap: anywhere; }
+  p + p { margin-top: 0.4rem; }
+</style>
