@@ -624,8 +624,11 @@ fn tools_leave_the_database_of_the_program_alone() {
 /// first to come, it stops before it does any harm.
 #[test]
 fn a_test_run_cannot_take_an_older_database() {
-    let laravel = ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE");
-    for (tool, lines) in TOOLS.into_iter().chain([laravel]) {
+    let others = [
+        ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE"),
+        ("Prisma, in the same way", "shop_test> DROP SCHEMA public CASCADE; CREATE SCHEMA public"),
+    ];
+    for (tool, lines) in TOOLS.into_iter().chain(others) {
         let folder = place(&format!("tools/older {tool}"));
         shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
         let server = Server::start(&folder);
