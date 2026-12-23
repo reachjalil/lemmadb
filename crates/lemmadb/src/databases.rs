@@ -37,8 +37,8 @@ const OPTIONS: &str = "allow_connections true|connection_limit -1|encoding 6|enc
     locale_provider libc|owner |strategy file_copy|strategy wal_log|tablespace pg_default|template template0|\
     template template1";
 
-/// Who has just left a database can still be on the way out, so DROP looks this many times and rests in between. That
-/// makes five seconds, as in PostgreSQL.
+/// Who has just left a database can still be on the way out, so DROP and RENAME look this many times and rest in
+/// between. That makes five seconds, as in PostgreSQL.
 const LOOKS: usize = 250;
 const REST: Duration = Duration::from_millis(20);
 
@@ -95,6 +95,18 @@ impl Names {
             self.homes.remove(folder);
         }
         is_closed
+    }
+
+    /// An error as long as the first database has tables and no name, since then nobody knows whether this is its name.
+    /// A test run can be the first to come, and begins with making a database or with dropping all that it finds.
+    fn check_known(&self, name: &str) -> Result<(), Error> {
+        if self.first.is_some() || !self.is_older {
+            return Ok(());
+        }
+        let error = format!("the database in this folder has no name yet, so \"{name}\" can be this one or another");
+        Err(Error::new("55000", error)
+            .detail("Its tables are older than names. The first client that reads or writes one gives it its name.")
+            .hint("Let your program connect first, or read a table with the right name."))
     }
 
     /// PostgreSQL's error for a name that no database has
@@ -183,35 +195,43 @@ impl Databases {
         self.folder.join("databases").join(name.bytes().map(written).collect::<String>())
     }
 
-    /// Whether no other database can have this name. While the first one has none, a session can be in there by any name
-    /// and give it that one with its next statement.
-    fn is_taken(&self, names: &Names, name: &str) -> Result<bool, Error> {
-        Ok(!names.users(name).is_empty() || TEMPLATES.contains(&name) || self.find(names, name)?.is_some())
+    /// Whether another database can have this name. While the first one has none, a session can be in there by any name
+    /// and give it that one with its next statement, so such a name is taken too.
+    fn check_new(&self, names: &Names, name: &str) -> Result<(), Error> {
+        if !names.users(name).is_empty() || TEMPLATES.contains(&name) || self.find(names, name)?.is_some() {
+            return Err(Error::new("42P04", format!("database \"{name}\" already exists")));
+        }
+        Ok(())
     }
 
     fn create(&self, name: &str) -> Result<(), Error> {
         let names = self.names();
-        if name == ALWAYS || self.is_taken(&names, name)? {
-            return Err(Error::new("42P04", format!("database \"{name}\" already exists")));
-        }
+        names.check_known(name)?;
+        self.check_new(&names, name)?;
         self.make(name).map(|_| ())
     }
 
-    /// Drops the database with this name once nobody is in it. FORCE ends all who are.
-    fn drop_database(&self, me: &Seat, name: &str, is_forced: bool, limits: &Limits) -> Result<(), Error> {
-        if TEMPLATES.contains(&name) {
+    /// Drops the database with this name, or gives it the new one, once nobody is in it. FORCE ends all who are.
+    fn change(&self, me: &Seat, name: &str, new: Option<&str>, is_forced: bool, limits: &Limits) -> Result<(), Error> {
+        if new.is_none() && TEMPLATES.contains(&name) {
             return Err(Error::new("42809", "cannot drop a template database"));
-        }
-        if me.name == name {
-            return Err(Error::new("55006", "cannot drop the currently open database"));
         }
         let mut count = 0;
         for _ in 0..LOOKS {
             let mut names = self.names();
+            names.check_known(name)?;
             let folder = self.find(&names, name)?;
-            // While the first database has no name, any will do for it. If it is empty too, nothing is left to be done.
-            if folder.is_none() && name != ALWAYS && (names.first.is_some() || names.is_older) {
+            // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
+            // both are there, and DROP has nothing to do.
+            if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
                 return Err(names.unknown(name));
+            }
+            new.map_or(Ok(()), |new| self.check_new(&names, new))?;
+            if me.name == name {
+                return Err(match new {
+                    Some(_) => Error::new("0A000", "current database cannot be renamed"),
+                    None => Error::new("55006", "cannot drop the currently open database"),
+                });
             }
             let others = names.users(name);
             if !others.is_empty() {
@@ -221,10 +241,13 @@ impl Databases {
                 others.iter().for_each(|other| other.end());
             }
             let is_free = is_forced || others.is_empty();
-            match folder {
-                None if is_free => return Ok(()),
-                Some(folder) if is_free && names.close(&folder) => return Ok(self.remove(&mut names, &folder)?),
-                _ => {}
+            if is_free && folder.as_ref().is_none_or(|folder| names.close(folder)) {
+                let Some(folder) = folder else { return Ok(()) };
+                let done = match new {
+                    None => self.remove(&mut names, &folder),
+                    Some(new) => self.rename(&mut names, &folder, new),
+                };
+                return Ok(done?);
             }
             drop(names);
             limits.check()?;
@@ -257,6 +280,24 @@ impl Databases {
         Ok(())
     }
 
+    /// Gives a closed database another name. After a crash it is there with one of the two.
+    fn rename(&self, names: &mut Names, folder: &Path, new: &str) -> io::Result<()> {
+        let _lock = lock(folder)?;
+        if folder == self.folder {
+            set_name(folder, new)?;
+            names.first = Some(new.to_string());
+            return Ok(());
+        }
+        let to = self.folder_of(new);
+        if !to.join("name").try_exists()? {
+            // This can only be what a crash has left.
+            let _ = fs::remove_dir_all(&to);
+        }
+        fs::rename(folder, &to).map_err(about(&to))?;
+        flush(&self.folder.join("databases"))?;
+        set_name(&to, new)
+    }
+
     /// Makes an empty database, or one of what a crash has left. It is durable once this returns. If one with a name has
     /// lost its log, that is an error, or its loss would stay hidden.
     fn make(&self, name: &str) -> Result<PathBuf, Error> {
@@ -283,24 +324,18 @@ impl Seat {
     }
 
     /// Called before the session uses a table, and gives what to tell its client. `closes` is for a statement that drops
-    /// the table or changes it as a whole.
-    ///
-    /// The first to come to an older database can be a test run, which begins with dropping all tables under a name of
-    /// its own. So the first use can't be one of that kind.
+    /// the table or changes it as a whole. That can't be the first use of an older database.
     pub fn settle(&self, closes: bool) -> Result<Option<Error>, Error> {
         if self.is_settled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let (name, shown) = (&self.name, Name::new(&self.name, 0));
+        let name = &self.name;
         let mut names = self.all.names();
         self.check()?;
         let mut notice = None;
         if names.first.is_none() {
-            if names.is_older && closes {
-                let error = format!("this database has no name yet, and \"{name}\" may be the wrong one");
-                return Err(Error::new("55000", error)
-                    .detail("Its tables are older than names. The first client that uses one gives it its name, but not by dropping or changing it.")
-                    .hint(format!("If \"{name}\" is right, read a table first. If not, connect to \"{ALWAYS}\" and use CREATE DATABASE {shown}.")));
+            if closes {
+                names.check_known(name)?;
             }
             set_name(&self.all.folder, name)?;
             names.first = Some(name.clone());
@@ -311,14 +346,15 @@ impl Seat {
                 let _ = other.over.set(terminated().detail(why));
             }
             let text = format!("the name of this database is \"{name}\" from now on");
-            notice = names.is_older.then(|| Error::new("00000", text));
+            let hint = format!("ALTER DATABASE {} RENAME TO gives it another one.", Name::new(name, 0));
+            notice = names.is_older.then(|| Error::new("01000", text).hint(hint));
         }
         self.is_settled.store(true, Ordering::Relaxed);
         Ok(notice)
     }
 }
 
-/// Does what CREATE and DROP DATABASE say, and gives what to tell the client.
+/// Does what CREATE, DROP and ALTER DATABASE say, and gives what to tell the client.
 pub(crate) fn act(
     login: &Login,
     name: &Name,
@@ -335,11 +371,18 @@ pub(crate) fn act(
             seat.all.create(&name.text)?;
         }
         DatabaseAction::Drop { if_exists, is_forced } => {
-            match seat.all.drop_database(seat, &name.text, *is_forced, limits) {
+            match seat.all.change(seat, &name.text, None, *is_forced, limits) {
                 Err(error) if *if_exists && error.code == "3D000" => {
                     return Ok(Some(Error::new("00000", format!("{}, skipping", error.message))));
                 }
                 done => done?,
+            }
+        }
+        DatabaseAction::RenameTo(new) => seat.all.change(seat, &name.text, Some(&new.text), false, limits)?,
+        DatabaseAction::SetUtc => {
+            let names = seat.all.names();
+            if seat.name != name.text && seat.all.find(&names, &name.text)?.is_none() {
+                return Err(names.unknown(&name.text));
             }
         }
     }

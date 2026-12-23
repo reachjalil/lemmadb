@@ -410,7 +410,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
-            explain|prepare|execute|deallocate|discard all|alter table|alter index|truncate",
+            explain|prepare|execute|deallocate|discard all|alter table|alter index|alter database|truncate",
         );
         match first {
             Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
@@ -421,6 +421,7 @@ impl Parser<'_> {
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
             Some("alter table" | "alter index") => self.alter().map(Statement::AlterTable),
+            Some("alter database") => self.alter_database(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
             Some("reset" | "show") => self.reset_or_show(),
@@ -688,6 +689,25 @@ impl Parser<'_> {
             options.push((option, if self.eat("default") { None } else { Some(self.setting()?) }));
         }
         Ok(Statement::Database(name, DatabaseAction::Create(options)))
+    }
+
+    fn alter_database(&mut self) -> Parsed<Statement> {
+        self.expect("alter database")?;
+        let name = self.name()?;
+        self.without("allow_connections|connection limit|is_template|owner to|refresh collation version|reset|with")?;
+        if !self.is("set") {
+            self.expect("rename to")?;
+            return Ok(Statement::Database(name, DatabaseAction::RenameTo(self.name()?)));
+        }
+        let start = self.next;
+        if let Statement::Set(setting, Some(values)) = self.set()?
+            && setting.text == "timezone"
+            && matches!(&*values.join(",").to_ascii_lowercase(), "utc" | "etc/utc")
+        {
+            return Ok(Statement::Database(name, DatabaseAction::SetUtc));
+        }
+        self.next = start;
+        self.refuse("ALTER DATABASE with SET for anything but the time zone UTC")
     }
 
     fn drop_database(&mut self) -> Parsed<Statement> {

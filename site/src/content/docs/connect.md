@@ -98,11 +98,12 @@ Both are on the disk before you get the answer, so no crash takes them back.
 
 In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one of them. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
 
-A database can be older than names, since 0.1.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a notice. Only a statement such as `DROP TABLE`, `TRUNCATE` or `ALTER TABLE` can't be the first (`55000`), because a test run can come before your program does. So after an update, let your program connect before its tests.
+A database can be older than names, since 0.1.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a warning. Until then nobody knows which name is the right one. So `DROP TABLE`, `TRUNCATE`, `ALTER TABLE`, `CREATE DATABASE` and `DROP DATABASE` have to wait (`55000`), since a test run can come before your program does. After an update, let your program connect before its tests. If the wrong one was first, connect to `postgres`, and `ALTER DATABASE shop_test RENAME TO shop` sets it right.
 
 What differs from PostgreSQL:
 
 - `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
+- `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, which is so anyway.
 - Nobody can connect to `template1`.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
 - As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.

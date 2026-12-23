@@ -117,6 +117,8 @@ impl Display for Statement {
                 write!(out, "{}{} {name}", action.tag(), when(if_exists, " IF EXISTS"))?;
                 match action {
                     DatabaseAction::Drop { is_forced, .. } => out.write_str(when(*is_forced, " WITH (FORCE)")),
+                    DatabaseAction::RenameTo(new) => write!(out, " RENAME TO {new}"),
+                    DatabaseAction::SetUtc => out.write_str(" SET timezone = 'UTC'"),
                     DatabaseAction::Create(options) => options.iter().try_for_each(|(option, value)| {
                         let value = value.as_ref().map_or("DEFAULT".to_string(), |value| literal(value));
                         write!(out, " {option} = {value}")

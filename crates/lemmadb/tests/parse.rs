@@ -279,6 +279,8 @@ CREATE DATABASE \"a/b\"
 CREATE DATABASE shop encoding = 'UTF8' connection_limit = '-1' owner = DEFAULT
 DROP DATABASE shop
 DROP DATABASE IF EXISTS \"Shop\" WITH (FORCE)
+ALTER DATABASE shop RENAME TO \"Shop\"
+ALTER DATABASE shop SET timezone = 'UTC'
 CREATE TABLE IF NOT EXISTS t (a integer NOT NULL, b character varying(5) DEFAULT 'x', CONSTRAINT t_pkey PRIMARY KEY (a), CONSTRAINT u UNIQUE (b, a), CONSTRAINT c CHECK (a > 0))
 CREATE TABLE \"a \"\"b\" (id bigint NOT NULL GENERATED ALWAYS AS IDENTITY, \"user\" timestamp with time zone DEFAULT now(), c boolean DEFAULT (NOT true))
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
@@ -844,7 +846,8 @@ impl Random {
         let option = |random: &mut Random| (random.name(), random.maybe(|random| random.name().text));
         let create = DatabaseAction::Create(self.some(0, option));
         let drop = DatabaseAction::Drop { if_exists: self.flag(), is_forced: self.flag() };
-        self.one_of(&[create, drop])
+        let rename = DatabaseAction::RenameTo(self.name());
+        self.one_of(&[create, drop, rename, DatabaseAction::SetUtc])
     }
 
     fn statement(&mut self) -> Statement {

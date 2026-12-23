@@ -168,6 +168,29 @@ def play_force(stage):
     stage.ask("boss", "CREATE DATABASE shop", "DROP DATABASE shop (FORCE)", "DROP DATABASE IF EXISTS shop (FORCE)")
 
 
+def play_rename(stage):
+    """The rows go with the new name, and the old one is nobody's."""
+    for who, database in [("boss", "postgres"), ("one", "shop")]:
+        stage.connect(who, database)
+    stage.ask("boss", "CREATE DATABASE other", "ALTER DATABASE nothing RENAME TO other", "ALTER DATABASE shop RENAME TO other",
+              "ALTER DATABASE shop RENAME TO shop", "ALTER DATABASE shop RENAME TO postgres", "ALTER DATABASE postgres RENAME TO me",
+              "ALTER DATABASE postgres RENAME TO other", "ALTER DATABASE shop RENAME TO 'a'", "ALTER DATABASE shop RENAME",
+              "ALTER DATABASE IF EXISTS shop RENAME TO a", "ALTER DATABASE shop RENAME TO a, b", "ALTER DATABASE shop RENAME TO new")
+    stage.leave("one")
+    stage.ask("boss", 'ALTER DATABASE shop RENAME TO "New/Shop"', 'ALTER DATABASE shop RENAME TO "New/Shop"',
+              "ALTER DATABASE other RENAME TO shop")
+    stage.connect("one", "New/Shop")
+    stage.ask("one", "SELECT * FROM item ORDER BY id")
+    stage.connect("two", "shop")
+    stage.ask("two", "SELECT * FROM item")
+    stage.connect("late", "other")
+    stage.ask("boss", "ALTER DATABASE shop SET timezone TO 'Etc/UTC'", "ALTER DATABASE shop SET TIME ZONE 'UTC'",
+              "ALTER DATABASE nothing SET timezone = 'UTC'", "ALTER DATABASE", "ALTER DATABASE 'shop' SET timezone = 'UTC'")
+    stage.leave("two")
+    stage.connect("two", "shop")
+    stage.ask("two", "SELECT '2026-01-01 00:00:00+00'::timestamptz")
+
+
 def compare(part, postgres, program):
     """Plays a part on both, shows each difference, and gives whether there was one."""
     stage = Stage(postgres)

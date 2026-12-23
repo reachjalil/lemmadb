@@ -106,7 +106,13 @@ pub enum DatabaseAction {
     /// With its options, each with a value or `None` for `DEFAULT`
     Create(Vec<(Name, Option<String>)>),
     /// `is_forced` ends the sessions that are in it.
-    Drop { if_exists: bool, is_forced: bool },
+    Drop {
+        if_exists: bool,
+        is_forced: bool,
+    },
+    RenameTo(Name),
+    /// Sets the time zone UTC, which every session begins with anyway
+    SetUtc,
 }
 
 impl DatabaseAction {
@@ -115,6 +121,7 @@ impl DatabaseAction {
         match self {
             DatabaseAction::Create(_) => "CREATE DATABASE",
             DatabaseAction::Drop { .. } => "DROP DATABASE",
+            DatabaseAction::RenameTo(_) | DatabaseAction::SetUtc => "ALTER DATABASE",
         }
     }
 }

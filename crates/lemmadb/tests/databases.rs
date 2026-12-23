@@ -147,7 +147,11 @@ fn no(database: &str) -> String {
     format!("FATAL 3D000 database \"{database}\" does not exist")
 }
 
-/// What the file says that names the first database
+fn unclear(database: &str) -> String {
+    format!("ERROR 55000 the database in this folder has no name yet, so \"{database}\" can be this one or another")
+}
+
+/// What the file says that names the database in this folder
 fn name(folder: &Path) -> Option<String> {
     fs::read_to_string(folder.join("name")).ok()
 }
@@ -213,7 +217,7 @@ fn every_use_counts() {
         let server = Server::start(&folder);
         let mut other = server.connect("other");
         let said = server.connect("shop").ask(sql);
-        assert!(said.contains("NOTICE 00000 the name of this database is \"shop\" from now on"), "{sql}: {said}");
+        assert!(said.contains("WARNING 01000 the name of this database is \"shop\" from now on"), "{sql}: {said}");
         assert_eq!(name(&folder).as_deref(), Some("shop\n"), "{sql}");
         assert_eq!(other.ask("SELECT * FROM item"), GONE, "{sql}");
         // It says so once.
@@ -240,8 +244,7 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "CREATE INDEX ON item (id)",
     ] {
         let said = test.ask(sql);
-        let error = "ERROR 55000 this database has no name yet, and \"shop_test\" may be the wrong one";
-        assert!(said.ends_with(error), "{sql}: {said}");
+        assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");
         test.ask("ROLLBACK");
     }
     assert_eq!(name(&folder), None);
@@ -394,18 +397,160 @@ fn the_first_database_can_be_dropped() {
     }
 }
 
-/// Nobody knows yet whether an older database is the one that somebody means.
+/// Nobody knows yet whether an older database is the one that somebody means. An empty one in its place would look as if
+/// all were lost.
 #[test]
-fn an_older_database_without_a_name_is_not_dropped() {
+fn an_older_database_without_a_name_is_in_nobodys_way() {
     let folder = place("nameless");
     shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
     let server = Server::start(&folder);
     let mut boss = server.connect("postgres");
-    let error = "ERROR 3D000 database \"shop\" does not exist";
-    assert_eq!(boss.ask("DROP DATABASE shop"), error);
-    let skipped = "NOTICE 00000 database \"shop\" does not exist, skipping\nDROP DATABASE";
-    assert_eq!(boss.ask("DROP DATABASE IF EXISTS shop WITH (FORCE)"), skipped);
+    for sql in [
+        "CREATE DATABASE shop",
+        "DROP DATABASE shop",
+        "DROP DATABASE IF EXISTS shop WITH (FORCE)",
+        "ALTER DATABASE shop RENAME TO other",
+    ] {
+        assert_eq!(boss.ask(sql), unclear("shop"));
+    }
     assert!(server.connect("shop").ask("SELECT name FROM item").ends_with("lamp\nSELECT 1"));
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE shop_test"), "CREATE DATABASE");
+}
+
+/// What tools do with databases before and after a test run, in short. Each line is a connection of its own, and a tool
+/// stops at an error, unless it is that something is there already or not there yet.
+const TOOLS: [(&str, &str); 6] = [
+    (
+        "Rails",
+        "postgres> CREATE DATABASE shop ENCODING = 'unicode'
+        postgres> CREATE DATABASE shop_test ENCODING = 'unicode'
+        postgres> DROP DATABASE IF EXISTS shop_test
+        postgres> CREATE DATABASE shop_test ENCODING = 'unicode'
+        shop_test> DROP TABLE IF EXISTS item CASCADE
+        shop_test> CREATE TABLE item (id int, name text)
+        shop_test> BEGIN; INSERT INTO item VALUES (1, 'test'); ROLLBACK",
+    ),
+    (
+        "Django",
+        "postgres> CREATE DATABASE test_shop
+        test_shop> CREATE TABLE item (id int, name text)
+        test_shop> INSERT INTO item VALUES (1, 'test')
+        test_shop> TRUNCATE item
+        postgres> DROP DATABASE test_shop",
+    ),
+    (
+        "Laravel, with a database that somebody has made for the tests",
+        "postgres> CREATE DATABASE shop_test
+        shop_test> DROP TABLE item CASCADE
+        shop_test> CREATE TABLE item (id int, name text)
+        shop_test> INSERT INTO item VALUES (1, 'test')",
+    ),
+    (
+        "Ecto",
+        "postgres> CREATE DATABASE shop_test ENCODING 'UTF8'
+        postgres> ALTER DATABASE shop_test SET timezone TO 'Etc/UTC'
+        shop_test> CREATE TABLE item (id int, name text)
+        shop_test> DELETE FROM item
+        postgres> DROP DATABASE shop_test",
+    ),
+    (
+        "EF Core",
+        "shop_test> SELECT 1
+        postgres> DROP DATABASE shop_test WITH (FORCE)
+        shop_test> SELECT 1
+        postgres> CREATE DATABASE shop_test
+        shop_test> CREATE TABLE item (id int, name text)",
+    ),
+    (
+        "Prisma, which tries its migrations in a second database",
+        "shop> CREATE DATABASE shadow
+        shadow> CREATE TABLE item (id int, name text); DROP TABLE item
+        shop> DROP DATABASE shadow WITH (FORCE)",
+    ),
+];
+
+/// Does what a tool does, and gives the error that it stops at.
+fn play(server: &Server, lines: &str) -> Option<String> {
+    lines.lines().find_map(|line| {
+        let (database, sql) = line.trim().split_once("> ").unwrap();
+        let said = server.try_connect(database).map_or_else(|said| said, |mut client| client.ask(sql));
+        let is_wrong = |it: &str| it.contains("ERROR") || it.contains("FATAL");
+        let is_expected = |it: &str| ["42P04", "3D000", "42P01"].iter().any(|code| it.contains(code));
+        said.lines().find(|it| is_wrong(it) && !is_expected(it)).map(|it| format!("{line}: {it}"))
+    })
+}
+
+#[test]
+fn tools_leave_the_database_of_the_program_alone() {
+    // The program can have made its database by using it or in PostgreSQL's way.
+    for (start, sql) in [("used", "SELECT 1"), ("made", "CREATE DATABASE shop")] {
+        for (tool, lines) in TOOLS {
+            let folder = place(&format!("tools/{start} {tool}"));
+            let server = Server::start(&folder);
+            server.connect("postgres").ask(sql);
+            assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+            assert_eq!(server.connect("shop").ask("INSERT INTO item VALUES (1, 'lamp')"), "INSERT 0 1");
+            // The second run finds what the first one has left.
+            for _ in 0..2 {
+                assert_eq!(play(&server, lines), None, "{tool}");
+                assert_eq!(server.connect("shop").ask("SELECT name FROM item"), "lamp\nSELECT 1", "{tool}");
+            }
+        }
+    }
+}
+
+/// With 0.1.0 nobody had to make a database for the tests, since every name was the same one. If such a run is the first
+/// to come, it stops before it does any harm.
+#[test]
+fn a_test_run_cannot_take_an_older_database() {
+    let laravel = ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE");
+    for (tool, lines) in TOOLS.into_iter().chain([laravel]) {
+        let folder = place(&format!("tools/older {tool}"));
+        shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+        let server = Server::start(&folder);
+        let stopped = play(&server, lines);
+        assert!(stopped.is_some_and(|error| error.contains("55000")), "{tool}");
+        let said = server.connect("shop").ask("SELECT name FROM item");
+        assert!(said.ends_with("lamp\nSELECT 1"), "{tool}: {said}");
+        assert_eq!(play(&server, TOOLS[0].1), None);
+    }
+}
+
+/// If the wrong client came first, its name isn't for ever.
+#[test]
+fn a_first_name_can_be_changed() {
+    let folder = place("renamed");
+    shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+    let mut server = Server::start(&folder);
+    let mut test = server.connect("shop_test");
+    assert!(test.ask("SELECT name FROM item").ends_with("lamp\nSELECT 1"));
+    let mut boss = server.connect("postgres");
+    let error = "ERROR 55006 database \"shop_test\" is being accessed by other users";
+    assert_eq!(boss.ask("ALTER DATABASE shop_test RENAME TO shop"), error);
+    drop(test);
+    // A crash can have left this, and it is in nobody's way.
+    fs::create_dir_all(folder.join("databases/more")).unwrap();
+    fs::write(folder.join("databases/more/log.new"), "half a log").unwrap();
+    for (old, new) in [("shop_test", "shop"), ("shop_test", "more"), ("more", "Shop")] {
+        assert_eq!(boss.ask(&format!("ALTER DATABASE {old} RENAME TO \"{new}\"")), "ALTER DATABASE");
+        assert_eq!(server.refusal(old), no(old));
+        if new == "shop" {
+            assert_eq!(boss.ask("CREATE DATABASE shop_test"), "CREATE DATABASE");
+            assert_eq!(server.connect("shop_test").ask(TABLE), "CREATE TABLE");
+        } else {
+            assert_eq!(server.connect(new).ask("SELECT * FROM item"), "SELECT 0");
+        }
+    }
+    for _ in 0..2 {
+        assert_eq!(server.connect("shop").ask("SELECT name FROM item"), "lamp\nSELECT 1");
+        assert_eq!(server.connect("Shop").ask("SELECT * FROM item"), "SELECT 0");
+        assert_eq!(
+            (name(&folder), name(&folder.join("databases/%53hop"))),
+            (Some("shop\n".into()), Some("Shop\n".into()))
+        );
+        drop(server);
+        server = Server::start(&folder);
+    }
 }
 
 /// Whatever a session is at, it ends, and its client hears why without asking.
