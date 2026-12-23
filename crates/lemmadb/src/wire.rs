@@ -250,13 +250,14 @@ impl Client {
 
     /// The next message: its kind and what is in it. All of it has to come in within this time, since a client that
     /// stops within a message would otherwise keep what its transaction has locked for good.
-    fn message(&mut self, patience: Option<Duration>) -> Result<(u8, Vec<u8>), Stop> {
-        self.wait_for(patience)?;
-        let message = self.next_message().map_err(|stop| match stop {
-            Stop::Gone(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                Stop::Fatal(Error::new("25P03", "terminating connection due to idle-in-transaction timeout"))
+    fn message(&mut self, patience: Option<(Duration, Error)>) -> Result<(u8, Vec<u8>), Stop> {
+        let (time, late) = patience.unzip();
+        self.wait_for(time)?;
+        let message = self.next_message().map_err(|stop| match (stop, late) {
+            (Stop::Gone(error), Some(late)) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                Stop::Fatal(late)
             }
-            _ => stop,
+            (stop, _) => stop,
         })?;
         self.wait_for(None)?;
         Ok(message)

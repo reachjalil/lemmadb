@@ -15,7 +15,7 @@ use std::time::Duration;
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `bool` is on or
 /// off, `encoding` is an encoding, `path` is a list of schemas, `zone` is a time zone, `user` is who is connected, and
 /// `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 38] = [
+const SETTINGS: [(&str, &str, &str); 39] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("check_function_bodies", "on", "bool"),
@@ -28,6 +28,7 @@ const SETTINGS: [(&str, &str, &str); 38] = [
     ("default_transaction_read_only", "off", "false=off"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
+    ("idle_session_timeout", "0", "ms"),
     ("in_hot_standby", "off", "!"),
     ("integer_datetimes", "on", "!"),
     ("IntervalStyle", "postgres", "postgres_verbose|sql_standard|iso_8601"),

@@ -421,9 +421,14 @@ impl Connection {
         Ok(tables)
     }
 
-    /// How long the client may do nothing, if a transaction is open.
-    pub(crate) fn patience(&self) -> Option<Duration> {
-        self.settings.time("idle_in_transaction_session_timeout").filter(|_| self.status() != Status::Idle)
+    /// How long the client may do nothing now, and the error with which its session ends after that.
+    pub(crate) fn patience(&self) -> Option<(Duration, Error)> {
+        let (name, code, idle) = match self.status() {
+            Status::Idle => ("idle_session_timeout", "57P05", "idle-session"),
+            _ => ("idle_in_transaction_session_timeout", "25P03", "idle-in-transaction"),
+        };
+        let time = self.settings.time(name)?;
+        Some((time, Error::new(code, format!("terminating connection due to {idle} timeout"))))
     }
 
     pub fn status(&self) -> Status {

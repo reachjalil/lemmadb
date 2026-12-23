@@ -410,6 +410,14 @@ SHOW idle_in_transaction_session_timeout;
  90min
 (1 row)
 
+SET idle_session_timeout = '2h';
+SHOW idle_session_timeout;
+ idle_session_timeout 
+----------------------
+ 2h
+(1 row)
+
+RESET idle_session_timeout;
 SET statement_timeout = 'soon';
 ERROR:  22023: invalid value for parameter "statement_timeout": "soon"
 SET statement_timeout = '5 seconds';

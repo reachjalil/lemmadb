@@ -28,7 +28,7 @@ lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and t
 
 With `--anyone` it takes every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
-The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again.
+The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again. `idle_session_timeout` does the same for a session outside of a transaction, which would otherwise keep one of the 100 places for clients. Both are off unless a client sets them.
 
 ## With psql
 

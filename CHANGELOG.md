@@ -65,7 +65,8 @@ of those before it, from 0.1.0 on.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
-  `SET SESSION AUTHORIZATION` with the name of the one who has connected.
+  `SET SESSION AUTHORIZATION` with the name of the one who has connected. `idle_session_timeout` ends a session whose
+  client says nothing for that long, for example since its machine is gone.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`

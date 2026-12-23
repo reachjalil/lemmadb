@@ -587,7 +587,7 @@ These give many rows, and only stand in `FROM`:
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `role`, `session_authorization` | The name with which you connected, since nobody can be somebody else here. `role` can also be `none` |
 | `check_function_bodies`, `default_table_access_method`, `default_tablespace`, `jit`, `plan_cache_mode`, `row_security`, `synchronize_seqscans`, `transaction_timeout`, `xmloption` | What the files of pg_dump and some drivers set. None of the values changes anything here, and those that would are errors |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `idle_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';

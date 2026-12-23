@@ -927,6 +927,12 @@ fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
         assert_eq!(client.answers(), [ended], "after {end} bytes");
         assert_eq!(other.query("UPDATE idle SET id = 1"), ["C UPDATE 1", "Z I"]);
     }
+    // Outside of a transaction another setting counts, and only there.
+    let mut client = Client::connect(address);
+    client.query("SET idle_session_timeout = '60ms'; BEGIN");
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
+    assert_eq!(client.answers(), ["E FATAL 57P05 terminating connection due to idle-session timeout"]);
 }
 
 #[test]
