@@ -74,3 +74,4 @@ pub mod Rereading
 pub mod Telling
 pub mod Waiting
 pub mod Writers
+pub mod Quiet

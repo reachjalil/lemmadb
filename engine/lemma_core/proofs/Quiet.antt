@@ -1,0 +1,75 @@
+-- `quiet.rt`: what `get` says is right for all files that fit
+from RattleGenerated.Prelude use ThisTarget
+mod Quiet ⦃this_target : ThisTarget⦄ where
+
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_core.specs use Brings, find, ids, is_some, snapshot_of, table_at
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
+from Rattle.lemma_core.specs.Lemmas.Quiet use got_hot, got_nowhere, got_quiet, got_unseen
+from Rattle.lemma_mvcc.specs use visible
+from std.Bool use false, true
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub quiet-get-returns-then-is_some-clause-right {𝓁} : needs.quiet-get-returns-then-is_some-clause-right-goal {𝓁}
+quiet-get-returns-then-is_some-clause-right known files fits _ =
+    let args = known.args in
+    let db = args.db.now in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref.ensures.value)) in
+    let found : known.find.result ≡ find args.id (ids (table_at args.table db).records) =
+          grind only (known.find.ensures.value, known.deref-2.ensures.value, here) in
+    let hot : is_some (find args.id (ids (table_at args.table db).records)) ≡ true =
+          sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found) in
+    got_hot files args.leaves.now args.xid args.table args.id db (sym known.in-Some.is ∙ known.reader-at.ensures.value) fits
+      hot known.get.ensures.value
+
+pub quiet-get-returns-else-leaf_of-clause-right {𝓁} : needs.quiet-get-returns-else-leaf_of-clause-right-goal {𝓁}
+quiet-get-returns-else-leaf_of-clause-right known files fits _ =
+    let args = known.args in
+    let db = args.db.now in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref.ensures.value)) in
+    let found : known.find.result ≡ find args.id (ids (table_at args.table db).records) =
+          grind only (known.find.ensures.value, known.deref-2.ensures.value, here) in
+    let gone : is_some (find args.id (ids (table_at args.table db).records)) ≡ false =
+          sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found) in
+    got_nowhere files args.leaves.now args.xid args.table args.id db
+      (sym known.in-Some.is ∙ known.reader-at.ensures.value) fits gone
+      (sym known.in-None-leaf_of.is ∙ known.leaf_of-place.ensures.value)
+
+pub quiet-get-returns-then-visible-clause-right {𝓁} : needs.quiet-get-returns-then-visible-clause-right-goal {𝓁}
+quiet-get-returns-then-visible-clause-right known files fits brings =
+    let args = known.args in
+    let db = args.db.now in
+    let at = known.in-Some.field-0 in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref.ensures.value)) in
+    let found : known.find.result ≡ find args.id (ids (table_at args.table db).records) =
+          grind only (known.find.ensures.value, known.deref-2.ensures.value, here) in
+    let gone : is_some (find args.id (ids (table_at args.table db).records)) ≡ false =
+          sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found) in
+    let sees : true ≡ visible db.status (snapshot_of at db) 1 0 =
+          sym known.if-visible.is ∙ known.visible.ensures.value
+          ∙ (λ j. visible (known.deref-then-start-place.ensures.value j) (known.snapshot_of.ensures.value j) 1 0) in
+    let it = known.in-Some-brought.field-0 in
+    let read : it.2.now ≡ files it.0 it.1 = subst (Brings files) known.in-Some-brought.is brings in
+    got_quiet files args.leaves.now args.xid args.table args.id db (sym known.in-Some.is ∙ known.reader-at.ensures.value)
+      fits gone sees (sym known.in-Some-leaf_of.is ∙ known.leaf_of-place.ensures.value) known.element-leaves.is
+      (read ∙ (λ j. files (known.if-file-file.is j) (known.if-start-place.is j))) known.row_in.ensures.value
+
+pub quiet-get-returns-then-start-place-clause-right {𝓁} : needs.quiet-get-returns-then-start-place-clause-right-goal {𝓁}
+quiet-get-returns-then-start-place-clause-right known files fits _ =
+    let args = known.args in
+    let db = args.db.now in
+    let at = known.in-Some.field-0 in
+    let here : table_at args.table db ≡ known.element-value.value =
+          at_or db.tables args.table _ (grind only (known.element-value.is, known.deref.ensures.value)) in
+    let found : known.find.result ≡ find args.id (ids (table_at args.table db).records) =
+          grind only (known.find.ensures.value, known.deref-2.ensures.value, here) in
+    let gone : is_some (find args.id (ids (table_at args.table db).records)) ≡ false =
+          sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found) in
+    let sees : false ≡ visible db.status (snapshot_of at db) 1 0 =
+          sym known.if-visible.is ∙ known.visible.ensures.value
+          ∙ (λ j. visible (known.deref-then-start-place.ensures.value j) (known.snapshot_of.ensures.value j) 1 0) in
+    got_unseen files args.leaves.now args.xid args.table args.id db (sym known.in-Some.is ∙ known.reader-at.ensures.value)
+      fits gone sees

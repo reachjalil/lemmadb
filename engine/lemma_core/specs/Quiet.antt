@@ -1,0 +1,120 @@
+-- Rows that nobody uses stay in files, in pieces that are called leaves. A database with such rows means the `Db`
+-- that has each of them beside those in memory (`whole`). The engine reads no file, so what it promises holds for
+-- all files that have the rows that the list of leaves says (`Files_fit`).
+
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, with_tables
+from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Table use add_row, changed
+from RattleOwnership.References use RefValue
+from Rattle.lemma_core.types use Answer, Db, Need, Put, Table, ops-Op as Op, quiet-Got as Got, quiet-Leaf as Leaf
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- What the files have
+
+-- What a read gives: in which file, and from where on. A file is written once, so that never changes.
+abbrev pub Files : Type 0
+Files = (file place : ℕ) → List ℕ
+
+abbrev pub rows_put : List Op → Rows
+rows_put [] = []
+rows_put (Put _ id row ∷ rest) = (id, row) ∷ rows_put rest
+rows_put (_ ∷ rest) = rows_put rest
+
+abbrev pub leaf_rows : (bytes : List ℕ) → Rows
+leaf_rows bytes = elim (ops_of bytes) [ none ↦ [] | some ops ↦ rows_put ops ]
+
+abbrev pub rows_at : Files → Leaf → Rows
+rows_at files leaf = leaf_rows (files leaf.file leaf.place)
+
+abbrev pub quiet_rows : Files → List Leaf → Rows
+quiet_rows _ [] = []
+quiet_rows files (leaf ∷ rest) = rows_at files leaf ++ quiet_rows files rest
+
+abbrev pub row_ids : Rows → List ℕ
+row_ids rows = map (λ (it : ℕ × List Value). it.0) rows
+
+abbrev pub first_ids : List Leaf → List ℕ
+first_ids leaves = map (λ (it : Leaf). it.first) leaves
+
+abbrev pub AllFrom : ℕ → List ℕ → Type 0
+AllFrom _ [] = Unit {0}
+AllFrom n (id ∷ rest) = (n ≤ id) × AllFrom n rest
+
+-- Below where the next leaf begins, if there is one
+abbrev pub BelowNext : List Leaf → List ℕ → Type 0
+BelowNext [] _ = Unit {0}
+BelowNext (next ∷ _) ids = AllBelow next.first ids
+
+abbrev pub Inside : Files → List Leaf → Type 0
+Inside _ [] = Unit {0}
+Inside files (leaf ∷ rest) =
+    AllFrom leaf.first (row_ids (rows_at files leaf)) × BelowNext rest (row_ids (rows_at files leaf))
+    × Inside files rest
+
+-- The files have for each leaf what a checkpoint has written there: rows from its first id on, below the next one's.
+abbrev pub Files_fit : Files → List Leaf → Type 0
+Files_fit files leaves = Ascending (first_ids leaves) × Inside files leaves
+
+-- ---- What a database with quiet rows means
+
+abbrev pub is_among : (id : ℕ) → List ℕ → Bool
+is_among _ [] = false
+is_among id (other ∷ rest) = eqb other id || is_among id rest
+
+-- A row in memory hides the quiet one with its id. Any other stands there as after a start, made by transaction 1.
+abbrev pub beside_row : ℕ × List Value → Table → Table
+beside_row it table = cond (is_among it.0 (ids table.records)) table (add_row it.0 it.1 table)
+
+abbrev pub beside : Rows → Table → Table
+beside [] table = table
+beside (it ∷ rest) table = beside rest (beside_row it table)
+
+abbrev pub whole : Files → List Leaf → (table : ℕ) → Db → Db
+whole files leaves table db = with_tables (changed table (beside (quiet_rows files leaves)) db.tables) db
+
+-- ---- Asking for a leaf, and getting it
+
+abbrev pub after_one : Option ℕ → ℕ
+after_one none = 0
+after_one (some i) = suc i
+
+-- The place of the last leaf that begins at this id or before it. No other can have the row.
+abbrev pub leaf_of : (id : ℕ) → List Leaf → Option ℕ
+leaf_of _ [] = none
+leaf_of id (leaf ∷ rest) = cond (ltb id leaf.first) none (some (after_one (leaf_of id rest)))
+
+-- Bytes that were read, behind the file and the place where they stand. A place in the list of leaves wouldn't do,
+-- since a checkpoint can change the list between the question and the answer.
+abbrev pub Brought : Type 0
+Brought = Option (ℕ × ℕ × RefValue (List ℕ))
+
+abbrev pub Brings : Files → Brought → Type 0
+Brings _ none = Unit {0}
+Brings files (some it) = it.2.now ≡ files it.0 it.1
+
+-- In which file they stand, and where
+abbrev pub brought_from : Brought → Option (ℕ × ℕ)
+brought_from none = none
+brought_from (some it) = some (it.0, it.1)
+
+-- A call that answers gives this answer. One that asks for a leaf says nothing of it.
+abbrev pub Says : Option (List Value) → Got → Type 0
+Says answer (Answer row) = row ≡ answer
+Says _ (Need _) = Unit {0}
+
+-- It asks only for a leaf that is there and that the caller didn't bring. So whoever brings what it asks for gets an
+-- answer the next time.
+abbrev pub Asks_new : List Leaf → Brought → Got → Type 0
+Asks_new _ _ (Answer _) = Unit {0}
+Asks_new leaves brought (Need place) =
+    (suc place ≤ length leaves)
+    × ((leaf : Leaf) → get_elem? leaves place ≡ some leaf → brought_from brought ≢ some (leaf.file, leaf.place))

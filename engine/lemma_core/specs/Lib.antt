@@ -5,6 +5,7 @@ pub mod Engine
 pub mod Heap
 pub mod Ops
 pub mod Plan
+pub mod Quiet
 pub mod Replaying
 pub mod RowLock
 pub mod Sound
@@ -16,6 +17,7 @@ pub from Engine use *
 pub from Heap use *
 pub from Ops use *
 pub from Plan use *
+pub from Quiet use *
 pub from Replaying use *
 pub from RowLock use *
 pub from Sound use *

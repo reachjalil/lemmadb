@@ -8,6 +8,7 @@
 pub mod heap;
 pub mod ops;
 pub mod plan;
+pub mod quiet;
 pub mod rowlock;
 
 use crate::lemma_index::{Index, compare_bytes};

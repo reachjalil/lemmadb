@@ -17,7 +17,7 @@ from Rattle.lemma_core.crate.given use
     plan-bounds-given, plan-fewest-given, plan-in_order-given, plan-index_for-given, plan-lent_by-given,
     plan-lent_in-given, plan-records_in-given, plan-rising-given, plan-rows_by-given, plan-rows_in-given, plan-ties-given, plan-tries-given,
     plan-walk-given, plan-with_nulls-given, plan-without_ids-given, project-given, record_holds-given,
-    records_of-given, removable_in-given, reopen-given, rowlock-free_rows-given, rowlock-free_since-given,
+    quiet-leaf_of-given, quiet-row_in-given, records_of-given, removable_in-given, reopen-given, rowlock-free_rows-given, rowlock-free_since-given,
     rowlock-try_row-given, running-given, same_bytes-given, same_keys-given, unindex_row-given,
     unique_allows-given, vacuum_record-given, vacuum_table-given, waited_for-given
 use Rattle.lemma_core.specs as specs
@@ -28,6 +28,7 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Bytes use Encoded, Word, index_bytes
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use
     Allowing, Among, Asking, Counted, Counting, Holding, Live, Looked, Looking, Scanned, Unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
+from Rattle.lemma_core.specs.Lemmas.Loops.Leaves use Leafing, Seeking_row
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use Once
 from Rattle.lemma_core.specs.Lemmas.Loops.Pages use Ordering_by, Seeking, Tying, Walking
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Bounding, Fewest, Filling, Keeping, Padding, Picking, Trying
@@ -462,3 +463,11 @@ abbrev pub plan-without_ids {𝓁} : plan-without_ids-given {𝓁, _}
 plan-without_ids = record {
   each = λ now. now.out ++ specs.without_ids now.each-iterator ≡ specs.without_ids now.args.rows;
 }
+
+-- ---- quiet.rt
+
+abbrev pub quiet-leaf_of {𝓁} : quiet-leaf_of-given {𝓁, _}
+quiet-leaf_of = record { loop-i = λ now. Leafing now.id now.leaves.now now.at now.i; }
+
+abbrev pub quiet-row_in {𝓁} : quiet-row_in-given {𝓁, _}
+quiet-row_in = record { ops = λ now. Seeking_row now.id now.bytes.now now.ops-iterator; }

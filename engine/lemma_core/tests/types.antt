@@ -7,6 +7,7 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from std.Bool use Bool
 from std.List use List
+from std.Option use Option
 
 pub record heap-Version : Type 0 where
   pub xmin : ℕ
@@ -28,6 +29,16 @@ pub data ops-Op : Type 0 where
   Put : ℕ → ℕ → List Value → ops-Op
   Gone : ℕ → ℕ → ops-Op
   DropIndex : ℕ → ops-Op
+
+pub record quiet-Leaf : Type 0 where
+  pub first : ℕ
+  pub file : ℕ
+  pub place : ℕ
+  pub size : ℕ
+
+pub data quiet-Got : Type 0 where
+  Answer : Option (List Value) → quiet-Got
+  Need : ℕ → quiet-Got
 
 pub data rowlock-RowMode : Type 0 where
   KeyShare : rowlock-RowMode
