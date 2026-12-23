@@ -760,7 +760,7 @@ fn no_portal(name: &str) -> Error {
     Error::new("34000", format!("portal \"{name}\" does not exist"))
 }
 
-/// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.
+/// Types that LemmaDB lacks and drivers send, for a list or a time of day for one. An error can name them.
 const LACKING: [(u32, &str); 11] = [
     (114, "json"),
     (1000, "boolean[]"),

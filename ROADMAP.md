@@ -5,7 +5,7 @@ LemmaDB is a research preview. This page says where it is going, without dates.
 The question behind it: can a database core be small enough to read, have a design that a proof checker has
 accepted, and grow through changes that nobody has to take on trust, whoever wrote them?
 
-## Now: 0.1
+## Now
 
 - SQL for tables, keys, checks, indexes, joins, grouping and transactions, with PostgreSQL's answers and
   PostgreSQL's errors. The rest of SQL is refused with an error that names it.
