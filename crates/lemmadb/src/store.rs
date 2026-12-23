@@ -434,6 +434,19 @@ impl Store {
         }
     }
 
+    /// Lets go of the log, and gives this error to everybody who is still here. `false` while somebody is at work, since
+    /// it waits for nobody.
+    pub fn close(&self, error: Error) -> bool {
+        let Ok(_alone) = self.engine.try_write() else { return false };
+        let mut progress = self.progress();
+        let is_free = progress.log.take().is_some();
+        if is_free {
+            progress.broken.get_or_insert(error);
+            self.wake_all();
+        }
+        is_free
+    }
+
     pub fn log_bytes(&self) -> Result<Vec<u8>, Error> {
         let turn = self.enter()?;
         let bytes = turn.engine().db.log().to_vec();

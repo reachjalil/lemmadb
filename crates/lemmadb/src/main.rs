@@ -47,7 +47,8 @@ Serves the database in this folder over PostgreSQL's protocol, up to 100 clients
 
 The first client that uses a table gives the database its name, here `shop`. Until then
 every name reaches it, and from then on all other names are other databases. CREATE
-DATABASE makes one, in FOLDER/databases. `postgres` is always there.
+DATABASE makes one, in FOLDER/databases, and DROP DATABASE deletes one. `postgres` is
+always there.
 
 There are no passwords and no TLS yet, so it only listens on a loopback address, which
 only this machine can reach. Any user name will do.
@@ -197,7 +198,12 @@ fn open_another(folder: &Path) -> Result<Database, Error> {
 fn end_with(db: &Database) {
     let db = db.clone();
     thread::spawn(move || {
-        complain(&format!("lemmadb: {}", db.failure().message));
+        let failure = db.failure();
+        if failure.code == "57P01" {
+            // The database is closed, since somebody has dropped it.
+            return;
+        }
+        complain(&format!("lemmadb: {}", failure.message));
         // The clients that were at work hear of it first.
         thread::sleep(Duration::from_millis(200));
         process::exit(1);

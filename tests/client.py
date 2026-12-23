@@ -105,6 +105,14 @@ class Client:
             raise Lost(f"no answer after {seconds} s")
         return self.found
 
+    def farewell(self):
+        """The error with which the server ends this session, which it says without being asked"""
+        self._expect()
+        try:
+            self.answers()
+        except Lost as lost:
+            return lost.error or {"M": str(lost)}
+
     def _expect(self):
         self.found, self.notices, self.done, self.open = [], [], False, None
 

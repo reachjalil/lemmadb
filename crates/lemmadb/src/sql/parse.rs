@@ -690,8 +690,20 @@ impl Parser<'_> {
         Ok(Statement::Database(name, DatabaseAction::Create(options)))
     }
 
+    fn drop_database(&mut self) -> Parsed<Statement> {
+        let (if_exists, name) = (self.eat("if exists"), self.name()?);
+        let is_forced = self.eat("with") || self.is("(");
+        if is_forced {
+            self.tuple(|parser| parser.expect("force"))?;
+        }
+        Ok(Statement::Database(name, DatabaseAction::Drop { if_exists, is_forced }))
+    }
+
     fn drop_objects(&mut self) -> Parsed<Statement> {
         self.expect("drop")?;
+        if self.eat("database") {
+            return self.drop_database();
+        }
         let Some(what) = self.phrase("table|index|schema") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
         };

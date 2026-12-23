@@ -113,8 +113,10 @@ impl Display for Statement {
             Statement::DiscardAll => out.write_str("DISCARD ALL"),
             Statement::Nothing(text, _) => out.write_str(&text.to_uppercase()),
             Statement::Database(name, action) => {
-                write!(out, "{} {name}", action.tag())?;
+                let if_exists = matches!(action, DatabaseAction::Drop { if_exists: true, .. });
+                write!(out, "{}{} {name}", action.tag(), when(if_exists, " IF EXISTS"))?;
                 match action {
+                    DatabaseAction::Drop { is_forced, .. } => out.write_str(when(*is_forced, " WITH (FORCE)")),
                     DatabaseAction::Create(options) => options.iter().try_for_each(|(option, value)| {
                         let value = value.as_ref().map_or("DEFAULT".to_string(), |value| literal(value));
                         write!(out, " {option} = {value}")

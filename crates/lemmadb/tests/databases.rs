@@ -86,9 +86,13 @@ struct Client(TcpStream);
 impl Client {
     /// The rows and the tag of each statement, a line for each, and notices and errors with their codes
     fn ask(&mut self, sql: &str) -> String {
+        self.send(sql);
+        self.answers()
+    }
+
+    fn send(&mut self, sql: &str) {
         // A server that has ended the session doesn't read this any more, but it has said why.
         let _ = self.0.write_all(&[b"Q", &(sql.len() as u32 + 5).to_be_bytes()[..], sql.as_bytes(), b"\0"].concat());
-        self.answers()
     }
 
     fn answers(&mut self) -> String {
@@ -317,17 +321,23 @@ fn a_folder_without_a_log_is_no_database() {
     let mut boss = server.connect("postgres");
     assert_eq!(boss.ask("CREATE DATABASE shop"), "CREATE DATABASE");
     assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.connect("postgres").ask(TABLE), "CREATE TABLE");
     drop(server);
+    // One that has had a log doesn't come back empty, whoever asks for it.
+    let lost = "the database has had a name, so its log is lost";
     fs::remove_file(folder.join("databases/shop/log")).unwrap();
+    fs::remove_file(folder.join("databases/postgres/log")).unwrap();
     let server = Server::start(&folder);
     assert_eq!(server.refusal("shop"), no("shop"));
-    // The first one that has had a name doesn't come back empty either.
-    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
+    assert!(server.connect("first").ask("CREATE DATABASE shop").contains(lost));
+    assert!(server.refusal("postgres").contains(lost), "{}", server.refusal("postgres"));
     drop(server);
     fs::remove_file(folder.join("log")).unwrap();
-    for args in [&["serve", folder.to_str().unwrap(), "--listen", "127.0.0.1:0"][..], &[folder.to_str().unwrap()]] {
+    let path = folder.to_str().unwrap();
+    for args in [&["serve", path, "--listen", "127.0.0.1:0"][..], &[path], &[&format!("{path}/databases/shop")]] {
         let said = run(args);
-        assert!(said.contains("the database has had a name, so its log is lost"), "{said}");
+        assert!(said.contains(lost), "{said}");
     }
     assert!(!folder.join("log").exists());
 }
@@ -353,7 +363,102 @@ fn one_that_cannot_be_opened_harms_no_other() {
     shell.wait().unwrap();
     // Once the shell is gone, the server gets it.
     assert_eq!(server.connect("used").ask("SELECT * FROM in_the_shell"), "SELECT 0");
+    fs::remove_file(folder.join("databases/bad/log")).unwrap();
+    assert_eq!(server.refusal("bad"), no("bad"));
+    assert!(!folder.join("databases/bad/log").exists(), "it came back empty");
     assert_eq!(boss.ask("SELECT 1"), "1\nSELECT 1");
+}
+
+/// Rails, Laravel and Ecto drop the database that they have made first. Then all is as at the beginning.
+#[test]
+fn the_first_database_can_be_dropped() {
+    let folder = place("dropped");
+    let mut server = Server::start(&folder);
+    for name_now in ["shop", "other"] {
+        assert_eq!(server.connect(name_now).ask(TABLE), "CREATE TABLE");
+        let mut boss = server.connect("postgres");
+        assert_eq!(boss.ask("CREATE DATABASE kept"), "CREATE DATABASE");
+        assert_eq!(server.connect("kept").ask(TABLE), "CREATE TABLE");
+        assert_eq!(boss.ask(&format!("DROP DATABASE {name_now}")), "DROP DATABASE");
+        assert_eq!(name(&folder), None);
+        // Until somebody uses a table, every name but those of the others reaches the empty one.
+        for database in ["shop", "new"] {
+            assert_eq!(server.connect(database).ask("SELECT * FROM lemma_schema"), "SELECT 0");
+            assert_eq!(boss.ask(&format!("DROP DATABASE {database}")), "DROP DATABASE");
+        }
+        assert_eq!(server.connect("kept").ask("SELECT * FROM item"), "SELECT 0");
+        assert_eq!(boss.ask("DROP DATABASE kept"), "DROP DATABASE");
+        drop(server);
+        assert_eq!(fs::read_dir(folder.join("databases")).unwrap().count(), 1, "only postgres is left");
+        server = Server::start(&folder);
+    }
+}
+
+/// Nobody knows yet whether an older database is the one that somebody means.
+#[test]
+fn an_older_database_without_a_name_is_not_dropped() {
+    let folder = place("nameless");
+    shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    let error = "ERROR 3D000 database \"shop\" does not exist";
+    assert_eq!(boss.ask("DROP DATABASE shop"), error);
+    let skipped = "NOTICE 00000 database \"shop\" does not exist, skipping\nDROP DATABASE";
+    assert_eq!(boss.ask("DROP DATABASE IF EXISTS shop WITH (FORCE)"), skipped);
+    assert!(server.connect("shop").ask("SELECT name FROM item").ends_with("lamp\nSELECT 1"));
+}
+
+/// Whatever a session is at, it ends, and its client hears why without asking.
+#[test]
+fn force_ends_every_session() {
+    let folder = place("force");
+    let server = Server::start(&folder);
+    assert_eq!(server.connect("postgres").ask("CREATE DATABASE more"), "CREATE DATABASE");
+    for (database, others) in
+        [("shop", "SELECT 1"), ("shop", "BEGIN; INSERT INTO item VALUES (1, 'lamp')"), ("more", "SELECT 1")]
+    {
+        let mut clients = Vec::from_iter((0..5).map(|_| server.connect(database)));
+        assert_eq!(clients[0].ask(TABLE), "CREATE TABLE");
+        let mut boss = server.connect("postgres");
+        clients[1].ask(others);
+        clients[2].ask("BEGIN; SELECT * FROM item");
+        clients[3].send("SELECT FROM generate_series(1, 30000) a, generate_series(1, 30000) b WHERE a > b + 30000");
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(boss.ask(&format!("DROP DATABASE {database} WITH (FORCE)")), "DROP DATABASE");
+        for client in &mut clients {
+            assert_eq!(client.answers(), GONE);
+            assert!(client.message().is_none(), "the connection is still open");
+        }
+        assert_eq!(boss.ask(&format!("CREATE DATABASE {database}")), "CREATE DATABASE");
+        assert_eq!(server.connect(database).ask("SELECT * FROM lemma_schema"), "SELECT 0");
+        assert_eq!(boss.ask(&format!("DROP DATABASE {database}")), "DROP DATABASE");
+    }
+}
+
+/// A database that can't be opened can still be dropped, but not while somebody opens it.
+#[test]
+fn a_damaged_database_can_be_dropped() {
+    let folder = place("damage");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE bad; CREATE DATABASE slow").lines().count(), 1);
+    assert_eq!(boss.ask("CREATE DATABASE bad"), "CREATE DATABASE");
+    assert_eq!(boss.ask("CREATE DATABASE slow"), "CREATE DATABASE");
+    let log = folder.join("databases/bad/log");
+    fs::write(&log, "this is no log at all").unwrap();
+    assert!(server.refusal("bad").contains("FATAL XX001"));
+    assert_eq!(boss.ask("DROP DATABASE bad"), "DROP DATABASE");
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    assert_eq!(server.refusal("bad"), no("bad"));
+    let log = folder.join("databases/slow/log");
+    fs::remove_file(&log).unwrap();
+    assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
+    let slow = server.hello("slow");
+    thread::sleep(Duration::from_millis(300));
+    let mut boss = server.connect("postgres");
+    let error = "ERROR 55006 database \"slow\" is being accessed by other users";
+    assert_eq!(boss.ask("DROP DATABASE slow WITH (FORCE)"), error);
+    drop(slow);
 }
 
 /// A long log takes a while to read. This one is a pipe that nobody writes to, so that takes for ever.

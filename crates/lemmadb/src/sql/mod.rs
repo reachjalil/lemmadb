@@ -395,9 +395,9 @@ impl Connection {
         if name.eq_ignore_ascii_case("timezone") { Ok(()) } else { result }
     }
 
-    /// Why the session has to end, if it has lost its database. Until then it can go on, but not use a table.
-    pub(crate) fn over(&self) -> Option<Error> {
-        self.login.seat.as_ref()?.over()
+    /// Whether the session still has its database, or why it has to end.
+    pub(crate) fn check_seat(&self) -> Result<(), Error> {
+        self.login.seat.as_ref().map_or(Ok(()), |seat| seat.check())
     }
 
     pub(crate) fn settings(&self) -> &Settings {
@@ -494,10 +494,10 @@ impl Connection {
                     let what = format!("{} cannot run inside a transaction block", action.tag());
                     return Err(Error::new("25001", what));
                 }
-                databases::act(&self.login, name, action)?;
+                let notice = databases::act(&self.login, name, action, &self.limits)?;
                 // As above, an error in the next statement doesn't take this back.
                 self.commit()?;
-                tagged(action.tag(), None)
+                tagged(action.tag(), notice)
             }
             _ => self.work(statement, call)?,
         };

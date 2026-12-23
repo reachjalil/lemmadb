@@ -82,6 +82,20 @@ LINE 1: SELECT * FROM item
 
 `postgres` is always there, since tools connect to it before they make another one.
 
+`DROP DATABASE` deletes a database with all that is in it, as soon as nobody is connected to it. `WITH (FORCE)` ends the connections that are in the way. You can drop the first one too. Then the folder has an empty database without a name, as at the beginning:
+
+```console run terminal=2
+$ psql -h 127.0.0.1 postgres -c "DROP DATABASE shop_test"
+DROP DATABASE
+$ psql -h 127.0.0.1 shop -c "SELECT count(*) FROM item"
+ count
+-------
+     2
+(1 row)
+```
+
+Both are on the disk before you get the answer, so no crash takes them back.
+
 In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one of them. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
 
 A database can be older than names, since 0.1.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a notice. Only a statement such as `DROP TABLE`, `TRUNCATE` or `ALTER TABLE` can't be the first (`55000`), because a test run can come before your program does. So after an update, let your program connect before its tests.
@@ -91,7 +105,8 @@ What differs from PostgreSQL:
 - `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
 - Nobody can connect to `template1`.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
-- The shell and the library have one database in each folder, so they refuse `CREATE DATABASE`.
+- As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.
+- The shell and the library have one database in each folder, so they refuse `CREATE DATABASE` and `DROP DATABASE`.
 
 ## With a driver
 

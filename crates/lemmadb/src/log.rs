@@ -46,7 +46,8 @@ pub trait Log: Send {
 /// | `lock` | Locked while a program has the folder open. Without this file a second one could get in. |
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
-/// | `name`, `databases` | What a server with [several databases](crate::databases) puts beside them |
+/// | `name` | What a server with [several databases](crate::databases) calls this one |
+/// | `databases` | The others of that server, each in a folder like this one |
 ///
 /// | Bytes of `log` | What they are |
 /// |---|---|

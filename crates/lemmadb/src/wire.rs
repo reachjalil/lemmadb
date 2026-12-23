@@ -76,14 +76,14 @@ impl Drop for Listed {
     }
 }
 
-/// Gives a client its session.
-pub(crate) type Connect = dyn Fn(Login) -> Result<Connection, Error> + Send + Sync;
+/// Gives the client behind this socket its session.
+pub(crate) type Connect = dyn Fn(Login, &Arc<TcpStream>) -> Result<Connection, Error> + Send + Sync;
 
 /// Serves each connection on a thread of its own, until the listener is gone. There is one database, so a client reaches
 /// it by any name. [`Databases`](crate::databases::Databases) can have several.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     let db = db.clone();
-    serve_with(Arc::new(move |login| Ok(db.connect_as(login))), listener)
+    serve_with(Arc::new(move |login, _| Ok(db.connect_as(login))), listener)
 }
 
 pub(crate) fn serve_with(connect: Arc<Connect>, listener: TcpListener) -> io::Result<()> {
@@ -138,7 +138,7 @@ struct Place {
 
 /// Everything from a client's first byte to its last.
 fn talk(connect: &Connect, stream: TcpStream, place: Place) -> io::Result<()> {
-    let socket = Socket { stream, deadline: Some(Instant::now() + place.patience) };
+    let socket = Socket { stream: Arc::new(stream), deadline: Some(Instant::now() + place.patience) };
     let mut client = Client { input: BufReader::new(socket), out: Vec::new() };
     let end = match client.start(connect, &place) {
         Ok(Some((sql, _listed))) => Session::new(&mut client, sql).run(),
@@ -191,7 +191,7 @@ impl From<Error> for Stop {
 
 /// A socket that stops reading at its deadline, however slowly the bytes come in.
 struct Socket {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     deadline: Option<Instant>,
 }
 
@@ -204,7 +204,7 @@ impl Read for Socket {
             }
             self.stream.set_read_timeout(Some(left))?;
         }
-        self.stream.read(buffer)
+        (&*self.stream).read(buffer)
     }
 }
 
@@ -216,7 +216,7 @@ struct Client {
 
 impl Client {
     fn flush(&mut self) -> io::Result<()> {
-        self.input.get_mut().stream.write_all(&self.out)?;
+        (&*self.input.get_ref().stream).write_all(&self.out)?;
         self.out.clear();
         // One large row shouldn't hold on to its memory.
         self.out.shrink_to(2 * ENOUGH);
@@ -283,7 +283,7 @@ impl Client {
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        let sql = hello.connect(connect)?;
+        let sql = hello.connect(connect, &self.input.get_ref().stream)?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(&hello, sql.settings(), listed.key);
@@ -405,9 +405,9 @@ impl Hello {
     }
 
     /// A session with the settings that the client asks for. Any user will do.
-    fn connect(&self, connect: &Connect) -> Result<Connection, Error> {
+    fn connect(&self, connect: &Connect, socket: &Arc<TcpStream>) -> Result<Connection, Error> {
         let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
-        let mut sql = connect(Login::new(&self.user, last("database")))?;
+        let mut sql = connect(Login::new(&self.user, last("database")), socket)?;
         // As in PostgreSQL these come first, so a setting with a place of its own goes before them.
         for (name, value) in switches(last("options").unwrap_or_default())? {
             sql.configure(&name, &value)?;
@@ -490,6 +490,7 @@ impl<'a> Session<'a> {
     }
 
     fn run(mut self) -> Result<(), Stop> {
+        self.check_seat()?;
         self.ready()?;
         loop {
             let message = self.client.message(self.sql.patience());
@@ -517,7 +518,7 @@ impl<'a> Session<'a> {
 
     /// Ends the session if it has lost its database, whatever it is at.
     fn check_seat(&self) -> Result<(), Stop> {
-        self.sql.over().map_or(Ok(()), |error| Err(Stop::Fatal(error)))
+        self.sql.check_seat().map_err(Stop::Fatal)
     }
 
     fn handle(&mut self, kind: u8, body: Body) -> Result<(), Stop> {

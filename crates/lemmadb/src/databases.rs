@@ -1,8 +1,8 @@
 //! Several databases for one server, in one folder.
 //!
 //! **Two names are never the same tables.** The folder holds one database, as it does for the shell and the library. Each
-//! other one is a folder in `databases`, with a log and a lock like any other. So the shell opens every one of them, and
-//! an earlier version of LemmaDB goes on with the first.
+//! other one is a folder in `databases` with the same files. So the shell opens every one of them, and an earlier version
+//! of LemmaDB goes on with the first.
 //!
 //! That first one has no name at first, and every name reaches it. So nobody has to make a database before the first
 //! use, and one that is older than names goes on as it is. The first client that uses a table gives it the name that it
@@ -13,17 +13,19 @@
 //! database for anything while they have the names. A database has a mutex of its own while it is opened, since that can
 //! take long, and only those who want the same one wait for it.
 
-use crate::log::{Folder, about, create, flush, remove};
+use crate::log::{Folder, about, create, flush, lock, put, remove};
 use crate::sql::Login;
 use crate::sql::ast::{DatabaseAction, Name};
+use crate::store::{CancelToken, Limits};
 use crate::{Connection, Database, Error, wire};
 use std::collections::HashMap;
-use std::fs;
 use std::io::{self, ErrorKind};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
+use std::{fs, thread};
 
 /// The database that is always there. Tools connect to it to make another one.
 const ALWAYS: &str = "postgres";
@@ -34,6 +36,11 @@ const OPTIONS: &str = "allow_connections true|connection_limit -1|encoding 6|enc
     encoding utf8|is_template false|lc_collate c|lc_collate posix|lc_ctype c|lc_ctype posix|locale c|locale posix|\
     locale_provider libc|owner |strategy file_copy|strategy wal_log|tablespace pg_default|template template0|\
     template template1";
+
+/// Who has just left a database can still be on the way out, so DROP looks this many times and rests in between. That
+/// makes five seconds, as in PostgreSQL.
+const LOOKS: usize = 250;
+const REST: Duration = Duration::from_millis(20);
 
 /// How a server opens one of its databases
 type Open = fn(&Path) -> Result<Database, Error>;
@@ -68,11 +75,26 @@ pub(crate) struct Seat {
     is_settled: AtomicBool,
     /// Why the session has to end, if it has to
     over: OnceLock<Error>,
+    /// What stops its statement, and the socket that it reads from
+    stop: OnceLock<(CancelToken, Arc<TcpStream>)>,
 }
 
 impl Names {
-    fn seats(&self) -> impl Iterator<Item = Arc<Seat>> {
-        self.seats.iter().filter_map(Weak::upgrade)
+    /// The sessions that came with this name and go on
+    fn users(&self, name: &str) -> Vec<Arc<Seat>> {
+        let seats = self.seats.iter().filter_map(Weak::upgrade);
+        seats.filter(|seat| seat.name == name && seat.check().is_ok()).collect()
+    }
+
+    /// Closes a database, and nobody who is still in there can go on. `false` if somebody opens it or is at work there
+    /// at this moment.
+    fn close(&mut self, folder: &Path) -> bool {
+        let Some(home) = self.homes.get(folder) else { return true };
+        let is_closed = home.try_lock().is_ok_and(|it| it.as_ref().is_none_or(|it| it.store.close(terminated())));
+        if is_closed {
+            self.homes.remove(folder);
+        }
+        is_closed
     }
 
     /// PostgreSQL's error for a name that no database has
@@ -99,23 +121,27 @@ impl Databases {
     /// it names.
     pub fn serve(self, listener: TcpListener) -> io::Result<()> {
         let all = Arc::new(self);
-        wire::serve_with(Arc::new(move |login| all.connect(login)), listener)
+        wire::serve_with(Arc::new(move |login, socket| all.connect(login, socket)), listener)
     }
 
     fn names(&self) -> MutexGuard<'_, Names> {
         self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connect(self: &Arc<Self>, mut login: Login) -> Result<Connection, Error> {
+    fn connect(self: &Arc<Self>, mut login: Login, socket: &Arc<TcpStream>) -> Result<Connection, Error> {
         let (seat, folder) = self.seat(&login.database)?;
         let mut home = seat.home.lock().unwrap_or_else(PoisonError::into_inner);
+        // If somebody has dropped it since, opening it would make an empty one.
+        seat.check()?;
         let database = match &*home {
             Some(database) => database.clone(),
             None => home.insert((self.open)(&folder)?).clone(),
         };
         drop(home);
-        login.seat = Some(seat);
-        Ok(database.connect_as(login))
+        login.seat = Some(seat.clone());
+        let session = database.connect_as(login);
+        let _ = seat.stop.set((session.cancel_token(), socket.clone()));
+        Ok(session)
     }
 
     /// Finds the database with this name, and counts the session there before it is open.
@@ -133,22 +159,20 @@ impl Databases {
         };
         let is_settled = AtomicBool::new(names.first.is_some() || folder != self.folder);
         let home = names.homes.entry(folder.clone()).or_default().clone();
-        let seat = Seat { all: self.clone(), home, name: name.to_string(), is_settled, over: OnceLock::new() };
-        let seat = Arc::new(seat);
+        let (all, name, over, stop) = (self.clone(), name.to_string(), OnceLock::new(), OnceLock::new());
+        let seat = Arc::new(Seat { all, home, name, is_settled, over, stop });
         names.seats.retain(|seat| seat.strong_count() > 0);
         names.seats.push(Arc::downgrade(&seat));
         Ok((seat, folder))
     }
 
-    /// The folder of the database that has this name, if there is one. Without a log a folder is only what a crash has
-    /// left.
+    /// The folder of the database that has this name, if there is one. Without a log a folder is none.
     fn find(&self, names: &Names, name: &str) -> Result<Option<PathBuf>, Error> {
         if names.first.as_deref() == Some(name) {
             return Ok(Some(self.folder.clone()));
         }
         let folder = self.folder_of(name);
-        let is_there = names.homes.contains_key(&folder) || folder.join("log").try_exists()?;
-        Ok(is_there.then_some(folder))
+        Ok(folder.join("log").try_exists()?.then_some(folder))
     }
 
     /// Where the database with this name is, if it isn't the first one. A Mac takes `Shop` and `shop` for the same, and
@@ -162,8 +186,7 @@ impl Databases {
     /// Whether no other database can have this name. While the first one has none, a session can be in there by any name
     /// and give it that one with its next statement.
     fn is_taken(&self, names: &Names, name: &str) -> Result<bool, Error> {
-        let is_in_use = names.seats().any(|seat| seat.name == name && seat.over().is_none());
-        Ok(is_in_use || TEMPLATES.contains(&name) || self.find(names, name)?.is_some())
+        Ok(!names.users(name).is_empty() || TEMPLATES.contains(&name) || self.find(names, name)?.is_some())
     }
 
     fn create(&self, name: &str) -> Result<(), Error> {
@@ -174,18 +197,89 @@ impl Databases {
         self.make(name).map(|_| ())
     }
 
-    /// Makes an empty database, or one of what a crash has left. It is durable once this returns.
+    /// Drops the database with this name once nobody is in it. FORCE ends all who are.
+    fn drop_database(&self, me: &Seat, name: &str, is_forced: bool, limits: &Limits) -> Result<(), Error> {
+        if TEMPLATES.contains(&name) {
+            return Err(Error::new("42809", "cannot drop a template database"));
+        }
+        if me.name == name {
+            return Err(Error::new("55006", "cannot drop the currently open database"));
+        }
+        let mut count = 0;
+        for _ in 0..LOOKS {
+            let mut names = self.names();
+            let folder = self.find(&names, name)?;
+            // While the first database has no name, any will do for it. If it is empty too, nothing is left to be done.
+            if folder.is_none() && name != ALWAYS && (names.first.is_some() || names.is_older) {
+                return Err(names.unknown(name));
+            }
+            let others = names.users(name);
+            if !others.is_empty() {
+                count = others.len();
+            }
+            if is_forced {
+                others.iter().for_each(|other| other.end());
+            }
+            let is_free = is_forced || others.is_empty();
+            match folder {
+                None if is_free => return Ok(()),
+                Some(folder) if is_free && names.close(&folder) => return Ok(self.remove(&mut names, &folder)?),
+                _ => {}
+            }
+            drop(names);
+            limits.check()?;
+            thread::sleep(REST);
+        }
+        let (are, sessions) = if count == 1 { ("is", "session") } else { ("are", "sessions") };
+        Err(Error::new("55006", format!("database \"{name}\" is being accessed by other users"))
+            .detail(format!("There {are} {count} other {sessions} using the database.")))
+    }
+
+    /// Takes a closed database off the disk. After a crash it is there with all that it had, or gone. The first one can
+    /// also be empty and still have its name, since nobody may reach its tables by another one.
+    fn remove(&self, names: &mut Names, folder: &Path) -> io::Result<()> {
+        let _lock = lock(folder)?;
+        let is_first = folder == self.folder;
+        if is_first {
+            put(folder, &[], || Ok(()))?;
+            flush(folder)?;
+        }
+        remove(&folder.join("name"))?;
+        flush(folder)?;
+        if is_first {
+            (names.first, names.is_older) = (None, false);
+            return Ok(());
+        }
+        remove(&folder.join("log"))?;
+        flush(folder)?;
+        // The rest is no database any more.
+        let _ = fs::remove_dir_all(folder);
+        Ok(())
+    }
+
+    /// Makes an empty database, or one of what a crash has left. It is durable once this returns. If one with a name has
+    /// lost its log, that is an error, or its loss would stay hidden.
     fn make(&self, name: &str) -> Result<PathBuf, Error> {
         let folder = self.folder_of(name);
         Folder::open(&folder)?;
+        set_name(&folder, name)?;
         Ok(folder)
     }
 }
 
 impl Seat {
     /// Why the session has to end, if it has to
-    pub fn over(&self) -> Option<Error> {
-        self.over.get().cloned()
+    pub fn check(&self) -> Result<(), Error> {
+        self.over.get().map_or(Ok(()), |error| Err(error.clone()))
+    }
+
+    /// Ends the session, whatever it is at. Its client can still read why.
+    fn end(&self) {
+        let _ = self.over.set(terminated());
+        if let Some((statement, socket)) = self.stop.get() {
+            statement.cancel();
+            let _ = socket.shutdown(Shutdown::Read);
+        }
     }
 
     /// Called before the session uses a table, and gives what to tell its client. `closes` is for a statement that drops
@@ -199,9 +293,7 @@ impl Seat {
         }
         let (name, shown) = (&self.name, Name::new(&self.name, 0));
         let mut names = self.all.names();
-        if let Some(error) = self.over() {
-            return Err(error);
-        }
+        self.check()?;
         let mut notice = None;
         if names.first.is_none() {
             if names.is_older && closes {
@@ -212,7 +304,8 @@ impl Seat {
             }
             set_name(&self.all.folder, name)?;
             names.first = Some(name.clone());
-            for other in names.seats().filter(|it| it.name != *name && Arc::ptr_eq(&it.home, &self.home)) {
+            let others = names.seats.iter().filter_map(Weak::upgrade);
+            for other in others.filter(|it| it.name != *name && Arc::ptr_eq(&it.home, &self.home)) {
                 let why =
                     format!("The first client that used a table here has given this database the name \"{name}\".");
                 let _ = other.over.set(terminated().detail(why));
@@ -225,8 +318,13 @@ impl Seat {
     }
 }
 
-/// Does what CREATE DATABASE says.
-pub(crate) fn act(login: &Login, name: &Name, action: &DatabaseAction) -> Result<(), Error> {
+/// Does what CREATE and DROP DATABASE say, and gives what to tell the client.
+pub(crate) fn act(
+    login: &Login,
+    name: &Name,
+    action: &DatabaseAction,
+    limits: &Limits,
+) -> Result<Option<Error>, Error> {
     let Some(seat) = &login.seat else {
         let error = Error::unsupported(format!("{} outside of `lemmadb serve`", action.tag())).at(name.at);
         return Err(error.hint("Another folder is another database."));
@@ -234,9 +332,18 @@ pub(crate) fn act(login: &Login, name: &Name, action: &DatabaseAction) -> Result
     match action {
         DatabaseAction::Create(options) => {
             check_options(options, &login.user)?;
-            seat.all.create(&name.text)
+            seat.all.create(&name.text)?;
+        }
+        DatabaseAction::Drop { if_exists, is_forced } => {
+            match seat.all.drop_database(seat, &name.text, *is_forced, limits) {
+                Err(error) if *if_exists && error.code == "3D000" => {
+                    return Ok(Some(Error::new("00000", format!("{}, skipping", error.message))));
+                }
+                done => done?,
+            }
         }
     }
+    Ok(None)
 }
 
 fn check_options(options: &[(Name, Option<String>)], user: &str) -> Result<(), Error> {
@@ -265,7 +372,7 @@ fn terminated() -> Error {
     Error::new("57P01", "terminating connection due to administrator command")
 }
 
-/// The name of the first database in this folder, if it has one yet
+/// The name of the database in this folder, if it has one yet
 fn name_in(folder: &Path) -> io::Result<Option<String>> {
     let path = folder.join("name");
     let text = match fs::read_to_string(&path) {
@@ -281,8 +388,8 @@ fn name_in(folder: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Gives the first database in this folder a name. A crash leaves the one that it had before, or this one, which is
-/// durable once this returns.
+/// Gives the database in this folder a name. A crash leaves the one that it had before, or this one, which is durable
+/// once this returns.
 fn set_name(folder: &Path, name: &str) -> io::Result<()> {
     let draft = folder.join("name.new");
     remove(&draft)?;

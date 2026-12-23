@@ -15,7 +15,7 @@ fn connect(db: &Database, patience: Duration) -> (UnixStream, thread::JoinHandle
     let (db, server) = (db.clone(), TcpStream::from(OwnedFd::from(server)));
     let thread = thread::Builder::new().stack_size(STACK);
     let place = Place { number: 1, is_full: false, tokens: Tokens::default(), patience };
-    (client, thread.spawn(move || talk(&move |login| Ok(db.connect_as(login)), server, place)).unwrap())
+    (client, thread.spawn(move || talk(&move |login, _| Ok(db.connect_as(login)), server, place)).unwrap())
 }
 
 /// Sends the bytes, hangs up, and gives what the server said to that. A panic there is one here too.

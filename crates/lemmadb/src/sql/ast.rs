@@ -105,6 +105,8 @@ impl Statement {
 pub enum DatabaseAction {
     /// With its options, each with a value or `None` for `DEFAULT`
     Create(Vec<(Name, Option<String>)>),
+    /// `is_forced` ends the sessions that are in it.
+    Drop { if_exists: bool, is_forced: bool },
 }
 
 impl DatabaseAction {
@@ -112,6 +114,7 @@ impl DatabaseAction {
     pub fn tag(&self) -> &'static str {
         match self {
             DatabaseAction::Create(_) => "CREATE DATABASE",
+            DatabaseAction::Drop { .. } => "DROP DATABASE",
         }
     }
 }

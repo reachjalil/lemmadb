@@ -7,8 +7,8 @@ A part is a function below whose name begins with `play_`. It has sessions that 
 say something there. Each part runs on both servers, and all that they answer has to be the same: rows, tags, errors with
 their details and places, and notices. Without a PART all of them run.
 
-Hints aren't compared, since LemmaDB has some that PostgreSQL doesn't. How a new server gets its first name is LemmaDB's
-own, and crates/lemmadb/tests/databases.rs tests that.
+Hints aren't compared, since LemmaDB has some that PostgreSQL doesn't. LemmaDB's first database gets its name in a way of
+its own, which crates/lemmadb/tests/databases.rs tests. Here it has one that no part uses.
 """
 import argparse
 import difflib
@@ -28,8 +28,9 @@ class Stage:
 
     def __init__(self, server):
         self.server, self.sessions, self.said = server, {}, []
-        if server.name == "PostgreSQL":
-            server.connect(seconds=PATIENCE).rows("CREATE DATABASE shop")
+        if server.name == "LemmaDB":
+            server.connect(database="the first").rows(TABLE)
+        server.connect(seconds=PATIENCE).rows("CREATE DATABASE shop")
         server.connect(database="shop").rows(TABLE)
 
     def connect(self, who, database):
@@ -53,6 +54,10 @@ class Stage:
 
     def leave(self, who):
         self.sessions.pop(who).close()
+
+    def end(self, who):
+        """The server has ended this session, and has said why."""
+        self.said.append(f"{who} hears\n{shown([self.sessions.pop(who).farewell()])}")
 
 
 def plain(answer):
@@ -105,7 +110,7 @@ def play_create(stage):
 
 def play_options(stage):
     stage.connect("boss", "postgres")
-    fine = ["WITH", "WITH ENCODING = 'unicode'", "encoding utf8 template template0", "ENCODING 6 TEMPLATE = template1",
+    fine = ["WITH", """WITH ENCODING = "unicode" """, "encoding utf8 template template0", "ENCODING 6 TEMPLATE = template1",
             """OWNER "postgres" LC_COLLATE = 'C' LC_CTYPE 'C' ENCODING 'UTF-8'""", "OWNER = postgres LOCALE 'C'",
             "TEMPLATE DEFAULT OWNER DEFAULT ENCODING = DEFAULT LOCALE DEFAULT TABLESPACE DEFAULT CONNECTION LIMIT DEFAULT",
             "TABLESPACE pg_default CONNECTION LIMIT -1 ALLOW_CONNECTIONS true IS_TEMPLATE = false STRATEGY 'wal_log'"]
@@ -122,6 +127,45 @@ def play_blocks(stage):
               "SELECT 1; CREATE DATABASE one", "CREATE DATABASE one; SELECT 1", "CREATE DATABASE one; CREATE DATABASE two",
               "BEGIN; CREATE DATABASE one OWNER nobody", "ROLLBACK", "PREPARE make AS CREATE DATABASE one")
     stage.connect("nobody", "one")
+
+
+def play_drop(stage):
+    """Nobody loses a database that they are in, and those who have just left don't count."""
+    for who, database in [("boss", "postgres"), ("one", "shop"), ("two", "shop")]:
+        stage.connect(who, database)
+    stage.ask("boss", "DROP DATABASE nothing", "DROP DATABASE IF EXISTS nothing", "DROP DATABASE postgres",
+              "DROP DATABASE IF EXISTS postgres", "DROP DATABASE template1", "DROP DATABASE template0 WITH (FORCE)",
+              "BEGIN", "DROP DATABASE shop", "ROLLBACK", "SELECT 1; DROP DATABASE nothing", "DROP DATABASE",
+              "DROP DATABASE shop WITH FORCE", "DROP DATABASE shop FORCE", "DROP DATABASE shop WITH ()",
+              "DROP DATABASE shop WITH (FORCE true)", "DROP DATABASE shop CASCADE", "DROP DATABASE shop, nothing",
+              "DROP DATABASE IF NOT EXISTS shop", "DROP DATABASE 'shop'", "DROP DATABASE shop")
+    stage.leave("one")
+    stage.ask("boss", "DROP DATABASE shop")
+    stage.ask("two", "SELECT * FROM item ORDER BY id")
+    stage.leave("two")
+    stage.ask("boss", "DROP DATABASE shop", "DROP DATABASE shop")
+    stage.connect("late", "shop")
+    stage.ask("boss", "CREATE DATABASE shop")
+    stage.connect("new", "shop")
+    stage.ask("new", "SELECT * FROM item", "CREATE TABLE item (id int)", "SELECT * FROM item")
+    stage.leave("new")
+    stage.ask("boss", "DROP DATABASE IF EXISTS shop", params=())
+
+
+def play_force(stage):
+    """All sessions of the dropped database end, and each hears why."""
+    stage.connect("boss", "postgres")
+    clients = ["idle", "reader", "writer", "failed"]
+    for who in clients:
+        stage.connect(who, "shop")
+    stage.ask("reader", "BEGIN", "SELECT * FROM item ORDER BY id")
+    stage.ask("writer", "BEGIN", "INSERT INTO item VALUES (3, 'table')")
+    stage.ask("failed", "BEGIN", "SELECT 1/0")
+    stage.ask("boss", "DROP DATABASE shop WITH (FORCE, FORCE)")
+    for who in clients:
+        stage.end(who)
+    stage.connect("late", "shop")
+    stage.ask("boss", "CREATE DATABASE shop", "DROP DATABASE shop (FORCE)", "DROP DATABASE IF EXISTS shop (FORCE)")
 
 
 def compare(part, postgres, program):
