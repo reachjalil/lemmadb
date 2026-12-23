@@ -3,7 +3,7 @@
 //! The rules are PostgreSQL's. A quoted literal, a NULL and a parameter have no type by themselves and take
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
-use super::ast::{Binary, Call, Expr, Name, Node};
+use super::ast::{Arm, Binary, Call, Expr, Name, Node};
 use super::eval::{Const, Exp, Op};
 use super::lex::{LONGEST, clip};
 use super::types::{Type, check_text, day_of, from_float, to_float};
@@ -796,19 +796,19 @@ impl<'a> Binder<'a> {
     fn case(
         &mut self,
         operand: Option<&Expr>,
-        arms: &[(Expr, Expr)],
+        arms: &[Arm],
         otherwise: Option<&Expr>,
         at: usize,
     ) -> Result<Typed, Error> {
         // An operand that has no type is a text, also if it is compared with something else.
         let operand = operand.map(|operand| self.expr(operand).and_then(|it| self.settle(it, Text))).transpose()?;
         let (mut tests, mut values) = (Vec::new(), Vec::new());
-        for (test, value) in arms {
+        for Arm { test, value, at } in arms {
             tests.push(match &operand {
                 None => self.condition(test, "CASE/WHEN")?,
                 Some(operand) => {
                     let (test, operand) = (self.expr(test)?, self.copy(operand)?);
-                    self.binary(Binary::Equal, operand, test, at)?.exp
+                    self.binary(Binary::Equal, operand, test, *at)?.exp
                 }
             });
             values.push(self.expr(value)?);

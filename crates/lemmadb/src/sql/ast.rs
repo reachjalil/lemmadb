@@ -277,9 +277,24 @@ pub enum Node {
     /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second is
     Like(Box<Expr>, Box<Expr>, bool, bool),
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
-    Case(Option<Box<Expr>>, Vec<(Expr, Expr)>, Option<Box<Expr>>),
+    Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
     Call(Call),
+}
+
+/// `WHEN test THEN value`
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub test: Expr,
+    pub value: Expr,
+    /// Where `WHEN` is. PostgreSQL points there if it can't compare the operand with the test.
+    pub at: usize,
+}
+
+impl PartialEq for Arm {
+    fn eq(&self, other: &Arm) -> bool {
+        self.test == other.test && self.value == other.value
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

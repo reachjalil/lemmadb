@@ -534,7 +534,7 @@ impl Random {
             11 => Node::In(one, self.some(1, |random| random.expr(depth)), not),
             12 => self.one_of(&[Node::Between(one.clone(), two.clone(), three, not), Node::Like(one, two, not, flag)]),
             13 => {
-                let arms = self.some(1, |random| (random.expr(depth), random.expr(depth)));
+                let arms = self.some(1, |random| Arm { test: random.expr(depth), value: random.expr(depth), at: 0 });
                 Node::Case(flag.then_some(one), arms, not.then_some(two))
             }
             14 => Node::Cast(one, self.kind()),

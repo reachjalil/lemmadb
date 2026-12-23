@@ -292,7 +292,7 @@ impl Display for Expr {
             Node::Case(operand, arms, otherwise) => {
                 out.write_str("CASE")?;
                 operand.iter().try_for_each(|operand| write!(out, " {operand}"))?;
-                arms.iter().try_for_each(|(test, value)| write!(out, " WHEN {test} THEN {value}"))?;
+                arms.iter().try_for_each(|arm| write!(out, " WHEN {} THEN {}", arm.test, arm.value))?;
                 write!(out, "{} END", clause("ELSE", otherwise))
             }
             Node::Call(call) => call.fmt(out),

@@ -58,6 +58,7 @@ SELECT length(5);
 SELECT kind || height, height || kind FROM tree;
 SELECT height || height FROM tree;
 SELECT CASE WHEN 1 THEN 2 END;
+SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' END FROM tree;
 SELECT kind IN (1, 2) FROM tree;
 SELECT height BETWEEN 1 AND 'high' FROM tree;
 

@@ -193,6 +193,11 @@ SELECT CASE WHEN 1 THEN 2 END;
 ERROR:  42804: argument of CASE/WHEN must be type boolean, not type integer
 LINE 1: SELECT CASE WHEN 1 THEN 2 END;
                          ^
+SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' END FROM tree;
+ERROR:  42883: operator does not exist: integer = text
+LINE 1: SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' E...
+                                             ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
 SELECT kind IN (1, 2) FROM tree;
 ERROR:  42883: operator does not exist: text = integer
 LINE 1: SELECT kind IN (1, 2) FROM tree;

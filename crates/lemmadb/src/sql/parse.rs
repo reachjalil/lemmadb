@@ -1273,10 +1273,11 @@ impl Parser<'_> {
         let operand = if self.is("when") { None } else { Some(Box::new(self.expr()?)) };
         let mut arms = Vec::new();
         while arms.is_empty() || self.is("when") {
+            let at = self.at();
             self.expect("when")?;
             let test = self.expr()?;
             self.expect("then")?;
-            arms.push((test, self.expr()?));
+            arms.push(Arm { test, value: self.expr()?, at });
         }
         let otherwise = self.optional("else")?.map(Box::new);
         self.expect("end")?;
