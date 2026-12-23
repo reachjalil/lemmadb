@@ -278,6 +278,15 @@ impl Table {
         Some(Sequence { name, table, counter: (self.number, at), range, owner: None })
     }
 
+    /// What messages call its sort
+    pub fn sorts(&self) -> &'static str {
+        match self {
+            Table { sequence: Some(_), .. } => "sequences",
+            Table { view: Some(_), .. } => "views",
+            _ => "tables",
+        }
+    }
+
     /// The places of its counters beside its number in the engine
     pub fn counters(&self) -> Vec<usize> {
         let columns = (0..self.columns.len()).filter(|at| self.counting(*at).is_some());
@@ -355,8 +364,8 @@ impl Work<'_> {
         }
         let mut claimed = String::new();
         loop {
-            let sequence = self.table(name)?.sequence.clone();
-            let sequence = sequence.ok_or_else(|| cannot_open(&name.text, "tables"))?;
+            let table = self.table(name)?;
+            let sequence = table.sequence.clone().ok_or_else(|| cannot_open(&name.text, table.sorts()))?;
             if !takes || sequence.table == claimed {
                 return Ok(sequence);
             }
@@ -784,8 +793,8 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The tables and the sequences in the catalog whose text begins like this
-    fn relations(&mut self, begins: &str) -> Vec<Arc<Table>> {
+    /// The tables, sequences and views in the catalog whose text begins like this
+    pub fn relations(&mut self, begins: &str) -> Vec<Arc<Table>> {
         let (db, xid) = (self.turn.view(), self.transaction.xid);
         let rows = db.scan(xid, SCHEMA).unwrap_or_default();
         let tables = rows.iter().filter(|(_, row)| text_at(row, 0) == "table" && text_at(row, 4).starts_with(begins));
@@ -810,12 +819,14 @@ impl Work<'_> {
         all.filter(|sequence| sequence.owner.is_some()).map(|sequence| sequence.name).collect()
     }
 
-    /// Drops sequences. Defaults that use them go with CASCADE, and otherwise there is an error, which says `what` can't
-    /// be dropped and why. A table that is changing has its new definition only in `draft`.
+    /// Drops sequences. Defaults that use them go with CASCADE, as do these views, each of which has what it rests on beside
+    /// it. Otherwise there is an error, which says `what` can't be dropped and why. A table that is changing has its new
+    /// definition only in `draft`.
     pub fn drop_sequences(
         &mut self,
         what: &str,
         gone: &[String],
+        views: Vec<(String, String)>,
         cascades: bool,
         draft: &mut Table,
     ) -> Result<(), Error> {
@@ -823,24 +834,25 @@ impl Work<'_> {
             let entries = self.close(name)?.map_or(Vec::new(), |(_, entries)| entries);
             entries.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
         }
-        let (mut defaults, mut details) = (Vec::new(), Vec::new());
+        let mut lost = Vec::new();
         for name in gone.iter().rev() {
             let others = self.relations("");
             for table in others.iter().map(|table| if table.name == draft.name { &*draft } else { table }) {
                 for at in table.users(name) {
                     let column = &table.columns[at].name.text;
                     let default = format!("default value for column {column} of table {}", self.described(&table.name));
-                    details.push(format!("{default} depends on sequence {}", self.described(name)));
-                    defaults.push(format!("drop cascades to {default}"));
+                    lost.push((default, format!("sequence {}", self.described(name))));
                 }
             }
         }
-        if !cascades && !defaults.is_empty() {
-            let error = Error::new("2BP01", format!("cannot drop {what}"));
-            let hint = "Use DROP ... CASCADE to drop the dependent objects too.";
-            return Err(error.detail(details.join("\n")).hint(hint));
+        lost.extend(views);
+        if !cascades && !lost.is_empty() {
+            let details: Vec<String> = lost.iter().map(|(it, on)| format!("{it} depends on {on}")).collect();
+            let error = Error::new("2BP01", format!("cannot drop {what}")).detail(details.join("\n"));
+            return Err(error.hint("Use DROP ... CASCADE to drop the dependent objects too."));
         }
-        self.notices.extend(match &defaults[..] {
+        let lost: Vec<String> = lost.iter().map(|(it, _)| format!("drop cascades to {it}")).collect();
+        self.notices.extend(match &lost[..] {
             [] => None,
             [only] => Some(Error::new("00000", only)),
             all => {

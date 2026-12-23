@@ -19,6 +19,7 @@ use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{
     Math, NAMES, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
 };
+use super::view::Views;
 use super::with::WithQuery;
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
@@ -31,6 +32,7 @@ use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::{iter, mem};
 
@@ -82,6 +84,7 @@ pub struct Context {
     /// While a new definition is read, the times in it that a session with other settings would read in another way:
     /// where each one stands, and how it has to be written instead
     pub rewritten: Option<Vec<(usize, String)>>,
+    pub views: Views,
     /// The types of the parameters. `Unknown` until a place settles one
     pub params: Vec<Type>,
     /// The values of the parameters, once the statement runs
@@ -118,6 +121,7 @@ impl Context {
             literals: style,
             style: Cell::new(style),
             rewritten: None,
+            views: Views::default(),
             settings: RefCell::new(settings),
             params,
             values,
@@ -169,19 +173,31 @@ pub struct Field {
     pub exp: Exp,
     /// Whether a join has made one column of it and another. Then only `t.x` means it, and neither `x` nor `*`.
     pub is_merged: bool,
+    /// Set once somebody uses it, if that matters
+    pub is_used: Option<Rc<Cell<bool>>>,
 }
 
 impl Field {
+    pub fn new(name: String, kind: Type, exp: Exp) -> Field {
+        Field { name, kind, exp, is_merged: false, is_used: None }
+    }
+
+    /// What it is, for somebody who uses it
+    fn using(&self) -> (Exp, Type) {
+        self.is_used.iter().for_each(|is_used| is_used.set(true));
+        (self.exp.clone(), self.kind)
+    }
+
     /// The same as an entry of a select list, for a `*` at this place
     pub fn output(&self, at: usize) -> (String, Typed) {
-        (self.name.clone(), Typed { exp: self.exp.clone(), kind: self.kind, at })
+        let (exp, kind) = self.using();
+        (self.name.clone(), Typed { exp, kind, at })
     }
 }
 
 /// These columns, of which the first one has this place in a row of all sources
 pub fn fields(columns: Vec<Column>, first: usize) -> Vec<Field> {
-    let field = |(at, Column { name, kind })| Field { name, kind, exp: Exp::Column(at), is_merged: false };
-    (first..).zip(columns).map(field).collect()
+    (first..).zip(columns).map(|(at, Column { name, kind })| Field::new(name, kind, Exp::Column(at))).collect()
 }
 
 impl Source {
@@ -347,6 +363,10 @@ const FUNCTIONS: &[Function] = &[
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("pg_get_constraintdef", &[Oid], Text, Op::System(Fact::Constraint)),
     ("pg_get_constraintdef", &[Oid, Bool], Text, Op::System(Fact::Constraint)),
+    ("pg_get_viewdef", &[Oid], Text, Op::System(Fact::View)),
+    ("pg_get_viewdef", &[Oid, Bool], Text, Op::System(Fact::View)),
+    ("pg_get_viewdef", &[Text], Text, Op::System(Fact::View)),
+    ("pg_get_viewdef", &[Text, Bool], Text, Op::System(Fact::View)),
     ("pg_get_expr", &[Text, Oid], Text, Op::System(Fact::Itself)),
     ("pg_get_expr", &[Text, Oid, Bool], Text, Op::System(Fact::Itself)),
     ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
@@ -536,7 +556,7 @@ fn is_on_arrays(name: &str) -> bool {
     ON_ARRAYS.iter().any(|(own, ..)| *own == name)
 }
 
-fn is_aggregate(name: &str) -> bool {
+pub fn is_aggregate(name: &str) -> bool {
     AGGREGATES.contains(&name) || on_json::TOTALS.contains(&name) || SUMS.iter().any(|(own, _)| *own == name)
 }
 
@@ -924,7 +944,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             Exp::Const(Const(Value::Text(text))) => {
                 let (text, context) = (check_text(&text)?, &mut self.work.context);
                 // Every session reads a definition that is kept, and so all of them read it in the same way.
-                let is_kept = matches!(self.place, DEFAULTS | CHECKS) && context.rewritten.is_none();
+                let is_kept = matches!(self.place, DEFAULTS | CHECKS) || context.views.is_reading();
+                let is_kept = is_kept && context.rewritten.is_none();
                 let style = if is_kept { Style::default() } else { context.literals };
                 let value = kind.parse_in(text, style).map_err(|error| error.at(it.at))?;
                 if let Some(rewritten) = &mut context.rewritten
@@ -960,6 +981,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (is_known, at) = (matches!(it.exp, Exp::Const(_)), it.at);
         if !kind.each().is_reg() || it.kind == kind {
             return Ok(it.cast(kind, asked));
+        }
+        if is_known && kind.each() == Regclass && self.work.context.views.is_making() {
+            // After a RENAME it would be the number of nothing.
+            return Err(Error::unsupported("the regclass of a table in a view").at(at));
         }
         self.work.list()?;
         let it = it.cast(kind, asked);
@@ -2218,7 +2243,7 @@ fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Res
     for source in sources.iter().filter(|source| table.is_none_or(|table| source.is(table))) {
         let is_other = found.is_some();
         for column in source.columns.iter().filter(is_it) {
-            if found.replace((column.exp.clone(), column.kind)).is_some() {
+            if found.replace(column.using()).is_some() {
                 let (code, what, name) = match table {
                     Some(table) if is_other => ("42P09", "table", table),
                     _ => ("42702", "column", name),

@@ -160,6 +160,8 @@ CREATE SEQUENCE s;
 CREATE TABLE "Two words" (id serial, a int DEFAULT nextval('s'), CHECK (a > 0));
 CREATE SEQUENCE owned OWNED BY "Two words".a;
 CREATE INDEX i ON "Two words" (a);
+CREATE VIEW seen AS SELECT a FROM "Two words";
+CREATE VIEW "All seen" AS SELECT count(*) FROM seen;
 INSERT INTO "Two words" DEFAULT VALUES;
 DROP SCHEMA public;
 DROP SCHEMA IF EXISTS nosuch, public RESTRICT;

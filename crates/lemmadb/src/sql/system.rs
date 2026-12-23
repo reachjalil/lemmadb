@@ -99,6 +99,8 @@ pub enum Fact {
     User,
     /// Whether a query finds something by its name alone, if that has a number of this type
     Visible(Type),
+    /// `pg_get_viewdef`
+    View,
 }
 
 fn text(text: &str) -> Value {
@@ -209,6 +211,8 @@ fn procedures() -> impl Iterator<Item = (u32, &'static str)> {
 enum What {
     /// The table itself
     Table,
+    /// One with a query in the place of a table
+    View,
     Index,
     /// One with an entry of its own in the place of a table, or the one behind a column
     Sequence,
@@ -219,7 +223,7 @@ enum What {
     Default,
 }
 
-const RELATIONS: &[What] = &[What::Table, What::Index, What::Sequence];
+const RELATIONS: &[What] = &[What::Table, What::View, What::Index, What::Sequence];
 const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key];
 
 struct Part {
@@ -243,12 +247,10 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
         let (schema, name) = system.names();
         let column = |Column { name, kind }: &Column| ColumnDef::new(Name::new(name, 0), *kind);
         let columns = system.columns.iter().map(column).collect();
-        let table = Arc::new(Table { name: name.to_string(), columns, ..Table::default() });
-        Listed {
-            schema,
-            table,
-            parts: vec![Part { what: What::Table, at: 0, name: name.to_string(), number: system.number }],
-        }
+        let (name, number) = (name.to_string(), system.number);
+        let what = if number < VIEWS { What::Table } else { What::View };
+        let table = Arc::new(Table { name: name.clone(), columns, ..Table::default() });
+        Listed { schema, table, parts: vec![Part { what, at: 0, name, number }] }
     };
     SYSTEMS.0.iter().map(listed).collect()
 });
@@ -265,7 +267,7 @@ pub struct Listing {
 fn wanted(what: What, table: &str, name: &str) -> u32 {
     let key = match what {
         // No two relations have the same name.
-        What::Table | What::Index | What::Sequence => name.to_string(),
+        What::Table | What::View | What::Index | What::Sequence => name.to_string(),
         What::Default => format!("{table}\0{name}\0default"),
         _ => format!("{table}\0{name}"),
     };
@@ -280,7 +282,12 @@ fn parts(table: &Table) -> Vec<Part> {
     let mut add = |what, at, name: &str| {
         parts.push(Part { what, at, name: name.to_string(), number: wanted(what, &table.name, name) });
     };
-    add(if table.sequence.is_some() { What::Sequence } else { What::Table }, 0, &table.name);
+    let what = match (&table.sequence, &table.view) {
+        (None, None) => What::Table,
+        (None, _) => What::View,
+        _ => What::Sequence,
+    };
+    add(what, 0, &table.name);
     table.indexes.iter().enumerate().for_each(|(at, index)| add(What::Index, at, &index.name));
     table.checks.iter().enumerate().for_each(|(at, check)| add(What::Check, at, &check.name.text));
     let mut names = Vec::new();
@@ -417,16 +424,18 @@ impl Listing {
             "pg_namespace" => {
                 Box::new(SCHEMAS.iter().map(|(number, name, owner)| vec![int(*number), text(name), int(*owner)]))
             }
-            "pg_tables" => {
-                Box::new(self.parts(&[What::Table]).filter(|(_, part)| part.letter() == "r").map(move |(it, _)| {
-                    vec![
-                        text(it.schema),
-                        text(&it.table.name),
-                        text(&login.user),
-                        Value::Flag(!it.table.indexes.is_empty()),
-                    ]
-                }))
-            }
+            "pg_tables" => Box::new(self.parts(&[What::Table]).map(move |(it, _)| {
+                vec![
+                    text(it.schema),
+                    text(&it.table.name),
+                    text(&login.user),
+                    Value::Flag(!it.table.indexes.is_empty()),
+                ]
+            })),
+            "pg_views" => Box::new(self.parts(&[What::View]).map(move |(it, _)| {
+                let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
+                vec![text(it.schema), text(&it.table.name), text(&login.user), definition]
+            })),
             _ => return Ok(Box::new(system.rows.iter().map(|row| row.iter().map(copy_value).collect()))),
         };
         Ok(Box::new(made.map(|values| system.row(values))))
@@ -468,7 +477,7 @@ impl Part {
         match self.what {
             What::Index => "i",
             What::Sequence => "S",
-            _ if (VIEWS..FIRST).contains(&self.number) => "v",
+            What::View => "v",
             _ => "r",
         }
     }
@@ -482,7 +491,7 @@ impl Listed {
     /// The places of the columns that a part is about
     fn places(&self, part: &Part) -> Vec<usize> {
         match part.what {
-            What::Table => (0..self.table.columns.len()).collect(),
+            What::Table | What::View => (0..self.table.columns.len()).collect(),
             What::Index | What::Key => self.table.indexes[part.at].columns.clone(),
             What::NotNull | What::Default | What::Sequence => vec![part.at],
             What::Check => {
@@ -531,7 +540,7 @@ impl Listed {
             text(&part.name),
             int(schema),
             int(method),
-            int(if is_own { 0 } else { part.number }),
+            int(if is_own || letter == "v" { 0 } else { part.number }),
             Value::Flag(is_table && !self.table.indexes.is_empty()),
             text(letter),
             int(count),
@@ -564,7 +573,7 @@ impl Listed {
                 int(column.kind.size()),
                 Value::Int(place),
                 int(column.kind.modifier()),
-                int(u8::from(column.kind.element().is_some())),
+                int(u8::from(column.kind.element().is_some() && part.what != What::View)),
                 by_value,
                 align,
                 storage,
@@ -641,6 +650,11 @@ impl Listed {
 
     fn names(&self, places: &[usize]) -> String {
         places.iter().map(|at| quoted_name(&self.table.columns[*at].name.text)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The query of a view. Those of the catalog itself have none here.
+    fn definition(&self) -> Option<String> {
+        self.table.view.as_ref().map(|select| format!("{select};"))
     }
 
     /// CREATE INDEX for one of its indexes, with the schema of the table or without
@@ -858,6 +872,11 @@ impl Work<'_> {
             Fact::Constraint => {
                 let found = part()?.filter(|(_, part)| CONSTRAINTS.contains(&part.what));
                 found.map(|(it, part)| it.constraint_text(part, flag(1)))
+            }
+            Fact::View => {
+                let number = |name| self.number_of(check_text(name)?, Type::Regclass);
+                let view = if let Value::Text(name) = &args[0] { number(name)? } else { first };
+                self.listed()?.part(view).and_then(|(it, _)| it.definition())
             }
             Fact::Index => part()?.filter(|(_, part)| part.what == What::Index).map(|(it, part)| {
                 let columns = &it.table.indexes[part.at].columns;

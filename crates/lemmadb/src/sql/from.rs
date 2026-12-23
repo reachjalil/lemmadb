@@ -126,25 +126,38 @@ fn check_full(conditions: &[Condition], first: usize) -> Result<(), Error> {
     Err(Error::new("0A000", "FULL JOIN is only supported with merge-joinable or hash-joinable join conditions"))
 }
 
+/// What a name in FROM reads, and its columns
+fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
+    if let Some(found) = work.named(name)? {
+        return Ok(found);
+    }
+    if let Some(system) = system(name) {
+        work.list()?;
+        return Ok((Reads::System(system), system.columns.clone()));
+    }
+    let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
+    let columns = columns_of(&table);
+    Ok(match &table.sequence {
+        Some(_) if work.context.views.is_making() => {
+            return Err(Error::unsupported("a view of a sequence").at(name.at));
+        }
+        Some(sequence) => (Reads::Values(vec![work.row_of(sequence)]), columns),
+        None if table.view.is_some() => {
+            let query = work.open(&table)?;
+            let columns = query.columns.clone();
+            (Reads::Query(Box::new(query)), columns)
+        }
+        None => (Reads::Table(table), columns),
+    })
+}
+
 /// What an entry of FROM reads, with its own name and its columns
 fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&'f str, Reads, Vec<Column>), Error> {
     Ok(match from {
-        From::Table(name) => match (work.named(name)?, system(name)) {
-            (Some((from, columns)), _) => (&name.text, from, columns),
-            (None, Some(system)) => {
-                work.list()?;
-                (&name.text, Reads::System(system), system.columns.clone())
-            }
-            (None, None) => {
-                let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
-                let columns = columns_of(&table);
-                let from = match &table.sequence {
-                    Some(sequence) => Reads::Values(vec![work.row_of(sequence)]),
-                    None => Reads::Table(table),
-                };
-                (&name.text, from, columns)
-            }
-        },
+        From::Table(name) => {
+            let (from, columns) = named(work, name)?;
+            (&name.text, from, columns)
+        }
         From::Call(call, is_counted) => {
             let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
             // If there is only one column, an alias names it too.
@@ -297,7 +310,7 @@ impl Tables {
             } else {
                 both.swap_remove(is_right.into())
             };
-            columns.push(Field { name: name.clone(), kind: common, exp, is_merged: false });
+            columns.push(Field::new(name.clone(), common, exp));
         }
         let merged =
             Source { name: alias.map_or(String::new(), |alias| alias.text.clone()), columns, ..Source::default() };
@@ -408,24 +421,27 @@ impl Tables {
         *if is_open { &mut scope.sources } else { &mut scope.barred } = before;
         let ((own, from, mut columns), scope) = work.scoped(scope, |work| reads(work, from, alias.as_ref()))?;
         self.sources = if is_open { scope.sources } else { scope.barred };
-        let (name, hidden) = match (alias, &from) {
-            (Some(alias), Reads::Table(_) | Reads::System(_) | Reads::With(..)) => {
-                (&alias.text[..], Some(own.to_string()))
-            }
-            (Some(alias), _) => (&alias.text[..], None),
-            (None, Reads::Query(_)) => ("", Some(own.to_string())),
-            (None, _) => (own, None),
+        let relation = match &source.from {
+            From::Table(name) => Some(name),
+            _ => None,
+        };
+        let (name, hidden) = match alias {
+            Some(alias) => (&alias.text[..], relation.map(|name| name.text.clone())),
+            None if relation.is_none() && matches!(from, Reads::Query(_)) => ("", Some(own.to_string())),
+            None => (own, None),
         };
         rename(columns.iter_mut().map(|column| &mut column.name), names, || format!("table \"{name}\""))?;
-        let schema = match &from {
-            Reads::Table(_) if alias.is_none() => "public",
-            Reads::System(system) if alias.is_none() => system.names().0,
-            _ => "",
-        };
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
         let columns = fields(columns, first);
-        let source = Source { name: name.to_string(), hidden, schema, is_filled: false, key, columns };
+        let mut source = Source { name: name.to_string(), hidden, schema: "", is_filled: false, key, columns };
+        if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
+            let schema = if let Reads::System(system) = &from { system.names().0 } else { "public" };
+            if alias.is_none() || work.context.views.is_reading() {
+                source.schema = schema;
+            }
+            work.meet_views(relation, schema, &mut source, names.len());
+        }
         let label = match from {
             Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
             _ => source.shown().to_string(),

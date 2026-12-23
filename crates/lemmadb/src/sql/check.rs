@@ -146,8 +146,8 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     }
     match Table::read(rows) {
         Ok(table) => {
-            let said = table.indexes.into_iter().map(|index| (index.columns, index.unique));
-            table.columns.len() == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
+            let (width, said) = (table.width(), table.indexes.into_iter().map(|index| (index.columns, index.unique)));
+            width == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
         }
         // A newer version can have written this. Then only those who use the table get an error.
         Err(error) => error.code == "0A000",

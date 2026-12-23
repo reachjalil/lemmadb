@@ -25,7 +25,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   model of both is there already, with a proof that it's enough to wait for the flush.
 - **Foreign keys and `SELECT .. FOR UPDATE`.** The engine has the locks on rows that both need, with theorems about them.
   No SELECT asks for one yet.
-- **What frameworks and their tools ask for most**: views, window functions, enums and the rest of the catalog.
+- **What frameworks and their tools ask for most**: window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
 - **Less work for each statement.** A prepared statement is bound to its tables anew each time that it runs, which is
   about half of what it takes to read one row.

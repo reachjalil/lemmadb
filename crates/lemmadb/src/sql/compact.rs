@@ -155,10 +155,13 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
     let xid_of_copy = db.begin(false);
     let mut copy = Copy { db, xid: xid_of_copy, size: 0, rows: 0 };
     let mut tables = Vec::new();
-    for (_, row) in old.scan(xid, SCHEMA).unwrap_or_default().iter().filter(|(_, row)| text_at(row, 0) == "table") {
+    let mut catalog = old.scan(xid, SCHEMA).unwrap_or_default();
+    // They keep their order, in which messages name views that depend on each other.
+    catalog.sort_unstable_by_key(|(_, row)| number_at(row, 3));
+    for (_, row) in catalog.iter().filter(|(_, row)| text_at(row, 0) == "table") {
         let name = text_at(row, 1);
         let table = kept.table(old, xid, name)?.ok_or_else(|| internal("a table has no definition"))?;
-        let number = copy.db.create_table(table.columns.len()).ok_or_else(|| internal("a table can't be copied"))?;
+        let number = copy.db.create_table(table.width()).ok_or_else(|| internal("a table can't be copied"))?;
         for index in &table.indexes {
             if copy.db.create_index(number, index.columns.clone(), index.unique) != Outcome::Done {
                 return Err(internal("an index can't be copied"));

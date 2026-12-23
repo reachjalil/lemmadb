@@ -69,7 +69,7 @@ $ pg_dump --rows-per-insert=1000 --no-owner --no-privileges -d old_shop > shop.s
 $ psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -1 -f shop.sql shop
 ```
 
-The tables come with their rows, keys, indexes, checks and defaults, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key, a view or a trigger, stops it with an error that says what that is.
+The tables come with their rows, keys, indexes, checks and defaults, and with their views, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key or a trigger, stops it with an error that says what that is.
 
 `-1` makes one transaction of the file, so either all of it is loaded or nothing. A transaction can write [64 MiB](/docs/sql#limits), and in this one each key and each index writes its table again. For more leave out the `-1`. Then what came before an error is there already, so drop those tables before you try again.
 
@@ -83,7 +83,7 @@ Two names are never the same tables. So a test run that begins with dropping eve
 lemmadb serve shop-test --listen 127.0.0.1:6000
 ```
 
-The folder holds one database, and at first it has no name. The first client that uses a table or a sequence gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
+The folder holds one database, and at first it has no name. The first client that uses a table, a sequence or a view gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 shpo

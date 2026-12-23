@@ -561,12 +561,16 @@ CREATE SEQUENCE s;
 CREATE TABLE "Two words" (id serial, a int DEFAULT nextval('s'), CHECK (a > 0));
 CREATE SEQUENCE owned OWNED BY "Two words".a;
 CREATE INDEX i ON "Two words" (a);
+CREATE VIEW seen AS SELECT a FROM "Two words";
+CREATE VIEW "All seen" AS SELECT count(*) FROM seen;
 INSERT INTO "Two words" DEFAULT VALUES;
 DROP SCHEMA public;
 ERROR:  2BP01: cannot drop schema public because other objects depend on it
 DETAIL:  table t depends on schema public
 sequence s depends on schema public
 table "Two words" depends on schema public
+view seen depends on schema public
+view "All seen" depends on schema public
 HINT:  Use DROP ... CASCADE to drop the dependent objects too.
 DROP SCHEMA IF EXISTS nosuch, public RESTRICT;
 NOTICE:  00000: schema "nosuch" does not exist, skipping
@@ -574,6 +578,8 @@ ERROR:  2BP01: cannot drop schema public because other objects depend on it
 DETAIL:  table t depends on schema public
 sequence s depends on schema public
 table "Two words" depends on schema public
+view seen depends on schema public
+view "All seen" depends on schema public
 HINT:  Use DROP ... CASCADE to drop the dependent objects too.
 DROP SCHEMA public, nosuch CASCADE;
 ERROR:  3F000: schema "nosuch" does not exist
@@ -583,14 +589,18 @@ ERROR:  2BP01: cannot drop schema public because other objects depend on it
 DETAIL:  table public.t depends on schema public
 sequence public.s depends on schema public
 table public."Two words" depends on schema public
+view public.seen depends on schema public
+view public."All seen" depends on schema public
 HINT:  Use DROP ... CASCADE to drop the dependent objects too.
 RESET search_path;
 BEGIN;
 DROP SCHEMA public CASCADE;
-NOTICE:  00000: drop cascades to 3 other objects
+NOTICE:  00000: drop cascades to 5 other objects
 DETAIL:  drop cascades to table t
 drop cascades to sequence s
 drop cascades to table "Two words"
+drop cascades to view seen
+drop cascades to view "All seen"
 SELECT * FROM t;
 ERROR:  42P01: relation "t" does not exist
 LINE 1: SELECT * FROM t;
@@ -605,10 +615,12 @@ SELECT * FROM "Two words";
 BEGIN;
 DROP SCHEMA IF EXISTS nosuch, public CASCADE;
 NOTICE:  00000: schema "nosuch" does not exist, skipping
-NOTICE:  00000: drop cascades to 3 other objects
+NOTICE:  00000: drop cascades to 5 other objects
 DETAIL:  drop cascades to table t
 drop cascades to sequence s
 drop cascades to table "Two words"
+drop cascades to view seen
+drop cascades to view "All seen"
 CREATE SCHEMA public;
 CREATE TABLE t (b int);
 CREATE SEQUENCE owned;

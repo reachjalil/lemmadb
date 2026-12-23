@@ -530,6 +530,24 @@ fn a_changed_table_is_seen_once_the_change_is_durable() {
     later(("DROP TABLE numbered", "BEGIN", "CREATE TABLE numbered (id int)"), "CREATE TABLE");
 }
 
+/// An error about a table can tell of a view that somebody has just made.
+#[test]
+fn a_view_is_seen_once_it_is_durable() {
+    let (make, wrote) = ("CREATE VIEW o AS SELECT v FROM t WHERE v > 10", "BEGIN; INSERT INTO numbered (v) VALUES (1)");
+    at_once((make, "", "SELECT * FROM o"), "42P01");
+    later((make, wrote, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((make, "BEGIN", "DROP TABLE t"), "2BP01");
+    later((make, "BEGIN", "ALTER TABLE t ALTER v TYPE bigint"), "0A000");
+    let made = format!("BEGIN; {make}; COMMIT");
+    let changed = "CREATE OR REPLACE VIEW o AS SELECT 7 AS v";
+    at_once((changed, &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((changed, &format!("{made}; {wrote}"), "SELECT * FROM o"), "7");
+    at_once((CHANGE, &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((CHANGE, &format!("{made}; {WROTE}"), "SELECT * FROM o ORDER BY v"), "11 20 31");
+    at_once(("DROP VIEW o", &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later(("DROP VIEW o", &format!("{made}; BEGIN"), "DROP TABLE t"), "DROP TABLE");
+}
+
 /// A session keeps the definitions that it has looked up. One that it reads while the change is on its way to the disk is
 /// the old one, which it may not take for the new one afterwards.
 #[test]

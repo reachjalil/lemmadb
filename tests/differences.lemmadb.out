@@ -136,6 +136,44 @@ UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 ERROR:  42501: permission denied: "pg_attribute" is a system catalog
 LINE 1: UPDATE pg_attribute SET attnotnull = true WHERE attname = 'n...
                ^
+-- Nobody can write to a view, and the error says to which table to go. PostgreSQL does it, if the view is simple.
+CREATE TABLE pet (id int, name text);
+CREATE VIEW named AS SELECT id, name FROM pet;
+CREATE VIEW first_ones AS SELECT name FROM named WHERE id < 3;
+INSERT INTO named VALUES (1, 'Rex');
+ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
+LINE 1: INSERT INTO named VALUES (1, 'Rex');
+                    ^
+HINT:  The view reads "pet". Write to that table.
+UPDATE first_ones SET name = 'Max';
+ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
+LINE 1: UPDATE first_ones SET name = 'Max';
+               ^
+HINT:  The view reads "pet". Write to that table.
+DELETE FROM pet;
+-- The text of a view says which columns of each table it knows, and it is on one line.
+SELECT pg_get_viewdef('named'::regclass);
+                   pg_get_viewdef                   
+----------------------------------------------------
+ SELECT id, name FROM public.pet AS pet (id, name);
+(1 row)
+
+SELECT definition FROM pg_views WHERE viewname = 'first_ones';
+                           definition                            
+-----------------------------------------------------------------
+ SELECT name FROM public.named AS named (id, name) WHERE id < 3;
+(1 row)
+
+-- A view can't get a query that reads the view itself. In PostgreSQL that can be done, and then nobody can read it.
+CREATE OR REPLACE VIEW named AS SELECT 1 AS id, name FROM first_ones;
+ERROR:  42P17: infinite recursion detected in rules for relation "named"
+SELECT * FROM named;
+ id | name 
+----+------
+(0 rows)
+
+DROP VIEW named CASCADE;
+NOTICE:  00000: drop cascades to view first_ones
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;

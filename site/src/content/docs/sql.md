@@ -72,7 +72,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
 ## Changing tables
 
@@ -210,7 +210,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables and sequences, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
+Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables, sequences and views, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
 
@@ -292,6 +292,29 @@ WITH RECURSIVE powers (n, two) AS (
 ```
 
 Each of these queries runs once, when its rows are first needed, and everybody gets the same ones, also from `gen_random_uuid()`. All of its rows stay in memory until the statement ends. So put a condition inside of it and not behind it, as for a query in `FROM`. `MATERIALIZED` and `NOT MATERIALIZED` change nothing about that. A recursion without an end goes on until the rows are enough for a `LIMIT`, or until `statement_timeout` or the limit for memory stops it. With `UNION` instead of `UNION ALL`, a row that is there already isn't new, and that ends one that goes in a circle.
+
+## Views
+
+A view is a query with a name. Other queries read it like a table, and it shows what its own query gives at that moment:
+
+```sql run
+CREATE VIEW large AS SELECT name, people FROM city WHERE people > 1000000;
+SELECT name FROM large ORDER BY people DESC;
+CREATE OR REPLACE VIEW large AS
+  SELECT name, people, country FROM city WHERE people > 1000000;
+CREATE VIEW per_country (code, cities) AS
+  SELECT country, count(*) FROM large GROUP BY country;
+SELECT * FROM per_country ORDER BY code;
+DROP VIEW large, per_country;
+```
+
+A view keeps its columns. A `*` in it means those that the table had then, also after the table has got another one. The view goes on to read its tables if they or their columns are called otherwise later. `CREATE OR REPLACE` gives a view another query, which has the same columns with the same types, and maybe more behind them. `ALTER VIEW` has `RENAME TO` and `RENAME COLUMN`.
+
+What a view uses can't be dropped, and the error names the view. With `CASCADE`, the views go too. So `DROP TABLE city CASCADE` drops all views that read the table, and `ALTER TABLE city DROP COLUMN people CASCADE` those that use the column. A column that a view uses can't get another type. Drop the view first, and make it again in the same transaction.
+
+LemmaDB runs the query of a view to its end, as it does for a query in `FROM`. A condition behind the name of a view doesn't use an index of the table. So put it into the view if the table is large.
+
+Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval`, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
 
@@ -631,7 +654,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
 
 `information_schema` is missing, and so are some tables of `pg_catalog`, such as `pg_roles` and `pg_settings`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 
@@ -640,7 +663,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | Function | Example | Result |
 |---|---|---|
 | `format_type` | `format_type(1043, 24)` | `character varying(20)` |
-| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef` | `pg_get_indexdef(0)` | `NULL` |
+| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `pg_get_viewdef` | `pg_get_indexdef(0)` | `NULL` |
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
 | `pg_table_is_visible`, `pg_type_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
 | `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
@@ -779,7 +802,10 @@ Each of these is refused by name:
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
 | `INSERT INTO a VALUES (1) ON CONFLICT ON CONSTRAINT b DO NOTHING` | `ON CONFLICT (id)`, with the columns of the key |
-| `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
+| `CREATE MATERIALIZED VIEW a AS SELECT * FROM city` | `CREATE TABLE a AS SELECT * FROM city`, and the same again after a `DROP TABLE`, in one transaction |
+| `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
+| `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
+| `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people)`, which is read in both directions. `INCLUDE`, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
@@ -824,7 +850,7 @@ These run, and do something else than in PostgreSQL:
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
-| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
+| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table, or a view that reads it | Knows of both | Fails with `40001`, so the transaction has to start over |
 | `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
 | An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
@@ -843,6 +869,8 @@ These run, and do something else than in PostgreSQL:
 | A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
 | How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
 | A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)` |
+| `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
 | Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
 | A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |
 | `INSERT INTO pg_class` and other changes of the catalog | A superuser can make them | Are refused with `42501` |
@@ -883,5 +911,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |
+| Views that each read the one before | Some 100, or fewer if there is much in each |
+| Views that a statement reads, each one as often as it is read | 10,000 |
 | Outer joins that each wait for a join in parentheses, or for the one before, as in a chain of `RIGHT JOIN` | 100, or fewer if there is much in each |
 | Statements at work at the same time | As many as only read. One that writes works alone, so it waits for the queries under way, and a query that begins after it lets it go first. So while a long query runs, one write can hold up everybody else until that query has ended. Those who wait come in no certain order |

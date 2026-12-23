@@ -85,6 +85,10 @@ impl Binder<'_, '_> {
         let Some(source) = own.iter().chain(around).find(|source| source.is(name)).cloned() else {
             return Err(self.no_column(None, name).at(name.at));
         };
+        // The row of a table changes with that, and a view keeps the columns that it has read at first.
+        if self.work.context.views.has_met(&name.text) {
+            return Err(Error::unsupported("the whole row of a table in a view").at(name.at));
+        }
         let mut columns = Vec::new();
         for column in &source.columns {
             columns.push(if is_own {

@@ -20,6 +20,7 @@
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `sequence` | What counts for `nextval`, `serial` and identities |
+//! | `view` | Queries with a name, and what becomes of them when a table changes |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `savepoint` | SAVEPOINT, ROLLBACK TO and RELEASE |
@@ -49,6 +50,7 @@ mod sums;
 mod system;
 mod text;
 pub mod types;
+mod view;
 mod with;
 
 use crate::databases;

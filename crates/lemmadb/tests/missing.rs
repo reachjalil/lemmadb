@@ -74,7 +74,22 @@ UPDATE t SET a = 1 WHERE a = setval('s', 1)
 UPDATE t SET a = nextval('s') WHERE a = currval('s')
 INSERT INTO t VALUES (1) RETURNING nextval('s')
 SELECT nextval(n) FROM (SELECT 's' AS n) AS x
-CREATE VIEW v AS SELECT 1
+CREATE TEMP VIEW n AS SELECT 1
+CREATE MATERIALIZED VIEW n AS SELECT 1
+CREATE RECURSIVE VIEW n (a) AS SELECT 1
+CREATE VIEW n WITH (security_barrier = true) AS SELECT 1
+CREATE VIEW n AS SELECT a FROM t WITH CHECK OPTION
+CREATE VIEW n AS SELECT last_value FROM s
+CREATE VIEW n AS SELECT nextval('s')
+CREATE VIEW n AS SELECT 't'::regclass
+CREATE VIEW n AS SELECT to_jsonb(t) FROM t
+CREATE VIEW n AS SELECT (SELECT json_agg(x) FROM t AS x)
+ALTER VIEW v SET (security_barrier = true)
+ALTER VIEW v ALTER COLUMN a SET DEFAULT 1
+ALTER TABLE v ADD COLUMN b int
+INSERT INTO v VALUES (1)
+UPDATE v SET a = 1
+DELETE FROM v
 CREATE DATABASE d
 ALTER DATABASE d OWNER TO me
 ALTER DATABASE d SET work_mem = '64MB'
@@ -146,7 +161,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
-    me.run("CREATE SEQUENCE s; CREATE TABLE docs (j jsonb)").unwrap();
+    me.run("CREATE SEQUENCE s; CREATE TABLE docs (j jsonb); CREATE VIEW v AS SELECT a FROM t").unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");

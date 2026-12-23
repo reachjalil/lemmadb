@@ -69,6 +69,23 @@ SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'sane';
 INSERT INTO pg_am (amname) VALUES ('mine');
 UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 
+-- Nobody can write to a view, and the error says to which table to go. PostgreSQL does it, if the view is simple.
+CREATE TABLE pet (id int, name text);
+CREATE VIEW named AS SELECT id, name FROM pet;
+CREATE VIEW first_ones AS SELECT name FROM named WHERE id < 3;
+INSERT INTO named VALUES (1, 'Rex');
+UPDATE first_ones SET name = 'Max';
+DELETE FROM pet;
+
+-- The text of a view says which columns of each table it knows, and it is on one line.
+SELECT pg_get_viewdef('named'::regclass);
+SELECT definition FROM pg_views WHERE viewname = 'first_ones';
+
+-- A view can't get a query that reads the view itself. In PostgreSQL that can be done, and then nobody can read it.
+CREATE OR REPLACE VIEW named AS SELECT 1 AS id, name FROM first_ones;
+SELECT * FROM named;
+DROP VIEW named CASCADE;
+
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;

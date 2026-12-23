@@ -1855,6 +1855,71 @@ fn a_writer_waits_for_a_drop() {
     assert_eq!(kind, Ok("text".to_string()));
 }
 
+/// Whoever makes a view and whoever takes away what it reads wait for each other. Otherwise nobody could read the view.
+#[test]
+fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let make = "CREATE VIEW rich AS SELECT id FROM account WHERE balance > 50";
+    let read = "2BP01 cannot drop table account because other objects depend on it view rich depends on table account";
+    let used = "0A000 cannot alter type of a column used by a view or rule rule _RETURN on view rich depends on column \
+                \"balance\"";
+    for (sql, back, gone) in [
+        ("DROP TABLE account", "DROP TABLE", Err(read)),
+        ("ALTER TABLE account ALTER balance TYPE bigint", "ALTER TABLE", Err(used)),
+        ("ALTER TABLE account RENAME id TO number", "ALTER TABLE", Ok("ALTER TABLE")),
+        ("TRUNCATE account", "TRUNCATE TABLE", Ok("TRUNCATE TABLE")),
+    ] {
+        run(&mut me, &format!("BEGIN; {make}"));
+        run(&mut other, "BEGIN");
+        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "ROLLBACK"))), Ok(back.to_string()), "{sql}");
+        run(&mut other, "ROLLBACK");
+        run(&mut me, &format!("BEGIN; {make}"));
+        run(&mut other, "BEGIN");
+        let gone = gone.map(str::to_string).map_err(str::to_string);
+        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "COMMIT"))), gone, "{sql}");
+        run(&mut other, "ROLLBACK");
+        run(&mut me, "DROP VIEW rich");
+    }
+    run(&mut me, "BEGIN; ALTER TABLE account RENAME id TO number");
+    let lost = Err("42703 column \"id\" does not exist".to_string());
+    assert_eq!(waits(&mut other, make, || drop(run(&mut me, "COMMIT"))), lost);
+    run(&mut me, "BEGIN; DROP TABLE account");
+    let gone = Err("42P01 relation \"account\" does not exist".to_string());
+    assert_eq!(waits(&mut other, make, || drop(run(&mut me, "COMMIT"))), gone);
+}
+
+/// It can't see such a view, and so it can't tell its owner of it either.
+#[test]
+fn a_snapshot_cannot_take_a_table_from_a_later_view() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let conflict = "40001 could not serialize access due to concurrent update";
+    for sql in [
+        "DROP TABLE account",
+        "DROP TABLE account CASCADE",
+        "DROP SCHEMA public CASCADE",
+        "ALTER TABLE account DROP COLUMN balance",
+        "ALTER TABLE account ALTER balance TYPE bigint",
+        "ALTER TABLE account RENAME TO accounts",
+    ] {
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account");
+        run(&mut other, "CREATE VIEW total AS SELECT sum(balance) FROM account");
+        assert_eq!(error(&mut me, sql), conflict, "{sql}");
+        run(&mut me, "ROLLBACK");
+        assert_eq!(rows(&mut me, "SELECT * FROM total"), "200");
+        run(&mut other, "DROP VIEW total");
+    }
+    // A view doesn't mind another name of a column, and one that the transaction has made itself is no reason.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account");
+    run(&mut other, "CREATE VIEW total AS SELECT sum(balance) FROM account");
+    run(&mut me, "ALTER TABLE account RENAME balance TO much; COMMIT");
+    assert_eq!(rows(&mut me, "SELECT * FROM total"), "200");
+    run(&mut me, "DROP VIEW total");
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; CREATE VIEW own AS SELECT 1 FROM account");
+    assert_eq!(run(&mut me, "DROP TABLE account CASCADE; COMMIT"), "COMMIT");
+}
+
 /// The old rows are still there for a snapshot, but what it writes would be in no table.
 #[test]
 fn a_snapshot_cannot_write_to_a_table_that_is_gone() {

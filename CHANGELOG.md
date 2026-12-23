@@ -39,6 +39,9 @@ of those before it, from 0.1.0 on.
 - **Files of `pg_dump`**: `psql` loads what `pg_dump --inserts` writes, with its keys, checks, defaults and next numbers.
   [Connect](https://lemmadb.com/docs/connect#tables-from-postgresql) shows how. `ALTER TABLE … OWNER TO` is there for that,
   and changes nothing.
+- **Views**: `CREATE VIEW`, also with `OR REPLACE`, `ALTER VIEW … RENAME` and `DROP VIEW`. A view goes on to read its
+  tables if these get other columns or other names. What it uses only goes with `CASCADE`, which drops the view too.
+  Nobody can write to a view. 0.1.0 and 0.2.0 open a folder with views, and refuse only those.
 - **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
   after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
   `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.
@@ -51,7 +54,7 @@ of those before it, from 0.1.0 on.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first. The name of the database can stand in
   front of a schema, as in `shop.public.city`. `DROP SCHEMA public CASCADE` and then `CREATE SCHEMA public`, with which
-  tools start anew, drop all tables and sequences.
+  tools start anew, drop all tables, sequences and views.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,
   `to_hex`, `bit_length`, `encode`, `decode`, `md5`, `sha224`, `sha256`, `sha384` and `sha512`. For bytes alone
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,

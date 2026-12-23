@@ -101,6 +101,10 @@ impl Display for Statement {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
                 out.write_str(&told(&create.options))
             }
+            Statement::CreateView(create) => {
+                let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
+                write!(out, "CREATE {or}VIEW {}{columns} AS {}", create.name, create.select)
+            }
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
             Statement::CreateSchema(lenient) => {
@@ -202,7 +206,9 @@ impl Display for Action {
             Action::DropColumn(name, if_exists, cascades) => {
                 write!(out, "DROP COLUMN {}{name}{}", exists(*if_exists), when(*cascades, " CASCADE"))
             }
-            Action::DropConstraint(name, if_exists) => write!(out, "DROP CONSTRAINT {}{name}", exists(*if_exists)),
+            Action::DropConstraint(name, if_exists, cascades) => {
+                write!(out, "DROP CONSTRAINT {}{name}{}", exists(*if_exists), when(*cascades, " CASCADE"))
+            }
             Action::Default(name, None) => write!(out, "ALTER COLUMN {name} DROP DEFAULT"),
             Action::Default(name, Some(value)) => write!(out, "ALTER COLUMN {name} SET DEFAULT {value}"),
             Action::NotNull(name, true) => write!(out, "ALTER COLUMN {name} SET NOT NULL"),

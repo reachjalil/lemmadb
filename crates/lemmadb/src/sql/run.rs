@@ -419,11 +419,28 @@ impl<'a> Work<'a> {
 
     /// Has to come before anything asks PostgreSQL's catalog.
     pub fn list(&mut self) -> Result<(), Error> {
+        if self.listing.is_some() {
+            return Ok(());
+        }
+        let view = self.transaction.view();
+        self.turn.read_definition(view);
+        let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
+        let known = self.kept().listing.clone().filter(|(at, _)| Some(*at) == last);
+        self.listing = known.map(|(_, listing)| listing);
         if self.listing.is_none() {
-            let view = self.transaction.view();
-            self.turn.read_definition(view);
-            let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
-            self.listing = Some(self.kept().listing(self.turn.view(), view.0, last)?);
+            let mut tables = self.kept().all(self.turn.view(), view.0)?;
+            // A view of the catalog asks for this again, and needs no row of it to say what its types are.
+            self.listing = Some(Arc::new(Listing::new(Vec::new())));
+            let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
+                // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
+                Err(error) if error.code.starts_with("42") => Ok(()),
+                settled => settled,
+            });
+            self.listing = None;
+            settled?;
+            let listing = Arc::new(Listing::new(tables));
+            self.kept().listing = last.map(|last| (last, listing.clone()));
+            self.listing = Some(listing);
         }
         Ok(())
     }
@@ -544,8 +561,8 @@ impl<'a> Work<'a> {
         })
     }
 
-    /// The table that a statement writes to
-    fn target(&mut self, name: &Name) -> Result<Rules, Error> {
+    /// The table that a statement writes to. `what` it does is only for an error.
+    fn target(&mut self, name: &Name, what: &str) -> Result<Rules, Error> {
         if name.text == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -553,6 +570,9 @@ impl<'a> Work<'a> {
         let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
         if table.sequence.is_some() {
             return Err(Error::new("42809", format!("cannot change sequence \"{}\"", name.text)));
+        }
+        if table.view.is_some() {
+            return Err(self.cannot_write(name, &table, what));
         }
         if rows.is_empty() {
             return Err(no_relation(name));
@@ -592,7 +612,7 @@ impl<'a> Work<'a> {
     }
 
     fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
-        let rules = self.target(&insert.table)?;
+        let rules = self.target(&insert.table, "insert into")?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
         for name in &insert.columns {
@@ -769,7 +789,7 @@ impl<'a> Work<'a> {
         filter: &Option<Expr>,
         returning: &[Item],
     ) -> Result<Change, Error> {
-        let rules = self.target(name)?;
+        let rules = self.target(name, if set.is_some() { "update" } else { "delete from" })?;
         let table = &rules.table;
         let sources = [source(table, alias.as_ref(), 0)];
         let mut binder = Binder::new(&sources, self, "WHERE");
@@ -851,6 +871,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
+            Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),

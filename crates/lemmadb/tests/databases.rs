@@ -278,7 +278,12 @@ fn every_use_counts() {
 /// Whatever has a name of its own can be the first thing in a new folder.
 #[test]
 fn whatever_is_made_first_gives_a_database_its_name() {
-    for sql in ["CREATE TABLE a (id int)", "CREATE TABLE a AS SELECT 1 AS id", "CREATE SEQUENCE a"] {
+    for sql in [
+        "CREATE TABLE a (id int)",
+        "CREATE TABLE a AS SELECT 1 AS id",
+        "CREATE SEQUENCE a",
+        "CREATE VIEW a AS SELECT 1 AS id",
+    ] {
         let folder = place("first thing");
         let server = Server::start(&folder);
         let (mut shop, mut test) = (server.connect("shop"), server.connect("test"));
@@ -294,7 +299,7 @@ fn whatever_is_made_first_gives_a_database_its_name() {
 #[test]
 fn an_older_database_is_not_taken_apart_under_its_first_name() {
     let folder = place("older");
-    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket";
+    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket; CREATE VIEW one AS SELECT 1 AS id";
     shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {others}"));
     let server = Server::start(&folder);
     let mut test = server.connect("shop_test");
@@ -309,6 +314,9 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "CREATE INDEX ON item (id)",
         "ALTER SEQUENCE ticket RESTART",
         "DROP SEQUENCE ticket",
+        "ALTER VIEW one RENAME TO two",
+        "CREATE OR REPLACE VIEW one AS SELECT 2 AS id",
+        "DROP VIEW one",
     ] {
         let said = test.ask(sql);
         assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");

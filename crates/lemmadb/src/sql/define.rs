@@ -1,4 +1,5 @@
-//! CREATE, ALTER, DROP and TRUNCATE, for tables and indexes. What sequences do then is in `sequence`.
+//! CREATE, ALTER, DROP and TRUNCATE, for tables and indexes. What sequences and views do then is in `sequence` and
+//! `view`.
 //!
 //! What changes a table first changes its definition, which is a [`Table`]. Then `put` lets the engine and the catalog
 //! follow. The engine gives a table a fixed number of columns, and it can add an index but not drop one. Where that
@@ -19,7 +20,8 @@ use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size
 use super::select::Query;
 use super::sequence::{cannot_open, check_counts, not_for};
 use super::types::{Style, Type};
-use crate::{Answer, Error, Value};
+use super::view::Used;
+use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
 use std::collections::HashSet;
@@ -141,6 +143,30 @@ fn check_kind(name: &Name, kind: Type) -> Result<(), Error> {
     Ok(())
 }
 
+/// Refuses too many columns, and two with the same name.
+pub fn check_columns(table: &Table) -> Result<(), Error> {
+    check_width(table.columns.len())?;
+    let is_twice = |(at, column): &(usize, &ColumnDef)| table.column(&column.name.text) != Some(*at);
+    match table.columns.iter().enumerate().find(is_twice) {
+        Some((_, ColumnDef { name, .. })) => {
+            Err(Error::new("42701", format!("column \"{}\" specified more than once", name.text)))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The columns of a query as those of a new relation, the first of which can get other names
+pub fn named_columns(names: &[Name], columns: &[Column], too_many: &str) -> Result<Vec<ColumnDef>, Error> {
+    if names.len() > columns.len() {
+        return Err(Error::new("42601", too_many));
+    }
+    let named = |(at, column): (usize, &Column)| {
+        let own = || Name::new(&column.name, 0);
+        ColumnDef::new(names.get(at).cloned().unwrap_or_else(own), column.kind)
+    };
+    Ok(columns.iter().enumerate().map(named).collect())
+}
+
 fn check_width(columns: usize) -> Result<(), Error> {
     if columns > MOST_COLUMNS {
         return Err(Error::new("54011", format!("tables can have at most {MOST_COLUMNS} columns")));
@@ -173,12 +199,14 @@ fn column_to(what: &str, table: &Table, name: &Name) -> Result<usize, Error> {
     column_of(table, name).map_err(unplaced)
 }
 
-/// Puts other literals in the place of those that stand at these places.
+/// Puts another literal in the place of one, if there is one for where it stands.
+pub fn put_literal(part: &mut Expr, rewritten: &[(usize, String)]) {
+    let new = rewritten.iter().find(|(at, _)| *at == part.at && matches!(part.node, Node::Text(_)));
+    new.into_iter().for_each(|(_, text)| part.node = Node::Text(text.clone()));
+}
+
 fn rewrite(expr: &mut Expr, rewritten: &[(usize, String)]) {
-    expr.each(&mut |part| {
-        let new = rewritten.iter().find(|(at, _)| *at == part.at && matches!(part.node, Node::Text(_)));
-        new.into_iter().for_each(|(_, text)| part.node = Node::Text(text.clone()));
-    });
+    expr.each(&mut |part| put_literal(part, rewritten));
 }
 
 /// Whether an expression has this column in it
@@ -398,7 +426,7 @@ impl Work<'_> {
     pub fn make(&mut self, table: &mut Table) -> Result<(), Error> {
         let refused = || internal("the engine can't make a table");
         let db = self.turn.db();
-        table.number = db.create_table(table.columns.len()).ok_or_else(refused)?;
+        table.number = db.create_table(table.width()).ok_or_else(refused)?;
         for index in &table.indexes {
             if db.create_index(table.number, index.columns.clone(), index.unique) != Outcome::Done {
                 return Err(refused());
@@ -599,7 +627,7 @@ impl Work<'_> {
         self.tagged("DROP SCHEMA")
     }
 
-    /// The tables and the sequences of the catalog, each with what it is, and the oldest one first
+    /// The tables, sequences and views of the catalog, each with what it is, and the oldest one first
     fn everything(&mut self) -> Vec<(&'static str, String)> {
         self.turn.read_definition((self.transaction.xid, u64::MAX));
         let mut rows = self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default();
@@ -622,7 +650,7 @@ impl Work<'_> {
         }
         // If somebody else has dropped one of them just now, PostgreSQL says nothing about it.
         let told = std::mem::take(&mut self.notices);
-        for what in ["table", "sequence"] {
+        for what in ["view", "table", "sequence"] {
             let names = all.iter().filter(|(sort, _)| *sort == what).map(|(_, name)| Name::known(name)).collect();
             self.drop_relations(&Drop { what, names, if_exists: true, cascades })?;
         }
@@ -681,17 +709,10 @@ impl Work<'_> {
         if self.is_there(&create.name, create.if_not_exists)? {
             return self.tagged("CREATE TABLE AS");
         }
-        if create.columns.len() > query.columns.len() {
-            return Err(Error::new("42601", "too many column names were specified"));
-        }
-        let columns = query.columns.iter().enumerate().map(|(at, column)| {
-            let own = || Name::new(column.name.clone(), 0);
-            let name = create.columns.get(at).cloned().unwrap_or_else(own);
-            ColumnDef::new(name, column.kind)
-        });
-        let (name, columns) = (create.name.clone(), columns.collect());
-        let table = CreateTable { name, if_not_exists: false, columns, keys: Vec::new(), checks: Vec::new() };
-        let table = self.checked(&table)?;
+        let too_many = "too many column names were specified";
+        let columns = named_columns(&create.columns, &query.columns, too_many)?;
+        let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
+        let table = self.checked(&CreateTable { name, if_not_exists: false, columns, keys, checks })?;
         let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
         let count = rows.len();
         self.put_new(table, rows)?;
@@ -720,11 +741,7 @@ impl Work<'_> {
         let keys = settled(&create.keys);
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
-        for (at, ColumnDef { name, .. }) in table.columns.iter().enumerate() {
-            if table.column(&name.text) != Some(at) {
-                return Err(Error::new("42701", format!("column \"{}\" specified more than once", name.text)));
-            }
-        }
+        check_columns(&table)?;
         table.columns.iter().try_for_each(|column| check_not_system(&column.name))?;
         table.columns.clear();
         create.columns.iter().try_for_each(|column| self.push_column(&mut table, column))?;
@@ -753,7 +770,10 @@ impl Work<'_> {
     }
 
     /// The times in a new definition that have to be written in another way, so that all sessions read the same
-    fn rewritten(&mut self, bind: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Vec<(usize, String)>, Error> {
+    pub fn rewritten(
+        &mut self,
+        bind: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<Vec<(usize, String)>, Error> {
         self.context.rewritten = Some(Vec::new());
         let result = bind(self);
         let rewritten = self.context.rewritten.take().unwrap_or_default();
@@ -800,9 +820,9 @@ impl Work<'_> {
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
-        if old.sequence.is_some() {
+        if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
-            return Err(error.detail(not_for("sequences")));
+            return Err(error.detail(not_for(old.sorts())));
         }
         check_keys(create.columns.len())?;
         let mut columns = Vec::new();
@@ -848,10 +868,10 @@ impl Work<'_> {
         self.tagged("DROP INDEX")
     }
 
-    /// DROP TABLE and DROP SEQUENCE. This closes each of them first, since what others are writing to it would be gone
-    /// without a word.
+    /// DROP TABLE, DROP SEQUENCE and DROP VIEW. This closes each of them first, since what others are writing to it
+    /// would be gone without a word.
     pub fn drop_relations(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        let mut sequences = Vec::new();
+        let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
         for (own, name) in self.once(&drop.names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
@@ -865,15 +885,22 @@ impl Work<'_> {
                 self.check_unlinked(name)?;
                 sequences.push(name.to_string());
             } else {
+                self.transaction.made.push(number_at(&rows[0].1, 3));
                 rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
                 sequences.extend(self.owned(name, None));
+                gone.push(name);
             }
         }
+        for name in gone {
+            views.push(self.drop_readers(name, Used::Any, &format!("{} {}", drop.what, self.described(name)))?);
+        }
+        // PostgreSQL begins with those of the last one.
+        let views = views.into_iter().rev().flatten().collect();
         let what = match &drop.names[..] {
             [name] => format!("{} {} because other objects depend on it", drop.what, self.described(&name.text)),
             _ => "desired object(s) because other objects depend on them".to_string(),
         };
-        self.drop_sequences(&what, &sequences, drop.cascades, &mut Table::default())?;
+        self.drop_sequences(&what, &sequences, views, drop.cascades, &mut Table::default())?;
         self.tagged(&format!("DROP {}", drop.what.to_uppercase()))
     }
 
@@ -903,7 +930,7 @@ impl Work<'_> {
         self.tagged("TRUNCATE TABLE")
     }
 
-    /// Whether the relation with this name is a table, an index or a sequence, if there is one
+    /// Whether the relation with this name is a table, an index, a sequence or a view, if there is one
     fn sort(&mut self, name: &str) -> Option<&'static str> {
         let named = row_named(self.turn.view(), self.transaction.xid, name);
         named.map(|(_, row)| sort_of(&row)).or_else(|| self.implied(name).map(|_| "sequence"))
@@ -993,7 +1020,7 @@ impl Work<'_> {
     }
 }
 
-/// ALTER TABLE, ALTER INDEX and ALTER SEQUENCE
+/// ALTER TABLE, ALTER INDEX, ALTER SEQUENCE and ALTER VIEW
 impl Work<'_> {
     pub fn alter(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
         let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));
@@ -1009,7 +1036,7 @@ impl Work<'_> {
             return self.tagged(&tag);
         };
         let mut draft = Draft::of(&old);
-        let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME TO,"));
+        let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME and OWNER TO,"));
         match (&old.sequence, &alter.actions[..]) {
             (Some(_), [Action::Rename(new)]) => {
                 self.rename_sequence(&old, entries, &new.text)?;
@@ -1028,16 +1055,28 @@ impl Work<'_> {
                 return Err(cannot_open(name, if old.name == *name { "tables" } else { "indexes" }));
             }
             _ if alter.what == "sequence" => return Err(Error { hint: None, ..is_not(name, "sequence", "") }),
+            _ if alter.what == "view" && (old.view.is_none() || old.name != *name) => {
+                return Err(Error { hint: None, ..is_not(name, "view", "") });
+            }
             (None, [Action::Rename(new)]) => self.rename(&mut draft.table, name, new)?,
             _ if old.name != *name => return Err(refused("an index").at(alter.name.at)),
             (None, [Action::RenameColumn(from, to)]) => rename_column(&mut draft.table, from, to)?,
             (None, [Action::RenameConstraint(from, to)]) => self.rename_constraint(&mut draft.table, from, to)?,
+            (None, [Action::Owner(role)]) => self.check_owner(role.as_ref())?,
+            (None, _) if old.view.is_some() => return Err(refused("a view").at(alter.name.at)),
             (None, actions) => self.redefine(&old, &mut draft, actions)?,
         }
         if let [Action::Rename(_) | Action::RenameColumn(..)] = &alter.actions[..] {
             self.follow(&old, &mut draft.table)?;
         }
+        let new = draft.table.name.clone();
         self.put(&old, entries, draft)?;
+        let gone =
+            |action: &Action| if let Action::DropColumn(name, ..) = action { old.column(&name.text) } else { None };
+        let gone: Vec<usize> = alter.actions.iter().filter_map(gone).collect();
+        if old.name != new || !gone.is_empty() {
+            self.keep_readers(&old.name, &new, &gone)?;
+        }
         self.tagged(&tag)
     }
 
@@ -1078,8 +1117,8 @@ impl Work<'_> {
                 casts.push((name, *kind, self.bind_cast(old, name, *kind, using.as_ref())?));
             }
         }
-        actions.iter().try_for_each(|action| self.take_away(draft, action))?;
-        let change = |(name, kind, value)| self.change_type(draft, name, kind, value);
+        actions.iter().try_for_each(|action| self.take_away(old, draft, action))?;
+        let change = |(name, kind, value)| self.change_type(old, draft, name, kind, value);
         let changed = casts.into_iter().map(change).collect::<Result<Vec<_>, _>>()?;
         // PostgreSQL makes the indexes of these columns again. So if a row has two keys that are taken, an error names
         // them last from now on.
@@ -1212,11 +1251,11 @@ impl Work<'_> {
         (column.identity, column.label, column.options) = (None, None, Vec::new());
         let Some(sequence) = sequence else { return Ok(()) };
         let what = format!("sequence {} because other objects depend on it", self.described(&sequence));
-        self.drop_sequences(&what, &[sequence], false, table)
+        self.drop_sequences(&what, &[sequence], Vec::new(), false, table)
     }
 
     /// The actions that take something away
-    fn take_away(&mut self, draft: &mut Draft, action: &Action) -> Result<(), Error> {
+    fn take_away(&mut self, old: &Table, draft: &mut Draft, action: &Action) -> Result<(), Error> {
         let table = &mut draft.table;
         // The error that IF EXISTS turns into a notice
         let (result, excused) = match action {
@@ -1224,14 +1263,22 @@ impl Work<'_> {
                 let found = column_to("drop", table, name);
                 if let Ok(at) = found {
                     draft.drop_column(at);
-                    let owned = self.owned(&draft.table.name, Some(&name.text));
-                    let of = format!("{} of table {}", name.text, self.described(&draft.table.name));
-                    let what = format!("column {of} because other objects depend on it");
-                    self.drop_sequences(&what, &owned, *cascades, &mut draft.table)?;
+                    let owned = self.owned(&old.name, Some(&name.text));
+                    let own = format!("column {} of table {}", name.text, self.described(&old.name));
+                    let place = old.column(&name.text).unwrap_or_default();
+                    let views = self.drop_readers(&old.name, Used::Column(place), &own)?;
+                    let what = format!("{own} because other objects depend on it");
+                    self.drop_sequences(&what, &owned, views, *cascades, &mut draft.table)?;
                 }
                 (found.map(|_| ()), if_exists.then_some("42703"))
             }
-            Action::DropConstraint(name, if_exists) => {
+            Action::DropConstraint(name, if_exists, cascades) => {
+                if table.indexes.iter().any(|index| index.primary && index.name == name.text) {
+                    let own = format!("constraint {} on table {}", name.text, self.described(&old.name));
+                    let views = self.drop_readers(&old.name, Used::Key, &own)?;
+                    let what = format!("{own} because other objects depend on it");
+                    self.drop_sequences(&what, &[], views, *cascades, table)?;
+                }
                 (draft.drop_constraint(&name.text), if_exists.then_some("42704"))
             }
             Action::DropIdentity(name, if_exists) => (self.drop_identity(table, name), if_exists.then_some("55000")),
@@ -1320,8 +1367,16 @@ impl Work<'_> {
     }
 
     /// Gives a column another type, and says which one it is.
-    fn change_type(&mut self, draft: &mut Draft, name: &Name, kind: Type, value: Exp) -> Result<usize, Error> {
+    fn change_type(
+        &mut self,
+        old: &Table,
+        draft: &mut Draft,
+        name: &Name,
+        kind: Type,
+        value: Exp,
+    ) -> Result<usize, Error> {
         let at = column_to("alter", &draft.table, name)?;
+        self.check_unread(&old.name, old.column(&name.text).unwrap_or_default(), &name.text)?;
         if !matches!(draft.fills[at], Exp::Column(_)) {
             return Err(Error::new("0A000", format!("cannot alter type of column \"{}\" twice", name.text)));
         }

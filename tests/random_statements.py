@@ -115,6 +115,7 @@ CATALOG = [
     WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
     "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
     "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
+    "SELECT schemaname, viewname, viewowner, definition IS NULL FROM pg_views WHERE schemaname = 'public'",
 ]
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
@@ -154,6 +155,8 @@ class Writer:
         self.rng = rng
         self.tables = []
         self.queries = []  # Those of the WITH before a statement, which it can read like tables
+        self.views = []  # Those that are there, which every query can read like tables
+        self.viewed = 0  # How many there have been, since each has a name of its own
         self.sequences = []  # Every name that one has had. Some are gone, and then both databases say so.
         self.indexes = 0
         self.renames = 0
@@ -220,11 +223,11 @@ class Writer:
 
     def readable(self):
         """A table for FROM"""
-        return self.rng.choice(self.queries if self.queries and self.some(0.6) else self.tables)
+        return self.rng.choice(self.queries if self.queries and self.some(0.6) else self.tables + self.views)
 
     def subquery(self, kinds, one=False):
         """The values of a column with one of these types, or the first of them. Some depend on the columns around it."""
-        tables = self.tables + self.queries
+        tables = self.tables + self.views + self.queries
         found = [(table, name, kind) for table in tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
@@ -690,6 +693,8 @@ class Writer:
         for _ in range(rng.choice([1, 1, 2, 3])):
             before, is_undone = self.tables[place], self.some(0.4)
             steps += [Step("SAVEPOINT s")] * is_undone + self.other_table(place)
+            if self.views and not cascades(steps):
+                steps.append(self.everything(rng.choice(self.views)))
             if is_undone:
                 self.tables[place] = before
                 steps += [Step("ROLLBACK TO s"), self.everything(before)]
@@ -725,13 +730,13 @@ class Writer:
     def start_anew(self):
         """Drops everything with its schema and makes other tables, as tools do. A ROLLBACK or a crash gives all of it
         back."""
-        before, self.tables, self.sequences = (self.tables, self.sequences), [], []
+        before, self.tables, self.sequences, self.views = (self.tables, self.sequences, self.views), [], [], []
         steps = [Step("BEGIN"), Step("DROP SCHEMA public CASCADE"), Step("CREATE SCHEMA public")]
         steps += [self.create_table() for _ in range(self.rng.randint(1, 3))]
         end = self.rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
         rows = [self.insert(table) for table in self.tables for _ in range(4)] if end.sql == "COMMIT" else []
         if end.sql != "COMMIT":
-            self.tables, self.sequences = before
+            self.tables, self.sequences, self.views = before
         return [*steps, end, *rows, *(self.everything(table) for table in self.tables)]
 
     def create_bare(self, table):
@@ -797,18 +802,19 @@ class Writer:
         self.scope = []
         if self.some(0.3) and name not in table.counted:
             return f"ALTER {name} {rng.choice(['DROP DEFAULT', f'SET DEFAULT {self.safe(kind, 1)}'])}"
-        if wider and name not in table.counted and self.some(0.5):
+        # No column gets another type while a view reads it.
+        if wider and name not in table.counted and not self.views and self.some(0.5):
             table.columns[place] = (name, rng.choice(wider))
             return f"ALTER COLUMN {name} TYPE {table.columns[place][1]}"
-        if self.some(0.5) and name not in table.counted | table.checked and not is_in(table.keys):
+        if self.some(0.5) and name not in table.counted | table.checked and not is_in(table.keys) and not self.views:
             kind = rng.choice([kind for kind in KINDS if kind not in LOOSE or not is_in(table.indexes)])
             table.columns[place], self.scope = (name, kind), before
             words = ["DROP DEFAULT", "DROP NOT NULL", f"SET DATA TYPE {kind} USING {self.safe(kind, 1)}"]
             return ", ".join(f"ALTER {name} {word}" for word in words)
         del table.columns[place]
         table.keys, table.indexes = ([key for key in keys if name not in key] for keys in (table.keys, table.indexes))
-        # Another table can have a default with the sequence of this column.
-        ends = [" CASCADE"] if name in table.counted else ["", " CASCADE", " RESTRICT"]
+        # Another table can have a default with the sequence of this column, and a view can read it.
+        ends = [" CASCADE"] if name in table.counted or self.views else ["", " CASCADE", " RESTRICT"]
         table.counted.discard(name)
         return f"DROP {rng.choice(['', 'COLUMN ', 'COLUMN IF EXISTS '])}{name}{rng.choice(ends)}"
 
@@ -849,6 +855,60 @@ class Writer:
         table.keys += [key] * any("UNIQUE" in action or "PRIMARY" in action for action in actions)
         loose = any(ways.get(action) for action in actions) or not table.in_order
         return Step(f"ALTER TABLE {table.name} {', '.join(actions)}", loose=loose)
+
+    # ---- Views
+
+    def rows_of_view(self):
+        """A query for a view, and the columns that it has. A join has only some rows, since others can join the view."""
+        rng = self.rng
+        self.can_ask = True
+        if self.some(0.3):
+            table = self.readable()
+            self.scope, columns = self.named(table), table.columns
+            text = f"SELECT * FROM {table.name}{self.filter(table)}"
+        else:
+            columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(0, 3)]]
+            kinds = [kind for _, kind in columns]
+            if self.some(0.5):
+                text = "".join(rng.choice(SETS) * (n > 0) + self.rows(kinds) for n in range(rng.choice([1, 1, 2])))
+            else:
+                self.free = list("tuvwxyz") + [table.full for table in self.tables]
+                text, self.scope, _ = self.joined(rng.choices(self.tables, k=2), [])
+                items, numbers = ", ".join(self.exact(kind) for kind in kinds), range(1, len(kinds) + 1)
+                text = f"SELECT {items} FROM {text} ORDER BY {', '.join(map(str, numbers))} LIMIT {rng.randint(3, 20)}"
+        self.can_ask = False
+        return text, columns
+
+    def create_view(self):
+        """Makes a view, or gives one another query with the same columns and maybe one more."""
+        rng = self.rng
+        if self.views and self.some(0.3):
+            # The new query doesn't read a view, since that could read this one.
+            view, others, self.views = rng.choice(self.views), self.views, []
+            view.columns = view.columns + [(self.new_name(view), rng.choice(KINDS))] * self.some(0.4)
+            text, self.views = self.rows([kind for _, kind in view.columns]), others
+            how = "OR REPLACE VIEW"
+        else:
+            self.viewed += 1
+            view, how = Table(f"v{self.viewed}"), "VIEW"
+            text, view.columns = self.rows_of_view()
+            view.in_order = False
+            self.views.append(view)
+        return Step(f"CREATE {how} {view.name} ({', '.join(name for name, _ in view.columns)}) AS {text}")
+
+    def beside_views(self, change):
+        """Changes a table that views may read. They go before that, or they stay. Then only those can go that lose a
+        column, and who that is, only the databases know."""
+        names = ", ".join(view.name for view in self.views)
+        if self.views and self.some(0.4):
+            self.views = []
+            return [Step(f"DROP VIEW {names} CASCADE"), *change()]
+        steps = change()
+        steps += [self.everything(view) for view in self.views]
+        if self.views and cascades(steps):
+            self.views = []
+            steps.append(Step(f"DROP VIEW IF EXISTS {names} CASCADE"))
+        return steps
 
     # ---- Sequences. An earlier release refuses each of these, so that upgrade.py can put them aside.
 
@@ -1068,8 +1128,9 @@ class Writer:
         kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
         items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
-        # PostgreSQL works out some values of a WITH while it plans, and then they fail also if there is no row.
-        special = rng.choice(["", "limit"] if table in self.queries else ["", "limit", "limit", "item", "item", "where"])
+        # PostgreSQL works out some values of a WITH or a view while it plans, and then they fail also if there is no row.
+        is_query = table in self.queries + self.views
+        special = rng.choice(["", "limit"] if is_query else ["", "limit", "limit", "item", "item", "where"])
         if special == "item":
             items.append(self.risky())
         if special == "where":
@@ -1452,10 +1513,10 @@ class Writer:
 
     def hidden(self):
         """A statement while a table is only found if its schema is in front of its name"""
-        for table in self.tables:
+        for table in self.tables + self.views:
             table.name = table.full if self.some(0.8) else table.name
         steps = [Step("SET search_path TO ''"), *self.statement(), Step("RESET search_path")]
-        for table in self.tables:
+        for table in self.tables + self.views:
             table.name = table.name.removeprefix("public.")
         return steps
 
@@ -1549,9 +1610,9 @@ class Writer:
                 # A statement that was prepared for a table can't be used for another one.
                 ways = [self.redefine, self.redefine, self.redefine, self.start_anew, self.drop_index]
                 way = self.rng.choice(ways)
-                steps += [self.drop_index()] if way == self.drop_index else [self.forget(), *way()]
+                steps += [self.drop_index()] if way == self.drop_index else [self.forget(), *self.beside_views(way)]
             elif choice < 0.15 and not is_open:
-                steps += [self.forget(), *self.alter()]
+                steps += [self.forget(), *self.beside_views(self.alter)]
             elif choice < 0.17 and not (is_open and level):
                 # Under REPEATABLE READ LemmaDB refuses another definition of what the transaction has changed.
                 steps += [self.forget(), *([self.define_sequence()] if self.some(0.6) else self.identify())]
@@ -1561,7 +1622,7 @@ class Writer:
                     table.in_order = False  # New rows can now take the places of dead ones
             elif choice < 0.21:
                 steps += self.crash(is_open)
-                steps += [self.everything(table) for table in self.tables]
+                steps += [self.everything(table) for table in self.tables + self.views]
                 is_open, self.prepared = False, []
             elif choice < 0.22 and self.prepared:
                 steps.append(self.execute_again())
@@ -1571,13 +1632,20 @@ class Writer:
                 steps += self.hidden()
             elif choice < 0.25:
                 steps.append(self.catalog())
+            elif choice < 0.27 and not is_open:
+                steps.append(self.create_view())
             else:
                 steps += self.statement()
-        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables] + [self.catalog()]
+        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables + self.views]
+        steps.append(self.catalog())
         for step in steps:
             if step.params is None and self.some(0.3):
                 step.params = []
         return steps
+
+
+def cascades(steps):
+    return any("CASCADE" in step.sql for step in steps)
 
 
 def saving(rng, names):

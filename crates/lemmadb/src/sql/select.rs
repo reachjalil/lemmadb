@@ -1907,12 +1907,17 @@ impl Work<'_> {
         self.first_rows(query, usize::MAX)
     }
 
-    /// The same if nobody needs more rows than `most`
-    pub fn first_rows(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
-        // Queries that wait for each other, such as those of a WITH, all have their place on the stack.
+    /// Queries that wait for each other, such as those of a WITH or of views, all have their place on the stack.
+    pub fn check_stack(&self) -> Result<(), Error> {
         if self.queries.stack.0.abs_diff(Stack::default().0) > MOST_STACK {
             return Err(Error::new("54001", "stack depth limit exceeded"));
         }
+        Ok(())
+    }
+
+    /// The same if nobody needs more rows than `most`
+    pub fn first_rows(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        self.check_stack()?;
         query.runs.set(query.runs.get() + 1);
         let offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT", self)?;

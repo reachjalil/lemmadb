@@ -324,6 +324,11 @@ DROP DATABASE IF EXISTS \"Shop\" WITH (FORCE)
 ALTER DATABASE shop RENAME TO \"Shop\"
 ALTER DATABASE shop SET timezone = 'UTC'
 DROP SEQUENCE s CASCADE
+CREATE VIEW v AS SELECT a, b AS c FROM public.t AS t (a, b) WHERE public.t.a > 0
+CREATE OR REPLACE VIEW public.v (\"A\", b) AS VALUES (1, 2)
+DROP VIEW IF EXISTS v, public.\"V\" CASCADE
+ALTER VIEW IF EXISTS v RENAME COLUMN a TO b
+ALTER TABLE t DROP CONSTRAINT IF EXISTS c CASCADE
 CREATE SEQUENCE IF NOT EXISTS s AS smallint INCREMENT BY -2 MINVALUE -9 NO MAXVALUE START WITH -3 CYCLE CACHE 5 OWNED BY t.a
 ALTER SEQUENCE s RESTART NO CYCLE OWNED BY NONE
 CREATE TABLE t (a serial, b bigserial CONSTRAINT s NOT NULL, c integer NOT NULL GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME s START WITH 5))
@@ -479,7 +484,9 @@ fn what_is_missing_is_refused_by_its_name() {
         ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
         ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
-        ("CREATE VIEW v AS SELECT 1", 7, "VIEW"),
+        ("CREATE MATERIALIZED VIEW v AS SELECT 1", 7, "MATERIALIZED VIEW"),
+        ("CREATE VIEW v AS SELECT 1 WITH LOCAL CHECK OPTION", 26, "WITH LOCAL CHECK OPTION"),
+        ("ALTER VIEW v RESET (security_barrier)", 13, "ALTER VIEW with anything but RENAME and OWNER TO"),
         ("CREATE TABLE t AS EXECUTE s", 18, "CREATE TABLE AS EXECUTE"),
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
@@ -842,7 +849,7 @@ impl Random {
     fn action(&mut self) -> Action {
         match self.below(13) {
             0 => Action::DropColumn(self.name(), self.flag(), self.flag()),
-            1 => Action::DropConstraint(self.name(), self.flag()),
+            1 => Action::DropConstraint(self.name(), self.flag(), self.flag()),
             2 => Action::Default(self.name(), self.maybe(|random| random.expr(3))),
             3 => Action::NotNull(self.name(), self.flag()),
             4 => Action::Type(self.name(), self.kind(), self.maybe(|random| random.expr(3))),
@@ -873,8 +880,9 @@ impl Random {
             Action::RenameColumn(self.name(), self.name()),
             Action::RenameConstraint(self.name(), self.name()),
         ];
-        let what = self.one_of(&["table", "table", "index", "sequence"]);
+        let what = self.one_of(&["table", "table", "index", "sequence", "view"]);
         let actions = match (what, self.flag()) {
+            ("view", _) => vec![self.one_of(&[renames[0].clone(), renames[1].clone(), Action::Owner(None)])],
             ("sequence", true) if self.below(4) == 0 => vec![self.new_owner()],
             ("sequence", true) => vec![Action::Count(self.counting(false))],
             ("index" | "sequence", _) => vec![renames[0].clone()],
@@ -1037,7 +1045,7 @@ impl Random {
     fn statement(&mut self) -> Statement {
         let levels = [Isolation::ReadUncommitted, Isolation::ReadCommitted, Isolation::RepeatableRead];
         let isolation = self.one_of(&levels);
-        let (what, names) = (self.one_of(&["table", "index", "sequence"]), self.some(1, Random::table_name));
+        let (what, names) = (self.one_of(&["table", "index", "sequence", "view"]), self.some(1, Random::table_name));
         let drop = Drop { what, names, if_exists: self.flag(), cascades: self.flag() };
         let name = self.maybe(Random::name);
         let index = CreateIndex {
@@ -1047,7 +1055,7 @@ impl Random {
             table: self.table_name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(31) {
+        match self.below(32) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
             25 => {
@@ -1093,6 +1101,12 @@ impl Random {
                 name: self.table_name(),
                 if_not_exists: self.flag(),
                 options: self.counting(false),
+            }),
+            15 => Statement::CreateView(CreateView {
+                name: self.table_name(),
+                replaces: self.flag(),
+                columns: self.some(0, Random::name),
+                select: Box::new(self.select()),
             }),
             _ => self.change(),
         }

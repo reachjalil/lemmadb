@@ -424,6 +424,11 @@ fn everything(db: &Database) -> String {
         let [name, sql] = [0, 1].map(|column| found.text(own, column).unwrap());
         all += &format!("{sql} {:?}\n", numbers(db, &format!("{next} {name}")));
     }
+    let found = &me.run("SELECT name, sql FROM lemma_schema WHERE sql LIKE 'CREATE VIEW%' ORDER BY name").unwrap()[0];
+    for own in 0..found.rows.len() {
+        let [name, sql] = [0, 1].map(|column| found.text(own, column).unwrap());
+        all += &format!("{sql} {:?}\n", numbers(db, &format!("SELECT count(*) FROM {name}")));
+    }
     all
 }
 
@@ -567,9 +572,15 @@ fn a_crash_leaves_a_statement_whole_or_not_at_all() {
         "ALTER SEQUENCE b_k_seq MAXVALUE 99",
         "ALTER SEQUENCE s RESTART WITH 7",
         "ALTER SEQUENCE s RENAME TO r",
+        "CREATE VIEW v AS SELECT id, n FROM a WHERE id > 1",
+        "CREATE VIEW w (x) AS SELECT v.id FROM v, b",
+        "ALTER VIEW v RENAME TO u",
+        "CREATE OR REPLACE VIEW u AS SELECT id, n, s FROM a",
         "VACUUM",
+        "ALTER TABLE a RENAME TO e",
+        "ALTER TABLE e RENAME TO a",
         "TRUNCATE a, b RESTART IDENTITY",
-        "DROP TABLE b, c",
+        "DROP TABLE b, c CASCADE",
         "INSERT INTO a (s) VALUES ('four')",
     ] {
         db.connect().run(sql).unwrap();

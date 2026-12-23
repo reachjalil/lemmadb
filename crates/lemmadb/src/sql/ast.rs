@@ -71,6 +71,7 @@ pub enum Statement {
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
     CreateSequence(CreateSequence),
+    CreateView(CreateView),
     AlterTable(AlterTable),
     Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
@@ -175,6 +176,17 @@ pub struct CreateTableAs {
     pub is_empty: bool,
 }
 
+/// `CREATE VIEW name (columns) AS` a query
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateView {
+    pub name: Name,
+    /// `OR REPLACE`
+    pub replaces: bool,
+    /// Other names for its first columns
+    pub columns: Vec<Name>,
+    pub select: Box<Select>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnDef {
     pub name: Name,
@@ -272,7 +284,7 @@ pub struct CreateIndex {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlterTable {
-    /// `table`, `index` or `sequence`
+    /// `table`, `index`, `sequence` or `view`
     pub what: &'static str,
     pub if_exists: bool,
     pub name: Name,
@@ -286,7 +298,7 @@ pub enum Action {
     /// What CREATE TABLE has between two commas: a column with its keys and checks, or only one of those
     Add(CreateTable),
     DropColumn(Name, bool, bool),
-    DropConstraint(Name, bool),
+    DropConstraint(Name, bool, bool),
     /// `None` is DROP DEFAULT.
     Default(Name, Option<Expr>),
     /// SET NOT NULL, or DROP NOT NULL if the flag isn't set
@@ -310,7 +322,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drop {
-    /// `table`, `index` or `sequence`
+    /// `table`, `index`, `sequence` or `view`
     pub what: &'static str,
     pub names: Vec<Name>,
     pub if_exists: bool,
@@ -432,6 +444,24 @@ impl Select {
     pub fn is_values(&self) -> bool {
         matches!(self.body(), Some(From::Values(_)))
     }
+
+    /// Shows each entry of FROM and each part of its expressions to somebody who can change them, also those of the
+    /// queries in it.
+    pub fn each(&mut self, show: &mut dyn FnMut(Part)) {
+        self.with.queries.iter_mut().for_each(|it| it.query.each(show));
+        let items = self.items.iter_mut().filter_map(|it| if let Item::Expr(expr, _) = it { Some(expr) } else { None });
+        let orders = self.distinct_on.iter_mut().chain(&mut self.order).map(|it| &mut it.expr);
+        let clauses = [&mut self.filter, &mut self.having, &mut self.limit, &mut self.offset];
+        let clauses = clauses.into_iter().flatten().chain(&mut self.group);
+        items.chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
+        self.from.iter_mut().for_each(|join| join.each(show));
+    }
+}
+
+/// What a query is made of
+pub enum Part<'p> {
+    Source(&'p mut Source),
+    Expr(&'p mut Expr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -455,6 +485,21 @@ impl Join {
     /// A source that others can be joined with
     pub fn first(source: Source) -> Join {
         Join { kind: JoinKind::Comma, source, on: On::Nothing }
+    }
+
+    fn each(&mut self, show: &mut dyn FnMut(Part)) {
+        show(Part::Source(&mut self.source));
+        if let On::True(on) = &mut self.on {
+            on.each_inside(show);
+        }
+        match &mut self.source.from {
+            From::Table(_) => {}
+            From::Call(call, _) => call.args.iter_mut().for_each(|arg| arg.each_inside(show)),
+            From::Query(select) | From::Lateral(select) => select.each(show),
+            From::Set(_, _, selects) => selects.iter_mut().for_each(|select| select.each(show)),
+            From::Values(rows) => rows.iter_mut().flatten().for_each(|expr| expr.each_inside(show)),
+            From::Joined(joins) => joins.iter_mut().for_each(|join| join.each(show)),
+        }
     }
 }
 
@@ -575,6 +620,18 @@ impl Expr {
             Node::Param(_) | Node::Column(..) | Node::Query(_) | Node::Exists(_) | Node::ArrayQuery(_) => Vec::new(),
         };
         parts.into_iter().for_each(|part| part.each(show));
+    }
+
+    /// The same with what is in subqueries
+    fn each_inside(&mut self, show: &mut dyn FnMut(Part)) {
+        self.each(&mut |part| {
+            if let Node::Query(select) | Node::Exists(select) | Node::InQuery(_, select, _) | Node::ArrayQuery(select) =
+                &mut part.node
+            {
+                select.each(show);
+            }
+            show(Part::Expr(part));
+        });
     }
 }
 

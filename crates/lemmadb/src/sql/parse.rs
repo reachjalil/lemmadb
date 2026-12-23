@@ -120,7 +120,7 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
     publication|recursive view|role|routine|rule|server|statistics|subscription|temp|temporary|\
-    text search|transform|trigger|trusted|type|user|view";
+    text search|transform|trigger|trusted|type|user";
 
 /// What a sequence can be told
 const COUNTING: &str = "as|cache|cycle|increment by|increment|maxvalue|minvalue|no cycle|no maxvalue|no minvalue|\
@@ -517,8 +517,8 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
-            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter database|\
-            truncate",
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
+            alter database|truncate",
         );
         match first {
             Some("with") => {
@@ -542,7 +542,9 @@ impl Parser<'_> {
             }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
-            Some("alter table" | "alter index" | "alter sequence") => self.alter().map(Statement::AlterTable),
+            Some("alter table" | "alter index" | "alter sequence" | "alter view") => {
+                self.alter().map(Statement::AlterTable)
+            }
             Some("alter database") => self.alter_database(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
@@ -822,6 +824,10 @@ impl Parser<'_> {
             let (name, options) = (self.table()?, self.counting(Vec::new())?);
             return Ok(Statement::CreateSequence(CreateSequence { name, if_not_exists, options }));
         }
+        let replaces = self.eat("or replace view");
+        if replaces || self.eat("view") {
+            return self.create_view(replaces).map(Statement::CreateView);
+        }
         let unique = self.eat("unique");
         if self.eat("index") {
             return self.create_index(unique).map(Statement::CreateIndex);
@@ -830,6 +836,18 @@ impl Parser<'_> {
             return self.create_schema();
         }
         self.without(OBJECTS).and(Err(self.unexpected()))
+    }
+
+    fn create_view(&mut self, replaces: bool) -> Parsed<CreateView> {
+        let name = self.table()?;
+        let columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        if self.is("with") {
+            return self.refuse("CREATE VIEW with an option");
+        }
+        self.expect("as")?;
+        let select = self.whole_query()?;
+        self.without("with cascaded check option|with check option|with local check option")?;
+        Ok(CreateView { name, replaces, columns, select })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {
@@ -890,7 +908,7 @@ impl Parser<'_> {
         if self.eat("database") {
             return self.drop_database();
         }
-        let Some(what) = self.phrase("table|index|schema|sequence") else {
+        let Some(what) = self.phrase("table|index|schema|sequence|view") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
         };
         self.eat(what);
@@ -1070,15 +1088,19 @@ impl Parser<'_> {
 
     fn alter(&mut self) -> Parsed<AlterTable> {
         self.expect("alter")?;
-        let what = self.phrase("table|index|sequence").ok_or_else(|| self.unexpected())?;
+        let what = self.phrase("table|index|sequence|view").ok_or_else(|| self.unexpected())?;
         self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
         let actions = match what {
-            "table" if self.eat("rename") => vec![self.rename()?],
+            "table" | "view" if self.eat("rename") => vec![self.rename()?],
             _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
             "index" => return self.refuse("ALTER INDEX with anything but RENAME TO"),
-            "sequence" if self.is("owner") => vec![self.new_owner()?],
+            "sequence" | "view" if self.is("owner") => vec![self.new_owner()?],
+            "view" if self.is("alter|reset|set") => {
+                return self.refuse("ALTER VIEW with anything but RENAME and OWNER TO");
+            }
+            "view" => return Err(self.unexpected()),
             "sequence" => match self.counting(Vec::new())? {
                 options if options.is_empty() => return self.without(ACTIONS).and(Err(self.unexpected())),
                 options => vec![Action::Count(options)],
@@ -1148,11 +1170,8 @@ impl Parser<'_> {
             self.eat("column");
             let if_exists = self.eat("if exists");
             let (name, cascades) = (self.name()?, self.cascades());
-            // Nothing outside of a table can depend on a constraint yet.
-            return Ok(match is_constraint {
-                true => Action::DropConstraint(name, if_exists),
-                false => Action::DropColumn(name, if_exists, cascades),
-            });
+            let action = if is_constraint { Action::DropConstraint } else { Action::DropColumn };
+            return Ok(action(name, if_exists, cascades));
         }
         if self.is("owner") {
             return self.new_owner();
