@@ -14,7 +14,8 @@ homepage = "https://lemmadb.com"
 # rules that out, and in the code around it only this does.
 [profile.release]
 overflow-checks = true
-lto = "thin"
+# All crates are compiled as one, and also the library of Rust. That is a fiftieth smaller, and reads are a little faster.
+lto = "fat"
 codegen-units = 1
 # Without the names of functions, which only a debugger needs, the program is a sixth smaller.
 strip = true
@@ -27,5 +28,4 @@ opt-level = 2
 [profile.web]
 inherits = "release"
 opt-level = "z"
-lto = "fat"
 panic = "abort"

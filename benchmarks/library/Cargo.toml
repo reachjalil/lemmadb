@@ -11,7 +11,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # As in LemmaDB's own Cargo.toml
 [profile.release]
 overflow-checks = true
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
 
