@@ -1,3 +1,4 @@
-# Statements that passed in proofs/results/corpus.json and may be missed now, each with the reason why that is right.
-# One line looks like this: types/int4 31  It passed only because the table before it was refused.
+# Statements that may be worse than in proofs/results/corpus.json, each with the reason why that is right. Either they
+# passed there and don't now, or PostgreSQL 18 gives another answer and didn't there. One line looks like this:
+# types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.

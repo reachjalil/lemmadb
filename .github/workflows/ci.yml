@@ -84,7 +84,8 @@ jobs:
           target/python/bin/python tests/drivers/run.py
 
   # SQL statements that somebody else chose, and their script that asks them. It isn't ours, so nothing secret may ever be
-  # here. Most of the statements are missed, and the job fails only if one that passed no longer does.
+  # here. Many of the statements are missed, and the job fails only if one that passed no longer does, or if one that
+  # LemmaDB doesn't refuse gets another answer than from PostgreSQL 18, and the record doesn't have that yet.
   corpus:
     if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
@@ -94,6 +95,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: PostgreSQL 18 from apt.postgresql.org
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
       - name: Count the statements that get PostgreSQL's answer
         run: |
           status=0

@@ -55,7 +55,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
 | the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so. It needs Linux and `strace`. |
-| corpus, on GitHub | A statement that passed no longer does. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the loss is right, say why in `tests/corpus.lost`. |
+| corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 18. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the change is right, say why in `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
 | a planted bug survives | No test notices that mistake. Write the test, and keep the bug. |
 | a theorem is refused | Read its goal with `engine/tools/lemmas.sh --goals CRATE`. The design may really be wrong. |

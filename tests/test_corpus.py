@@ -11,6 +11,7 @@ from unittest import mock
 from urllib.error import HTTPError, URLError
 
 import corpus
+from client import Answer
 
 
 def row(number, status="pass", ours=None, theirs=None, actual="tag: SELECT 1"):
@@ -22,8 +23,33 @@ def compared(old, new, accepted=""):
     """What compare says and gives for two runs"""
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
-        count = corpus.compare(corpus.summed_up(old), corpus.summed_up(new), accepted)
+        count = corpus.compare(corpus.summed_up(old, []), corpus.summed_up(new, []), accepted)
     return count, said.getvalue()
+
+
+def error(code):
+    return Answer(error={"C": code, "M": "It says why", "H": "A hint counts for nothing"})
+
+
+class Fake:
+    """A server and its only session. It gives the answers that it was told, and keeps all that it was asked."""
+
+    def __init__(self, answers):
+        self.answers, self.asked, self.status, self.notices = answers, [], "I", []
+
+    def connect(self):
+        return self
+
+    def close(self):
+        pass
+
+    def ask(self, sql):
+        self.asked.append(sql)
+        answer = self.answers[sql].pop(0) if sql in self.answers else Answer(sql)
+        self.status = {"BEGIN": "T", "ROLLBACK": "I"}.get(sql, self.status)
+        if self.status == "T" and (answer.error or sql == "SELECT 1/0"):
+            self.status = "E"
+        return [answer]
 
 
 class Corpus(unittest.TestCase):
@@ -35,8 +61,8 @@ class Corpus(unittest.TestCase):
     def test_what_is_written_down(self):
         rows = [row(1), row(2, "unsupported", "0A000"), row(3, "error", None, "22003"),
                 row(4, "fail", actual="connection failure: timed out")]
-        result = corpus.summed_up(rows)
-        self.assertEqual(list(result["counts"].values()), [4, 1, 1, 1, 1])
+        result = corpus.summed_up(rows, [])
+        self.assertEqual(list(result["counts"].values()), [4, 1, 1, 1, 1, 0])
         file = result["files"]["types/int4"]
         self.assertEqual(file["which passed"], "1")
         self.assertEqual(file["missed"], ["2 5 0A000 ok SELECT 1;", "3 6 ok 22003 SELECT 1;", "4 7 none ok SELECT 1;"])
@@ -61,10 +87,42 @@ class Corpus(unittest.TestCase):
         self.assertEqual(compared(old, new, "types/int4 1  Why\ntypes/int4 2 \n")[0], 1)
         count, said = compared(old, old, "types/int4 2  The table is there now.\n")
         self.assertEqual(count, 1)
-        self.assertIn("NOT LOST: types/int4 2", said)
+        self.assertIn("NOT WORSE: types/int4 2", said)
+
+    def beside(self, statements, ours, theirs):
+        """Which statements get another answer from the second server, and all that it was asked"""
+        rows = [{**row(number), "sql": sql} for number, sql in enumerate(statements, 1)]
+        ours, theirs = Fake(ours), Fake(theirs)
+        return [it["sql"] for it in corpus.differences(rows, ours, theirs)], theirs.asked
+
+    def test_differences(self):
+        refused, failed = error("0A000"), error("42P01")
+        # PostgreSQL doesn't hear of what LemmaDB refuses, so READ finds no table in both.
+        self.assertEqual(self.beside(["MAKE", "READ"], {"MAKE": [refused], "READ": [failed]}, {"READ": [failed]}),
+                         ([], ["BEGIN", "READ", "ROLLBACK"]))
+        # In a transaction, all that comes after a refusal fails in both.
+        self.assertEqual(self.beside(["BEGIN", "MAKE", "READ"], {"MAKE": [refused]}, {}),
+                         ([], ["BEGIN", "SELECT 1/0", "READ"]))
+        # What only LemmaDB fails to do is taken back.
+        self.assertEqual(self.beside(["ADD"], {"ADD": [failed]}, {}), (["ADD"], ["BEGIN", "ADD", "ROLLBACK"]))
+        text, number = Answer("READ", [("a", 25)], [("1",)]), Answer("READ", [("a", 23)], [("1",)])
+        self.assertEqual(self.beside(["READ"], {"READ": [text]}, {"READ": [number]}), (["READ"], ["READ"]))
+        # This can't run in a transaction, so it is asked once more without one.
+        self.assertEqual(self.beside(["VACUUM"], {"VACUUM": [failed]}, {"VACUUM": [error("25001"), failed]}),
+                         ([], ["BEGIN", "VACUUM", "ROLLBACK", "VACUUM"]))
+
+    def test_a_new_difference(self):
+        rows, other = [row(1), row(2)], [row(2, theirs="22003")]
+        old, new = corpus.summed_up(rows, []), corpus.summed_up(rows, other)
+        self.assertEqual((new["counts"]["real differences"], new["differences"]), (1, ["types/int4 2 5 ok 22003 SELECT 1;"]))
+        for before, now, accepted, count in ((old, new, "", 1), (new, new, "", 0), (new, old, "", 0),
+                                             (old, new, "types/int4 2  Why", 0)):
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(corpus.compare(before, now, accepted), count)
+            self.assertEqual("- DIFFERS: types/int4 2 5 ok 22003 SELECT 1;" in said.getvalue(), count == 1)
 
     def test_a_record_about_other_statements(self):
-        old, new = corpus.summed_up([row(1)]), corpus.summed_up([row(1)])
+        old, new = corpus.summed_up([row(1)], []), corpus.summed_up([row(1)], [])
         old["corpus"]["commit"] = "another one"
         with self.assertRaisesRegex(SystemExit, "other statements"):
             corpus.compare(old, new, "")

@@ -14,12 +14,16 @@ A statement passes if the answer is the same: the names and types of the columns
 of an error its text and its place too. Their script leaves out hints and most details of errors. What LemmaDB refuses
 is a miss, and so is what it does otherwise on purpose.
 
+The statements of a file share one session and its tables, and one that LemmaDB refuses makes later ones go wrong. So
+they are asked a second time, side by side with a PostgreSQL 18 that doesn't get what LemmaDB refuses. What still has
+another answer then, details of errors included, is a real difference.
+
 NAME is one of their files, such as float8. It shows each miss there with both answers. Without a name all files are
 asked, and the counts are shown.
 --out writes the result to a file. record.py keeps the last one as proofs/results/corpus.json.
---compare fails if a statement that passed in OLD no longer does. The statements of a file share one session and its
-tables, so one can have passed only because an earlier one was refused. corpus.lost names those that may be lost, and
-says why. It fails too if one that is named there isn't lost, since that line would hide the next loss.
+--compare fails if a statement that passed in OLD no longer does, or if there is a real difference that OLD doesn't
+have. A statement can have passed only because an earlier one was refused, so corpus.lost names those that may be worse,
+and says why. It fails too if one that is named there isn't worse, since that line would hide the next one.
 
 The exit status is 75 if the statements couldn't be fetched, which says nothing about LemmaDB. If their repository says
 that they aren't there any more, it is 1, since trying again later doesn't help then.
@@ -39,9 +43,11 @@ import time
 import urllib.request
 from collections import Counter
 from http.client import HTTPException
+from itertools import groupby
 from pathlib import Path
 
-from servers import LemmaDB, lemmadb_program
+from answers import text
+from servers import LemmaDB, Postgres, lemmadb_program
 
 HERE = Path(__file__).resolve().parent
 COMMIT = "29d4534f16ab879559067fb2c8a058ff01ed16e8"
@@ -93,6 +99,46 @@ def ask(folder, port, names):
     return rows
 
 
+def answer_of(client, sql):
+    """The SQLSTATE of what a server says or None, and all of it but the hints, which their script leaves out too"""
+    answers = client.ask(sql)
+    errors = [answer.error for answer in answers if answer.error]
+    for it in errors + client.notices:
+        it.pop("H", None)
+    notices = [f"{it['S']} {it['C']} {it['M']}" for it in client.notices]
+    return (errors[-1]["C"] if errors else None), "\n".join([*notices, text(answers)])
+
+
+def answer_undone(client, sql):
+    """The same, and nothing of the statement stays there."""
+    client.ask("BEGIN")
+    said = answer_of(client, sql)
+    client.ask("ROLLBACK")
+    # VACUUM and some others can't run in a transaction.
+    return answer_of(client, sql) if said[0] == "25001" else said
+
+
+def differences(rows, lemmadb, postgres):
+    """The statements to which PostgreSQL 18 says something else than LemmaDB. It isn't asked what LemmaDB refuses, so
+    both have the same tables, and what only follows from a refusal isn't among them."""
+    found = []
+    for _, them in groupby(rows, key=lambda row: row["file"]):
+        ours, theirs = lemmadb.connect(), postgres.connect()
+        for row in them:
+            code, answer = answer_of(ours, row["sql"])
+            if code != "0A000":
+                # If only LemmaDB fails to do it, it may not stay in PostgreSQL either.
+                how = answer_undone if code and theirs.status == "I" else answer_of
+                their_code, their_answer = how(theirs, row["sql"])
+                if (answer, ours.status) != (their_answer, theirs.status):
+                    found.append({**row, "sqlstate": code, "expected_state": their_code})
+            if ours.status == "E" and theirs.status == "T":
+                theirs.ask("SELECT 1/0")
+        ours.close()
+        theirs.close()
+    return found
+
+
 def ranges(places):
     """[1, 2, 3, 7] as the text 1-3 7"""
     parts = []
@@ -123,19 +169,21 @@ def counts(rows):
     return {"statements": len(rows), **{kind: count[kind] for kind in KINDS.values()}}
 
 
-def summed_up(rows):
-    """How many statements came out how, and of each file which passed and which didn't"""
+def summed_up(rows, others):
+    """How many statements came out how, of each file which passed and which didn't, and the real differences"""
     files = {}
     for row in rows:
         files.setdefault(row["file"].removesuffix(".sql"), []).append(row)
     return {
-        "counts": counts(rows),
+        "counts": {**counts(rows), "real differences": len(others)},
         "corpus": {
             "commit": f"https://github.com/Dampish0/rattledb/tree/{COMMIT}/tests/regress/sql",
             "missed": "the statement's number and line, LemmaDB's SQLSTATE, PostgreSQL's, and the first words. "
                       "ok is no error, and none is no answer. LemmaDB's 0A000 is a refusal by name, and a statement "
                       "after one can go wrong only because of it",
+            "differences": "where PostgreSQL 18 says something else even if it isn't asked what LemmaDB refuses",
         },
+        "differences": [f"{row['file'].removesuffix('.sql')} {in_short(row)}" for row in others],
         "files": {name: {**counts(them), "which passed": ranges(it["statement"] for it in them if it["status"] == "pass"),
                          "missed": [in_short(it) for it in them if it["status"] != "pass"]}
                   for name, them in files.items()},
@@ -144,12 +192,13 @@ def summed_up(rows):
 
 def table(result):
     """The counts as Markdown, which GitHub shows in the summary of a job"""
-    kinds, areas = list(result["counts"]), {}
+    kinds, areas = ["statements", *KINDS.values()], {}
     for name, file in result["files"].items():
         areas.setdefault(name.split("/")[0], Counter()).update({kind: file[kind] for kind in kinds})
     lines = [["", *kinds], ["---", *["--:"] * len(kinds)]]
     lines += [[name, *(f"{it[kind]:,}" for kind in kinds)] for name, it in [*areas.items(), ("**all**", result["counts"])]]
-    return "\n".join(f"| {' | '.join(line)} |" for line in lines)
+    shown = "\n".join(f"| {' | '.join(line)} |" for line in lines)
+    return f"{shown}\n\nIf PostgreSQL 18 isn't asked what LemmaDB refuses, {len(result['differences'])} answers differ."
 
 
 def lost(old, new):
@@ -163,18 +212,23 @@ def lost(old, new):
 
 
 def compare(old, new, accepted):
-    """Says what has changed, and gives how many statements are lost without a reason, or have one and aren't lost."""
+    """Says what has changed, and gives how many statements are worse without a reason, or have one and aren't worse."""
     if old["corpus"]["commit"] != new["corpus"]["commit"]:
         sys.exit("The record is about other statements. Make a new one with proofs/record.py corpus")
     lines = [line.split(maxsplit=2) for line in accepted.splitlines() if line.strip() and not line.startswith("#")]
     reasons = {" ".join(line[:2]): line[2].strip() for line in lines if len(line) == 3}
     gone = lost(old, new)
     print(f"\n{len(lost(new, old))} statements pass that didn't in the record, and {len(gone)} no longer do.\n")
-    for place, now in gone.items():
-        print(f"- {place}: {reasons[place]}" if place in reasons else f"- LOST: {now}")
-    for place in sorted(reasons.keys() - gone.keys()):
-        print(f"- NOT LOST: {place}")
-    return len(gone.keys() ^ reasons.keys())
+    # An older record may have none in it.
+    lists = [it.get("differences", new["differences"]) for it in (old, new)]
+    before, now = ({" ".join(line.split()[:2]): line for line in lines} for lines in lists)
+    worse = {place: f"DIFFERS: {line}" for place, line in now.items() if place not in before}
+    worse |= {place: f"LOST: {line}" for place, line in gone.items()}
+    for place, line in worse.items():
+        print(f"- {place}: {reasons[place]}" if place in reasons else f"- {line}")
+    for place in sorted(reasons.keys() - worse.keys()):
+        print(f"- NOT WORSE: {place}")
+    return len(worse.keys() ^ reasons.keys())
 
 
 def show(row, folder):
@@ -198,19 +252,24 @@ def main():
         parser.error("--out and --compare are about all files")
     with tempfile.TemporaryDirectory(prefix="lemmadb-corpus.") as folder:
         unpack(download(), (HERE / "corpus.sums").read_text(), Path(folder))
-        with LemmaDB(lemmadb_program(args.program)) as server:
+        program = lemmadb_program(args.program)
+        with LemmaDB(program) as server:
             rows = ask(Path(folder), server.port, args.names)
+        with LemmaDB(program) as ours, Postgres() as theirs:
+            others = differences(rows, ours, theirs)
         for row in rows if args.names else []:
             if row["status"] != "pass":
                 show(row, Path(folder))
-    result = summed_up(rows)
+    result = summed_up(rows, others)
     print(f"\n{table(result)}")
+    for line in result["differences"] if args.names else []:
+        print(f"- {line}")
     if args.out:
         args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     if args.compare:
         if compare(json.loads(args.compare.read_text()), result, (HERE / "corpus.lost").read_text()):
-            sys.exit("Repair what makes a statement LOST, or say in tests/corpus.lost why it is right. Take out of that file what "
-                     "is NOT LOST.")
+            sys.exit("Repair what is LOST or DIFFERS, or say in tests/corpus.lost why it is right. Take what is NOT WORSE out of "
+                     "that file.")
 
 
 if __name__ == "__main__":

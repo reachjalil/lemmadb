@@ -327,7 +327,8 @@ CHECKS = {
     "corpus": Check(
         "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
         ["python3 tests/corpus.py --out {tmp}/corpus.json"], corpus,
-        [*PROGRAM, *SERVERS, "tests/corpus.py", "tests/corpus.sums"], ("rustc", "python"), misses),
+        [*PROGRAM, *SERVERS, "tests/answers.py", "tests/corpus.py", "tests/corpus.sums"], ("rustc", "postgresql", "python"),
+        misses),
     "protocol": Check(
         "Does PostgreSQL pass the tests of LemmaDB's protocol too?",
         ["python3 tests/with_postgres.py cargo test --package lemmadb --test wire -- --skip lemmadb"], tests,
