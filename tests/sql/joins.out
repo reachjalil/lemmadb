@@ -243,6 +243,18 @@ SELECT author.id FROM author ORDER BY author.id LIMIT 1;
   1
 (1 row)
 
+SELECT count(*) FROM author *;
+ count 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM author * AS a, book * b WHERE b.author = a.id;
+ count 
+-------
+     3
+(1 row)
+
 -- A function in FROM.
 SELECT * FROM generate_series(1, 3);
  generate_series 

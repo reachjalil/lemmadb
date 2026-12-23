@@ -61,6 +61,15 @@ SELECT CASE WHEN 1 THEN 2 END;
 SELECT kind IN (1, 2) FROM tree;
 SELECT height BETWEEN 1 AND 'high' FROM tree;
 
+-- A function is looked for before anything else is said of the call.
+SELECT no_such_function(1);
+SELECT no_such_function(DISTINCT kind) FROM tree;
+SELECT no_such_function(no_such_column) FROM tree;
+SELECT lower(*) FROM tree;
+SELECT now(1);
+SELECT now(*);
+SELECT lower(DISTINCT kind) FROM tree;
+
 -- The first error of a statement is the only one, and nothing of the statement stays.
 INSERT INTO tree VALUES (2, 'elm', 10), (3, 'ash', 10 / 0), (1, 'oak', 10);
 SELECT id, height / (height - 20) FROM tree;

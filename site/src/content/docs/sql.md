@@ -282,6 +282,7 @@ Each of these is refused by name:
 | `SELECT extract(year FROM added) FROM city` | `left(added::text, 4)::int` |
 | `SELECT position('s' IN name) FROM city` | `strpos(name, 's')` |
 | `SELECT substring(name FROM 2) FROM city` | `substring(name, 2)` |
+| `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `sum(CASE WHEN people > 0 THEN 1 ELSE 0 END)` |
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
 | `BEGIN READ ONLY` | `BEGIN` |
@@ -290,7 +291,7 @@ Each of these is refused by name:
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`. In the same way a setting that LemmaDB doesn't have, such as `work_mem`, is unknown (`42704`). A few rare ways to write something, such as `SUBSTRING('abc' FOR 1)`, are only a syntax error (`42601`).
+A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `work_mem`, is unknown to it (`42704`).
 
 ## Differences from PostgreSQL
 

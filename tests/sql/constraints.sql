@@ -60,6 +60,7 @@ DROP INDEX late_pkey;
 
 -- Definitions that make no sense.
 CREATE TABLE twice (a int, a int);
+CREATE TABLE twice (a int, xmin int);
 CREATE TABLE twice (a int PRIMARY KEY, b int PRIMARY KEY);
 CREATE TABLE twice (a int, UNIQUE (b));
 CREATE TABLE twice (a int, UNIQUE (a, a));

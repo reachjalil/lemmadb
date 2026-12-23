@@ -65,6 +65,8 @@ SELECT a.name, prize FROM author a CROSS JOIN book b JOIN prize ON prize.book = 
 SELECT * FROM author a JOIN prize p ON p.book = a.id + 9;
 SELECT p.*, a.name FROM author a JOIN prize p ON p.book = a.id + 9;
 SELECT author.id FROM author ORDER BY author.id LIMIT 1;
+SELECT count(*) FROM author *;
+SELECT count(*) FROM author * AS a, book * b WHERE b.author = a.id;
 
 -- A function in FROM.
 SELECT * FROM generate_series(1, 3);

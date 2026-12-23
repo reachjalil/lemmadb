@@ -8,11 +8,17 @@ use lemmadb::Database;
 const MISSING: &str = "
 SELECT 1::numeric
 SELECT 0.1
+SELECT 5.5 % 2
+SELECT numeric(10, 2) '1.5'
+SELECT round(7, 2)
 SELECT avg(a) FROM t
 SELECT 1::real
 CREATE TABLE n (a char(3))
 CREATE TABLE n (a interval)
 CREATE TABLE n (a time)
+SELECT timestamp(3) '2026-12-22 10:00:00.123456'
+SELECT timestamp(3) with time zone '2026-12-22 10:00:00+00'
+SELECT * FROM generate_series(date '2026-01-01', date '2026-01-31', '1 day')
 CREATE TABLE n (a json)
 CREATE TABLE n (a jsonb)
 CREATE TABLE n (a int[])
@@ -23,6 +29,9 @@ SELECT * FROM t FOR UPDATE
 LOCK TABLE t
 CREATE TABLE n (a int REFERENCES u (a))
 CREATE TABLE n (a int, FOREIGN KEY (a) REFERENCES u (a))
+CREATE TABLE n (a int CHECK (a > 0) NOT ENFORCED)
+CREATE TABLE n (a int, CHECK (a > 0) NOT VALID)
+CREATE TABLE n (a boolean DEFAULT 1 IS DISTINCT FROM 2)
 ALTER TABLE t ADD COLUMN b int
 TRUNCATE t
 CREATE VIEW v AS SELECT 1
@@ -42,6 +51,19 @@ SELECT 1 UNION SELECT 2
 SELECT * FROM t RIGHT JOIN u ON true
 SELECT * FROM t FULL JOIN u ON true
 SELECT row_number() OVER () FROM t
+SELECT count(*) FROM t GROUP BY ()
+SELECT t.ctid FROM t
+SELECT * FROM generate_series(1, 2) AS (a int)
+INSERT INTO t (a.b) VALUES (1)
+SELECT 1 OPERATOR(pg_catalog.+) 2
+SELECT substring('abc' FROM 2)
+SELECT substring('abc' FOR 1)
+SELECT json_object('a': 1)
+INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING
+INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
+UPDATE t SET a = 1 RETURNING old.a, new.a
+UPDATE t SET a = 1 RETURNING old
+DELETE FROM t RETURNING WITH (old AS o) o.a
 SELECT * FROM pg_class
 SELECT * FROM pg_catalog.pg_class
 SELECT * FROM information_schema.tables
@@ -59,6 +81,19 @@ fn what_is_missing_is_refused_by_its_name() {
         assert!(error.message.ends_with(" is not supported by LemmaDB yet"), "{sql}: {error}");
         assert!(error.at.is_some(), "{sql}: {error} doesn't say where");
     }
+}
+
+/// A name that PostgreSQL has isn't the same as a typo.
+#[test]
+fn a_missing_function_is_refused_by_its_name() {
+    let mut me = Database::memory().connect();
+    for call in ["md5('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "random()"] {
+        let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
+        let name = call.split('(').next().unwrap();
+        assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));
+    }
+    let error = me.run("SELECT date_trunk('day', now())").err().unwrap();
+    assert_eq!(error.code, "42883", "{error}");
 }
 
 /// A commit is one record of the log, which holds 64 MiB. Here three rows of 24 MiB are too much for one, and the

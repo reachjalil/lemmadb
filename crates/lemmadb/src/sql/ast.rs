@@ -147,6 +147,8 @@ pub struct Conflict {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Assign {
     pub column: Name,
+    /// What stands behind a dot. No type has fields, but in `SET city.name = 'Rome'` it is easy to write one.
+    pub field: Option<Name>,
     /// `None` is `DEFAULT`.
     pub value: Option<Expr>,
 }

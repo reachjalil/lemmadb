@@ -129,11 +129,18 @@ const FUNCTIONS: &[Function] = &[
     ("ceiling", &[Float8], Float8, Op::Ceil),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
+    ("current_catalog", &[], Type::Name, Op::Known),
+    ("current_database", &[], Type::Name, Op::Known),
+    ("current_date", &[], Date, Op::Known),
+    ("current_schema", &[], Type::Name, Op::Known),
+    ("current_timestamp", &[], Timestamptz, Op::Known),
+    ("current_user", &[], Type::Name, Op::Known),
     ("floor", &[Float8], Float8, Op::Floor),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size),
+    ("length", &[Bytea, Text], Int4, Op::Missing),
     ("lower", &[Text], Text, Op::Lower),
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
@@ -141,6 +148,7 @@ const FUNCTIONS: &[Function] = &[
     ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
     ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
     ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
+    ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pow", &[Float8, Float8], Float8, Op::Power),
@@ -148,9 +156,11 @@ const FUNCTIONS: &[Function] = &[
     ("replace", &[Text, Text, Text], Text, Op::Replace),
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[Float8], Float8, Op::Round),
+    ("round", &[Int8, Int4], Int8, Op::Missing),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("session_user", &[], Type::Name, Op::Known),
     ("sqrt", &[Float8], Float8, Op::Sqrt),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
@@ -163,8 +173,29 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Text, Text, Text], Text, Op::Missing),
     ("substring", &[Bytea, Int4], Bytea, Op::Missing),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
+    ("transaction_timestamp", &[], Timestamptz, Op::Known),
     ("upper", &[Text], Text, Op::Upper),
+    ("version", &[], Text, Op::Known),
 ];
+
+/// Whether each table of PostgreSQL has a column of this name, which `*` doesn't show
+pub fn is_system(column: &str) -> bool {
+    ["cmax", "cmin", "ctid", "tableoid", "xmax", "xmin"].contains(&column)
+}
+
+/// Those for which `call` has a rule of its own
+const OTHERS: [&str; 3] = ["concat", "generate_series", "pg_typeof"];
+
+const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg", "sum"];
+
+/// Whether PostgreSQL has a function of this name and LemmaDB has none. tests/functions.py makes the list.
+fn is_missing(name: &str) -> bool {
+    let is_here = FUNCTIONS.iter().any(|(own, ..)| *own == name);
+    !is_here
+        && !OTHERS.contains(&name)
+        && !AGGREGATES.contains(&name)
+        && include_str!("functions.txt").split_whitespace().any(|other| other == name)
+}
 
 /// The only function that can stand in FROM. What it does there is in `select`, and not in the operation here.
 pub const SERIES: &[Function] = &[
@@ -172,6 +203,9 @@ pub const SERIES: &[Function] = &[
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Coalesce),
     ("generate_series", &[Int8, Int8], Int8, Op::Coalesce),
     ("generate_series", &[Int8, Int8, Int8], Int8, Op::Coalesce),
+    // The third one is an interval in PostgreSQL.
+    ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
+    ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
 ];
 
 fn is_number(kind: Type) -> bool {
@@ -587,6 +621,14 @@ impl<'a> Binder<'a> {
         let (hidden, seen) = self.sources.split_at(self.hidden);
         let has = |sources: &[Source], name: &str| sources.iter().any(|source| source.name == name);
         let elsewhere = "but it cannot be referenced from this part of the query.";
+        let first = &table.unwrap_or(name).text[..];
+        if self.place == "RETURNING" && matches!(first, "old" | "new") && !has(seen, first) {
+            return Error::unsupported(format!("{first} in RETURNING"));
+        }
+        let has_table = if table.is_some() { has(seen, first) } else { !seen.is_empty() };
+        if has_table && is_system(&name.text) {
+            return Error::unsupported(format!("the system column {}", name.text));
+        }
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
             if has(seen, &name.text) {
@@ -802,15 +844,23 @@ impl<'a> Binder<'a> {
 
     fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
-        if ["count", "sum", "avg", "min", "max", "bool_and", "bool_or", "every", "string_agg"].contains(&name) {
+        if AGGREGATES.contains(&name) {
             return self.aggregate(call, at);
         }
+        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
+        if is_missing(name) {
+            return Err(Error::unsupported(format!("the function {name}")).at(at));
+        }
+        let it = self.function(name, args, at)?;
         if call.star || call.distinct {
             let what = if call.star { format!("{name}(*)") } else { "DISTINCT".to_string() };
             let message = format!("{what} specified, but {name} is not an aggregate function");
             return Err(Error::new("42809", message).at(at));
         }
-        let mut args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
+        Ok(it)
+    }
+
+    fn function(&mut self, name: &str, mut args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
         match (name, args.len()) {
             ("coalesce" | "greatest" | "least", 1..) => {
                 let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest") };
@@ -840,50 +890,46 @@ impl<'a> Binder<'a> {
             _ => {}
         }
         settle_decimals(&mut args)?;
-        if let Some((value, kind)) = self.known(name, &args) {
-            return Ok(Typed::new(Exp::value(value), kind, at));
+        if let ("pg_typeof", [it]) = (name, &args[..]) {
+            return Ok(Typed::new(Exp::value(Value::Text(it.kind.name().into())), Text, at));
         }
-        let (args, (_, kinds, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
-        if op == Op::Missing {
-            let kinds: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
-            return Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at));
-        }
-        Ok(Typed::call(op, args, kind, at))
+        let (args, (_, _, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
+        Ok(match op {
+            Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
+            _ => Typed::call(op, args, kind, at),
+        })
     }
 
-    /// What is the same for the whole statement
-    fn known(&self, name: &str, args: &[Typed]) -> Option<(Value, Type)> {
-        let text = |text: &str, kind| Some((Value::Text(text.into()), kind));
-        match (name, args) {
-            ("now" | "transaction_timestamp" | "current_timestamp", []) => {
-                Some((Value::Int(self.context.now), Timestamptz))
-            }
-            ("current_date", []) => Some((Value::Int(day_of(self.context.now)), Date)),
-            ("version", []) => text(&format!("PostgreSQL {SERVER_VERSION}"), Text),
-            ("current_database" | "current_catalog", []) => text(&self.context.login.database, Type::Name),
-            ("current_user" | "session_user", []) => text(&self.context.login.user, Type::Name),
-            ("current_schema", []) => text("public", Type::Name),
-            ("pg_typeof", [it]) => text(it.kind.name(), Text),
-            _ => None,
+    /// The value of a function without arguments, which is the same for the whole statement
+    fn known(&self, name: &str) -> Value {
+        let login = &self.context.login;
+        match name {
+            "now" | "transaction_timestamp" | "current_timestamp" => Value::Int(self.context.now),
+            "current_date" => Value::Int(day_of(self.context.now)),
+            "current_schema" => Value::Text("public".into()),
+            "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
+            "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
+            _ => Value::Text(login.user.clone().into()),
         }
     }
 
     /// Finds the function for these arguments as PostgreSQL does: the most types that are right already, and
-    /// then text and double precision before others of their kind.
+    /// then text, double precision and timestamptz before others of their kind.
     pub fn choose(
         &mut self,
         functions: &[Function],
         name: &str,
-        args: Vec<Typed>,
+        mut args: Vec<Typed>,
         at: usize,
     ) -> Result<(Vec<Exp>, Function), Error> {
+        settle_decimals(&mut args)?;
         let fits = |wanted: &[Type]| {
             let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
             wanted.len() == args.len() && args.iter().zip(wanted).all(fits)
         };
         let score = |wanted: &[Type]| {
             let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind == **kind).count();
-            (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8)).count())
+            (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8 | Timestamptz)).count())
         };
         let found = functions.iter().filter(|(other, wanted, ..)| *other == name && fits(wanted));
         let mut found: Vec<_> = found.map(|function| (score(function.1), *function)).collect();
@@ -891,6 +937,10 @@ impl<'a> Binder<'a> {
         match found[..] {
             [] => Err(no_function(name, &args, at)),
             [.., (one, _), (other, _)] if one == other => Err(unclear_function(name, &args, at)),
+            [.., (_, (_, kinds, _, Op::Missing))] => {
+                let kinds: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+                Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at))
+            }
             [.., (_, function)] => {
                 let pairs = args.into_iter().zip(function.1);
                 let args = pairs.map(|(arg, kind)| Ok(self.convert(arg, *kind)?.exp));

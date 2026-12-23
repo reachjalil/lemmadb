@@ -3,7 +3,7 @@
 //! The errors, their places and the names that nobody gave are what PostgreSQL 18 answers to the same text.
 
 use lemmadb::sql::ast::*;
-use lemmadb::sql::parse::{parse, parse_expr};
+use lemmadb::sql::parse::parse;
 use lemmadb::{Error, Type};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,11 @@ fn one(sql: &str) -> Statement {
 
 #[track_caller]
 fn expr(sql: &str) -> Expr {
-    parse_expr(sql).unwrap_or_else(|error| panic!("{sql}\n{error} at {:?}", error.at))
+    let Statement::Select(mut select) = one(&format!("SELECT {sql}")) else { panic!("{sql} is no expression") };
+    match (select.items.pop(), select.items.len()) {
+        (Some(Item::Expr(expr, None)), 0) => expr,
+        other => panic!("{sql} is no expression but {other:?}"),
+    }
 }
 
 #[track_caller]
@@ -115,7 +119,7 @@ fn operators_bind_as_in_postgresql() {
 
 #[test]
 fn an_expression_has_the_place_of_its_operator() {
-    let at = |sql| expr(sql).at;
+    let at = |sql| expr(sql).at - "SELECT ".len();
     assert_eq!([at("a + b * c"), at("a OR b"), at("a::int"), at("a NOT IN (1)"), at("a IS NULL")], [2, 2, 1, 2, 2]);
     assert_eq!(
         [at(" (a)"), at(" t.a"), at(" f(1)"), at(" -a"), at(" CAST(a AS int)"), at(" date 'x'")],
@@ -410,7 +414,7 @@ fn nothing_is_too_deep_for_the_stack() {
         let tree = expr(&nest(deepest));
         assert_eq!(expr(&tree.to_string()), tree.clone());
         for n in [deepest + 1, 10_000] {
-            let error = parse_expr(&nest(n)).unwrap_err();
+            let error = error(&format!("SELECT {}", nest(n)));
             assert_eq!((error.code, &error.message[..]), ("54001", "stack depth limit exceeded"), "{}", nest(1));
         }
     }
@@ -604,7 +608,7 @@ impl Random {
     }
 
     fn assign(&mut self) -> Assign {
-        Assign { column: self.name(), value: self.maybe(|random| random.expr(3)) }
+        Assign { column: self.name(), field: self.maybe(Self::name), value: self.maybe(|random| random.expr(3)) }
     }
 
     fn insert(&mut self) -> Insert {

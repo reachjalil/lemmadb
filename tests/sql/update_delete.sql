@@ -59,6 +59,10 @@ SELECT count(*) FROM item;
 -- What can't be meant.
 UPDATE lamp SET watts = 1, watts = 2;
 UPDATE lamp SET colour = 1;
+UPDATE lamp SET lamp.watts = 1;
+UPDATE lamp AS l SET l.watts = 1;
+UPDATE lamp AS l SET lamp.watts = 1;
+UPDATE lamp SET watts.colour = 1;
 UPDATE lamp SET watts = 'bright';
 UPDATE lamp SET watts = 'bright'::text;
 UPDATE lamp SET watts = 1 WHERE watts;

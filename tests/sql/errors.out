@@ -202,6 +202,39 @@ SELECT height BETWEEN 1 AND 'high' FROM tree;
 ERROR:  22P02: invalid input syntax for type integer: "high"
 LINE 1: SELECT height BETWEEN 1 AND 'high' FROM tree;
                                     ^
+-- A function is looked for before anything else is said of the call.
+SELECT no_such_function(1);
+ERROR:  42883: function no_such_function(integer) does not exist
+LINE 1: SELECT no_such_function(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT no_such_function(DISTINCT kind) FROM tree;
+ERROR:  42883: function no_such_function(text) does not exist
+LINE 1: SELECT no_such_function(DISTINCT kind) FROM tree;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT no_such_function(no_such_column) FROM tree;
+ERROR:  42703: column "no_such_column" does not exist
+LINE 1: SELECT no_such_function(no_such_column) FROM tree;
+                                ^
+SELECT lower(*) FROM tree;
+ERROR:  42883: function lower() does not exist
+LINE 1: SELECT lower(*) FROM tree;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT now(1);
+ERROR:  42883: function now(integer) does not exist
+LINE 1: SELECT now(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT now(*);
+ERROR:  42809: now(*) specified, but now is not an aggregate function
+LINE 1: SELECT now(*);
+               ^
+SELECT lower(DISTINCT kind) FROM tree;
+ERROR:  42809: DISTINCT specified, but lower is not an aggregate function
+LINE 1: SELECT lower(DISTINCT kind) FROM tree;
+               ^
 -- The first error of a statement is the only one, and nothing of the statement stays.
 INSERT INTO tree VALUES (2, 'elm', 10), (3, 'ash', 10 / 0), (1, 'oak', 10);
 ERROR:  22012: division by zero

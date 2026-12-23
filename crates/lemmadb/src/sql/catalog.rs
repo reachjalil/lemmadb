@@ -8,6 +8,7 @@
 //! that nobody can find, and the next compaction leaves it out.
 
 use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Drop, Name, Statement};
+use super::bind::is_system;
 use super::eval::{internal, is_null};
 use super::parse::{free_name, key_name, parse};
 use super::run::{Row, Work, failure, is_catalog, key_text};
@@ -351,6 +352,10 @@ impl Work<'_> {
             return Err(Error::new("54011", format!("tables can have at most {MOST_COLUMNS} columns")));
         }
         check_twice(&names, "specified more than once")?;
+        if let Some(name) = names.iter().find(|name| is_system(&name.text)) {
+            let message = format!("column name \"{}\" conflicts with a system column name", name.text);
+            return Err(Error::new("42701", message));
+        }
         let constraints: Vec<&Name> =
             create.keys.iter().map(|key| &key.name).chain(create.checks.iter().map(|check| &check.name)).collect();
         for (at, name) in constraints.iter().enumerate() {

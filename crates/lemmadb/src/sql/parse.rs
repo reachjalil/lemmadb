@@ -76,8 +76,11 @@ const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key s
     with (|with ordinality|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extract (|grouping (|localtime|\
-    localtimestamp|normalize (|overlay (|position (|row (|some (|system_user|treat (|user";
+const VALUES: &str = "all (|any (|array|current_role|current_time|exists (|extract (|grouping (|json_array (|\
+    json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
+    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|overlay (|position (|row (|some (|\
+    system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
+    xmlserialize (";
 
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
@@ -125,13 +128,6 @@ pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
     let asks = CATALOGS.iter().any(|name| has(&format!("from {name} .")) || has(&format!("join {name} .")));
     // SELECT INTO makes a table.
     error.code == "0A000" && bad.is_none() && text.starts_with(" select ") && asks && !has("into") && !has(";")
-}
-
-/// One expression, as the catalog keeps a default or a check.
-pub fn parse_expr(sql: &str) -> Result<Expr, Error> {
-    let mut parser = Parser::new(sql);
-    let expr = parser.expr().map_err(|error| *error)?;
-    if parser.at_end() { Ok(expr) } else { Err(*parser.unexpected()) }
 }
 
 /// Whether a call of a function with this name needs quotes, because the word has a grammar of its own
@@ -637,6 +633,7 @@ impl Parser<'_> {
         self.expect("(")?;
         let expr = self.expr()?;
         self.expect(")")?;
+        self.without("enforced|not enforced|not valid")?;
         let names: HashSet<&str> = table.checks.iter().map(|check| &check.name.text[..]).collect();
         let taken = |name: &str| names.contains(name);
         if name.text.is_empty() {
@@ -691,7 +688,14 @@ impl Parser<'_> {
 
     /// The value behind DEFAULT. PostgreSQL's grammar can't tell a NOT in front from the one of NOT NULL.
     fn default(&mut self) -> Parsed<Expr> {
-        if self.is("not") { Err(self.unexpected()) } else { self.operators(COMPARE) }
+        if self.is("not") {
+            return Err(self.unexpected());
+        }
+        let value = self.operators(COMPARE)?;
+        if self.is("is distinct from|is not distinct from") {
+            return self.refuse("IS DISTINCT FROM in a DEFAULT, without parentheses around it,");
+        }
+        Ok(value)
     }
 
     fn identity(&mut self, kind: Type) -> Parsed<Identity> {
@@ -851,14 +855,20 @@ impl Parser<'_> {
         if self.is("(") {
             return self.refuse(if self.is(QUERY) { "a subquery" } else { "a join in parentheses" });
         }
-        self.without("lateral|rows from")?;
+        self.without("json_table (|lateral|rows from|xmltable (")?;
         let from = if self.is_sign(1, "(") {
             let name = self.take_name(Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
-            From::Table(self.table()?)
+            let table = self.table()?;
+            // With the tables that inherit from it, of which there are none here
+            self.eat("*");
+            From::Table(table)
         };
         self.without("tablesample")?;
+        if self.is("as (") {
+            return self.refuse("a list of columns behind AS");
+        }
         let alias = self.alias()?;
         if alias.is_some() && self.is("(") {
             return self.refuse("a list of columns behind an alias");
@@ -868,7 +878,7 @@ impl Parser<'_> {
 
     fn group(&mut self) -> Parsed<Expr> {
         self.without("all|cube (|distinct|grouping sets|rollup (")?;
-        self.expr()
+        if self.is("( )") { self.refuse("GROUP BY ()") } else { self.expr() }
     }
 
     fn order(&mut self) -> Parsed<Order> {
@@ -916,7 +926,7 @@ impl Parser<'_> {
         if self.is("as") {
             return self.refuse("an alias in INSERT");
         }
-        let columns = if self.is("(") && !self.is(QUERY) { self.tuple(Self::name)? } else { Vec::new() };
+        let columns = if self.is("(") && !self.is(QUERY) { self.tuple(Self::insert_column)? } else { Vec::new() };
         let rows = if self.begins("default values")? {
             Rows::Defaults
         } else if self.eat("values") {
@@ -928,6 +938,11 @@ impl Parser<'_> {
         Ok(Insert { table, columns, rows, conflict, returning: self.returning()? })
     }
 
+    fn insert_column(&mut self) -> Parsed<Name> {
+        let name = self.name()?;
+        if self.is(".") { self.refuse("a field of a column") } else { Ok(name) }
+    }
+
     /// An expression, or `None` for DEFAULT
     fn value(&mut self) -> Parsed<Option<Expr>> {
         if self.eat("default") { Ok(None) } else { self.expr().map(Some) }
@@ -937,7 +952,7 @@ impl Parser<'_> {
         let at = self.at();
         self.expect("on conflict")?;
         let list = self.at();
-        let mut columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        let mut columns = if self.is("(") { self.tuple(Self::key_column)? } else { Vec::new() };
         // PostgreSQL points at the list for a name in it that it doesn't know.
         columns.iter_mut().for_each(|name| name.at = list);
         self.without("where")?;
@@ -954,13 +969,23 @@ impl Parser<'_> {
         Ok(Conflict { columns, update: Some((set, self.optional("where")?)) })
     }
 
+    /// A column in the list behind ON CONFLICT
+    fn key_column(&mut self) -> Parsed<Name> {
+        if self.is("(") || self.is_sign(1, "(") {
+            return self.refuse("an expression in ON CONFLICT");
+        }
+        let name = self.name()?;
+        if self.is_name(Class::Name) { self.refuse("an operator class") } else { Ok(name) }
+    }
+
     fn assign(&mut self) -> Parsed<Assign> {
         if self.is("(") {
             return self.refuse("a list of columns in SET");
         }
         let column = self.name()?;
+        let field = if self.eat(".") { Some(self.take_name(Class::Reserved)?) } else { None };
         self.expect("=")?;
-        Ok(Assign { column, value: self.value()? })
+        Ok(Assign { column, field, value: self.value()? })
     }
 
     fn update(&mut self) -> Parsed<Update> {
@@ -981,7 +1006,11 @@ impl Parser<'_> {
     }
 
     fn returning(&mut self) -> Parsed<Vec<Item>> {
-        if self.eat("returning") { self.list(Self::item) } else { Ok(Vec::new()) }
+        if !self.eat("returning") {
+            return Ok(Vec::new());
+        }
+        self.without("with (")?;
+        self.list(Self::item)
     }
 }
 
@@ -1256,9 +1285,7 @@ impl Parser<'_> {
 
     fn column_or_call(&mut self) -> Parsed<Expr> {
         let at = self.at();
-        // `date '2026-01-01'` is a cast too, and so with any other type.
-        let long = LONG_TYPES.iter().find(|name| self.is(name)).map_or(1, |name| name.split(' ').count());
-        if self.word(long).kind == Kind::Text {
+        if self.is_literal() {
             let kind = self.kind()?;
             let literal = Box::new(self.value_or_name()?);
             return self.node(at, Node::Cast(literal, kind));
@@ -1296,6 +1323,18 @@ impl Parser<'_> {
         self.node(at, Node::Column(table, name))
     }
 
+    /// Whether a type comes next, and then a text. The type can have numbers behind it, as in `varchar(2) 'abc'`.
+    fn is_literal(&self) -> bool {
+        let mut end = LONG_TYPES.iter().find(|name| self.is(name)).map_or(1, |name| name.split(' ').count());
+        if self.is_sign(end, "(") && self.word(end + 1).kind == Kind::Number {
+            let is_inside = |at: &usize| self.word(*at).kind == Kind::Number || self.is_sign(*at, ",");
+            let inside = (end + 1..).take_while(is_inside).count();
+            end += if self.is_sign(end + 1 + inside, ")") { inside + 2 } else { 0 };
+        }
+        let is_time = ["with", "without"].contains(&&self.word(end).text[..]) && self.word(end + 1).text == "time";
+        self.word(end).kind == Kind::Text || is_time
+    }
+
     /// `trim(LEADING 'x' FROM name)`, which is `ltrim(name, 'x')` for PostgreSQL too
     fn trim(&mut self) -> Parsed<Expr> {
         let at = self.at();
@@ -1327,7 +1366,7 @@ impl Parser<'_> {
             }
             call.args = self.list(Self::expr)?;
         }
-        self.without("from|order by")?;
+        self.without("for|from|order by|similar")?;
         self.expect(")")?;
         self.without("filter (|over|within group")?;
         self.node(at, Node::Call(call))

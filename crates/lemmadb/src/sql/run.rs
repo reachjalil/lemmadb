@@ -507,8 +507,16 @@ impl<'a> Work<'a> {
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
         let mut all = Set::new();
-        for Assign { column: name, value } in set {
-            let column = column_of(table, name)?;
+        for Assign { column: name, field, value } in set {
+            let is_table = field.is_some() && sources[0].name == name.text;
+            let hint = "SET target columns cannot be qualified with the relation name.";
+            let column = column_of(table, name).map_err(|error| if is_table { error.hint(hint) } else { error })?;
+            if let Some(field) = field {
+                let what = format!("cannot assign to field \"{}\" of column \"{}\"", field.text, name.text);
+                let kind = table.columns[column].kind.name();
+                let message = format!("{what} because its type {kind} is not a composite type");
+                return Err(Error::new("42804", message).at(name.at));
+            }
             if all.iter().any(|(other, _)| *other == column) {
                 return Err(Error::new("42601", format!("multiple assignments to same column \"{}\"", name.text)));
             }

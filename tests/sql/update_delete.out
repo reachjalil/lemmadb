@@ -164,6 +164,24 @@ UPDATE lamp SET colour = 1;
 ERROR:  42703: column "colour" of relation "lamp" does not exist
 LINE 1: UPDATE lamp SET colour = 1;
                         ^
+UPDATE lamp SET lamp.watts = 1;
+ERROR:  42703: column "lamp" of relation "lamp" does not exist
+LINE 1: UPDATE lamp SET lamp.watts = 1;
+                        ^
+HINT:  SET target columns cannot be qualified with the relation name.
+UPDATE lamp AS l SET l.watts = 1;
+ERROR:  42703: column "l" of relation "lamp" does not exist
+LINE 1: UPDATE lamp AS l SET l.watts = 1;
+                             ^
+HINT:  SET target columns cannot be qualified with the relation name.
+UPDATE lamp AS l SET lamp.watts = 1;
+ERROR:  42703: column "lamp" of relation "lamp" does not exist
+LINE 1: UPDATE lamp AS l SET lamp.watts = 1;
+                             ^
+UPDATE lamp SET watts.colour = 1;
+ERROR:  42804: cannot assign to field "colour" of column "watts" because its type integer is not a composite type
+LINE 1: UPDATE lamp SET watts.colour = 1;
+                        ^
 UPDATE lamp SET watts = 'bright';
 ERROR:  22P02: invalid input syntax for type integer: "bright"
 LINE 1: UPDATE lamp SET watts = 'bright';

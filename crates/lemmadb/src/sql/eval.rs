@@ -92,6 +92,8 @@ pub enum Op {
     Sqrt,
     Power,
     RandomUuid,
+    /// It gives the same for the whole statement, so `bind` puts the value in its place.
+    Known,
     /// PostgreSQL has it and LemmaDB doesn't yet. `bind` refuses it.
     Missing,
 }

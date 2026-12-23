@@ -155,7 +155,11 @@ impl Display for Insert {
 
 impl Display for Assign {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "{} = {}", self.column, value_or_default(&self.value))
+        self.column.fmt(out)?;
+        if let Some(field) = &self.field {
+            write!(out, ".{field}")?;
+        }
+        write!(out, " = {}", value_or_default(&self.value))
     }
 }
 

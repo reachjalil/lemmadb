@@ -163,6 +163,8 @@ HINT:  You can drop constraint late_pkey on table late instead.
 -- Definitions that make no sense.
 CREATE TABLE twice (a int, a int);
 ERROR:  42701: column "a" specified more than once
+CREATE TABLE twice (a int, xmin int);
+ERROR:  42701: column name "xmin" conflicts with a system column name
 CREATE TABLE twice (a int PRIMARY KEY, b int PRIMARY KEY);
 ERROR:  42P16: multiple primary keys for table "twice" are not allowed
 LINE 1: CREATE TABLE twice (a int PRIMARY KEY, b int PRIMARY KEY);
