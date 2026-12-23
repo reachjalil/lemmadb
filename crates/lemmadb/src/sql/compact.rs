@@ -432,7 +432,7 @@ mod tests {
         let db = Database::memory();
         let (mut me, mut idle) = (db.connect(), db.connect());
         me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
-        idle.run("BEGIN; SELECT n FROM t").unwrap();
+        idle.run("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT n FROM t").unwrap();
         let mut update = || {
             me.run("UPDATE t SET n = n + 1").unwrap();
             db.log_bytes().unwrap().len()

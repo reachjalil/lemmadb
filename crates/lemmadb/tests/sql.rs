@@ -1024,8 +1024,8 @@ fn an_index_waits_for_those_who_write() {
     let index = "CREATE INDEX i ON account (balance)";
     assert_eq!(waits(&mut other, index, || drop(run(&mut me, "COMMIT"))), Ok("CREATE INDEX".to_string()));
     assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100"), "1\n2\n3");
-    // DROP INDEX writes the log anew, and so it waits for everybody.
-    run(&mut me, "BEGIN; SELECT 1");
+    // DROP INDEX writes the log anew, and so it waits for everybody who holds something.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
     let drop_index = "DROP INDEX i";
     assert_eq!(waits(&mut other, drop_index, || drop(run(&mut me, "COMMIT"))), Ok("DROP INDEX".to_string()));
 }
@@ -1253,6 +1253,30 @@ fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
     run(&mut third, "INSERT INTO account VALUES (5, 1)");
 }
 
+/// Under READ COMMITTED each statement looks at everything anew, so one that has only read holds nothing until the next.
+/// PostgreSQL lets it hold up VACUUM and DROP INDEX all the same.
+#[test]
+fn an_idle_transaction_is_in_the_way_only_if_it_holds_something() {
+    let db = fresh();
+    let (mut me, mut idle) = accounts(&db);
+    for (begin, is_in_the_way) in [
+        ("BEGIN; SELECT * FROM account", false),
+        ("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account", true),
+        // It finds no row, but nobody may drop the table now.
+        ("BEGIN; UPDATE account SET balance = 1 WHERE id = 9", true),
+        ("BEGIN; CREATE TABLE new (a int)", true),
+    ] {
+        run(&mut idle, begin);
+        assert_eq!(me.run("VACUUM").unwrap()[0].notices.len() == 1, is_in_the_way, "{begin}");
+        run(&mut idle, "ROLLBACK");
+    }
+    // It is one transaction in all that can be seen of it.
+    let start = rows(&mut idle, "BEGIN; SELECT now()");
+    assert_eq!(rows(&mut idle, "SELECT now()"), start);
+    let late = "25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+    assert_eq!(error(&mut idle, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), late);
+}
+
 /// On a busy table somebody always writes. So new writers wait behind an index that waits for those who are there.
 #[test]
 fn an_index_gets_its_turn() {
@@ -1368,7 +1392,7 @@ fn vacuum_makes_the_log_short_again() {
     // The log can't get shorter under a transaction that is open.
     run(&mut db.connect(), "SELECT 1");
     let mut other = db.connect();
-    run(&mut other, "BEGIN; SELECT * FROM t");
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM t");
     assert_eq!(me.run("VACUUM").unwrap()[0].notices.len(), 1);
     assert_eq!(error(&mut other, "VACUUM"), "25001 VACUUM cannot run inside a transaction block");
 }
@@ -1479,6 +1503,24 @@ fn prepared_statements_are_one_transaction_until_the_next_sync() {
     let all = me.prepare("SELECT * FROM account", &[]).unwrap();
     run(&mut me, "DROP TABLE account; CREATE TABLE account (id text)");
     assert!(me.execute(&all, &[]).is_err_and(|error| error.message == "cached plan must not change result type"));
+}
+
+/// To prepare a statement in a transaction has its snapshot taken, and the table that it writes to stays there.
+#[test]
+fn a_transaction_begins_with_the_first_statement_that_is_prepared() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    me.prepare("SELECT 1", &[]).unwrap();
+    run(&mut other, "DELETE FROM account WHERE id = 1");
+    assert_eq!(rows(&mut me, BALANCES), "100\n100");
+    run(&mut me, "COMMIT; BEGIN");
+    let add = me.prepare("INSERT INTO account VALUES ($1, 0)", &[]).unwrap();
+    let dropped = waits(&mut other, "DROP TABLE account", || {
+        me.execute(&add, &[Value::Int(3)]).unwrap();
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(dropped, Ok("DROP TABLE".to_string()));
 }
 
 /// A driver can send the zone of its machine as it connects. It isn't turned away, but gets to know the real one.

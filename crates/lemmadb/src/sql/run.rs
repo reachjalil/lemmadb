@@ -31,11 +31,19 @@ pub struct Transaction {
     size: usize,
     /// The engine's numbers of the tables that it has made
     pub made: Vec<usize>,
+    /// Whether it has claimed a table, so that nobody can drop that before it ends
+    claims: bool,
 }
 
 impl Transaction {
     pub fn new(xid: u64, repeatable: bool) -> Transaction {
-        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new() }
+        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new(), claims: false }
+    }
+
+    /// Whether the next statement of the session needs this one. READ COMMITTED looks at everything anew for each
+    /// statement, so after one that only reads a new transaction does as well.
+    pub fn is_needed(&self) -> bool {
+        self.repeatable || self.claims || self.written > 0
     }
 }
 
@@ -299,6 +307,7 @@ impl<'a> Work<'a> {
             let rows = self.defined(name);
             let Some((_, first)) = rows.first() else { return Ok(rows) };
             let (xid, number) = (self.transaction.xid, number_at(first, 3));
+            self.transaction.claims = true;
             let has_waited = self.turn.claim(xid, number, closes, &self.limits, &mut self.since)?;
             self.since = None;
             // After a wait, the name can belong to another table or to none.
