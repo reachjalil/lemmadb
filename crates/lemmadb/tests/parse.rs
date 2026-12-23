@@ -310,6 +310,7 @@ INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
 EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON x.a = u.a LEFT JOIN v ON true CROSS JOIN generate_series(1, 3) AS i WHERE a = 1 GROUP BY a, b HAVING count(*) > 1 ORDER BY a DESC NULLS LAST, 2 NULLS FIRST LIMIT 1 OFFSET 2
+SELECT DISTINCT ON (a, b + 1) c FROM t ORDER BY b + 1 DESC, a, c
 SELECT
 SELECT FROM t
 SELECT CASE WHEN a THEN 1 END, CASE a WHEN 1 THEN 'x' WHEN 2 THEN 'y' ELSE 'z' END, current_date, current_timestamp
@@ -831,9 +832,13 @@ impl Random {
             return Select { with, limit, ..Select::around(body, 0) };
         }
         let from = self.some(0, |random| random.joins(0, 2)).concat();
+        let first = |random: &mut Random| Order { expr: random.expr(2), descending: false, nulls_first: None };
+        let (distinct, distinct_on) =
+            if self.flag() { (self.flag(), Vec::new()) } else { (false, self.some(0, first)) };
         Select {
             with: self.with(),
-            distinct: self.flag(),
+            distinct,
+            distinct_on,
             items: self.some(1, Random::item),
             from,
             filter: self.maybe(|random| random.expr(5)),

@@ -1327,13 +1327,13 @@ impl Parser<'_> {
             return Ok(Select::around(From::Values(self.list(|parser| parser.tuple(Self::no_default))?), at));
         }
         self.expect("select")?;
-        let distinct = self.eat("distinct");
-        if distinct && self.is("on") {
-            return self.refuse("DISTINCT ON");
-        }
+        let is_distinct = self.eat("distinct");
+        let compared = if is_distinct && self.eat("on") { self.tuple(Self::expr)? } else { Vec::new() };
+        let distinct_on: Vec<Order> =
+            compared.into_iter().map(|expr| Order { expr, descending: false, nulls_first: None }).collect();
         // A query without columns gives rows with nothing in them.
         let ends = self.at_end() || self.is(";|)|from|where|group|having") || self.is(BEHIND);
-        let none = !distinct && !self.eat("all") && ends;
+        let none = !is_distinct && !self.eat("all") && ends;
         let items = if none { Vec::new() } else { self.list(Self::item)? };
         if self.is("into") {
             return self.refuse("SELECT INTO");
@@ -1342,7 +1342,8 @@ impl Parser<'_> {
         let filter = self.optional("where")?;
         let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
         let having = self.optional("having")?;
-        Ok(Select { distinct, items, from, filter, group, having, ..Select::default() })
+        let distinct = is_distinct && distinct_on.is_empty();
+        Ok(Select { distinct, distinct_on, items, from, filter, group, having, ..Select::default() })
     }
 
     fn item(&mut self) -> Parsed<Item> {

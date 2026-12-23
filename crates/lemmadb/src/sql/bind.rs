@@ -1853,7 +1853,7 @@ fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Res
 }
 
 /// Where an expression begins. Its own `at` is where its operator is.
-fn start(expr: &Expr) -> usize {
+pub fn start(expr: &Expr) -> usize {
     match &expr.node {
         Node::Binary(_, left, _)
         | Node::IsNull(left, _)

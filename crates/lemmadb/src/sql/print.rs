@@ -315,6 +315,9 @@ impl Select {
     /// `SELECT` with its clauses up to HAVING
     fn fmt_one(&self, out: &mut Formatter<'_>) -> Result {
         out.write_str(if self.distinct { "SELECT DISTINCT" } else { "SELECT" })?;
+        if !self.distinct_on.is_empty() {
+            write!(out, " DISTINCT ON{}", tuple(&self.distinct_on))?;
+        }
         if !self.items.is_empty() {
             write!(out, " {}", list(&self.items))?;
         }

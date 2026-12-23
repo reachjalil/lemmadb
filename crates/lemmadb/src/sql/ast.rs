@@ -319,7 +319,10 @@ pub struct Named {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Select {
     pub with: With,
+    /// Without ON
     pub distinct: bool,
+    /// What `DISTINCT ON` compares. It sorts the rows too, as far as ORDER BY doesn't say how.
+    pub distinct_on: Vec<Order>,
     /// Can be empty, and then each row is
     pub items: Vec<Item>,
     /// Joined from left to right

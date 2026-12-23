@@ -855,6 +855,12 @@ class Writer:
         words = [f"{n + 1}{self.rng.choice(['', '', ' DESC', ' NULLS FIRST', ' DESC NULLS LAST'])}" for n in places]
         return f" ORDER BY {', '.join(words)}", tuple(places)
 
+    def first_of(self, places):
+        """DISTINCT ON with the first of these places, which ORDER BY names. As those are all places, it's clear which
+        row of a group is the first."""
+        numbers = [str(place + 1) for place in places[: self.rng.randint(1, len(places))]]
+        return f"DISTINCT ON ({', '.join(self.rng.sample(numbers, len(numbers)))}) "
+
     def select(self):
         """One table, with one expression that can fail or with a LIMIT."""
         rng = self.rng
@@ -875,6 +881,8 @@ class Writer:
             limit = f" LIMIT {rng.randint(0, 6)}" + (f" OFFSET {rng.randint(0, 3)}" if self.some(0.3) else "")
         # If all rows are the same, PostgreSQL may stop at the first, and never see one that can fail.
         distinct = "DISTINCT " if special != "where" and self.some(0.15) else ""
+        if special == "limit" and self.some(0.2):
+            distinct = self.first_of(keys)
         return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
                     loose=not table.in_order)
 
@@ -956,9 +964,10 @@ class Writer:
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
+        first = self.first_of(keys) if order and self.some(0.1) else ""
         # An aggregate shows more if it has many rows.
         where = self.filter(table) if self.some(0.6) else ""
-        return Step(f"SELECT {', '.join(items)} FROM {table.name}{where}{by}{having}{order}{limit}", keys=keys)
+        return Step(f"SELECT {first}{', '.join(items)} FROM {table.name}{where}{by}{having}{order}{limit}", keys=keys)
 
     def select_join(self):
         rng = self.rng
@@ -980,7 +989,9 @@ class Writer:
         order, keys = self.order(len(shown), everything=True) if self.some(0.6) else ("", ())
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
-        return Step(f"SELECT {items} FROM {', '.join(part[0] for part in parts)}{where}{order}{limit}", keys=keys)
+        first = self.first_of(keys) if order and self.some(0.2) else ""
+        return Step(f"SELECT {first}{items} FROM {', '.join(part[0] for part in parts)}{where}{order}{limit}",
+                    keys=keys)
 
     def joined(self, tables, before):
         """Some tables that are joined, with the columns that the name of a table leads to, and those that * shows.

@@ -71,7 +71,6 @@ GRANT SELECT ON t TO u
 CREATE INDEX ON t (lower(a))
 CREATE INDEX ON t (a) WHERE a > 1
 SELECT * FROM t, LATERAL (SELECT t.*) AS s
-SELECT DISTINCT ON (a) * FROM t
 SELECT (SELECT max(t.a)) FROM t
 SELECT (SELECT 1 FROM u WHERE u.a = count(t.a)) FROM t
 UPDATE t SET a = (SELECT 1 FROM u WHERE u.a = t.a AND gen_random_uuid() IS NULL)

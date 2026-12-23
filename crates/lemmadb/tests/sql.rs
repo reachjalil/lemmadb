@@ -1088,6 +1088,11 @@ fn explain_tells_which_index_is_used() {
              ->  Index Scan using pet_owner_idx on pet\n                    Index Cond: (owner = p.id)",
         ),
         (
+            "SELECT DISTINCT ON (owner) name FROM pet ORDER BY owner, name DESC LIMIT 1",
+            "Limit\n  ->  Unique\n        ->  Sort\n              Sort Key: owner, name DESC\n              \
+             ->  Seq Scan on pet",
+        ),
+        (
             "DELETE FROM person WHERE id = 1 AND age > 3",
             "Delete on person\n  ->  Index Scan using person_pkey on person\n        Index Cond: (id = 1)\n        \
              Filter: (age > 3)",

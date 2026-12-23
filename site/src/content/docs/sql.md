@@ -139,6 +139,13 @@ SELECT country, count(*) AS cities, sum(people) AS people
 EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 ```
 
+`DISTINCT ON` keeps the first row for each value of what stands in its parentheses. Which one is the first, `ORDER BY` says, and it has to begin with the same. So this gives the largest city of each country:
+
+```sql run
+SELECT DISTINCT ON (country) country, name FROM city
+  ORDER BY country, people DESC NULLS LAST;
+```
+
 Tables are joined with `JOIN`, `LEFT JOIN`, `RIGHT JOIN` or `FULL JOIN` and a condition behind `ON`, with `CROSS JOIN` or with a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave. As in PostgreSQL, a `FULL JOIN` has to have such an equation, or a condition without any column.
 
 `USING (code)` in place of `ON` compares the columns called `code` of both sides, and `NATURAL` in front of a join does so for each name that they share. Such a column is there only once behind the join. After a `FULL JOIN`, it has its value from the side that has one. A join can also stand in parentheses on either side of another one, with a name of its own if you like:
@@ -573,7 +580,6 @@ Each of these is refused by name:
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
-| `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
