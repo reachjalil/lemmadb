@@ -873,6 +873,28 @@ fn a_subquery_is_run_once_and_first() {
     }
 }
 
+/// Each of its queries can use an index, and equal rows are looked for once.
+#[test]
+fn a_union_runs_its_queries_one_after_the_other() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int)");
+    run(&mut me, "INSERT INTO event SELECT n, n % 10 FROM generate_series(1, 5000) AS n");
+    let sql = "SELECT id FROM event WHERE id = 7 UNION SELECT tenant FROM event WHERE id < 30 UNION ALL SELECT 1 \
+               ORDER BY 1 DESC LIMIT 3";
+    let plan = "Limit\n  ->  Sort\n        Sort Key: 1 DESC\n        ->  Append\n              ->  Unique\n                    \
+                ->  Append\n                          ->  Index Scan using event_pkey on event\n                                \
+                Index Cond: (id = 7)\n                          ->  Index Scan using event_pkey on event\n                                \
+                Index Cond: (id < 30)\n              ->  Result";
+    assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
+    assert_eq!(rows(&mut me, sql), "9\n8\n7");
+    let many = vec!["SELECT 1"; 5000].join(" UNION ALL ");
+    assert_eq!(rows(&mut me, &format!("SELECT count(*) FROM ({many}) AS x")), "5000");
+    let six = "SELECT FROM generate_series(1, 6000000)";
+    let refused = "54000 a query can't make more than 10000000 rows at once in LemmaDB";
+    assert_eq!(error(&mut me, &format!("SELECT count(*) FROM ({six} UNION ALL {six}) AS x")), refused);
+}
+
 /// It helps a join if it begins with columns that have equations, and if these leave few rows for each on the left.
 #[test]
 fn a_join_uses_an_index_that_begins_with_its_columns() {

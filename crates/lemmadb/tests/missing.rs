@@ -53,7 +53,10 @@ SELECT * FROM t WHERE a > ALL (SELECT 1)
 SELECT ARRAY(SELECT 1)
 SELECT (VALUES (1))
 WITH s AS (SELECT 1) SELECT * FROM s
-SELECT 1 UNION SELECT 2
+SELECT 1 INTERSECT SELECT 2
+(SELECT 1) EXCEPT SELECT 2
+SELECT 1 UNION VALUES (2)
+SELECT * FROM ((SELECT 1) AS s CROSS JOIN t)
 SELECT * FROM t RIGHT JOIN u ON true
 SELECT * FROM t FULL JOIN u ON true
 SELECT row_number() OVER () FROM t
@@ -143,6 +146,9 @@ fn a_query_whose_rows_are_too_large_is_refused() {
         "SELECT count(*) FROM wide, generate_series(1, 1000000)",
         "SELECT count(*) FROM generate_series(1, 1000000) AS n LEFT JOIN wide ON true",
         "SELECT count(*) FROM long, generate_series(1, 300)",
+        // Nobody makes these rows, but they are all there at once.
+        &format!("SELECT count(*) FROM ({}) AS x", vec!["SELECT t FROM long"; 300].join(" UNION ALL ")),
+        &format!("SELECT {}", vec!["'x' IN (SELECT t FROM long)"; 300].join(", ")),
     ] {
         let error = me.run(sql).err().unwrap_or_else(|| panic!("{sql} ran"));
         assert_eq!(error.to_string(), "ERROR 54000: a query can't make rows of more than 1 GiB in LemmaDB", "{sql}");

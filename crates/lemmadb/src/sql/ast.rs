@@ -186,7 +186,7 @@ pub struct Delete {
     pub returning: Vec<Item>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Select {
     pub distinct: bool,
     /// Can be empty, and then each row is
@@ -199,6 +199,13 @@ pub struct Select {
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
+}
+
+impl Select {
+    /// Whether it only stands around those that UNION puts together, for the ORDER BY and the limits behind them
+    pub fn is_union(&self) -> bool {
+        matches!(&self.from[..], [Join { source: Source { from: From::Union(..), .. }, .. }])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +248,8 @@ pub enum From {
     Call(Name, Vec<Expr>),
     /// `(SELECT ...) AS name`. The name is here and no alias.
     Query(Name, Box<Select>),
+    /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set
+    Union(Vec<Select>, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]

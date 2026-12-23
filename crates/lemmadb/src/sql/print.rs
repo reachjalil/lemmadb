@@ -183,6 +183,19 @@ impl Display for Delete {
 
 impl Display for Select {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        if self.is_union() {
+            self.from[0].source.fmt(out)?;
+        } else {
+            self.fmt_one(out)?;
+        }
+        out.write_str(&clause_of("ORDER BY", &self.order))?;
+        write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))
+    }
+}
+
+impl Select {
+    /// `SELECT` with its clauses up to HAVING
+    fn fmt_one(&self, out: &mut Formatter<'_>) -> Result {
         out.write_str(if self.distinct { "SELECT DISTINCT" } else { "SELECT" })?;
         if !self.items.is_empty() {
             write!(out, " {}", list(&self.items))?;
@@ -199,9 +212,7 @@ impl Display for Select {
         }
         out.write_str(&clause("WHERE", &self.filter))?;
         out.write_str(&clause_of("GROUP BY", &self.group))?;
-        out.write_str(&clause("HAVING", &self.having))?;
-        out.write_str(&clause_of("ORDER BY", &self.order))?;
-        write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))
+        out.write_str(&clause("HAVING", &self.having))
     }
 }
 
@@ -221,6 +232,10 @@ impl Display for Source {
             From::Table(name) => write!(out, "{name}{}", clause("AS", &self.alias)),
             From::Call(name, args) => write!(out, "{name}({}){}", list(args), clause("AS", &self.alias)),
             From::Query(name, select) => write!(out, "({select}) AS {name}"),
+            From::Union(parts, is_all) => {
+                let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();
+                out.write_str(&parts.join(if *is_all { " UNION ALL " } else { " UNION " }))
+            }
         }
     }
 }

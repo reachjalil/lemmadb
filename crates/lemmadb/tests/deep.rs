@@ -74,6 +74,8 @@ fn deep_subqueries_are_answered() {
             (8, "(SELECT a FROM t WHERE a = 1 + (SELECT count(*) FROM t WHERE a < ", "))"),
             (6, "(SELECT max(a) FROM t WHERE a IN (SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t WHERE a = ", ")))"),
             (8, "(SELECT max(a) FROM (SELECT a FROM t WHERE a = ", ") AS x)"),
+            (17, "((SELECT 1) UNION SELECT ", ")"),
+            (6, "(SELECT max(a) FROM ((SELECT a FROM t) UNION SELECT 1 + ", ") AS x)"),
         ];
         nests.map(|(count, before, behind)| {
             let deep = before.repeat(count) + "1" + &behind.repeat(count);
@@ -81,5 +83,5 @@ fn deep_subqueries_are_answered() {
             session.run(&format!("SELECT {deep}")).unwrap()[0].text(0, 0)
         })
     });
-    assert_eq!(answers, ["1", "3", "1"].map(|answer| Some(answer.to_string())));
+    assert_eq!(answers, ["1", "3", "1", "1", "8"].map(|answer| Some(answer.to_string())));
 }

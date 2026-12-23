@@ -30,6 +30,7 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
+UNION = [" UNION ", " UNION ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
 FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
@@ -111,9 +112,11 @@ class Writer:
         table, name = self.rng.choice(found)
         self.scope = table.columns
         limit = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
-        text = f"(SELECT {name} FROM {table.name}{self.filter(table)}{limit})"
+        text = f"SELECT {name} FROM {table.name}{self.filter(table)}{limit}"
         self.scope = outer
-        return text
+        if not one and self.some(0.2):
+            text += f"{self.rng.choice(UNION)}SELECT {self.literal(kinds[0])}"
+        return f"({text})"
 
     # ---- Expressions that can't fail
 
@@ -530,9 +533,35 @@ class Writer:
         if self.some(0.8):
             return table.name
         outer, self.scope = self.scope, table.columns
-        text = f"(SELECT * FROM {table.name}{self.filter(table)})"
+        text = f"SELECT * FROM {table.name}{self.filter(table)}"
+        if self.some(0.4):
+            text += f"{self.rng.choice(UNION)}SELECT * FROM {table.name}{self.filter(table)}"
         self.scope = outer
-        return text
+        return f"({text})"
+
+    def select_union(self):
+        """The rows of some queries. Their columns can have types that have to become one."""
+        rng = self.rng
+        kinds = [rng.choice(list(VALUES)) for _ in range(rng.randint(1, 3))]
+        text = ""
+        for _ in range(rng.choice([2, 2, 3, 4])):
+            table = rng.choice(self.tables)
+            self.scope = table.columns
+            text += rng.choice(UNION) if text else ""
+            items = [self.beside(kind) for kind in kinds]
+            one = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
+            text += f"({one})" if self.some(0.2) else one
+        order, keys = self.order(len(kinds), everything=True) if self.some(0.5) else ("", ())
+        limit = f" LIMIT {rng.randint(0, 9)}" if order and self.some(0.4) else ""
+        return Step(f"{text}{order}{limit}", keys=keys)
+
+    def beside(self, kind):
+        """An expression that can stand in the same column as one of this type."""
+        for alike in (WHOLE + ["double precision"], ["date", "timestamp", "timestamptz"], ["text", "varchar(4)"]):
+            if kind in alike and self.some(0.3):
+                kind = self.rng.choice(alike)
+        name = self.column([kind])
+        return name if name and self.some(0.7) else self.safe(kind, 1)
 
     def pair(self, before, here):
         """A condition between two sides of a join, most often that two columns are equal."""
@@ -561,7 +590,7 @@ class Writer:
 
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
-        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3
+        ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_union] * 2
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True

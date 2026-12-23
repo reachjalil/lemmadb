@@ -84,7 +84,7 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
 const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key share|\
     for no key update|for share|for update|foreign key|full|include (|inherits (|initially|intersect|\
     lateral|natural|no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
-    partition|references|right|rows from|symmetric|tablesample|tablespace|union|using|variadic|window|\
+    partition|references|right|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ordinality|with ties|within group|without oids";
 
 /// Where a value could stand
@@ -109,10 +109,7 @@ const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|f
     intersect|into|isnull|limit|minute|month|notnull|offset|on|order|over|overlaps|precision|returning|second|to|\
     union|varying|where|window|with|within|without|year";
 
-/// How a subquery begins
-const QUERY: &str = "( select|( with|( values (|( table|( ( select";
-
-/// What can stand behind a whole query. Behind one in parentheses, it isn't taken yet.
+/// What can stand behind the SELECT that a query begins with, also if that one is in parentheses
 const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 
 /// The schemas with PostgreSQL's catalog
@@ -201,6 +198,11 @@ type Parsed<T> = Result<T, Box<Error>>;
 
 fn stop<T>(error: Error) -> Parsed<T> {
     Err(Box::new(error))
+}
+
+/// Refuses a clause behind a query in parentheses that has one already.
+fn once(is_first: bool, clause: &str, at: usize) -> Parsed<()> {
+    if is_first { Ok(()) } else { stop(Error::new("42601", format!("multiple {clause} clauses not allowed")).at(at)) }
 }
 
 struct Parser<'a> {
@@ -562,7 +564,7 @@ impl Parser<'_> {
     fn explain(&mut self) -> Parsed<Statement> {
         self.expect("explain")?;
         self.without("analyze|verbose")?;
-        if !self.eat("( costs off )") && self.is("(") && !self.is(QUERY) {
+        if !self.eat("( costs off )") && self.is("(") && !self.opens_query() {
             return self.refuse("EXPLAIN with an option other than COSTS OFF");
         }
         if self.is("begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain") {
@@ -834,11 +836,64 @@ fn settle_keys(table: &mut CreateTable) {
 
 /// Queries and changes
 impl Parser<'_> {
+    /// A query. The SELECT that it begins with can be in parentheses, and what is in them is a query too.
     fn select(&mut self) -> Parsed<Select> {
         let mut open = 0;
         while self.eat("(") {
             open += 1;
         }
+        let mut select = self.one_select()?;
+        for _ in 0..open {
+            select = self.whole(select)?;
+            self.expect(")")?;
+        }
+        self.whole(select)
+    }
+
+    /// The query that begins with this one, with others behind UNION, an order and limits
+    fn whole(&mut self, first: Select) -> Parsed<Select> {
+        // UNION without ALL takes equal rows out of all that is before it, so only the last one has to do so.
+        let (mut parts, mut merged) = (vec![first], 0);
+        let at = self.at();
+        while let Some(words) = self.phrase("union all|union distinct|union") {
+            self.eat(words);
+            parts.push(self.inside(Self::part)?);
+            merged = if words == "union all" { merged } else { parts.len() };
+        }
+        let mut rest = parts.split_off(merged);
+        if merged > 0 {
+            rest.insert(0, self.union(parts, false, at)?);
+        }
+        let mut select = if rest.len() > 1 { self.union(rest, true, at)? } else { rest.remove(0) };
+        if self.begins("order by")? {
+            let order = self.list(Self::order)?;
+            once(select.order.is_empty(), "ORDER BY", order[0].expr.at)?;
+            select.order = order;
+        }
+        self.limits(&mut select)?;
+        Ok(select)
+    }
+
+    /// What stands behind UNION
+    fn part(&mut self) -> Parsed<Select> {
+        if !self.eat("(") {
+            return self.one_select();
+        }
+        let select = self.select()?;
+        self.expect(")")?;
+        Ok(select)
+    }
+
+    fn union(&mut self, parts: Vec<Select>, is_all: bool, at: usize) -> Parsed<Select> {
+        self.height += 10;
+        self.check_depth()?;
+        let source = Source { from: From::Union(parts, is_all), alias: None };
+        let items = vec![Item::All(Name { text: "*".to_string(), at })];
+        Ok(Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() })
+    }
+
+    /// `SELECT` with its clauses up to HAVING
+    fn one_select(&mut self) -> Parsed<Select> {
         self.without("table|values|with")?;
         self.expect("select")?;
         let distinct = self.eat("distinct");
@@ -846,7 +901,7 @@ impl Parser<'_> {
             return self.refuse("DISTINCT ON");
         }
         // A query without columns gives rows with nothing in them.
-        let ends = self.at_end() || self.is(";|)|from|where|group|having|order|limit|offset|fetch");
+        let ends = self.at_end() || self.is(";|)|from|where|group|having") || self.is(BEHIND);
         let none = !distinct && !self.eat("all") && ends;
         let items = if none { Vec::new() } else { self.list(Self::item)? };
         if self.is("into") {
@@ -856,15 +911,7 @@ impl Parser<'_> {
         let filter = self.optional("where")?;
         let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
         let having = self.optional("having")?;
-        let order = if self.begins("order by")? { self.list(Self::order)? } else { Vec::new() };
-        let (limit, offset) = self.limits()?;
-        for _ in 0..open {
-            self.expect(")")?;
-        }
-        if open > 0 && self.is(BEHIND) {
-            return self.refuse("a clause behind a query in parentheses");
-        }
-        Ok(Select { distinct, items, from, filter, group, having, order, limit, offset })
+        Ok(Select { distinct, items, from, filter, group, having, ..Select::default() })
     }
 
     fn item(&mut self) -> Parsed<Item> {
@@ -911,7 +958,7 @@ impl Parser<'_> {
     }
 
     fn source(&mut self) -> Parsed<Source> {
-        if self.is_query() {
+        if self.opens_query() {
             return self.query_source();
         }
         if self.is("(") {
@@ -940,7 +987,7 @@ impl Parser<'_> {
 
     fn query_source(&mut self) -> Parsed<Source> {
         let at = self.at();
-        let select = self.query()?;
+        let select = self.query(true)?;
         match self.alias()? {
             Some(_) if self.is("(") => self.refuse("a list of columns behind an alias"),
             Some(name) => Ok(Source { from: From::Query(name, select), alias: None }),
@@ -965,13 +1012,15 @@ impl Parser<'_> {
     }
 
     /// LIMIT or FETCH FIRST, and OFFSET, which can come in either order
-    fn limits(&mut self) -> Parsed<(Option<Expr>, Option<Expr>)> {
-        let (mut limit, mut offset) = (None, None);
-        let mut limited = false;
+    fn limits(&mut self, select: &mut Select) -> Parsed<()> {
+        let (mut limited, mut moved) = (false, false);
         loop {
             let at = self.at();
+            if !limited && self.is("limit|fetch") {
+                once(select.limit.is_none(), "LIMIT", at)?;
+            }
             if !limited && self.eat("limit") {
-                limit = if self.eat("all") { None } else { Some(self.expr()?) };
+                select.limit = if self.eat("all") { None } else { Some(self.expr()?) };
                 limited = true;
                 if self.is(",") {
                     let error = Error::new("42601", "LIMIT #,# syntax is not supported").at(at);
@@ -980,14 +1029,16 @@ impl Parser<'_> {
             } else if !limited && self.eat("fetch") {
                 self.expect("first|next")?;
                 let one = Expr { node: Node::Int(1), at: self.at() };
-                limit = Some(if self.is("row|rows") { one } else { self.operators(SIGN)? });
+                select.limit = Some(if self.is("row|rows") { one } else { self.operators(SIGN)? });
                 self.expect("row|rows only")?;
                 limited = true;
-            } else if offset.is_none() && self.eat("offset") {
-                offset = Some(self.expr()?);
+            } else if !moved && self.eat("offset") {
+                once(select.offset.is_none(), "OFFSET", at)?;
+                select.offset = Some(self.expr()?);
                 self.eat("row|rows");
+                moved = true;
             } else {
-                return Ok((limit, offset));
+                return Ok(());
             }
         }
     }
@@ -998,7 +1049,8 @@ impl Parser<'_> {
         if self.is("as") {
             return self.refuse("an alias in INSERT");
         }
-        let columns = if self.is("(") && !self.is(QUERY) { self.tuple(Self::insert_column)? } else { Vec::new() };
+        let is_list = self.is("(") && !self.opens_query();
+        let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
         let rows = if self.begins("default values")? {
             Rows::Defaults
         } else if self.eat("values") {
@@ -1235,9 +1287,17 @@ impl Parser<'_> {
     fn one_of(&mut self, left: Box<Expr>, not: bool) -> Parsed<Node> {
         self.expect("in")?;
         if self.is_query() {
-            return Ok(Node::InQuery(left, self.query()?, not));
+            return Ok(Node::InQuery(left, self.query(false)?, not));
         }
-        let mut all = self.tuple(Self::expr)?;
+        self.expect("(")?;
+        let mut all = vec![self.expr()?];
+        if self.is(BEHIND) {
+            all = vec![self.longer(all.remove(0))?];
+        }
+        while self.eat(",") {
+            all.push(self.expr()?);
+        }
+        self.expect(")")?;
         // `IN ((SELECT ...))` is about all rows of the query too, and only a longer list is about one value of it.
         match all.pop() {
             Some(Expr { node: Node::Query(select), .. }) if all.is_empty() => Ok(Node::InQuery(left, select, not)),
@@ -1304,20 +1364,46 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a subquery comes next. Behind two parentheses, it can also be the first part of something else.
-    fn is_query(&self) -> bool {
-        self.is(QUERY) && !self.is("( (")
+    /// Whether a query comes next, in one or more parentheses
+    fn opens_query(&self) -> bool {
+        let open = (0..).take_while(|ahead| self.is_sign(*ahead, "(")).count();
+        let word = self.word(open);
+        let begins = matches!(&word.text[..], "select" | "table" | "with")
+            || word.text == "values" && self.is_sign(open + 1, "(");
+        open > 0 && word.kind == Kind::Word && begins
     }
 
-    /// `(SELECT ...)` inside of a statement. The way through it takes about as much of the stack as ten operators do.
-    fn query(&mut self) -> Parsed<Box<Select>> {
-        let outer = mem::take(&mut self.height);
+    /// Whether a subquery comes next. Behind two parentheses, it can also be the first part of something else.
+    fn is_query(&self) -> bool {
+        !self.is("( (") && self.opens_query()
+    }
+
+    /// All of a query that only begins with the one in parentheses, as in `((SELECT 1) UNION SELECT 2)`
+    fn longer(&mut self, first: Expr) -> Parsed<Expr> {
+        let Node::Query(select) = first.node else { return Ok(first) };
+        let select = Box::new(self.whole(*select)?);
+        self.node(first.at, Node::Query(select))
+    }
+
+    /// Reads a query inside of a statement. The way through it takes about as much of the stack as ten operators do.
+    fn inside(&mut self, read: fn(&mut Self) -> Parsed<Select>) -> Parsed<Select> {
         self.depth += 9;
         self.check_depth()?;
-        self.expect("(")?;
-        let select = Box::new(self.select()?);
-        self.expect(")")?;
+        let select = read(self)?;
         self.depth -= 9;
+        Ok(select)
+    }
+
+    /// `(SELECT ...)`. In FROM, `((SELECT 1) AS a JOIN b ON ...)` begins like one.
+    fn query(&mut self, in_from: bool) -> Parsed<Box<Select>> {
+        let outer = mem::take(&mut self.height);
+        self.expect("(")?;
+        let is_open = in_from && self.is("(");
+        let select = Box::new(self.inside(Self::select)?);
+        if is_open && !self.is(")") && !self.is(BEHIND) {
+            return self.refuse("a join in parentheses");
+        }
+        self.expect(")")?;
         self.height = outer.max(self.height + 9);
         self.check_depth()?;
         Ok(select)
@@ -1326,16 +1412,16 @@ impl Parser<'_> {
     fn parentheses(&mut self) -> Parsed<Expr> {
         let at = self.at();
         if self.is_query() {
-            let select = self.query()?;
+            let select = self.query(false)?;
             return self.node(at, Node::Query(select));
         }
         self.expect("(")?;
-        let inner = self.expr()?;
+        let mut inner = self.expr()?;
+        if self.is(BEHIND) {
+            inner = self.longer(inner)?;
+        }
         if self.is(",") {
             return self.refuse("a row as a value");
-        }
-        if matches!(inner.node, Node::Query(_)) && self.is(BEHIND) {
-            return self.refuse("a clause behind a query in parentheses");
         }
         self.expect(")")?;
         if self.is(".") { self.refuse("a field of a value") } else { Ok(inner) }
@@ -1401,7 +1487,7 @@ impl Parser<'_> {
         }
         if self.is("exists (") {
             self.next += 1;
-            let select = self.query()?;
+            let select = self.query(false)?;
             return self.node(at, Node::Exists(select));
         }
         if self.is(BARE) && !self.is("current_schema (") {

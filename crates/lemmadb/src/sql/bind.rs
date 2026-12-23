@@ -496,7 +496,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(Typed::new(exp, kind, it.at))
     }
 
-    fn convert(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
+    pub fn convert(&mut self, it: Typed, kind: Type) -> Result<Typed, Error> {
         Ok(self.settle(it, kind)?.cast(kind, false))
     }
 
@@ -877,7 +877,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// Values of which one is the answer, all as one type. PostgreSQL stays with the first type if it can.
-    fn same_type(&mut self, mut args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
+    pub fn same_type(&mut self, mut args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
         let mut kind = Unknown;
         for arg in &args {
             kind = match (kind, arg.kind) {

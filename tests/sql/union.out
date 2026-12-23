@@ -1,0 +1,277 @@
+-- UNION puts the rows of queries together, and takes equal ones out unless it has ALL.
+CREATE TABLE member (id int PRIMARY KEY, name text, born date);
+CREATE TABLE guest (id bigint PRIMARY KEY, name varchar(20), seen timestamp);
+INSERT INTO member VALUES (1, 'Ada', '1990-05-01'), (2, 'Bo', NULL), (3, 'Cy', '2001-12-31');
+INSERT INTO guest VALUES (2, 'Bo', NULL), (3, 'Dee', '2026-12-22 10:30:00'), (4000000000, 'Cy', '2001-12-31');
+SELECT name FROM member UNION SELECT name FROM guest ORDER BY name;
+ name 
+------
+ Ada
+ Bo
+ Cy
+ Dee
+(4 rows)
+
+SELECT name FROM member UNION ALL SELECT name FROM guest ORDER BY name;
+ name 
+------
+ Ada
+ Bo
+ Bo
+ Cy
+ Cy
+ Dee
+(6 rows)
+
+SELECT id, name FROM member UNION DISTINCT SELECT id, name FROM guest ORDER BY id, name;
+     id     | name 
+------------+------
+          1 | Ada
+          2 | Bo
+          3 | Cy
+          3 | Dee
+ 4000000000 | Cy
+(5 rows)
+
+SELECT 1 AS n UNION ALL SELECT 1 UNION SELECT 1 UNION ALL SELECT 1;
+ n 
+---
+ 1
+ 1
+(2 rows)
+
+SELECT 1 AS n UNION ALL (SELECT 1 UNION SELECT 1);
+ n 
+---
+ 1
+ 1
+(2 rows)
+
+SELECT 1 AS n UNION SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 2) ORDER BY n;
+ n 
+---
+ 1
+ 2
+ 2
+(3 rows)
+
+SELECT NULL AS n UNION SELECT NULL;
+ n 
+---
+ 
+(1 row)
+
+-- Its columns have the names of the first query, and types that have room for all.
+SELECT id AS number, born AS day FROM member UNION ALL SELECT id, seen FROM guest ORDER BY number, day;
+   number   |         day         
+------------+---------------------
+          1 | 1990-05-01 00:00:00
+          2 | 
+          2 | 
+          3 | 2001-12-31 00:00:00
+          3 | 2026-12-22 10:30:00
+ 4000000000 | 2001-12-31 00:00:00
+(6 rows)
+
+SELECT pg_typeof(id), pg_typeof(name), pg_typeof(day) FROM (
+    SELECT id, name, born AS day FROM member UNION ALL SELECT id, name, seen FROM guest) AS mixed WHERE id = 1;
+ pg_typeof | pg_typeof |          pg_typeof          
+-----------+-----------+-----------------------------
+ bigint    | text      | timestamp without time zone
+(1 row)
+
+SELECT pg_typeof(name) FROM (SELECT name FROM guest UNION ALL SELECT 'x') AS few WHERE name = 'x';
+     pg_typeof     
+-------------------
+ character varying
+(1 row)
+
+SELECT 1::smallint AS n UNION ALL SELECT 2.5::float8 UNION ALL SELECT 3 ORDER BY n;
+  n  
+-----
+   1
+ 2.5
+   3
+(3 rows)
+
+SELECT id FROM member UNION SELECT name FROM guest;
+ERROR:  42804: UNION types integer and character varying cannot be matched
+LINE 1: SELECT id FROM member UNION SELECT name FROM guest;
+                                           ^
+SELECT id FROM member UNION SELECT born FROM member;
+ERROR:  42804: UNION types integer and date cannot be matched
+LINE 1: SELECT id FROM member UNION SELECT born FROM member;
+                                           ^
+SELECT id, name FROM member UNION SELECT id FROM guest;
+ERROR:  42601: each UNION query must have the same number of columns
+LINE 1: SELECT id, name FROM member UNION SELECT id FROM guest;
+                                                 ^
+-- A text without a type gets the one of the column beside it. Two of them are texts from then on.
+SELECT born FROM member UNION SELECT '2026-01-01' ORDER BY 1;
+    born    
+------------
+ 1990-05-01
+ 2001-12-31
+ 2026-01-01
+ 
+(4 rows)
+
+SELECT '7' AS n UNION SELECT id FROM member ORDER BY n;
+ n 
+---
+ 1
+ 2
+ 3
+ 7
+(4 rows)
+
+SELECT id FROM member UNION SELECT 'seven';
+ERROR:  22P02: invalid input syntax for type integer: "seven"
+LINE 1: SELECT id FROM member UNION SELECT 'seven';
+                                           ^
+SELECT NULL UNION SELECT NULL UNION SELECT 1;
+ERROR:  42804: UNION types text and integer cannot be matched
+LINE 1: SELECT NULL UNION SELECT NULL UNION SELECT 1;
+                                                   ^
+SELECT '1.5' UNION SELECT 2 UNION SELECT 2.5::float8;
+ERROR:  22P02: invalid input syntax for type integer: "1.5"
+LINE 1: SELECT '1.5' UNION SELECT 2 UNION SELECT 2.5::float8;
+               ^
+-- An order and limits behind the last query are for the whole. In parentheses, a query has its own.
+SELECT name FROM member UNION SELECT name FROM guest ORDER BY 1 DESC LIMIT 2;
+ name 
+------
+ Dee
+ Cy
+(2 rows)
+
+SELECT name FROM member UNION SELECT name FROM guest ORDER BY name OFFSET 1 LIMIT 2;
+ name 
+------
+ Bo
+ Cy
+(2 rows)
+
+(SELECT id, name FROM member ORDER BY id DESC LIMIT 1) UNION ALL (SELECT id, name FROM guest ORDER BY id LIMIT 1) ORDER BY id;
+ id | name 
+----+------
+  2 | Bo
+  3 | Cy
+(2 rows)
+
+SELECT id AS n FROM member UNION SELECT id FROM guest ORDER BY n + 1;
+ERROR:  0A000: invalid UNION/INTERSECT/EXCEPT ORDER BY clause
+LINE 1: ... AS n FROM member UNION SELECT id FROM guest ORDER BY n + 1;
+                                                                 ^
+DETAIL:  Only result column names can be used, not expressions or functions.
+HINT:  Add the expression/function to every SELECT, or move the UNION into a FROM clause.
+SELECT id AS n FROM member UNION SELECT id FROM guest ORDER BY m;
+ERROR:  42703: column "m" does not exist
+LINE 1: ...T id AS n FROM member UNION SELECT id FROM guest ORDER BY m;
+                                                                     ^
+SELECT id AS n FROM member UNION SELECT id FROM guest ORDER BY member.id;
+ERROR:  42P01: missing FROM-clause entry for table "member"
+LINE 1: ...n FROM member UNION SELECT id FROM guest ORDER BY member.id;
+                                                             ^
+SELECT id AS n FROM member UNION SELECT id FROM guest LIMIT n;
+ERROR:  42703: column "n" does not exist
+LINE 1: ...LECT id AS n FROM member UNION SELECT id FROM guest LIMIT n;
+                                                                     ^
+DETAIL:  There is a column named "n" in table "*SELECT* 1", but it cannot be referenced from this part of the query.
+SELECT name FROM member ORDER BY name UNION SELECT name FROM guest;
+ERROR:  42601: syntax error at or near "UNION"
+LINE 1: SELECT name FROM member ORDER BY name UNION SELECT name FROM...
+                                              ^
+-- Parentheses around a query change nothing, and what stands behind them is added to it.
+((SELECT name FROM member WHERE id > 1)) ORDER BY name DESC LIMIT 1;
+ name 
+------
+ Cy
+(1 row)
+
+(SELECT name FROM member ORDER BY name LIMIT 2) OFFSET 1;
+ name 
+------
+ Bo
+ Cy
+(2 rows)
+
+(SELECT 1 ORDER BY 1) ORDER BY 1;
+ERROR:  42601: multiple ORDER BY clauses not allowed
+LINE 1: (SELECT 1 ORDER BY 1) ORDER BY 1;
+                                       ^
+(SELECT 1 LIMIT 1) LIMIT 1;
+ERROR:  42601: multiple LIMIT clauses not allowed
+LINE 1: (SELECT 1 LIMIT 1) LIMIT 1;
+                           ^
+(SELECT 1 OFFSET 0) OFFSET 0;
+ERROR:  42601: multiple OFFSET clauses not allowed
+LINE 1: (SELECT 1 OFFSET 0) OFFSET 0;
+                            ^
+-- It can stand wherever a query can.
+SELECT count(*), count(DISTINCT name) FROM (SELECT name FROM member UNION ALL SELECT name FROM guest) AS everybody;
+ count | count 
+-------+-------
+     6 |     4
+(1 row)
+
+SELECT m.name, c.what FROM member AS m
+    JOIN (SELECT id, 'member' AS what FROM member UNION ALL SELECT id, 'guest' FROM guest) AS c ON c.id = m.id ORDER BY 1, 2;
+ name |  what  
+------+--------
+ Ada  | member
+ Bo   | guest
+ Bo   | member
+ Cy   | guest
+ Cy   | member
+(5 rows)
+
+SELECT a FROM ((SELECT 1 AS a) UNION SELECT 2) AS x ORDER BY a;
+ a 
+---
+ 1
+ 2
+(2 rows)
+
+SELECT name FROM member WHERE id IN (SELECT 1 UNION SELECT id FROM guest) ORDER BY name;
+ name 
+------
+ Ada
+ Bo
+ Cy
+(3 rows)
+
+SELECT 2 IN ((SELECT 1) UNION SELECT 2), EXISTS ((SELECT 1 WHERE false) UNION ALL SELECT 2 WHERE false);
+ ?column? | exists 
+----------+--------
+ t        | f
+(1 row)
+
+SELECT ((SELECT max(id) FROM member) UNION SELECT 3) + 1, (SELECT 1 UNION SELECT 1);
+ ?column? | ?column? 
+----------+----------
+        4 |        1
+(1 row)
+
+SELECT (SELECT 1 UNION SELECT 2);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+INSERT INTO member (id, name) SELECT 10, 'x' UNION ALL SELECT id::int + 10, name FROM guest WHERE id < 9;
+SELECT id, name FROM member WHERE id >= 10 ORDER BY id;
+ id | name 
+----+------
+ 10 | x
+ 12 | Bo
+ 13 | Dee
+(3 rows)
+
+INSERT INTO member (id) SELECT '20' UNION SELECT '21';
+ERROR:  42804: column "id" is of type integer but expression is of type text
+LINE 1: INSERT INTO member (id) SELECT '20' UNION SELECT '21';
+                                       ^
+HINT:  You will need to rewrite or cast the expression.
+SELECT max(n), count(*) FROM (SELECT count(*) AS n FROM member UNION ALL SELECT count(*) FROM guest) AS counts;
+ max | count 
+-----+-------
+   6 |     2
+(1 row)
+

@@ -8,11 +8,11 @@ order: 3
 LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
 
 ```console run
-$ lemmadb try -c "SELECT 1 UNION SELECT 2"
+$ lemmadb try -c "WITH one AS (SELECT 1) SELECT * FROM one"
 This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
-ERROR:  UNION is not supported by LemmaDB yet
-LINE 1: SELECT 1 UNION SELECT 2
-                 ^
+ERROR:  WITH is not supported by LemmaDB yet
+LINE 1: WITH one AS (SELECT 1) SELECT * FROM one
+        ^
 ```
 
 So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
@@ -110,6 +110,17 @@ SELECT avg(c.cities::float8)
 ```
 
 LemmaDB runs such a query once, before it reads the tables of the statement around it. So it can't use a column of that statement, which PostgreSQL calls a correlated subquery. Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
+
+`UNION ALL` gives the rows of several queries, and `UNION` gives equal ones only once:
+
+```sql run
+SELECT name FROM city UNION SELECT name FROM country ORDER BY name;
+SELECT count(*) FROM (
+  (SELECT people FROM city ORDER BY id LIMIT 1) UNION ALL SELECT 0
+) AS x;
+```
+
+An `ORDER BY` or a `LIMIT` at the end is for all rows together. Put a query in parentheses to give it its own.
 
 ## Transactions
 
@@ -290,7 +301,8 @@ Each of these is refused by name:
 | `SELECT code, (SELECT count(*) FROM city WHERE country = c.code) FROM country c` | `SELECT c.code, count(city.id) FROM country c LEFT JOIN city ON city.country = c.code GROUP BY c.code` |
 | `SELECT * FROM city WHERE id = ANY (SELECT 1)` | `IN` |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
-| `SELECT 1 UNION SELECT 2` | Two statements |
+| `SELECT country FROM city INTERSECT SELECT code FROM country` | `SELECT DISTINCT country FROM city WHERE country IN (SELECT code FROM country)` |
+| `SELECT code FROM country EXCEPT SELECT country FROM city` | `SELECT code FROM country WHERE code NOT IN (SELECT country FROM city WHERE country IS NOT NULL)` |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
@@ -364,12 +376,12 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Memory for the rows that a query makes, beside those that it reads | 1 GiB |
+| Memory for the rows that a query makes, beside those that it reads. All rows of a subquery or a `UNION` count | 1 GiB |
 | Pairs of rows that the equations of a join leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
-| Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10 |
+| Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Statements at work at the same time | One. The others wait for their turn, and these come in no certain order |

@@ -3,7 +3,7 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
-use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Order, Select};
+use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true, size};
@@ -78,6 +78,17 @@ enum Reads<'q> {
     Series(Vec<Exp>),
     /// A subquery
     Query(Box<Query<'q>>),
+    /// The queries that UNION puts together, and whether it has ALL
+    Union(Vec<Part<'q>>, bool),
+}
+
+/// One of the queries of a UNION
+struct Part<'q> {
+    query: Query<'q>,
+    /// What the columns of the whole are for its rows
+    items: Vec<Exp>,
+    /// Where its own columns are in the text
+    places: Vec<usize>,
 }
 
 /// One of the conditions that AND puts together.
@@ -138,8 +149,9 @@ fn is_behind(exp: &Exp, first: usize) -> bool {
 
 // ---- Names and types
 
-/// The query, and what each column of its rows is for an INSERT that takes them
-pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
+/// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
+/// can stay `open`, since it gets its type there.
+pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
     let (mut sources, mut inputs, mut all) = (Vec::new(), Vec::new(), Vec::new());
     // JOIN binds more tightly than a comma, so an ON only sees the tables from the last comma on.
     let mut comma = 0;
@@ -150,7 +162,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
         if join.kind == JoinKind::Comma {
             comma = at;
         }
-        let (source, input) = open(work, join, &sources)?;
+        let (source, input) = source(work, join, &sources)?;
         if sources.iter().any(|other: &Source| other.name == source.name) {
             return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
         }
@@ -167,8 +179,12 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
         }
     }
     let mut binder = Binder::new(&sources, work, "");
-    // INSERT gives a literal the type of its column, unless DISTINCT has to compare it first.
-    let mut outputs = outputs(&mut binder, &select.items, is_inserted && !select.distinct)?;
+    // DISTINCT has to compare a literal first.
+    let mut outputs = outputs(&mut binder, &select.items, open && !select.distinct)?;
+    if let [Input { from: Reads::Union(parts, _), .. }] = &inputs[..] {
+        // PostgreSQL points at the first query for a column of the whole.
+        outputs.iter_mut().zip(&parts[0].places).for_each(|((_, it), at)| it.at = *at);
+    }
     if let Some(filter) = &select.filter {
         binder.place = "WHERE";
         all.extend(conditions(&mut binder, filter, "WHERE")?);
@@ -176,11 +192,13 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, is_inserted: bool) -> Resul
     }
     let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
     let shown = outputs.len();
-    let order = order(&mut binder, &select.order, &mut outputs, select.distinct)?;
+    let order = order(&mut binder, select, &mut outputs)?;
     binder.place = "GROUP BY";
     let mut keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    // The limits behind a UNION don't see its columns.
+    binder.hidden = if select.is_union() { 1 } else { 0 };
     let mut counts = [None, None];
     for (count, expr, what) in [(1, &select.offset, "OFFSET"), (0, &select.limit, "LIMIT")] {
         binder.place = what;
@@ -216,13 +234,13 @@ fn column(name: &str, kind: Type) -> Column {
 }
 
 /// Looks up what an entry of FROM reads, and gives it its place behind the ones before it.
-fn open<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Source, Input<'q>), Error> {
+fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Source, Input<'q>), Error> {
     let first = before.last().map_or(0, |last| last.first + last.columns.len());
     let (name, from, columns) = match &join.source.from {
         From::Table(name) => {
             let table = work.table(name)?;
             let columns = columns_of(&table);
-            (name, Reads::Table(table), columns)
+            (&name.text, Reads::Table(table), columns)
         }
         From::Call(name, _) if name.text != "generate_series" => {
             return Err(Error::unsupported("a function other than generate_series in FROM").at(name.at));
@@ -235,18 +253,56 @@ fn open<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sourc
             }
             let (args, (_, _, kind, _)) = binder.choose(SERIES, &name.text, args, name.at)?;
             let label = join.source.alias.as_ref().unwrap_or(name);
-            (name, Reads::Series(args), vec![column(&label.text, kind)])
+            (&name.text, Reads::Series(args), vec![column(&label.text, kind)])
         }
         From::Query(name, select) => {
             let query = bind(work, select, false)?.0;
             let columns = query.columns.clone();
-            (name, Reads::Query(Box::new(query)), columns)
+            (&name.text, Reads::Query(Box::new(query)), columns)
+        }
+        From::Union(selects, is_all) => {
+            let (parts, columns) = union(work, selects)?;
+            // The name of the first one in PostgreSQL's messages
+            (&"*SELECT* 1".to_string(), Reads::Union(parts, *is_all), columns)
         }
     };
-    let alias = join.source.alias.as_ref();
-    let source =
-        Source { name: alias.unwrap_or(name).text.clone(), hidden: alias.map(|_| name.text.clone()), columns, first };
+    let alias = join.source.alias.as_ref().map(|alias| &alias.text);
+    let source = Source { name: alias.unwrap_or(name).clone(), hidden: alias.map(|_| name.clone()), columns, first };
     Ok((source, Input { from, is_left: join.kind == JoinKind::Left }))
+}
+
+/// The queries of a UNION, and its columns. PostgreSQL settles the types with each query that it comes to, and then a
+/// literal has got its type, also one in the first query.
+fn union<'q>(work: &mut Work, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, Vec<Column>), Error> {
+    let (mut parts, mut whole) = (Vec::<(Query, Vec<Typed>)>::new(), Vec::<Typed>::new());
+    for select in selects {
+        let (query, mut columns) = bind(work, select, true)?;
+        if parts.is_empty() {
+            whole = columns.clone();
+        } else if columns.len() != whole.len() {
+            let error = Error::new("42601", "each UNION query must have the same number of columns");
+            return Err(Error { at: columns.first().map(|first| first.at), ..error });
+        } else {
+            let mut binder = Binder::new(&[], work, "");
+            for (at, (all, here)) in whole.iter_mut().zip(&mut columns).enumerate() {
+                let (mut both, kind) = binder.same_type(vec![all.clone(), here.clone()], "UNION")?;
+                *here = Typed { exp: both.remove(1), kind, ..here.clone() };
+                let before = mem::replace(all, Typed { exp: Exp::Column(at), kind, at: all.at, is_decimal: false });
+                if before.kind != kind {
+                    for (_, columns) in &mut parts {
+                        columns[at] = binder.convert(columns[at].clone(), kind)?;
+                    }
+                }
+            }
+        }
+        parts.push((query, columns));
+    }
+    let columns = parts[0].0.columns.iter().zip(whole).map(|(it, all)| column(&it.name, all.kind)).collect();
+    let part = |(query, columns): (Query<'q>, Vec<Typed>)| {
+        let (items, places) = columns.into_iter().map(|it| (it.exp, it.at)).unzip();
+        Part { query, items, places }
+    };
+    Ok((parts.into_iter().map(part).collect(), columns))
 }
 
 pub fn columns_of(table: &Table) -> Vec<Column> {
@@ -339,19 +395,25 @@ fn place_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result
 /// Which items decide the order. An expression that isn't an item becomes one that the answer doesn't show.
 fn order(
     binder: &mut Binder,
-    order: &[Order],
+    select: &Select,
     outputs: &mut Vec<(String, Typed)>,
-    distinct: bool,
 ) -> Result<Vec<(usize, bool)>, Error> {
     let shown = outputs.len();
     let mut keys = Vec::new();
-    for entry in order {
+    for entry in &select.order {
         let place = match item_named(binder, &mut outputs[..shown], &entry.expr, "ORDER BY")? {
             Some(place) => place,
             None => {
                 let it = binder.value(&entry.expr)?;
+                if select.is_union() {
+                    let hint = "Add the expression/function to every SELECT, or move the UNION into a FROM clause.";
+                    return Err(Error::new("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause")
+                        .detail("Only result column names can be used, not expressions or functions.")
+                        .hint(hint)
+                        .at(it.at));
+                }
                 let known = outputs[..shown].iter().position(|(_, other)| other.exp == it.exp);
-                if known.is_none() && distinct {
+                if known.is_none() && select.distinct {
                     let message = "for SELECT DISTINCT, ORDER BY expressions must appear in select list";
                     return Err(Error::new("42P10", message).at(it.at));
                 }
@@ -471,11 +533,15 @@ fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
     }
 }
 
-/// The values behind an IN, or `None` if there are too many to look for each of them
+/// The values behind an IN, or `None` if there are too many to look for each of them, or if copies of them take much
+/// memory
 fn listed(args: &[Exp]) -> Option<Vec<Exp>> {
     let mut all = args.to_vec();
     if let [Exp::Set(set)] = args {
-        all = set.values.iter().take(LOOKUPS + 1).cloned().map(Exp::Const).collect();
+        if set.values.len() > LOOKUPS || set.values.iter().map(|value| size(&value.0)).sum::<usize>() > 1 << 20 {
+            return None;
+        }
+        all = set.values.iter().cloned().map(Exp::Const).collect();
         // Nothing equals NULL, but NOT IN has to know of it.
         all.extend(set.has_null.then_some(Exp::value(Value::Null)));
     }
@@ -822,7 +888,32 @@ impl Work<'_> {
                 });
                 self.kept_rows(rows, |row| row, &alone())
             }
+            Reads::Union(parts, is_all) => self.union(parts, *is_all),
         }
+    }
+
+    /// The rows of all queries of a UNION. Without ALL, each of them is there once.
+    fn union(&mut self, parts: &[Part], is_all: bool) -> Result<Vec<Row>, Error> {
+        let (mut rows, mut lines) = (Vec::new(), vec!["Append".to_string()]);
+        for Part { query, items, .. } in parts {
+            let before = self.made;
+            let mut found = self.query(query)?;
+            if items.iter().enumerate().any(|(at, item)| *item != Exp::Column(at)) {
+                found = self.project(found, items)?;
+            }
+            self.keeps(&found, before)?;
+            rows.extend(found);
+            if rows.len() > MOST_ROWS {
+                return Err(too_many());
+            }
+            lines.extend(under(self.plan.as_mut().map(mem::take).unwrap_or_default()));
+        }
+        self.step(|| lines);
+        if !is_all {
+            rows = distinct(rows, parts[0].items.len(), &self.limits)?;
+            self.step(|| vec!["Unique".to_string()]);
+        }
+        Ok(rows)
     }
 
     /// Joins the rows so far with the next source.
@@ -1227,18 +1318,27 @@ impl Work<'_> {
         if self.made > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
     }
 
+    /// Counts rows that stay while others are read, also if they are in a table and no step has made them. The steps
+    /// since there were so many bytes `before` have counted the others.
+    fn keeps(&mut self, rows: &[Row], before: usize) -> Result<(), Error> {
+        let bytes: usize = rows.iter().map(|row| bytes_of(row)).sum();
+        self.makes(bytes.saturating_sub(self.made - before))
+    }
+
     /// Runs a subquery, of which nobody needs more rows than `most`. As long as the statement is only prepared, there
     /// are none.
     pub fn subquery(&mut self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
         if self.context.values.is_none() {
             return Ok(Vec::new());
         }
-        let outer = self.plan.as_mut().map(mem::take);
+        let (outer, before) = (self.plan.as_mut().map(mem::take), self.made);
         let rows = self.first_rows(query, most);
         if let Some(outer) = outer {
             self.subplans.extend(self.plan.replace(outer));
         }
-        rows
+        let rows = rows?;
+        self.keeps(&rows, before)?;
+        Ok(rows)
     }
 
     /// Runs a query, and gives the rows of its answer.

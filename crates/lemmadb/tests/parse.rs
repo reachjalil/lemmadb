@@ -70,6 +70,14 @@ fn one_statement_has_many_spellings() {
         ("((SELECT 1))", "SELECT 1"),
         ("SELECT ((SELECT 1)), EXISTS ((SELECT 1))", "SELECT (SELECT 1), EXISTS (SELECT 1)"),
         ("SELECT a IN ((SELECT 1))", "SELECT a IN (SELECT 1)"),
+        ("(SELECT 1) ORDER BY 1 LIMIT 1", "SELECT 1 ORDER BY 1 LIMIT 1"),
+        ("SELECT 1 UNION SELECT 2 LIMIT 1", "((SELECT 1) UNION DISTINCT (SELECT 2)) LIMIT 1"),
+        // Only the last one without ALL has to look for rows that are equal.
+        ("SELECT 1 UNION ALL SELECT 2 UNION SELECT 3", "SELECT 1 UNION SELECT 2 UNION SELECT 3"),
+        ("SELECT 1 UNION SELECT 2 UNION ALL SELECT 3", "(SELECT 1 UNION SELECT 2) UNION ALL SELECT 3"),
+        ("SELECT ((SELECT 1) UNION SELECT 2) + 1", "SELECT (SELECT 1 UNION SELECT 2) + 1"),
+        ("SELECT a IN ((SELECT 1) UNION SELECT 2)", "SELECT a IN (SELECT 1 UNION SELECT 2)"),
+        ("SELECT * FROM (((SELECT 1)) UNION SELECT 2) AS x", "SELECT * FROM (SELECT 1 UNION SELECT 2) AS x"),
         ("SELECT/* a /* comment */ in */1--and one more", "SELECT 1"),
     ];
     for (spelling, plain) in same {
@@ -252,6 +260,7 @@ SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS
 SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c) AND d, a LIKE 'x%', a NOT ILIKE b || '%'
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
+(SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
 SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"('year', a), \"select\"(a), \"exists\"(a), \"position\"(a, 'b')";
     for sql in statements.lines() {
         // Only the words of the program are written in capitals here, and `TRUE` in the tree is a flag.
@@ -282,6 +291,9 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
         ("SELECT 'a' 'b'", 11, "syntax error at or near \"'b'\""),
         ("SELECT a; FOO", 10, "syntax error at or near \"FOO\""),
         ("SELECT 1 LIMIT 1, 2", 9, "LIMIT #,# syntax is not supported"),
+        ("(SELECT 1 LIMIT 1) LIMIT 1", 19, "multiple LIMIT clauses not allowed"),
+        ("SELECT 1 ORDER BY 1 UNION SELECT 2", 20, "syntax error at or near \"UNION\""),
+        ("SELECT 1 UNION", 14, "syntax error at end of input"),
         ("INSERT t VALUES (1)", 7, "syntax error at or near \"t\""),
         ("INSERT INTO t VALUES ()", 22, "syntax error at or near \")\""),
         (
@@ -374,13 +386,15 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
-        ("SELECT 1 UNION SELECT 2", 9, "UNION"),
+        ("SELECT 1 INTERSECT SELECT 2", 9, "INTERSECT"),
+        ("SELECT * FROM ((SELECT 1) EXCEPT SELECT 2) AS x", 26, "EXCEPT"),
+        ("SELECT * FROM ((SELECT 1) AS x JOIN t ON true)", 26, "a join in parentheses"),
+        ("SELECT * FROM (((t JOIN u ON true)))", 14, "a join in parentheses"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
         ("SELECT * FROM (SELECT 1)", 14, "a subquery in FROM without an alias"),
         ("SELECT * FROM (SELECT 1) x (a)", 27, "a list of columns behind an alias"),
         ("SELECT a IN (VALUES (1))", 13, "VALUES"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
-        ("SELECT ((SELECT 1) LIMIT 1)", 19, "a clause behind a query in parentheses"),
         ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
         ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
@@ -412,7 +426,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 15] = [
+    let nests: [(usize, Nest); 18] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -428,6 +442,9 @@ fn nothing_is_too_deep_for_the_stack() {
         (19, |n| "(SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (19, |n| "a IN (SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (22, |n| "(SELECT * FROM ".repeat(n) + "t" + &") AS x".repeat(n - 1) + ")"),
+        (18, |n| "(".to_string() + &"SELECT a UNION (".repeat(n) + "SELECT a" + &")".repeat(n) + ")"),
+        (17, |n| "(".repeat(n + 1) + "SELECT a" + &" UNION SELECT a)".repeat(n) + ")"),
+        (17, |n| "((SELECT a) UNION SELECT ".repeat(n) + "a" + &")".repeat(n)),
     ];
     for (deepest, nest) in nests {
         // What is taken once is taken again after it was printed, since the catalog does that.
@@ -588,6 +605,19 @@ impl Random {
     }
 
     fn select(&mut self) -> Select {
+        if self.below(5) == 0 {
+            let mut parts = vec![self.select()];
+            parts.extend(self.some(1, Random::select));
+            let source = Source { from: From::Union(parts, self.flag()), alias: None };
+            let items = vec![Item::All(Name { text: "*".to_string(), at: 0 })];
+            let limit = self.maybe(|random| random.expr(1));
+            return Select {
+                items,
+                from: vec![Join { kind: JoinKind::Comma, source, on: None }],
+                limit,
+                ..Select::default()
+            };
+        }
         let mut from = self.some(0, |random| {
             let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
             let call = random.flag();
