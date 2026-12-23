@@ -34,9 +34,11 @@ VALUES = {
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
     "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
-    "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999"],
+    "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999",
+                  "2024-03-10 02:30:00"],
     "timestamp(3)": ["2024-02-29 12:34:56.789500", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999500"],
-    "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
+    "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00",
+                    "2024-11-03 06:30:00+00"],
     "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
@@ -56,16 +58,19 @@ SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXC
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
 FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
+OF_ZONE = ["timezone", "timezone_hour", "timezone_minute"]
+# Clocks change in the first two, and not in the others.
+ZONES = ["America/New_York", "europe/dublin", "Asia/Kolkata", "EST", "+03:30", "UTC"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 CURVES = ["sin", "cos", "tan", "cot", "atan", "cbrt", "degrees", "radians"]
 ENCODINGS = ["hex", "base64", "escape"]
-# Settings with some values, as SET takes them. With each of them, the other statements give what they gave before.
+# Settings with some values, as SET takes them.
 SETTINGS = {
     "application_name": ["a", "'it''s'", "é", "''"],
     "work_mem": ["8192", "'8MB'", "much"],
     "DateStyle": ["ISO, DMY", "ymd", "ISO"],
-    "TimeZone": ["utc", "'Etc/GMT'", "0", "'+00:00'"],
+    "TimeZone": ["utc", "'Etc/GMT'", "'america/new_york'", "'Europe/Dublin'", "'Asia/Kolkata'", "'-3.5'", "'+00:00'"],
     "search_path": ["public", '"$user", public', "PUBLIC, pg_catalog", "DEFAULT"],
 }
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
@@ -277,7 +282,8 @@ class Writer:
                                  lambda: f"sqrt(abs({some()}))", lambda: f"round(atan({some()}) * 1000)",
                                  lambda: f"(sqrt(abs({some()})) ^ {rng.randint(0, 2)})",
                                  lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
-                                 lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
+                                 lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
+                                 lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
@@ -320,8 +326,11 @@ class Writer:
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
+                          lambda: f"({self.safe(rng.choice(TIMES[3:]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
-            "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
+            "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})",
+                            lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()}, '{rng.choice(ZONES)}')",
+                            lambda: f"({self.safe(rng.choice(TIMES[1:3]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }

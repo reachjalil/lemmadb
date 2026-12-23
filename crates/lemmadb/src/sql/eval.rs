@@ -13,8 +13,8 @@ use super::sums::{md5, sha};
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
 use super::types::array::Array;
 use super::types::{
-    DateOrder, Math, NUMERIC, TIMESTAMP, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric,
-    part, to_float,
+    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, numeric,
+    to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -130,8 +130,8 @@ pub enum Op {
     Like(bool),
     /// From one type to another. If the text asks for it, the flag is set, and then a `varchar(n)` is cut.
     Cast(Type, Type, bool),
-    /// The start of a day, for a comparison with a timestamp
-    Moment,
+    /// The start of a day, for a comparison with a value of this type
+    Moment(Type),
     /// What a value of a type with twins is compared by
     Bare(Type),
     /// The value as PostgreSQL prints it
@@ -141,10 +141,12 @@ pub enum Op {
     /// The days between two dates
     Days,
     /// `date_part`
-    Part,
+    Part(Type),
     Extract(Type),
-    /// `date_trunc`
+    /// `date_trunc`, in the zone of the session or in the one that a third argument names
     Begin(Type),
+    /// `AT TIME ZONE`, for a value of this type
+    Zone(Type),
     Join,
     Ascii,
     Chr,
@@ -276,12 +278,17 @@ impl Exp {
         let Exp::Call(op, args) = &self else { return self };
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
-        if let Op::Cast(from, to, _) = op
-            && let (true, Type::Date | Type::Timestamp(_) | Type::Timestamptz(_)) = (from.each().is_text(), to.each())
-        {
+        // What these give goes by the settings that the session has when the statement runs.
+        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_));
+        let has_style = match op {
+            Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
+            Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
+            _ => false,
+        };
+        if has_style {
             return self;
         }
-        let result = op.apply(&values, &Limits::default(), DateOrder::default());
+        let result = op.apply(&values, &Limits::default(), Style::default());
         result.and_then(|value| check_size(size(&value)).map(|()| Exp::value(value))).unwrap_or(self)
     }
 
@@ -380,13 +387,13 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(values, &room.work.limits, room.work.context.date_order.get())?;
+        let value = self.apply(values, &room.work.limits, room.work.context.style.get())?;
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
     }
 
-    fn apply(self, args: &[Value], limits: &Limits, order: DateOrder) -> Result<Value, Error> {
+    fn apply(self, args: &[Value], limits: &Limits, style: Style) -> Result<Value, Error> {
         use Value::{Flag, Int, Null, Text};
         Ok(match (self, args) {
             (Op::IsNull, [it]) => Flag(is_null(it)),
@@ -398,16 +405,18 @@ impl Op {
             )?,
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
-            (Op::Array(act, kind), _) => act.call(kind, args)?,
+            (Op::Array(act, kind), _) => act.call(kind, args, style)?,
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
-            (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, order)?,
-            (Op::Moment, [Int(days)]) => Int(moment(*days)),
-            (Op::Moment, [days]) => {
-                Array::of(days).map(|day| self.apply(slice::from_ref(day), limits, order))?.keep(TIMESTAMP)
+            (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,
+            (Op::Moment(kind), [Int(days)]) => {
+                Int(moment(*days, if kind.each() == TIMESTAMP { Zone::default() } else { style.zone }))
             }
-            (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
+            (Op::Moment(_), [days]) => {
+                Array::of(days).map(|day| self.apply(slice::from_ref(day), limits, style))?.keep(TIMESTAMP)
+            }
+            (Op::Show(kind), [it]) => Text(kind.print_in(it, style).unwrap_or_default().into()),
             (Op::Bare(kind), [it]) => kind.bare(it),
             (Op::Math(math, NUMERIC), [a, more @ ..]) => {
                 let b = NUMERIC.number(more.first().unwrap_or(&Null));
@@ -420,17 +429,35 @@ impl Op {
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
             }
-            (Op::Days, [Int(a), Int(b)]) if is_endless(*a) || is_endless(*b) => {
+            (Op::Days, [Int(a), Int(b)]) if Type::Date.is_infinite(*a) || Type::Date.is_infinite(*b) => {
                 return Err(Error::new("22008", "cannot subtract infinite dates"));
             }
             (Op::Days, [Int(a), Int(b)]) => on_integers(Math::Minus, Type::Int4, *a, *b)?,
-            (Op::Part | Op::Extract(_) | Op::Begin(_), [Text(name), Int(moment)]) => {
+            (Op::Part(kind), [Text(name), Int(value)]) => {
                 let name = check_text(name)?.to_ascii_lowercase();
-                match self {
-                    Op::Extract(kind) => kind.extract(&name, *moment)?.map_or(Null, |number| number.keep()),
-                    Op::Begin(kind) => kind.fits(Int(kind.begin(&name, *moment)?))?,
-                    _ => part(&name, *moment)?.map_or(Null, |number| Int(from_float(number))),
-                }
+                // For PostgreSQL a date is a timestamp here.
+                let (kind, value) = if kind == Type::Date {
+                    (TIMESTAMP, kind.turn(TIMESTAMP, *value, style.zone)?)
+                } else {
+                    (kind, *value)
+                };
+                kind.date_part(&name, value, style.zone)?.map_or(Null, |number| Int(from_float(number)))
+            }
+            (Op::Extract(kind), [Text(name), Int(value)]) => {
+                let name = check_text(name)?.to_ascii_lowercase();
+                kind.extract(&name, *value, style.zone)?.map_or(Null, |number| number.keep())
+            }
+            (Op::Begin(kind), [Text(name), Int(moment), zone @ ..]) => {
+                let zone =
+                    if let [Text(zone)] = zone { style.zone.named(check_text(zone)?, *moment)? } else { style.zone };
+                kind.fits(Int(kind.begin(&check_text(name)?.to_ascii_lowercase(), *moment, zone)?))?
+            }
+            (Op::Zone(TIMESTAMP), [Text(name), Int(local)]) => {
+                let zone = style.zone.named(check_text(name)?, style.zone.moment(*local))?;
+                TIMESTAMPTZ.fits(Int(zone.moment(*local)))?
+            }
+            (Op::Zone(_), [Text(name), Int(moment)]) => {
+                TIMESTAMP.fits(Int(style.zone.named(check_text(name)?, *moment)?.local(*moment)))?
             }
             (Op::Random, []) => Int(from_float(chance())),
             (Op::Random, [Int(least), Int(most)]) if least > most => {
@@ -455,7 +482,7 @@ impl Op {
                 Text(check_text(bytes)?.into())
             }
             (Op::Place(bits), [Text(bytes), Int(place), new @ ..]) => at_place(bytes, bits, *place, new)?,
-            (Op::Bytes(op), _) => op.on_bytes(args, limits, order)?,
+            (Op::Bytes(op), _) => op.on_bytes(args, limits, style)?,
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
@@ -463,13 +490,13 @@ impl Op {
 
     /// Bytes become a text in which each is the character with its number, and what comes out becomes bytes again. Zero
     /// is the character after all others, since no text has that one.
-    fn on_bytes(self, args: &[Value], limits: &Limits, order: DateOrder) -> Result<Value, Error> {
+    fn on_bytes(self, args: &[Value], limits: &Limits, style: Style) -> Result<Value, Error> {
         let letter = |byte: &u8| if *byte == 0 { '\u{100}' } else { char::from(*byte) };
         let texts = args.iter().map(|arg| match arg {
             Value::Text(bytes) => Value::Text(bytes.iter().map(letter).collect::<String>().into()),
             _ => copy_value(arg),
         });
-        Ok(match self.apply(&texts.collect::<Vec<_>>(), limits, order)? {
+        Ok(match self.apply(&texts.collect::<Vec<_>>(), limits, style)? {
             Value::Text(text) => {
                 Value::Text(check_text(&text)?.chars().map(|letter| u32::from(letter) as u8).collect())
             }
@@ -551,7 +578,7 @@ impl Op {
 pub fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Error> {
     let result = match math {
         // An infinite date stays as it is.
-        _ if kind == Type::Date && is_endless(a) => return Ok(Value::Int(a)),
+        _ if kind == Type::Date && kind.is_infinite(a) => return Ok(Value::Int(a)),
         Math::Divide | Math::Modulo if b == 0 => return Err(Error::new("22012", "division by zero")),
         Math::Plus => a.checked_add(b),
         Math::Minus => a.checked_sub(b),
@@ -587,7 +614,7 @@ pub fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Erro
         _ => return Err(internal("an operation got integers")),
     };
     // A day so far away that its number stands for `infinity` is out of range too.
-    let result = result.filter(|result| kind != Type::Date || !is_endless(*result));
+    let result = result.filter(|result| kind != Type::Date || !kind.is_infinite(*result));
     kind.fits(Value::Int(result.ok_or_else(|| kind.out_of_range())?))
 }
 
@@ -727,26 +754,22 @@ fn holds(how: Binary, order: u8) -> bool {
     }
 }
 
-fn is_endless(days: i64) -> bool {
-    matches!(midnight(days), Ok(i64::MIN | i64::MAX))
-}
-
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
-fn cast(value: &Value, from: Type, to: Type, asked: bool, order: DateOrder) -> Result<Value, Error> {
-    use Type::{Bool, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
+fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
+    use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
         (_, Type::Array(_), Type::Array(_)) => {
             let (from, to) = (from.each(), to.each());
-            Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, order))?.keep(to))
+            Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, style))?.keep(to))
         }
         // Only a name gets the letter that is shown. The others have a cast of their own.
         (Value::Flag(it), ..) if to.is_text() && to != Type::Name => text(Value::Text(it.to_string().into())),
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
-        _ if to.is_text() => text(Value::Text(from.print(value).unwrap_or_default().into())),
-        (Value::Text(_), ..) if from.is_text() => to.parse_ordered(&from.print(value).unwrap_or_default(), order),
+        _ if to.is_text() => text(Value::Text(from.print_in(value, style).unwrap_or_default().into())),
+        (Value::Text(_), ..) if from.is_text() => to.parse_in(&from.print(value).unwrap_or_default(), style),
         (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
         (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),
@@ -761,8 +784,7 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, order: DateOrder) -> R
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
-        (Value::Int(it), Date, Timestamp(_) | Timestamptz(_)) => Ok(Value::Int(midnight(*it)?)),
-        (Value::Int(it), _, Date) => Ok(Value::Int(day_of(*it))),
+        (Value::Int(it), ..) if from.is_time() => to.fits(Value::Int(from.turn(to, *it, style.zone)?)),
         (Value::Int(it), ..) => to.fits(Value::Int(*it)),
         _ => Err(internal("a value can't be cast")),
     }

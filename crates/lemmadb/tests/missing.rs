@@ -94,7 +94,6 @@ SELECT a.t.a.b FROM t
 SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
 SELECT substring('abc' FROM '2' FOR '3')
-SELECT date_trunc('day', now(), 'UTC')
 SELECT random(1, 2.5)
 SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END
 SELECT nullif(random(), 1)

@@ -22,6 +22,7 @@ pub mod array;
 pub mod float;
 pub mod numeric;
 mod time;
+mod zone;
 
 use crate::{Error, Value};
 use array::Array;
@@ -32,8 +33,9 @@ use std::sync::LazyLock;
 use std::{fmt, mem, str};
 
 pub use float::{Math, from_float, to_float};
-pub(crate) use time::DateOrder;
-pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment, part};
+pub use time::{DAY, EPOCH, date_of, days_of, moment};
+pub(crate) use time::{DateOrder, Style};
+pub(crate) use zone::Zone;
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,7 +61,7 @@ pub enum Type {
     Date,
     /// With how many digits of a second it keeps, if it says
     Timestamp(Option<u8>),
-    /// The time zone is always UTC.
+    /// A moment, which each session shows in its own time zone
     Timestamptz(Option<u8>),
     /// An array with entries of one type. Each value has dimensions of its own.
     Array(Element),
@@ -220,12 +222,18 @@ impl Type {
         }
     }
 
-    /// Reads a value from text as PostgreSQL does, or gives its error.
-    pub fn parse(self, text: &str) -> Result<Value, Error> {
-        self.parse_ordered(text, DateOrder::default())
+    /// Whether the values are days or moments
+    pub fn is_time(self) -> bool {
+        matches!(self, Type::Date | Type::Timestamp(_) | Type::Timestamptz(_))
     }
 
-    pub(crate) fn parse_ordered(self, text: &str, order: DateOrder) -> Result<Value, Error> {
+    /// Reads a value from text as PostgreSQL does, or gives its error. The time zone is UTC.
+    pub fn parse(self, text: &str) -> Result<Value, Error> {
+        self.parse_in(text, Style::default())
+    }
+
+    /// The same as a session does it
+    pub(crate) fn parse_in(self, text: &str, style: Style) -> Result<Value, Error> {
         check_text(text.as_bytes())?;
         let invalid = || self.invalid(text);
         Ok(match self {
@@ -239,9 +247,9 @@ impl Type {
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Date | Type::Timestamp(_) | Type::Timestamptz(_) => {
-                self.fits(Value::Int(self.parse_time(text, order)?))?
+                self.fits(Value::Int(self.parse_time(text, style)?))?
             }
-            Type::Array(_) => array::parse(self.each(), text, order)?.keep(self.each()),
+            Type::Array(_) => array::parse(self.each(), text, style)?.keep(self.each()),
         })
     }
 
@@ -330,13 +338,20 @@ impl Type {
         }
     }
 
-    /// The text that PostgreSQL shows, or `None` for NULL.
+    /// The text that PostgreSQL shows, or `None` for NULL. The time zone is UTC.
     pub fn print(self, value: &Value) -> Option<String> {
+        self.print_in(value, Style::default())
+    }
+
+    /// The same as a session does it
+    pub(crate) fn print_in(self, value: &Value, style: Style) -> Option<String> {
         Some(match (self, value) {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => if *yes { "t" } else { "f" }.to_string(),
             (Type::Float4 | Type::Float8, Value::Int(kept)) => float::print(to_float(*kept), self == Type::Float4),
-            (Type::Date | Type::Timestamp(_) | Type::Timestamptz(_), Value::Int(number)) => self.print_time(*number),
+            (Type::Date | Type::Timestamp(_) | Type::Timestamptz(_), Value::Int(number)) => {
+                self.print_time(*number, style.zone)
+            }
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
@@ -346,7 +361,7 @@ impl Type {
                 let blanks = (length as usize).saturating_sub(text.chars().count());
                 text.into_owned() + &" ".repeat(blanks)
             }
-            (Type::Array(_), _) => Array::of(value).print(self.each()),
+            (Type::Array(_), _) => Array::of(value).print(self.each(), style),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
         })
     }

@@ -7,7 +7,7 @@ use super::bind::short_name;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::{Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type};
+use super::types::{Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
 use crate::Error;
 use std::mem;
 
@@ -35,8 +35,10 @@ pub(super) const OTHER: u8 = 7;
 pub(super) const ADD: u8 = 8;
 pub(super) const MULTIPLY: u8 = 9;
 const POWER: u8 = 10;
-pub(super) const SIGN: u8 = 11;
-pub(super) const CAST: u8 = 12;
+/// AT TIME ZONE
+const ZONE: u8 = 11;
+pub(super) const SIGN: u8 = 12;
+pub(super) const CAST: u8 = 13;
 
 static OPERATORS: [(&str, Binary, u8); 24] = [
     ("or", Binary::Or, OR),
@@ -529,14 +531,15 @@ impl Parser<'_> {
         Ok(Statement::Set(name, Some(values)))
     }
 
-    /// How far a time zone is from UTC, as in `INTERVAL '+00:00' HOUR TO MINUTE`. Nothing at all is `0`.
+    /// How far a time zone is ahead of UTC, as in `INTERVAL '+05:30' HOUR TO MINUTE`
     fn distance(&mut self) -> Parsed<String> {
+        let at = self.at();
         let text = self.setting()?;
         if self.eat("hour") {
             self.eat("to minute");
         }
-        let is_none = text.contains('0') && text.chars().all(|sign| "+-0:".contains(sign));
-        Ok(if is_none { "0".to_string() } else { text })
+        let unknown = || Error::unsupported(format!("the time zone INTERVAL '{text}'")).at(at);
+        Ok(Zone::ahead_by(&text).ok_or_else(unknown)?)
     }
 
     /// The name of a setting, such as `work_mem` or `app.user`. Some have other words here, which `renamed` lists.
@@ -1700,10 +1703,12 @@ impl Parser<'_> {
         if let Some(entry) = self.next_operator() {
             return Ok(entry.2);
         }
-        self.without("at local|at time zone|collate|operator (|overlaps|similar to|not similar to")?;
-        let others = "::|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|not between|not in|not like|not ilike";
+        self.without("collate|operator (|overlaps|similar to|not similar to")?;
+        let others = "::|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|not between|\
+            not in|not like|not ilike";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
+            Some("at time zone" | "at local") => ZONE,
             Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
             Some(_) => MATCH,
@@ -1718,6 +1723,7 @@ impl Parser<'_> {
             IS => self.test(left),
             MATCH => self.matching(left),
             CAST => self.cast_behind(left),
+            ZONE => self.zone_behind(left),
             OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
@@ -1760,6 +1766,18 @@ impl Parser<'_> {
         self.expect("::")?;
         let kind = self.kind()?;
         self.node(at, Node::Cast(Box::new(left), kind))
+    }
+
+    /// `at AT TIME ZONE 'UTC'`, which is the function `timezone('UTC', at)`, or `at AT LOCAL`, which is `timezone(at)`
+    fn zone_behind(&mut self, value: Expr) -> Parsed<Expr> {
+        let at = self.at();
+        let args = if self.eat("at local") {
+            vec![value]
+        } else {
+            self.expect("at time zone")?;
+            vec![self.operators(ZONE + 1)?, value]
+        };
+        self.function(Name::special("timezone", at), args)
     }
 
     /// IS and what can be behind it

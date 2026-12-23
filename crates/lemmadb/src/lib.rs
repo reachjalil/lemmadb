@@ -30,6 +30,7 @@ mod store;
 mod tables;
 pub mod wire;
 
+use sql::types::Style;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -104,6 +105,8 @@ pub struct Answer {
     pub rows: Vec<Vec<Value>>,
     /// Messages for a person, such as "relation already exists, skipping"
     pub notices: Vec<Error>,
+    /// How the session printed dates and times when the statement ran
+    pub(crate) style: Style,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,9 +116,9 @@ pub struct Column {
 }
 
 impl Answer {
-    /// A value as PostgreSQL prints it, or `None` for a NULL.
+    /// A value as PostgreSQL prints it for this session, or `None` for a NULL.
     pub fn text(&self, row: usize, column: usize) -> Option<String> {
-        self.columns.as_ref()?[column].kind.print(&self.rows[row][column])
+        self.columns.as_ref()?[column].kind.print_in(&self.rows[row][column], self.style)
     }
 }
 

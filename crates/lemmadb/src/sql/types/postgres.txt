@@ -551,7 +551,7 @@ timestamp | 2024-02-29 12:30:45.1a | 22007 invalid input syntax for type timesta
 timestamp | 2024-02-29T | 22007 invalid input syntax for type timestamp: "2024-02-29T"
 timestamp | 2024-02-29T12:30:45ZZ | 22007 invalid input syntax for type timestamp: "2024-02-29T12:30:45ZZ"
 timestamp | 2024-02-29 12:30:45++05 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45++05"
-!timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
 !timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | \x0002b578e24818a0
 timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
 timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12"
@@ -561,7 +561,7 @@ timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
 !timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29"
 !timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
-!timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | \x0002b578b58c6000
 timestamptz | 2000-01-01 00:00:00+00 | 2000-01-01 00:00:00+00 | \x0000000000000000
 timestamptz | 2024-02-29 12:30:45 | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29T12:30:45Z | 2024-02-29 12:30:45+00 | \x0002b58332708740
@@ -611,10 +611,13 @@ timestamptz | 2024-02-29 12:30:45+x | 22007 invalid input syntax for type timest
 timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01:00:00:00"
 timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x"
 timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux"
+timestamptz | 2024-02-29 Europe/Paris day | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 Europe/Paris day"
+timestamptz | 2024-02-29 Mars/Base day | 22023 time zone "mars/base" not recognized
+timestamp | 2024-02-29 not time | 22007 invalid input syntax for type timestamp: "2024-02-29 not time"
 !timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
 timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
-!timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
 !timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
 !timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
 !timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340

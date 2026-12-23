@@ -7,7 +7,7 @@
 //! 1.0 and 1.00 are equal and still print differently. Of such entries only the part that counts is among the others.
 //! What tells them apart stands behind the lower bounds, and [`bare`] takes it away.
 
-use super::{BLANKS, DateOrder, Type, exactly, too_short};
+use super::{BLANKS, Style, Type, exactly, too_short};
 use crate::{Error, Value};
 
 /// PostgreSQL has no more dimensions either.
@@ -183,7 +183,7 @@ impl Array {
         self.bounds.iter().map(|(size, first)| format!("[{first}:{}]", first + size - 1)).collect()
     }
 
-    pub fn print(&self, kind: Type) -> String {
+    pub(super) fn print(&self, kind: Type, style: Style) -> String {
         if self.entries.is_empty() {
             return "{}".to_string();
         }
@@ -196,7 +196,7 @@ impl Array {
         for (place, entry) in self.entries.iter().enumerate() {
             text += if place > 0 { "," } else { "" };
             text += &"{".repeat(braces(place));
-            text += &kind.print(entry).map_or("NULL".to_string(), quoted);
+            text += &kind.print_in(entry, style).map_or("NULL".to_string(), quoted);
             text += &"}".repeat(braces(place + 1));
         }
         text
@@ -280,7 +280,7 @@ struct Reader<'a> {
     text: &'a str,
     rest: &'a str,
     kind: Type,
-    order: DateOrder,
+    style: Style,
     /// How large each dimension is, as soon as the brackets in front or the first closing brace have said it
     sizes: [Option<i32>; DEEPEST],
     /// The lower bounds in the brackets in front
@@ -291,9 +291,9 @@ struct Reader<'a> {
 }
 
 /// Reads an array of values of this type, such as `{1,NULL}` or `[0:1]={1,2}`.
-pub(super) fn parse(kind: Type, text: &str, order: DateOrder) -> Result<Array, Error> {
+pub(super) fn parse(kind: Type, text: &str, style: Style) -> Result<Array, Error> {
     let (sizes, firsts, entries) = ([None; DEEPEST], Vec::new(), Vec::new());
-    let mut reader = Reader { text, rest: text, kind, order, sizes, firsts, deepest: None, entries };
+    let mut reader = Reader { text, rest: text, kind, style, sizes, firsts, deepest: None, entries };
     reader.brackets()?;
     reader.braces(1)?;
     if !reader.skip().is_empty() {
@@ -410,7 +410,7 @@ impl<'a> Reader<'a> {
                     if is_done {
                         return Err(self.wrong("Unexpected array element."));
                     }
-                    let value = entry.map(|entry| self.kind.parse_ordered(&entry, self.order)).transpose()?;
+                    let value = entry.map(|entry| self.kind.parse_in(&entry, self.style)).transpose()?;
                     if *self.deepest.get_or_insert(depth) != depth {
                         return Err(self.misfit());
                     }

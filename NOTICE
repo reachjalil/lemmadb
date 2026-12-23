@@ -13,6 +13,9 @@ LemmaDB doesn't include Rattle or AnTT. Its proof files call their libraries. On
 here changes one of theirs: engine/tools/antt-mac.patch lets the checker name its cache
 on macOS, and changes no rule of the logic.
 
+The container also has the time zone database, which is in the public domain, from the
+package tzdata of Alpine Linux. See https://www.iana.org/time-zones.
+
 The website in site/ has fonts made from STIX Two and JuliaMono, under the SIL Open Font
 License. site/src/fonts has the licenses, and says who made them.
 

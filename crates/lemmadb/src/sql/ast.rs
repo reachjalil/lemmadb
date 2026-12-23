@@ -468,8 +468,8 @@ impl PartialEq for Expr {
 
 impl Expr {
     /// Shows each part of it to somebody who can change that. It leaves out what is in subqueries.
-    pub fn each(&mut self, show: &mut dyn FnMut(&mut Node)) {
-        show(&mut self.node);
+    pub fn each(&mut self, show: &mut dyn FnMut(&mut Expr)) {
+        show(self);
         let parts: Vec<&mut Expr> = match &mut self.node {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
             Node::Cast(one, _) | Node::InQuery(one, ..) => vec![one],

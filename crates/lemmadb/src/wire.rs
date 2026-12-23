@@ -8,7 +8,7 @@
 //! There are no passwords and no TLS yet. Whoever can reach the listener can do anything, so it
 //! should be on a loopback address, which only this machine can reach.
 
-use crate::sql::types::check_text;
+use crate::sql::types::{Style, check_text};
 use crate::sql::{Connection, Login, OTHER_COLUMNS, PreparedText, Settings, Status, check_room, no_statement};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
@@ -342,7 +342,7 @@ impl Client {
     }
 
     /// Adds one row, and sends what is ready once that is enough.
-    fn row(&mut self, columns: &[Column], formats: &[bool], row: &[Value]) -> Result<(), Stop> {
+    fn row(&mut self, columns: &[Column], formats: &[bool], row: &[Value], style: Style) -> Result<(), Stop> {
         let start = self.out.len();
         message(&mut self.out, b'D', |out| {
             put_int16(out, row.len());
@@ -350,7 +350,7 @@ impl Client {
                 let bytes = if is_binary(formats, i) {
                     column.kind.send(value)
                 } else {
-                    column.kind.print(value).map(String::into_bytes)
+                    column.kind.print_in(value, style).map(String::into_bytes)
                 };
                 put_int32(out, bytes.as_ref().map_or(-1, |bytes| bytes.len() as i32));
                 out.extend(bytes.unwrap_or_default());
@@ -465,8 +465,8 @@ struct Portal {
     params: Vec<Value>,
     /// Which columns the client wants in binary
     formats: Vec<bool>,
-    /// The tag, and the rows that weren't fetched yet. `None` until it runs.
-    rest: Option<(String, vec::IntoIter<Vec<Value>>)>,
+    /// The tag, the rows that weren't fetched yet, and how to print their dates and times. `None` until it runs.
+    rest: Option<(String, vec::IntoIter<Vec<Value>>, Style)>,
 }
 
 /// The time after the startup, when a client sends queries.
@@ -629,7 +629,7 @@ impl<'a> Session<'a> {
         if let Some(columns) = &answer.columns {
             put_columns(&mut self.client.out, columns, &[]);
             for row in &answer.rows {
-                self.client.row(columns, &[], row)?;
+                self.client.row(columns, &[], row, answer.style)?;
             }
         }
         put_tag(&mut self.client.out, &answer.tag);
@@ -668,7 +668,7 @@ impl<'a> Session<'a> {
         let statement = self.statement(source)?;
         self.sql.check_state(statement.statement())?;
         self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
-        let params = body.params(source, statement.params(), self.sql.settings())?;
+        let params = body.params(source, statement.params(), self.sql.style())?;
         let formats = body.formats()?;
         body.end()?;
         let columns = statement.columns().map_or(0, <[Column]>::len);
@@ -734,11 +734,11 @@ impl<'a> Session<'a> {
             };
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);
-            portal.rest = Some((answer.tag, answer.rows.into_iter()));
+            portal.rest = Some((answer.tag, answer.rows.into_iter(), answer.style));
         } else if prepared.columns.is_none() {
             return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
         }
-        let Some((tag, rows)) = &mut portal.rest else {
+        let Some((tag, rows, style)) = &mut portal.rest else {
             return Ok(());
         };
         let Some(columns) = &prepared.columns else {
@@ -751,7 +751,7 @@ impl<'a> Session<'a> {
         let limit = if limit > 0 { limit as usize } else { usize::MAX };
         let mut sent = 0;
         for row in rows.take(limit) {
-            self.client.row(columns, &portal.formats, &row)?;
+            self.client.row(columns, &portal.formats, &row, *style)?;
             sent += 1;
         }
         if sent == limit {
@@ -864,7 +864,7 @@ impl<'a> Body<'a> {
     }
 
     /// The parameters of the statement with this name, which has these types for them.
-    fn params(&mut self, statement: &str, types: &[Type], settings: &Settings) -> Result<Vec<Value>, Error> {
+    fn params(&mut self, statement: &str, types: &[Type], style: Style) -> Result<Vec<Value>, Error> {
         let formats = self.formats()?;
         let count = self.int16()?;
         if formats.len() > 1 && formats.len() != count {
@@ -893,7 +893,7 @@ impl<'a> Body<'a> {
                     _ => error,
                 })?
             } else {
-                kind.parse_ordered(check_text(bytes)?, settings.date_order())?
+                kind.parse_in(check_text(bytes)?, style)?
             });
         }
         Ok(params)

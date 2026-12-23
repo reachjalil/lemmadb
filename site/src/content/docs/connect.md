@@ -105,7 +105,7 @@ If the wrong one was first, your program hears that there is no `shop`. `ALTER D
 What differs from PostgreSQL:
 
 - `CREATE DATABASE` takes only what is true of every database here: `ENCODING 'UTF8'`, `LOCALE 'C'`, `TEMPLATE template0` or `template1`, `OWNER` with your own user, and `DEFAULT` for everything. All else is refused.
-- `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, which is so anyway.
+- `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, with which every session begins anyway.
 - PostgreSQL never renames the database that you are in. LemmaDB does if you are alone there, and your connection ends with the next statement (`57P01`).
 - Nobody can connect to `template1`.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
@@ -198,7 +198,7 @@ A pool keeps connections open and lends them to one part of your program after a
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
 | Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
 | Encoding | UTF-8. A client can also ask for `SQL_ASCII`, as `psql` does in a terminal with the locale `C`. Then nothing is converted, as in PostgreSQL: a text still goes both ways in UTF-8, and one that isn't UTF-8 is refused |
-| Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `search_path` and others that drivers go by. `SET` and `RESET` [are on another page](/docs/sql#settings) |
+| Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `TimeZone`, `search_path` and others that drivers go by. A client can ask for each of them as it connects. If LemmaDB can't follow one, such as a [time zone](/docs/sql#time-zones) without rules, the connection ends with an error. `SET` and `RESET` [are on another page](/docs/sql#settings) |
 | Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout%3D5s`. Other options of PostgreSQL's command line are refused |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statements at work have ended, and sometimes a few that came later. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |

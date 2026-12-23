@@ -33,11 +33,17 @@ of those before it, from 0.1.0 on.
   written as `~~` and `~~*`, which is what `pg_dump` does.
 - **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
   column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
+- **Time zones**: a session has the zone that its client asks for, or that `SET TIME ZONE 'Europe/Oslo'` names. 0.2.0
+  told every client that it is UTC, and a driver that didn't look got times that were hours off. `AT TIME ZONE` goes
+  from a moment to the time that the clocks of a zone show and back, a text can name a zone, and `date_trunc` and
+  `extract` go by the clocks of the session. The rules come from the files of the system, and the container has them. A
+  zone without rules is an error, also as a client connects.
+- **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
+  for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
   A program that names them has to be changed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
-  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. A time zone can be no
-  distance from UTC, as in `SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE`.
+  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`

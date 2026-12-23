@@ -3,7 +3,7 @@
 use super::ast::Binary;
 use super::eval::{Set, check_size, is_null, is_true, listed, size};
 use super::types::array::{Array, room};
-use super::types::{Type, check_text};
+use super::types::{Style, Type, check_text};
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::copy_value;
 
@@ -53,7 +53,7 @@ pub enum Act {
 
 impl Act {
     /// What it gives for arrays with entries of this type
-    pub fn call(self, kind: Type, args: &[Value]) -> Result<Value, Error> {
+    pub fn call(self, kind: Type, args: &[Value], style: Style) -> Result<Value, Error> {
         // How many arguments can't be NULL without the result being one. An array of a NULL is none.
         let strict = match self {
             Act::Make | Act::Stack | Act::Fill | Act::Join(..) => 0,
@@ -82,14 +82,14 @@ impl Act {
                 join(side(one, is_first), side(other, is_last))?
             }
             (Act::Split, [Value::Text(text), more @ ..]) => split(check_text(text)?, more)?,
-            (_, [array, args @ ..]) => return self.on(Array::of(array), kind, args),
+            (_, [array, args @ ..]) => return self.on(Array::of(array), kind, args, style),
             _ => Array::default(),
         };
         Ok(array.keep(kind))
     }
 
     /// What it gives for one array and the other arguments
-    fn on(self, mut array: Array, kind: Type, args: &[Value]) -> Result<Value, Error> {
+    fn on(self, mut array: Array, kind: Type, args: &[Value], style: Style) -> Result<Value, Error> {
         let is = |entry: &Value, other: &Value| kind.compare(entry, other) == 1;
         Ok(match (self, args) {
             (Act::Entry, at) => place(&array.bounds, at).map_or(Value::Null, |place| array.entries.swap_remove(place)),
@@ -142,7 +142,7 @@ impl Act {
                 array.keep(kind)
             }
             (Act::Text, [Value::Text(between), null @ ..]) => {
-                let shown: Vec<_> = array.entries.iter().map(|entry| kind.print(entry)).collect();
+                let shown: Vec<_> = array.entries.iter().map(|entry| kind.print_in(entry, style)).collect();
                 listed(between, shown.iter().filter_map(|it| it.as_ref().map(|it| it.as_bytes()).or(text(null))))?
             }
             _ => Value::Null,

@@ -12,7 +12,7 @@ use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Args, Asks, Scope, from_outside};
 use super::types::array::{Array, DEEPEST, too_deep};
-use super::types::{DateOrder, Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, check_text, day_of, from_float};
+use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float};
 use super::with::WithQuery;
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
@@ -21,7 +21,7 @@ use Type::{
     Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid,
     Varchar,
 };
-use lemmadb_core::lemma_row::copy_value;
+use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -62,11 +62,12 @@ pub struct Context {
     /// The level of the transaction
     pub isolation: Isolation,
     pub work_mem: usize,
-    /// Literals take their order at PREPARE, casts of text when the statement runs.
-    pub literals: DateOrder,
-    pub date_order: Cell<DateOrder>,
-    /// When the transaction began, in microseconds since 2000
-    pub now: i64,
+    /// How literals are read, which is settled at PREPARE. All else goes by the settings when the statement runs.
+    pub literals: Style,
+    pub style: Cell<Style>,
+    /// While a new definition is read, the times in it that a session in another zone would read in another way: where
+    /// each one stands, and how it has to be written instead
+    pub rewritten: Option<Vec<(usize, String)>>,
     /// The types of the parameters. `Unknown` until a place settles one
     pub params: Vec<Type>,
     /// The values of the parameters, once the statement runs
@@ -92,7 +93,7 @@ impl Context {
         login: Arc<Login>,
         settings: Arc<Settings>,
         isolation: Isolation,
-        now: i64,
+        style: Style,
         params: Vec<Type>,
         values: Option<Vec<Value>>,
     ) -> Context {
@@ -100,10 +101,10 @@ impl Context {
             login,
             isolation,
             work_mem: settings.work_mem(),
-            literals: settings.date_order(),
-            date_order: Cell::new(settings.date_order()),
+            literals: style,
+            style: Cell::new(style),
+            rewritten: None,
             settings: RefCell::new(settings),
-            now,
             params,
             values,
             untyped: Vec::new(),
@@ -253,11 +254,12 @@ const FUNCTIONS: &[Function] = &[
     ("current_setting", &[Text, Bool], Text, Op::Setting),
     ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
-    ("date_part", &[Text, TIMESTAMP], Float8, Op::Part),
-    ("date_part", &[Text, TIMESTAMPTZ], Float8, Op::Part),
+    ("date_part", &[Text, Date], Float8, Op::Part(Date)),
+    ("date_part", &[Text, TIMESTAMP], Float8, Op::Part(TIMESTAMP)),
+    ("date_part", &[Text, TIMESTAMPTZ], Float8, Op::Part(TIMESTAMPTZ)),
     ("date_trunc", &[Text, TIMESTAMP], TIMESTAMP, Op::Begin(TIMESTAMP)),
     ("date_trunc", &[Text, TIMESTAMPTZ], TIMESTAMPTZ, Op::Begin(TIMESTAMPTZ)),
-    ("date_trunc", &[Text, TIMESTAMPTZ, Text], TIMESTAMPTZ, Op::Missing),
+    ("date_trunc", &[Text, TIMESTAMPTZ, Text], TIMESTAMPTZ, Op::Begin(TIMESTAMPTZ)),
     ("decode", &[Text, Text], Bytea, Op::Decode),
     ("encode", &[Bytea, Text], Text, Op::Encode),
     ("extract", &[Text, Date], NUMERIC, Op::Extract(Date)),
@@ -343,6 +345,11 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Text, Text, Text], Text, Op::Missing),
     ("substring", &[Bytea, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
+    // Without a zone it is that of the session.
+    ("timezone", &[TIMESTAMP], TIMESTAMPTZ, Op::Cast(TIMESTAMP, TIMESTAMPTZ, false)),
+    ("timezone", &[TIMESTAMPTZ], TIMESTAMP, Op::Cast(TIMESTAMPTZ, TIMESTAMP, false)),
+    ("timezone", &[Text, TIMESTAMP], TIMESTAMPTZ, Op::Zone(TIMESTAMP)),
+    ("timezone", &[Text, TIMESTAMPTZ], TIMESTAMP, Op::Zone(TIMESTAMPTZ)),
     ("to_hex", &[Int4], Text, Op::Hex(Int4)),
     ("to_hex", &[Int8], Text, Op::Hex(Int8)),
     ("transaction_timestamp", &[], TIMESTAMPTZ, Op::Known),
@@ -473,10 +480,6 @@ fn is_missing(name: &str) -> bool {
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
 
-fn is_time(kind: Type) -> bool {
-    matches!(kind, Date | Timestamp(_) | Timestamptz(_))
-}
-
 /// Two types, or those of the entries if both are arrays. What becomes of an array becomes of each entry.
 fn each(from: Type, to: Type) -> (Type, Type) {
     from.element().zip(to.element()).unwrap_or((from, to))
@@ -510,7 +513,7 @@ fn common(one: Type, other: Type) -> Option<Type> {
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
-    widens(from, to) || to.is_text() || from.is_number() && to.is_number() || is_time(from) && is_time(to)
+    widens(from, to) || to.is_text() || from.is_number() && to.is_number() || from.is_time() && to.is_time()
 }
 
 /// Whether an explicit cast is possible
@@ -569,7 +572,7 @@ fn keeps(from: Type, to: Type) -> bool {
     let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
     // A bpchar loses its blanks at the end.
     let is_same_text = from.is_text() && from != Char(None) && matches!(to, Text | Varchar(None));
-    let is_same_time = is_time(from) && from.plain() == to;
+    let is_same_time = from.is_time() && from.plain() == to;
     from == to || is_wider_integer || is_same_text || is_same_time || from.is_float() && to == Float8
 }
 
@@ -750,14 +753,18 @@ impl<'a, 'w> Binder<'a, 'w> {
         let kind = kind.plain();
         let exp = match it.exp {
             Exp::Const(Const(Value::Text(text))) => {
-                let text = check_text(&text)?;
-                // A stored expression is bound anew in another session, which may read the same date differently.
-                if matches!(self.place, DEFAULTS | CHECKS) && is_time(kind.each()) && text.contains('/') {
-                    return Err(Error::unsupported("a slash date in a stored expression")
-                        .hint("Use YYYY-MM-DD.")
-                        .at(it.at));
+                let (text, context) = (check_text(&text)?, &mut self.work.context);
+                // Every session reads a definition that is kept, and so all of them read it in the same way.
+                let is_kept = matches!(self.place, DEFAULTS | CHECKS) && context.rewritten.is_none();
+                let style = if is_kept { Style::default() } else { context.literals };
+                let value = kind.parse_in(text, style).map_err(|error| error.at(it.at))?;
+                if let Some(rewritten) = &mut context.rewritten
+                    && kind.each().is_time()
+                    && !kind.parse(text).is_ok_and(|other| compare(&other, &value) == 1)
+                {
+                    rewritten.push((it.at, kind.print(&value).unwrap_or_default()));
                 }
-                Exp::value(kind.parse_ordered(text, self.work.context.literals).map_err(|error| error.at(it.at))?)
+                Exp::value(value)
             }
             Exp::Param(number) => {
                 let known = self.work.context.params[number];
@@ -1142,7 +1149,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(it.exp),
             _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
-            (Date, TIMESTAMP | TIMESTAMPTZ) => Ok(Exp::Call(Op::Moment, vec![it.exp]).known()),
+            (Date, TIMESTAMP | TIMESTAMPTZ) => Ok(Exp::Call(Op::Moment(kind), vec![it.exp]).known()),
             _ => Ok(self.convert(it, kind)?.exp),
         }
     }
@@ -1253,7 +1260,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn math(&mut self, math: Math, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         let missing = || no_operator(Some(&left), sign, &right, at);
         // What has no type takes the other's, except that a date has no sum with another date.
-        let is_sum = math == Math::Plus && (is_time(left.kind) || is_time(right.kind));
+        let is_sum = math == Math::Plus && (left.kind.is_time() || right.kind.is_time());
         let kinds = match (left.kind, right.kind) {
             (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign, "unknown", at)),
             (Unknown, Date) | (Date, Unknown) if is_sum => {
@@ -1276,7 +1283,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 return Ok(Typed::call(Op::Math(math, Date), vec![right.exp, left.exp], Date, at));
             }
             (Math::Minus, Date, Date) => (Op::Days, Int4, Date),
-            (Math::Minus, one, other) if is_time(one) && is_time(other) => {
+            (Math::Minus, one, other) if one.is_time() && other.is_time() => {
                 return Err(Error::unsupported("the type interval").at(at));
             }
             _ => return Err(missing()),
@@ -1521,6 +1528,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
         let (args, (_, kind, op)) = self.choose(own.chain(numbers).collect(), shown, args, at)?;
         Ok(match op {
+            // The day is that of the session's zone.
+            Op::Known if kind.is_time() => Typed::new(Exp::value(self.known(name)), TIMESTAMPTZ, at).cast(kind, false),
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
             _ => Typed::call(op, args, kind, at),
         })
@@ -1564,10 +1573,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn known(&self, name: &str) -> Value {
         let login = &self.work.context.login;
         match name {
-            "now" | "transaction_timestamp" | "current_timestamp" | "localtimestamp" => {
-                Value::Int(self.work.context.now)
+            "now" | "transaction_timestamp" | "current_timestamp" | "localtimestamp" | "current_date" => {
+                Value::Int(self.work.context.style.get().now)
             }
-            "current_date" => Value::Int(day_of(self.work.context.now)),
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             // There are no such locks. Pools call this for each connection that comes back to them.

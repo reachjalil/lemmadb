@@ -1,0 +1,601 @@
+-- Time zones: which one a session has, and what goes by it. Only places and years about which all versions of the rules
+-- agree.
+-- Names count however their letters are written. A number says how many hours the zone is ahead of UTC.
+SHOW TimeZone;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+SET TimeZone TO 'america/new_york';
+SHOW TimeZone;
+     TimeZone     
+------------------
+ America/New_York
+(1 row)
+
+SET TIME ZONE 'etc/gmt+3';
+SHOW TIME ZONE;
+ TimeZone  
+-----------
+ Etc/GMT+3
+(1 row)
+
+SET TIME ZONE "Asia/Tokyo";
+SHOW TIME ZONE;
+  TimeZone  
+------------
+ Asia/Tokyo
+(1 row)
+
+SET TIME ZONE -7;
+SHOW TIME ZONE;
+ TimeZone 
+----------
+ <-07>+07
+(1 row)
+
+SET TimeZone = 5.5;
+SHOW TimeZone;
+    TimeZone    
+----------------
+ <+05:30>-05:30
+(1 row)
+
+SET TimeZone = '1e1';
+SHOW TimeZone;
+ TimeZone 
+----------
+ <+10>-10
+(1 row)
+
+SET TIME ZONE INTERVAL '-08:00' HOUR TO MINUTE;
+SHOW TIME ZONE;
+ TimeZone 
+----------
+ <-08>+08
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 04:00:00-08
+(1 row)
+
+SET TIME ZONE INTERVAL '00:20' HOUR TO MINUTE;
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <+00:20>-00:20
+(1 row)
+
+-- Behind a name, and in a text with a point between hours and minutes, it says how far UTC is ahead of the zone.
+SET TimeZone TO '+05:30';
+SHOW TimeZone;
+ TimeZone 
+----------
+ +05:30
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz;
+        timestamptz        
+---------------------------
+ 2024-07-01 06:30:00-05:30
+(1 row)
+
+SET TimeZone TO 'utc+25';
+SHOW TimeZone;
+ TimeZone 
+----------
+ UTC+25
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-06-30 11:00:00-25
+(1 row)
+
+SET TimeZone TO '<+03>-3';
+SELECT '2024-07-01 12:00:00+00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 15:00:00+03
+(1 row)
+
+SELECT set_config('TimeZone', 'asia/tokyo', false), current_setting('timezone');
+ set_config | current_setting 
+------------+-----------------
+ Asia/Tokyo | Asia/Tokyo
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 21:00:00+09
+(1 row)
+
+RESET TIME ZONE;
+SHOW TimeZone;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+-- There is no such zone.
+SET TimeZone TO 'Mars/Phobos';
+ERROR:  22023: invalid value for parameter "TimeZone": "Mars/Phobos"
+SET TimeZone TO '';
+ERROR:  22023: invalid value for parameter "TimeZone": ""
+SET TimeZone TO ' UTC';
+ERROR:  22023: invalid value for parameter "TimeZone": " UTC"
+SET TimeZone TO 'PST';
+ERROR:  22023: invalid value for parameter "TimeZone": "PST"
+SET TimeZone TO 'America';
+ERROR:  22023: invalid value for parameter "TimeZone": "America"
+SET TimeZone TO 'America/';
+ERROR:  22023: invalid value for parameter "TimeZone": "America/"
+SET TimeZone TO 'zone.tab';
+ERROR:  22023: invalid value for parameter "TimeZone": "zone.tab"
+SET TimeZone TO '../zoneinfo/UTC';
+ERROR:  22023: invalid value for parameter "TimeZone": "../zoneinfo/UTC"
+SET TimeZone TO '/etc/localtime';
+ERROR:  22023: invalid value for parameter "TimeZone": "/etc/localtime"
+SET TimeZone TO 168;
+ERROR:  22023: invalid value for parameter "TimeZone": "168"
+DETAIL:  UTC timezone offset is out of range.
+SET TimeZone TO 'inf';
+ERROR:  22023: invalid value for parameter "TimeZone": "inf"
+DETAIL:  UTC timezone offset is out of range.
+SET TimeZone TO UTC, GMT;
+ERROR:  22023: SET timezone takes only one argument
+SELECT set_config('TimeZone', 'Mars/Phobos', false);
+ERROR:  22023: invalid value for parameter "TimeZone": "Mars/Phobos"
+SHOW TimeZone;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+-- What a time shows, and which moment a text means
+SET TimeZone TO 'America/New_York';
+SELECT '2024-07-01 12:00:00'::timestamptz, '2024-01-01 12:00:00'::timestamptz, '2024-07-01'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 12:00:00-04 | 2024-01-01 12:00:00-05 | 2024-07-01 00:00:00-04
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz, '2024-07-01 12:00:00+05:30'::timestamptz, '2024-07-01 12:00:00Z'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 08:00:00-04 | 2024-07-01 02:30:00-04 | 2024-07-01 08:00:00-04
+(1 row)
+
+SELECT '1850-01-01'::timestamptz, '1883-11-18 12:00:00'::timestamptz, '4713-01-01 BC'::timestamptz;
+         timestamptz          |      timestamptz       |           timestamptz           
+------------------------------+------------------------+---------------------------------
+ 1850-01-01 00:00:00-04:56:02 | 1883-11-18 12:00:00-05 | 4713-01-01 00:00:00-04:56:02 BC
+(1 row)
+
+SELECT '2500-07-01'::timestamptz, '2500-01-01'::timestamptz, '294276-07-01'::timestamptz;
+      timestamptz       |      timestamptz       |       timestamptz        
+------------------------+------------------------+--------------------------
+ 2500-07-01 00:00:00-04 | 2500-01-01 00:00:00-05 | 294276-07-01 00:00:00-04
+(1 row)
+
+SELECT 'infinity'::timestamptz, '-infinity'::timestamptz, 'epoch'::timestamptz;
+ timestamptz | timestamptz |      timestamptz       
+-------------+-------------+------------------------
+ infinity    | -infinity   | 1969-12-31 19:00:00-05
+(1 row)
+
+SELECT '294276-12-31 23:59:59.999999'::timestamptz;
+ERROR:  22008: timestamp out of range: "294276-12-31 23:59:59.999999"
+LINE 1: SELECT '294276-12-31 23:59:59.999999'::timestamptz;
+               ^
+SELECT '4714-11-24 00:00:00 BC'::timestamptz;
+           timestamptz           
+---------------------------------
+ 4714-11-24 00:00:00-04:56:02 BC
+(1 row)
+
+SELECT '4714-11-24 00:00:00+00 BC'::timestamptz;
+           timestamptz           
+---------------------------------
+ 4714-11-23 19:03:58-04:56:02 BC
+(1 row)
+
+-- Clocks skip an hour in spring, and have one twice in autumn.
+SELECT '2024-03-10 01:59:59.999999'::timestamptz, '2024-03-10 02:30:00'::timestamptz, '2024-03-10 03:00:00'::timestamptz;
+          timestamptz          |      timestamptz       |      timestamptz       
+-------------------------------+------------------------+------------------------
+ 2024-03-10 01:59:59.999999-05 | 2024-03-10 03:30:00-04 | 2024-03-10 03:00:00-04
+(1 row)
+
+SELECT '2024-11-03 00:59:59'::timestamptz, '2024-11-03 01:30:00'::timestamptz, '2024-11-03 01:30:00-04'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-11-03 00:59:59-04 | 2024-11-03 01:30:00-05 | 2024-11-03 01:30:00-04
+(1 row)
+
+-- A zone in the text itself
+SELECT '2024-07-01 12:00:00 europe/oslo'::timestamptz, '2024-07-01 12:00:00 Asia/Tokyo'::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2024-07-01 06:00:00-04 | 2024-06-30 23:00:00-04
+(1 row)
+
+SELECT '2024-07-01 America/New_York'::timestamptz, '2024-07-01 12:00:00 PM Asia/Kolkata'::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2024-07-01 00:00:00-04 | 2024-07-01 02:30:00-04
+(1 row)
+
+SELECT '2024-07-01 12:00:00 UTC+3'::timestamptz, '2024-07-01 12:00:00 GMT-05:30'::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2024-07-01 11:00:00-04 | 2024-07-01 02:30:00-04
+(1 row)
+
+SELECT '2024-07-01 12:00:00 EST'::timestamptz, '2024-07-01 12:00:00 zulu'::timestamptz, '2024-07-01 12:00:00EDT'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 13:00:00-04 | 2024-07-01 08:00:00-04 | 2024-07-01 12:00:00-04
+(1 row)
+
+SELECT '2024-07-01 12:00:00 Asia/Tokyo BC'::timestamptz;
+           timestamptz           
+---------------------------------
+ 2024-06-30 21:44:59-04:56:02 BC
+(1 row)
+
+SELECT '2024-07-01 12:00:00 Mars/Phobos'::timestamptz;
+ERROR:  22023: time zone "mars/phobos" not recognized
+LINE 1: SELECT '2024-07-01 12:00:00 Mars/Phobos'::timestamptz;
+               ^
+-- A date and a timestamp have none, but they look at it.
+SELECT '2024-07-01 23:00:00 Asia/Tokyo'::timestamp, '2024-07-01 23:00:00-08'::date, '2024-07-01 +05'::date;
+      timestamp      |    date    |    date    
+---------------------+------------+------------
+ 2024-07-01 23:00:00 | 2024-07-01 | 2024-07-01
+(1 row)
+
+SELECT '2024-07-01 23:00:00 Mars/Phobos'::timestamp;
+ERROR:  22023: time zone "mars/phobos" not recognized
+LINE 1: SELECT '2024-07-01 23:00:00 Mars/Phobos'::timestamp;
+               ^
+-- An abbreviation means what it means in the zone of the session.
+SELECT '2024-07-01 12:00:00 LMT'::timestamptz, '2024-07-01 12:00:00 CST'::timestamptz, '2024-07-01 12:00:00 IST'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 12:56:02-04 | 2024-07-01 14:00:00-04 | 2024-07-01 06:00:00-04
+(1 row)
+
+SET TimeZone TO 'Asia/Shanghai';
+SELECT '2024-07-01 12:00:00 CST'::timestamptz, '1988-07-01 12:00:00 CDT'::timestamptz, '2024-07-01 12:00:00 CDT'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 12:00:00+08 | 1988-07-01 12:00:00+09 | 2024-07-01 11:00:00+08
+(1 row)
+
+SET TimeZone TO 'Asia/Kolkata';
+SELECT '2024-07-01 12:00:00 IST'::timestamptz, '1943-07-01 12:00:00'::timestamptz, '1800-01-01'::timestamptz;
+        timestamptz        |        timestamptz        |         timestamptz          
+---------------------------+---------------------------+------------------------------
+ 2024-07-01 12:00:00+05:30 | 1943-07-01 12:00:00+06:30 | 1800-01-01 00:00:00+05:53:28
+(1 row)
+
+SET TimeZone TO 'Europe/Dublin';
+SELECT '2024-07-01 12:00:00 IST'::timestamptz, '2024-01-01 12:00:00 IST'::timestamptz, '2024-07-01 12:00:00 GMT'::timestamptz;
+      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-07-01 12:00:00+01 | 2024-01-01 11:00:00+00 | 2024-07-01 13:00:00+01
+(1 row)
+
+-- From one type to another by what the clocks show
+SET TimeZone TO 'America/New_York';
+SELECT '2024-07-01'::date::timestamptz, '2024-07-01 02:00:00+00'::timestamptz::date;
+      timestamptz       |    date    
+------------------------+------------
+ 2024-07-01 00:00:00-04 | 2024-06-30
+(1 row)
+
+SELECT '2024-07-01 02:00:00+00'::timestamptz::timestamp, '2024-07-01 02:00:00'::timestamp::timestamptz;
+      timestamp      |      timestamptz       
+---------------------+------------------------
+ 2024-06-30 22:00:00 | 2024-07-01 02:00:00-04
+(1 row)
+
+SELECT 'infinity'::date::timestamptz, 'infinity'::timestamptz::timestamp, '-infinity'::timestamptz::date;
+ timestamptz | timestamp |   date    
+-------------+-----------+-----------
+ infinity    | infinity  | -infinity
+(1 row)
+
+SELECT '2024-11-03 05:30:00+00'::timestamptz::timestamptz(0), '2024-11-03 05:30:00+00'::timestamptz::timestamp::timestamptz;
+      timestamptz       |      timestamptz       
+------------------------+------------------------
+ 2024-11-03 01:30:00-04 | 2024-11-03 01:30:00-05
+(1 row)
+
+SELECT '294276-12-31 23:00:00'::timestamp::timestamptz;
+ERROR:  22008: timestamp out of range
+SELECT '4714-11-24 03:00:00+00 BC'::timestamptz::timestamp;
+ERROR:  22008: timestamp out of range
+SELECT '2024-07-01'::date = '2024-07-01'::timestamptz AS a, '2024-07-01'::date < '2024-07-01 02:00:00+00'::timestamptz AS b,
+  '2024-07-01'::timestamp = '2024-07-01 04:00:00+00'::timestamptz AS c, '5874897-12-31'::date > '294276-12-31'::timestamptz AS d;
+ a | b | c | d 
+---+---+---+---
+ t | f | t | t
+(1 row)
+
+SELECT '{2024-07-01 12:00:00+00,2024-01-01}'::timestamptz[], '{2024-07-01 12:00:00+00}'::timestamptz[]::timestamp[],
+  '{2024-07-01}'::date[]::timestamptz[], ARRAY['2024-07-01 12:00:00+00'::timestamptz]::text[];
+                     timestamptz                     |        timestamp        |        timestamptz         |           array            
+-----------------------------------------------------+-------------------------+----------------------------+----------------------------
+ {"2024-07-01 08:00:00-04","2024-01-01 00:00:00-05"} | {"2024-07-01 08:00:00"} | {"2024-07-01 00:00:00-04"} | {"2024-07-01 08:00:00-04"}
+(1 row)
+
+SELECT array_to_string('{2024-07-01 12:00:00+00,NULL}'::timestamptz[], '|', '-'),
+  array_to_string(ARRAY['2024-07-01 12:00:00+00'::timestamptz], ',');
+     array_to_string      |    array_to_string     
+--------------------------+------------------------
+ 2024-07-01 08:00:00-04|- | 2024-07-01 08:00:00-04
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz || '', concat('2024-07-01 12:00:00+00'::timestamptz), '2024-07-01'::timestamptz::text;
+        ?column?        |         concat         |          text          
+------------------------+------------------------+------------------------
+ 2024-07-01 08:00:00-04 | 2024-07-01 08:00:00-04 | 2024-07-01 00:00:00-04
+(1 row)
+
+SELECT now()::date = current_date AS a, now()::timestamp = localtimestamp AS b, now() = current_timestamp AS c;
+ a | b | c 
+---+---+---
+ t | t | t
+(1 row)
+
+-- AT TIME ZONE goes both ways.
+SELECT '2024-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo', '2024-07-01 12:00:00'::timestamp AT TIME ZONE 'Europe/Oslo';
+      timezone       |        timezone        
+---------------------+------------------------
+ 2024-07-01 14:00:00 | 2024-07-01 06:00:00-04
+(1 row)
+
+SELECT '2024-07-01' AT TIME ZONE 'UTC', '2024-07-01'::date AT TIME ZONE 'UTC';
+      timezone       |      timezone       
+---------------------+---------------------
+ 2024-07-01 04:00:00 | 2024-07-01 04:00:00
+(1 row)
+
+SELECT '2024-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tokyo' AT TIME ZONE 'asia/kolkata' AS thrice;
+       thrice        
+---------------------
+ 2024-07-01 08:30:00
+(1 row)
+
+SELECT '2024-07-01 12:00:00'::timestamptz AT LOCAL, '2024-07-01 12:00:00'::timestamp AT LOCAL, '2024-07-01'::date AT LOCAL;
+      timezone       |        timezone        |      timezone       
+---------------------+------------------------+---------------------
+ 2024-07-01 12:00:00 | 2024-07-01 12:00:00-04 | 2024-07-01 00:00:00
+(1 row)
+
+SELECT timezone('UTC', '2024-07-01 12:00:00'::timestamptz), timezone('2024-07-01 12:00:00'::timestamptz), timezone('2024-07-01 12:00:00'::timestamp);
+      timezone       |      timezone       |        timezone        
+---------------------+---------------------+------------------------
+ 2024-07-01 16:00:00 | 2024-07-01 12:00:00 | 2024-07-01 12:00:00-04
+(1 row)
+
+-- In it, a number always says how far UTC is ahead.
+SELECT '2024-07-01 12:00:00'::timestamp AT TIME ZONE '5' AS a, '2024-07-01 12:00:00'::timestamp AT TIME ZONE '+05:30' AS b,
+  '2024-07-01 12:00:00'::timestamp AT TIME ZONE '-3' AS c, '2024-07-01 12:00:00'::timestamp AT TIME ZONE 'z' AS d,
+  '2024-07-01 12:00:00'::timestamp AT TIME ZONE 'est' AS e;
+           a            |           b            |           c            |           d            |           e            
+------------------------+------------------------+------------------------+------------------------+------------------------
+ 2024-07-01 13:00:00-04 | 2024-07-01 13:30:00-04 | 2024-07-01 05:00:00-04 | 2024-07-01 08:00:00-04 | 2024-07-01 13:00:00-04
+(1 row)
+
+SELECT 'infinity'::timestamptz AT TIME ZONE 'Asia/Tokyo', now() AT TIME ZONE NULL, NULL AT TIME ZONE 'UTC';
+ timezone | timezone | timezone 
+----------+----------+----------
+ infinity |          | 
+(1 row)
+
+SELECT at AT TIME ZONE zone FROM (VALUES ('2024-07-01 12:00:00+00'::timestamptz, 'UTC'), ('2024-07-01 12:00:00+00', 'Asia/Tokyo')) t (at, zone);
+      timezone       
+---------------------
+ 2024-07-01 12:00:00
+ 2024-07-01 21:00:00
+(2 rows)
+
+-- It binds more tightly than all signs but a cast.
+SELECT ('2024-07-07 23:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo')::date, '2024-07-07' AT TIME ZONE 'UTC'::text || '!' AS b;
+  timezone  |          b           
+------------+----------------------
+ 2024-07-08 | 2024-07-07 04:00:00!
+(1 row)
+
+SELECT now() AT TIME ZONE 'Mars';
+ERROR:  22023: time zone "Mars" not recognized
+SELECT now() AT TIME ZONE '';
+ERROR:  22023: time zone "" not recognized
+SELECT now() AT TIME ZONE '168';
+ERROR:  22023: time zone "168" not recognized
+SELECT 1 AT TIME ZONE 'UTC';
+ERROR:  42883: function pg_catalog.timezone(unknown, integer) does not exist
+LINE 1: SELECT 1 AT TIME ZONE 'UTC';
+                 ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT now() AT TIME ZONE 5;
+ERROR:  42883: function pg_catalog.timezone(integer, timestamp with time zone) does not exist
+LINE 1: SELECT now() AT TIME ZONE 5;
+                     ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT '294276-12-31 23:00:00'::timestamp AT TIME ZONE '5';
+ERROR:  22008: timestamp out of range
+SELECT '294276-12-31 23:00:00+00'::timestamptz AT TIME ZONE '-5';
+ERROR:  22008: timestamp out of range
+SELECT '4714-11-24 00:00:00 BC'::timestamp AT TIME ZONE '-5';
+ERROR:  22008: timestamp out of range
+SELECT '4714-11-24 00:00:00+00 BC'::timestamptz AT TIME ZONE '5';
+ERROR:  22008: timestamp out of range
+-- Parts of a time, and when they began
+SELECT extract(hour FROM '2024-07-01 02:00:00+00'::timestamptz), extract(day FROM '2024-07-01 02:00:00+00'::timestamptz),
+  extract(epoch FROM '2024-07-01 02:00:00+00'::timestamptz), date_part('dow', '2024-07-01 02:00:00+00'::timestamptz);
+ extract | extract |      extract      | date_part 
+---------+---------+-------------------+-----------
+      22 |      30 | 1719799200.000000 |         0
+(1 row)
+
+SELECT extract(timezone FROM '2024-07-01'::timestamptz), extract(timezone_hour FROM '2024-01-01'::timestamptz),
+  extract(timezone_minute FROM '1850-01-01'::timestamptz), date_part('timezone', '1850-01-01'::timestamptz);
+ extract | extract | extract | date_part 
+---------+---------+---------+-----------
+  -14400 |      -5 |     -56 |    -17762
+(1 row)
+
+SELECT extract(timezone FROM 'infinity'::timestamptz);
+ extract 
+---------
+        
+(1 row)
+
+SELECT extract(timezone FROM '2024-07-01'::timestamp);
+ERROR:  0A000: unit "timezone" not supported for type timestamp without time zone
+SELECT date_part('timezone', '2024-07-01'::date);
+ERROR:  0A000: unit "timezone" not supported for type timestamp without time zone
+SELECT date_trunc('hour', '2024-11-03 05:30:00+00'::timestamptz), date_trunc('hour', '2024-11-03 06:30:00+00'::timestamptz),
+  date_trunc('day', '2024-11-03 06:30:00+00'::timestamptz), date_trunc('month', '2024-11-30 06:30:00+00'::timestamptz);
+       date_trunc       |       date_trunc       |       date_trunc       |       date_trunc       
+------------------------+------------------------+------------------------+------------------------
+ 2024-11-03 01:00:00-04 | 2024-11-03 01:00:00-05 | 2024-11-03 00:00:00-04 | 2024-11-01 00:00:00-04
+(1 row)
+
+SELECT date_trunc('hour', '1850-01-01 06:30:30+00'::timestamptz), date_trunc('year', '1850-01-01 03:30:30+00'::timestamptz);
+          date_trunc          |          date_trunc          
+------------------------------+------------------------------
+ 1850-01-01 01:00:00-04:56:02 | 1849-01-01 00:00:00-04:56:02
+(1 row)
+
+SELECT date_trunc('day', '2024-07-01 02:00:00+00'::timestamptz, 'Asia/Tokyo'), date_trunc('day', '2024-07-01'::date, 'Asia/Tokyo');
+       date_trunc       |       date_trunc       
+------------------------+------------------------
+ 2024-06-30 11:00:00-04 | 2024-06-30 11:00:00-04
+(1 row)
+
+SELECT date_trunc('day', now(), 'Mars');
+ERROR:  22023: time zone "Mars" not recognized
+-- Each statement goes by the zone that holds when it runs, and what a transaction has set goes with it.
+SELECT '2024-07-01 12:00:00+00'::timestamptz \; SET TimeZone TO 'Asia/Tokyo' \; SELECT '2024-07-01 12:00:00+00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 08:00:00-04
+(1 row)
+
+      timestamptz       
+------------------------
+ 2024-07-01 21:00:00+09
+(1 row)
+
+BEGIN;
+SET TimeZone TO 'Europe/Oslo';
+SELECT '2024-07-01 12:00:00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 12:00:00+02
+(1 row)
+
+ROLLBACK;
+SELECT '2024-07-01 12:00:00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-07-01 12:00:00+09
+(1 row)
+
+SELECT set_config('TimeZone', 'Europe/Oslo', false), '2024-07-01 12:00:00'::timestamptz, '2024-07-01 12:00:00'::timestamp::timestamptz;
+ set_config  |      timestamptz       |      timestamptz       
+-------------+------------------------+------------------------
+ Europe/Oslo | 2024-07-01 05:00:00+02 | 2024-07-01 12:00:00+02
+(1 row)
+
+PREPARE a AS SELECT '2024-07-01 12:00:00'::timestamptz, $1::timestamptz, '2024-07-01'::date::timestamptz, $2::text::timestamptz;
+SET TimeZone TO 'America/New_York';
+EXECUTE a ('2024-07-01 12:00:00', '2024-07-01 12:00:00');
+      timestamptz       |      timestamptz       |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------+------------------------
+ 2024-07-01 06:00:00-04 | 2024-07-01 12:00:00-04 | 2024-07-01 00:00:00-04 | 2024-07-01 12:00:00-04
+(1 row)
+
+DEALLOCATE a;
+-- A literal in a definition stays the moment that it was, whatever zone a later session has.
+CREATE TABLE visit (id integer, at timestamptz DEFAULT '2024-07-01 12:00:00', day timestamptz DEFAULT '2024-07-01'::date,
+  born date DEFAULT '7/4/2024', CHECK (at > '2024-01-01' AND born > '1/2/2020'));
+SET TimeZone TO 'Asia/Tokyo';
+SET DateStyle TO 'ISO, DMY';
+INSERT INTO visit VALUES (1);
+INSERT INTO visit (id, at) VALUES (2, '2024-01-01 14:00:00');
+ERROR:  23514: new row for relation "visit" violates check constraint "visit_check"
+DETAIL:  Failing row contains (2, 2024-01-01 14:00:00+09, 2024-07-01 00:00:00+09, 2024-07-04).
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_check
+INSERT INTO visit (id, at) VALUES (2, '2024-01-01 14:00:01');
+INSERT INTO visit (id, born) VALUES (3, '2020-01-02');
+ERROR:  23514: new row for relation "visit" violates check constraint "visit_check"
+DETAIL:  Failing row contains (3, 2024-07-02 01:00:00+09, 2024-07-01 00:00:00+09, 2020-01-02).
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_check
+ALTER TABLE visit ADD COLUMN gone timestamptz DEFAULT '2024-08-01 00:00:00', ADD CHECK (gone < '2/1/2025');
+ALTER TABLE visit ALTER at SET DEFAULT '2/7/2024 09:00:00';
+RESET DateStyle;
+RESET TimeZone;
+INSERT INTO visit VALUES (4);
+SELECT * FROM visit ORDER BY id;
+ id |           at           |          day           |    born    |          gone          
+----+------------------------+------------------------+------------+------------------------
+  1 | 2024-07-01 16:00:00+00 | 2024-06-30 15:00:00+00 | 2024-07-04 | 2024-07-31 15:00:00+00
+  2 | 2024-01-01 05:00:01+00 | 2024-06-30 15:00:00+00 | 2024-07-04 | 2024-07-31 15:00:00+00
+  4 | 2024-07-02 00:00:00+00 | 2024-07-01 00:00:00+00 | 2024-07-04 | 2024-07-31 15:00:00+00
+(3 rows)
+
+INSERT INTO visit (id, gone) VALUES (5, '2025-01-01 15:00:00');
+ERROR:  23514: new row for relation "visit" violates check constraint "visit_gone_check"
+DETAIL:  Failing row contains (5, 2024-07-02 00:00:00+00, 2024-07-01 00:00:00+00, 2024-07-04, 2025-01-01 15:00:00+00).
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_gone_check
+CREATE UNIQUE INDEX visit_at ON visit (at);
+SET TimeZone TO 'America/New_York';
+INSERT INTO visit (id) VALUES (6);
+ERROR:  23505: duplicate key value violates unique constraint "visit_at"
+DETAIL:  Key (at)=(2024-07-01 20:00:00-04) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_at
+SELECT id FROM visit WHERE at = '2024-07-01 20:00:00';
+ id 
+----
+  4
+(1 row)
+
+CREATE TABLE day (at date);
+INSERT INTO day VALUES ('2024-07-01'), ('2024-01-01');
+ALTER TABLE day ALTER at TYPE timestamptz;
+SELECT * FROM day;
+           at           
+------------------------
+ 2024-07-01 00:00:00-04
+ 2024-01-01 00:00:00-05
+(2 rows)
+
+SET TimeZone TO 'Asia/Tokyo';
+ALTER TABLE day ALTER at TYPE timestamp;
+SELECT * FROM day;
+         at          
+---------------------
+ 2024-07-01 13:00:00
+ 2024-01-01 14:00:00
+(2 rows)
+
+RESET TimeZone;

@@ -12,7 +12,7 @@ use super::catalog::{
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::subquery::{Queries, Stage, Sub};
-use super::types::Type;
+use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::rowlock::RowMode;
@@ -268,16 +268,16 @@ fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
 }
 
 /// `(a, b)=(1, x)`, for the detail of an error about a key
-pub fn key_text(table: &Table, columns: &[usize], row: &[Value]) -> String {
+pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -> String {
     let names: Vec<String> = columns.iter().map(|column| table.columns[*column].name.to_string()).collect();
-    let show = |column: &usize| table.columns[*column].kind.print(&row[*column]).unwrap_or("null".into());
+    let show = |column: &usize| table.columns[*column].kind.print_in(&row[*column], style).unwrap_or("null".into());
     let values: Vec<String> = columns.iter().map(show).collect();
     format!("({})=({})", names.join(", "), values.join(", "))
 }
 
-fn duplicate(table: &Table, index: &Index, row: &[Value]) -> Error {
+fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
     Error::new("23505", format!("duplicate key value violates unique constraint \"{}\"", index.name))
-        .detail(format!("Key {} already exists.", key_text(table, &index.columns, row)))
+        .detail(format!("Key {} already exists.", key_text(table, &index.columns, row, style)))
         .constraint(&table.name, &index.name)
 }
 
@@ -286,7 +286,9 @@ impl Rules {
     fn check(&self, row: &[Value], work: &Work) -> Result<(), Error> {
         let table = &self.table;
         let refuse = |code, message: String| {
-            let show = |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print(value));
+            let show = |(column, value): (&ast::ColumnDef, &Value)| {
+                clipped(column.kind.print_in(value, work.context.style.get()))
+            };
             let values: Vec<String> = table.columns.iter().zip(row).map(show).collect();
             Error::new(code, message).detail(format!("Failing row contains ({}).", values.join(", ")))
         };
@@ -767,7 +769,7 @@ impl<'a> Work<'a> {
     }
 
     pub fn answer(&mut self, tag: String, columns: Option<Vec<Column>>, rows: Vec<Row>) -> Answer {
-        Answer { tag, columns, rows, notices: std::mem::take(&mut self.notices) }
+        Answer { tag, columns, rows, notices: std::mem::take(&mut self.notices), style: self.context.style.get() }
     }
 
     /// Does what a statement reads, which says how it is done, and none of what it writes.
@@ -1197,7 +1199,7 @@ impl<'a> Work<'a> {
             (Outcome::Blocked(holder), _) => return self.wait(holder),
             (Outcome::Duplicate, _) => {
                 if let Some(index) = before.and_then(|before| self.refused_by(table, row, id, before)) {
-                    return Err(duplicate(table, index, row));
+                    return Err(duplicate(table, index, row, self.context.style.get()));
                 }
             }
             (Outcome::Conflict, Some(id)) if self.look(|db, xid| db.get(xid, table.number, id).is_none()) => {

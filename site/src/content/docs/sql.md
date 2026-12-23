@@ -293,7 +293,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `uuid` | | 16 bytes |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
-| `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is always shown in UTC |
+| `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -436,6 +436,7 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
 | `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
+| `AT TIME ZONE`, `timezone` | `'2026-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo'` | `2026-07-01 14:00:00` |
 | `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
 | `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
 | `array_lower`, `array_upper` | `array_upper(ARRAY['a', 'b'], 1)` | `2` |
@@ -461,7 +462,7 @@ A `bytea` can stand in place of a text in `length`, `octet_length`, `bit_length`
 
 An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, where `cardinality(tags)` is `0`. `array_to_string` leaves out each `NULL`, unless a third argument says what to write for it.
 
-`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
+`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For a `timestamptz` the day is that of the session's [time zone](#time-zones), or of one that comes as a third argument, as in `date_trunc('day', added, 'Asia/Tokyo')`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`, and for a `timestamptz` also `timezone`, `timezone_hour` and `timezone_minute`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
@@ -484,7 +485,7 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 
 ## Settings
 
-`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
 
 | Setting | What it takes |
 |---|---|
@@ -492,9 +493,9 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
 | `search_path` | `public`, `pg_catalog`, `"$user"` and `''`, in any order. Without `public`, a table is only found if its schema is in front of its name, as in `public.city` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
-| `TimeZone` | `UTC`, also under another name such as `GMT`, or as no distance from it, as in `SET TIME ZONE 0`. A driver that asks for another one as it connects is told that it is `UTC` |
+| `TimeZone` | The name of a [time zone](#time-zones), or how many hours one is ahead of UTC |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
-| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. Use `YYYY-MM-DD` in defaults and check constraints so every session reads the same date |
+| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. A date in a default or a check stays the day that it was for the session that wrote it |
 | `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
@@ -513,6 +514,28 @@ RESET ALL;
 ```
 
 `current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` behind the name, `current_setting` gives `NULL` for a setting that isn't there.
+
+## Time zones
+
+A session begins in UTC, unless its client asks for another zone as it connects. Drivers for Java do, and `psql` does if `PGTZ` is set. `SET TIME ZONE` changes it. A `timestamptz` is a moment. Each session sees it as the clocks in its zone show it, and reads a text without a zone in the same way:
+
+```sql run
+SET TIME ZONE 'Europe/Oslo';
+SELECT '2026-07-01 12:00:00'::timestamptz AS here, '2026-07-01 12:00:00 America/New_York'::timestamptz AS from_there,
+  '2026-07-01 12:00:00'::timestamptz AT TIME ZONE 'Asia/Tokyo' AS clocks_there;
+RESET TIME ZONE;
+```
+
+`AT TIME ZONE` goes both ways. It gives the time that the clocks of a zone show at a moment, and of a `timestamp` the moment when they show it. As in PostgreSQL, a time that they skip in spring is an hour later, and of two that look the same in autumn the later one is meant.
+
+| Zone | What it means |
+|---|---|
+| `'Europe/Oslo'` | A place. Capital letters don't matter |
+| `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them |
+| `SET TIME ZONE -3`, `SET TIME ZONE '5.5'` | So many hours ahead of UTC |
+| `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is the exception: there `+05:30` is ahead of UTC |
+
+The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
 ## What is missing
 
@@ -570,7 +593,7 @@ These run, and do something else than in PostgreSQL:
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a `real` or a `double precision`, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
 | Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
-| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, a numeric offset or a fixed abbreviation such as UTC, PST or PDT. Geographic zones and `today` are unsupported |
+| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, and a [time zone](#time-zones). `today` is unsupported |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |

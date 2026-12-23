@@ -45,6 +45,25 @@ fn a_database_outlives_the_program() {
     assert_eq!((out.as_str(), complaint.as_str(), status), (" id \n----\n  1\n 20\n(2 rows)\n\n", "", 0));
 }
 
+/// The rules of time zones stand in files of the system, and small containers don't have them.
+#[test]
+fn a_time_zone_without_its_file_is_an_error() {
+    let ask = |sql: &str| {
+        let folder = folder("no-zones");
+        let output = program(&[folder.to_str().unwrap(), "-c", sql]).env("TZDIR", "/no/zones").output().unwrap();
+        (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (out, complaint) = ask("SET TIME ZONE 'Europe/Oslo'; SHOW TIME ZONE");
+    let expected = "ERROR:  invalid value for parameter \"TimeZone\": \"Europe/Oslo\"\n\
+        HINT:  LemmaDB reads the rules of time zones from /no/zones, and there is no such folder. Install tzdata, or \
+        name another folder in TZDIR.\n";
+    assert_eq!(out, "");
+    assert!(complaint.ends_with(expected), "{complaint}");
+    // These need no file.
+    let (out, _) = ask("SET TIME ZONE 'GMT'; SET TIME ZONE '-3'; SELECT '2024-07-01 12:00:00 EST'::timestamptz AS at");
+    assert!(out.contains("\n 2024-07-01 14:00:00-03\n"), "{out}");
+}
+
 #[test]
 fn a_file_runs_up_to_its_first_error() {
     let folder = folder("file");

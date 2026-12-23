@@ -61,7 +61,7 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use types::{NUMERIC, Type};
+use types::{NUMERIC, Style, Type};
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
 #[cfg(target_os = "unknown")]
@@ -142,7 +142,7 @@ const KEPT: usize = 1000;
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
-    literals: types::DateOrder,
+    literals: Style,
     statement: Statement,
     pub params: Vec<Type>,
     /// `None` if it gives no rows
@@ -168,7 +168,8 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.
 struct Call<'a> {
-    literals: types::DateOrder,
+    /// How its literals are read, if that was settled when it was prepared
+    literals: Option<Style>,
     params: &'a [Type],
     values: &'a [Value],
     /// What a prepared statement said about its answer
@@ -232,14 +233,7 @@ impl Connection {
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
-            let call = Call {
-                literals: self.settings.date_order(),
-                params: &[],
-                values: &[],
-                columns: None,
-                is_alone,
-                is_last,
-            };
+            let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
             let mut answer = self.step(statement, call).inspect_err(|_| self.fail())?;
             answer.notices.splice(..0, mem::take(&mut self.notices));
             each(answer);
@@ -364,7 +358,8 @@ impl Connection {
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
-            let call = Call { literals: prepared.literals, params: types, values: params, columns, is_alone, is_last };
+            let call =
+                Call { literals: Some(prepared.literals), params: types, values: params, columns, is_alone, is_last };
             self.step(&prepared.statement, call)
         });
         result.inspect_err(|_| self.fail())
@@ -417,13 +412,10 @@ impl Connection {
     }
 
     /// A setting that the client asks for as it connects. RESET goes back to this one.
-    ///
-    /// Some drivers always ask for the time zone of their machine. The server tells every client the zone that it
-    /// has, so they learn that it is UTC, and there is no reason to turn them away.
     pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
-        let result = self.set(name, Some(value));
+        self.set(name, Some(value))?;
         Arc::make_mut(&mut self.settings).keep();
-        if name.eq_ignore_ascii_case("timezone") { Ok(()) } else { result }
+        Ok(())
     }
 
     /// Whether the session still has its database, or why it has to end.
@@ -444,9 +436,16 @@ impl Connection {
         Err(Error::new("25P02", message))
     }
 
+    /// How dates and times are read and printed now
+    pub(crate) fn style(&self) -> Style {
+        // A transaction would begin at this moment.
+        let now = if self.state == State::Idle { now() } else { self.now };
+        Style { now, ..self.settings.style() }
+    }
+
     /// What the expressions of a statement can ask for
     fn context(&self, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
-        Context::new(self.login.clone(), self.settings.clone(), self.isolation, self.now, params, values)
+        Context::new(self.login.clone(), self.settings.clone(), self.isolation, self.style(), params, values)
     }
 
     /// Gives the next statement the time that the settings allow.
@@ -471,7 +470,7 @@ impl Connection {
                 tagged("SET", is_alone.then_some(notice))
             }
             Statement::Set(name, values) => {
-                let value = values.as_ref().map(|values| settings::joined(&name.text, values));
+                let value = values.as_ref().map(|values| settings::joined(&name.text, values)).transpose()?;
                 self.set(&name.text, value.as_deref())?;
                 tagged("SET", None)
             }
@@ -574,8 +573,8 @@ impl Connection {
         }
         let values = self.arguments(name, args, &prepared.params)?;
         let (params, columns) = (&prepared.params[..], Some(&prepared.columns));
-        let answer = self
-            .step(&prepared.statement, Call { literals: prepared.literals, params, values: &values, columns, ..call });
+        let call = Call { literals: Some(prepared.literals), params, values: &values, columns, ..call };
+        let answer = self.step(&prepared.statement, call);
         // Its places are in the text that was prepared, and not in this one.
         answer.map_err(|error| Error { at: None, ..error })
     }
@@ -769,7 +768,7 @@ impl Connection {
         }
         let values = Some(call.values.iter().map(copy_value).collect());
         let mut context = self.context(call.params.to_vec(), values);
-        context.literals = call.literals;
+        context.literals = call.literals.unwrap_or(context.literals);
         let is_alone = call.is_alone && call.is_last;
         let known = mem::take(&mut self.known);
         let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), is_alone);
@@ -844,7 +843,8 @@ fn only_reads(statement: &Statement) -> bool {
 
 /// An answer that is only a tag, and perhaps a notice
 fn tagged(tag: &str, notice: Option<Error>) -> Answer {
-    Answer { tag: tag.to_string(), columns: None, rows: Vec::new(), notices: notice.into_iter().collect() }
+    let notices = notice.into_iter().collect();
+    Answer { tag: tag.to_string(), columns: None, rows: Vec::new(), notices, style: Style::default() }
 }
 
 fn vacuum(store: &Store, limits: &Limits) -> Result<Answer, Error> {

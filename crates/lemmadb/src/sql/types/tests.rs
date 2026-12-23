@@ -1,3 +1,4 @@
+use super::time::{day_of, midnight};
 use super::*;
 use crate::store::Limits;
 use lemmadb_core::lemma_row::compare;

@@ -10,7 +10,8 @@ You need a container runtime and nothing else. On a Mac that is Docker Desktop, 
 docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
-That gets a container with one program of less than 3 MB, its license and its notices, and opens a SQL shell:
+That gets a container with one program of less than 3 MB, the rules of all time zones, a license and notices, and opens a
+SQL shell:
 
 ```text
 CREATE TABLE account (name text PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0));

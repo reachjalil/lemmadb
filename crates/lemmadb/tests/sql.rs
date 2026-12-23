@@ -2418,14 +2418,22 @@ fn a_transaction_begins_with_the_first_statement_that_is_prepared() {
     assert_eq!(dropped, Ok("DROP TABLE".to_string()));
 }
 
-/// A driver can send the zone of its machine as it connects. It isn't turned away, but gets to know the real one.
+/// Many drivers send the zone of their machine as they connect. One that isn't there is an error, and never UTC.
 #[test]
-fn there_is_only_one_time_zone() {
+fn a_session_has_a_time_zone_of_its_own() {
     let db = fresh();
-    let mut me = db.connect();
-    me.configure("TimeZone", "Europe/Berlin").unwrap();
-    assert_eq!(rows(&mut me, "SHOW timezone"), "UTC");
-    assert_eq!(rows(&mut me, "SELECT '2024-07-01 12:00:00+02'::timestamptz"), "2024-07-01 10:00:00+00");
+    let (mut me, mut other) = (db.connect(), db.connect());
+    me.configure("TimeZone", "europe/berlin").unwrap();
+    let wrong = "ERROR 22023: invalid value for parameter \"TimeZone\": \"Mars/Base\"";
+    assert_eq!(me.configure("TimeZone", "Mars/Base").unwrap_err().to_string(), wrong);
+    run(
+        &mut me,
+        "CREATE TABLE t (at timestamptz); INSERT INTO t VALUES ('2024-07-01 12:00:00'); SET timezone = 'America/Chicago'",
+    );
+    assert_eq!(rows(&mut me, "SELECT at FROM t"), "2024-07-01 05:00:00-05");
+    run(&mut me, "RESET timezone");
+    assert_eq!(rows(&mut me, "SELECT at, current_setting('timezone') FROM t"), "2024-07-01 12:00:00+02|Europe/Berlin");
+    assert_eq!(rows(&mut other, "SELECT at, current_setting('timezone') FROM t"), "2024-07-01 10:00:00+00|UTC");
 }
 
 #[test]
@@ -2442,7 +2450,7 @@ fn a_setting_belongs_to_its_session() {
     assert!(rows(&mut me, "SHOW ALL").contains("\ntransaction_isolation|repeatable read|\n"));
     run(&mut me, "RESET ALL");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
-    // A setting that LemmaDB couldn't follow is refused, since tables only have one schema and one time zone.
+    // A setting that LemmaDB couldn't follow is refused, since tables only have one schema.
     assert!(error(&mut me, "SET search_path = tenant").starts_with("0A000 a schema other than public"));
     assert_eq!(
         error(&mut me, "SET timezone = 'Mars/Base'"),
@@ -2458,10 +2466,9 @@ fn short_dates_do_not_change_a_stored_rule_in_another_session() {
     let mut first = db.connect();
     let mut second = db.connect();
     run(&mut first, "SET DateStyle TO 'ISO, DMY'");
-    assert!(error(&mut first, "CREATE TABLE t (d date DEFAULT '01/02/03')").starts_with("0A000"));
-    assert!(error(&mut first, "CREATE TABLE t (d date CHECK (d > '01/02/03'))").starts_with("0A000"));
-    run(&mut first, "CREATE TABLE t (d date DEFAULT '2003-02-01')");
+    run(&mut first, "CREATE TABLE t (d date DEFAULT '01/02/03', CHECK (d >= '01/02/03'))");
     run(&mut second, "INSERT INTO t DEFAULT VALUES");
+    assert!(error(&mut second, "INSERT INTO t VALUES ('01/31/03')").starts_with("23514"));
     assert_eq!(rows(&mut first, "SELECT d FROM t"), "2003-02-01");
     assert_eq!(rows(&mut first, "SELECT '01/02/03'::date"), "2003-02-01");
     assert_eq!(rows(&mut second, "SELECT '01/02/03'::date"), "2003-01-02");

@@ -1,19 +1,19 @@
 //! SET and SHOW: what programs want to know or to change when they connect.
 //!
-//! LemmaDB has one time zone, one encoding and so on. So a setting takes only the values that it really
+//! LemmaDB has one encoding, one way to write a date and so on. So a setting takes only the values that it really
 //! follows, and anything else is an error instead of a surprise later.
 
 use super::ast::{Isolation, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
-use super::types::{DateOrder, Type};
+use super::types::{DateOrder, Style, Type, Zone};
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
-/// is an encoding, `path` is a list of schemas, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows
-/// a value.
+/// is an encoding, `path` is a list of schemas, `zone` is a time zone, and `!` is none: it can't be set. Behind a `=` is
+/// how PostgreSQL shows a value.
 const SETTINGS: [(&str, &str, &str); 28] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
@@ -39,7 +39,7 @@ const SETTINGS: [(&str, &str, &str); 28] = [
     ("standard_conforming_strings", "on", "true=on"),
     ("statement_timeout", "0", "ms"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
-    ("TimeZone", "UTC", UTC),
+    ("TimeZone", "UTC", "zone"),
     ("work_mem", "4MB", "kB"),
     *ISOLATION,
     ("transaction_read_only", "off", "false=off"),
@@ -67,20 +67,24 @@ const REPORTED: [&str; 14] = [
 const USER: &str = "session_authorization";
 const PATH: &str = "search_path";
 
-/// What else means UTC. A number or an interval says how far the zone is from it.
-const UTC: &str = "GMT|UCT|Zulu|Universal|Greenwich|Etc/UTC|Etc/GMT|Etc/UCT|Etc/Zulu|Etc/Universal|Etc/Greenwich|\
-    0=<+00>-00|+00=<+00>-00|+00:00|-00:00|00:00";
-
 /// This one belongs to the transaction, and not to the session as the others do.
 const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
 
 /// The settings of a session that aren't what they are for everybody at first
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct Settings {
     now: BTreeMap<&'static str, String>,
     /// Those that the client asked for as it connected, which RESET goes back to
     start: BTreeMap<&'static str, String>,
+    /// What those of now say about dates and times
+    style: Style,
+}
+
+impl PartialEq for Settings {
+    fn eq(&self, other: &Settings) -> bool {
+        (&self.now, &self.start) == (&other.now, &other.start)
+    }
 }
 
 type Entry = &'static (&'static str, &'static str, &'static str);
@@ -124,6 +128,9 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "encoding" {
         return encoding(value);
     }
+    if *others == "zone" {
+        return Zone::setting(value).map(|(name, _)| name);
+    }
     if *others == "path" {
         let other = || Error::unsupported("a schema other than public in search_path");
         return schemas(value).map(|_| value.to_string()).ok_or_else(other);
@@ -138,8 +145,6 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
     Err(error.hint(if *name == "IntervalStyle" {
         "Available values: postgres, postgres_verbose, sql_standard, iso_8601.".to_string()
-    } else if *name == "TimeZone" {
-        "LemmaDB has no other zone than UTC.".to_string()
     } else if is_level {
         "Available values: serializable, repeatable read, read committed, read uncommitted.".to_string()
     } else {
@@ -260,10 +265,13 @@ fn time(name: &str, value: &str) -> Result<String, Error> {
 }
 
 /// The values of a SET as one text. In a search_path each of them is a name.
-pub fn joined(name: &str, values: &[String]) -> String {
+pub fn joined(name: &str, values: &[String]) -> Result<String, Error> {
     let is_path = name.eq_ignore_ascii_case(PATH);
+    if values.len() > 1 && !is_path && !name.eq_ignore_ascii_case("DateStyle") {
+        return Err(Error::new("22023", format!("SET {name} takes only one argument")));
+    }
     let shown = |value: &String| if is_path { Name::new(value, 0).to_string() } else { value.clone() };
-    values.iter().map(shown).collect::<Vec<_>>().join(", ")
+    Ok(values.iter().map(shown).collect::<Vec<_>>().join(", "))
 }
 
 /// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
@@ -299,7 +307,7 @@ impl Settings {
     /// Those of a client that says who it is
     pub fn of(login: &Login) -> Settings {
         let start = BTreeMap::from([(USER, login.user.clone())]);
-        Settings { now: start.clone(), start }
+        Settings { now: start.clone(), start, style: Style::default() }
     }
 
     fn get(&self, (name, first, _): Entry) -> &str {
@@ -309,6 +317,7 @@ impl Settings {
     /// Takes each setting back to what it was at the start.
     pub fn reset(&mut self) {
         self.now = self.start.clone();
+        self.settle();
     }
 
     /// Changes a setting, or takes it back to what it was at the start.
@@ -322,7 +331,24 @@ impl Settings {
             Some(value) => self.now.insert(entry.0, value),
             None => self.now.remove(entry.0),
         };
+        self.settle();
         Ok(())
+    }
+
+    /// Works out once what each date and each time would ask for.
+    fn settle(&mut self) {
+        let order = match self.now.get("DateStyle").map(String::as_str) {
+            Some("ISO, DMY") => DateOrder::Dmy,
+            Some("ISO, YMD") => DateOrder::Ymd,
+            _ => DateOrder::Mdy,
+        };
+        let zone = self.now.get("TimeZone").and_then(|name| Zone::setting(name).ok());
+        self.style = Style { order, zone: zone.map_or(Zone::default(), |(_, zone)| zone), now: 0 };
+    }
+
+    /// How dates and times are read and printed. When the transaction began is for the caller to say.
+    pub fn style(&self) -> Style {
+        self.style
     }
 
     /// What to tell a client that knows only these settings, or nothing yet
@@ -335,14 +361,6 @@ impl Settings {
     /// Makes the settings of now those of the start.
     pub fn keep(&mut self) {
         self.start = self.now.clone();
-    }
-
-    pub fn date_order(&self) -> DateOrder {
-        match self.now.get("DateStyle").map(String::as_str) {
-            Some("ISO, DMY") => DateOrder::Dmy,
-            Some("ISO, YMD") => DateOrder::Ymd,
-            _ => DateOrder::Mdy,
-        }
     }
 
     /// The schemas where a name without one is looked for. The first of them gets new tables.
@@ -391,7 +409,7 @@ impl Settings {
         } else {
             vec![vec![value(entry(name)?)]]
         };
-        Ok(Answer { tag: "SHOW".to_string(), columns, rows, notices: Vec::new() })
+        Ok(Answer { tag: "SHOW".to_string(), columns, rows, notices: Vec::new(), style: self.style })
     }
 
     /// Leaves out the notices that `client_min_messages` doesn't want.
@@ -427,7 +445,7 @@ impl Context {
         if is_local && new != old {
             return Err(Error::unsupported("set_config for one transaction only"));
         }
-        self.date_order.set(self.settings.borrow().date_order());
+        self.style.set(Style { now: self.style.get().now, ..self.settings.borrow().style() });
         Ok(new)
     }
 }

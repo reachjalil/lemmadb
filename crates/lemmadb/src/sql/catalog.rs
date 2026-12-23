@@ -201,8 +201,8 @@ impl Table {
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
         for check in &mut checks {
-            check.expr.each(&mut |node| {
-                if let Node::Column(table, _) = node {
+            check.expr.each(&mut |part| {
+                if let Node::Column(table, _) = &mut part.node {
                     *table = None;
                 }
             });

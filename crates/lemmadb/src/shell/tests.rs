@@ -12,7 +12,9 @@ fn answer(columns: &[(&str, Type)], rows: &[&[Option<&str>]]) -> Answer {
         None => Value::Null,
     };
     let rows = rows.iter().map(|row| row.iter().zip(&columns).map(value).collect()).collect();
-    Answer { tag: "SELECT".to_string(), columns: Some(columns), rows, notices: vec![] }
+    let mut answer = Database::memory().connect().run("SELECT 1").unwrap().remove(0);
+    (answer.columns, answer.rows) = (Some(columns), rows);
+    answer
 }
 
 #[test]

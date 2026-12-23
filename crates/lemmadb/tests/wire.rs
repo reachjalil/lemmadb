@@ -275,6 +275,40 @@ fn a_client_can_bring_its_settings() {
     );
 }
 
+#[test]
+fn a_client_can_bring_its_time_zone() {
+    let address = server();
+    let connect = |name: &str, value: &str| {
+        let mut client = Client::dial(address);
+        client.send(&startup(3 << 16, &["user", "postgres", name, value]));
+        (client.answers(), client)
+    };
+    let (answers, mut client) = connect("TimeZone", "europe/berlin");
+    assert!(answers.contains(&"S TimeZone Europe/Berlin".to_string()), "{answers:?}");
+    let time = "SELECT '2024-07-01 10:00:00+00'::timestamptz AS at";
+    let columns = "T at:1184";
+    // Each answer of several has the zone that held for its statement.
+    assert_eq!(
+        client.query(&format!("{time}; SET TIME ZONE -3; {time}; RESET timezone")),
+        [
+            columns,
+            "D 2024-07-01 12:00:00+02",
+            "C SELECT 1",
+            "C SET",
+            columns,
+            "D 2024-07-01 07:00:00-03",
+            "C SELECT 1",
+            "C RESET",
+            "Z I"
+        ]
+    );
+    assert_eq!(client.query("SET TIME ZONE 'asia/tokyo'"), ["C SET", "S TimeZone Asia/Tokyo", "Z I"]);
+    // One that isn't there ends the start, and nobody gets UTC instead of it.
+    let wrong = "E FATAL 22023 invalid value for parameter \"TimeZone\": \"Mars/Base\"";
+    assert_eq!(connect("TimeZone", "Mars/Base").0.last().unwrap(), wrong);
+    assert_eq!(connect("options", "-c TimeZone=Mars/Base").0.last().unwrap(), wrong);
+}
+
 /// Connection strings have these as `options=-c%20statement_timeout%3D5s`.
 #[test]
 fn a_client_can_bring_options_of_the_command_line() {

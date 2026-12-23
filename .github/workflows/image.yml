@@ -40,6 +40,10 @@ jobs:
           docker run --rm -v bank:/data lemmadb /data -c "CREATE TABLE account (id int, balance int)"
           docker run --rm -v bank:/data lemmadb /data -c "INSERT INTO account VALUES (1, 100)"
           docker run --rm -v bank:/data lemmadb /data -c "SELECT balance FROM account" | grep -w 100
+      - name: It knows the time zones
+        run: |
+          noon="SELECT '2026-07-01 12:00 UTC'::timestamptz"
+          docker run --rm -v bank:/data lemmadb /data -c "SET TIME ZONE 'Europe/Oslo'; $noon" | grep -F "14:00:00+02"
       - name: Publish it
         if: env.NAME != ''
         env:

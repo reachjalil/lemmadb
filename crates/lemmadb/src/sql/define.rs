@@ -18,7 +18,7 @@ use super::parse::CATALOGS;
 use super::run::{Fill, GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
 use super::tagged;
-use super::types::Type;
+use super::types::{Style, Type};
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
@@ -85,12 +85,17 @@ fn twice<'r>(rows: &'r [Row], columns: &[usize]) -> Option<&'r Row> {
 }
 
 /// Refuses rows with the same key in a unique index.
-fn check_unique<'i>(table: &Table, indexes: impl IntoIterator<Item = &'i Index>, rows: &[Row]) -> Result<(), Error> {
+fn check_unique<'i>(
+    table: &Table,
+    indexes: impl IntoIterator<Item = &'i Index>,
+    rows: &[Row],
+    style: Style,
+) -> Result<(), Error> {
     for index in indexes.into_iter().filter(|index| index.unique) {
         if let Some(row) = twice(rows, &index.columns) {
             let message = format!("could not create unique index \"{}\"", index.name);
             return Err(Error::new("23505", message)
-                .detail(format!("Key {} is duplicated.", key_text(table, &index.columns, row)))
+                .detail(format!("Key {} is duplicated.", key_text(table, &index.columns, row, style)))
                 .constraint(&table.name, &index.name));
         }
     }
@@ -152,10 +157,18 @@ fn column_to(what: &str, table: &Table, name: &Name) -> Result<usize, Error> {
     column_of(table, name).map_err(unplaced)
 }
 
+/// Puts other literals in the place of those that stand at these places.
+fn rewrite(expr: &mut Expr, rewritten: &[(usize, String)]) {
+    expr.each(&mut |part| {
+        let new = rewritten.iter().find(|(at, _)| *at == part.at && matches!(part.node, Node::Text(_)));
+        new.into_iter().for_each(|(_, text)| part.node = Node::Text(text.clone()));
+    });
+}
+
 /// Whether an expression has this column in it
 fn uses(expr: &mut Expr, column: &str) -> bool {
     let mut found = false;
-    expr.each(&mut |node| found |= matches!(node, Node::Column(_, name) if name.text == column));
+    expr.each(&mut |part| found |= matches!(&part.node, Node::Column(_, name) if name.text == column));
     found
 }
 
@@ -202,8 +215,8 @@ fn add_check(table: &mut Table, check: &Check) -> Result<(), Error> {
     let mut check = check.clone();
     if check.name.text.is_empty() {
         let mut columns = Vec::new();
-        check.expr.each(&mut |node| {
-            if let Node::Column(_, name) = node {
+        check.expr.each(&mut |part| {
+            if let Node::Column(_, name) = &part.node {
                 columns.push(name.text.clone());
             }
         });
@@ -431,7 +444,7 @@ impl Work<'_> {
             let rows = self.rows(table);
             let result = rows.iter().try_for_each(|row| rules.check(row, self));
             if result.is_err() && draft.keeps_rows(old) {
-                check_unique(table, new, &rows)?;
+                check_unique(table, new, &rows, self.context.style.get())?;
             }
             result?;
         }
@@ -442,7 +455,8 @@ impl Work<'_> {
         self.write_counters()?;
         match self.turn.db().create_index(table.number, index.columns.clone(), index.unique) {
             Outcome::Done => Ok(()),
-            Outcome::Duplicate => check_unique(table, new, &self.rows(table)).and(Err(failure(Outcome::Duplicate))),
+            Outcome::Duplicate => check_unique(table, new, &self.rows(table), self.context.style.get())
+                .and(Err(failure(Outcome::Duplicate))),
             other => Err(failure(other)),
         }
     }
@@ -469,7 +483,7 @@ impl Work<'_> {
             })?;
             rows.push(new);
         }
-        check_unique(table, &table.indexes, &rows)?;
+        check_unique(table, &table.indexes, &rows, self.context.style.get())?;
         if keys_first {
             rows.iter().try_for_each(|row| rules.check(row, self))?;
         }
@@ -624,14 +638,36 @@ impl Work<'_> {
             }
         }
         table.columns.iter().try_for_each(|column| check_not_system(&column.name))?;
-        (0..table.columns.len()).try_for_each(|at| self.default(&table, at).map(|_| ()))?;
+        (0..table.columns.len()).try_for_each(|at| self.new_default(&mut table, at))?;
         for check in &create.checks {
             let twice = || Error::new("42710", format!("check constraint \"{}\" already exists", check.name.text));
             add_check(&mut table, check).map_err(|_| twice())?;
         }
-        self.bind_checks(&table, &table.checks)?;
+        (0..table.checks.len()).try_for_each(|at| self.new_check(&mut table, at))?;
         keys.iter().try_for_each(|key| self.add_key(&mut table, key))?;
         Ok(table)
+    }
+
+    /// Settles what the default of a column says, if that is new.
+    fn new_default(&mut self, table: &mut Table, column: usize) -> Result<(), Error> {
+        let rewritten = self.rewritten(|work| work.default(table, column).map(|_| ()))?;
+        table.columns[column].default.iter_mut().for_each(|default| rewrite(default, &rewritten));
+        Ok(())
+    }
+
+    /// The same for a check
+    fn new_check(&mut self, table: &mut Table, check: usize) -> Result<(), Error> {
+        let rewritten = self.rewritten(|work| work.bind_checks(table, [&table.checks[check]]).map(|_| ()))?;
+        rewrite(&mut table.checks[check].expr, &rewritten);
+        Ok(())
+    }
+
+    /// The times in a new definition that have to be written in another way, so that sessions in all zones read the same
+    fn rewritten(&mut self, bind: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Vec<(usize, String)>, Error> {
+        self.context.rewritten = Some(Vec::new());
+        let result = bind(self);
+        let rewritten = self.context.rewritten.take().unwrap_or_default();
+        result.map(|()| rewritten)
     }
 
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
@@ -908,6 +944,8 @@ impl Work<'_> {
         }
         for check in checks {
             add_check(&mut draft.table, check)?;
+            let last = draft.table.checks.len() - 1;
+            self.new_check(&mut draft.table, last).map_err(unplaced)?;
             draft.fresh.extend(draft.table.checks.last().map(|check| check.name.text.clone()));
         }
         for action in actions {
@@ -915,7 +953,7 @@ impl Work<'_> {
                 let at = column_to("alter", &draft.table, name)?;
                 check_counts(&draft.table.columns[at], "a default")?;
                 draft.table.columns[at].default = Some(value.clone());
-                self.default(&draft.table, at).map_err(unplaced)?;
+                self.new_default(&mut draft.table, at).map_err(unplaced)?;
             }
         }
         Ok(())
@@ -962,8 +1000,9 @@ impl Work<'_> {
         }
         draft.table.columns.push(column.clone());
         check_width(draft.table.columns.len())?;
-        let fill = self.default(&draft.table, draft.fills.len()).map_err(unplaced)?;
-        draft.fills.push(fill);
+        let at = draft.fills.len();
+        self.new_default(&mut draft.table, at).map_err(unplaced)?;
+        draft.fills.push(self.default(&draft.table, at)?);
         Ok(true)
     }
 
@@ -1051,7 +1090,7 @@ fn rename_column(table: &mut Table, name: &Name, new: &Name) -> Result<(), Error
     check_free(table, new)?;
     table.columns[at].name = new.clone();
     for check in &mut table.checks {
-        check.expr.each(&mut |node| match node {
+        check.expr.each(&mut |part| match &mut part.node {
             Node::Column(_, column) if column == name => *column = new.clone(),
             _ => {}
         });
