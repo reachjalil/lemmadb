@@ -1336,6 +1336,18 @@ fn on_conflict_goes_by_the_first_key_that_is_taken() {
     // The first key is free, and the second one is a part of it.
     run(&mut me, "CREATE TABLE pair (a int, b int, UNIQUE (a, b), UNIQUE (a)); INSERT INTO pair VALUES (1, 1)");
     assert_eq!(run(&mut me, "INSERT INTO pair VALUES (1, 2) ON CONFLICT DO NOTHING"), "INSERT 0 0");
+    // A key that is named comes before all others, also if one of those is taken for sure.
+    let by_u = "INSERT INTO t VALUES (1, 3) ON CONFLICT (u) DO NOTHING";
+    let taken = "23505 duplicate key value violates unique constraint \"t_pkey\" Key (id)=(1) already exists.";
+    for (end, wanted) in [("ROLLBACK", Err(taken.to_string())), ("COMMIT", Ok("INSERT 0 0".to_string()))] {
+        run(&mut me, "BEGIN; INSERT INTO t VALUES (3, 3)");
+        assert_eq!(waits(&mut other, by_u, || drop(run(&mut me, end))), wanted, "{end}");
+    }
+    // Nobody has either of these keys any more, though the snapshot still has a row with the first one.
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    run(&mut me, "DELETE FROM t WHERE id = 1");
+    run(&mut other, "DELETE FROM t WHERE id = 3");
+    assert_eq!(run(&mut other, "INSERT INTO t VALUES (1, 3) ON CONFLICT DO NOTHING"), "INSERT 0 1");
 }
 
 /// A snapshot can still have a row that is gone by now, and lacks those that came since. The error is about what is

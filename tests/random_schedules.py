@@ -233,10 +233,6 @@ class Schedule:
         for session in sorted(event.waiting):
             if sessions[session].answered(0.02 if session == turn.session else 0):
                 ours = sessions[session].found
-                # It doesn't have to wait for one key if another one decides already that there is nothing to do.
-                later = next((it.answers[session] for it in events[number:] if session in it.answers), ours)
-                if "DO NOTHING" in asked[session][-1] and same(turn, later, ours):
-                    raise Undetermined
                 said = f"PostgreSQL lets {'ABC'[session]} wait\nLemmaDB says to it\n{text(ours)}"
                 return Difference(number, "waits", ours[-1].outcome, where + said)
         return None

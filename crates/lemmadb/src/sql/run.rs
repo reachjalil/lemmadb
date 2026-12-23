@@ -25,7 +25,8 @@ pub type Row = Vec<Value>;
 pub struct Transaction {
     pub xid: u64,
     pub repeatable: bool,
-    /// How many rows it has written, and numbers of `serial` columns, so that the store knows when to clean up
+    /// How many rows it has written, also only to try them, and numbers of `serial` columns, so that the store knows
+    /// when to clean up
     pub written: usize,
     /// How many bytes they need in the log
     size: usize,
@@ -209,21 +210,10 @@ fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: O
     rows.into_iter().find(|(id, _)| Some(*id) != own)
 }
 
-/// What the engine says to another transaction that comes for this key now, and the row that has it. The engine only
-/// says at a write who has a key, so this tries one and takes it back. If there is no such row, the answer is about
-/// another key of the table with some of the same columns.
-fn try_key(db: &mut Db, table: &Table, index: &Index, row: &[Value]) -> (Outcome, Option<(u64, Row)>) {
-    let probe = db.begin(false);
-    let now = holder(db, probe, table, index, row, None);
-    let tried = db.insert(probe, table.number, only_key(index, row));
-    db.abort(probe);
-    (tried, now)
-}
-
-/// A row with this key and no other. A NULL is never in the way.
-fn only_key(index: &Index, row: &[Value]) -> Row {
-    let only = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
-    (0..row.len()).map(only).collect()
+/// A row with the keys of these indexes and no other. A NULL is never in the way.
+fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
+    let is_key = |column| indexes.iter().any(|index| index.columns.contains(&column));
+    (0..row.len()).map(|column| if is_key(column) { copy_value(&row[column]) } else { Value::Null }).collect()
 }
 
 /// `(a, b)=(1, x)`, for the detail of an error about a key
@@ -717,9 +707,10 @@ impl<'a> Work<'a> {
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
+        let mut is_refused = false;
         loop {
             if let Some(conflict) = &insert.conflict
-                && let Some((id, old)) = self.rival(table, conflict, &row)?
+                && let Some((id, old)) = self.rival(table, conflict, &row, is_refused)?
             {
                 match self.insert_or_update(insert, conflict, &row, (id, old), touched)? {
                     Some(done) => return Ok(done),
@@ -733,6 +724,14 @@ impl<'a> Work<'a> {
                     touched.insert(id);
                     return Ok(Some(row));
                 }
+                // The key that ON CONFLICT names comes before all others. The engine may have met another one first, while
+                // somebody is adding that one, or has added it after the snapshot.
+                Outcome::Duplicate if insert.conflict.is_some() && !is_refused => {
+                    is_refused = true;
+                    if let Some(before) = before {
+                        self.turn.db().undo_to(xid, before);
+                    }
+                }
                 other => self.wait_or_fail(other, table, &row, None, before)?,
             }
         }
@@ -742,25 +741,37 @@ impl<'a> Work<'a> {
     /// and looks again.
     ///
     /// The first key that somebody has decides, and not the first one that this transaction can see: a row can be
-    /// newer than its snapshot, or not be committed yet.
-    fn rival(&mut self, table: &Table, conflict: &Conflict, row: &Row) -> Result<Option<(u64, Row)>, Error> {
+    /// newer than its snapshot, or not be committed yet. But most rows are new. So if this sees none with a key, it
+    /// leaves that to the INSERT, and only looks closer once that `is_refused`.
+    fn rival(
+        &mut self,
+        table: &Table,
+        conflict: &Conflict,
+        row: &Row,
+        is_refused: bool,
+    ) -> Result<Option<(u64, Row)>, Error> {
         let xid = self.transaction.xid;
-        let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
-        let all = indexes.clone();
-        let is_seen = |db: &Db| all.clone().any(|index| holder(db, xid, table, index, row, None).is_some());
-        // Most rows are new, and then the INSERT itself finds out if it has to wait for somebody.
-        if !self.transaction.repeatable && !is_seen(self.turn.db()) {
+        let all: Vec<&Index> = table.indexes.iter().filter(|index| conflict.is_about(index)).collect();
+        let db = self.turn.db();
+        if !is_refused && all.iter().all(|index| holder(db, xid, table, index, row, None).is_none()) {
             return Ok(None);
         }
-        while let Some(index) = indexes.next() {
+        let mut at = 0;
+        while let Some(index) = all.get(at) {
+            // If somebody has one of the keys from here on, a row with all of them doesn't get in and isn't left behind.
+            // But a snapshot can still have a row that is gone, and there each key has to answer for itself.
+            let last = if self.transaction.repeatable { at + 1 } else { all.len() };
+            let keys = only_keys(&all[at..last], row);
+            let tried = self.try_keys(table, index, &keys);
             let db = self.turn.db();
             let seen = holder(db, xid, table, index, row, None);
-            match (try_key(db, table, index, row), seen) {
+            at += 1;
+            match (tried, seen) {
                 ((Outcome::Blocked(other), _), _) if other != xid => {
                     // This transaction has to ask for itself, so that the engine knows who waits for whom.
-                    let blocked = db.insert(xid, table.number, only_key(index, row));
+                    let blocked = db.insert(xid, table.number, keys);
                     self.wait_or_fail(blocked, table, row, None, None)?;
-                    indexes = all.clone();
+                    at = 0;
                 }
                 // It has the key itself. If it still sees a row that lost the key since its snapshot, it can't say which
                 // of the two is its own.
@@ -914,13 +925,30 @@ impl<'a> Work<'a> {
     /// have the key.
     fn refused_by<'t>(&mut self, table: &'t Table, row: &Row, own: Option<u64>, before: u64) -> Option<&'t Index> {
         let xid = self.transaction.xid;
-        let db = self.turn.db();
-        db.undo_to(xid, before);
-        table.indexes.iter().filter(|index| index.unique).find(|index| match try_key(db, table, index, row) {
-            (Outcome::Duplicate, now) => now.is_some_and(|(id, _)| Some(id) != own),
-            (Outcome::Blocked(holds), _) if holds == xid => holder(db, xid, table, index, row, own).is_some(),
-            _ => false,
+        self.turn.db().undo_to(xid, before);
+        table.indexes.iter().filter(|index| index.unique).find(|index| {
+            match self.try_keys(table, index, &only_keys(&[index], row)) {
+                (Outcome::Duplicate, now) => now.is_some_and(|(id, _)| Some(id) != own),
+                (Outcome::Blocked(holds), _) if holds == xid => {
+                    holder(self.turn.db(), xid, table, index, row, own).is_some()
+                }
+                _ => false,
+            }
         })
+    }
+
+    /// What the engine says to another transaction that comes for these keys now, and the row that has the one of this
+    /// index. The engine only says at a write who has a key, so this tries one and takes it back. If there is no such
+    /// row, the answer is about another key.
+    fn try_keys(&mut self, table: &Table, index: &Index, keys: &Row) -> (Outcome, Option<(u64, Row)>) {
+        let db = self.turn.db();
+        let probe = db.begin(false);
+        let now = holder(db, probe, table, index, keys, None);
+        let tried = db.insert(probe, table.number, copy_row(keys));
+        db.abort(probe);
+        // If all of them were free, the engine keeps this row until the next VACUUM.
+        self.transaction.written += usize::from(matches!(tried, Outcome::Row(_)));
+        (tried, now)
     }
 
     /// Looks at what is there now. A transaction with a snapshot from before may not see what is in its way.
@@ -1010,5 +1038,27 @@ mod tests {
         me.run("COMMIT").unwrap();
         // The log puts 20 bytes in front of a commit.
         assert_eq!(db.log_bytes().unwrap().len(), before + 20 + size);
+    }
+
+    /// Only a write says who has a key, so ON CONFLICT and the error for a duplicate try one and take it back. The
+    /// engine keeps such a row until the next VACUUM, and a program can repeat such an INSERT for months.
+    #[test]
+    fn rows_that_were_only_tried_do_not_pile_up() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (id int PRIMARY KEY, u int UNIQUE); INSERT INTO t VALUES (0, 0)").unwrap();
+        let stored = || db.store.enter().unwrap().db().stored();
+        let before = stored();
+        for id in 1..100 {
+            me.run(&format!("INSERT INTO t VALUES ({id}, 0) ON CONFLICT DO NOTHING")).unwrap();
+        }
+        assert_eq!(stored(), before);
+        me.run("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+        me.run("INSERT INTO t SELECT n, n FROM generate_series(1, 100) AS n ON CONFLICT DO NOTHING; COMMIT").unwrap();
+        assert_eq!(stored(), before + 100);
+        for id in 1000..5000 {
+            assert!(me.run(&format!("INSERT INTO t VALUES ({id}, 0)")).is_err());
+            assert!(stored() < 1200);
+        }
     }
 }

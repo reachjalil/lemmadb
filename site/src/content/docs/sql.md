@@ -352,11 +352,10 @@ These run, and do something else than in PostgreSQL:
 | `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the `DROP` is committed, others read the old rows, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
-| A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there |
+| A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
-| `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE … WHERE`, if the condition isn't true for the row that is there | Changes nothing, but nobody else can change that row until the transaction ends | Changes nothing, and others can change the row |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
@@ -372,7 +371,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | What | How much |
 |---|---|
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
-| Memory that each transaction leaves behind, and also each `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
+| Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB. `CREATE INDEX` on a table that the same transaction has made writes its rows once more |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
