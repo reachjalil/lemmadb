@@ -172,7 +172,7 @@ UPDATE t SET a = 1 RETURNING old
 DELETE FROM t RETURNING WITH (old AS o) o.a
 SELECT * FROM pg_stats
 SELECT * FROM pg_catalog.pg_stats
-SELECT * FROM information_schema.tables
+SELECT * FROM information_schema.domains
 COPY t FROM STDIN
 LISTEN news
 ";

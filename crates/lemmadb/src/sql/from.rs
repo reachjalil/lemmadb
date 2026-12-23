@@ -133,8 +133,8 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         return Ok(found);
     }
     if let Some(system) = system(name) {
-        work.list()?;
-        return Ok((Reads::System(system), system.columns.clone()));
+        let from = work.look_into(system)?.map_or(Reads::System(system), Reads::Query);
+        return Ok((from, system.columns.clone()));
     }
     let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
     let columns = columns_of(&table);
@@ -451,7 +451,7 @@ impl Tables {
         let mut source =
             Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
-            let schema = if let Reads::System(system) = &from { system.names().0 } else { "public" };
+            let schema = system(relation).map_or("public", |system| system.names().0);
             if alias.is_none() || work.context.views.is_reading() {
                 source.schema = schema;
             }

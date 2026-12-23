@@ -114,6 +114,13 @@ CATALOG = [
     """SELECT i.relname, o.conname, deptype FROM pg_depend JOIN pg_class i ON i.oid = objid JOIN pg_constraint o ON o.oid = refobjid
     WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
     "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
+    """SELECT table_name, column_name, is_nullable, data_type, udt_name, character_maximum_length, numeric_precision,
+    numeric_scale, datetime_precision, identity_generation, identity_start, identity_increment, identity_maximum, identity_minimum
+    FROM information_schema.columns WHERE table_schema = 'public'""",
+    """SELECT c.table_name, c.constraint_name, constraint_type, column_name FROM information_schema.table_constraints c
+    LEFT JOIN information_schema.key_column_usage k ON k.constraint_name = c.constraint_name AND k.table_name = c.table_name
+    WHERE c.table_schema = 'public' AND constraint_type <> 'CHECK'""",
+    "SELECT * FROM information_schema.sequences WHERE sequence_schema = 'public'",
     "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
     "SELECT schemaname, viewname, viewowner, definition IS NULL FROM pg_views WHERE schemaname = 'public'",
 ]

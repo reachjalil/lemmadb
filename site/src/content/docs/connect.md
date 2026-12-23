@@ -234,7 +234,7 @@ These parts of PostgreSQL are missing in 0.2.0. The one that stopped the most to
 
 LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 
-- Most of [the catalog](/docs/sql#the-catalog), such as `pg_class`, `pg_attribute` and `pg_type`. `information_schema` and a part of `pg_catalog` are still missing.
+- Most of [the catalog](/docs/sql#the-catalog): `pg_class`, `pg_attribute`, `pg_type` and others of `pg_catalog`, and the views of `information_schema` that most tools read.
 - Arrays: a list as one parameter, as in `= ANY ($1)` and `unnest($1)`, and columns that hold lists.
 - [`json` and `jsonb`](/docs/sql#json): columns, their operators, and the functions that make JSON of a row or a group, or take it apart.
 - `LIKE … ESCAPE`. Because it was missing, the tables below say that `like`, `contains` or `startsWith` is refused.

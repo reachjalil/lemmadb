@@ -127,17 +127,22 @@ fn check_columns(old: &[Column], new: &[Column]) -> Result<(), Error> {
 
 /// Views that are read
 impl Work<'_> {
-    /// The query of a view. It knows nothing of the statement that reads it.
+    /// The query of a view
     pub fn open(&mut self, view: &Table) -> Result<Query, Error> {
+        self.apart(|work| work.read_view(view))
+    }
+
+    /// Reads the text of a view, which knows nothing of the statement around it.
+    pub fn apart<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let context = &mut self.context;
         let around = (mem::take(&mut context.around), mem::take(&mut context.with), context.outside, context.barred);
         (context.outside, context.barred) = (0, (0, ""));
         let making = (context.rewritten.take(), context.views.entries.take(), context.views.watch.take());
-        let query = self.read_view(view);
+        let found = read(self);
         let context = &mut self.context;
         (context.around, context.with, context.outside, context.barred) = around;
         (context.rewritten, context.views.entries, context.views.watch) = making;
-        query
+        found
     }
 
     fn read_view(&mut self, view: &Table) -> Result<Query, Error> {

@@ -52,7 +52,9 @@ of those before it, from 0.1.0 on.
   `pg_constraint`, `pg_attrdef`, `pg_namespace` and the smaller ones beside them, with the columns that PostgreSQL 18 has
   and the rows that a transaction sees. `'city'::regclass` and its kind, and functions such as `format_type`,
   `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
-  the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
+  the rest, an open transaction stays open, however the query is written.
+- **`information_schema`** with its views `tables`, `columns`, `table_constraints`, `key_column_usage`, `sequences`,
+  `schemata` and the others that most tools read.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Advisory locks**: `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all`, and
   `pg_advisory_xact_lock` and `pg_try_advisory_xact_lock` for a transaction, each with one `bigint`. Most tools that

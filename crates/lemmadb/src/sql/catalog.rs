@@ -188,8 +188,9 @@ impl Kept {
         if let Some(table) = self.tables.get(&key) {
             return Ok(table.clone());
         }
-        // Old definitions stay until there are many, and then all go.
-        if self.tables.len() >= 1000 {
+        // Old definitions stay until there are many more than tables, and then all go.
+        let count = self.listing.as_ref().map_or(0, |(_, listing)| listing.count());
+        if self.tables.len() >= 1000 + 2 * count {
             self.tables.clear();
         }
         let table = Arc::new(Table::read(rows)?);
